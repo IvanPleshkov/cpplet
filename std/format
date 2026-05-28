@@ -608,13 +608,16 @@ inline void __fmt_next(const char* fmt, int& cursor, string& out,
     cursor = i;
 }
 
-// cpplet V1 format: fixed-arity overloads 0..8 args. The variadic
-// recursive shape `template<T, Rest...> format(const char*, T, Rest...)`
-// has the picker prefer the 0-arg `format(const char*)` overload
-// when fmt is `const char*` even with extra args (CB-141). Until
-// that's resolved, ship hand-unrolled overloads. Each overload
-// walks the format string via `__fmt_next` and applies the per-arg
-// spec via `__fmt_format(arg, spec)`.
+// cpplet V1 format: fixed-arity overloads 0..8 args. CB-141 (the
+// variadic-recursive `template<T, Rest...> format(const char*, T,
+// Rest...)` failing to parse/dispatch with a `const char*` first
+// param) is now resolved, so the variadic shape would dispatch — but
+// `format` needs random access to the idx-th argument (`{1}` before
+// `{0}`), which a simple head/tail recursion can't provide without a
+// pack-indexing helper. The hand-unrolled overloads stay as the
+// clearer implementation; each walks the format string via
+// `__fmt_next` and applies the per-arg spec via `__fmt_format(arg,
+// spec)`.
 inline string format(const char* fmt) {
     string out;
     int i = 0;

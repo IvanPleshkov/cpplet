@@ -20,7 +20,7 @@ New IDs start at **CB-141**.
 
 | ID | One-line | Severity |
 |----|----------|----------|
-| [CB-141](#cb-141--variadic-template-recursion-doesnt-pick-when-first-arg-is-non-fundamental) | Variadic template recursion: when overloading `f(T1 first, ...)` + `template<T, Rest...> f(T1 first, T t, Rest... rest)`, the picker prefers the 0-arg overload even with extra args when `T1` is non-fundamental (`const char*`, `string_view`). Works fine when `T1 == int`. Forces fixed-arity overload set in `<format>` | medium |
+| ~~[CB-141]~~ | ~~Variadic template recursion doesn't pick when first arg is non-fundamental.~~ **Resolved 2026-05-28.** Not a picker bug — a PARSE bug. `template<class T, class... Rest> f(const char* first, T t, Rest... rest)` never registered: the skeleton's `multi-decl` rule won the race on the interior `T t, Rest... rest` (forming the pointer/cv first-param type takes extra passes, delaying `param-list`) and mis-split the param list, so `f` wasn't a symbol and the call fell to the 0-arg overload. Fix in [`multi_decl.cpp`](../../src/parser/rules/multi_decl.cpp): inside a ParenGroup, bail when a `...` follows the next declarator name — an unambiguous parameter-pack signal. Bare `int`/`double` first params worked only because `param-list` folded them before `multi-decl` reached the pack. Golden: `cb141_variadic_compound_first_param.in`. | — |
 | ~~[CB-142]~~ | ~~Variadic template fn calling function-typed param via `args...` doesn't lower.~~ **Resolved 2026-05-27** in [`deduce.cpp`](../../src/semantics/deduce.cpp). Root cause was not pack-related: template-argument deduction lacked function-to-pointer decay. `infer_type(NameRef dbl)` yields a bare `FunctionType`, but the param pattern is `PointerType(FunctionType(...))`; with no decay path the deduction returned false and the instance was never materialised — `f(args...)` in the body then resolved nowhere. Fix: in the `PointerType` arm of `deduce_pattern`, when pattern's pointee is `FunctionType` and the arg is `FunctionType`, peel-and-match (mirrors the array-to-pointer decay already there). The doc repro `template<class... Args> int call_via_ptr(int(*)(int), Args... args){ return f(args...); }` now returns 42. **Follow-on:** the harder `R(*)(Args...)` shape (pack INSIDE the fn-type pattern) needs separate pack-aware FunctionType param-list deduction in [`deduce.cpp:1755`](../../src/semantics/deduce.cpp#L1755) — that path still requires equal arity. Tracked as a slice of CB-142.b should `std::function<R(Args...)>` need it. | — |
 | [CB-143](#cb-143--partial-ordering-of-overlapping-template-ctors-picks-more-general-overload) | Class with overlapping template ctors `(It, size_type)` and `(It, End)` — picker chooses the more-general `(It, End)` form when called with `(ptr, size_t)`, instead of the more-specialized `(It, size_type)`. Result: `End-It` pointer-subtraction triggered with `End=size_t`. Blocks `std::span(It, size_type)` ctor. Requires-clause `requires(!is_integral_v<End>)` ignored | medium |
 | ~~[CB-144]~~ | ~~Free fn template can't deduce class-template pack `tuple<Types...>`.~~ **Resolved 2026-05-27** in [`deduce.cpp`](../../src/semantics/deduce.cpp). The TemplateId-vs-TemplateId arm of `deduce_pattern` required equal arity — pattern `tuple<Types...>` (1 child, a PackExpansion) against arg `tuple<int, double, char>` (3 children) failed the size check. Fix: detect `PackExpansion(NameRef pack-name)` as the last pattern arg; match leading non-pack slots positionally, then accumulate the remaining arg slots into `pack_mapping[pack-name]`. Pack mapping is now threaded through `deduce_pattern` (new optional pointer param) and propagated through the ReferenceType / QualifiedType peel branches. Critically, each accumulated arg is **deep-copied into `owned_storage`** before its pointer is stashed — otherwise the call-loop's stack-local `inferred` NodePtr destroys them on the next iteration, leaving the pack pointers dangling (substitute then reads garbage). `get_head(tuple<int, double, char>&)` now deduces and instantiates correctly. | — |
@@ -53,13 +53,14 @@ New IDs start at **CB-141**.
 
 ---
 
-## CB-141 — Variadic template recursion doesn't pick when first arg is non-fundamental
+## CB-141 — Variadic template fn with compound first param fails to parse — RESOLVED 2026-05-28
 
-**Severity: MEDIUM.** Variadic-recursive function templates dispatch
-correctly when the first non-pack parameter is a fundamental type
-(e.g. `int`), but the picker prefers the 0-arg / no-pack overload
-when the first parameter is `const char*`, `string_view`, or similar
-non-fundamental type — even when extra args are supplied.
+**Severity: MEDIUM.** **Status: resolved.** Originally filed as a
+picker bug ("prefers the 0-arg overload when the first arg is non-
+fundamental"), it turned out to be a **parser** bug: the function
+template was never registered as a symbol, so the call fell through to
+whatever 0-arg overload existed (or "call target unresolved" with no
+competing overload).
 
 ```cpp
 template<class T, class... Rest>
@@ -68,30 +69,44 @@ int fmt(const char* f, T t, Rest... rest) {
     else return 1;
 }
 inline int fmt(const char* f) { return 100; }
-int main() {
-    return fmt("ab", 10, 20, 30);   // ❌ returns 100, picker chose 0-arg
-}
+int main() { return fmt("ab", 10, 20, 30); }   // now returns 3 ✓
 ```
 
-```cpp
-// Works (returns 3) — same shape but `int` first arg:
-template<class T, class... Rest>
-int frec(int seed, T t, Rest... rest) { ... }
-inline int frec(int seed) { return 100; }
-int main() { return frec(0, 10, 20, 30); }   // ✅ returns 3
-```
+### Root cause
+
+The trigger is the **combination**: a COMPOUND concrete first param
+(`const char*`, `int*`, `const int` — anything that takes more than one
+skeleton pass to assemble into a `PointerType` / `QualifiedType`), a
+deduced type param, and a parameter pack. The skeleton parser builds
+types bottom-up; while the `const char*` first-param type is still
+being assembled, `param-list` (which needs the ParenGroup's first child
+to be a complete type) can't fire yet — so `multi-decl` (which also
+runs inside ParenGroups) reaches the interior `T t, Rest... rest`
+first. Its param-list disambiguation guard only bailed when the token
+after the next declarator name was another NameRef (`T1 a, T2 b`); it
+did NOT recognise a `...` pack marker (`T t, Rest... rest`), so it
+mis-split the param list into VarDecls. The ParenGroup then never
+folded into a `ParamList`, `func-def` never matched
+(`is_func_param_paren` stayed false), and no `FuncDef`/symbol was
+produced. Bare `int`/`double` first params worked only because their
+type is complete on pass 1, letting `param-list` consume the whole
+ParenGroup before `multi-decl` reached the pack.
+
+### Fix
+
+[`multi_decl.cpp`](../../src/parser/rules/multi_decl.cpp): inside a
+ParenGroup, the param-list disambiguation guard now also bails when a
+`...` (Ellipsis) follows the next declarator name — that's an
+unambiguous parameter-pack signal, which only occurs in a function
+parameter list, never a multi-declaration.
 
 ### Std-side surface
 
-- **`std::format(fmt, args...)`** — `fmt` is `const char*`; variadic
-  recursive impl can't be used. Workaround: hand-unrolled
-  fixed-arity overloads (currently 0..8 args).
-- Any other variadic API with a string-like first param would hit
-  the same.
-
-### Workaround
-
-Fixed-arity overload set covering the expected arg-count range.
+- **`std::format` / `format_to`** — the hand-unrolled fixed-arity
+  overloads (0..8 args) stay, but now as a clarity choice rather than a
+  forced workaround: `format` needs random access to the idx-th arg
+  (`{1}` before `{0}`), which a head/tail recursion can't express
+  without a pack-indexing helper. The CB-141 parse blocker is gone.
 
 ---
 

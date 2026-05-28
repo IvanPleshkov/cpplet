@@ -1,0 +1,62 @@
+// CB-141 — a variadic-recursive function template whose first
+// (non-pack) parameter is a COMPOUND concrete type (`const char*`,
+// `int*`, `const int`) followed by a deduced type param and a pack
+// previously failed to even parse: the skeleton's `multi-decl` rule
+// won the race on the interior `T t, Rest... rest` (because forming
+// the pointer/cv first-param type takes extra passes) and mis-split
+// the parameter list, so the function was never registered and the
+// call resolved to a 0-arg overload (or "unresolved").
+//
+// Fix: `multi-decl` bails inside a ParenGroup when a `...` follows the
+// next declarator name — that's a parameter pack, i.e. a function
+// param list, never a multi-declaration.
+
+// (1) const char* first — the canonical `std::format`-style shape.
+template<class T, class... Rest>
+int fmt(const char* f, T t, Rest... rest) {
+    if constexpr (sizeof...(Rest) > 0) return 1 + fmt(f, rest...);
+    else return 1;
+}
+inline int fmt(const char* f) { return 100; }
+
+// (2) int* first.
+template<class T, class... Rest>
+int with_ptr(int* p, T t, Rest... rest) {
+    if constexpr (sizeof...(Rest) > 0) return 1 + with_ptr(p, rest...);
+    else return 1;
+}
+
+// (3) const int first (cv-qualified, non-pointer).
+template<class T, class... Rest>
+int with_cv(const int seed, T t, Rest... rest) {
+    if constexpr (sizeof...(Rest) > 0) return 1 + with_cv(seed, rest...);
+    else return 1;
+}
+
+// (4) plain int first — the case that always worked; regression guard.
+template<class T, class... Rest>
+int plain(int seed, T t, Rest... rest) {
+    if constexpr (sizeof...(Rest) > 0) return 1 + plain(seed, rest...);
+    else return 1;
+}
+
+int main() {
+    // 3 value args → 3 recursion levels.
+    if (fmt("ab", 10, 20, 30) != 3) return 1;
+
+    int x = 0;
+    if (with_ptr(&x, 10, 20, 30) != 3) return 2;
+
+    if (with_cv(5, 10, 20, 30) != 3) return 3;
+
+    if (plain(0, 10, 20, 30) != 3) return 4;
+
+    // Single value arg → 1 level (exercises the base case, not the
+    // 0-arg overload).
+    if (fmt("ab", 10) != 1) return 5;
+
+    // 0 value args → the dedicated 1-param overload.
+    if (fmt("ab") != 100) return 6;
+
+    return 0;
+}

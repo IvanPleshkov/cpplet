@@ -96,9 +96,21 @@ public:
         // restrict outside a ParenGroup (e.g. `int a, b *c;` at
         // namespace scope is ill-formed but we still want to leave
         // it alone), so we only consult it inside ParenGroup.
+        //
+        // CB-141: a `...` after the next declarator name
+        // (`T t, Rest... rest`) is a parameter PACK — that shape only
+        // occurs in a function parameter list, never a multi-
+        // declaration. Bail so `param-list` folds the whole ParenGroup
+        // once the (possibly compound) leading param type has formed.
+        // Without this, when the first param is a pointer/cv type that
+        // takes extra skeleton passes to assemble, `multi-decl` wins
+        // the race on the interior `T t, Rest...` and mis-splits the
+        // param list, leaving the function unregistered.
         if (p.kind == NodeKind::ParenGroup) {
             const Node* after_name = peek(p, comma_idx, 2);
-            if (after_name && after_name->kind == NodeKind::NameRef) {
+            if (after_name
+                && (after_name->kind == NodeKind::NameRef
+                    || is_punct(after_name, PunctuatorId::Ellipsis))) {
                 return {};
             }
         }
