@@ -46,7 +46,7 @@ New IDs start at **CB-141**.
 | ~~[CB-164]~~ | ~~`vector<TemplateStruct<const T>>` destructor fails.~~ **Resolved 2026-05-28** in [`resolver.cpp`](../../src/semantics/resolver.cpp). The resolver's `spell_canonical` helper had no `QualifiedType` case — fell through to `default: return false`. So any const-qualified inner template-arg (`W<const int*>`) made canonical-key construction bail and the resolver couldn't pin `resolved_decl` on `std::allocator_traits<std::allocator<W<const int*>>>::deallocate`; the call-site then emitted "call target unresolved". Fix: added the `QualifiedType` case mirroring the instantiator's spelling (`"const T"`). `std::vector<W<const int*>>::push_back(...)` now works end-to-end. Diagnostic location 152:13 in the doc was actually `deallocate` inside `~vector`, not `destroy` — the `delete[]` inside `allocator::deallocate` was downstream of the unresolved call. | — |
 | [CB-165](#cb-165--non-template-ctor-or-method-preferred-over-template-with-better-match) | When a class has both a non-template `(size_type, const T&)` overload and a `template<class It> (It, It)` overload, calling with `(ptr, ptr)` selects the non-template form and trips a pointer-vs-int comparison in its body. Same issue with `insert(const_iterator, InputIt, InputIt)` vs `insert(const_iterator, size_type, const T&)`. Blocks `vector(InputIt, InputIt)` ctor and `vector::insert(it, first, last)` for typical `(ptr, ptr)` invocations. Workaround for `assign(InputIt, InputIt)` works because there's no conflicting `assign(size_type, const T&)` overload that takes a pointer-typed `size_type` | medium |
 | ~~[CB-166]~~ | ~~Dependent default template parameter + multi-arg paren ctor fail.~~ **Resolved 2026-05-28** in [`lower_type.cpp`](../../src/ir/lower_type.cpp). Root cause: `lower_type` for `X<int*>` returned null because the registry has no concrete instance keyed under `X<int*, default-spelling>` — the dependent default `C = typename traits<B>::value_type` can't be folded to a stable canonical key. With v_ptr->type null, the `ParenGroup(ArgList(...))` 2-arg init path in `lower_var_decl` (all gated on `v_ptr->type->kind == Struct`) was skipped, and `lower_expr` fell through to "unsupported expression kind". 1-arg paren-init coincidentally worked because the parser folds it to `ParenExpr` and `lower_expr` lowers the inner expression directly. Fix: when class-template TemplateId can't be canonicalised, fall back to the PRIMARY template's IR Class in `lower_type` (same `?`-typed-fields shape the rest of the class-template clients already use). | — |
-| [CB-167](#cb-167--inherited-operator-on-base-class-bypassed-for-derived-instance) | A user-defined `operator==(const Base&)` on a base class is bypassed when invoked on a derived instance — the picker substitutes a defaulted (always-equal) op. Same shape with friend-template `operator==(queue<T,C>&, queue<T,C>&)` on a class with a defaulted template param (`std::queue<T, Container = deque<T>>`): `queue<int> q1, q2; q1 == q2` always returns `true`. Workarounds: drop friend + make member public, and force callers to spell the full `queue<int, deque<int>>` shape. `std::type_info::operator==` stays `throw 0` because real type_info objects are always derived | medium |
+| ~~[CB-167]~~ | ~~`operator==` dispatch edge cases.~~ **Resolved 2026-05-28.** Four distinct failures fixed: **(1)** canonical-name asymmetry blocking default-container `std::queue<int>` comparisons (strip-defaults canonical retry in [`lower_type.cpp`](../../src/ir/lower_type.cpp) + `template_arg_is_default_filled` marker); **(2)** forward-declared free fn/operator binding to the body-less `FuncDecl` (re-run `drop_forward_redeclarations` after ADL merge + template-param-renaming-aware `function_param_lists_equal` + `prefer_definition_over_declaration` at IR bind, in [`overload.cpp`](../../src/semantics/overload.cpp) / [`bind_callsites.cpp`](../../src/ir/bind_callsites.cpp)); **(3)** inherited member `operator==` (base-class BFS in `try_member_operator`); **(4)** inherited `operator==` on a polymorphic base whose param type is shadowed by `~Base` (narrow derived-to-base-by-name fallback in `conversion_rank`). `std::queue` restored to the standard friend-template shape with `protected c`. Golden tests: `cb167_operator_dispatch.in`, `cb167_forward_decl_call.in`, expanded `queue/spaceship.in`. `std::type_info::operator==` stays `throw 0` (no runtime RTTI table). | — |
 | ~~[CB-168]~~ | ~~CRITICAL REGRESSION: field-access on rvalue returned from templated member fn.~~ **Resolved 2026-05-28** in [`lower_call.cpp`](../../src/ir/lower_call.cpp). Root cause: in the ctor-as-call branch (line 1236), `pick_constructor` returned null for `expected(unexpected<E>(...))` because the matching ctor `template<class G> expected(const unexpected<G>&)` is a **member-template ctor** that wasn't materialised as a concrete instance. The branch fell through to the implicit-`this` call path, which silently invoked the ctor with the caller's `this` as receiver — reinitialising the caller's `*this` and yielding void as the return value. The outer caller's `r` then held garbage, tripping "FieldAccess parent is not a struct value" on the next member access. Fix: when `pick_constructor` returns null, fall through to `try_instantiate_ctor_template` (mirrors what `build_class_ctor_call_block` already does for the var-decl path). Both previously-skipped tests `tests/std/expected/monadic_ops.in` and `transform_error_regression.in` now pass. | — |
 | ~~[CB-169]~~ | ~~Templated ctor in partial specialization not dispatched.~~ **Resolved 2026-05-28** in [`func_call.cpp`](../../src/parser/rules/func_call.cpp). Root cause was a parser issue, not a picker one: the partial-spec head `class C<R(A)>` had its template-arg `R(A)` mis-parsed as a value `CallExpr(R, ArgList(A))` (because `<` / `>` are bare punctuators and the surrounding context can't disambiguate at parse time). The picker then never saw the partial spec — the canonical key looked nothing like a function type. Fix: `func-call` rule defers when the silhouette to the left is `class Name <` (or `struct Name <`) — the unambiguous class-decl-head shape. Narrow enough that legitimate trait calls inside other template-arg contexts (e.g. `bool_constant<__is_trivially_constructible(T, const T&)>`) still fold as CallExpr. `C<int(int)>::C(T)` now dispatches. | — |
 | [CB-170](#cb-170--templated-new-tt-inside-templated-ctor-body-cb-149-residual) | `new SomeTemplate<T>(v)` from inside a **templated member ctor** body still trips "new: type didn't lower", even though CB-149 covered `new T(v)`, free-fn-template `new H<T>(v)`, and non-ctor member-template `new H<T>(v)`. The ctor-context instantiation of the inner `new` doesn't resolve the type. Forwarding through a templated free-fn helper (`p_(make_h<T>(v))`) fails the same way. Concrete-T helper from the ctor works. Blocks the canonical `std::any(T)` heap layout — every type-erasure ctor entry point that allocates a per-T payload from a templated ctor | high |
@@ -1131,93 +1131,106 @@ in place so the class activates the moment CB-166 lifts.
 
 ---
 
-## CB-167 — Inherited `operator==` on base class bypassed for derived instance
+## CB-167 — `operator==` dispatch edge cases — RESOLVED 2026-05-28
 
-**Severity: MEDIUM.** **Status (2026-05-28):** the original picker bug is
-gone — base-`operator==` dispatch on derived instances now works, and
-the friend-template `operator==(queue<T, Container>&, queue<T,
-Container>&)` shape also dispatches when the container is single-arg
-(`template<class T> struct deque`). What remains is a narrower
-residual: a canonical-name asymmetry when a class template's default
-template-arg references ANOTHER class template with its own defaults
-(`std::queue<T, Container = deque<T>>` where `deque<T,
-Allocator = allocator<T>>` is itself a multi-arg class template).
+**Severity: MEDIUM.** **Status: fully resolved.** The original CB-167
+was a cluster of four distinct `operator==` dispatch failures, all now
+fixed with full golden coverage
+(`tests/unit/tree_interp/cb167_operator_dispatch.in`,
+`cb167_forward_decl_call.in`, and the expanded
+`tests/std/queue/spaceship.in`). Suites: std 710/0, unit baseline.
 
-Original symptom (now passing):
+### (1) Canonical-name asymmetry for nested default-filled TIDs
 
-```cpp
-struct Base {
-    virtual ~Base() = default;
-    bool operator==(const Base& rhs) const { return false; }
-};
-struct D : Base { D() {} };
-D ga, gb;
-int main() { return (ga == gb) ? 1 : 0; }   // returns 0 ✓
-```
+Shape: `std::queue<int>` (default `Container = deque<int>`) where
+`deque<T, Allocator = allocator<T>>` is itself a multi-arg class
+template. Inside the free-fn template `operator==(const queue<T,
+Container>&, const queue<T, Container>&)` the param types lowered with
+`class_def == nullptr`, so `a.c` tripped "member-access on non-class
+type". Root cause: `class queue<int, deque<int>>` is registered (short
+inner form) via [`instantiate.cpp`](../../src/semantics/instantiate.cpp)'s
+`spell_canonical` while its `deque<int>` arg is still bare, but
+`build_mapping` later *mutates* the operator== param's copy of that
+arg in place to `deque<int, allocator<int>>`, so
+[`lower_type`](../../src/ir/lower_type.cpp) canonicalised the param as
+`queue<int, deque<int, allocator<int>>>` (long) and missed the
+registered short name.
 
-### Residual: canonical-name asymmetry for nested default-filled TIDs
+**Fix:** `build_mapping` records each default-filled arg node in its
+pointer set, exposed via
+[`template_arg_is_default_filled`](../../src/semantics/instantiate.h).
+`lower_type`'s TemplateId lookup gained a
+`canonicalize_template_id_strip_filled` fallback: when the regular +
+with-defaults canonicals both miss, re-spell KEEPING all top-level args
+but recursively DROPPING default-filled args inside nested TIDs —
+yielding the mutation-independent short form that matches the registry.
 
-The failing shape: `std::queue<int>` (default `Container = deque<int>`)
-with default `Allocator` for `deque`. Inside the free-fn template
-`operator==(const queue<T, Container>&, const queue<T, Container>&)`
-the param types lower with `class_def` set to `?` (null), so member
-access `a.c` fails with "member-access on non-class type". Root cause
-in [`lower_type.cpp:1158`](../../src/ir/lower_type.cpp):
+### (2) Forward-declared free function/operator → body-less bind
 
-- `class queue<int, deque<int>>` is registered in the IR (short form,
-  via [`instantiate.cpp:1525`](../../src/semantics/instantiate.cpp)'s
-  `spell_canonical` — walks the primary's params, looks up the
-  mapping, never re-iterates the mutated AST).
-- The substituted operator== params point at the same TID(deque, <int>)
-  AST shared with class collection. But [`build_mapping`](../../src/semantics/instantiate.cpp)
-  is called again on that inner deque<int> during a later
-  `instantiate_all` root scan, and *mutates* its `TemplateArgList`
-  in-place by appending the default `allocator<int>`.
-- When `lower_type` later canonicalises the operator== param's
-  TID(queue, <int, TID(deque, <int, int>)>) the canonical comes out
-  as `"queue<int, deque<int, int>>"` (long form) but the class is
-  registered under `"queue<int, deque<int>>"` (short form) — miss.
+A free function whose forward declaration precedes its definition
+(`int f(int); int f(int){…}`, or the friend-template + out-of-line
+definition shape) collected into two distinct IR Functions sharing the
+name+signature — the declaration's `body` is null. The call could bind
+the body-less declaration (first in source order; ADL re-added it after
+`filter_functions` dropped it) → "function has no body" /
+"call target unresolved" / flaky mis-resolution.
 
-Both forms are correct canonicalisations of the same instance. The
-asymmetry comes from class-name capture happening once (and frozen
-as a string) while lookup re-walks the AST after later mutations.
+**Fix:** three coordinated changes in
+[`overload.cpp`](../../src/semantics/overload.cpp) +
+[`bind_callsites.cpp`](../../src/ir/bind_callsites.cpp):
+- Re-run `drop_forward_redeclarations` after the ADL `dedupe_by_ast_node`
+  merge (in both `resolve_callee` and `resolve_operator`), since ADL
+  re-introduces the dropped forward decl.
+- `function_param_lists_equal` now compares param types *modulo
+  template-parameter renaming* (`tparam_index_map` +
+  `types_equal_modulo_tparams`) gated by `tparam_kinds_match`, so the
+  friend's `operator==(const Holder<U,D>&, …)` and the definition's
+  `operator==(const Holder<T,C>&, …)` collapse to one candidate. (The
+  param-KIND match keeps `std::get`'s by-index `<size_t I,…>` and
+  by-type `<class T,…>` overloads distinct — no return-type check is
+  used, which had over-rejected unordered_set redeclarations.)
+- IR binding (`prefer_definition_over_declaration`): if a call still
+  binds a body-less Function, redirect to its same-signature
+  definition sibling.
 
-Fix candidates considered:
-1. Register the class under multiple aliases at materialise time —
-   wide change; the long form isn't known when the bare canonical is
-   captured.
-2. Make `build_mapping` track *which* trailing args it appended
-   (per-arg "default-filled" marker, not the current per-TID flag),
-   and teach `canonicalize_template_id` to skip them. Cleanest but
-   touches both `instantiate.cpp` and `lower_type.cpp`.
-3. Post-miss retry that strips the trailing arg of each inner TID
-   that's `is_default_filled` and re-attempts the lookup.
+### (3) Inherited `operator==` (member lookup through bases)
 
-Picker dispatch is fixed in both shapes shown in the original
-description; only the nested-default canonical mismatch above remains.
+`D : Base` with `Base::operator==` and no `D::operator==` degraded to a
+default struct compare — `try_member_operator` used `find_direct`,
+which doesn't search bases.
+
+**Fix:** `try_member_operator` walks base classes breadth-first via
+`Declaration::bases`, stopping at the first level that declares the
+operator (derived hides base, [class.member.lookup]).
+
+### (4) Inherited `operator==` on a POLYMORPHIC base (virtual dtor)
+
+With `virtual ~Base()`, looking up the param type `const Base&` from
+inside `Base::operator==` was shadowed by the `~Base` entry in the
+`Base` bucket, so `conversion_rank`'s `dp` (param class) came back null
+and the derived-to-base rank failed → operator not selected.
+
+**Fix:** `conversion_rank` adds a narrow derived-to-base fallback —
+when `dp` is null and the arg class `da` has a transitive base whose
+*name* matches the param's spelling, rank as a conversion. Narrow by
+construction: only fires when `da` actually has such a base, so an
+unrelated `T == T` whose `dp` merely failed to resolve (e.g.
+`std::meta::info`, which has no base named `info`) is untouched — this
+is what kept the earlier broad `resolve_class_decl` injected-name
+fallback from regressing reflection.
 
 ### Std-side surface
 
-- **`std::type_info::operator==`** — `type_info` is a base class
-  and every real instance is derived (produced by `typeid()`),
-  so the user-side dispatch path is the unreachable one. Body
-  stays `throw 0` rather than silently returning the wrong answer.
-- **`std::queue::operator==` / `std::queue::operator<=>`** — work
-  if both template args are spelled explicitly (`queue<T,
-  deque<T>>`); blocked for the default shorthand by the canonical-
-  name residual above. Friend declarations removed; member made
-  public.
-- **`std::priority_queue` comparison ops** — same shape (none
-  defined currently, but would be).
-- Any container adapter or wrapper that relies on inherited /
-  friend `operator==` paired with a nested-default-template arg.
-
-### Workaround
-
-For `queue`-style adapters: drop friend, make `c` public, document
-that comparison ops need the explicit `queue<T, Container>` form
-(spells out both args so neither carries the default-filled
-mutation).
+- **`std::queue::operator==` / `std::queue::operator<=>`** — restored
+  to the standard shape: `c` is `protected`, comparisons reach it via
+  friend-template declarations. Works for both the explicit
+  `queue<T, deque<T>>` form and the default `std::queue<int>` shorthand.
+- **`std::type_info::operator==`** — body stays `throw 0`: `type_info`
+  objects are produced by `typeid()` and the runtime has no real RTTI
+  table to compare, so the operator is intentionally unreachable
+  (orthogonal to the dispatch machinery, which now works).
+- **`std::priority_queue` comparison ops** — same shape; can adopt the
+  friend form when defined.
 
 ---
 

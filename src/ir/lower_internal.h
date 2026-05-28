@@ -481,6 +481,18 @@ private:
     bool canonicalize_template_id(const Node& tid, std::string& out);
     bool canonicalize_template_id(const Node& tid, std::string& out, bool preserve_ns);
 
+    // Like `canonicalize_template_id` but recursively DROPS any
+    // template-argument the instantiator synthesised from a parameter
+    // default (`template_arg_is_default_filled`). Produces the
+    // "minimal" canonical (`queue<int, deque<int>>`) regardless of
+    // whether `build_mapping` already mutated the AST to its fully
+    // defaulted form (`queue<int, deque<int, allocator<int>>>`). Used
+    // as a fallback when the regular canonical misses the registry —
+    // see CB-167. Returns false if the head shape can't be spelled.
+    bool canonicalize_template_id_strip_filled(const Node& tid,
+                                               std::string& out);
+    bool spell_arg_strip_filled(const Node& a, std::string& out);
+
     bool spell_arg(const Node& a, std::string& out);
 
     const Declaration* resolve_class_decl(const Node& name);
@@ -812,6 +824,10 @@ private:
     Function* resolve_binary_op_target(const Node& n);
 
     Function* resolve_call_target_free(const Node& n, const Node& callee);
+
+    // Redirect a body-less declaration Function to its same-signature
+    // definition sibling (forward-decl / friend-decl shadow). CB-167.
+    Function* prefer_definition_over_declaration(Function* target);
 
     IrNodePtr lower_binary_op(const Node& n);
 

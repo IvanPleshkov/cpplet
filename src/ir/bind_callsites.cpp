@@ -597,6 +597,41 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             }
         }
     }
+    return prefer_definition_over_declaration(target);
+}
+
+// A function forward-declaration (`T f(A);`) and its definition
+// (`T f(A) { … }`) collect into two distinct IR Functions sharing the
+// same name + signature — the declaration's `body` is null. The same
+// shape arises for a friend-template declaration inside a class paired
+// with an out-of-line free-fn definition. When a call binds to the
+// body-less declaration (it's first in source order, so the
+// resolved_decl / name-fallback paths can land on it), redirect to the
+// definition. Matches by name + arity + param-type identity + the same
+// owning_class / ctor / dtor role so overloads stay distinct. CB-167.
+Function* Lowerer::prefer_definition_over_declaration(Function* target) {
+    if (!target || target->body) return target;
+    const std::size_t np = target->params.size();
+    for (const auto& cand : module_->functions) {
+        Function* f = cand.get();
+        if (!f || f == target || !f->body) continue;
+        if (f->name != target->name) continue;
+        if (f->owning_class != target->owning_class) continue;
+        if (f->is_constructor != target->is_constructor) continue;
+        if (f->is_destructor != target->is_destructor) continue;
+        if (f->params.size() != np) continue;
+        bool params_match = true;
+        for (std::size_t i = 0; i < np; ++i) {
+            const Variable* pa = target->params[i].get();
+            const Variable* pb = f->params[i].get();
+            // Arena-interned TypePtrs compare by identity.
+            if (!pa || !pb || pa->type != pb->type) {
+                params_match = false;
+                break;
+            }
+        }
+        if (params_match) return f;
+    }
     return target;
 }
 

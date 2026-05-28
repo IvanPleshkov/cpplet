@@ -52,11 +52,16 @@ public:
     void pop() { c.pop_front(); }
     void swap(queue& q) noexcept { c.swap(q.c); }
 
-    // Standard says `c` is `protected` and free-fn `operator==` /
-    // `operator<=>` access it via friend. Friend template
-    // declarations stop the picker from dispatching the free-fn
-    // definitions, so `c` is left `public` until that lifts.
-public:
+    // Standard shape (CB-167 fully lifted): `c` is `protected` and the
+    // free-fn `operator==` / `operator<=>` reach it via friend template
+    // declarations. The declaration no longer shadows the out-of-line
+    // definition — the picker collapses the friend-decl + free-def pair
+    // modulo template-parameter renaming.
+    template<class U, class C>
+    friend bool operator==(const queue<U, C>&, const queue<U, C>&);
+    template<class U, class C>
+    friend auto operator<=>(const queue<U, C>&, const queue<U, C>&);
+protected:
     list<T> c;
 };
 

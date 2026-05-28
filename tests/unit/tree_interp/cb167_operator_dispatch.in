@@ -1,0 +1,79 @@
+// CB-167 — operator== dispatch edge cases that previously failed or
+// resolved flakily. Each section returns a distinct non-zero code on
+// failure; 0 means every shape dispatched the intended user operator.
+//
+// Covered:
+//   (1) forward-declared free `operator==` + its out-of-line definition
+//       — the call must bind the body-bearing definition, not the
+//       body-less forward declaration.
+//   (2) friend-template `operator==` declared in-class + out-of-line
+//       definition (the std::queue shape) — the friend declaration and
+//       the definition collapse to one candidate modulo template-param
+//       renaming (`U` vs `T`).
+//   (3) inherited `operator==` on a NON-polymorphic base.
+//   (4) inherited `operator==` on a POLYMORPHIC base (virtual dtor) —
+//       the param-type `const Base&` lookup is shadowed by `~Base` in
+//       the operator's scope; the derived-to-base rank recovers via the
+//       arg class's base-name spelling.
+
+// --- (1) forward-declared free operator== ---
+template<class T> struct Box { T v; };
+template<class T> bool operator==(const Box<T>& a, const Box<T>& b);
+template<class T> bool operator==(const Box<T>& a, const Box<T>& b) {
+    return a.v == b.v;
+}
+
+// --- (2) friend-template operator== + out-of-line definition ---
+template<class T, class C = int>
+struct Holder {
+    T v;
+    template<class U, class D>
+    friend bool operator==(const Holder<U, D>& a, const Holder<U, D>& b);
+};
+template<class T, class C>
+bool operator==(const Holder<T, C>& a, const Holder<T, C>& b) {
+    return a.v == b.v;
+}
+
+// --- (3) inherited operator== on a non-polymorphic base ---
+struct NBase {
+    int v;
+    bool operator==(const NBase& rhs) const { return v == rhs.v; }
+};
+struct NDer : NBase {};
+
+// --- (4) inherited operator== on a polymorphic base ---
+struct PBase {
+    int v;
+    virtual ~PBase() = default;
+    bool operator==(const PBase& rhs) const { return v == rhs.v; }
+};
+struct PDer : PBase { PDer() {} };
+
+int main() {
+    // (1) forward-declared free operator== binds the definition.
+    Box<int> b1{3}, b2{3}, b3{7};
+    if (!(b1 == b2)) return 1;
+    if (b1 == b3)    return 2;
+
+    // (2) friend-template + out-of-line definition (default 2nd arg).
+    Holder<int> h1{5}, h2{5}, h3{9};
+    if (!(h1 == h2)) return 3;
+    if (h1 == h3)    return 4;
+
+    // (3) inherited non-polymorphic operator==.
+    NDer n1; n1.v = 1;
+    NDer n2; n2.v = 1;
+    NDer n3; n3.v = 2;
+    if (!(n1 == n2)) return 5;
+    if (n1 == n3)    return 6;
+
+    // (4) inherited polymorphic operator== (virtual dtor present).
+    PDer p1; p1.v = 4;
+    PDer p2; p2.v = 4;
+    PDer p3; p3.v = 8;
+    if (!(p1 == p2)) return 7;
+    if (p1 == p3)    return 8;
+
+    return 0;
+}

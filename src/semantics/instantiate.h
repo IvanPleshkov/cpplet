@@ -102,6 +102,18 @@ private:
         by_template_decl_;
 };
 
+// True when `arg` is a template-argument node that `build_mapping`
+// synthesised in-place from a template parameter's DEFAULT (rather
+// than one the user / deducer spelled). The instantiator mutates a
+// short TemplateArgList (`deque<int>`) by appending the substituted
+// trailing defaults (`deque<int, allocator<int>>`); the appended
+// nodes are recorded so that downstream canonicalisation can tell a
+// default-filled arg apart from an explicit one. The mark is keyed on
+// the node pointer, so it survives for the lifetime of the AST (it is
+// NOT propagated across `deep_copy` — see CB-120). Used by
+// `lower_type`'s strip-defaults canonical retry (CB-167).
+bool template_arg_is_default_filled(const Node& arg);
+
 // Drive instantiation across an entire (resolved + dependent-name-
 // marked) AST. Walks `root`, finds every `TemplateId` whose head
 // resolves to a `is_template` Declaration, queues an instantiation

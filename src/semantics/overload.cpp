@@ -1298,6 +1298,29 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         if (da && dp && is_derived_from(da, dp)) {
             return kRankConversion;
         }
+        // Derived-to-base where the BASE param type couldn't be
+        // resolved: a constructor/destructor named like the class
+        // (`~Base` once `Base` is polymorphic) shadows the injected
+        // class-name in the param's lookup scope, so `dp` is null.
+        // Fall back to matching the param's spelling against the arg
+        // class's transitive base names. Narrow by construction —
+        // only fires when `da` actually has a base so spelled, so an
+        // unrelated `T == T` whose `dp` merely failed to resolve
+        // (e.g. `std::meta::info`, no bases) is untouched. CB-167:
+        // makes `D{} == D{}` dispatch the inherited `Base::operator==`
+        // even when `Base` has a `virtual ~Base()`.
+        if (da && !dp && p.kind == NodeKind::NameRef && !da->bases.empty()) {
+            std::vector<const Declaration*> stack(da->bases.begin(),
+                                                   da->bases.end());
+            std::unordered_set<const Declaration*> seen;
+            while (!stack.empty()) {
+                const Declaration* b = stack.back();
+                stack.pop_back();
+                if (!b || !seen.insert(b).second) continue;
+                if (b->name == p.text) return kRankConversion;
+                for (Declaration* bb : b->bases) stack.push_back(bb);
+            }
+        }
     }
     // Injected class name: inside the primary's body the bare
     // `vector` in `vector& operator=(const vector& x)` denotes
@@ -2384,13 +2407,124 @@ bool function_has_body(const Declaration* d) {
     return d->ast_node->kind == NodeKind::FuncDef;
 }
 
-// Structurally compare two function param lists by type-shape. Used
-// by the redeclaration dedupe — two function templates with the
-// SAME name, SAME template-param count, and SAME param-type-shape
-// list are redeclarations of one entity (a forward + the
-// definition), and the picker should treat them as one candidate.
+// Map each of a template's parameter names to its positional index
+// (`T`→0, `U`→1, …). Empty for non-templates. Lets the redeclaration
+// compare treat two templates that differ only in parameter spelling
+// (`operator==(Box<T>&,…)` vs the friend's `operator==(Box<U>&,…)`)
+// as the same signature — alpha-equivalence.
+std::unordered_map<std::string_view, int> tparam_index_map(
+    const Declaration* d) {
+    std::unordered_map<std::string_view, int> m;
+    if (!d || !d->template_decl_node) return m;
+    const Node& td = *d->template_decl_node;
+    if (td.children.empty() || !td.children[0]
+        || td.children[0]->kind != NodeKind::TemplateParamList) return m;
+    int idx = 0;
+    for (const auto& p : td.children[0]->children) {
+        if (!p) continue;
+        std::string_view nm;
+        if (p->kind == NodeKind::TemplateTypeParam
+            && !p->children.empty()
+            && p->children[0]
+            && p->children[0]->kind == NodeKind::NameRef) {
+            nm = p->children[0]->text;
+        } else if (p->kind == NodeKind::TemplateNonTypeParam
+                   && p->children.size() >= 2
+                   && p->children[1]
+                   && p->children[1]->kind == NodeKind::NameRef) {
+            nm = p->children[1]->text;
+        }
+        if (!nm.empty()) m[nm] = idx;
+        ++idx;
+    }
+    return m;
+}
+
+// Structural type compare where a NameRef naming a template parameter
+// of `a` is equal to a NameRef naming a template parameter of `b` when
+// they share the same POSITIONAL index — i.e. compare modulo
+// template-parameter renaming. Falls back to `types_equal`'s textual
+// rule for every non-tparam node, so concrete type names
+// (`int`, `Box`) still compare by spelling. The maps are empty for
+// non-templates, in which case this degrades to exact `types_equal`.
+bool types_equal_modulo_tparams(
+    const Node& a, const Node& b,
+    const std::unordered_map<std::string_view, int>& ma,
+    const std::unordered_map<std::string_view, int>& mb) {
+    if (a.kind == NodeKind::NameRef && b.kind == NodeKind::NameRef) {
+        auto ia = ma.find(a.text);
+        auto ib = mb.find(b.text);
+        const bool a_is_tp = ia != ma.end();
+        const bool b_is_tp = ib != mb.end();
+        if (a_is_tp || b_is_tp) {
+            // Both must be template params at the same index. A tparam
+            // can't be equal to a concrete name (`T` vs `int`).
+            return a_is_tp && b_is_tp && ia->second == ib->second;
+        }
+    }
+    if (a.kind != b.kind) return false;
+    if (a.keyword_id != b.keyword_id) return false;
+    if (a.punct_id != b.punct_id) return false;
+    if (a.text != b.text) return false;
+    if (a.type_modifiers != b.type_modifiers) return false;
+    if (a.kind == NodeKind::IntegerLit && a.int_value != b.int_value) {
+        return false;
+    }
+    if (a.kind == NodeKind::FloatLit && a.float_value != b.float_value) {
+        return false;
+    }
+    if (a.kind == NodeKind::FunctionType
+        && a.is_noexcept != b.is_noexcept) return false;
+    if (a.children.size() != b.children.size()) return false;
+    for (std::size_t i = 0; i < a.children.size(); ++i) {
+        if (!a.children[i] || !b.children[i]) {
+            if (a.children[i] != b.children[i]) return false;
+            continue;
+        }
+        if (!types_equal_modulo_tparams(*a.children[i], *b.children[i],
+                                         ma, mb)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True when two templates have positionally-matching parameter KINDS
+// (type-param vs non-type-param vs pack). Distinguishes
+// `get<size_t I, T1, T2>` from `get<class T, class U, class V>` — both
+// take a `pair<.,.>&` whose arg-shapes are alpha-equivalent, but they
+// are DIFFERENT overloads (by-index vs by-type). A non-template's map
+// is empty; two non-templates trivially match.
+bool tparam_kinds_match(const Declaration* a, const Declaration* b) {
+    auto kinds = [](const Declaration* d, std::vector<int>& out) {
+        if (!d || !d->template_decl_node) return;
+        const Node& td = *d->template_decl_node;
+        if (td.children.empty() || !td.children[0]
+            || td.children[0]->kind != NodeKind::TemplateParamList) return;
+        for (const auto& p : td.children[0]->children) {
+            if (!p) continue;
+            // Encode kind + pack-ness as a small int.
+            int k = static_cast<int>(p->kind) * 2 + (p->is_pack ? 1 : 0);
+            out.push_back(k);
+        }
+    };
+    std::vector<int> ka, kb;
+    kinds(a, ka);
+    kinds(b, kb);
+    return ka == kb;
+}
+
+// Structurally compare two function templates' SIGNATURES (template-
+// param kinds, return type, and parameter-type list) modulo template-
+// parameter renaming. Used by the redeclaration dedupe — a forward
+// declaration + its definition, or a friend declaration + its out-of-
+// line definition, share a signature and must collapse to one
+// candidate. Distinct overloads that merely share a param-shape
+// (`get` by-index vs by-type) are kept apart by the param-kind and
+// return-type checks.
 bool function_param_lists_equal(const Declaration* a, const Declaration* b) {
     if (!a || !b || !a->ast_node || !b->ast_node) return false;
+    if (!tparam_kinds_match(a, b)) return false;
     auto get_pl = [](const Node& n) -> const Node* {
         if ((n.kind != NodeKind::FuncDef && n.kind != NodeKind::FuncDecl)
             || n.children.size() < 3
@@ -2402,6 +2536,8 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b) {
     const Node* pb = get_pl(*b->ast_node);
     if (!pa || !pb) return false;
     if (pa->children.size() != pb->children.size()) return false;
+    const auto ma = tparam_index_map(a);
+    const auto mb = tparam_index_map(b);
     for (std::size_t i = 0; i < pa->children.size(); ++i) {
         const Node* xa = pa->children[i].get();
         const Node* xb = pb->children[i].get();
@@ -2409,7 +2545,10 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b) {
         if (xa->kind != NodeKind::ParamDecl
             || xb->kind != NodeKind::ParamDecl) return false;
         if (xa->children.empty() || xb->children.empty()) return false;
-        if (!types_equal(*xa->children[0], *xb->children[0])) return false;
+        if (!types_equal_modulo_tparams(*xa->children[0], *xb->children[0],
+                                         ma, mb)) {
+            return false;
+        }
     }
     return true;
 }
@@ -2767,6 +2906,12 @@ void resolve_callee(SymbolTable& st,
         auto adl = adl_lookup_functions(path[0], assoc.namespaces, assoc.classes);
         if (!adl.empty()) {
             functions = dedupe_by_ast_node(functions, adl);
+            // The ADL merge can re-introduce a forward declaration that
+            // `filter_functions` already dropped (the same free function
+            // is reachable by both ordinary lookup and ADL). Re-run the
+            // redeclaration collapse so a forward-decl + definition pair
+            // doesn't tie the picker into an ambiguity. CB-167.
+            drop_forward_redeclarations(functions);
         }
     }
 
@@ -3475,23 +3620,48 @@ const Declaration* try_member_operator(SymbolTable& st,
     // wrapper — the actual member scope is the Class child. Walk one
     // level down to land on the Class scope (mirrors
     // `resolve_member_call`).
-    const Scope* class_scope = class_d->introduced_scope;
-    if (class_scope->kind != ScopeKind::Class) {
-        for (const Scope* c : class_scope->children) {
-            if (c && c->kind == ScopeKind::Class) {
-                class_scope = c;
-                break;
+    auto class_scope_of = [](const Declaration* cd) -> const Scope* {
+        if (!cd || !cd->introduced_scope) return nullptr;
+        const Scope* s = cd->introduced_scope;
+        if (s->kind != ScopeKind::Class) {
+            for (const Scope* c : s->children) {
+                if (c && c->kind == ScopeKind::Class) return c;
             }
         }
-    }
-    const auto* hit = class_scope->find_direct(name);
-    if (!hit || hit->empty()) return nullptr;
+        return s->kind == ScopeKind::Class ? s : nullptr;
+    };
+    // Member name lookup walks base classes: a derived instance whose
+    // own scope lacks `operator<op>` inherits the base's. Search
+    // breadth-first from the most-derived class and stop at the first
+    // level that declares the name — derived hides base
+    // ([class.member.lookup]). CB-167: `D : Base` with `Base::
+    // operator==` and no `D::operator==` must still dispatch the base
+    // operator instead of degrading to a default struct compare.
     std::vector<const Declaration*> member_fns;
     std::unordered_set<const Node*> seen;
-    for (const Declaration* d : *hit) {
-        if (d->kind != DeclKind::Function) continue;
-        if (d->ast_node && !seen.insert(d->ast_node).second) continue;
-        member_fns.push_back(d);
+    {
+        std::vector<const Declaration*> level{class_d};
+        std::unordered_set<const Declaration*> visited{class_d};
+        while (!level.empty() && member_fns.empty()) {
+            std::vector<const Declaration*> next;
+            for (const Declaration* cd : level) {
+                const Scope* cs = class_scope_of(cd);
+                if (cs) {
+                    if (const auto* hit = cs->find_direct(name)) {
+                        for (const Declaration* d : *hit) {
+                            if (d->kind != DeclKind::Function) continue;
+                            if (d->ast_node
+                                && !seen.insert(d->ast_node).second) continue;
+                            member_fns.push_back(d);
+                        }
+                    }
+                }
+                for (Declaration* b : cd->bases) {
+                    if (b && visited.insert(b).second) next.push_back(b);
+                }
+            }
+            level = std::move(next);
+        }
     }
     if (member_fns.empty()) return nullptr;
     std::vector<const Node*> explicit_args(args.begin() + 1, args.end());
@@ -3635,6 +3805,10 @@ void resolve_operator(SymbolTable& st,
         auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
         if (!adl.empty()) {
             functions = dedupe_by_ast_node(functions, adl);
+            // ADL can re-add a friend forward-declaration (or any free
+            // forward decl) that `filter_functions` dropped, re-tying
+            // the picker against the body-bearing definition. CB-167.
+            drop_forward_redeclarations(functions);
         }
     }
 
@@ -3673,6 +3847,7 @@ void resolve_operator(SymbolTable& st,
                                              assoc.classes);
             if (!adl.empty()) {
                 eq_fns = dedupe_by_ast_node(eq_fns, adl);
+                drop_forward_redeclarations(eq_fns);
             }
         }
         if (eq_fns.empty()) return false;

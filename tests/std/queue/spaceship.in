@@ -1,7 +1,9 @@
-// queue::operator== / operator<=> for fully-spelled
-// `queue<T, Container>` form. With the default container
-// (`std::queue<int>` shorthand) the picker doesn't dispatch the
-// free-fn templates — callers need the explicit two-arg form.
+// queue::operator== / operator<=> via the standard friend-template
+// free functions. Covers BOTH the fully-spelled `queue<T, Container>`
+// form and the default-container `std::queue<int>` shorthand —
+// CB-167 lifted the latter (the free-fn template's `queue<int,
+// deque<int>>` param now resolves despite the build_mapping
+// default-fill canonical asymmetry).
 
 #include <queue>
 #include <deque>
@@ -23,5 +25,18 @@ int main() {
     q3.push(2);
     // Lex: q1=[1,2], q3=[2] — first element decides.
     if ((q1 <=> q3) != std::strong_ordering::less) return 6;
+
+    // Default-container shorthand (CB-167): same dispatch path, but
+    // the Container arg is the defaulted `deque<int>`.
+    std::queue<int> d1;
+    d1.push(1); d1.push(2);
+    std::queue<int> d2;
+    d2.push(1); d2.push(2);
+    if (!(d1 == d2)) return 7;
+    if (d1 != d2) return 8;
+    d2.push(3);
+    if (d1 == d2) return 9;
+    if ((d1 <=> d2) != std::strong_ordering::less) return 10;
+    if ((d2 <=> d1) != std::strong_ordering::greater) return 11;
     return 0;
 }

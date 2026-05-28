@@ -510,6 +510,14 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // against the registered `W<int, vector<int>>`
             // instance. CB-120.
             mark_default_filled(*sub.tree);
+            // Record the appended arg's ROOT node directly so the
+            // strip-defaults canonicaliser (lower_type, CB-167) can
+            // recognise it even when the default isn't a TemplateId
+            // (mark_default_filled only marks TIDs). The set's existing
+            // consumers (the build_mapping skip-guard at lines 479/524)
+            // only ever query the PARENT TemplateId, so adding leaf arg
+            // nodes here is inert for them.
+            default_filled_tids().insert(sub.tree.get());
             mut_args.children.push_back(std::move(sub.tree));
             // Unnamed param — nothing to bind in the
             // SubstitutionMap, but the synthesised arg still
@@ -952,6 +960,10 @@ NodePtr synth_template_id(const Node& template_decl,
 }
 
 }  // namespace
+
+bool template_arg_is_default_filled(const Node& arg) {
+    return is_default_filled(arg);
+}
 
 const Instance* InstanceRegistry::find(std::string_view canonical_name) const {
     auto it = by_name_.find(canonical_name);

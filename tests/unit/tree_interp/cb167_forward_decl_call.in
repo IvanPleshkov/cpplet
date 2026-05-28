@@ -1,0 +1,29 @@
+// CB-167 — a free function whose forward declaration precedes its
+// definition must bind the body-bearing definition at the call site,
+// not the body-less forward `FuncDecl`. Before the fix the call could
+// bind the declaration (it is first in source order, and ADL re-added
+// it after `filter_functions` dropped it), tripping "function has no
+// body" or "call target unresolved". Covers both the non-template and
+// template forms, and an implicit-deduction call (`eq(a, b)`).
+
+template<class T> struct Box { T v; };
+
+// Non-template: forward declaration, then definition.
+int dbl(int x);
+int dbl(int x) { return x + x; }
+
+// Template: forward declaration, then definition.
+template<class T> bool eq(const Box<T>& a, const Box<T>& b);
+template<class T> bool eq(const Box<T>& a, const Box<T>& b) {
+    return a.v == b.v;
+}
+
+int main() {
+    if (dbl(21) != 42) return 1;
+
+    Box<int> a{4}, b{4}, c{9};
+    if (!eq(a, b)) return 2;   // implicit deduction T=int → definition
+    if (eq(a, c))  return 3;
+
+    return 0;
+}

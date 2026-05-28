@@ -1184,6 +1184,28 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     }
                 }
             }
+            // Strip-defaults fallback (CB-167): when the regular
+            // canonical carries a default-filled NESTED arg
+            // (`queue<int, deque<int, allocator<int>>>`) but the
+            // registry stored the instance with the bare nested form
+            // (`queue<int, deque<int>>`), the two never match. This
+            // asymmetry is a build_mapping timing artefact: the class
+            // instance is spelled while its Container default
+            // (`deque<int>`) is still bare, but the substituted
+            // free-fn-template param's copy of that arg gets its own
+            // defaults filled in before lower-type walks it. Re-spell
+            // dropping the default-filled args and retry; the result is
+            // mutation-independent and matches the registered name.
+            std::string canonical_stripped;
+            if (canonicalize_template_id_strip_filled(t, canonical_stripped)
+                && canonical_stripped != canonical
+                && canonical_stripped != canonical_with_defaults) {
+                for (const auto& cls : module_->classes) {
+                    if (cls && cls->name == canonical_stripped) {
+                        return a.struct_of(cls.get());
+                    }
+                }
+            }
             // Alias-peeled retry: when the canonical didn't
             // match, peel any NameRef/QualifiedName argument
             // through its resolver-pinned using-alias / typedef
@@ -1776,6 +1798,96 @@ bool Lowerer::spell_arg(const Node& a, std::string& out) {
     // the bare leaf name), so this wrapper is only used for ARG
     // positions reached from `canonicalize_template_id`.
     return canonical::spell(a, out);
+}
+
+bool Lowerer::spell_arg_strip_filled(const Node& a, std::string& out) {
+    // Recursive companion to `spell_arg` for the strip-defaults
+    // canonical (CB-167). For a TemplateId arg, re-spell it dropping
+    // any nested argument the instantiator default-filled, then recurse
+    // into the survivors so deeply-nested defaults (e.g. a deque inside
+    // a queue inside a stack) are stripped at every level. Any shape
+    // this can't re-spell (non-TemplateId, exotic head) falls back to
+    // the shared `canonical::spell` so the output still matches what
+    // the registry stored for that sub-arg.
+    if (a.kind == NodeKind::TemplateId && a.children.size() >= 2
+        && a.children[0] && a.children[1]
+        && a.children[1]->kind == NodeKind::TemplateArgList) {
+        const Node& head = *a.children[0];
+        if (head.kind == NodeKind::NameRef) {
+            out.append(head.text.data(), head.text.size());
+        } else if (head.kind == NodeKind::QualifiedName
+                   && !head.children.empty()
+                   && head.children.back()
+                   && head.children.back()->kind == NodeKind::NameRef) {
+            // Mirror `canonical::spell`'s QualifiedName handling: emit
+            // the full `a::b::leaf` chain so namespaced inner args
+            // (`std::allocator<int>`) key the same way they were
+            // registered.
+            for (std::size_t i = 0; i < head.children.size(); ++i) {
+                if (!head.children[i]
+                    || head.children[i]->kind != NodeKind::NameRef) {
+                    return canonical::spell(a, out);
+                }
+                if (i > 0) out += "::";
+                out.append(head.children[i]->text.data(),
+                           head.children[i]->text.size());
+            }
+        } else {
+            return canonical::spell(a, out);
+        }
+        out.push_back('<');
+        const Node& args = *a.children[1];
+        bool first = true;
+        for (const auto& arg : args.children) {
+            if (!arg) continue;
+            if (template_arg_is_default_filled(*arg)) continue;
+            if (!first) out.append(", ");
+            first = false;
+            if (!spell_arg_strip_filled(*arg, out)) return false;
+        }
+        out.push_back('>');
+        return true;
+    }
+    return canonical::spell(a, out);
+}
+
+bool Lowerer::canonicalize_template_id_strip_filled(const Node& tid,
+                                                    std::string& out) {
+    if (tid.children.size() < 2 || !tid.children[0] || !tid.children[1]) {
+        return false;
+    }
+    // Re-use the head-spelling rules from `canonicalize_template_id`
+    // (the registry buckets instances under the bare leaf name, so the
+    // top-level head stays unqualified). The TOP-LEVEL args are all
+    // kept — `spell_canonical` registers a class instance by walking
+    // the PRIMARY's full parameter list, so every top-level default is
+    // present in the registered name (`queue<int, deque<int>>` keeps
+    // the Container even though it was default-filled). Only the
+    // recursion into each arg strips: nested args sit in the AST in
+    // their bare form at outer-instance-spell time, so the registry
+    // name leaves them bare too.
+    const Node& head = *tid.children[0];
+    if (head.kind == NodeKind::NameRef) {
+        out.append(head.text.data(), head.text.size());
+    } else if (head.kind == NodeKind::QualifiedName
+               && !head.children.empty()
+               && head.children.back()
+               && head.children.back()->kind == NodeKind::NameRef) {
+        const Node& leaf = *head.children.back();
+        out.append(leaf.text.data(), leaf.text.size());
+    } else {
+        return false;
+    }
+    out.push_back('<');
+    const Node& args = *tid.children[1];
+    if (args.kind != NodeKind::TemplateArgList) return false;
+    for (std::size_t i = 0; i < args.children.size(); ++i) {
+        if (!args.children[i]) return false;
+        if (i > 0) out.append(", ");
+        if (!spell_arg_strip_filled(*args.children[i], out)) return false;
+    }
+    out.push_back('>');
+    return true;
 }
 
 const Declaration* Lowerer::resolve_class_decl(const Node& name) {
