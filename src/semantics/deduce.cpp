@@ -508,6 +508,72 @@ NodePtr infer_type(const Node& expr,
                      || fn.kind == NodeKind::FuncDecl)
                     && !fn.children.empty()) {
                     NodePtr ret = deep_copy(*fn.children[0]);
+                    // CB-160 — narrow qualification: only when the
+                    // return type is a QualifiedName whose FIRST
+                    // segment matches the function's INNERMOST
+                    // enclosing namespace name, prepend the outer
+                    // parent namespaces. Catches `chrono::year`
+                    // written inside `namespace std::chrono { }`
+                    // and rewrites it to `std::chrono::year` for
+                    // use sites outside that namespace, without
+                    // touching anything else.
+                    if (ret && ret->kind == NodeKind::QualifiedName
+                        && !ret->children.empty()
+                        && ret->children[0]
+                        && ret->children[0]->kind == NodeKind::NameRef) {
+                        std::string_view first_seg = ret->children[0]->text;
+                        const Scope* s = expr.resolved_decl->owning_scope;
+                        const Scope* inner_ns_scope = nullptr;
+                        while (s) {
+                            if (s->ast_node
+                                && s->ast_node->kind == NodeKind::NamespaceDecl) {
+                                inner_ns_scope = s;
+                                break;
+                            }
+                            s = s->parent;
+                        }
+                        if (inner_ns_scope
+                            && inner_ns_scope->ast_node
+                            && !inner_ns_scope->ast_node->children.empty()
+                            && inner_ns_scope->ast_node->children[0]
+                            && inner_ns_scope->ast_node->children[0]->kind
+                                   == NodeKind::NameRef
+                            && inner_ns_scope->ast_node->children[0]->text == first_seg) {
+                            std::vector<std::string_view> outers;
+                            const Scope* p = inner_ns_scope->parent;
+                            while (p) {
+                                if (p->ast_node
+                                    && p->ast_node->kind == NodeKind::NamespaceDecl
+                                    && !p->ast_node->children.empty()
+                                    && p->ast_node->children[0]
+                                    && p->ast_node->children[0]->kind
+                                           == NodeKind::NameRef) {
+                                    outers.push_back(
+                                        p->ast_node->children[0]->text);
+                                }
+                                p = p->parent;
+                            }
+                            if (!outers.empty()) {
+                                auto qn = std::make_unique<Node>();
+                                qn->kind = NodeKind::QualifiedName;
+                                qn->start_loc = ret->start_loc;
+                                qn->end_loc = ret->end_loc;
+                                for (auto it = outers.rbegin();
+                                     it != outers.rend(); ++it) {
+                                    auto nr = std::make_unique<Node>();
+                                    nr->kind = NodeKind::NameRef;
+                                    nr->text = *it;
+                                    nr->start_loc = ret->start_loc;
+                                    nr->end_loc = ret->end_loc;
+                                    qn->children.push_back(std::move(nr));
+                                }
+                                for (auto& c : ret->children) {
+                                    if (c) qn->children.push_back(std::move(c));
+                                }
+                                ret = std::move(qn);
+                            }
+                        }
+                    }
                     // When the callee is a function template, the
                     // raw return type still mentions the template's
                     // params (`T&&` for `std::move<T>`, etc.). Run

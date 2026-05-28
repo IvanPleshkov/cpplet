@@ -39,8 +39,8 @@ New IDs start at **CB-141**.
 | [CB-157](#cb-157--const-ref-param-binding-to-copy-ctor-field-doesnt-propagate-value) | Ctor `struct H { T y_; H(const T& y) : y_(y) {} };` — when later code calls `T::operator int()` on `h.y_`, picker trips "FieldAccess parent is not a struct value". By-value param `H(T y) : y_(y) {}` works. Affects chrono calendar ctors that take their fields by const-ref + free-fn `operator+(year, years)` and similar. Workaround applied across `<chrono>`: pass calendar types by value | medium |
 | [CB-158](#cb-158--paren-init-vs-curly-init-asymmetry-for-classes-with-multiple-ctors) | `year_month_day ymd(y, m, d)` (paren-init) trips "unsupported expression kind" while `year_month_day ymd{y, m, d}` (curly-init) works for the same class with a `(year, month, day)` ctor. Surfaces when the class has 3+ ctors. All chrono calendar tests must use curly-init | medium |
 | ~~[CB-159]~~ | ~~Conversion operator `operator T()` not dispatched implicitly.~~ **Resolved 2026-05-27** in [`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp). The VarDecl init-lowering had a class→primitive UDC fallback (CB-54) but no class→class equivalent — `Days sd = ymd;` silently copied the Ymd lvalue into `sd`'s slot, producing garbage. Fix: after the class→primitive branch, added a parallel class→class branch that looks up `operator <DstName>` on the source class (matching by name and Struct return type pointing at the destination class), then emits `Call(op, &temp)`. Skipped when src and dst are the same class. The canonical `chrono` shape `sys_days sd = ymd;` (where Ymd has `operator sys_days() const`) now dispatches. | — |
-| [CB-160](#cb-160--auto-deduces-wrong-type-for-class-method-return-value) | `auto yy = ymd.year();` deduces a type that is NOT `chrono::year` (`is_same_v` static_assert: deduced isn't int / unsigned / chrono::year). Subsequent `(int)yy` returns 0 instead of the value. Explicit `chrono::year yy = ymd.year();` works. Affects `auto` usage with value-typed class getters | medium |
-| [CB-161](#cb-161--static-template-member-fn-not-dispatched-via-class-name) | `utc_clock::to_sys<seconds>(u)` (static template member fn via class name) trips "call target unresolved". `obj.method<T>()` on an instance works. Blocks `clock_cast`, `utc_clock::to_sys`, `tai_clock::to_utc`, and clock-conversion paths in `<chrono>`. Implementations are in place — just unreachable | medium |
+| ~~[CB-160]~~ | ~~`auto` deduces wrong type for class-method return value.~~ **Resolved 2026-05-28** in [`deduce.cpp`](../../src/semantics/deduce.cpp). Root cause: in `infer_type` for `CallExpr`, when the callee's body lived inside a nested namespace (e.g. `namespace std { namespace chrono { class year_month_day { year year() const { ... } } } }`), the return-type AST was a `QualifiedName(chrono, year)` — using the **inner** namespace name as the first segment. Use-sites outside `std::chrono` (e.g. inside `std::chrono::clock_cast` template body in a different scope) saw `chrono::year` and resolved `chrono` to nothing, so `auto` clamped to the placeholder type. Fix: after deep-copying the return-type AST, when the first segment of the result matches the function's **innermost** enclosing namespace name, prepend the **outer** parent namespaces to qualify it fully (`std::chrono::year`). Bare-NameRef return types (template params) and unrelated QualifiedNames are left alone. | — |
+| ~~[CB-161]~~ | ~~Static template member fn not dispatched via class name.~~ **Resolved 2026-05-28** in [`lower_collect.cpp`](../../src/ir/lower_collect.cpp). Root cause: when collecting a function instance whose canonical name was `Cls::make<int>` (a member template instance), the recursive `collect_one_function` call lifted modifiers from the substituted `FuncDef` only — but the substitution leaves the `DeclModifierList` (carrying `static`, `constexpr`, etc.) attached to the original template declaration inside the class body, not on the instance. So `Cls::make<int>` lost its `static` qualifier and the IR added an implicit `this` parameter, shifting the call-site args by one (`Cls::make<int>(42)` bound `42` to `this`, leaving `x` uninitialised). Fix: walk the class body for a `TemplateDecl` wrapping a same-base-name `FuncDef` (possibly through a `DeclModifierList`), read its mods via `collect_mods()`, and lift `is_static`/`is_constexpr`/`is_consteval`/`is_inline`/`is_virtual` into the mods passed to the recursive call. `Cls::make<int>` and clock-conversion paths (`utc_clock::to_sys<T>`, etc.) now dispatch correctly. | — |
 | [CB-162](#cb-162--4-way-ref-qualified-template-member-overload-set-not-dispatched) | A class with 4 ref-qualified `&` / `const&` / `&&` / `const&&` template member fn overloads (the standard `optional::and_then` / `expected::transform` shape) trips "method not found" on call. A single non-qualified overload dispatches fine. Std monadic ops have to ship a single non-qualified overload as a documented spec departure (loses lvalue/rvalue selection) | medium |
 | ~~[CB-163]~~ | ~~Template fn default arg & inline enum arg dispatch fail.~~ **Resolved 2026-05-28** in [`param_list.cpp`](../../src/parser/rules/param_list.cpp) + [`deduce.cpp`](../../src/semantics/deduce.cpp). Three orthogonal causes were stacking up: **(a)** `template<class T> bool f(T, int = 0)` — the param-list rule's "bare NameRef-as-type" guard rejected the first unnamed `T` slot (added in CB-134 to protect call-arg disambiguation). Widened: accept bare NameRef when its `resolved_decl` is a `TemplateParam`, OR when the ParenGroup contains a raw `=` punctuator sibling (default-init signal — call-args never use raw `=`). **(b)** Unnamed default-arg params lowered to 2-child `ParamDecl(Type, Init)` while downstream readers expect `(Type, Name, Init)` with Init at children[2] (used by `param_count_min`'s `children.size() >= 3` check); null placeholders get tombstoned by the child-vector, so I synthesise a stub `NameRef` with empty text to occupy the name slot. **(c)** `infer_type` on unscoped-enum enumerators returned null because the Enumerator's `owning_scope` chain doesn't pass through the EnumDecl. Added an extra walk of the namespace body's AST children to find the containing EnumDecl, and now wrap the synthesised type in `QualifiedName(ns, E)` when the enum lives in a namespace so `conversion_rank` matches against the param's QualifiedName pattern. Both `f(x)` (default-arg) and `g(x, ns::X)` (inline enum literal) now dispatch correctly. | — |
 | ~~[CB-164]~~ | ~~`vector<TemplateStruct<const T>>` destructor fails.~~ **Resolved 2026-05-28** in [`resolver.cpp`](../../src/semantics/resolver.cpp). The resolver's `spell_canonical` helper had no `QualifiedType` case — fell through to `default: return false`. So any const-qualified inner template-arg (`W<const int*>`) made canonical-key construction bail and the resolver couldn't pin `resolved_decl` on `std::allocator_traits<std::allocator<W<const int*>>>::deallocate`; the call-site then emitted "call target unresolved". Fix: added the `QualifiedType` case mirroring the instantiator's spelling (`"const T"`). `std::vector<W<const int*>>::push_back(...)` now works end-to-end. Diagnostic location 152:13 in the doc was actually `deallocate` inside `~vector`, not `destroy` — the `delete[]` inside `allocator::deallocate` was downstream of the unresolved call. | — |
@@ -1133,32 +1133,68 @@ in place so the class activates the moment CB-166 lifts.
 
 ## CB-167 — Inherited `operator==` on base class bypassed for derived instance
 
-**Severity: MEDIUM.** A user-defined `operator==(const Base&) const`
-member on a base class isn't dispatched when invoked on a derived
-instance — the picker substitutes some default (often "always
-equal") result instead. The body of the user-defined `operator==`
-is never executed:
+**Severity: MEDIUM.** **Status (2026-05-28):** the original picker bug is
+gone — base-`operator==` dispatch on derived instances now works, and
+the friend-template `operator==(queue<T, Container>&, queue<T,
+Container>&)` shape also dispatches when the container is single-arg
+(`template<class T> struct deque`). What remains is a narrower
+residual: a canonical-name asymmetry when a class template's default
+template-arg references ANOTHER class template with its own defaults
+(`std::queue<T, Container = deque<T>>` where `deque<T,
+Allocator = allocator<T>>` is itself a multi-arg class template).
+
+Original symptom (now passing):
 
 ```cpp
 struct Base {
     virtual ~Base() = default;
-    bool operator==(const Base& rhs) const { return false; }  // ❌ never called
+    bool operator==(const Base& rhs) const { return false; }
 };
 struct D : Base { D() {} };
 D ga, gb;
-int main() { return (ga == gb) ? 1 : 0; }   // ❌ returns 1, not 0
+int main() { return (ga == gb) ? 1 : 0; }   // returns 0 ✓
 ```
 
-Method-call form with a different name (`ga.same(gb)`) dispatches
-correctly. Direct non-derived use (`Base ga, gb; ga == gb`) also
-works. The bypass appears only for inherited `operator==`.
+### Residual: canonical-name asymmetry for nested default-filled TIDs
 
-A related shape: friend-template `operator==(queue<T, Container>&,
-queue<T, Container>&)` on a class with a defaulted template arg
-(`std::queue<T, Container = deque<T>>`) — `queue<int> q1, q2; q1 ==
-q2` returns `true` regardless of contents. Removing the friend
-declaration and spelling out the full
-`queue<T, deque<T>>` form lets the free-fn template dispatch.
+The failing shape: `std::queue<int>` (default `Container = deque<int>`)
+with default `Allocator` for `deque`. Inside the free-fn template
+`operator==(const queue<T, Container>&, const queue<T, Container>&)`
+the param types lower with `class_def` set to `?` (null), so member
+access `a.c` fails with "member-access on non-class type". Root cause
+in [`lower_type.cpp:1158`](../../src/ir/lower_type.cpp):
+
+- `class queue<int, deque<int>>` is registered in the IR (short form,
+  via [`instantiate.cpp:1525`](../../src/semantics/instantiate.cpp)'s
+  `spell_canonical` — walks the primary's params, looks up the
+  mapping, never re-iterates the mutated AST).
+- The substituted operator== params point at the same TID(deque, <int>)
+  AST shared with class collection. But [`build_mapping`](../../src/semantics/instantiate.cpp)
+  is called again on that inner deque<int> during a later
+  `instantiate_all` root scan, and *mutates* its `TemplateArgList`
+  in-place by appending the default `allocator<int>`.
+- When `lower_type` later canonicalises the operator== param's
+  TID(queue, <int, TID(deque, <int, int>)>) the canonical comes out
+  as `"queue<int, deque<int, int>>"` (long form) but the class is
+  registered under `"queue<int, deque<int>>"` (short form) — miss.
+
+Both forms are correct canonicalisations of the same instance. The
+asymmetry comes from class-name capture happening once (and frozen
+as a string) while lookup re-walks the AST after later mutations.
+
+Fix candidates considered:
+1. Register the class under multiple aliases at materialise time —
+   wide change; the long form isn't known when the bare canonical is
+   captured.
+2. Make `build_mapping` track *which* trailing args it appended
+   (per-arg "default-filled" marker, not the current per-TID flag),
+   and teach `canonicalize_template_id` to skip them. Cleanest but
+   touches both `instantiate.cpp` and `lower_type.cpp`.
+3. Post-miss retry that strips the trailing arg of each inner TID
+   that's `is_default_filled` and re-attempts the lookup.
+
+Picker dispatch is fixed in both shapes shown in the original
+description; only the nested-default canonical mismatch above remains.
 
 ### Std-side surface
 
@@ -1168,20 +1204,20 @@ declaration and spelling out the full
   stays `throw 0` rather than silently returning the wrong answer.
 - **`std::queue::operator==` / `std::queue::operator<=>`** — work
   if both template args are spelled explicitly (`queue<T,
-  deque<T>>`); blocked for the default shorthand. Friend
-  declarations removed; member made public.
+  deque<T>>`); blocked for the default shorthand by the canonical-
+  name residual above. Friend declarations removed; member made
+  public.
 - **`std::priority_queue` comparison ops** — same shape (none
   defined currently, but would be).
 - Any container adapter or wrapper that relies on inherited /
-  friend `operator==`.
+  friend `operator==` paired with a nested-default-template arg.
 
 ### Workaround
 
 For `queue`-style adapters: drop friend, make `c` public, document
-that comparison ops need the explicit `queue<T, Container>` form.
-For inherited `operator==` on a base — no clean workaround; if
-the dispatch matters, give it a named method (`equal_to(rhs)`)
-and forward `operator==` from each derived class to it.
+that comparison ops need the explicit `queue<T, Container>` form
+(spells out both args so neither carries the default-filled
+mutation).
 
 ---
 

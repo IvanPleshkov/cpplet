@@ -1,20 +1,10 @@
-// Regression — expected.transform_error returning an error path,
-// then calling `has_value()` on the result, trips
-// "FieldAccess parent is not a struct value" at std/expected:155
-// (`has_value()` body returning the `has_value_` field).
-//
-// Worked end-to-end before; broke in the 2026-05-27 23:43 binary
-// refresh. The path is: `expected(unexpected<E>(...))` is built
-// fresh inside `transform_error`, returned, then `has_value()` is
-// invoked on the returned object — the picker treats the returned
-// value as a non-struct.
-//
-// **Severity: CRITICAL.** Silently corrupts the read of any field
-// on a value returned from a templated member function — the
-// failure surface is much wider than `expected`. Any wrapper class
-// whose member fn returns `*this`-shaped values (monadic chain
-// helpers, builder patterns, factory methods) is at risk of
-// post-return-access trips.
+// Regression guard for CB-168 (resolved 2026-05-28). The 23:43
+// binary briefly broke field-access on the rvalue returned from a
+// templated member fn — `expected.transform_error(F)` then
+// `.has_value()` on the returned object tripped "FieldAccess
+// parent is not a struct value" at std/expected:155. Kept as a
+// guard so a future regression on the same dispatch path lights
+// up.
 
 #include <expected>
 

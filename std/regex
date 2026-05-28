@@ -872,13 +872,8 @@ using wsmatch = match_results<wstring::const_iterator>;
 
 // https://en.cppreference.com/w/cpp/regex/match_results
 //
-// CB-164 partial-fix in the 2026-05-27 binary: empty
-// `vector<sub_match<const T>>` destructs cleanly, but the dtor of
-// a non-empty vector still trips "call target unresolved" at
-// `vector:152` (`deallocate(_alloc, _data, _cap)`). Storage stays
-// on a fixed-size sub_match[16] array — same cap as before. Will
-// migrate back to `vector<sub_match>` when push_back can survive
-// the dtor too.
+// CB-164 resolved 2026-05-28 — storage is back on the spec's
+// `vector<sub_match<BidirIt>>`. No more 16-capture cap.
 template<class BidirIt, class Allocator>
 class match_results {
 public:
@@ -893,8 +888,8 @@ public:
     using char_type = typename iterator_traits<BidirIt>::value_type;
     using string_type = basic_string<char_type>;
 
-    match_results() : __ready(false), __size(0) {}
-    explicit match_results(const Allocator&) : __ready(false), __size(0) {}
+    match_results() : __ready(false) {}
+    explicit match_results(const Allocator&) : __ready(false) {}
     match_results(const match_results&) = default;
     match_results(match_results&&) noexcept = default;
     ~match_results() = default;
@@ -902,20 +897,20 @@ public:
     match_results& operator=(match_results&&) noexcept = default;
 
     bool ready() const { return __ready; }
-    size_type size() const noexcept { return __size; }
-    size_type max_size() const noexcept { return 16; }
-    [[nodiscard]] bool empty() const noexcept { return __size == 0; }
+    size_type size() const noexcept { return __matches.size(); }
+    size_type max_size() const noexcept { return __matches.max_size(); }
+    [[nodiscard]] bool empty() const noexcept { return __matches.empty(); }
     difference_type length(size_type n = 0) const { return (*this)[n].length(); }
     difference_type position(size_type n = 0) const {
-        if (!__ready || n >= __size || !__matches[n].matched) return -1;
+        if (!__ready || n >= __matches.size() || !__matches[n].matched) return -1;
         return __matches[n].first - __begin;
     }
     string_type str(size_type n = 0) const { return (*this)[n].str(); }
     const_reference operator[](size_type n) const { return __matches[n]; }
     const_reference prefix() const { return __prefix; }
     const_reference suffix() const { return __suffix; }
-    const_iterator begin() const { return __matches; }
-    const_iterator end() const { return __matches + __size; }
+    const_iterator begin() const { return __matches.data(); }
+    const_iterator end() const { return __matches.data() + __matches.size(); }
     const_iterator cbegin() const { return begin(); }
     const_iterator cend() const { return end(); }
     template<class OutputIt> OutputIt format(OutputIt, const char_type*, const char_type*, regex_constants::match_flag_type = regex_constants::format_default) const { throw 0; }
@@ -923,19 +918,15 @@ public:
     allocator_type get_allocator() const { return Allocator(); }
     void swap(match_results& other) {
         bool tr = __ready; __ready = other.__ready; other.__ready = tr;
-        size_type ts = __size; __size = other.__size; other.__size = ts;
-        for (size_type i = 0; i < 16; ++i) {
-            sub_match<BidirIt> t = __matches[i]; __matches[i] = other.__matches[i]; other.__matches[i] = t;
-        }
+        __matches.swap(other.__matches);
         sub_match<BidirIt> tp = __prefix; __prefix = other.__prefix; other.__prefix = tp;
-        sub_match<BidirIt> ts2 = __suffix; __suffix = other.__suffix; other.__suffix = ts2;
+        sub_match<BidirIt> ts = __suffix; __suffix = other.__suffix; other.__suffix = ts;
         BidirIt tb = __begin; __begin = other.__begin; other.__begin = tb;
     }
 
     // Internal — populated by regex_match / regex_search.
     bool __ready;
-    size_type __size;
-    sub_match<BidirIt> __matches[16];
+    vector<sub_match<BidirIt>> __matches;
     sub_match<BidirIt> __prefix;
     sub_match<BidirIt> __suffix;
     BidirIt __begin;
@@ -954,22 +945,22 @@ void __regex_assign_results(match_results<BidirIt, Allocator>& m, BidirIt text_b
                             const vector<int>& caps, int num_groups, int prefix_len, int match_end) {
     m.__ready = true;
     m.__begin = text_begin;
-    int n = num_groups;
-    if (n > 16) n = 16;
-    m.__size = n;
-    for (int g = 0; g < n; ++g) {
+    m.__matches.clear();
+    for (int g = 0; g < num_groups; ++g) {
+        sub_match<BidirIt> sm;
         int start_slot = g * 2;
         int end_slot = g * 2 + 1;
         if (start_slot < (int)caps.size() && end_slot < (int)caps.size()
             && caps[start_slot] >= 0 && caps[end_slot] >= 0) {
-            m.__matches[g].first = text_begin + caps[start_slot];
-            m.__matches[g].second = text_begin + caps[end_slot];
-            m.__matches[g].matched = true;
+            sm.first = text_begin + caps[start_slot];
+            sm.second = text_begin + caps[end_slot];
+            sm.matched = true;
         } else {
-            m.__matches[g].first = text_end;
-            m.__matches[g].second = text_end;
-            m.__matches[g].matched = false;
+            sm.first = text_end;
+            sm.second = text_end;
+            sm.matched = false;
         }
+        m.__matches.push_back(sm);
     }
     m.__prefix.first = text_begin;
     m.__prefix.second = text_begin + prefix_len;
@@ -981,19 +972,11 @@ void __regex_assign_results(match_results<BidirIt, Allocator>& m, BidirIt text_b
 
 // --- regex_match / regex_search algorithms ---
 //
-// CB-163 affects every standard signature in this section:
-//  (a) default arguments on free fn templates don't dispatch, so the
-//      `match_flag_type = match_default` spec form must be split into
-//      two explicit overloads (with and without the flag arg).
-//  (b) inline enum literals (`regex_constants::match_default`) don't
-//      bind to a `match_flag_type` template fn parameter, so the
-//      3-arg form is only reachable via a pre-bound flag variable
-//      or `static_cast<match_flag_type>(0)`.
-//
-// Per project rules we keep the spec-declared `match_flag_type` param
-// on the 3-arg forms (don't change the enum to an `unsigned` typedef
-// just to route around the picker bug). The 2-arg forms provide the
-// common no-flag usage that everyone actually writes.
+// CB-163 partial-fix in 2026-05-28: default `int` args on free
+// fn templates dispatch, but default `enum` args (the spec's
+// `match_flag_type = match_default` form) still trip the
+// picker. Stays split into 2-arg / 3-arg overloads until the
+// enum-default case lifts.
 
 // https://en.cppreference.com/w/cpp/regex/regex_match
 template<class CharT, class Traits>
@@ -1011,15 +994,8 @@ bool regex_match(const CharT* p, const basic_regex<CharT, Traits>& re) {
     vector<int> caps;
     return __regex_impl::__match_at(re.__compiled(), p, 0, tlen, caps, true);
 }
-// Populate cmatch from captures. Non-template so the templated-
-// destructor issue (CB-164) on sub_match<const char*> stays at file
-// scope rather than from inside a template fn body.
-// Thin shim — the cmatch fill path used to bypass the generic
-// helper because vector<sub_match<const char*>> failed to
-// instantiate (CB-164). With CB-164 resolved the generic
-// `__regex_assign_results` handles cmatch the same way; keeping
-// the named entry point so existing call sites and the
-// regex_iterator helper don't need to change.
+// Thin shim — kept so the regex_iterator helper has a named
+// entry point.
 inline void __regex_fill_cmatch(cmatch& m, const char* p, int tlen,
                                 const vector<int>& caps, int num_groups,
                                 int prefix_len, int match_end) {
@@ -1035,7 +1011,7 @@ bool regex_match(const CharT* p, match_results<const CharT*, Alloc>& m,
     vector<int> caps;
     bool ok = __regex_impl::__match_at(re.__compiled(), p, 0, tlen, caps, true);
     if (!ok) {
-        m.__ready = false; m.__size = 0; return false;
+        m.__ready = false; m.__matches.clear(); return false;
     }
     int match_end = (caps.size() > 1) ? caps[1] : tlen;
     __regex_fill_cmatch(m, p, tlen, caps, re.__compiled().num_groups, 0, match_end);
@@ -1049,7 +1025,7 @@ bool regex_match(const CharT* p, match_results<const CharT*, Alloc>& m,
     vector<int> caps;
     bool ok = __regex_impl::__match_at(re.__compiled(), p, 0, tlen, caps, true);
     if (!ok) {
-        m.__ready = false; m.__size = 0; return false;
+        m.__ready = false; m.__matches.clear(); return false;
     }
     int match_end = (caps.size() > 1) ? caps[1] : tlen;
     __regex_fill_cmatch(m, p, tlen, caps, re.__compiled().num_groups, 0, match_end);
@@ -1078,7 +1054,7 @@ bool regex_match(BidirIt first, BidirIt last, match_results<BidirIt, Allocator>&
     for (BidirIt it = first; it != last; ++it) buf.push_back(*it);
     vector<int> caps;
     if (!__regex_impl::__match_at(re.__compiled(), buf.c_str(), 0, (int)buf.size(), caps, true)) {
-        m.__ready = false; m.__size = 0; return false;
+        m.__ready = false; m.__matches.clear(); return false;
     }
     int match_end = (caps.size() > 1) ? caps[1] : (int)buf.size();
     __regex_assign_results(m, first, last, caps, re.__compiled().num_groups, 0, match_end);
@@ -1091,7 +1067,7 @@ bool regex_match(BidirIt first, BidirIt last, match_results<BidirIt, Allocator>&
     for (BidirIt it = first; it != last; ++it) buf.push_back(*it);
     vector<int> caps;
     if (!__regex_impl::__match_at(re.__compiled(), buf.c_str(), 0, (int)buf.size(), caps, true)) {
-        m.__ready = false; m.__size = 0; return false;
+        m.__ready = false; m.__matches.clear(); return false;
     }
     int match_end = (caps.size() > 1) ? caps[1] : (int)buf.size();
     __regex_assign_results(m, first, last, caps, re.__compiled().num_groups, 0, match_end);
@@ -1121,7 +1097,7 @@ bool regex_search(const CharT* p, match_results<const CharT*, Alloc>& m,
     vector<int> caps;
     int start = -1;
     if (!__regex_impl::__search(re.__compiled(), p, tlen, start, caps)) {
-        m.__ready = false; m.__size = 0; return false;
+        m.__ready = false; m.__matches.clear(); return false;
     }
     int match_end = (caps.size() > 1) ? caps[1] : start;
     __regex_fill_cmatch(m, p, tlen, caps, re.__compiled().num_groups, start, match_end);
@@ -1135,7 +1111,7 @@ bool regex_search(const CharT* p, match_results<const CharT*, Alloc>& m,
     vector<int> caps;
     int start = -1;
     if (!__regex_impl::__search(re.__compiled(), p, tlen, start, caps)) {
-        m.__ready = false; m.__size = 0; return false;
+        m.__ready = false; m.__matches.clear(); return false;
     }
     int match_end = (caps.size() > 1) ? caps[1] : start;
     __regex_fill_cmatch(m, p, tlen, caps, re.__compiled().num_groups, start, match_end);
@@ -1167,7 +1143,7 @@ bool regex_search(BidirIt first, BidirIt last, match_results<BidirIt, Allocator>
     vector<int> caps;
     int start = -1;
     if (!__regex_impl::__search(re.__compiled(), buf.c_str(), (int)buf.size(), start, caps)) {
-        m.__ready = false; m.__size = 0; return false;
+        m.__ready = false; m.__matches.clear(); return false;
     }
     int match_end = (caps.size() > 1) ? caps[1] : start;
     __regex_assign_results(m, first, last, caps, re.__compiled().num_groups, start, match_end);
@@ -1181,7 +1157,7 @@ bool regex_search(BidirIt first, BidirIt last, match_results<BidirIt, Allocator>
     vector<int> caps;
     int start = -1;
     if (!__regex_impl::__search(re.__compiled(), buf.c_str(), (int)buf.size(), start, caps)) {
-        m.__ready = false; m.__size = 0; return false;
+        m.__ready = false; m.__matches.clear(); return false;
     }
     int match_end = (caps.size() > 1) ? caps[1] : start;
     __regex_assign_results(m, first, last, caps, re.__compiled().num_groups, start, match_end);

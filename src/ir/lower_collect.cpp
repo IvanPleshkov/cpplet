@@ -613,6 +613,77 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             }
             if (mclass) {
                 const_cast<Node&>(name_n).text = method_part;
+                // CB-161 — when this instance came from a member
+                // template, the modifier list (`static`, `constexpr`,
+                // etc.) lives on the original template declaration
+                // inside the class body, not on the substituted
+                // FuncDef. Walk the class body for a TemplateDecl
+                // wrapping a same-named method and lift its mods so
+                // the instance's `static`-ness survives. Without
+                // this, `Cls::make<T>` declared `static` ends up
+                // with an implicit `this` param and call-side args
+                // shift by one.
+                if (mclass->ast_back) {
+                    std::string_view base_name = method_part;
+                    auto lt = base_name.find('<');
+                    if (lt != std::string_view::npos) {
+                        base_name = base_name.substr(0, lt);
+                    }
+                    const Node* class_body = nullptr;
+                    for (const auto& bc : mclass->ast_back->children) {
+                        if (bc && bc->kind == NodeKind::ClassBody) {
+                            class_body = bc.get(); break;
+                        }
+                    }
+                    auto wrapped_name = [](const Node& fn) -> std::string_view {
+                        if ((fn.kind == NodeKind::FuncDef
+                              || fn.kind == NodeKind::FuncDecl)
+                            && fn.children.size() >= 2
+                            && fn.children[1]
+                            && fn.children[1]->kind == NodeKind::NameRef) {
+                            return fn.children[1]->text;
+                        }
+                        return {};
+                    };
+                    if (class_body) {
+                        for (const auto& mc : class_body->children) {
+                            if (!mc || mc->kind != NodeKind::TemplateDecl) continue;
+                            // TemplateDecl wraps FuncDef or
+                            // DeclModifierList(FuncDef).
+                            const Node* w = nullptr;
+                            DeclMods tpl_mods{};
+                            for (const auto& tc : mc->children) {
+                                if (!tc) continue;
+                                if (tc->kind == NodeKind::FuncDef
+                                    || tc->kind == NodeKind::FuncDecl) {
+                                    w = tc.get(); break;
+                                }
+                                if (tc->kind == NodeKind::DeclModifierList) {
+                                    tpl_mods = collect_mods(*tc);
+                                    if (const Node* iw = wrapped_decl(*tc)) {
+                                        if (iw->kind == NodeKind::FuncDef
+                                            || iw->kind == NodeKind::FuncDecl) {
+                                            w = iw;
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                            if (w && wrapped_name(*w) == base_name) {
+                                // Found the source template. Lift
+                                // static / constexpr / inline /
+                                // virtual / consteval so the instance
+                                // matches the user's declared spec.
+                                if (!mods.is_static)    mods.is_static    = tpl_mods.is_static;
+                                if (!mods.is_constexpr) mods.is_constexpr = tpl_mods.is_constexpr;
+                                if (!mods.is_consteval) mods.is_consteval = tpl_mods.is_consteval;
+                                if (!mods.is_inline)    mods.is_inline    = tpl_mods.is_inline;
+                                if (!mods.is_virtual)   mods.is_virtual   = tpl_mods.is_virtual;
+                                break;
+                            }
+                        }
+                    }
+                }
                 collect_one_function(fn_ast, mclass, mods);
                 return;
             }
