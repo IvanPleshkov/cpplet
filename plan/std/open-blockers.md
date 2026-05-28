@@ -968,18 +968,17 @@ work on non-const lvalue/rvalue receivers — the typical
 
 Golden: `tests/unit/tree_interp/cb162_ref_qualified_overloads.in`.
 
-### Adjacent limitations (separate, pre-existing — NOT ref-qualifier bugs)
+### Adjacent issues found & resolved
 
-- A **const receiver calling a template member** fails to resolve
-  regardless of ref-qualifiers — `resolve_member_call` doesn't strip
-  the const-qualified receiver type when extracting the class path
-  (`cs.tmpl_method(x)` → "method not found" even with no
-  ref-qualifier). Independent bug.
-- Two instances of the **same member-template specialization
-  differing only by cv / ref-qualifier** collide: the instance
-  mangled name doesn't encode cv/ref-qualifier, so e.g. calling the
-  same `bar<int>` on both an lvalue (`&`) and an rvalue (`&&`) in one
-  TU reuses the first instance. Distinct callable types don't collide.
+- **[CB-173]** — a const receiver calling a template member failed to
+  resolve (const-qualified receiver type wasn't stripped in
+  `resolve_member_call`). Fixed.
+- **[CB-174]** — a const-rvalue receiver mis-picked `&&` over
+  `const&&` (value-category const-detection didn't inspect a call's
+  return type). Fixed; all four value categories now dispatch. The
+  suspected member-template instance-mangling collision was
+  investigated under CB-174 and found to be a symptom of CB-173 (not
+  a real bug — instances coexist keyed by AST node).
 
 ---
 
@@ -1582,3 +1581,63 @@ and matched element-wise, so it ran
   already done).
 
 Golden: `tests/unit/tree_interp/cb172_variadic_partial_spec_method.in`.
+
+---
+
+## CB-173 — `const`-qualified receiver + template member call not resolved ✅ RESOLVED 2026-05-28
+
+**Status: RESOLVED.** A `const` receiver calling a *template* member
+function failed to resolve ("method not found"), independent of any
+ref-qualifier — surfaced while validating CB-162.
+
+```cpp
+struct S { template<class F> int read(F m) const { return m; } };
+const S cs;
+cs.read(3L);   // was "method not found"
+```
+
+### Root cause & fix
+
+`resolve_member_call` ([`overload.cpp`](../../src/semantics/overload.cpp))
+infers the receiver type as `QualifiedType(const, S)`, but its
+class-path extraction only handled `NameRef` / `QualifiedName` /
+`TemplateId` — the `const` wrapper left the path empty and no
+instance was materialised. Non-template const-member calls happened
+to work via the IR-layer `find_method` fallback; template members
+need the semantic resolution. Fix: a `strip_cv_ref` helper peels
+cv-qualifiers / references off the receiver type before extracting
+the class path (also covers a `const T*` arrow receiver after the
+pointer strip).
+
+Golden: `tests/unit/tree_interp/cb173_const_receiver_template_member.in`.
+
+---
+
+## CB-174 — Value category of a call-result receiver for ref-qualified dispatch ✅ RESOLVED 2026-05-28
+
+**Status: RESOLVED.** Completing the CB-162 value-category model: a
+`const`-rvalue receiver (a prvalue from a `const T`-returning
+function) mis-selected the non-const `&&` overload instead of
+`const&&`, because the value-category const classifier only
+recognised `const`-declared variables — not a call whose *return
+type* is const-qualified.
+
+### Fix
+
+`ast_receiver_is_const` ([`lower_operators.cpp`](../../src/ir/lower_operators.cpp))
+and `member_receiver_is_const`
+([`overload.cpp`](../../src/semantics/overload.cpp)) now treat a
+`CallExpr` result as `const` iff the callee's return type is
+`const`-qualified. With this, all four value categories dispatch to
+their matching ref-qualified overload (lvalue → `&`, const-lvalue →
+`const&`, rvalue → `&&`, const-rvalue → `const&&`).
+
+The separately-suspected **member-template instance mangling
+collision** (two instances of the same specialization differing only
+by cv/ref-qualifier) was investigated here and found to be a
+*symptom of CB-173*, not a real bug: once the const receiver
+resolves, instances differing by cv/ref coexist (keyed by AST node)
+and `find_method` selects among them correctly — verified with one
+callable type exercised across every value category.
+
+Golden: `tests/unit/tree_interp/cb174_const_rvalue_ref_qualifier.in`.

@@ -851,6 +851,27 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
                 }
             }
             return false;
+        case NodeKind::CallExpr: {
+            // A call's result is const iff the callee's return type is
+            // `const`-qualified. Lets a `const T f()` prvalue receiver
+            // pick the `const&&` ref-qualified overload. CB-162 edge.
+            if (expr.children.empty() || !expr.children[0]) return false;
+            const Node& callee = *expr.children[0];
+            const Declaration* fd = nullptr;
+            if (callee.kind == NodeKind::NameRef) {
+                fd = callee.resolved_decl;
+            } else if (callee.kind == NodeKind::MemberAccess
+                       && callee.children.size() >= 2 && callee.children[1]) {
+                fd = callee.children[1]->resolved_decl;
+            }
+            if (fd && fd->ast_node && !fd->ast_node->children.empty()
+                && fd->ast_node->children[0]) {
+                const Node* rt = fd->ast_node->children[0].get();
+                return rt->kind == NodeKind::QualifiedType
+                    && rt->keyword_id == KeywordId::Const;
+            }
+            return false;
+        }
         default:
             return false;
     }

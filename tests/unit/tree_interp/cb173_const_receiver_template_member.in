@@ -1,0 +1,29 @@
+// CB-173 — a `const`-qualified receiver calling a *template* member
+// function failed to resolve ("method not found"), independent of any
+// ref-qualifier. `resolve_member_call` inferred the receiver type as
+// `QualifiedType(const, S)` and its class-path extraction only
+// handled NameRef / QualifiedName / TemplateId, so the const wrapper
+// left the path empty and no instance was materialised. Non-template
+// const-member calls happened to work via the IR-layer `find_method`
+// fallback; template members need the semantic resolution.
+//
+// Fix ([overload.cpp] strip_cv_ref): peel cv-qualifiers / references
+// off the receiver type before extracting the class path.
+
+struct S {
+    int v_;
+    S() : v_(7) {}
+    template<class F> int read(F mul) const { return v_ * mul; }
+};
+
+int main() {
+    const S cs;
+    long m = 3;
+    if (cs.read(m) != 21) return 1;   // const receiver + template member
+
+    // non-const receiver still works (regression guard).
+    S s;
+    if (s.read(2) != 14) return 2;
+
+    return 0;
+}

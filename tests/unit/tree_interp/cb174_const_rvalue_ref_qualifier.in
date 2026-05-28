@@ -1,0 +1,40 @@
+// CB-174 — completing value-category dispatch for ref-qualified
+// overloads: a `const`-rvalue receiver (a prvalue returned by a
+// `const T`-returning function) mis-selected the non-const `&&`
+// overload instead of `const&&`, because the value-category const
+// classifier only recognised `const`-declared variables, not a call
+// whose return type is const-qualified.
+//
+// Fix ([lower_operators.cpp] ast_receiver_is_const + [overload.cpp]
+// member_receiver_is_const): a call's result is const iff the
+// callee's return type is `const`-qualified. With this, all four
+// value categories dispatch to their matching ref-qualified overload.
+//
+// (The separately-suspected "member-template instance mangling
+// collision" was investigated and found to be a symptom of CB-173;
+// after that fix, instances differing only by cv/ref-qualifier
+// coexist and dispatch correctly — exercised below with one callable
+// type across every category.)
+
+struct S {
+    template<class F> int foo(F) & { return 1; }
+    template<class F> int foo(F) const& { return 2; }
+    template<class F> int foo(F) && { return 3; }
+    template<class F> int foo(F) const&& { return 4; }
+};
+
+S make() { return S(); }
+const S cmake() { return S(); }
+
+int main() {
+    S s;
+    const S cs;
+    int f = 0;                          // SAME callable type for all four
+
+    if (s.foo(f) != 1) return 1;        // lvalue, non-const → &
+    if (cs.foo(f) != 2) return 2;       // lvalue, const     → const&
+    if (make().foo(f) != 3) return 3;   // rvalue, non-const → &&
+    if (cmake().foo(f) != 4) return 4;  // rvalue, const     → const&&
+
+    return 0;
+}

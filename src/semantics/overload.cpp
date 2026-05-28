@@ -3042,6 +3042,28 @@ const Node& strip_pointer(const Node& t) {
     return t;
 }
 
+// Peel cv-qualifiers and references off a type-shape node to reach
+// the underlying class name / TemplateId. A `const`-qualified
+// receiver lowers its type to `QualifiedType(const, …)`; without
+// peeling, member-call resolution couldn't extract the class path
+// for `cs.method(args)` on a const object and reported "method not
+// found" — most visibly for *template* members, whose dispatch
+// depends on this semantic resolution (non-template members fall
+// back to IR-layer `find_method`). CB-173.
+const Node& strip_cv_ref(const Node& t) {
+    const Node* n = &t;
+    for (int i = 0; i < 4; ++i) {
+        if ((n->kind == NodeKind::QualifiedType
+              || n->kind == NodeKind::ReferenceType)
+            && !n->children.empty() && n->children[0]) {
+            n = n->children[0].get();
+        } else {
+            break;
+        }
+    }
+    return *n;
+}
+
 // Method ref-qualifier from the FuncDef's punct_id (recorded by the
 // parser): Amp = `&`, LogicalAnd = `&&`, else none. CB-162.
 enum class MemberRefQual { None, Lvalue, Rvalue };
@@ -3096,6 +3118,25 @@ bool member_receiver_is_const(const Node& e) {
             }
             return ty && ty->kind == NodeKind::QualifiedType
                 && ty->keyword_id == KeywordId::Const;
+        }
+    }
+    // A call's result is const iff the callee's return type is const-
+    // qualified (`const T f()` prvalue receiver → `const&&`). CB-162 edge.
+    if (e.kind == NodeKind::CallExpr && !e.children.empty()
+        && e.children[0]) {
+        const Node& callee = *e.children[0];
+        const Declaration* fd = nullptr;
+        if (callee.kind == NodeKind::NameRef) {
+            fd = callee.resolved_decl;
+        } else if (callee.kind == NodeKind::MemberAccess
+                   && callee.children.size() >= 2 && callee.children[1]) {
+            fd = callee.children[1]->resolved_decl;
+        }
+        if (fd && fd->ast_node && !fd->ast_node->children.empty()
+            && fd->ast_node->children[0]) {
+            const Node* rt = fd->ast_node->children[0].get();
+            return rt->kind == NodeKind::QualifiedType
+                && rt->keyword_id == KeywordId::Const;
         }
     }
     return false;
@@ -3185,9 +3226,12 @@ void resolve_member_call(SymbolTable& st,
     if (!recv_type) return;
 
     // `->` follows a pointer first; strip the outermost PointerType.
-    const Node& base = (member_access.punct_id == PunctuatorId::Arrow)
-                        ? strip_pointer(*recv_type)
-                        : *recv_type;
+    // Then peel cv-qualifiers / references so a `const` (or ref)
+    // receiver still resolves to its class. CB-173.
+    const Node& base = strip_cv_ref(
+        (member_access.punct_id == PunctuatorId::Arrow)
+            ? strip_pointer(*recv_type)
+            : *recv_type);
     // Extract the lookup path. For a `vector<int>` receiver the
     // recv_type is a `TemplateId` whose head names the primary
     // template — possibly qualified (`std::vector`). For a `NameRef`

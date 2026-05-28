@@ -116,9 +116,9 @@
       (VarDecl
         (BuiltinType int)
         (NameRef r)
-        (CallExpr
+        (CallExpr -> build@20:5
           (MemberAccess .
-            (CallExpr
+            (CallExpr -> with_y@19:5
               (MemberAccess .
                 (CallExpr -> with_x@18:5
                   (MemberAccess .
@@ -126,10 +126,10 @@
                     (NameRef with_x -> with_x@18:5))
                   (ArgList
                     (IntegerLit 5)))
-                (NameRef with_y))
+                (NameRef with_y -> with_y@19:5))
               (ArgList
                 (IntegerLit 10)))
-            (NameRef build))
+            (NameRef build -> build@20:5))
           (ArgList)))
       (ReturnStmt
         (BinaryOp +
