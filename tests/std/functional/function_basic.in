@@ -1,0 +1,68 @@
+// std::function<R(Args...)> — type-erased callable. Unblocked by
+// CB-142 (variadic fn-typed-param call), CB-149/CB-170 (templated
+// new in ctor body) and CB-169 (templated ctor on variadic partial
+// spec). Heap payload + virtual call + clone-on-copy.
+
+#include <functional>
+
+int dbl(int x) { return x * 2; }
+int add(int a, int b) { return a + b; }
+int nullary() { return 99; }
+
+int main() {
+    // Free function pointer.
+    std::function<int(int)> f = dbl;
+    if (!f) return 1;
+    if (f(21) != 42) return 2;
+
+    // Two-arg.
+    std::function<int(int, int)> g = add;
+    if (g(3, 4) != 7) return 3;
+
+    // Zero-arg.
+    std::function<int()> h = nullary;
+    if (h() != 99) return 4;
+
+    // Lambda (captureless).
+    std::function<int(int)> lam = [](int x) { return x + 100; };
+    if (lam(1) != 101) return 5;
+
+    // Capturing lambda.
+    int base = 1000;
+    std::function<int(int)> cap = [base](int x) { return base + x; };
+    if (cap(23) != 1023) return 6;
+
+    // Default-constructed is empty.
+    std::function<int(int)> empty;
+    if (empty) return 7;
+
+    // Copy clones the payload.
+    std::function<int(int)> f2 = f;
+    if (f2(10) != 20) return 8;
+    if (f(10) != 20) return 9;  // original still valid
+
+    // Assign nullptr clears.
+    f = nullptr;
+    if (f) return 10;
+    if (f == nullptr ? 0 : 1) return 11;
+
+    // Reassign a different callable.
+    std::function<int(int)> r = dbl;
+    r = [](int x) { return x - 5; };
+    if (r(20) != 15) return 12;
+
+    // Move.
+    std::function<int(int)> m = dbl;
+    std::function<int(int)> m2 = static_cast<std::function<int(int)>&&>(m);
+    if (m2(7) != 14) return 13;
+    if (m) return 14;  // moved-from is empty
+
+    // swap.
+    std::function<int(int)> a = [](int x) { return x + 1; };
+    std::function<int(int)> b = [](int x) { return x + 2; };
+    a.swap(b);
+    if (a(10) != 12) return 15;
+    if (b(10) != 11) return 16;
+
+    return 0;
+}

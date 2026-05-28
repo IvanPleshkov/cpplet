@@ -16,66 +16,125 @@ public:
     const char* what() const noexcept override { return "bad_any_cast"; }
 };
 
+// Type-erased payload backing std::any. Holder template lives at
+// namespace scope (nested template classes don't lower inside a
+// `new Holder<T>(...)` expr). Per-T identity via the address of the
+// per-T `__any_tag<T>::run` static fn (CB-145 stable per-T tag).
+class __any_base {
+public:
+    virtual ~__any_base() = default;
+    virtual const void* __tag() const noexcept = 0;
+    virtual __any_base* __clone() const = 0;
+};
+template<class T> struct __any_tag { static void run() {} };
+template<class T> class __any_holder : public __any_base {
+public:
+    T val;
+    __any_holder(const T& v) : val(v) {}
+    const void* __tag() const noexcept override {
+        return reinterpret_cast<const void*>(&__any_tag<T>::run);
+    }
+    __any_base* __clone() const override { return new __any_holder<T>(val); }
+};
+
 // https://en.cppreference.com/w/cpp/utility/any
 //
-// cpplet V1 layout: typeinfo / void-pointer-with-vtable storage
-// isn't wired up yet, so this is a narrow has-value tracker —
-// the engaged-state flag lights up under any user ctor and
-// observable `has_value()` / `reset()` work end-to-end. Actual
-// type-erased payload + `any_cast` ship once `type_info` and
-// generic typed slots land. Same shape as `std::any` from the
-// outside; the difference is invisible until the user calls
-// `any_cast`, which still routes through `throw 0`.
+// Full type-erased layout unblocked by CB-149/CB-170 (templated
+// `new __any_holder<T>` inside the templated ctor body) and CB-145
+// (stable per-T tag). Payload on `__any_holder<T>` derived from
+// `__any_base`; `any_cast<T>` checks the per-T tag before
+// unpacking. `type()` stays `throw 0` (no runtime RTTI table).
 class any {
-    bool engaged_;
+    __any_base* p_;
 public:
-    constexpr any() noexcept : engaged_(false) {}
-    any(const any& other) : engaged_(other.engaged_) {}
-    any(any&& other) noexcept : engaged_(other.engaged_) { other.engaged_ = false; }
-    template<class T> any(T&&) : engaged_(true) {}
-    template<class T, class... Args> explicit any(in_place_type_t<T>, Args&&...) : engaged_(true) {}
-    template<class T, class U, class... Args> explicit any(in_place_type_t<T>, initializer_list<U>, Args&&...) : engaged_(true) {}
-    ~any() {}
+    constexpr any() noexcept : p_(nullptr) {}
+    any(const any& other) : p_(other.p_ ? other.p_->__clone() : nullptr) {}
+    any(any&& other) noexcept : p_(other.p_) { other.p_ = nullptr; }
+    template<class T> any(T v) : p_(new __any_holder<T>(v)) {}
+    template<class T, class... Args> explicit any(in_place_type_t<T>, Args&&... args)
+        : p_(new __any_holder<T>(T(static_cast<Args&&>(args)...))) {}
+    template<class T, class U, class... Args> explicit any(in_place_type_t<T>, initializer_list<U> il, Args&&... args)
+        : p_(new __any_holder<T>(T(il, static_cast<Args&&>(args)...))) {}
+    ~any() { delete p_; }
 
     // https://en.cppreference.com/w/cpp/utility/any/operator%3D
-    any& operator=(const any& rhs) { engaged_ = rhs.engaged_; return *this; }
-    any& operator=(any&& rhs) noexcept { engaged_ = rhs.engaged_; rhs.engaged_ = false; return *this; }
-    template<class T> any& operator=(T&&) { engaged_ = true; return *this; }
+    any& operator=(const any& rhs) {
+        if (this != &rhs) { delete p_; p_ = rhs.p_ ? rhs.p_->__clone() : nullptr; }
+        return *this;
+    }
+    any& operator=(any&& rhs) noexcept {
+        if (this != &rhs) { delete p_; p_ = rhs.p_; rhs.p_ = nullptr; }
+        return *this;
+    }
+    template<class T> any& operator=(T v) {
+        delete p_; p_ = new __any_holder<T>(v); return *this;
+    }
 
     // https://en.cppreference.com/w/cpp/utility/any/emplace
-    template<class T, class... Args> decay_t<T>& emplace(Args&&...) { throw 0; }
-    template<class T, class U, class... Args> decay_t<T>& emplace(initializer_list<U>, Args&&...) { throw 0; }
+    template<class T, class... Args> decay_t<T>& emplace(Args&&... args) {
+        delete p_;
+        auto* h = new __any_holder<T>(T(static_cast<Args&&>(args)...));
+        p_ = h;
+        return h->val;
+    }
+    template<class T, class U, class... Args> decay_t<T>& emplace(initializer_list<U> il, Args&&... args) {
+        delete p_;
+        auto* h = new __any_holder<T>(T(il, static_cast<Args&&>(args)...));
+        p_ = h;
+        return h->val;
+    }
     // https://en.cppreference.com/w/cpp/utility/any/reset
-    void reset() noexcept { engaged_ = false; }
+    void reset() noexcept { delete p_; p_ = nullptr; }
     // https://en.cppreference.com/w/cpp/utility/any/swap
-    void swap(any& other) noexcept { bool t = engaged_; engaged_ = other.engaged_; other.engaged_ = t; }
+    void swap(any& other) noexcept { __any_base* t = p_; p_ = other.p_; other.p_ = t; }
 
     // https://en.cppreference.com/w/cpp/utility/any/has_value
-    bool has_value() const noexcept { return engaged_; }
+    bool has_value() const noexcept { return p_ != nullptr; }
     // https://en.cppreference.com/w/cpp/utility/any/type
     const type_info& type() const noexcept { throw 0; }
 
-public:
-    template<class T> friend T any_cast(const any& operand);
-    template<class T> friend T any_cast(any& operand);
-    template<class T> friend T any_cast(any&& operand);
-    template<class T> friend const T* any_cast(const any* operand) noexcept;
-    template<class T> friend T* any_cast(any* operand) noexcept;
+    // Internal — free-fn any_cast reads the tag and unpacks.
+    __any_base* __ptr() const noexcept { return p_; }
 };
 
 inline void swap(any& x, any& y) noexcept { x.swap(y); }
 
 // https://en.cppreference.com/w/cpp/utility/any/make_any
 template<class T, class... Args>
-any make_any(Args&&... args) { throw 0; }
+any make_any(Args&&... args) { return any(in_place_type<T>, static_cast<Args&&>(args)...); }
 template<class T, class U, class... Args>
-any make_any(initializer_list<U> il, Args&&... args) { throw 0; }
+any make_any(initializer_list<U> il, Args&&... args) { return any(in_place_type<T>, il, static_cast<Args&&>(args)...); }
 
 // https://en.cppreference.com/w/cpp/utility/any/any_cast
-template<class T> T any_cast(const any& operand) { throw 0; }
-template<class T> T any_cast(any& operand) { throw 0; }
-template<class T> T any_cast(any&& operand) { throw 0; }
-template<class T> const T* any_cast(const any* operand) noexcept { throw 0; }
-template<class T> T* any_cast(any* operand) noexcept { throw 0; }
+//
+// Type-checked via the per-T tag. Pointer variants return nullptr
+// on mismatch; value variants throw bad_any_cast.
+template<class T> const T* any_cast(const any* operand) noexcept {
+    if (!operand || !operand->__ptr()) return nullptr;
+    const void* want = reinterpret_cast<const void*>(&__any_tag<T>::run);
+    if (operand->__ptr()->__tag() != want) return nullptr;
+    return &static_cast<const __any_holder<T>*>(operand->__ptr())->val;
+}
+template<class T> T* any_cast(any* operand) noexcept {
+    if (!operand || !operand->__ptr()) return nullptr;
+    const void* want = reinterpret_cast<const void*>(&__any_tag<T>::run);
+    if (operand->__ptr()->__tag() != want) return nullptr;
+    return &static_cast<__any_holder<T>*>(operand->__ptr())->val;
+}
+template<class T> T any_cast(const any& operand) {
+    const T* p = any_cast<T>(&operand);
+    if (!p) throw bad_any_cast();
+    return *p;
+}
+template<class T> T any_cast(any& operand) {
+    T* p = any_cast<T>(&operand);
+    if (!p) throw bad_any_cast();
+    return *p;
+}
+template<class T> T any_cast(any&& operand) {
+    T* p = any_cast<T>(&operand);
+    if (!p) throw bad_any_cast();
+    return static_cast<T&&>(*p);
+}
 
 }  // namespace std

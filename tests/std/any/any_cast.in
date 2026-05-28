@@ -1,0 +1,69 @@
+// std::any with real type-erased payload + type-checked any_cast.
+// Unblocked by CB-149/CB-170 (templated `new __any_holder<T>` in
+// the templated ctor body) and CB-145 (stable per-T tag). type()
+// stays unimplemented (no RTTI table).
+
+#include <any>
+
+int main() {
+    // Default-constructed: empty.
+    std::any a;
+    if (a.has_value()) return 1;
+
+    // Engaged with int.
+    std::any b(42);
+    if (!b.has_value()) return 2;
+
+    // Pointer any_cast: correct type.
+    int* pi = std::any_cast<int>(&b);
+    if (!pi || *pi != 42) return 3;
+
+    // Pointer any_cast: wrong type → nullptr.
+    if (std::any_cast<double>(&b) != nullptr) return 4;
+
+    // Value any_cast: correct type.
+    if (std::any_cast<int>(b) != 42) return 5;
+
+    // Different T in another any.
+    std::any c(3.14);
+    double* pd = std::any_cast<double>(&c);
+    if (!pd) return 6;
+    if ((int)(*pd * 100) != 314) return 7;
+
+    // reset clears.
+    b.reset();
+    if (b.has_value()) return 8;
+
+    // Copy clones the payload independently.
+    std::any d(7);
+    std::any e = d;
+    int* pe = std::any_cast<int>(&e);
+    if (!pe || *pe != 7) return 9;
+    int* pdd = std::any_cast<int>(&d);
+    if (!pdd || *pdd != 7) return 10;  // original intact
+
+    // make_any.
+    std::any f = std::make_any<int>(55);
+    if (std::any_cast<int>(f) != 55) return 11;
+
+    // Reassign a different type.
+    std::any g(1);
+    g = 2.5;
+    if (std::any_cast<int>(&g) != nullptr) return 12;  // no longer int
+    double* pg = std::any_cast<double>(&g);
+    if (!pg || (int)(*pg * 10) != 25) return 13;
+
+    // emplace.
+    std::any h;
+    h.emplace<int>(88);
+    if (std::any_cast<int>(h) != 88) return 14;
+
+    // bad_any_cast on value mismatch.
+    std::any w(10);
+    bool threw = false;
+    try { (void)std::any_cast<double>(w); }
+    catch (const std::bad_any_cast&) { threw = true; }
+    if (!threw) return 15;
+
+    return 0;
+}
