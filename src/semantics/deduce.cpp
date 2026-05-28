@@ -1925,15 +1925,70 @@ bool deduce_pattern(const Node& pattern,
         && arg.kind == NodeKind::FunctionType
         && pattern.children.size() >= 2 && arg.children.size() >= 2) {
         if (!deduce_pattern(*pattern.children[0], *arg.children[0],
-                             type_param_names, mapping, owned_storage)) {
+                             type_param_names, mapping, owned_storage,
+                             /*arg_is_lvalue=*/false, strict_partial_spec,
+                             /*under_reference=*/false, pack_mapping)) {
             return false;
         }
         const Node& p_params = *pattern.children[1];
         const Node& a_params = *arg.children[1];
         if (p_params.kind != NodeKind::ParamList
             || a_params.kind != NodeKind::ParamList) return false;
-        if (p_params.children.size() != a_params.children.size()) return false;
-        for (std::size_t k = 0; k < p_params.children.size(); ++k) {
+        const std::size_t pn = p_params.children.size();
+        const std::size_t an = a_params.children.size();
+        // Helper: the pack name if a ParamDecl's type is a trailing
+        // `PackExpansion(NameRef PackName)` (`Args...`); empty otherwise.
+        auto param_pack_name = [](const Node* pd) -> std::string_view {
+            if (!pd || pd->kind != NodeKind::ParamDecl
+                || pd->children.empty() || !pd->children[0]) return {};
+            const Node* t = pd->children[0].get();
+            if (t->kind == NodeKind::PackExpansion
+                && !t->children.empty() && t->children[0]
+                && t->children[0]->kind == NodeKind::NameRef) {
+                return t->children[0]->text;
+            }
+            return {};
+        };
+        // Trailing function-parameter pack: `R(Head..., Pack...)`. The
+        // leading params match positionally; the pack absorbs the
+        // remaining arg params. CB-172 — `function<R(Args...)>` partial
+        // spec vs `function<int(int)>`. Without this, the strict
+        // arity + element-wise loop treated `Args...` as one param and
+        // `deduce_pattern(PackExpansion, int)` fell through to
+        // `types_equal`, so the variadic spec never matched and the
+        // instantiator fell back to the (empty) primary.
+        const std::string_view tail_pack =
+            pn > 0 ? param_pack_name(p_params.children[pn - 1].get())
+                   : std::string_view{};
+        if (!tail_pack.empty() && pack_mapping && pn - 1 <= an) {
+            for (std::size_t k = 0; k + 1 < pn; ++k) {
+                const Node* pp = p_params.children[k].get();
+                const Node* ap = a_params.children[k].get();
+                if (!pp || !ap || pp->kind != NodeKind::ParamDecl
+                    || ap->kind != NodeKind::ParamDecl
+                    || pp->children.empty() || ap->children.empty()) {
+                    return false;
+                }
+                if (!deduce_pattern(*pp->children[0], *ap->children[0],
+                                     type_param_names, mapping, owned_storage,
+                                     /*arg_is_lvalue=*/false,
+                                     strict_partial_spec,
+                                     /*under_reference=*/false, pack_mapping)) {
+                    return false;
+                }
+            }
+            auto& slot = (*pack_mapping)[tail_pack];
+            for (std::size_t k = pn - 1; k < an; ++k) {
+                const Node* ap = a_params.children[k].get();
+                if (!ap || ap->kind != NodeKind::ParamDecl
+                    || ap->children.empty() || !ap->children[0]) return false;
+                owned_storage.push_back(deep_copy(*ap->children[0]));
+                slot.push_back(owned_storage.back().get());
+            }
+            return true;
+        }
+        if (pn != an) return false;
+        for (std::size_t k = 0; k < pn; ++k) {
             const Node* pp = p_params.children[k].get();
             const Node* ap = a_params.children[k].get();
             if (!pp || !ap) return false;
@@ -1941,7 +1996,9 @@ bool deduce_pattern(const Node& pattern,
                 || ap->kind != NodeKind::ParamDecl) return false;
             if (pp->children.empty() || ap->children.empty()) return false;
             if (!deduce_pattern(*pp->children[0], *ap->children[0],
-                                 type_param_names, mapping, owned_storage)) {
+                                 type_param_names, mapping, owned_storage,
+                                 /*arg_is_lvalue=*/false, strict_partial_spec,
+                                 /*under_reference=*/false, pack_mapping)) {
                 return false;
             }
         }
@@ -2562,9 +2619,12 @@ bool deduce_pattern_public(
     const std::unordered_set<std::string_view>& type_param_names,
     SubstitutionMap& out_mapping,
     std::vector<NodePtr>& owned_storage,
-    bool strict_partial_spec) {
+    bool strict_partial_spec,
+    SubstitutionPackMap* out_pack_mapping) {
     return deduce_pattern(pattern, arg, type_param_names,
                            out_mapping, owned_storage,
                            /*arg_is_lvalue=*/false,
-                           strict_partial_spec);
+                           strict_partial_spec,
+                           /*under_reference=*/false,
+                           out_pack_mapping);
 }

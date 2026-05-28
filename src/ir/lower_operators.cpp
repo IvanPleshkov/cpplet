@@ -856,6 +856,34 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
     }
 }
 
+bool Lowerer::ast_receiver_is_rvalue(const Node& expr) {
+    switch (expr.kind) {
+        case NodeKind::ParenExpr:
+            return expr.children.size() == 1 && expr.children[0]
+                && ast_receiver_is_rvalue(*expr.children[0]);
+        case NodeKind::MemberAccess:
+            // `p->m` is always an lvalue. `obj.m` is an lvalue iff
+            // `obj` is — a member of an rvalue is an xvalue (rvalue).
+            if (expr.punct_id == PunctuatorId::Arrow) return false;
+            return !expr.children.empty() && expr.children[0]
+                && ast_receiver_is_rvalue(*expr.children[0]);
+        case NodeKind::CallExpr:
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast:
+            // A call / cast result is a prvalue (or an xvalue for
+            // `static_cast<T&&>`). Lvalue-reference-returning calls
+            // are the exception, but the classes that carry
+            // ref-qualified overloads (optional / expected monadic
+            // chains) return by value, so an rvalue classification is
+            // correct for them and selects the `&&` overload.
+            return true;
+        default:
+            // NameRef (named variable / param / global), ThisExpr,
+            // `*p` deref, subscript, etc. are lvalues.
+            return false;
+    }
+}
+
 // Same shadowing / ambiguity rules but for methods. Two flat
 // method slots with the same name → ambiguous (covers both the
 // distinct-definitions case and the diamond case where the SAME
@@ -870,7 +898,8 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
 Function* Lowerer::find_method(Class* cls, std::string_view name,
                       bool& out_ambiguous,
                       bool receiver_is_const,
-                      int call_arg_count) {
+                      int call_arg_count,
+                      bool receiver_is_rvalue) {
     out_ambiguous = false;
     // Helper — when several methods own this class and share the
     // name, prefer the one whose const-qualifier matches the
@@ -973,6 +1002,43 @@ Function* Lowerer::find_method(Class* cls, std::string_view name,
         if (!kept.empty()) hits = std::move(kept);
     };
 
+    // Ref-qualifier viability ([over.match.funcs]/5): an `&`-qualified
+    // member (incl. `const&`) binds only an lvalue receiver; an
+    // `&&`-qualified member binds only an rvalue receiver; unqualified
+    // members bind either. When a class mixes ref-qualified overloads
+    // (the `optional`/`expected` 4-way `& / const& / && / const&&`
+    // monadic-op set), drop the non-viable ones so `pick_by_const`
+    // chooses among the value-category-appropriate candidates. Only
+    // applied when at least one candidate is ref-qualified — a class
+    // with no ref-qualifiers keeps the prior behaviour. CB-162.
+    auto filter_by_ref_qualifier = [&](std::vector<Function*>& hits) {
+        if (hits.size() <= 1) return;
+        bool any_ref_qualified = false;
+        for (Function* m : hits) {
+            if (m->ref_qualifier != Function::RefQualifier::None) {
+                any_ref_qualified = true;
+                break;
+            }
+        }
+        if (!any_ref_qualified) return;
+        std::vector<Function*> kept;
+        kept.reserve(hits.size());
+        for (Function* m : hits) {
+            switch (m->ref_qualifier) {
+                case Function::RefQualifier::Lvalue:
+                    if (!receiver_is_rvalue) kept.push_back(m);
+                    break;
+                case Function::RefQualifier::Rvalue:
+                    if (receiver_is_rvalue) kept.push_back(m);
+                    break;
+                case Function::RefQualifier::None:
+                    kept.push_back(m);
+                    break;
+            }
+        }
+        if (!kept.empty()) hits = std::move(kept);
+    };
+
     std::vector<Function*> own_hits;
     for (Function* m : cls->methods) {
         if (m->owning_class == cls && m->name == name) {
@@ -981,6 +1047,7 @@ Function* Lowerer::find_method(Class* cls, std::string_view name,
     }
     if (!own_hits.empty()) {
         filter_by_arity(own_hits);
+        filter_by_ref_qualifier(own_hits);
         return pick_by_const(own_hits);
     }
 
@@ -990,6 +1057,7 @@ Function* Lowerer::find_method(Class* cls, std::string_view name,
     }
     if (inherited_hits.empty()) return nullptr;
     filter_by_arity(inherited_hits);
+    filter_by_ref_qualifier(inherited_hits);
     return pick_by_const(inherited_hits);
 }
 

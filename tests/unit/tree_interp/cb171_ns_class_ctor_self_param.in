@@ -1,0 +1,44 @@
+// CB-171 — a class declared inside a namespace, with ≥2 constructors,
+// whose copy/converting ctor takes a parameter of its own class type
+// (`const W&`) and reads a member of it. The param's type failed to
+// resolve to the class ("member-access on non-class type").
+//
+// Root cause (NOT name special-casing, as first thought): the ctors
+// register as `Function` declarations under the class's own name in
+// the class scope. With ≥2 ctors, a type-position use of the class
+// name inside the body (the ctor param type `W`) saw only the ctor
+// overload set, and the injected-class-name rule didn't surface the
+// class TYPE because it was gated on the scope having no direct entry
+// for the name. A global class happened to work only because
+// unqualified lookup fell through to the enclosing scope and found
+// the type there; a namespaced class can't.
+//
+// Fix ([lookup.cpp] walk_chain): surface the injected-class-name
+// whenever the class scope holds no Type-kind entry for the name
+// (i.e. only same-named ctors), so the resolver's type-position
+// preference binds the class type.
+
+namespace ns {
+struct B {
+    int tag;
+    virtual ~B() = default;
+    virtual B* clone() const { return nullptr; }
+};
+class W {
+public:
+    B* p_;
+    int n_;
+    W() : p_(nullptr), n_(0) {}                       // ctor #1
+    W(int n) : p_(nullptr), n_(n) {}                  // ctor #2
+    // copy ctor: const W& param, member access + virtual call.
+    W(const W& o) : p_(o.p_ ? o.p_->clone() : nullptr), n_(o.n_) {}
+};
+}
+
+int main() {
+    ns::W a(7);
+    ns::W b = a;          // copy ctor — was "member-access on non-class type"
+    if (b.n_ != 7) return 1;
+    if (b.p_ != nullptr) return 2;
+    return 0;
+}

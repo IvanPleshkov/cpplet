@@ -102,4 +102,5 @@ bool deduce_pattern_public(
     const std::unordered_set<std::string_view>& type_param_names,
     SubstitutionMap& out_mapping,
     std::vector<NodePtr>& owned_storage,
-    bool strict_partial_spec = false);
+    bool strict_partial_spec = false,
+    SubstitutionPackMap* out_pack_mapping = nullptr);

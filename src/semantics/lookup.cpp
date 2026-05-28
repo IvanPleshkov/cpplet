@@ -454,8 +454,24 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         // though lexically it precedes the body; existing
         // instantiation dump passes rely on that NameRef resolving
         // to the PRIMARY template. CB-58 follow-on.
+        // The injected-class-name is a TYPE. It must surface even when
+        // the class scope already has direct entries for the same name
+        // — namely the constructors, which register as `Function`
+        // declarations under the class's own name. With ≥2 ctors a
+        // type-position use of the class name inside the body (e.g. a
+        // ctor parameter typed `W` / `const W&`) otherwise saw only the
+        // ctor overload set and no Type to bind to (resolved fine for a
+        // global class only because unqualified lookup later fell
+        // through to the enclosing scope). Inject whenever no Type-kind
+        // declaration for the name is already present in `direct`. CB-171.
+        bool direct_has_type = false;
+        if (direct) {
+            for (const Declaration* d : *direct) {
+                if (d && d->kind == DeclKind::Type) { direct_has_type = true; break; }
+            }
+        }
         const bool inject_candidate =
-            !direct
+            !direct_has_type
             && s != from
             && s->kind == ScopeKind::Class
             && s->owning_decl

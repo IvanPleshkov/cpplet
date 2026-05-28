@@ -57,16 +57,21 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     }
     // Ref-qualifier `&` or `&&` between the cv-qualifier and the
-    // exception-spec ([dcl.fct]/1). cpplet's parse-only model
-    // doesn't track lvalue/rvalue ref-qualifier semantics; absorb
-    // and discard so the rest of the trailer parses. Without this
-    // the `&` is left as a stray TokenPunct in ClassBody and the
-    // surrounding func-def never folds — the method declaration
-    // ends up unrecognised, blocking `optional::and_then` /
-    // `expected::*` monadic ops. CB-108.
-    if (is_punct(p.children[after_pg].get(), PunctuatorId::Amp)
-        || is_punct(p.children[after_pg].get(),
-                     PunctuatorId::LogicalAnd)) {
+    // exception-spec ([dcl.fct]/1). Recorded on the FuncDef's
+    // `punct_id` (Amp = lvalue-ref-qualified, LogicalAnd = rvalue-
+    // ref-qualified, Invalid = unqualified) so value-category-aware
+    // overload resolution can dispatch the 4-way `optional` /
+    // `expected` monadic-op overload set (`foo() & / const& / && /
+    // const&&`). CB-162 (was CB-108: the qualifier used to be
+    // discarded, collapsing the four overloads into duplicate pairs).
+    PunctuatorId ref_qualifier = PunctuatorId::Invalid;
+    if (is_punct(p.children[after_pg].get(), PunctuatorId::Amp)) {
+        ref_qualifier = PunctuatorId::Amp;
+        after_pg = advance(after_pg);
+        if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    } else if (is_punct(p.children[after_pg].get(),
+                         PunctuatorId::LogicalAnd)) {
+        ref_qualifier = PunctuatorId::LogicalAnd;
         after_pg = advance(after_pg);
         if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     }
@@ -117,6 +122,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
 
     auto rep = fresh(NodeKind::FuncDef, *t, *b);
     if (is_const) rep->keyword_id = KeywordId::Const;
+    rep->punct_id = ref_qualifier;
     rep->is_noexcept = spec_noexcept;
     rep->is_final = fn_is_final;
     if (trailing_ret_idx != SIZE_MAX) {

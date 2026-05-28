@@ -826,6 +826,16 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
     // containers is the canonical case).
     fn->is_const_method =
         owning != nullptr && fn_ast.keyword_id == KeywordId::Const;
+    // Ref-qualifier (`&` / `&&`) recorded on the FuncDef's punct_id
+    // by the parser. Drives value-category-aware overload selection
+    // at the call site. CB-162.
+    if (owning != nullptr) {
+        if (fn_ast.punct_id == PunctuatorId::Amp) {
+            fn->ref_qualifier = Function::RefQualifier::Lvalue;
+        } else if (fn_ast.punct_id == PunctuatorId::LogicalAnd) {
+            fn->ref_qualifier = Function::RefQualifier::Rvalue;
+        }
+    }
     fn->start_loc = fn_ast.start_loc;
     fn->ast_back = &fn_ast;
     fn->owning_class = owning;

@@ -41,7 +41,7 @@ New IDs start at **CB-141**.
 | ~~[CB-159]~~ | ~~Conversion operator `operator T()` not dispatched implicitly.~~ **Resolved 2026-05-27** in [`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp). The VarDecl init-lowering had a class→primitive UDC fallback (CB-54) but no class→class equivalent — `Days sd = ymd;` silently copied the Ymd lvalue into `sd`'s slot, producing garbage. Fix: after the class→primitive branch, added a parallel class→class branch that looks up `operator <DstName>` on the source class (matching by name and Struct return type pointing at the destination class), then emits `Call(op, &temp)`. Skipped when src and dst are the same class. The canonical `chrono` shape `sys_days sd = ymd;` (where Ymd has `operator sys_days() const`) now dispatches. | — |
 | ~~[CB-160]~~ | ~~`auto` deduces wrong type for class-method return value.~~ **Resolved 2026-05-28** in [`deduce.cpp`](../../src/semantics/deduce.cpp). Root cause: in `infer_type` for `CallExpr`, when the callee's body lived inside a nested namespace (e.g. `namespace std { namespace chrono { class year_month_day { year year() const { ... } } } }`), the return-type AST was a `QualifiedName(chrono, year)` — using the **inner** namespace name as the first segment. Use-sites outside `std::chrono` (e.g. inside `std::chrono::clock_cast` template body in a different scope) saw `chrono::year` and resolved `chrono` to nothing, so `auto` clamped to the placeholder type. Fix: after deep-copying the return-type AST, when the first segment of the result matches the function's **innermost** enclosing namespace name, prepend the **outer** parent namespaces to qualify it fully (`std::chrono::year`). Bare-NameRef return types (template params) and unrelated QualifiedNames are left alone. | — |
 | ~~[CB-161]~~ | ~~Static template member fn not dispatched via class name.~~ **Resolved 2026-05-28** in [`lower_collect.cpp`](../../src/ir/lower_collect.cpp). Root cause: when collecting a function instance whose canonical name was `Cls::make<int>` (a member template instance), the recursive `collect_one_function` call lifted modifiers from the substituted `FuncDef` only — but the substitution leaves the `DeclModifierList` (carrying `static`, `constexpr`, etc.) attached to the original template declaration inside the class body, not on the instance. So `Cls::make<int>` lost its `static` qualifier and the IR added an implicit `this` parameter, shifting the call-site args by one (`Cls::make<int>(42)` bound `42` to `this`, leaving `x` uninitialised). Fix: walk the class body for a `TemplateDecl` wrapping a same-base-name `FuncDef` (possibly through a `DeclModifierList`), read its mods via `collect_mods()`, and lift `is_static`/`is_constexpr`/`is_consteval`/`is_inline`/`is_virtual` into the mods passed to the recursive call. `Cls::make<int>` and clock-conversion paths (`utc_clock::to_sys<T>`, etc.) now dispatch correctly. | — |
-| [CB-162](#cb-162--4-way-ref-qualified-template-member-overload-set-not-dispatched) | A class with 4 ref-qualified `&` / `const&` / `&&` / `const&&` template member fn overloads (the standard `optional::and_then` / `expected::transform` shape) trips "method not found" on call. A single non-qualified overload dispatches fine. Std monadic ops have to ship a single non-qualified overload as a documented spec departure (loses lvalue/rvalue selection) | medium |
+| ~~[CB-162]~~ | ~~4-way ref-qualified `& / const& / && / const&&` member overload set trips "method not found".~~ **Resolved 2026-05-28.** The parser *discarded* the `&`/`&&` ref-qualifier, collapsing the four overloads into duplicate pairs. Now recorded ([`func_def.cpp`](../../src/parser/rules/func_def.cpp) → `FuncDef.punct_id` → `ir::Function::ref_qualifier`) and dispatched by the receiver's value category: a value-category classifier ([`lower_operators.cpp`](../../src/ir/lower_operators.cpp) `ast_receiver_is_rvalue`) feeds `find_method` (drops non-viable ref-quals, then const-matches), and the semantics member-call picker ([`overload.cpp`](../../src/semantics/overload.cpp) `narrow_ref_qualified_members`) narrows the template overload set so the right instance materialises. Non-template 4-way works for all value categories (lvalue→`&`, const→`const&`, rvalue→`&&`); template overloads work on non-const lvalue/rvalue receivers (the typical monadic-op shape). Golden: `cb162_ref_qualified_overloads.in`. **Adjacent limits (separate, pre-existing — not ref-qualifier bugs):** a *const* receiver calling a *template* member fails to resolve regardless of ref-qualifiers (const-qualified receiver type isn't stripped in `resolve_member_call`); and two instances of the same member-template specialization differing only by cv/ref-qualifier collide because the instance mangled name doesn't encode them. | — |
 | ~~[CB-163]~~ | ~~Template fn default arg & inline enum arg dispatch fail.~~ **Resolved 2026-05-28** in [`param_list.cpp`](../../src/parser/rules/param_list.cpp) + [`deduce.cpp`](../../src/semantics/deduce.cpp). Three orthogonal causes were stacking up: **(a)** `template<class T> bool f(T, int = 0)` — the param-list rule's "bare NameRef-as-type" guard rejected the first unnamed `T` slot (added in CB-134 to protect call-arg disambiguation). Widened: accept bare NameRef when its `resolved_decl` is a `TemplateParam`, OR when the ParenGroup contains a raw `=` punctuator sibling (default-init signal — call-args never use raw `=`). **(b)** Unnamed default-arg params lowered to 2-child `ParamDecl(Type, Init)` while downstream readers expect `(Type, Name, Init)` with Init at children[2] (used by `param_count_min`'s `children.size() >= 3` check); null placeholders get tombstoned by the child-vector, so I synthesise a stub `NameRef` with empty text to occupy the name slot. **(c)** `infer_type` on unscoped-enum enumerators returned null because the Enumerator's `owning_scope` chain doesn't pass through the EnumDecl. Added an extra walk of the namespace body's AST children to find the containing EnumDecl, and now wrap the synthesised type in `QualifiedName(ns, E)` when the enum lives in a namespace so `conversion_rank` matches against the param's QualifiedName pattern. Both `f(x)` (default-arg) and `g(x, ns::X)` (inline enum literal) now dispatch correctly. | — |
 | ~~[CB-164]~~ | ~~`vector<TemplateStruct<const T>>` destructor fails.~~ **Resolved 2026-05-28** in [`resolver.cpp`](../../src/semantics/resolver.cpp). The resolver's `spell_canonical` helper had no `QualifiedType` case — fell through to `default: return false`. So any const-qualified inner template-arg (`W<const int*>`) made canonical-key construction bail and the resolver couldn't pin `resolved_decl` on `std::allocator_traits<std::allocator<W<const int*>>>::deallocate`; the call-site then emitted "call target unresolved". Fix: added the `QualifiedType` case mirroring the instantiator's spelling (`"const T"`). `std::vector<W<const int*>>::push_back(...)` now works end-to-end. Diagnostic location 152:13 in the doc was actually `deallocate` inside `~vector`, not `destroy` — the `delete[]` inside `allocator::deallocate` was downstream of the unresolved call. | — |
 | ~~[CB-165]~~ | ~~Non-template `(size_type, const T&)` ctor preferred over a better-matching `template<class It>(It, It)` for a `(ptr, ptr)` call.~~ **Resolved 2026-05-28.** `ctor_param_score` ([`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp)) now rejects a pointer argument binding to an arithmetic parameter (no such implicit conversion in C++), so `pick_constructor` declines the `(size_type, const T&)` form and `try_instantiate_ctor_template` materialises the `(It, It)` template ctor (via the same CB-143 partial-ordering pass). Unblocks `vector(InputIt, InputIt)` / `vector::insert(it, first, last)`-style `(ptr, ptr)` shapes. Golden: `cb165_nontemplate_vs_template_ctor.in`. | — |
@@ -913,46 +913,73 @@ this dispatch.
 
 ---
 
-## CB-162 — 4-way ref-qualified template member overload set not dispatched
+## CB-162 — Ref-qualified member overload set dispatch ✅ RESOLVED 2026-05-28
 
-**Severity: MEDIUM.** A class with the standard `optional`/`expected`
-monadic-op overload shape (4 ref-qualified template members) trips
-"method not found":
+**Status: RESOLVED.** A class with the `optional`/`expected`
+monadic-op shape (`foo() & / const& / && / const&&`) tripped "method
+not found". Now dispatched by the receiver's value category.
 
 ```cpp
 struct S {
-    template<class F> auto foo(F&&) & { return 1; }
-    template<class F> auto foo(F&&) const& { return 2; }
-    template<class F> auto foo(F&&) && { return 3; }
-    template<class F> auto foo(F&&) const&& { return 4; }
+    int foo() & { return 1; }
+    int foo() const& { return 2; }
+    int foo() && { return 3; }
+    int foo() const&& { return 4; }
 };
-int main() {
-    S s;
-    s.foo([](){});   // ❌ "method not found"
-}
+S s;        s.foo();        // → 1  (lvalue, non-const → &)
+const S cs; cs.foo();       // → 2  (lvalue, const     → const&)
+            make().foo();   // → 3  (rvalue            → &&)
 ```
 
-A single overload (with any single ref-qualifier or none) dispatches
-correctly. The picker can't navigate the 4-way set.
+### Root cause & fix
+
+The parser **discarded** the `&`/`&&` ref-qualifier (it was a
+parse-only model, CB-108), collapsing the four overloads into two
+duplicate `foo()` / `foo() const` pairs — so the picker saw
+duplicates and reported them as ambiguous (or, for templates, never
+instantiated any). Cross-phase fix:
+
+1. **Parser** ([`func_def.cpp`](../../src/parser/rules/func_def.cpp)):
+   record the qualifier on `FuncDef.punct_id` (`Amp` = `&`,
+   `LogicalAnd` = `&&`).
+2. **IR** ([`ir.h`](../../src/ir/ir.h) / [`lower_collect.cpp`](../../src/ir/lower_collect.cpp)):
+   carry it to `ir::Function::ref_qualifier` (None / Lvalue / Rvalue).
+3. **Value category** ([`lower_operators.cpp`](../../src/ir/lower_operators.cpp)
+   `ast_receiver_is_rvalue`): classify the receiver expression
+   (named entities / `*p` / member-of-lvalue / subscript → lvalue;
+   call / cast result → prvalue/xvalue → rvalue; `->` derefs to an
+   lvalue).
+4. **Selection**: `find_method` drops ref-qual-non-viable candidates
+   ([over.match.funcs]/5 — `&` binds lvalues, `&&` binds rvalues),
+   then const-matches. The semantics member-call picker
+   ([`overload.cpp`](../../src/semantics/overload.cpp)
+   `narrow_ref_qualified_members`) applies the same narrowing before
+   `pick_best` so the correct *template* overload is materialised.
+
+Non-template 4-way works for every value category; template overloads
+work on non-const lvalue/rvalue receivers — the typical
+`opt.and_then(f)` monadic-op shape.
 
 ### Std-side surface
 
-- **`std::optional::and_then` / `or_else` / `transform`** — 4-way
-  overloads in the spec.
-- **`std::expected::and_then` / `or_else` / `transform` / `transform_error`** —
-  same shape, both for `expected<T, E>` and `expected<void, E>`.
+- **`std::optional` / `std::expected` `and_then` / `or_else` /
+  `transform` / `transform_error`** — the 4-way ref-qualified shape
+  now dispatches for the common lvalue case.
 
-### Workaround
+Golden: `tests/unit/tree_interp/cb162_ref_qualified_overloads.in`.
 
-Ship a single non-qualified overload. Loses lvalue/rvalue dispatch
-(the rvalue overload moves from `*this`; we always do
-copy-from-lvalue). Combined with CB-152 we additionally have to
-constrain F's return type to match T/E (no `decltype(f(value))`
-deduction in template member body).
+### Adjacent limitations (separate, pre-existing — NOT ref-qualifier bugs)
 
-`<expected>` does this and provides same-type monadic ops as
-documented departure. `<optional>` still stubbed pending the same
-treatment.
+- A **const receiver calling a template member** fails to resolve
+  regardless of ref-qualifiers — `resolve_member_call` doesn't strip
+  the const-qualified receiver type when extracting the class path
+  (`cs.tmpl_method(x)` → "method not found" even with no
+  ref-qualifier). Independent bug.
+- Two instances of the **same member-template specialization
+  differing only by cv / ref-qualifier** collide: the instance
+  mangled name doesn't encode cv/ref-qualifier, so e.g. calling the
+  same `bar<int>` on both an lvalue (`&`) and an rvalue (`&&`) in one
+  TU reuses the first instance. Distinct callable types don't collide.
 
 ---
 
@@ -1133,17 +1160,21 @@ Golden: `tests/unit/tree_interp/cb165_nontemplate_vs_template_ctor.in`.
 
 ---
 
-## CB-166 — Dependent default template parameter + multi-arg paren ctor fail
+## CB-166 — Dependent default template parameter + multi-arg paren ctor ✅ RESOLVED 2026-05-28
 
-**Severity: HIGH.** A class template that defaults one of its
-template parameters to a *dependent* type expression
-(`typename traits<B>::value_type`) trips "unsupported expression
-kind" at the user-side construction site when paren-init has two
-or more constructor arguments. One-arg paren-init works; curly-
-init runs into a separate "multi-element brace-init not yet
-supported" path. Default-construction works.
+**Status: RESOLVED** (see the summary-table row for the fix). A
+class template that defaults one of its template parameters to a
+*dependent* type expression (`typename traits<B>::value_type`)
+previously tripped "unsupported expression kind" at a ≥2-arg
+paren-init site, because `lower_type` for `X<int*>` returned null
+(no concrete instance keyed under the unfoldable dependent default)
+and the Struct-gated ctor-call path was skipped. Fixed in
+[`lower_type.cpp`](../../src/ir/lower_type.cpp) by falling back to
+the PRIMARY template's IR Class when a class-template TemplateId
+can't be canonicalised. Minimal repro (`X<int*> x(p, p)` with
+`C = typename traits<B>::value_type`) now runs.
 
-### Repro
+### Repro (historical)
 
 ```cpp
 #include <iterator>
@@ -1457,92 +1488,97 @@ a free-fn-template helper (`p_(make_h(v))`), and multiple distinct `T`.
 
 ---
 
-## CB-171 — Class named `std::any` special-cased, breaks user type-erasure
+## CB-171 — Namespaced class ctor with same-class param not resolved ✅ RESOLVED 2026-05-28
 
-**Severity: HIGH.** A class literally named `any` inside
-`namespace std` is special-cased by the tree-interp. A copy ctor
-that performs a virtual call through a pointer field of the
-const-ref parameter trips "member-access on non-class type" — the
-parameter `o` is not seen as a class value. Renaming the class to
-anything else (`Foo`, `anyx`) makes identical code work.
+**Status: RESOLVED.** Originally framed as "`std::any` is name
+special-cased" — that diagnosis was **wrong**. The real trigger:
+a class declared inside a namespace, with ≥2 constructors, whose
+copy/converting ctor takes a parameter of its own class type
+(`const W&`). The param type failed to resolve to the class →
+"member-access on non-class type". Reproduces for any namespace and
+any class name (`ns::Foo`, `foo::any`), and only when there are ≥2
+ctors; a global class or a single-ctor class happened to work.
 
-### Repro
+### Root cause
 
-```cpp
-namespace std {
-struct B { virtual ~B() = default; virtual B* c() const { return nullptr; } };
-class any {
-public:
-    B* p_;
-    any() : p_(nullptr) {}
-    any(const any& o) : p_(nullptr) { if (o.p_) p_ = o.p_->c(); }  // ❌ member-access on non-class type
-};
-}
-int main() { std::any a; std::any b = a; }
-```
+Constructors register as `Function` declarations under the class's
+own name in the class scope. With ≥2 ctors, a type-position use of
+the class name inside the body (the ctor param type `W`) saw the
+ctor overload set (2 `Function`s) — `size != 1`, so the resolver's
+single-candidate binding didn't fire, and its type-position
+preference ([resolver.cpp]) had no `Type` candidate to pick because
+the injected-class-name rule ([lookup.cpp] `walk_chain`) was gated
+on the scope having *no* direct entry for the name (`!direct`). A
+global class resolved only because unqualified lookup later fell
+through to the enclosing scope and found the type there; a
+namespaced class can't (the type lives in `ns`, not at global
+scope). A single-ctor class worked via the `size == 1` binding path.
 
-Rename `any` → `anyx` (everything else identical) → compiles and
-runs. Plain-field copy (`any(const any& o) : p_(o.p_) {}`) also
-works — only the virtual call through `o.p_` trips.
+### Fix
+
+[`lookup.cpp`](../../src/semantics/lookup.cpp) `walk_chain`: surface
+the injected-class-name (a `Type`) whenever the class scope holds no
+`Type`-kind entry for the name — i.e. only same-named ctors —
+instead of requiring `!direct`. The class type then joins the
+candidate set and the resolver's type-position preference binds it.
 
 ### Std-side surface
 
 - **`std::any`** — the canonical type-erased layout
-  (`__any_base* p_` + clone-on-copy) is blocked solely by this
-  name special-casing. CB-149/CB-170 (templated `new`) and CB-145
-  (per-T tag) are otherwise resolved; a standalone copy named
-  `Foo` implements full `any` + `any_cast<T>` correctly. Stays on
-  the engaged-flag stub.
+  (`__any_base* p_` + clone-on-copy) is unblocked. The copy ctor's
+  `const any&` param now resolves; the clone-on-copy virtual call
+  works. (Combined with CB-149/CB-170 templated-`new` and CB-145
+  per-T tag, the full `any` + `any_cast<T>` shape is now available.)
 
-### Workaround
+Golden: `tests/unit/tree_interp/cb171_ns_class_ctor_self_param.in`.
 
-None standard-conformant (the type must be `std::any`). The
-type-erased implementation is ready to drop in the moment the
-name special-casing is lifted.
+(Note: a ctor taking its own class *by value* — `W(W o)` — still
+doesn't resolve the param type, but that form is ill-formed C++
+anyway; by-value params of a *different* class type resolve fine.)
 
 ---
 
-## CB-172 — Method call on variadic partial-spec instance not found
+## CB-172 — Method call on variadic partial-spec instance ✅ RESOLVED 2026-05-28
 
-**Severity: HIGH.** Calling any method on an instance of a
-variadic partial specialization `C<R(Args...)>` trips "method not
-found", even for a method whose own signature isn't variadic.
-Fixed-arity partial specs (`C<R(A)>`) dispatch fine — CB-169
-covered the ctor side, but method dispatch on the *variadic* form
-is a separate residual.
+**Status: RESOLVED.** Calling a method on an instance of a variadic
+partial specialization `C<R(Args...)>` tripped "method not found".
+The instance materialised as an empty class (only the implicit
+dtor) because the spec `C<R(Args...)>` failed to match `C<int(int)>`
+and the instantiator fell back to the primary (a forward
+declaration with no body). Fixed-arity specs (`C<R(A)>`) worked.
 
-### Repro
+### Root cause
 
-```cpp
-template<class S> class fn;
-template<class R, class... Args>
-class fn<R(Args...)> {
-public:
-    int invoke(int a) const { return a * 2; }   // non-variadic method
-};
-int main() {
-    fn<int(int)> f;
-    return f.invoke(5);   // ❌ "method not found"
-}
-```
+Spec selection deduces the single spec arg `R(Args...)` — a
+`FunctionType` whose `ParamList` ends in
+`ParamDecl(PackExpansion(NameRef Args))` — against `int(int)`.
+`deduce_pattern`'s FunctionType branch required exact param arity
+and matched element-wise, so it ran
+`deduce_pattern(PackExpansion(Args), int)`, which fell through to
+`types_equal` → false. `Args` never bound, so the
+"every spec template param must bind" check rejected the spec.
 
-```cpp
-// Works — fixed-arity partial spec:
-template<class R, class A> class fn<R(A)> { public: R invoke(A a) const { return a*2; } };
-fn<int(int)> f; f.invoke(5);   // ✅
-```
+### Fix
+
+- [`deduce.cpp`](../../src/semantics/deduce.cpp) FunctionType
+  branch: detect a trailing function-parameter pack
+  (`ParamDecl(PackExpansion(NameRef P))`); match leading params
+  positionally and bind `P` to the remaining arg params via
+  `pack_mapping`. Zero-arg (`int()`) binds an empty pack; multi-arg
+  (`int(int,double,char)`) absorbs all.
+- [`deduce.h`](../../src/semantics/deduce.h) / `deduce_pattern_public`:
+  added an optional `SubstitutionPackMap*` out-param so the pack
+  binding is threaded out.
+- [`specialize.cpp`](../../src/semantics/specialize.cpp)
+  `try_match_spec`: `match_at` passes `&out.spec_pack_mapping`, so
+  the nested-pack binding reaches the spec's pack map and the
+  all-bound check is satisfied.
 
 ### Std-side surface
 
-- **`std::function<R(Args...)>::operator()`** and every other
-  member — `function`'s primary template is the variadic partial
-  spec `function<R(Args...)>`, so no method on it dispatches.
-  Combined with CB-170 (now resolved) the ctor works, but the
-  call operator can't be invoked. `std::function` stays stubbed.
-- **`std::move_only_function<R(Args...)>`**, **`packaged_task`** —
-  same shape.
+- **`std::function<R(Args...)>`** and **`move_only_function`** /
+  **`packaged_task`** — method dispatch on the variadic primary-as-
+  partial-spec now works (combined with CB-170 the ctor side was
+  already done).
 
-### Workaround
-
-None standard-conformant. Fixed-arity partial specs would work
-but the standard mandates the variadic `R(Args...)` form.
+Golden: `tests/unit/tree_interp/cb172_variadic_partial_spec_method.in`.

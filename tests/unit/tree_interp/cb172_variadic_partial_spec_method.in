@@ -1,0 +1,46 @@
+// CB-172 — calling a method on an instance of a *variadic* partial
+// specialization `C<R(Args...)>` tripped "method not found": the
+// instance materialised as an empty class (only the implicit dtor),
+// because the spec `C<R(Args...)>` failed to match `C<int(int)>` and
+// the instantiator fell back to the primary (a forward declaration
+// with no body). This blocked every member of
+// `std::function<R(Args...)>` / `move_only_function` / `packaged_task`.
+//
+// Root cause: spec selection deduces the single spec arg `R(Args...)`
+// (a FunctionType whose param list ends in `PackExpansion(Args)`)
+// against `int(int)`. deduce_pattern's FunctionType branch required
+// exact param arity and matched element-wise, so it ran
+// deduce_pattern(PackExpansion(Args), int) → fell through to
+// types_equal → false → `Args` never bound → spec rejected.
+//
+// Fix ([deduce.cpp]): the FunctionType branch handles a trailing
+// parameter pack — leading params match positionally, the pack
+// absorbs the remaining arg params and binds via pack_mapping; the
+// pack-mapping is threaded through deduce_pattern_public into
+// try_match_spec's spec_pack_mapping ([specialize.cpp]).
+
+template<class S> class fn;
+
+template<class R, class... Args>
+class fn<R(Args...)> {
+public:
+    int n_;
+    fn() : n_(100) {}
+    int invoke(int a) const { return a + n_; }   // non-variadic method
+};
+
+int main() {
+    // single-arg variadic instance
+    fn<int(int)> f;
+    if (f.invoke(5) != 105) return 1;
+
+    // multi-arg variadic instance — pack absorbs (int, double, char)
+    fn<int(int, double, char)> g;
+    if (g.invoke(8) != 108) return 2;
+
+    // zero-arg variadic instance — pack binds empty
+    fn<int()> h;
+    if (h.invoke(3) != 103) return 3;
+
+    return 0;
+}

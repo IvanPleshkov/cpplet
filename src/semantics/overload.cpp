@@ -3042,6 +3042,105 @@ const Node& strip_pointer(const Node& t) {
     return t;
 }
 
+// Method ref-qualifier from the FuncDef's punct_id (recorded by the
+// parser): Amp = `&`, LogicalAnd = `&&`, else none. CB-162.
+enum class MemberRefQual { None, Lvalue, Rvalue };
+MemberRefQual member_ref_qual(const Declaration* d) {
+    if (!d || !d->ast_node) return MemberRefQual::None;
+    if (d->ast_node->punct_id == PunctuatorId::Amp) return MemberRefQual::Lvalue;
+    if (d->ast_node->punct_id == PunctuatorId::LogicalAnd) {
+        return MemberRefQual::Rvalue;
+    }
+    return MemberRefQual::None;
+}
+
+// Value category of a method-call receiver expression (AST level):
+// true for an rvalue (prvalue/xvalue), false for an lvalue. Mirrors
+// the IR-layer `ast_receiver_is_rvalue`. CB-162.
+bool member_receiver_is_rvalue(const Node& e) {
+    if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
+        && e.children[0]) {
+        return member_receiver_is_rvalue(*e.children[0]);
+    }
+    if (e.kind == NodeKind::CallExpr || e.kind == NodeKind::CastExpr
+        || e.kind == NodeKind::NamedCast) {
+        return true;
+    }
+    if (e.kind == NodeKind::MemberAccess) {
+        if (e.punct_id == PunctuatorId::Arrow) return false;
+        return !e.children.empty() && e.children[0]
+            && member_receiver_is_rvalue(*e.children[0]);
+    }
+    return false;  // NameRef / ThisExpr / `*p` / subscript → lvalue
+}
+
+// Best-effort const-ness of a method-call receiver (AST level): a
+// NameRef to a `const`-declared variable, or a parenthesised such.
+// Defaults false — full cv-tracking isn't modelled, but the common
+// non-const-lvalue monadic-op receiver is handled. CB-162.
+bool member_receiver_is_const(const Node& e) {
+    if (e.kind == NodeKind::ParenExpr && e.children.size() == 1
+        && e.children[0]) {
+        return member_receiver_is_const(*e.children[0]);
+    }
+    if (e.kind == NodeKind::NameRef && e.resolved_decl
+        && e.resolved_decl->ast_node) {
+        const Node& d = *e.resolved_decl->ast_node;
+        if ((d.kind == NodeKind::VarDecl || d.kind == NodeKind::ParamDecl)
+            && !d.children.empty() && d.children[0]) {
+            const Node* ty = d.children[0].get();
+            // Peel reference to reach the cv-qualified referent.
+            if (ty->kind == NodeKind::ReferenceType
+                && !ty->children.empty() && ty->children[0]) {
+                ty = ty->children[0].get();
+            }
+            return ty && ty->kind == NodeKind::QualifiedType
+                && ty->keyword_id == KeywordId::Const;
+        }
+    }
+    return false;
+}
+
+// Narrow a candidate set that mixes ref-qualified member overloads
+// (the `optional`/`expected` 4-way `& / const& / && / const&&` set)
+// to the value-category- and const-appropriate candidate, so the
+// single-pick instantiation path materialises the right template
+// overload. No-op when no candidate is ref-qualified. CB-162.
+void narrow_ref_qualified_members(std::vector<const Declaration*>& cands,
+                                   const Node& member_access) {
+    if (cands.size() <= 1) return;
+    bool any_rq = false;
+    for (const Declaration* d : cands) {
+        if (member_ref_qual(d) != MemberRefQual::None) { any_rq = true; break; }
+    }
+    if (!any_rq) return;
+    const Node& recv = *member_access.children[0];
+    const bool rvalue = (member_access.punct_id == PunctuatorId::Arrow)
+        ? false : member_receiver_is_rvalue(recv);
+    const bool is_const = (member_access.punct_id == PunctuatorId::Arrow)
+        ? false : member_receiver_is_const(recv);
+    // 1. Value-category viability.
+    std::vector<const Declaration*> viable;
+    for (const Declaration* d : cands) {
+        switch (member_ref_qual(d)) {
+            case MemberRefQual::Lvalue: if (!rvalue) viable.push_back(d); break;
+            case MemberRefQual::Rvalue: if (rvalue)  viable.push_back(d); break;
+            case MemberRefQual::None:   viable.push_back(d); break;
+        }
+    }
+    if (viable.empty()) return;
+    // 2. const preference: exact const-match, else a const fallback
+    //    for a non-const receiver.
+    std::vector<const Declaration*> matched, fallback;
+    for (const Declaration* d : viable) {
+        if (d->is_const_method == is_const) matched.push_back(d);
+        else if (d->is_const_method && !is_const) fallback.push_back(d);
+    }
+    if (!matched.empty()) cands = std::move(matched);
+    else if (!fallback.empty()) cands = std::move(fallback);
+    else cands = std::move(viable);
+}
+
 // `obj.method(args)` / `ptr->method(args)` resolution. The callee is
 // a `MemberAccess(receiver, method-NameRef)`. We infer the
 // receiver's type, find the class scope it points into, look up the
@@ -3249,6 +3348,13 @@ void resolve_member_call(SymbolTable& st,
     // and threads `owning_class` through so the method's body sees
     // `this` in lower_call_expr.
     if (member_fns.empty()) return;
+    // Ref-qualified overload narrowing (CB-162): for the
+    // `optional`/`expected` monadic-op set (`foo() & / const& / && /
+    // const&&`) keep only the candidate matching the receiver's value
+    // category and const-ness, so the single-pick instantiation path
+    // materialises the right template overload (the IR-layer
+    // `find_method` applies the same rule among collected instances).
+    narrow_ref_qualified_members(member_fns, member_access);
     PickResult pick = pick_best(member_fns, args_v, st, scope,
                                  member_explicit_targs);
     // Member-template-of-class-template path: if the receiver is a

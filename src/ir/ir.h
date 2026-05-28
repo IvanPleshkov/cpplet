@@ -537,6 +537,13 @@ struct Function {
     // at the IR member-lookup site, where the receiver's const-ness
     // selects one or the other.
     bool is_const_method = false;
+    // Ref-qualifier on a member function ([dcl.fct]/1), mirrored from
+    // the FuncDef's `punct_id`. Selects among the `optional` /
+    // `expected` 4-way monadic-op overload set by the receiver's value
+    // category: an lvalue binds `&` (and `const&`), an rvalue binds
+    // `&&` (and `const&&`). CB-162.
+    enum class RefQualifier { None, Lvalue, Rvalue };
+    RefQualifier ref_qualifier = RefQualifier::None;
     // `static` member function — no implicit `this` param, calls
     // through `Cls::name(args)` skip the receiver-binding step.
     // Set in tandem with `owning_class` for methods declared

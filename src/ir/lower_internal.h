@@ -893,6 +893,10 @@ private:
     // which keeps existing call sites picking the same non-const
     // overload they did before this helper landed.
     bool ast_receiver_is_const(const Node& expr);
+    // Value category of a method-call receiver: true for an rvalue
+    // (prvalue / xvalue), false for an lvalue. Drives ref-qualified
+    // (`&` / `&&`) overload selection. CB-162.
+    bool ast_receiver_is_rvalue(const Node& expr);
 
     // Same shadowing / ambiguity rules but for methods. Two flat
     // method slots with the same name → ambiguous (covers both the
@@ -905,7 +909,7 @@ private:
     // fallback. Without this hook, std-container shapes that
     // declare both overloads (`vector::begin`, `unordered_set::end`,
     // …) trip the bare same-name ambiguity check.
-    Function* find_method(Class* cls, std::string_view name, bool& out_ambiguous, bool receiver_is_const = false, int call_arg_count = -1);
+    Function* find_method(Class* cls, std::string_view name, bool& out_ambiguous, bool receiver_is_const = false, int call_arg_count = -1, bool receiver_is_rvalue = false);
 
     Class* class_of(const IrNode& expr);
 

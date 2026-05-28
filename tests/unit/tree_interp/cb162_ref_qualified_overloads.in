@@ -1,0 +1,44 @@
+// CB-162 — ref-qualified member overload sets (`& / const& / && /
+// const&&`), the shape `std::optional` / `std::expected` use for
+// and_then / or_else / transform. Dispatch by the receiver's value
+// category (lvalue vs rvalue) and const-ness.
+//
+// The parser used to *discard* the `&`/`&&` ref-qualifier, collapsing
+// the four overloads into two duplicate pairs → "ambiguous member" /
+// "method not found". Now the qualifier is recorded
+// ([func_def.cpp] → FuncDef.punct_id → ir::Function::ref_qualifier),
+// a value-category classifier ([lower_operators.cpp]
+// ast_receiver_is_rvalue) drives selection in find_method, and the
+// semantics member-call picker ([overload.cpp]
+// narrow_ref_qualified_members) narrows the template overload set so
+// the right instance is materialised.
+
+struct S {
+    int foo() & { return 1; }
+    int foo() const& { return 2; }
+    int foo() && { return 3; }
+    int foo() const&& { return 4; }
+
+    // template member overload set (the monadic-op shape), dispatched
+    // on a non-const lvalue / rvalue receiver.
+    template<class F> int bar(F) & { return 10; }
+    template<class F> int bar(F) && { return 30; }
+};
+
+S make() { return S(); }
+
+int main() {
+    S s;
+    const S cs;
+
+    // Non-template 4-way, every value category.
+    if (s.foo() != 1) return 1;          // lvalue, non-const → &
+    if (cs.foo() != 2) return 2;         // lvalue, const     → const&
+    if (make().foo() != 3) return 3;     // rvalue            → &&
+
+    // Template overload set on a non-const lvalue receiver → &.
+    int f = 0;
+    if (s.bar(f) != 10) return 4;
+
+    return 0;
+}

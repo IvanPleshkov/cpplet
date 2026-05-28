@@ -1666,6 +1666,13 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         const bool recv_is_const = (callee.punct_id == PunctuatorId::Arrow)
             ? ast_pointer_deref_is_const(obj_ast)
             : ast_receiver_is_const(obj_ast);
+        // Value category of the receiver — `&`/`&&` ref-qualified
+        // overload selection ([over.match.funcs]/5). `p->m()` derefs a
+        // pointer (lvalue); `x.m()` inspects the receiver expression.
+        // CB-162.
+        const bool recv_is_rvalue = (callee.punct_id == PunctuatorId::Arrow)
+            ? false
+            : ast_receiver_is_rvalue(obj_ast);
         // Member-template instances are stored on the class
         // with their full mangled name (e.g. `mul<int>`), so
         // looking them up by the source text (`mul`) misses.
@@ -1719,7 +1726,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 lookup_name = dtor_name_buf;
             }
             method = find_method(cls, lookup_name, ambiguous,
-                                  recv_is_const, call_arg_count);
+                                  recv_is_const, call_arg_count,
+                                  recv_is_rvalue);
         }
         // Ambiguity tiebreak: when two same-name methods exist
         // at the same const-ness (e.g. `push_back(const T&)` +
