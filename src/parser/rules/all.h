@@ -37,6 +37,7 @@ RulePtr make_cast_unary_ambig_rule();
 RulePtr make_cast_builtin_rule();
 RulePtr make_builtin_functional_cast_rule();
 RulePtr make_named_cast_rule();
+RulePtr make_cast_named_primary_ambig_rule();
 RulePtr make_template_id_typed_rule();
 RulePtr make_template_id_ambig_rule();
 RulePtr make_template_param_list_rule();

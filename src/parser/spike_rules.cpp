@@ -131,6 +131,12 @@ std::vector<RulePtr> all_rules() {
     rules.push_back(make_cast_builtin_rule());
     rules.push_back(make_builtin_functional_cast_rule());
     rules.push_back(make_named_cast_rule());
+    // `cast-named-primary-ambig` handles a C-cast to a typedef-name
+    // applied to a primary — `(size_t)5`, `(MyAlias)x`. Like
+    // `cast-unary-ambig` it MUST precede `paren-expr` (which would
+    // lift `(name)` into a ParenExpr and strand the operand) and
+    // emits an `Ambiguous` the resolver collapses via name lookup.
+    rules.push_back(make_cast_named_primary_ambig_rule());
     // C++26 reflection rules — must run BEFORE the template-id
     // rules so SpliceExpr is in place when `template-id-typed`
     // checks for valid heads. Without this ordering the parser
