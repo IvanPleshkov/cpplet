@@ -1,0 +1,16 @@
+// CB-146 — `std::hash<basic_string<...>>` now has a real FNV-1a body
+// (was stubbed `throw 0`). Equal strings hash equal; distinct strings
+// (almost surely) differ.
+#include <string>
+
+int main() {
+    std::string a("hello");
+    std::string b("hello");
+    std::string c("world");
+    std::hash<std::string> hr;
+    if (hr(a) != hr(b)) return 1;
+    if (hr(a) == hr(c)) return 2;
+    std::string empty("");
+    if (hr(empty) != 14695981039346656037ull) return 3;  // FNV offset basis
+    return 0;
+}

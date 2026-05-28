@@ -1574,10 +1574,6 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                 SubstitutionResult sub =
                                     substitute(*ad.children[1],
                                                 mapping, empty_packs);
-                                std::fprintf(stderr, "  substitute ok=%d tree.kind=%d mapping_size=%zu\n",
-                                    sub.ok?1:0,
-                                    sub.tree?(int)sub.tree->kind:-1,
-                                    mapping.size());
                                 if (sub.ok && sub.tree) {
                                     return lower_type(*sub.tree);
                                 }
@@ -1970,19 +1966,56 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
                     && owner->ast_node
                     && owner->ast_node->kind
                         == NodeKind::ClassDecl) {
-                    if (has_class_body(owner)) return owner;
-                    if (owner->owning_scope) {
-                        const auto* hit =
-                            owner->owning_scope->find_direct(
-                                name.text);
-                        if (hit) {
-                            if (const Declaration* better =
-                                    pick_best_class(*hit)) {
-                                return better;
+                    // Step out to the owning class ONLY when the pinned
+                    // function is a CONSTRUCTOR — a ctor shares its
+                    // class's name, so a NameRef pinned at it in a type
+                    // context (`S` used as a type where lookup landed
+                    // on `S::S`) denotes the class itself.
+                    //
+                    // CB-158: a regular member function whose name
+                    // coincides with a TYPE in the enclosing namespace
+                    // (`chrono::year year() const` inside
+                    // `year_month_day`, declared in `namespace
+                    // chrono`) must NOT collapse to the owning class.
+                    // The resolver pins the bare param type `year` to
+                    // the member function (it shadows the namespace
+                    // type at class scope), but as a type it denotes
+                    // `chrono::year`. Find that by walking the class's
+                    // ENCLOSING scope chain for a same-named Type. With
+                    // the old unconditional step-out, the
+                    // `year_month_day(year, month, day)` ctor's params
+                    // all lowered to `year_month_day`, so paren-init
+                    // `ymd(y, m, d)` failed `pick_constructor`.
+                    const bool fn_is_ctor = (d->name == owner->name);
+                    if (fn_is_ctor) {
+                        if (has_class_body(owner)) return owner;
+                        if (owner->owning_scope) {
+                            const auto* hit =
+                                owner->owning_scope->find_direct(
+                                    name.text);
+                            if (hit) {
+                                if (const Declaration* better =
+                                        pick_best_class(*hit)) {
+                                    return better;
+                                }
                             }
                         }
+                        return owner;
                     }
-                    return owner;
+                    // Non-ctor member fn shadowing a type: resolve the
+                    // type from the owning class's enclosing scope
+                    // chain (skips the class scope where the member fn
+                    // lives).
+                    for (const Scope* s = owner->owning_scope; s;
+                         s = s->parent) {
+                        const auto* hit = s->find_direct(name.text);
+                        if (!hit) continue;
+                        if (const Declaration* better =
+                                pick_best_class(*hit)) {
+                            return better;
+                        }
+                    }
+                    return nullptr;
                 }
             }
             if (d->kind == DeclKind::Type

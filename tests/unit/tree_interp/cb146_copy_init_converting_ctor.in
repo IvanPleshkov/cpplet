@@ -1,0 +1,44 @@
+// CB-146 — copy-init `T a = literal;` from a type that needs a
+// converting CONSTRUCTOR (`std::string s = "abc"` → `string(const
+// char*)`, `S a = 5` → `S(int)`) lowered to a bare
+// `VarDecl(<literal>)` — the raw literal stuffed into the struct slot,
+// with no ctor call. At interp time that mis-dispatched into the
+// primary template's `operator=`/ctor body (unsubstituted `?` param),
+// tripping "FieldAccess parent is not a struct value". Direct-init
+// `T a(literal)` always worked.
+//
+// (This is why a non-stub `std::hash<basic_string>` tripped: the test
+// driver built the string via `string s = "..."` copy-init.)
+//
+// Fix ([lower_stmt.cpp] lower_var_decl): for a class-typed var copy-
+// initialised from a LITERAL, wrap the literal in a 1-arg ArgList and
+// route through the ctor-call path. Restricted to literal inits so
+// same-class / forwarding-ref copy-init keeps its existing handling.
+
+struct FromCStr {
+    int len;
+    FromCStr() : len(-1) {}
+    FromCStr(const char* p) { int i = 0; while (p[i]) ++i; len = i; }
+};
+
+struct FromInt {
+    int v;
+    FromInt() : v(-1) {}
+    FromInt(int x) : v(x * 10) {}
+};
+
+int main() {
+    // copy-init from a string literal → FromCStr(const char*).
+    FromCStr a = "abcd";
+    if (a.len != 4) return 1;
+
+    // copy-init from an int literal → FromInt(int).
+    FromInt b = 7;
+    if (b.v != 70) return 2;
+
+    // direct-init still works (regression guard).
+    FromCStr c("xyz");
+    if (c.len != 3) return 3;
+
+    return 0;
+}

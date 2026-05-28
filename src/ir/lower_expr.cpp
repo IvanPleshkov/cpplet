@@ -247,13 +247,26 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // `to_bool` flatten to 0, so `(bool)p` for a smart-
             // pointer's `operator bool()` always yielded `false`.
             // Mirrors `lower_var_decl`'s class-to-primitive path.
-            if (inner->type
-                && inner->type->kind == TypeKind::Struct
-                && inner->type->class_def
+            // CB-157 — peel a Reference operand (`(int)y` where `y` is
+            // a `const Y&` param). The conversion operator is called on
+            // the referent; the reference value already carries the
+            // pointer to it, so it becomes the `this` arg directly
+            // (no AddrOf). Without this, `inner->type` was
+            // `Reference(Struct)` (not `Struct`), the path below was
+            // skipped, and the cast degraded to a no-op type-restamp —
+            // stuffing the struct payload into the scalar slot.
+            TypePtr inner_struct_t = inner->type;
+            const bool inner_is_ref =
+                inner_struct_t
+                && inner_struct_t->kind == TypeKind::Reference;
+            if (inner_is_ref) inner_struct_t = inner_struct_t->pointee;
+            if (inner_struct_t
+                && inner_struct_t->kind == TypeKind::Struct
+                && inner_struct_t->class_def
                 && (target_type->kind == TypeKind::Int
                      || target_type->kind == TypeKind::Bool
                      || target_type->kind == TypeKind::Float)) {
-                Class* cls = inner->type->class_def;
+                Class* cls = inner_struct_t->class_def;
                 Function* op_fn = nullptr;
                 for (Function* m : cls->methods) {
                     if (!m || m->owning_class != cls) continue;
@@ -270,12 +283,22 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     break;
                 }
                 if (op_fn) {
+                    TypePtr this_t = module_->types.pointer_to(
+                        module_->types.struct_of(cls));
+                    // Re-lower the operand as an LVALUE (not the
+                    // to_rvalue'd `inner`) so the receiver is the
+                    // referent itself: `materialize_if_class_prvalue`
+                    // makes a prvalue addressable and leaves an lvalue
+                    // / reference alone, then `AddrOf` yields the
+                    // `this` pointer (the tree-interp auto-derefs a
+                    // reference operand to its referent). Mirrors
+                    // `lower_overloaded_bin_op`'s receiver handling.
                     IrNodePtr recv = materialize_if_class_prvalue(
-                        std::move(inner), n);
+                        lower_expr(*n.children[1]), n);
+                    if (!recv) return placeholder(n, "cast: operand didn't lower");
                     auto this_addr = make_node(IrKind::UnaryOp, n);
                     this_addr->un_op = UnOp::AddrOf;
-                    this_addr->type = module_->types.pointer_to(
-                        module_->types.struct_of(cls));
+                    this_addr->type = this_t;
                     this_addr->children.push_back(std::move(recv));
                     auto call = make_node(IrKind::Call, n);
                     call->callee = op_fn;

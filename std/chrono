@@ -746,8 +746,8 @@ class year_month_day {
     day d_;
 public:
     year_month_day() = default;
-    // Use curly-init `{y, m, d}` — paren-init `(y, m, d)` doesn't
-    // dispatch through cpplet's picker for this class.
+    // Both paren-init `(y, m, d)` and curly-init `{y, m, d}` dispatch
+    // this ctor (CB-158 fixed the paren-init param-type shadowing).
     constexpr year_month_day(year y, month m, day d) noexcept : y_(y), m_(m), d_(d) {}
     constexpr year_month_day(const sys_days& sd) noexcept {
         int z = sd.time_since_epoch().count();

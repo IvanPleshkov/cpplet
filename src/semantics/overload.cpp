@@ -3904,6 +3904,111 @@ void resolve_udl(SymbolTable& st, Node& lit, Scope* scope) {
     }
 }
 
+// CB-170 — instantiate a member-template CONSTRUCTOR during the
+// semantics phase when a variable is direct-/brace-/copy-initialised
+// from a class with such a ctor (`A a(42)` where `A` has
+// `template<class T> A(T)`). The IR layer already does this lazily via
+// `try_instantiate_ctor_template`, but that runs AFTER the final
+// `instantiate_all`, so the substituted ctor body's nested template
+// references (`p_(new H<T>(v))` → `new H<int>`) never get their own
+// `H<int>` instantiated + IR-collected. Doing it here puts the ctor
+// instance in the registry before `instantiate_all#chain`, whose
+// body-scan then materialises `H<int>` like the non-ctor member-
+// template path already does. Idempotent: the IR layer's later
+// `instantiate_on_demand` for the same ctor hits the registry cache.
+void maybe_instantiate_template_ctor(SymbolTable& st,
+                                     InstanceRegistry& registry,
+                                     Diagnostics& diagnostics,
+                                     Node& var_decl, Scope* scope) {
+    if (var_decl.children.size() < 3) return;
+    const Node* type_n = var_decl.children[0].get();
+    const Node* init_n = var_decl.children[2].get();
+    if (!type_n || !init_n) return;
+
+    // Gather the ctor-call argument nodes from the init shape.
+    std::vector<const Node*> args;
+    if (init_n->kind == NodeKind::ParenGroup
+        && !init_n->children.empty()
+        && init_n->children[0]
+        && init_n->children[0]->kind == NodeKind::ArgList) {
+        for (const auto& c : init_n->children[0]->children) {
+            if (c) args.push_back(c.get());
+        }
+    } else if (init_n->kind == NodeKind::ParenExpr
+               || init_n->kind == NodeKind::InitList) {
+        for (const auto& c : init_n->children) {
+            if (c) args.push_back(c.get());
+        }
+    } else {
+        return;
+    }
+    if (args.empty()) return;
+
+    const Declaration* cls_decl = resolve_class_decl(*type_n, st, scope);
+    if (!cls_decl || cls_decl->kind != DeclKind::Type
+        || !cls_decl->ast_node
+        || cls_decl->ast_node->kind != NodeKind::ClassDecl) {
+        return;
+    }
+    const Node* class_body = nullptr;
+    for (const auto& c : cls_decl->ast_node->children) {
+        if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
+    }
+    if (!class_body) return;
+
+    // Synthesise an ArgList for deduction.
+    Node arg_list;
+    arg_list.kind = NodeKind::ArgList;
+    for (const Node* a : args) arg_list.children.push_back(deep_copy(*a));
+
+    auto ctor_arity = [](const Node& ctor) -> std::size_t {
+        if (ctor.children.size() < 2 || !ctor.children[1]
+            || ctor.children[1]->kind != NodeKind::ParamList) return SIZE_MAX;
+        std::size_t n = 0;
+        for (const auto& c : ctor.children[1]->children) {
+            if (c && c->kind == NodeKind::ParamDecl) ++n;
+        }
+        return n;
+    };
+
+    for (const auto& member : class_body->children) {
+        if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        const Node* wrapped = nullptr;
+        for (const auto& tc : member->children) {
+            if (!tc) continue;
+            if (tc->kind == NodeKind::CtorDef
+                || tc->kind == NodeKind::CtorDecl) { wrapped = tc.get(); break; }
+            if (tc->kind == NodeKind::DeclModifierList) {
+                for (const auto& mc : tc->children) {
+                    if (mc && (mc->kind == NodeKind::CtorDef
+                                || mc->kind == NodeKind::CtorDecl)) {
+                        wrapped = mc.get(); break;
+                    }
+                }
+                if (wrapped) break;
+            }
+        }
+        if (!wrapped) continue;
+        // Conservative: only when the ctor's explicit-param arity
+        // matches the call's arg count exactly. Avoids fighting
+        // defaulted/variadic shapes here — the IR picker handles
+        // those at the real call site; this hook only needs to seed
+        // the registry so the body-scan runs.
+        if (ctor_arity(*wrapped) != args.size()) continue;
+
+        SubstitutionMap mapping;
+        SubstitutionPackMap pack_mapping;
+        std::vector<NodePtr> storage;
+        if (!deduce_template_args(*member, arg_list, st, scope,
+                                   mapping, pack_mapping, storage)) {
+            continue;
+        }
+        instantiate_on_demand(*member, mapping, pack_mapping, cls_decl,
+                               st, registry, diagnostics);
+        return;
+    }
+}
+
 thread_local int resolve_overloads_change_count = 0;
 
 void walk(SymbolTable& st,
@@ -3985,6 +4090,12 @@ void walk(SymbolTable& st,
         const Declaration* before = node.resolved_decl;
         resolve_operator(st, registry, diagnostics, node, here, args, "operator[]");
         if (!before && node.resolved_decl) ++resolve_overloads_change_count;
+    } else if (node.kind == NodeKind::VarDecl) {
+        // CB-170 — seed member-template ctor instances into the
+        // registry during semantics so their bodies get scanned by the
+        // following `instantiate_all` (materialising nested templates
+        // like `new H<T>`).
+        maybe_instantiate_template_ctor(st, registry, diagnostics, node, here);
     }
 }
 

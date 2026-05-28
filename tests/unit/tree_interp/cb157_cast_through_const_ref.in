@@ -1,0 +1,53 @@
+// CB-157 — an explicit conversion `(int)y` invoking a class's
+// `operator int()` was dropped to a no-op type-restamp when the
+// operand was a REFERENCE (`const Y&`), e.g. a const-ref ctor param or
+// a const-ref free-fn param. `inner->type` was `Reference(Struct)`
+// (not `Struct`), so the conversion-operator dispatch was skipped and
+// the struct payload was stuffed into the scalar slot — later tripping
+// "FieldAccess parent is not a struct value" / wrong values.
+//
+// Fix ([lower_expr.cpp] CastExpr): peel a `Reference(Struct)` operand
+// to find the class, re-lower the operand as an lvalue, and dispatch
+// `operator <target>()` on the referent (the binary-op path's
+// materialize + AddrOf handling).
+
+struct Y {
+    int v;
+    Y(int x) : v(x) {}
+    operator int() const { return v; }
+};
+
+struct Years { int v; Years(int x) : v(x) {} };
+
+// const-ref free-fn param.
+int as_int(const Y& y) { return (int)y; }
+
+// const-ref free-fn operator using (int) on a ref operand.
+Y operator+(const Y& y, const Years& dy) { return Y((int)y + dy.v); }
+
+// const-ref ctor param copied into a field, then (int) on the field.
+struct Holder {
+    Y y_;
+    Holder(const Y& y) : y_(y) {}
+};
+
+int main() {
+    Y a(2024);
+
+    // (int) directly on a const-ref param.
+    if (as_int(a) != 2024) return 1;
+
+    // (int) on a const-ref operand inside a free-fn operator.
+    Y r = a + Years(5);
+    if ((int)r != 2029) return 2;
+
+    // (int) on a field copied from a const-ref ctor param.
+    Holder h(a);
+    if ((int)h.y_ != 2024) return 3;
+
+    // Sanity: by-value and local forms still work.
+    Y b(7);
+    if ((int)b != 7) return 4;
+
+    return 0;
+}

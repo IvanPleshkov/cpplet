@@ -1,0 +1,69 @@
+// CB-158 — paren-init `T a(x, y, z)` tripped "unsupported expression
+// kind" for a class (like `std::chrono::year_month_day`) whose member
+// functions are named the same as the namespace types used as its
+// constructor's parameter types. Curly-init `{x, y, z}` worked because
+// it lowers through aggregate field-init, bypassing the constructor.
+//
+// Root cause: when lowering the value ctor's param types from inside
+// the class scope, the bare type name `year` was resolved by the
+// resolver to the member FUNCTION `year()` (which shadows the
+// namespace type at class scope). `lower_type`'s `resolve_class_decl`
+// then unconditionally stepped out to the function's owning class —
+// so every param of `year_month_day(year, month, day)` lowered to
+// `year_month_day`, and `pick_constructor` couldn't match the
+// (year, month, day) arg shape, leaving the paren-init unlowered.
+//
+// Fix: only step out to the owning class when the pinned function is a
+// CONSTRUCTOR (name == class name). For a regular member function
+// shadowing a type, resolve the type from the class's ENCLOSING scope.
+
+namespace cal {
+
+struct year  { int v; year(int x)  : v(x) {} };
+struct month { int v; month(int x) : v(x) {} };
+struct day   { int v; day(int x)   : v(x) {} };
+
+struct year_month_day {
+    year y_;
+    month m_;
+    day d_;
+    year_month_day() : y_(0), m_(0), d_(0) {}
+    // Bare param type names (`year`/`month`/`day`) that collide with
+    // the accessor member functions below.
+    year_month_day(year y, month m, day d) : y_(y), m_(m), d_(d) {}
+    year_month_day(int sentinel) : y_(sentinel), m_(0), d_(0) {}
+
+    cal::year  year()  const { return y_; }
+    cal::month month() const { return m_; }
+    cal::day   day()   const { return d_; }
+};
+
+}  // namespace cal
+
+int main() {
+    cal::year  y(2024);
+    cal::month m(2);
+    cal::day   d(29);
+
+    // The case that previously failed: paren-init through the
+    // (year, month, day) ctor.
+    cal::year_month_day a(y, m, d);
+    if (a.y_.v != 2024) return 1;
+    if (a.m_.v != 2)    return 2;
+    if (a.d_.v != 29)   return 3;
+
+    // Curly-init still works (and used to be the only working form).
+    cal::year_month_day b{y, m, d};
+    if (b.d_.v != 29) return 4;
+
+    // The single-int ctor must still be reachable (not shadowed by the
+    // 3-arg one) via paren-init.
+    cal::year_month_day c(7);
+    if (c.y_.v != 7) return 5;
+
+    // The accessor member functions still resolve correctly.
+    if (a.month().v != 2) return 6;
+    if (a.day().v != 29)  return 7;
+
+    return 0;
+}

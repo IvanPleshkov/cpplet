@@ -1,0 +1,67 @@
+// CB-170 — `new SomeTemplate<T>(v)` inside a templated member ctor
+// body tripped "new: type didn't lower". CB-149 had already unblocked
+// the free-fn-template and non-ctor member-template shapes; the ctor
+// shape failed because the ctor template was instantiated lazily by
+// the IR layer (`try_instantiate_ctor_template`) AFTER the final
+// `instantiate_all`, so the substituted body's `new H<int>` never got
+// `H<int>` itself instantiated + IR-collected.
+//
+// Fix: a semantics-phase `walk()` hook instantiates the matching
+// member-template ctor for a var-decl direct-/brace-init, seeding the
+// ctor instance into the registry BEFORE `instantiate_all#chain`,
+// whose body-scan then materialises the nested `H<int>` exactly like
+// the non-ctor member-template path. This is the canonical type-
+// erasure heap layout (`std::any(T)` → `p_(new __holder<T>(v))`).
+
+struct Base {
+    virtual ~Base() = default;
+    virtual int tag() const = 0;
+    virtual int value() const = 0;
+};
+
+template<class T>
+struct H : Base {
+    T v;
+    H(T x) : v(x) {}
+    int tag() const { return (int)sizeof(T); }
+    int value() const { return (int)v; }
+};
+
+// (1) direct templated `new H<T>` from the ctor body.
+class A {
+public:
+    Base* p_;
+    template<class T> A(T v) : p_(new H<T>(v)) {}
+};
+
+// (2) forwarding from the templated ctor through a templated free-fn
+//     helper that itself does `new H<T>`.
+template<class T> Base* make_h(T x) { return new H<T>(x); }
+class B {
+public:
+    Base* p_;
+    template<class T> B(T v) : p_(make_h(v)) {}
+};
+
+int main() {
+    // Direct, paren-init.
+    A ai(42);
+    if (ai.p_->value() != 42) return 1;
+    if (ai.p_->tag() != 4) return 2;       // sizeof(int)
+
+    // Direct, brace-init.
+    A ab{7};
+    if (ab.p_->value() != 7) return 3;
+
+    // A different T from the same ctor template — distinct instance.
+    A ad(3.5);
+    if (ad.p_->tag() != 8) return 4;       // sizeof(double)
+    if (ad.p_->value() != 3) return 5;     // (int)3.5
+
+    // Forwarding through the free-fn-template helper.
+    B b(99);
+    if (b.p_->value() != 99) return 6;
+    if (b.p_->tag() != 4) return 7;
+
+    return 0;
+}

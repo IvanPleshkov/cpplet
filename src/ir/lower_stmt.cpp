@@ -1220,6 +1220,47 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             }
         }
     }
+    // CB-146 — copy-init `T a = expr;` where `expr` needs a converting
+    // CONSTRUCTOR `T(U)` (e.g. `std::string s = "abc"` → `string(const
+    // char*)`, or `S a = 5` → `S(int)`). The InitList / paren / empty /
+    // same-class-NameRef shapes were all handled above; what reaches
+    // here is a copy-init from a differently-typed expression. Without
+    // this the init lowered to a bare `VarDecl(StringConst)` (the raw
+    // literal stuffed into the struct slot), which the interpreter then
+    // mis-dispatched into the primary template's `operator=`/ctor body
+    // (unsubstituted `?` param), tripping "FieldAccess parent is not a
+    // struct value". Wrap the init as a 1-arg ArgList and reuse the
+    // ctor-call path; falls through when no ctor matches (so genuine
+    // aggregate / conversion-operator cases keep their existing paths).
+    // Restricted to a LITERAL initialiser (`"abc"`, `5`, `'c'`, …):
+    // those are unambiguous conversion sources with no value-category
+    // subtlety, so routing them through the ctor picker is safe.
+    // Same-class / forwarding-ref copy-init (NameRef / CallExpr inits)
+    // deliberately stays on the existing CB-126 / bare-copy paths —
+    // routing them here would let a greedy `template<U> T(U&&)`
+    // forwarding-ref ctor capture a same-class arg (regressing CB-72).
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && n.children.size() >= 3
+        && n.children[2]
+        && (n.children[2]->kind == NodeKind::StringLit
+            || n.children[2]->kind == NodeKind::IntegerLit
+            || n.children[2]->kind == NodeKind::FloatLit
+            || n.children[2]->kind == NodeKind::CharLit
+            || n.children[2]->kind == NodeKind::BoolLit)) {
+        Node args_holder;
+        args_holder.kind = NodeKind::ArgList;
+        args_holder.start_loc = n.start_loc;
+        args_holder.end_loc = n.end_loc;
+        args_holder.children.push_back(deep_copy(*n.children[2]));
+        if (auto block = build_class_ctor_call_block(n, v_ptr, args_holder)) {
+            if (!block_locals_.empty()) {
+                block_locals_.back().push_back(v_ptr);
+            }
+            return block;
+        }
+    }
     auto out = make_node(IrKind::VarDecl, n);
     out->var_ref = v_ptr;
     if (n.children.size() >= 3 && n.children[2]) {

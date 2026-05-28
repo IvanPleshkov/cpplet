@@ -25,7 +25,7 @@ New IDs start at **CB-141**.
 | [CB-143](#cb-143--partial-ordering-of-overlapping-template-ctors-picks-more-general-overload) | Class with overlapping template ctors `(It, size_type)` and `(It, End)` — picker chooses the more-general `(It, End)` form when called with `(ptr, size_t)`, instead of the more-specialized `(It, size_type)`. Result: `End-It` pointer-subtraction triggered with `End=size_t`. Blocks `std::span(It, size_type)` ctor. Requires-clause `requires(!is_integral_v<End>)` ignored | medium |
 | ~~[CB-144]~~ | ~~Free fn template can't deduce class-template pack `tuple<Types...>`.~~ **Resolved 2026-05-27** in [`deduce.cpp`](../../src/semantics/deduce.cpp). The TemplateId-vs-TemplateId arm of `deduce_pattern` required equal arity — pattern `tuple<Types...>` (1 child, a PackExpansion) against arg `tuple<int, double, char>` (3 children) failed the size check. Fix: detect `PackExpansion(NameRef pack-name)` as the last pattern arg; match leading non-pack slots positionally, then accumulate the remaining arg slots into `pack_mapping[pack-name]`. Pack mapping is now threaded through `deduce_pattern` (new optional pointer param) and propagated through the ReferenceType / QualifiedType peel branches. Critically, each accumulated arg is **deep-copied into `owned_storage`** before its pointer is stashed — otherwise the call-loop's stack-local `inferred` NodePtr destroys them on the next iteration, leaving the pack pointers dangling (substitute then reads garbage). `get_head(tuple<int, double, char>&)` now deduces and instantiates correctly. | — |
 | ~~[CB-145]~~ | ~~No stable per-template-instantiation tag.~~ **Resolved 2026-05-27** in [`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp) + [`tree_interp.cpp`](../../src/backends/tree_interp/tree_interp.cpp) + `Variable::is_static` in [`ir.h`](../../src/ir/ir.h). Root cause: `static` on a local var was silently dropped by the `DeclModifierList` handler — the variable lowered as a plain stack local, so `&x` differed per call. Fix: propagate `static` into a new `Variable::is_static` flag; tree-interp routes those slots through a `static_locals_` map keyed by `Variable*` with `unique_ptr<Value>` for address stability, and runs the initializer exactly once on first reach. The canonical per-T tag idiom `template<class T> const void* tag(){ static char x; return &x; }` now works: `tag<int>() == tag<int>()` and `tag<int>() != tag<double>()`. Approach B (`&h<T>::run`) was already working as an alternative. Approaches C/D (out-of-class static var def, fn-template address) remain blocked separately. | — |
-| [CB-146](#cb-146--instantiating-hashbasic_string-trips-string-op-body) | Defining a non-stub `hash<basic_string<...>>::operator()(const string& s)` (body iterates `s.size()` / `s[i]`) trips the picker into `basic_string::operator=(const CharT*)` body at line 369 with `FieldAccess parent is not a struct value`. The hash body itself doesn't touch op=. Same body works fine for `hash<string_view>`. Stays `throw 0` for all `basic_string` specializations | medium |
+| ~~[CB-146]~~ | ~~Instantiating `hash<basic_string>` trips string op= body.~~ **Resolved 2026-05-28.** Not a picker/op= bug — the doc's test built the string via copy-init `std::string s = "..."`, which lowered to a bare `VarDecl(StringConst)` (raw literal in the struct slot, NO ctor call). At interp time that mis-dispatched into the primary template's `operator=`/ctor body (unsubstituted `?` param) → "FieldAccess parent is not a struct value". Direct-init `string s("...")` always worked (so existing tests passed). Fix in [`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp): copy-init from a LITERAL to a class type routes through the ctor-call path (converting ctor). `std::hash<basic_string>` un-stubbed with a real FNV-1a body. Golden: `cb146_copy_init_converting_ctor.in`, `string/hash_basic_string.in`. | — |
 | ~~[CB-147]~~ | ~~Mixed `*` `/` `+` `-` precedence evaluates incorrectly.~~ **Resolved 2026-05-27** in [`binary_op.cpp`](../../src/parser/rules/binary_op.cpp). The dispatcher used to visit every Expr position in one pass, letting a same-precedence op further right fold first and producing a right-leaning tree. The rule now defers when the previous sibling is an unambiguous binop (`+`/`-`/`*`/`/`/`%`/`&`/`|`/`^`/`&&`/`||`/`==`/`!=`) of same-or-higher precedence — the left-fold commits first. `x*2 + x/4 - x/10 + 5` evaluates correctly to 220. Std side: 3 additional tests passed after the fix. | — |
 | ~~[CB-148]~~ | ~~Virtual `const` method override not dispatched.~~ **Resolved 2026-05-27** in binary refresh — both pure-virtual and non-pure const overrides now dispatch correctly through `Base*`. Tested with templated `Impl<T>` subclass too. | — |
 | ~~[CB-149]~~ | ~~Templated `new` / placement-`new` of templated type from template body fails.~~ **Resolved 2026-05-27** in [`new_delete.cpp`](../../src/parser/rules/new_delete.cpp) + [`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp). Two distinct root causes uncovered: **(a)** `new T<U>(v)` inside a template body left the type slot as `Ambiguous(CallExpr, BinaryOp)` because the template-disambiguator couldn't decide between `T<U>(v)` as a template-id call vs `T < U > (v)` as a `<` / `>` comparison chain. The new-expr rule's `call_for_new` helper didn't peer through `Ambiguous`, so the rule never folded. Fix: extended the helper (and the corresponding child-move path) to pick the `CallExpr` alternative — `new` keyword commits to the call interpretation. **(b)** Placement `::new (buf) Box<T>(v);` inside a template body landed in the Block as a bare `NewExpr` with no `ExprStmt` wrapper, so `lower_stmt`'s switch defaulted to "unsupported statement kind". Fix: added a `NewExpr` case to `lower_stmt` that wraps it as an expression-statement (value-discard) on the fly. All three documented shapes (`new T(v)`, `new Box<T>(v)`, `::new (buf) Box<T>(v)`) now lower and execute correctly. SBO-based `any_lite` with templated ctor `::new (storage) T(v);` works end-to-end. | — |
@@ -36,8 +36,8 @@ New IDs start at **CB-141**.
 | ~~[CB-154]~~ | ~~Unary `!` in template-arg fold doesn't lower.~~ **Resolved 2026-05-27** in [`builtin_functional_cast.cpp`](../../src/parser/rules/builtin_functional_cast.cpp). Root cause: in TemplateArgList context the rule only accepted comma as an expression-introducer, so `bc<!bool(B::value)>` let `func-type-template-arg` grab `bool(B::value)` as `FunctionType(bool, ParamList(ParamDecl(QualifiedName)))`. Functional-cast now also accepts unary-prefix punctuators (`!`/`~`/`-`/`+`) — fires first and yields `CallExpr(bool, B::value)`. `negation` restored to the canonical `bool_constant<!bool(B::value)>`. | — |
 | ~~[CB-155]~~ | ~~Per-T constant in template ctor bakes to first instantiation.~~ **Resolved 2026-05-27** in [`lower_class_init.cpp`](../../src/ir/lower_class_init.cpp) + `Function::is_template_instance` in [`ir.h`](../../src/ir/ir.h). Root cause: the first `any(42)` call instantiated `any::any<int>` via `try_instantiate_ctor_template`, baking `sizeof(int)=4` into the substituted body. The instance was added to `cls->methods` as a plain Function. On the second call `any(3.14)`, `pick_constructor` found this Function, scored `(double → int)` as a viable numeric conversion (score ≥ 0), and returned it — bypassing fresh instantiation for T=double. Fix: tag template-instantiated ctors with `is_template_instance=true`; `pick_constructor` rejects them unless the arg gives an exact-type match (score 0). Mismatches fall through to `try_instantiate_ctor_template` which builds a fresh per-T instance with the right `sizeof(T)` baked. `any b(42); any c(3.14);` now correctly stores 4 and 8 respectively. | — |
 | ~~[CB-156]~~ | ~~Member template not found when called from free fn template.~~ **Resolved 2026-05-27** in [`lower_call.cpp`](../../src/ir/lower_call.cpp). Root cause: `MemberAccess(obj, TemplateId(NameRef, <args>))` had the TemplateId peeled to its bare NameRef before `find_method` lookup, so the search was for `cast_ptr` while the instantiated method is registered under the mangled name `cast_ptr<int>` (or `holder::cast_ptr<int>` for member-of-class-template). Fix: preserve the TemplateId pointer; on bare-name miss, rebuild `<name><args>` via `canonical::spell` and retry — first by bare mangled form, then by class-prefixed form. The canonical `template<class T> T any_cast(any& a){ return *(a.cast_ptr<T>()); }` shape now dispatches. | — |
-| [CB-157](#cb-157--const-ref-param-binding-to-copy-ctor-field-doesnt-propagate-value) | Ctor `struct H { T y_; H(const T& y) : y_(y) {} };` — when later code calls `T::operator int()` on `h.y_`, picker trips "FieldAccess parent is not a struct value". By-value param `H(T y) : y_(y) {}` works. Affects chrono calendar ctors that take their fields by const-ref + free-fn `operator+(year, years)` and similar. Workaround applied across `<chrono>`: pass calendar types by value | medium |
-| [CB-158](#cb-158--paren-init-vs-curly-init-asymmetry-for-classes-with-multiple-ctors) | `year_month_day ymd(y, m, d)` (paren-init) trips "unsupported expression kind" while `year_month_day ymd{y, m, d}` (curly-init) works for the same class with a `(year, month, day)` ctor. Surfaces when the class has 3+ ctors. All chrono calendar tests must use curly-init | medium |
+| ~~[CB-157]~~ | ~~`const&` param binding to copy-ctor field doesn't propagate value.~~ **Resolved 2026-05-28.** Real trigger: an explicit conversion `(int)y` invoking `operator int()` was dropped to a no-op type-restamp when the operand was a REFERENCE (`const Y&` — a const-ref param, or a field read whose chain produced a reference). `inner->type` was `Reference(Struct)` not `Struct`, so the CB-127 conversion-operator dispatch was skipped and the struct payload was stuffed into the scalar slot. Fix in [`lower_expr.cpp`](../../src/ir/lower_expr.cpp) CastExpr: peel a `Reference(Struct)` operand, re-lower as an lvalue, dispatch `operator <target>()` on the referent. Golden: `cb157_cast_through_const_ref.in`. (The `<chrono>` by-value workarounds can now be reverted to const-ref at leisure.) | — |
+| ~~[CB-158]~~ | ~~Paren-init vs curly-init asymmetry for classes with multiple ctors.~~ **Resolved 2026-05-28.** Not about ctor count — the trigger is a class whose member functions are named like the namespace TYPES used as its ctor's param types (`chrono::year year() const` inside `year_month_day`). The bare param type `year` was pinned by the resolver to the member function (it shadows the namespace type at class scope), and `lower_type`'s `resolve_class_decl` unconditionally stepped out to the function's owning class — so the `(year, month, day)` ctor's params all lowered to `year_month_day`, failing `pick_constructor` for paren-init. Curly worked via aggregate field-init. Fix in [`lower_type.cpp`](../../src/ir/lower_type.cpp): only step out to the owning class when the pinned function is a CONSTRUCTOR (name == class name); for a member fn shadowing a type, resolve the type from the class's enclosing scope. Golden: `cb158_paren_init_member_shadows_type.in`. | — |
 | ~~[CB-159]~~ | ~~Conversion operator `operator T()` not dispatched implicitly.~~ **Resolved 2026-05-27** in [`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp). The VarDecl init-lowering had a class→primitive UDC fallback (CB-54) but no class→class equivalent — `Days sd = ymd;` silently copied the Ymd lvalue into `sd`'s slot, producing garbage. Fix: after the class→primitive branch, added a parallel class→class branch that looks up `operator <DstName>` on the source class (matching by name and Struct return type pointing at the destination class), then emits `Call(op, &temp)`. Skipped when src and dst are the same class. The canonical `chrono` shape `sys_days sd = ymd;` (where Ymd has `operator sys_days() const`) now dispatches. | — |
 | ~~[CB-160]~~ | ~~`auto` deduces wrong type for class-method return value.~~ **Resolved 2026-05-28** in [`deduce.cpp`](../../src/semantics/deduce.cpp). Root cause: in `infer_type` for `CallExpr`, when the callee's body lived inside a nested namespace (e.g. `namespace std { namespace chrono { class year_month_day { year year() const { ... } } } }`), the return-type AST was a `QualifiedName(chrono, year)` — using the **inner** namespace name as the first segment. Use-sites outside `std::chrono` (e.g. inside `std::chrono::clock_cast` template body in a different scope) saw `chrono::year` and resolved `chrono` to nothing, so `auto` clamped to the placeholder type. Fix: after deep-copying the return-type AST, when the first segment of the result matches the function's **innermost** enclosing namespace name, prepend the **outer** parent namespaces to qualify it fully (`std::chrono::year`). Bare-NameRef return types (template params) and unrelated QualifiedNames are left alone. | — |
 | ~~[CB-161]~~ | ~~Static template member fn not dispatched via class name.~~ **Resolved 2026-05-28** in [`lower_collect.cpp`](../../src/ir/lower_collect.cpp). Root cause: when collecting a function instance whose canonical name was `Cls::make<int>` (a member template instance), the recursive `collect_one_function` call lifted modifiers from the substituted `FuncDef` only — but the substitution leaves the `DeclModifierList` (carrying `static`, `constexpr`, etc.) attached to the original template declaration inside the class body, not on the instance. So `Cls::make<int>` lost its `static` qualifier and the IR added an implicit `this` parameter, shifting the call-site args by one (`Cls::make<int>(42)` bound `42` to `this`, leaving `x` uninitialised). Fix: walk the class body for a `TemplateDecl` wrapping a same-base-name `FuncDef` (possibly through a `DeclModifierList`), read its mods via `collect_mods()`, and lift `is_static`/`is_constexpr`/`is_consteval`/`is_inline`/`is_virtual` into the mods passed to the recursive call. `Cls::make<int>` and clock-conversion paths (`utc_clock::to_sys<T>`, etc.) now dispatch correctly. | — |
@@ -49,7 +49,7 @@ New IDs start at **CB-141**.
 | ~~[CB-167]~~ | ~~`operator==` dispatch edge cases.~~ **Resolved 2026-05-28.** Four distinct failures fixed: **(1)** canonical-name asymmetry blocking default-container `std::queue<int>` comparisons (strip-defaults canonical retry in [`lower_type.cpp`](../../src/ir/lower_type.cpp) + `template_arg_is_default_filled` marker); **(2)** forward-declared free fn/operator binding to the body-less `FuncDecl` (re-run `drop_forward_redeclarations` after ADL merge + template-param-renaming-aware `function_param_lists_equal` + `prefer_definition_over_declaration` at IR bind, in [`overload.cpp`](../../src/semantics/overload.cpp) / [`bind_callsites.cpp`](../../src/ir/bind_callsites.cpp)); **(3)** inherited member `operator==` (base-class BFS in `try_member_operator`); **(4)** inherited `operator==` on a polymorphic base whose param type is shadowed by `~Base` (narrow derived-to-base-by-name fallback in `conversion_rank`). `std::queue` restored to the standard friend-template shape with `protected c`. Golden tests: `cb167_operator_dispatch.in`, `cb167_forward_decl_call.in`, expanded `queue/spaceship.in`. `std::type_info::operator==` stays `throw 0` (no runtime RTTI table). | — |
 | ~~[CB-168]~~ | ~~CRITICAL REGRESSION: field-access on rvalue returned from templated member fn.~~ **Resolved 2026-05-28** in [`lower_call.cpp`](../../src/ir/lower_call.cpp). Root cause: in the ctor-as-call branch (line 1236), `pick_constructor` returned null for `expected(unexpected<E>(...))` because the matching ctor `template<class G> expected(const unexpected<G>&)` is a **member-template ctor** that wasn't materialised as a concrete instance. The branch fell through to the implicit-`this` call path, which silently invoked the ctor with the caller's `this` as receiver — reinitialising the caller's `*this` and yielding void as the return value. The outer caller's `r` then held garbage, tripping "FieldAccess parent is not a struct value" on the next member access. Fix: when `pick_constructor` returns null, fall through to `try_instantiate_ctor_template` (mirrors what `build_class_ctor_call_block` already does for the var-decl path). Both previously-skipped tests `tests/std/expected/monadic_ops.in` and `transform_error_regression.in` now pass. | — |
 | ~~[CB-169]~~ | ~~Templated ctor in partial specialization not dispatched.~~ **Resolved 2026-05-28** in [`func_call.cpp`](../../src/parser/rules/func_call.cpp). Root cause was a parser issue, not a picker one: the partial-spec head `class C<R(A)>` had its template-arg `R(A)` mis-parsed as a value `CallExpr(R, ArgList(A))` (because `<` / `>` are bare punctuators and the surrounding context can't disambiguate at parse time). The picker then never saw the partial spec — the canonical key looked nothing like a function type. Fix: `func-call` rule defers when the silhouette to the left is `class Name <` (or `struct Name <`) — the unambiguous class-decl-head shape. Narrow enough that legitimate trait calls inside other template-arg contexts (e.g. `bool_constant<__is_trivially_constructible(T, const T&)>`) still fold as CallExpr. `C<int(int)>::C(T)` now dispatches. | — |
-| [CB-170](#cb-170--templated-new-tt-inside-templated-ctor-body-cb-149-residual) | `new SomeTemplate<T>(v)` from inside a **templated member ctor** body still trips "new: type didn't lower", even though CB-149 covered `new T(v)`, free-fn-template `new H<T>(v)`, and non-ctor member-template `new H<T>(v)`. The ctor-context instantiation of the inner `new` doesn't resolve the type. Forwarding through a templated free-fn helper (`p_(make_h<T>(v))`) fails the same way. Concrete-T helper from the ctor works. Blocks the canonical `std::any(T)` heap layout — every type-erasure ctor entry point that allocates a per-T payload from a templated ctor | high |
+| ~~[CB-170]~~ | ~~Templated `new TT<T>()` inside templated ctor body.~~ **Resolved 2026-05-28.** `new H<T>(v)` in a templated member ctor body tripped "new: type didn't lower" because the ctor template was instantiated lazily by the IR layer (`try_instantiate_ctor_template`) AFTER the final `instantiate_all`, so the body's `new H<int>` never got `H<int>` instantiated + IR-collected (the non-ctor member-template path worked because it's instantiated during semantics and body-scanned). Fix in [`overload.cpp`](../../src/semantics/overload.cpp): a `walk()` hook (`maybe_instantiate_template_ctor`) instantiates the matching member-template ctor for a var-decl direct-/brace-init during semantics, seeding it into the registry before `instantiate_all#chain` body-scans it. Heap shape (`p_(new H<T>(v))`, direct + forwarding via free-fn-template helper, multiple T) now works. Golden: `cb170_templated_new_in_ctor.in`. (Placement-new SBO `::new (buf) H<T>(v)` now type-lowers but hits a separate SBO-buffer downstream issue — orthogonal.) | — |
 
 ---
 
@@ -182,6 +182,41 @@ Standard partial ordering: A is more specialized than B (every
 deducible (It, size_t) matches B but not every (It, End) matches A).
 A should win.
 
+### Diagnosis (2026-05-28) — fix attempted, reverted
+
+Root cause confirmed: ctor overload resolution in the IR layer is
+weaker than the semantics `pick_best`. `build_class_ctor_call_block`
+calls `pick_constructor` (concrete ctors only) FIRST and only falls
+back to `try_instantiate_ctor_template` (template ctors) when no
+concrete matches. `try_instantiate_ctor_template` had restrictive
+gates (single-arg, or concrete-first-param) that couldn't partial-
+order two arity-N deducible-first-param template ctors — so it picked
+neither (→ "unsupported …") or the wrong one.
+
+A working fix was prototyped: extend `extract_function_template_shape`
+([`deduce.cpp`](../../src/semantics/deduce.cpp)) to handle CtorDef/
+CtorDecl (param-list at children[1]) so `is_more_specialized` works
+for ctors, then rewrite `try_instantiate_ctor_template`
+([`lower_class_init.cpp`](../../src/ir/lower_class_init.cpp)) to
+collect all viable (arity-match + deduces) template ctors and pick the
+unique most-specialised by partial ordering. **Verified on clean
+repros** (plain-variable and `size_t(5)` functional-cast args both
+pick A).
+
+**Reverted** because it regressed 13 std tests (`span/*`, `expected/*`,
+`shared_ptr_aliasing`). Those exercise the ctors via C-cast args in
+init lists — `std::span<int> s{p, (unsigned long)5}` — which mis-parse
+(a SEPARATE pre-existing bug: a C-cast to a typedef like `(size_t)5`
+trips "unsupported statement kind"; even builtin `(unsigned long)5`
+mis-lowers inside a template-ctor brace-init arg list, producing a
+`Subscript` arg). With the bad arg, candidate A fails to deduce, so the
+partial-ordering picker is left only B and picks it — whereas the old
+conservative gates returned null and the var fell back to aggregate
+field-init (which coincidentally produced correct IR). **Prerequisite:
+fix the C-cast-in-init-arg-list parse/lower bug first**, then the
+partial-ordering change lands cleanly (A deduces → 2 candidates →
+A wins).
+
 ### Std-side surface
 
 - **`std::span(It first, size_type count)`** — the (It, count) ctor
@@ -287,43 +322,37 @@ stays blocked. `std::any` retains the engaged-flag stub for
 
 ---
 
-## CB-146 — Instantiating `hash<basic_string<...>>` trips string op= body
+## CB-146 — Copy-init from a literal skipped the converting ctor ✅ RESOLVED 2026-05-28
 
-**Severity: MEDIUM.** Defining a non-stub specialization of
-`hash<basic_string<...>>` whose body iterates the string contents
-(reading `s.size()` and `s[i]`) trips the picker into a *different*
-member function — `basic_string::operator=(const CharT*)` at line
-369 (`_data[i] = s[i]`) — with "FieldAccess parent is not a struct
-value". The hash body never touches assignment; the picker eagerly
-navigates the class.
+**Status: RESOLVED.** The symptom (instantiating a non-stub
+`hash<basic_string<...>>` tripping "FieldAccess parent is not a
+struct value", seemingly inside `basic_string::operator=`) was a
+red herring. The real trigger was copy-init `T a = <literal>;` from
+a type that needs a converting **constructor**
+(`std::string s = "abc"` → `string(const char*)`, `S a = 5` →
+`S(int)`). The lowerer emitted a bare `VarDecl(<literal>)` — the raw
+literal stuffed into the struct slot, with no ctor call. At interp
+time that mis-dispatched into the primary template's `operator=`/ctor
+body (unsubstituted `?` param), tripping the FieldAccess error.
+Direct-init `T a(literal)` always worked. The test driver built the
+string via `string s = "..."` copy-init, so `hash<basic_string>`
+inherited the crash.
 
-```cpp
-template<> struct hash<string> {
-    size_t operator()(const string& s) const noexcept {
-        size_t h = 14695981039346656037ull;
-        for (size_t i = 0; i < s.size(); ++i) {
-            h ^= static_cast<size_t>(static_cast<unsigned char>(s[i]));
-            h *= 1099511628211ull;
-        }
-        return h;
-    }
-};
-```
+**Fix** ([lower_stmt.cpp] `lower_var_decl`): for a class-typed var
+copy-initialised from a LITERAL, wrap the literal in a 1-arg ArgList
+and route through `build_class_ctor_call_block` (the ctor-call path).
+Narrowed to literal init kinds (`StringLit`/`IntegerLit`/`FloatLit`/
+`CharLit`/`BoolLit`) so same-class / forwarding-ref copy-init keeps
+its existing handling (avoids regressing CB-72 forwarding-ref ctors).
 
-Same body for `hash<string_view>` works fine — only `basic_string`
-trips it. The picker may be misresolving `s[i]` to `op=` instead of
-`op[]`, or eagerly instantiating `op=` while scanning the class.
+With the fix, `std::hash<std::string>` and the four other
+`basic_string` specializations (`u8`, `u16`, `u32`, `w`) were
+un-stubbed in `std/string` with real FNV-1a bodies (offset basis
+`14695981039346656037ull`, prime `1099511628211ull`), unblocking
+`unordered_map<string, V>` / `unordered_set<string>`.
 
-### Std-side surface
-
-- **`std::hash<std::string>`** and the four other `basic_string`
-  specializations (`u8`, `u16`, `u32`, `w`) — all stay `throw 0`.
-  This blocks `unordered_map<string, V>` / `unordered_set<string>`
-  in practice.
-
-### Workaround
-
-None standard-conformant. Kept stubbed.
+Golden: `tests/unit/tree_interp/cb146_copy_init_converting_ctor.in`,
+`tests/std/string/hash_basic_string.in`.
 
 ---
 
@@ -703,65 +732,79 @@ keep `any_cast` as `throw 0` until CB-156 lifts.
 
 ---
 
-## CB-157 — `const&` param binding to copy-ctor field doesn't propagate value
+## CB-157 — Explicit `(int)` cast on a reference operand dropped the conversion op ✅ RESOLVED 2026-05-28
 
-**Severity: MEDIUM.** A ctor that takes a parameter by const-ref
-and copies it into a field — `H(const T& y) : y_(y) {}` — appears
-to copy correctly, but later access via `T::operator int()` on the
-field trips "FieldAccess parent is not a struct value". By-value
-param fixes it.
+**Status: RESOLVED.** The symptom (a const-ref ctor param copied
+into a field, then `operator int()` on the field tripping "FieldAccess
+parent is not a struct value") was actually an explicit-conversion
+bug, not a const-ref-binding bug. An explicit conversion `(int)y`
+invoking a class's `operator int()` was dropped to a no-op
+type-restamp when the operand was a REFERENCE (`const Y&` — a
+const-ref ctor param, a const-ref free-fn param, or a field accessed
+through one). `inner->type` was `Reference(Struct)` (not `Struct`),
+so the CB-127 conversion-operator dispatch in CastExpr was skipped
+and the struct payload was stuffed into the scalar slot — later
+tripping "FieldAccess parent is not a struct value" / wrong values.
+By-value params happened to mask it because they presented a bare
+`Struct` operand.
 
-```cpp
-struct H {
-    std::chrono::year y_;
-    H(const std::chrono::year& y) : y_(y) {}  // ❌ y_'s int-cast fails later
-};
-// vs.
-struct H2 {
-    std::chrono::year y_;
-    H2(std::chrono::year y) : y_(y) {}        // ✅ works
-};
-```
+**Fix** ([lower_expr.cpp] CastExpr): peel a `Reference(Struct)`
+operand to find the class, re-lower the operand as an lvalue (not the
+`to_rvalue`'d node — that loads the referent value, not the pointer),
+then `materialize_if_class_prvalue` + `AddrOf` to build `this` and
+dispatch `operator <target>()` (mirroring the binary-op path's
+materialize + AddrOf handling).
 
-### Std-side surface
+The earlier `<chrono>` workaround (pass calendar types by value;
+free-fn arithmetic operators by value) is no longer required for
+correctness, though those signatures were left as-is.
 
-- All `<chrono>` calendar ctors that take their fields by const-ref
-  (e.g. original `year_month(const year&, const month&)`,
-  `year_month_day_last(const year&, const month_day_last&)`).
-- Free-fn arithmetic operators that accepted calendar args by
-  const-ref (`operator+(const year&, const years&)` etc.).
-
-### Workaround
-
-Pass calendar types by value. Done across `<chrono>` for
-`year_month`, free-fn arithmetic for `year/month/day/weekday/year_month/year_month_day`.
+Golden: `tests/unit/tree_interp/cb157_cast_through_const_ref.in`.
 
 ---
 
-## CB-158 — Paren-init vs curly-init asymmetry for classes with multiple ctors
+## CB-158 — Paren-init fails when member fns shadow ctor param types — RESOLVED 2026-05-28
 
-**Severity: MEDIUM.** For `year_month_day` and similar calendar
-types with 3+ ctors (default, value, sys_days, local_days),
-paren-init trips "unsupported expression kind":
+**Severity: MEDIUM.** **Status: resolved.** Originally framed as a
+paren-vs-curly / multi-ctor asymmetry, the real trigger is narrower: a
+class whose **member functions are named the same as the namespace
+TYPES used as its constructor's parameter types**.
 
 ```cpp
-std::chrono::year_month_day ymd(y, m, d);   // ❌
-std::chrono::year_month_day ymd{y, m, d};   // ✅
+std::chrono::year_month_day ymd(y, m, d);   // was ❌ "unsupported expression kind"
+std::chrono::year_month_day ymd{y, m, d};   // ✅ (always worked)
 ```
 
-Picker is choosing the wrong overload (or failing overload
-resolution entirely) for paren-init. Both should resolve to the
-same `(year, month, day)` ctor.
+`year_month_day` declares accessors `chrono::year year() const`,
+`chrono::month month() const`, `chrono::day day() const`. When
+lowering the value ctor `year_month_day(year y, month m, day d)`'s
+param types from inside the class scope, the bare type name `year` was
+resolved by the resolver to the member FUNCTION `year()` (it shadows
+the namespace type `chrono::year` at class scope). `lower_type`'s
+`resolve_class_decl` then unconditionally stepped a Function-pinned
+NameRef out to the function's owning class — so all three params
+lowered to `year_month_day`. `pick_constructor` couldn't match the
+`(year, month, day)` arg shape, `build_class_ctor_call_block` returned
+null, and the paren-init `(y, m, d)` fell through to expression
+lowering → "unsupported expression kind". Curly-init worked because it
+lowers through aggregate field-init (`y_ = y; m_ = m; d_ = d;`),
+bypassing the ctor entirely.
+
+### Fix
+
+[`lower_type.cpp`](../../src/ir/lower_type.cpp) `resolve_class_decl`:
+the Function-pinned fallback now only steps out to the owning class
+when the function is a CONSTRUCTOR (`d->name == owner->name` — a ctor
+shares its class's name). For a regular member function that merely
+shadows a same-named type, resolve the type from the owning class's
+ENCLOSING scope chain instead (skipping the class scope where the
+member fn lives).
 
 ### Std-side surface
 
-- All chrono calendar types' value ctors when called via paren.
-- Affects user code that uses the standard `T(a, b, c)` form.
-
-### Workaround
-
-Tests must use curly-init `T{a, b, c}` throughout. Documented in
-`year_month_day` comment.
+- All chrono calendar types (`year_month_day`, etc.) now accept both
+  paren-init `T(a, b, c)` and curly-init `T{a, b, c}`. The
+  "use curly-init" note in `std/chrono` is removed.
 
 ---
 
@@ -1072,6 +1115,23 @@ v.insert(v.end(), arr, arr + 3);  // ❌ picks the size_type form
 `assign(size_type, size_type)` overload — only `assign(size_type,
 const T&)` which doesn't collide with a `(ptr, ptr)` call.
 
+### Diagnosis (2026-05-28) — partial fix attempted, reverted with CB-143
+
+Root cause: `ctor_param_score` ([`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp))
+returned a lenient "different kinds, accept" score (30) for
+`int* → size_t` and `int* → const int&`, so the concrete
+`(size_t, const T&)` ctor was accepted by `pick_constructor` (which
+runs before the template fallback) and the better-matching
+`template<It>(It, It)` was never compared. Two coupled fixes were
+prototyped together with CB-143: (1) reject a pointer arg binding to
+an arithmetic param in `ctor_param_score`; (2) the
+`try_instantiate_ctor_template` partial-ordering rewrite so the now-
+sole template candidate is picked. **The CB-165 repro
+(`V<int> v(arr, arr+5)`, pointer args, no cast) passed.** Reverted
+together with CB-143 because the shared `try_instantiate` rewrite
+regressed 13 std tests via the C-cast-in-init-arg-list parse bug —
+see CB-143's diagnosis. Same prerequisite.
+
 ### Std-side surface
 
 - **`std::vector(InputIt, InputIt)`** — unreachable; users must
@@ -1351,14 +1411,12 @@ to register a callable.
 
 ---
 
-## CB-170 — Templated `new TT<T>()` inside templated ctor body (CB-149 residual)
+## CB-170 — Templated `new TT<T>()` inside templated ctor body — RESOLVED 2026-05-28
 
-**Severity: HIGH.** CB-149 unblocked three documented shapes of
-templated `new`, but a fourth shape — `new SomeTemplate<T>(v)`
-*inside a templated member ctor body* — still trips "new: type
-didn't lower".
-
-### Repro
+**Severity: HIGH.** **Status: resolved (heap shape).** CB-149 unblocked
+three shapes of templated `new`; the fourth — `new SomeTemplate<T>(v)`
+*inside a templated member ctor body* — tripped "new: type didn't
+lower".
 
 ```cpp
 struct Base { virtual ~Base() = default; };
@@ -1366,49 +1424,143 @@ template<class T> struct H : Base { T v; H(T x) : v(x) {} };
 class A {
 public:
     Base* p_;
-    template<class T> A(T v) : p_(new H<T>(v)) {}   // ❌ "new: type didn't lower"
+    template<class T> A(T v) : p_(new H<T>(v)) {}   // now works ✓
 };
 int main() { A a(42); }
 ```
 
-### What works (from CB-149)
+### Root cause
+
+A non-ctor member template (`void set(T) { p_ = new H<T>(v); }`) is
+instantiated during the SEMANTICS phase (the C3 picker handles its
+method call), so the subsequent `instantiate_all#chain` body-scan
+materialises `H<int>` and `lower()` collects it via the once-run
+global class passes. A member-template CONSTRUCTOR has no call
+expression — `A a(42)` is a var-decl — so nothing instantiated it
+during semantics. The IR layer instantiated it lazily
+(`try_instantiate_ctor_template`) during body-lowering, AFTER the
+final `instantiate_all` and after the global class-collection passes
+(`flatten_class_fields` etc., which append non-idempotently and can't
+be re-run). So the substituted ctor body's `new H<int>` had no
+registered/collected `H<int>` to lower.
+
+### Fix
+
+[`overload.cpp`](../../src/semantics/overload.cpp): a `walk()` hook
+(`maybe_instantiate_template_ctor`) runs during `resolve_overloads`
+for every `VarDecl`. When the variable's type is a class with a
+member-template ctor whose explicit-param arity matches the init's
+argument count, it deduces the ctor's template args and
+`instantiate_on_demand`s the ctor into the registry. That seeds the
+ctor instance BEFORE `instantiate_all#chain`, whose body-scan then
+materialises the nested `H<int>` exactly like the non-ctor path. The
+IR layer's later `try_instantiate_ctor_template` hits the registry
+cache, so there's no double-instantiation.
+
+Covers direct-init `A a(42)`, brace-init `A a{42}`, forwarding through
+a free-fn-template helper (`p_(make_h(v))`), and multiple distinct `T`.
+
+### Std-side surface
+
+- **`std::any(T)`** — the canonical heap layout
+  `p_(new __any_holder<T>(v))` now lowers. (SBO via placement-new
+  `::new (buf) H<T>(v)` from the ctor body now type-lowers too, but
+  hits a separate SBO-buffer downstream issue — "FieldAccess parent is
+  not a struct value" — orthogonal to CB-170's type-lowering core.)
+- **`std::function<R(Args...)>::function(F)`** — the `new __fn_impl<F>(f)`
+  shape is unblocked here; full `std::function` still needs CB-169-class
+  work for the variadic call path.
+- Any user-defined type-erasure container with a templated ctor that
+  allocates a per-T heap payload.
+
+---
+
+## CB-171 — Class named `std::any` special-cased, breaks user type-erasure
+
+**Severity: HIGH.** A class literally named `any` inside
+`namespace std` is special-cased by the tree-interp. A copy ctor
+that performs a virtual call through a pointer field of the
+const-ref parameter trips "member-access on non-class type" — the
+parameter `o` is not seen as a class value. Renaming the class to
+anything else (`Foo`, `anyx`) makes identical code work.
+
+### Repro
 
 ```cpp
-template<class T> Base* mk(T x) { return new H<T>(x); }  // ✅ free fn template
-class B {
-    template<class T> void set(T v) { p_ = new H<T>(v); }  // ✅ non-ctor member template
+namespace std {
+struct B { virtual ~B() = default; virtual B* c() const { return nullptr; } };
+class any {
+public:
+    B* p_;
+    any() : p_(nullptr) {}
+    any(const any& o) : p_(nullptr) { if (o.p_) p_ = o.p_->c(); }  // ❌ member-access on non-class type
 };
+}
+int main() { std::any a; std::any b = a; }
 ```
 
-### What still fails
+Rename `any` → `anyx` (everything else identical) → compiles and
+runs. Plain-field copy (`any(const any& o) : p_(o.p_) {}`) also
+works — only the virtual call through `o.p_` trips.
+
+### Std-side surface
+
+- **`std::any`** — the canonical type-erased layout
+  (`__any_base* p_` + clone-on-copy) is blocked solely by this
+  name special-casing. CB-149/CB-170 (templated `new`) and CB-145
+  (per-T tag) are otherwise resolved; a standalone copy named
+  `Foo` implements full `any` + `any_cast<T>` correctly. Stays on
+  the engaged-flag stub.
+
+### Workaround
+
+None standard-conformant (the type must be `std::any`). The
+type-erased implementation is ready to drop in the moment the
+name special-casing is lifted.
+
+---
+
+## CB-172 — Method call on variadic partial-spec instance not found
+
+**Severity: HIGH.** Calling any method on an instance of a
+variadic partial specialization `C<R(Args...)>` trips "method not
+found", even for a method whose own signature isn't variadic.
+Fixed-arity partial specs (`C<R(A)>`) dispatch fine — CB-169
+covered the ctor side, but method dispatch on the *variadic* form
+is a separate residual.
+
+### Repro
 
 ```cpp
-// Forwarding from templated ctor to templated free fn helper:
-template<class T> Base* mk(T x) { return new H<T>(x); }
-class A { template<class T> A(T v) : p_(mk(v)) {} };  // ❌ same trip in mk's body
+template<class S> class fn;
+template<class R, class... Args>
+class fn<R(Args...)> {
+public:
+    int invoke(int a) const { return a * 2; }   // non-variadic method
+};
+int main() {
+    fn<int(int)> f;
+    return f.invoke(5);   // ❌ "method not found"
+}
 ```
 
-Only a non-template helper unblocks:
-
 ```cpp
-Base* mk_int(int x) { return new H<int>(x); }
-class A { A(int v) : p_(mk_int(v)) {} };  // ✅ works
+// Works — fixed-arity partial spec:
+template<class R, class A> class fn<R(A)> { public: R invoke(A a) const { return a*2; } };
+fn<int(int)> f; f.invoke(5);   // ✅
 ```
 
 ### Std-side surface
 
-- **`std::any(T)`** — canonical heap layout
-  `p_(new __any_holder<T>(v))` blocked. SBO via placement-new
-  `::new (buf) __any_holder<T>(v)` also blocked from the ctor
-  body. `any` stays on the engaged-flag stub.
-- **`std::function<R(Args...)>::function(F)`** — orthogonal CB-169
-  also blocks this shape, but the underlying `new __fn_impl<F>(f)`
-  is the same residual.
-- Any user-defined type-erasure container with a templated ctor
-  that allocates a per-T payload.
+- **`std::function<R(Args...)>::operator()`** and every other
+  member — `function`'s primary template is the variadic partial
+  spec `function<R(Args...)>`, so no method on it dispatches.
+  Combined with CB-170 (now resolved) the ctor works, but the
+  call operator can't be invoked. `std::function` stays stubbed.
+- **`std::move_only_function<R(Args...)>`**, **`packaged_task`** —
+  same shape.
 
 ### Workaround
 
-For concrete-T payloads, a non-template helper outside the ctor
-works. There's no standard-conformant workaround for the generic
-`any(T)` shape — the entry point IS the template ctor.
+None standard-conformant. Fixed-arity partial specs would work
+but the standard mandates the variadic `R(Args...)` form.

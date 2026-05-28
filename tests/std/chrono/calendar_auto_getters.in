@@ -1,0 +1,32 @@
+// `auto` binding of value-typed calendar getters. CB-160 (auto
+// deducing a placeholder instead of the getter's declared return
+// type, when the getter body lives in a nested namespace) is
+// resolved as of 2026-05-28, so `auto y = ymd.year();` now keeps
+// the proper `chrono::year` type and the int-cast yields the value.
+
+#include <chrono>
+
+int main() {
+    std::chrono::year_month_day ymd{std::chrono::year(2024), std::chrono::month(2), std::chrono::day(29)};
+
+    auto y = ymd.year();
+    auto m = ymd.month();
+    auto d = ymd.day();
+
+    if ((int)y != 2024) return 1;
+    if ((unsigned)m != 2) return 2;
+    if ((unsigned)d != 29) return 3;
+
+    // auto on year_month getters too.
+    std::chrono::year_month ym{std::chrono::year(2030), std::chrono::month(7)};
+    auto y2 = ym.year();
+    auto m2 = ym.month();
+    if ((int)y2 != 2030) return 4;
+    if ((unsigned)m2 != 7) return 5;
+
+    // auto chained through arithmetic result.
+    auto m3 = std::chrono::month(12) + std::chrono::months(2);  // wraps to Feb
+    if ((unsigned)m3 != 2) return 6;
+
+    return 0;
+}
