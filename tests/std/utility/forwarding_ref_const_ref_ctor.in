@@ -1,0 +1,15 @@
+// CB-175 minimal regression guard. A forwarding-ref template fn
+// that forwards via static_cast<T&&> into a ctor taking `const U&`
+// must propagate the value. Regressed in the 2026-05-28 16:34
+// binary ("use of uninitialised reference 'x'") — broke make_pair
+// and the whole perfect-forwarding library surface. Skipped on
+// CB-175 until the forwarding-ref → const-ref lower path is fixed.
+
+#include <utility>
+
+int main() {
+    auto p = std::make_pair(1, 2);
+    if (p.first != 1) return 1;
+    if (p.second != 2) return 2;
+    return 0;
+}

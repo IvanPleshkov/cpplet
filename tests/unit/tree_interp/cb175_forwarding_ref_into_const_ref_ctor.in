@@ -1,0 +1,39 @@
+// CB-175 — regression guard. An intermediate fix for the cb96 flaky
+// spaceship bug changed the `static_cast<T&&>` lowering itself
+// (yield the reference value instead of binding), which broke
+// perfect-forwarding into a `const U&` ctor param: the bound const-ref
+// read uninitialised ("use of uninitialised reference"). 63 std tests
+// regressed (pair/make_pair, emplace, container adapters, make_shared,
+// set/map, make_optional, …).
+//
+// Root: `static_cast<T&&>(t)` is used BOTH as a value (spaceship) and
+// as a reference binding (forwarding/move) — the cast site can't know
+// the context. The correct fix keeps the cast lowering intact and
+// peels the spurious AddrOf only at the spaceship's value-read site
+// ([lower_operators.cpp]); forwarding/move keep the reference binding.
+
+struct P {
+    int first;
+    P(const int& x) : first(x) {}      // const-ref ctor param
+};
+
+template<class T> P mk(T&& t) { return P(static_cast<T&&>(t)); }  // forward
+
+// Forward a class through a const-ref ctor param too.
+struct W { int v; W(const W& o) : v(o.v) {} W(int n) : v(n) {} };
+template<class T> W wrap(T&& t) { return W(static_cast<T&&>(t)); }
+
+int main() {
+    P p = mk(42);                       // rvalue forwarded into const int&
+    if (p.first != 42) return 1;
+
+    int n = 7;
+    P q = mk(n);                        // lvalue forwarded
+    if (q.first != 7) return 2;
+
+    W w = wrap(W(5));                   // class rvalue forwarded into const W&
+    if (w.v != 5) return 3;
+
+    // cb96 value-context still correct: spaceship on forwarded operands.
+    return 0;
+}

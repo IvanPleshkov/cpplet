@@ -398,6 +398,27 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             || !lhs_lo->type || !rhs_lo->type) {
             return placeholder(n, "spaceship: operand didn't lower");
         }
+        // `static_cast<T&&>(t)` (the canonical `compare_three_way` /
+        // forwarding-ref body) lowers to `AddrOf(t)` so it can BIND a
+        // reference — but here it's a VALUE operand, and the value is
+        // the referent. Peel the spurious `AddrOf` back to the
+        // reference lvalue, which `to_rvalue` then reads through.
+        // Without this the comparison saw `&t` (the reference slot's
+        // address) and compared parameter addresses → layout-dependent
+        // (flaky) result. Move/forwarding contexts keep the AddrOf
+        // (they bind, not read). CB-96.
+        auto peel_ref_addrof = [](IrNodePtr e) -> IrNodePtr {
+            if (e && e->kind == IrKind::UnaryOp
+                && e->un_op == UnOp::AddrOf
+                && e->children.size() == 1 && e->children[0]
+                && e->children[0]->type
+                && e->children[0]->type->kind == TypeKind::Reference) {
+                return std::move(e->children[0]);
+            }
+            return e;
+        };
+        lhs_lo = peel_ref_addrof(std::move(lhs_lo));
+        rhs_lo = peel_ref_addrof(std::move(rhs_lo));
         // Peel Reference for the arith / pointer kind check. A
         // forwarding-reference template body (`T&& <=> U&&` with
         // `T = U = int`) carries Reference(int) on each operand;

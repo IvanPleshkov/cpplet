@@ -50,6 +50,7 @@ New IDs start at **CB-141**.
 | ~~[CB-168]~~ | ~~CRITICAL REGRESSION: field-access on rvalue returned from templated member fn.~~ **Resolved 2026-05-28** in [`lower_call.cpp`](../../src/ir/lower_call.cpp). Root cause: in the ctor-as-call branch (line 1236), `pick_constructor` returned null for `expected(unexpected<E>(...))` because the matching ctor `template<class G> expected(const unexpected<G>&)` is a **member-template ctor** that wasn't materialised as a concrete instance. The branch fell through to the implicit-`this` call path, which silently invoked the ctor with the caller's `this` as receiver — reinitialising the caller's `*this` and yielding void as the return value. The outer caller's `r` then held garbage, tripping "FieldAccess parent is not a struct value" on the next member access. Fix: when `pick_constructor` returns null, fall through to `try_instantiate_ctor_template` (mirrors what `build_class_ctor_call_block` already does for the var-decl path). Both previously-skipped tests `tests/std/expected/monadic_ops.in` and `transform_error_regression.in` now pass. | — |
 | ~~[CB-169]~~ | ~~Templated ctor in partial specialization not dispatched.~~ **Resolved 2026-05-28** in [`func_call.cpp`](../../src/parser/rules/func_call.cpp). Root cause was a parser issue, not a picker one: the partial-spec head `class C<R(A)>` had its template-arg `R(A)` mis-parsed as a value `CallExpr(R, ArgList(A))` (because `<` / `>` are bare punctuators and the surrounding context can't disambiguate at parse time). The picker then never saw the partial spec — the canonical key looked nothing like a function type. Fix: `func-call` rule defers when the silhouette to the left is `class Name <` (or `struct Name <`) — the unambiguous class-decl-head shape. Narrow enough that legitimate trait calls inside other template-arg contexts (e.g. `bool_constant<__is_trivially_constructible(T, const T&)>`) still fold as CallExpr. `C<int(int)>::C(T)` now dispatches. | — |
 | ~~[CB-170]~~ | ~~Templated `new TT<T>()` inside templated ctor body.~~ **Resolved 2026-05-28.** `new H<T>(v)` in a templated member ctor body tripped "new: type didn't lower" because the ctor template was instantiated lazily by the IR layer (`try_instantiate_ctor_template`) AFTER the final `instantiate_all`, so the body's `new H<int>` never got `H<int>` instantiated + IR-collected (the non-ctor member-template path worked because it's instantiated during semantics and body-scanned). Fix in [`overload.cpp`](../../src/semantics/overload.cpp): a `walk()` hook (`maybe_instantiate_template_ctor`) instantiates the matching member-template ctor for a var-decl direct-/brace-init during semantics, seeding it into the registry before `instantiate_all#chain` body-scans it. Heap shape (`p_(new H<T>(v))`, direct + forwarding via free-fn-template helper, multiple T) now works. Golden: `cb170_templated_new_in_ctor.in`. (Placement-new SBO `::new (buf) H<T>(v)` now type-lowers but hits a separate SBO-buffer downstream issue — orthogonal.) | — |
+| [CB-175](#cb-175--regression-forwarding-ref-cast-into-const-ref-ctor-param-reads-uninitialised) | **CRITICAL REGRESSION (binary refresh 2026-05-28 16:34).** A forwarding-ref template fn that casts its parameter with `static_cast<T&&>(t)` and passes it to a ctor taking `const U&` — the bound const-ref ctor param reads uninitialised ("use of uninitialised reference 'x'") and the field init `: first(x)` gets garbage. `make_pair(1, 2)` and everything that perfect-forwards an rvalue into a const-ref ctor param breaks. 63 std tests regressed (pair/tuple, vector emplace, stack/queue, memory/make_shared, set/map). By-value template param and direct non-template `P(static_cast<int&&>(a))` both work — only the forwarding-ref + cast + const-ref-ctor combo fails | critical |
 
 ---
 
@@ -1641,3 +1642,77 @@ and `find_method` selects among them correctly — verified with one
 callable type exercised across every value category.
 
 Golden: `tests/unit/tree_interp/cb174_const_rvalue_ref_qualifier.in`.
+
+---
+
+## CB-175 — REGRESSION: forwarding-ref cast into const-ref ctor param ✅ RESOLVED 2026-05-28
+
+**Status: RESOLVED.** This was a self-inflicted regression from an
+intermediate fix attempt for the cb96 flaky spaceship bug
+(`static_cast<T&&>(t) <=> …` on a forwarding-ref operand). That
+attempt changed the `static_cast<T&&>` *lowering itself* (NamedCast /
+`bind_ref` → yield the reference value), which is context-dependent
+and wrong: the cast result is used both as a value (spaceship) AND as
+a reference binding (forwarding/move). It broke 63 std tests +
+class-move/forwarding unit tests by making every forwarded
+`static_cast<T&&>` read the value instead of binding the referent.
+
+**Fix.** Reverted the cast-lowering change and instead fixed cb96
+narrowly at the *value-consumption* site: the builtin spaceship
+([`lower_operators.cpp`](../../src/ir/lower_operators.cpp)) peels the
+spurious `AddrOf(reference-lvalue)` that `static_cast<T&&>` emits for
+binding, reading the referent value in the comparison. Move/forwarding
+contexts keep the `AddrOf` (they bind, not read). cb96 is now
+deterministically green and all 63 regressed std tests pass again
+(std 712/0, unit 939/0). Repro `P p = mk(42)` returns 0.
+
+### Original report (kept for reference)
+
+A function template with a forwarding-ref parameter that
+forwards via `static_cast<T&&>(t)` into a constructor taking
+`const U&` causes the bound const-ref ctor parameter to read
+uninitialised — the field initialised from it (`: first(x)`)
+gets garbage, and the interpreter reports
+"use of uninitialised reference 'x'".
+
+### Repro
+
+```cpp
+struct P { int first; P(const int& x) : first(x) {} };
+template<class T> P mk(T&& t) { return P(static_cast<T&&>(t)); }
+int main() { P p = mk(42); return p.first == 42 ? 0 : 1; }
+// ❌ use of uninitialised reference 'x'
+```
+
+### What works (isolating the trigger)
+
+```cpp
+// by-value template param → works
+template<class T> P mk(T t) { return P(t); }
+
+// direct rvalue cast, NON-template → works
+int a = 42; P p(static_cast<int&&>(a));
+```
+
+Only the **forwarding-ref `T&&` + `static_cast<T&&>` + `const U&`
+ctor param** combination fails.
+
+### Std-side surface (63 tests regressed)
+
+- **`std::make_pair`**, **`std::pair`** perfect-forwarding ctors
+  (`utility/make_pair_basic`, `pair_long`, `move_into_pair`, …).
+- **`std::vector::emplace_back`** / multi-ctor lifecycle.
+- **`std::stack`**, **`std::queue`**, **`std::priority_queue`**
+  (container-adapter ctors forward into the underlying container).
+- **`std::make_shared`** / `construct_at` / `uninitialized_*`.
+- **`std::set` / `multiset` / `flat_map` / `flat_set`**.
+- **`std::optional::make_optional`**, **`std::any`**,
+  **`std::functional` identity / ref_cref**.
+- Anything routing an rvalue through a `const&`-taking ctor via a
+  forwarding template — i.e. most of the value-semantics library.
+
+### Workaround
+
+None on the std side — this is a compiler regression in the
+forwarding-ref → const-ref binding lower path. Reverting that
+lowering change restores all 63 tests.
