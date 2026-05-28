@@ -465,8 +465,29 @@
     (Param this (Pointer (Struct weak_ordering)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (If
+          (BinaryOp Lt
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef less))))
+        (If
+          (BinaryOp Gt
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef greater))))
+        (Return
+          (LValueToRValue
+            (GlobalRef equivalent))))))
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct weak_ordering))
@@ -621,15 +642,57 @@
     (Param this (Pointer (Struct strong_ordering)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (If
+          (BinaryOp Lt
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef less))))
+        (If
+          (BinaryOp Gt
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef greater))))
+        (Return
+          (LValueToRValue
+            (GlobalRef equivalent))))))
   (Function strong_ordering::operator weak_ordering constexpr
     (Returns (Struct weak_ordering))
     (Param this (Pointer (Struct strong_ordering)))
     (Body
       (Block
-        (Throw
-          (IntConst 0)))))
+        (If
+          (BinaryOp Lt
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef less))))
+        (If
+          (BinaryOp Gt
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (UnaryOp Deref
+                  (VarRef this))))
+            (IntConst 0))
+          (Return
+            (LValueToRValue
+              (GlobalRef greater))))
+        (Return
+          (LValueToRValue
+            (GlobalRef equivalent))))))
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))
@@ -1345,6 +1408,10 @@
   (Function declval<T>
     (Returns (Reference ?)))
   (Function declval<U>
+    (Returns (Reference ?)))
+  (Function declval<Fn>
+    (Returns (Reference ?)))
+  (Function declval<Args>
     (Returns (Reference ?)))
   (Function aligned_storage::~aligned_storage
     (Returns (Void))

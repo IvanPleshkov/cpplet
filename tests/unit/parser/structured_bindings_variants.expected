@@ -4206,7 +4206,26 @@
           (TemplateTypeParam class pack
             (NameRef Args)))
         (ClassDecl struct
-          (NameRef invoke_result)))
+          (NameRef invoke_result)
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (DecltypeExpr
+                (CallExpr
+                  (CallExpr
+                    (TemplateId
+                      (NameRef declval)
+                      (TemplateArgList
+                        (NameRef Fn)))
+                    (ArgList))
+                  (ArgList
+                    (PackExpansion
+                      (CallExpr
+                        (TemplateId
+                          (NameRef declval)
+                          (TemplateArgList
+                            (NameRef Args)))
+                        (ArgList))))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -4291,18 +4310,6 @@
           (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
-          (TemplateTypeParam class
-            (NameRef B1)))
-        (ClassDecl struct
-          (TemplateId
-            (NameRef conjunction)
-            (TemplateArgList
-              (NameRef B1)))
-          (BaseSpec
-            (NameRef B1))
-          (ClassBody struct)))
-      (TemplateDecl
-        (TemplateParamList
           (TemplateTypeParam class pack
             (NameRef B)))
         (ClassDecl struct
@@ -4320,34 +4327,20 @@
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
-            (NameRef B1)))
+            (NameRef B)))
         (ClassDecl struct
-          (TemplateId
-            (NameRef disjunction)
-            (TemplateArgList
-              (NameRef B1)))
+          (NameRef negation)
           (BaseSpec
-            (NameRef B1))
+            (TemplateId
+              (NameRef bool_constant)
+              (TemplateArgList
+                (TernaryExpr
+                  (QualifiedName
+                    (NameRef B)
+                    (NameRef value))
+                  (BoolLit false)
+                  (BoolLit true)))))
           (ClassBody struct)))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef B)))
-      (TokenKw struct)
-      (NameRef negation)
-      (TokenPunct :)
-      (NameRef bool_constant)
-      (TokenPunct <)
-      (TokenPunct !)
-      (FunctionType
-        (BuiltinType bool)
-        (ParamList
-          (ParamDecl
-            (QualifiedName
-              (NameRef B)
-              (NameRef value)))))
-      (TokenPunct >)
-      (ClassBody struct)
-      (TokenPunct ;)
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class pack
@@ -6273,9 +6266,26 @@
               (OperatorName operator partial_ordering)
               (ParamList)
               (Block
-                (ExprStmt
-                  (ThrowExpr
-                    (IntegerLit 0))))))
+                (IfStmt
+                  (BinaryOp <
+                    (NameRef value)
+                    (IntegerLit 0))
+                  (ReturnStmt
+                    (QualifiedName
+                      (NameRef partial_ordering)
+                      (NameRef less))))
+                (IfStmt
+                  (BinaryOp >
+                    (NameRef value)
+                    (IntegerLit 0))
+                  (ReturnStmt
+                    (QualifiedName
+                      (NameRef partial_ordering)
+                      (NameRef greater))))
+                (ReturnStmt
+                  (QualifiedName
+                    (NameRef partial_ordering)
+                    (NameRef equivalent))))))
           (TokenKw friend)
           (TokenKw constexpr)
           (BuiltinType bool)
@@ -6581,9 +6591,26 @@
               (OperatorName operator partial_ordering)
               (ParamList)
               (Block
-                (ExprStmt
-                  (ThrowExpr
-                    (IntegerLit 0))))))
+                (IfStmt
+                  (BinaryOp <
+                    (NameRef value)
+                    (IntegerLit 0))
+                  (ReturnStmt
+                    (QualifiedName
+                      (NameRef partial_ordering)
+                      (NameRef less))))
+                (IfStmt
+                  (BinaryOp >
+                    (NameRef value)
+                    (IntegerLit 0))
+                  (ReturnStmt
+                    (QualifiedName
+                      (NameRef partial_ordering)
+                      (NameRef greater))))
+                (ReturnStmt
+                  (QualifiedName
+                    (NameRef partial_ordering)
+                    (NameRef equivalent))))))
           (DeclModifierList
             (TokenKw constexpr)
             (FuncDef const
@@ -6591,9 +6618,26 @@
               (OperatorName operator weak_ordering)
               (ParamList)
               (Block
-                (ExprStmt
-                  (ThrowExpr
-                    (IntegerLit 0))))))
+                (IfStmt
+                  (BinaryOp <
+                    (NameRef value)
+                    (IntegerLit 0))
+                  (ReturnStmt
+                    (QualifiedName
+                      (NameRef weak_ordering)
+                      (NameRef less))))
+                (IfStmt
+                  (BinaryOp >
+                    (NameRef value)
+                    (IntegerLit 0))
+                  (ReturnStmt
+                    (QualifiedName
+                      (NameRef weak_ordering)
+                      (NameRef greater))))
+                (ReturnStmt
+                  (QualifiedName
+                    (NameRef weak_ordering)
+                    (NameRef equivalent))))))
           (TokenKw friend)
           (TokenKw constexpr)
           (BuiltinType bool)

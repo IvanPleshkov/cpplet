@@ -165,6 +165,20 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 if (!operand_lv) {
                     return placeholder(n, "cast: operand didn't lower");
                 }
+                // Operand is ALREADY a reference (a forwarding-ref
+                // param `t : Reference`, or any reference variable):
+                // `static_cast<T&&>(t)` / `static_cast<const T&>(t)`
+                // rebinds to the SAME referent. Yield the reference
+                // VALUE (load the payload) rather than `bind_ref`'s
+                // `AddrOf(slot)` — taking the address of the reference
+                // local is double-indirection, and in a value context
+                // (`static_cast<T&&>(t) <=> ...`) it read the slot
+                // address as an int / compared parameter addresses,
+                // giving a layout-dependent (flaky) result. CB-96.
+                if (operand_lv->type
+                    && operand_lv->type->kind == TypeKind::Reference) {
+                    return to_rvalue(std::move(operand_lv));
+                }
                 return bind_ref(std::move(operand_lv), target_type, n);
             }
             IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]));
