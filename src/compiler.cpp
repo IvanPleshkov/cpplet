@@ -32,6 +32,7 @@
 #include "semantics/validate_designated_inits.h"
 
 #include "backends/tree_interp/tree_interp.h"
+#include "backends/stack_interp/stack_interp.h"
 #include "ir/constexpr_eval.h"
 #include "ir/dump.h"
 #include "ir/ir.h"
@@ -1359,7 +1360,21 @@ int Compiler::execute() {
         return 1;
     }
     try {
-        ir::Value result = backend.evaluate(*module->entry, {});
+        ir::Value result;
+        // Phase 1 (plan/concurrency.md): the explicit-stack backend is
+        // selected via `CPPLET_BACKEND=stack` while under construction.
+        // All compile-time work above stays on TreeInterp; only the
+        // runtime execution routes through the new backend, so the
+        // differential harness can diff the two on the same program.
+        const char* be_sel = std::getenv("CPPLET_BACKEND");
+        if (be_sel && std::string(be_sel) == "stack") {
+            ir::StackInterpBackend sbackend;
+            sbackend.set_symbol_table(&st);
+            sbackend.compile_module(*module);
+            result = sbackend.evaluate(*module->entry, {});
+        } else {
+            result = backend.evaluate(*module->entry, {});
+        }
         // Phase 4 lowering only supports int-returning mains. The
         // returned value is used as the process exit code (clamped
         // to 0-255). The program's own stdout is the only thing on
