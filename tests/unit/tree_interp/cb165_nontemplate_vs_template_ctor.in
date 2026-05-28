@@ -1,0 +1,42 @@
+// CB-165 — a non-template ctor must not shadow a better-matching
+// template ctor. With both a non-template `(size_type count, const
+// T& val)` and a `template<class It> (It first, It last)`, a
+// `(ptr, ptr)` call must select the template form. Previously the
+// concrete picker scored the pointer arg against the `size_type`
+// param as a viable conversion (score 30) and chose the non-template
+// ctor, tripping a pointer-vs-int comparison in its body.
+//
+// Fix: ctor_param_score ([lower_stmt.cpp]) rejects a pointer argument
+// binding to an arithmetic parameter (no such implicit conversion in
+// C++), so pick_constructor declines the `(size_type, const T&)` form
+// and try_instantiate_ctor_template materialises the `(It, It)`
+// template ctor instead.
+
+using size_t = decltype(sizeof(0));
+
+template<class T>
+struct myvec {
+    T* data_;
+    size_t n_;
+    myvec(size_t count, const T& val) : data_(nullptr), n_(count * 1000) {
+        (void)val;
+    }                                                       // non-template
+    template<class It> myvec(It first, It last)
+        : data_(first), n_(last - first) {}                 // template
+};
+
+int main() {
+    int arr[4] = {10, 20, 30, 40};
+
+    // (ptr, ptr) → template (It, It): n_ = 4, NOT the count ctor.
+    myvec<int> v(arr, arr + 4);
+    if (v.n_ != 4) return 1;
+    if (v.data_ != arr) return 2;
+
+    // (count, value) → non-template ctor still works (n_ = 3 * 1000).
+    myvec<int> w((size_t)3, 99);
+    if (w.n_ != 3000) return 3;
+    if (w.data_ != nullptr) return 4;
+
+    return 0;
+}

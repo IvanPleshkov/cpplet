@@ -78,11 +78,24 @@ const Node* unwrap_alias_step(const Node* n) {
         && n->kind != NodeKind::QualifiedName) return n;
     const Declaration* d = n->resolved_decl;
     if (!d || !d->ast_node) return n;
-    if (d->ast_node->kind != NodeKind::UsingAliasDecl) return n;
-    if (d->ast_node->children.size() < 2) return n;
-    const Node* target = d->ast_node->children[1].get();
-    if (!target) return n;
-    return target;
+    const Node& decl = *d->ast_node;
+    // `using X = Y;` — target type is children[1] (after the name).
+    if (decl.kind == NodeKind::UsingAliasDecl) {
+        if (decl.children.size() < 2) return n;
+        const Node* target = decl.children[1].get();
+        return target ? target : n;
+    }
+    // `typedef Y X;` — target type is children[0] (before the name).
+    // Peeling classic typedefs (not just C++11 `using` aliases) lets a
+    // typedef'd concrete param resolve to its underlying type during
+    // deduction — needed so a `size_t`-typedef parameter matches an
+    // `unsigned long` argument (CB-143).
+    if (decl.kind == NodeKind::TypedefDecl) {
+        if (decl.children.empty()) return n;
+        const Node* target = decl.children[0].get();
+        return target ? target : n;
+    }
+    return n;
 }
 
 const Node* unwrap_alias(const Node* n) {
@@ -1486,6 +1499,36 @@ NodePtr infer_type(const Node& expr,
 
 namespace {
 
+// `decltype(sizeof(...))` — the canonical underlying type of
+// `std::size_t` (`<cstddef>` defines `using size_t =
+// decltype(sizeof(0));`). cpplet folds `sizeof` to a 64-bit unsigned.
+bool is_sizeof_decltype(const Node& n) {
+    return n.kind == NodeKind::DecltypeExpr
+        && !n.children.empty() && n.children[0]
+        && (n.children[0]->kind == NodeKind::SizeofExpr
+            || n.children[0]->kind == NodeKind::SizeofType);
+}
+
+// Does `n` denote cpplet's `size_t` — whether spelled `unsigned long`,
+// reached through a `size_t` / `size_type` alias chain, or bottoming
+// out in `decltype(sizeof(0))`? `size_t` is a non-deduced concrete
+// parameter shape (`span(It, size_type)`); without recognising this
+// type identity, deduction structurally compares the alias's
+// `decltype` AST against an `unsigned long` argument and fails, so the
+// `(It, size_type)` ctor drops out and only `(It, End)` survives — the
+// pointer-subtraction overload. Mirrors lower_type's CB-93 chase in
+// the deduction layer. CB-143.
+bool denotes_size_t(const Node& n) {
+    const Node* u = unwrap_alias(&n);
+    if (!u) return false;
+    if (is_sizeof_decltype(*u)) return true;
+    return u->kind == NodeKind::BuiltinType
+        && u->keyword_id == KeywordId::Int
+        && (u->type_modifiers & kTypeModUnsigned) != 0
+        && (u->type_modifiers & kTypeModLong) != 0
+        && (u->type_modifiers & kTypeModLongLong) == 0;
+}
+
 // Recursively match a parameter-type *pattern* against an inferred
 // argument type, populating `mapping` whenever a template parameter
 // appears in the pattern. Supported shapes:
@@ -2094,6 +2137,12 @@ bool deduce_pattern(const Node& pattern,
             if (pd->ast_node && pd->ast_node == ad->ast_node) return true;
         }
     }
+    // `size_t`-family equivalence: a concrete `size_t` / `size_type`
+    // parameter (which resolves through `using size_t =
+    // decltype(sizeof(0))`) matches an `unsigned long` argument. These
+    // are the same type; without this a `(It, size_type)` ctor fails to
+    // deduce against a builtin-typed count. CB-143.
+    if (denotes_size_t(pattern) && denotes_size_t(arg)) return true;
     // Pattern is a non-template type — match must be structural.
     return types_equal(pattern, arg);
 }
@@ -2405,10 +2454,23 @@ bool extract_function_template_shape(
     if (!wrapped_p) return false;
     const Node& wrapped = *wrapped_p;
     if (params.kind != NodeKind::TemplateParamList) return false;
-    if (wrapped.kind != NodeKind::FuncDef
-        && wrapped.kind != NodeKind::FuncDecl) return false;
-    if (wrapped.children.size() < 3) return false;
-    const Node& param_list = *wrapped.children[2];
+    // FuncDef / FuncDecl: ParamList at children[2] (after return type
+    // and name). CtorDef / CtorDecl: ParamList at children[1] (no
+    // return-type slot). Supporting the ctor shape lets
+    // `is_more_specialized` partial-order overlapping member-template
+    // ctors (CB-143).
+    std::size_t pl_idx = SIZE_MAX;
+    if (wrapped.kind == NodeKind::FuncDef
+        || wrapped.kind == NodeKind::FuncDecl) {
+        if (wrapped.children.size() >= 3) pl_idx = 2;
+    } else if (wrapped.kind == NodeKind::CtorDef
+               || wrapped.kind == NodeKind::CtorDecl) {
+        if (wrapped.children.size() >= 2) pl_idx = 1;
+    } else {
+        return false;
+    }
+    if (pl_idx == SIZE_MAX) return false;
+    const Node& param_list = *wrapped.children[pl_idx];
     if (param_list.kind != NodeKind::ParamList) return false;
 
     for (const auto& p : params.children) {

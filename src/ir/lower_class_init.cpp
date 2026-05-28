@@ -878,35 +878,84 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
     }
     Scope* enclosing_scope = current_scope_
         ? current_scope_ : &st_.root();
+    const std::size_t call_arity = synth_args.children.size();
+
+    // Deduce + instantiate the ctor wrapped by template-decl `member`,
+    // register the resulting Function as a method of `cls`, and return
+    // it. Shared by both selection passes below.
+    auto instantiate_member = [&](const Node& member) -> Function* {
+        // Mark inner-template param uses dependent so `substitute`
+        // performs the U→deduced replacement (CB-72) — the global
+        // mark_dependent_names pass doesn't reliably reach inner
+        // member-ctor templates.
+        mark_dependent_names(st_, const_cast<Node&>(member));
+        SubstitutionMap mapping;
+        SubstitutionPackMap pack_mapping;
+        std::vector<NodePtr> owned_storage;
+        if (!deduce_template_args(member, synth_args, st_,
+                                   enclosing_scope, mapping,
+                                   pack_mapping, owned_storage)) {
+            return nullptr;
+        }
+        Declaration* inst_decl = outer_inst
+            ? instantiate_on_demand(member, mapping, pack_mapping,
+                                     outer_inst, st_, reg_, diag_)
+            : instantiate_on_demand(member, mapping, pack_mapping,
+                                     st_, reg_, diag_);
+        if (!inst_decl || !inst_decl->ast_node) return nullptr;
+        // The instance Function may not yet be in `fn_ast_to_ir_`
+        // because the IR-collection pass ran before this on-demand
+        // instantiation. Register it now as a method of `cls`.
+        auto it = fn_ast_to_ir_.find(inst_decl->ast_node);
+        if (it == fn_ast_to_ir_.end()) {
+            const Node& inst_ast = *inst_decl->ast_node;
+            if (inst_ast.kind == NodeKind::CtorDef
+                || inst_ast.kind == NodeKind::CtorDecl) {
+                collect_one_constructor(inst_ast, cls, {});
+            } else {
+                collect_one_function(inst_ast, cls, {});
+            }
+            it = fn_ast_to_ir_.find(inst_decl->ast_node);
+        }
+        if (it != fn_ast_to_ir_.end() && it->second
+            && it->second->is_constructor
+            && it->second->owning_class == cls) {
+            // CB-155 — mark so the picker doesn't reuse this per-T
+            // instance for an arg of a different concrete type (e.g.
+            // `any(int)` instance picked up for `any(double)` and
+            // baking `sizeof(int)` into the discriminator).
+            it->second->is_template_instance = true;
+            return it->second;
+        }
+        return nullptr;
+    };
+
+    // Pass 1 — gated body-order pick. Restricted to two shapes where
+    // first-deduces-in-body-order is reliable: the single-user-param
+    // ctor (CB-72, `reference_wrapper`-style) and a multi-arg ctor
+    // whose FIRST param is a concrete (non-template) type (CB-103,
+    // tag-dispatch like `in_place_t`). Anything more general (e.g. two
+    // overlapping ctors with deducible first params) is left for the
+    // partial-ordering pass below — full overload resolution over a
+    // class's whole ctor set (const/ref-qualifier and conversion
+    // ranking) isn't modelled here, so an unrestricted body-order
+    // pick lands on the wrong overload for rich sets like `span`'s.
+    auto inner_arity = [](const Node* ctor) -> std::size_t {
+        if (!ctor || ctor->children.size() < 2) return 0;
+        const Node* pl = ctor->children[1].get();
+        if (!pl || pl->kind != NodeKind::ParamList) return 0;
+        std::size_t n = 0;
+        for (const auto& c : pl->children) {
+            if (c && c->kind == NodeKind::ParamDecl) ++n;
+        }
+        return n;
+    };
     for (const auto& member : class_body->children) {
         if (!member || member->kind != NodeKind::TemplateDecl) continue;
         // The wrapped ctor may sit one layer deeper inside a
         // `DeclModifierList` when the ctor carries modifiers
-        // (`constexpr Cls(...)` / `explicit Cls(...)`): the
-        // parser splices the modifier list above the CtorDef.
-        // Peel it so the same lookup works for the
-        // `reference_wrapper` shape (CB-72). Restricted to
-        // single-user-param ctors (matched against the call
-        // arg count) — when multiple template ctors share the
-        // same arity (`span<T>(It, size_type)` vs
-        // `span<T>(It, End)`), our picker iterates in body
-        // order and returns the first that deduces, which can
-        // land on the wrong overload because we don't score
-        // type compatibility for non-deduced (concrete)
-        // params. The CB-72 shape is always 1-arg, so the
-        // gate is sufficient.
+        // (`constexpr Cls(...)` / `explicit Cls(...)`).
         const Node* wrapped = nullptr;
-        const std::size_t call_arity = synth_args.children.size();
-        auto inner_arity = [](const Node* ctor) -> std::size_t {
-            if (!ctor || ctor->children.size() < 2) return 0;
-            const Node* pl = ctor->children[1].get();
-            if (!pl || pl->kind != NodeKind::ParamList) return 0;
-            std::size_t n = 0;
-            for (const auto& c : pl->children) {
-                if (c && c->kind == NodeKind::ParamDecl) ++n;
-            }
-            return n;
-        };
         for (const auto& tc : member->children) {
             if (!tc) continue;
             if (tc->kind == NodeKind::CtorDef
@@ -917,20 +966,13 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
                 for (const auto& mc : tc->children) {
                     if (mc && (mc->kind == NodeKind::CtorDef
                                 || mc->kind == NodeKind::CtorDecl)) {
-                        // CB-72 shape: single-user-param ctor
-                        // template. Always allow.
+                        // CB-72 shape: single-user-param ctor template.
                         if (call_arity == 1
                             && inner_arity(mc.get()) == 1) {
                             wrapped = mc.get();
                         }
-                        // CB-103 shape: multi-arg ctor template
-                        // whose FIRST param is a concrete
-                        // (non-template) type — typically a tag
-                        // type like `in_place_t`. This gives the
-                        // picker a strong arg[0] signal so we
-                        // don't fight `span<T>(It, size_type)`
-                        // vs `span<T>(It, End)` (both deduce-
-                        // successful with bare-T first params).
+                        // CB-103 shape: multi-arg ctor template whose
+                        // FIRST param is a concrete (non-template) type.
                         else if (call_arity >= 2
                                  && inner_arity(mc.get()) == call_arity
                                  && mc->children.size() >= 2
@@ -949,10 +991,6 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
                                 && !first_pd->children.empty()
                                 && first_pd->children[0]) {
                                 const Node* pty = first_pd->children[0].get();
-                                // Concrete iff: bare NameRef whose
-                                // resolved_decl is NOT a template
-                                // type param. TemplateTypeParam ast
-                                // nodes wear `DeclKind::TemplateParam`.
                                 if (pty->kind == NodeKind::NameRef
                                     && pty->resolved_decl
                                     && pty->resolved_decl->kind
@@ -968,57 +1006,70 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
             }
         }
         if (!wrapped) continue;
-        // Make sure NameRef uses of the inner ctor template's
-        // params inside the wrapped body carry `is_dependent`
-        // — the global mark_dependent_names pass that ran
-        // earlier in the pipeline doesn't reliably mark inner-
-        // template uses for class-member ctor templates.
-        // Without this, `substitute` skips the U→deduced
-        // replacement and the IR ends up with a Reference(?)
-        // parameter type. CB-72.
+        if (Function* f = instantiate_member(*member)) return f;
+    }
+
+    // Pass 2 — partial ordering over the overlapping-template-ctor case
+    // the gates skip: collect every member-template ctor whose arity
+    // matches the call (or that is variadic) and that deduces, then
+    // pick the unique most-specialised by [temp.func.order]. This is
+    // what lets `span<T>(It, size_type)` (more specialised) win over
+    // `span<T>(It, End)` for a `(ptr, count)` call instead of the
+    // picker returning neither. CB-143.
+    auto ctor_meta = [](const Node* member,
+                        std::size_t& out_arity,
+                        bool& out_has_pack) -> bool {
+        out_arity = 0;
+        out_has_pack = false;
+        const Node* w = template_wrapped_decl(*member);
+        if (!w || (w->kind != NodeKind::CtorDef
+                   && w->kind != NodeKind::CtorDecl)) return false;
+        if (w->children.size() < 2) return false;
+        const Node* pl = w->children[1].get();
+        if (!pl || pl->kind != NodeKind::ParamList) return false;
+        for (const auto& c : pl->children) {
+            if (!c || c->kind != NodeKind::ParamDecl) continue;
+            ++out_arity;
+            if (c->is_pack) out_has_pack = true;
+        }
+        return true;
+    };
+    std::vector<const Node*> viable;   // TemplateDecl nodes
+    for (const auto& member : class_body->children) {
+        if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        std::size_t a = 0;
+        bool has_pack = false;
+        if (!ctor_meta(member.get(), a, has_pack)) continue;
+        if (!has_pack && a != call_arity) continue;
+        if (has_pack && call_arity + 1 < a) continue;  // need ≥ head params
         mark_dependent_names(st_, const_cast<Node&>(*member));
-        SubstitutionMap mapping;
-        SubstitutionPackMap pack_mapping;
-        std::vector<NodePtr> owned_storage;
+        SubstitutionMap m;
+        SubstitutionPackMap pm;
+        std::vector<NodePtr> os;
         if (!deduce_template_args(*member, synth_args, st_,
-                                   enclosing_scope, mapping,
-                                   pack_mapping, owned_storage)) {
+                                   enclosing_scope, m, pm, os)) {
             continue;
         }
-        Declaration* inst_decl = outer_inst
-            ? instantiate_on_demand(*member, mapping, pack_mapping,
-                                     outer_inst, st_, reg_, diag_)
-            : instantiate_on_demand(*member, mapping, pack_mapping,
-                                     st_, reg_, diag_);
-        if (!inst_decl || !inst_decl->ast_node) continue;
-        // The instance Function may not yet be in `fn_ast_to_ir_`
-        // because the IR-collection pass ran before this on-
-        // demand instantiation. Register it now as a method of
-        // `cls`.
-        auto it = fn_ast_to_ir_.find(inst_decl->ast_node);
-        if (it == fn_ast_to_ir_.end()) {
-            const Node& inst_ast = *inst_decl->ast_node;
-            if (inst_ast.kind == NodeKind::CtorDef
-                || inst_ast.kind == NodeKind::CtorDecl) {
-                collect_one_constructor(inst_ast, cls, {});
-            } else {
-                collect_one_function(inst_ast, cls, {});
+        viable.push_back(member.get());
+    }
+    if (viable.empty()) return nullptr;
+    const Node* chosen = nullptr;
+    for (std::size_t i = 0; i < viable.size(); ++i) {
+        bool dominates_all = true;
+        for (std::size_t j = 0; j < viable.size(); ++j) {
+            if (i == j) continue;
+            if (!is_more_specialized(*viable[i], *viable[j])) {
+                dominates_all = false;
+                break;
             }
-            it = fn_ast_to_ir_.find(inst_decl->ast_node);
         }
-        if (it != fn_ast_to_ir_.end() && it->second
-            && it->second->is_constructor
-            && it->second->owning_class == cls) {
-            // CB-155 — mark so the picker doesn't reuse this
-            // per-T instance for an arg of a different concrete
-            // type (e.g. `any(int)` instance picked up for
-            // `any(double)` and baking `sizeof(int)` into the
-            // double-typed object's discriminator).
-            it->second->is_template_instance = true;
-            return it->second;
+        if (dominates_all) {
+            if (chosen) return nullptr;  // two winners → ambiguous
+            chosen = viable[i];
         }
     }
-    return nullptr;
+    if (!chosen) return nullptr;
+    return instantiate_member(*chosen);
 }
 
 IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,

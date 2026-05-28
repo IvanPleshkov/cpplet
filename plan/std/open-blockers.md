@@ -22,7 +22,7 @@ New IDs start at **CB-141**.
 |----|----------|----------|
 | ~~[CB-141]~~ | ~~Variadic template recursion doesn't pick when first arg is non-fundamental.~~ **Resolved 2026-05-28.** Not a picker bug — a PARSE bug. `template<class T, class... Rest> f(const char* first, T t, Rest... rest)` never registered: the skeleton's `multi-decl` rule won the race on the interior `T t, Rest... rest` (forming the pointer/cv first-param type takes extra passes, delaying `param-list`) and mis-split the param list, so `f` wasn't a symbol and the call fell to the 0-arg overload. Fix in [`multi_decl.cpp`](../../src/parser/rules/multi_decl.cpp): inside a ParenGroup, bail when a `...` follows the next declarator name — an unambiguous parameter-pack signal. Bare `int`/`double` first params worked only because `param-list` folded them before `multi-decl` reached the pack. Golden: `cb141_variadic_compound_first_param.in`. | — |
 | ~~[CB-142]~~ | ~~Variadic template fn calling function-typed param via `args...` doesn't lower.~~ **Resolved 2026-05-27** in [`deduce.cpp`](../../src/semantics/deduce.cpp). Root cause was not pack-related: template-argument deduction lacked function-to-pointer decay. `infer_type(NameRef dbl)` yields a bare `FunctionType`, but the param pattern is `PointerType(FunctionType(...))`; with no decay path the deduction returned false and the instance was never materialised — `f(args...)` in the body then resolved nowhere. Fix: in the `PointerType` arm of `deduce_pattern`, when pattern's pointee is `FunctionType` and the arg is `FunctionType`, peel-and-match (mirrors the array-to-pointer decay already there). The doc repro `template<class... Args> int call_via_ptr(int(*)(int), Args... args){ return f(args...); }` now returns 42. **Follow-on:** the harder `R(*)(Args...)` shape (pack INSIDE the fn-type pattern) needs separate pack-aware FunctionType param-list deduction in [`deduce.cpp:1755`](../../src/semantics/deduce.cpp#L1755) — that path still requires equal arity. Tracked as a slice of CB-142.b should `std::function<R(Args...)>` need it. | — |
-| [CB-143](#cb-143--partial-ordering-of-overlapping-template-ctors-picks-more-general-overload) | Class with overlapping template ctors `(It, size_type)` and `(It, End)` — picker chooses the more-general `(It, End)` form when called with `(ptr, size_t)`, instead of the more-specialized `(It, size_type)`. Result: `End-It` pointer-subtraction triggered with `End=size_t`. Blocks `std::span(It, size_type)` ctor. Requires-clause `requires(!is_integral_v<End>)` ignored | medium |
+| ~~[CB-143]~~ | ~~Overlapping template ctors `(It, size_type)` vs `(It, End)` — picker chose the more-general `(It, End)` for `(ptr, size_t)`.~~ **Resolved 2026-05-28.** Three coupled fixes: (1) `try_instantiate_ctor_template` ([`lower_class_init.cpp`](../../src/ir/lower_class_init.cpp)) gained a partial-ordering pass over arity-matching template ctors that deduce, picking the unique most-specialised ([temp.func.order]); (2) `extract_function_template_shape` ([`deduce.cpp`](../../src/semantics/deduce.cpp)) now handles ctor shapes so `is_more_specialized` works for ctors; (3) the real prerequisite — `denotes_size_t` in `deduce.cpp` recognises that a `size_t`/`size_type` param (which resolves through `using size_t = decltype(sizeof(0))`) is the same type as an `unsigned long` arg, so `(It, size_type)` actually deduces. The earlier "parse `(size_t)5`" theory was only the first layer. Golden: `cb143_overlapping_template_ctors.in`. | — |
 | ~~[CB-144]~~ | ~~Free fn template can't deduce class-template pack `tuple<Types...>`.~~ **Resolved 2026-05-27** in [`deduce.cpp`](../../src/semantics/deduce.cpp). The TemplateId-vs-TemplateId arm of `deduce_pattern` required equal arity — pattern `tuple<Types...>` (1 child, a PackExpansion) against arg `tuple<int, double, char>` (3 children) failed the size check. Fix: detect `PackExpansion(NameRef pack-name)` as the last pattern arg; match leading non-pack slots positionally, then accumulate the remaining arg slots into `pack_mapping[pack-name]`. Pack mapping is now threaded through `deduce_pattern` (new optional pointer param) and propagated through the ReferenceType / QualifiedType peel branches. Critically, each accumulated arg is **deep-copied into `owned_storage`** before its pointer is stashed — otherwise the call-loop's stack-local `inferred` NodePtr destroys them on the next iteration, leaving the pack pointers dangling (substitute then reads garbage). `get_head(tuple<int, double, char>&)` now deduces and instantiates correctly. | — |
 | ~~[CB-145]~~ | ~~No stable per-template-instantiation tag.~~ **Resolved 2026-05-27** in [`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp) + [`tree_interp.cpp`](../../src/backends/tree_interp/tree_interp.cpp) + `Variable::is_static` in [`ir.h`](../../src/ir/ir.h). Root cause: `static` on a local var was silently dropped by the `DeclModifierList` handler — the variable lowered as a plain stack local, so `&x` differed per call. Fix: propagate `static` into a new `Variable::is_static` flag; tree-interp routes those slots through a `static_locals_` map keyed by `Variable*` with `unique_ptr<Value>` for address stability, and runs the initializer exactly once on first reach. The canonical per-T tag idiom `template<class T> const void* tag(){ static char x; return &x; }` now works: `tag<int>() == tag<int>()` and `tag<int>() != tag<double>()`. Approach B (`&h<T>::run`) was already working as an alternative. Approaches C/D (out-of-class static var def, fn-template address) remain blocked separately. | — |
 | ~~[CB-146]~~ | ~~Instantiating `hash<basic_string>` trips string op= body.~~ **Resolved 2026-05-28.** Not a picker/op= bug — the doc's test built the string via copy-init `std::string s = "..."`, which lowered to a bare `VarDecl(StringConst)` (raw literal in the struct slot, NO ctor call). At interp time that mis-dispatched into the primary template's `operator=`/ctor body (unsubstituted `?` param) → "FieldAccess parent is not a struct value". Direct-init `string s("...")` always worked (so existing tests passed). Fix in [`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp): copy-init from a LITERAL to a class type routes through the ctor-call path (converting ctor). `std::hash<basic_string>` un-stubbed with a real FNV-1a body. Golden: `cb146_copy_init_converting_ctor.in`, `string/hash_basic_string.in`. | — |
@@ -44,7 +44,7 @@ New IDs start at **CB-141**.
 | [CB-162](#cb-162--4-way-ref-qualified-template-member-overload-set-not-dispatched) | A class with 4 ref-qualified `&` / `const&` / `&&` / `const&&` template member fn overloads (the standard `optional::and_then` / `expected::transform` shape) trips "method not found" on call. A single non-qualified overload dispatches fine. Std monadic ops have to ship a single non-qualified overload as a documented spec departure (loses lvalue/rvalue selection) | medium |
 | ~~[CB-163]~~ | ~~Template fn default arg & inline enum arg dispatch fail.~~ **Resolved 2026-05-28** in [`param_list.cpp`](../../src/parser/rules/param_list.cpp) + [`deduce.cpp`](../../src/semantics/deduce.cpp). Three orthogonal causes were stacking up: **(a)** `template<class T> bool f(T, int = 0)` — the param-list rule's "bare NameRef-as-type" guard rejected the first unnamed `T` slot (added in CB-134 to protect call-arg disambiguation). Widened: accept bare NameRef when its `resolved_decl` is a `TemplateParam`, OR when the ParenGroup contains a raw `=` punctuator sibling (default-init signal — call-args never use raw `=`). **(b)** Unnamed default-arg params lowered to 2-child `ParamDecl(Type, Init)` while downstream readers expect `(Type, Name, Init)` with Init at children[2] (used by `param_count_min`'s `children.size() >= 3` check); null placeholders get tombstoned by the child-vector, so I synthesise a stub `NameRef` with empty text to occupy the name slot. **(c)** `infer_type` on unscoped-enum enumerators returned null because the Enumerator's `owning_scope` chain doesn't pass through the EnumDecl. Added an extra walk of the namespace body's AST children to find the containing EnumDecl, and now wrap the synthesised type in `QualifiedName(ns, E)` when the enum lives in a namespace so `conversion_rank` matches against the param's QualifiedName pattern. Both `f(x)` (default-arg) and `g(x, ns::X)` (inline enum literal) now dispatch correctly. | — |
 | ~~[CB-164]~~ | ~~`vector<TemplateStruct<const T>>` destructor fails.~~ **Resolved 2026-05-28** in [`resolver.cpp`](../../src/semantics/resolver.cpp). The resolver's `spell_canonical` helper had no `QualifiedType` case — fell through to `default: return false`. So any const-qualified inner template-arg (`W<const int*>`) made canonical-key construction bail and the resolver couldn't pin `resolved_decl` on `std::allocator_traits<std::allocator<W<const int*>>>::deallocate`; the call-site then emitted "call target unresolved". Fix: added the `QualifiedType` case mirroring the instantiator's spelling (`"const T"`). `std::vector<W<const int*>>::push_back(...)` now works end-to-end. Diagnostic location 152:13 in the doc was actually `deallocate` inside `~vector`, not `destroy` — the `delete[]` inside `allocator::deallocate` was downstream of the unresolved call. | — |
-| [CB-165](#cb-165--non-template-ctor-or-method-preferred-over-template-with-better-match) | When a class has both a non-template `(size_type, const T&)` overload and a `template<class It> (It, It)` overload, calling with `(ptr, ptr)` selects the non-template form and trips a pointer-vs-int comparison in its body. Same issue with `insert(const_iterator, InputIt, InputIt)` vs `insert(const_iterator, size_type, const T&)`. Blocks `vector(InputIt, InputIt)` ctor and `vector::insert(it, first, last)` for typical `(ptr, ptr)` invocations. Workaround for `assign(InputIt, InputIt)` works because there's no conflicting `assign(size_type, const T&)` overload that takes a pointer-typed `size_type` | medium |
+| ~~[CB-165]~~ | ~~Non-template `(size_type, const T&)` ctor preferred over a better-matching `template<class It>(It, It)` for a `(ptr, ptr)` call.~~ **Resolved 2026-05-28.** `ctor_param_score` ([`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp)) now rejects a pointer argument binding to an arithmetic parameter (no such implicit conversion in C++), so `pick_constructor` declines the `(size_type, const T&)` form and `try_instantiate_ctor_template` materialises the `(It, It)` template ctor (via the same CB-143 partial-ordering pass). Unblocks `vector(InputIt, InputIt)` / `vector::insert(it, first, last)`-style `(ptr, ptr)` shapes. Golden: `cb165_nontemplate_vs_template_ctor.in`. | — |
 | ~~[CB-166]~~ | ~~Dependent default template parameter + multi-arg paren ctor fail.~~ **Resolved 2026-05-28** in [`lower_type.cpp`](../../src/ir/lower_type.cpp). Root cause: `lower_type` for `X<int*>` returned null because the registry has no concrete instance keyed under `X<int*, default-spelling>` — the dependent default `C = typename traits<B>::value_type` can't be folded to a stable canonical key. With v_ptr->type null, the `ParenGroup(ArgList(...))` 2-arg init path in `lower_var_decl` (all gated on `v_ptr->type->kind == Struct`) was skipped, and `lower_expr` fell through to "unsupported expression kind". 1-arg paren-init coincidentally worked because the parser folds it to `ParenExpr` and `lower_expr` lowers the inner expression directly. Fix: when class-template TemplateId can't be canonicalised, fall back to the PRIMARY template's IR Class in `lower_type` (same `?`-typed-fields shape the rest of the class-template clients already use). | — |
 | ~~[CB-167]~~ | ~~`operator==` dispatch edge cases.~~ **Resolved 2026-05-28.** Four distinct failures fixed: **(1)** canonical-name asymmetry blocking default-container `std::queue<int>` comparisons (strip-defaults canonical retry in [`lower_type.cpp`](../../src/ir/lower_type.cpp) + `template_arg_is_default_filled` marker); **(2)** forward-declared free fn/operator binding to the body-less `FuncDecl` (re-run `drop_forward_redeclarations` after ADL merge + template-param-renaming-aware `function_param_lists_equal` + `prefer_definition_over_declaration` at IR bind, in [`overload.cpp`](../../src/semantics/overload.cpp) / [`bind_callsites.cpp`](../../src/ir/bind_callsites.cpp)); **(3)** inherited member `operator==` (base-class BFS in `try_member_operator`); **(4)** inherited `operator==` on a polymorphic base whose param type is shadowed by `~Base` (narrow derived-to-base-by-name fallback in `conversion_rank`). `std::queue` restored to the standard friend-template shape with `protected c`. Golden tests: `cb167_operator_dispatch.in`, `cb167_forward_decl_call.in`, expanded `queue/spaceship.in`. `std::type_info::operator==` stays `throw 0` (no runtime RTTI table). | — |
 | ~~[CB-168]~~ | ~~CRITICAL REGRESSION: field-access on rvalue returned from templated member fn.~~ **Resolved 2026-05-28** in [`lower_call.cpp`](../../src/ir/lower_call.cpp). Root cause: in the ctor-as-call branch (line 1236), `pick_constructor` returned null for `expected(unexpected<E>(...))` because the matching ctor `template<class G> expected(const unexpected<G>&)` is a **member-template ctor** that wasn't materialised as a concrete instance. The branch fell through to the implicit-`this` call path, which silently invoked the ctor with the caller's `this` as receiver — reinitialising the caller's `*this` and yielding void as the return value. The outer caller's `r` then held garbage, tripping "FieldAccess parent is not a struct value" on the next member access. Fix: when `pick_constructor` returns null, fall through to `try_instantiate_ctor_template` (mirrors what `build_class_ctor_call_block` already does for the var-decl path). Both previously-skipped tests `tests/std/expected/monadic_ops.in` and `transform_error_regression.in` now pass. | — |
@@ -152,82 +152,75 @@ spec requires the variadic shape.
 
 ---
 
-## CB-143 — Partial ordering of overlapping template ctors picks more-general overload
+## CB-143 — Partial ordering of overlapping template ctors ✅ RESOLVED 2026-05-28
 
-**Severity: MEDIUM.** When a class has two overloaded member-template
-ctors `(It, size_type)` and `(It, End)`, calling the ctor with
-`(ptr, size_t-value)` picks the more-general `(It, End)` form rather
-than the more-specialized `(It, size_type)`. The (It, End) body then
-attempts `End - It` pointer subtraction with `End=size_t` and trips
-"invalid pointer subtraction". Adding `requires(!is_integral_v<End>)`
-to overload B is ignored — picker still selects it.
+**Status: RESOLVED.** A class with two member-template ctors
+`(It, size_type)` and `(It, End)`, called with `(ptr, count)`, must
+pick the more-specialised `(It, size_type)`. Previously the IR ctor
+picker couldn't partial-order two arity-2 deducible-first-param
+template ctors and returned neither (paren-init → "unsupported
+expression kind"); a naive "collect all that deduce" attempt instead
+landed on `(It, End)` and ran `last - first` pointer subtraction.
 
 ```cpp
-template<class T, size_t Extent = size_t(-1)>
-struct holder {
-    T* data_;
-    size_t size_;
-    template<class It> holder(It first, size_t count)
-        : data_(first), size_(count) {}                  // overload A
+using size_t = decltype(sizeof(0));
+template<class T> struct holder {
+    using size_type = size_t;
+    T* data_; size_type size_;
+    template<class It> holder(It first, size_type count)
+        : data_(first), size_(count) {}                  // A (wins)
     template<class It, class End> holder(It first, End last)
-        : data_(first), size_(last - first) {}           // overload B
+        : data_(first), size_(last - first) {}           // B
 };
-int main() {
-    int arr[5] = {1,2,3,4,5};
-    holder<int> h(arr, size_t(5));   // ❌ picks B → "invalid pointer subtraction"
-}
+holder<int> h(arr, (unsigned long)5);   // now picks A
 ```
 
-Standard partial ordering: A is more specialized than B (every
-deducible (It, size_t) matches B but not every (It, End) matches A).
-A should win.
+### Root cause — three coupled layers
 
-### Diagnosis (2026-05-28) — fix attempted, reverted
+The original "the `(size_t)5` C-cast mis-parses" theory was only the
+first layer. The full chain:
 
-Root cause confirmed: ctor overload resolution in the IR layer is
-weaker than the semantics `pick_best`. `build_class_ctor_call_block`
-calls `pick_constructor` (concrete ctors only) FIRST and only falls
-back to `try_instantiate_ctor_template` (template ctors) when no
-concrete matches. `try_instantiate_ctor_template` had restrictive
-gates (single-arg, or concrete-first-param) that couldn't partial-
-order two arity-N deducible-first-param template ctors — so it picked
-neither (→ "unsupported …") or the wrong one.
+1. **Parse** — `(size_t)5` (C-cast to a typedef) didn't parse as a
+   cast. Fixed by the `cast-named-primary-ambig` parser rule
+   ([`cast_named_primary_ambig.cpp`](../../src/parser/rules/cast_named_primary_ambig.cpp)):
+   `(NameRef) primary` → `Ambiguous{CastExpr, ParenExpr}`, collapsed
+   by the resolver via name lookup. (Independently useful.)
 
-A working fix was prototyped: extend `extract_function_template_shape`
-([`deduce.cpp`](../../src/semantics/deduce.cpp)) to handle CtorDef/
-CtorDecl (param-list at children[1]) so `is_more_specialized` works
-for ctors, then rewrite `try_instantiate_ctor_template`
-([`lower_class_init.cpp`](../../src/ir/lower_class_init.cpp)) to
-collect all viable (arity-match + deduces) template ctors and pick the
-unique most-specialised by partial ordering. **Verified on clean
-repros** (plain-variable and `size_t(5)` functional-cast args both
-pick A).
+2. **Ctor partial ordering** — `try_instantiate_ctor_template`
+   ([`lower_class_init.cpp`](../../src/ir/lower_class_init.cpp)) now
+   runs two passes: a gated body-order pass for the reliable shapes
+   (CB-72 single-param, CB-103 concrete-first-param), then a
+   partial-ordering pass that collects every arity-matching template
+   ctor that deduces and picks the unique most-specialised by
+   [temp.func.order]. The two-pass split matters: an *unrestricted*
+   partial-ordering pass over a rich ctor set (e.g. `span`'s seven
+   ctors with const/ref-qualifier and conversion-rank differences)
+   mis-selects, because template partial ordering alone isn't full
+   overload resolution. `extract_function_template_shape`
+   ([`deduce.cpp`](../../src/semantics/deduce.cpp)) gained ctor-shape
+   support so `is_more_specialized` works for ctors.
 
-**Reverted** because it regressed 13 std tests (`span/*`, `expected/*`,
-`shared_ptr_aliasing`). Those exercise the ctors via C-cast args in
-init lists — `std::span<int> s{p, (unsigned long)5}` — which mis-parse
-(a SEPARATE pre-existing bug: a C-cast to a typedef like `(size_t)5`
-trips "unsupported statement kind"; even builtin `(unsigned long)5`
-mis-lowers inside a template-ctor brace-init arg list, producing a
-`Subscript` arg). With the bad arg, candidate A fails to deduce, so the
-partial-ordering picker is left only B and picks it — whereas the old
-conservative gates returned null and the var fell back to aggregate
-field-init (which coincidentally produced correct IR). **Prerequisite:
-fix the C-cast-in-init-arg-list parse/lower bug first**, then the
-partial-ordering change lands cleanly (A deduces → 2 candidates →
-A wins).
+3. **`size_t` deduction (the real wall)** — `<cstddef>` defines
+   `using size_t = decltype(sizeof(0))`. So the concrete `size_type`
+   param resolves to a `decltype` AST that deduction couldn't equate
+   to an `unsigned long` argument; overload A silently failed to
+   deduce, leaving only B. Fixed by `denotes_size_t` in `deduce.cpp`:
+   a `size_t`/`size_type` alias chain (and the `decltype(sizeof(0))`
+   it bottoms out in) is recognised as the same type as `unsigned
+   long` at the `deduce_pattern` terminal. `unwrap_alias_step` also
+   now peels classic `typedef`, not just `using` aliases.
 
 ### Std-side surface
 
-- **`std::span(It first, size_type count)`** — the (It, count) ctor
-  is the canonical way to build a span from `(ptr, n)`. Blocked.
-- Any other class with parallel (It, count) / (It, end) ctor pairs.
+- **`std::span(It first, size_type count)`** now works for `(ptr, n)`.
+- Any class with parallel (It, count) / (It, end) ctor pairs.
 
-### Workaround
+Golden: `tests/unit/tree_interp/cb143_overlapping_template_ctors.in`.
 
-None standard-conformant. Removing the (It, End) overload would
-break `span(begin, end)` usage. Renaming would break the standard
-API.
+(Note: a `holder<T, size_t Extent = size_t(-1)>`-style class whose
+defaulted NTTP is a functional-cast expression still doesn't
+canonicalise to a Struct type — a separate CB-166-family issue. The
+real `std::span` uses `dynamic_extent` and is unaffected.)
 
 ---
 
@@ -1077,9 +1070,9 @@ silently truncate. Documented in `std/regex`.
 
 ---
 
-## CB-165 — Non-template ctor/method preferred over template with better match
+## CB-165 — Non-template ctor preferred over a better-matching template ✅ RESOLVED 2026-05-28
 
-**Severity: MEDIUM.** When a class exposes overlapping ctor/method
+**Status: RESOLVED.** When a class exposes overlapping ctor/method
 overload sets — one non-template `(size_type, const T&)` shape and a
 `template<class It> (It, It)` shape — the picker selects the
 non-template form for `(ptr, ptr)` calls. The non-template body
@@ -1115,39 +1108,28 @@ v.insert(v.end(), arr, arr + 3);  // ❌ picks the size_type form
 `assign(size_type, size_type)` overload — only `assign(size_type,
 const T&)` which doesn't collide with a `(ptr, ptr)` call.
 
-### Diagnosis (2026-05-28) — partial fix attempted, reverted with CB-143
+### Root cause & fix
 
-Root cause: `ctor_param_score` ([`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp))
-returned a lenient "different kinds, accept" score (30) for
-`int* → size_t` and `int* → const int&`, so the concrete
-`(size_t, const T&)` ctor was accepted by `pick_constructor` (which
-runs before the template fallback) and the better-matching
-`template<It>(It, It)` was never compared. Two coupled fixes were
-prototyped together with CB-143: (1) reject a pointer arg binding to
-an arithmetic param in `ctor_param_score`; (2) the
-`try_instantiate_ctor_template` partial-ordering rewrite so the now-
-sole template candidate is picked. **The CB-165 repro
-(`V<int> v(arr, arr+5)`, pointer args, no cast) passed.** Reverted
-together with CB-143 because the shared `try_instantiate` rewrite
-regressed 13 std tests via the C-cast-in-init-arg-list parse bug —
-see CB-143's diagnosis. Same prerequisite.
+`ctor_param_score` ([`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp))
+returned a lenient "different kinds, accept" score (30) for `int* →
+size_t`, so `pick_constructor` (which runs before the template
+fallback) accepted the concrete `(size_type, const T&)` ctor and the
+better template was never reached. Fix: reject a pointer argument
+binding to an arithmetic parameter (no such implicit conversion in
+C++) — score −1. With the concrete ctor declined,
+`try_instantiate_ctor_template` materialises the `(It, It)` template
+ctor through its CB-143 partial-ordering pass (a single viable
+template candidate is picked directly).
 
 ### Std-side surface
 
-- **`std::vector(InputIt, InputIt)`** — unreachable; users must
-  default-construct then `assign(first, last)`.
-- **`std::vector::insert(const_iterator, InputIt, InputIt)`** —
-  unreachable for `(ptr, ptr)` calls; `insert_range` documented as
-  using `iterator` instead of `const_iterator` for the same reason.
-- Any other container with an `(InputIt, InputIt)` + `(size_type,
-  const T&)` overload pair (probably all sequence containers when
-  iterator ctors land).
+- **`std::vector(InputIt, InputIt)`** and
+  **`vector::insert(const_iterator, InputIt, InputIt)`** — the
+  `(ptr, ptr)` shape now reaches the iterator overload.
+- Any container with an `(InputIt, InputIt)` + `(size_type, const
+  T&)` overload pair.
 
-### Workaround
-
-For `vector`: default-construct, then `assign(first, last)` or
-loop with `push_back`. For `insert(it, it)`: loop the user code
-with `insert(pos, *it)` advancing position manually.
+Golden: `tests/unit/tree_interp/cb165_nontemplate_vs_template_ctor.in`.
 
 ---
 

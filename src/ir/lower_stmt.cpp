@@ -1689,6 +1689,17 @@ int Lowerer::ctor_param_score(const Function& ctor,
         if (is_rvalue_ref_param()) return 61;
         return 60;
     }
+    // A pointer argument can't implicitly convert to an arithmetic
+    // parameter (C++ has no pointer→integer/float conversion without
+    // an explicit cast). Reject so a non-template `(size_type, const
+    // T&)` ctor loses to an exact-match `template<class It>(It, It)`
+    // for a `(ptr, ptr)` call. CB-165.
+    if (at->kind == TypeKind::Pointer
+        && (pt->kind == TypeKind::Int
+            || pt->kind == TypeKind::Float
+            || pt->kind == TypeKind::Bool)) {
+        return -1;
+    }
     return 30;
 }
 

@@ -1,0 +1,47 @@
+// CB-143 — partial ordering of overlapping member-template ctors.
+// A class with both `(It first, size_type count)` and `(It first,
+// End last)` ctors, called with `(ptr, count)`, must pick the more-
+// specialised `(It, size_type)` form. Previously the IR ctor picker
+// couldn't partial-order two arity-2 deducible-first-param template
+// ctors and returned neither (paren-init → "unsupported expression
+// kind"), or — once collection was added — landed on the `(It, End)`
+// form and ran `last - first` pointer subtraction.
+//
+// Two coupled fixes make this work:
+//  1. try_instantiate_ctor_template partial-orders the overlapping
+//     candidates ([lower_class_init.cpp], pass 2).
+//  2. `size_type` resolves through `using size_t = decltype(sizeof(0))`
+//     to `unsigned long`, so the concrete `size_type` param matches an
+//     `unsigned long` count argument during deduction ([deduce.cpp]
+//     denotes_size_t). Without it `(It, size_type)` failed to deduce
+//     and only `(It, End)` survived.
+
+using size_t = decltype(sizeof(0));
+
+template<class T>
+struct holder {
+    using size_type = size_t;
+    T* data_;
+    size_type size_;
+    template<class It> holder(It first, size_type count)
+        : data_(first), size_(count) {}                  // A (more specialised)
+    template<class It, class End> holder(It first, End last)
+        : data_(first), size_(last - first) {}           // B
+};
+
+int main() {
+    int arr[5] = {1, 2, 3, 4, 5};
+
+    // (ptr, unsigned-long count) → must pick A, NOT B.
+    holder<int> a(arr, (unsigned long)5);
+    if (a.size_ != 5) return 1;
+    if (a.data_ != arr) return 2;
+
+    // (ptr, ptr) → no count overload matches arg[1] as a count, the
+    // (It, End) form is the only viable one; size_ = last - first.
+    holder<int> b(arr, arr + 3);
+    if (b.size_ != 3) return 3;
+    if (b.data_ != arr) return 4;
+
+    return 0;
+}
