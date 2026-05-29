@@ -314,9 +314,18 @@ public:
         return false;
     }
 
-    Value run_function(const Function& fn, const std::vector<Value>& args) {
+    Value run_function(const Function& fn, const std::vector<Value>& args,
+                       bool ctor_is_most_derived = true) {
         if (Value out; try_intrinsic(fn, args, out)) return out;
-        if (!fn.body) boom("function '" + std::string(fn.name) + "' has no body");
+        if (!fn.body) {
+            // C++26 reflection — a bodyless consteval `std::meta` predicate
+            // (info that escaped the AST fold path) dispatches at runtime.
+            if (symbols_) {
+                Value out;
+                if (try_dispatch_meta(fn, args, *symbols_, out)) return out;
+            }
+            boom("function '" + std::string(fn.name) + "' has no body");
+        }
         frames_.push_back({});
         SFrame& f = frames_.back();
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
@@ -324,6 +333,13 @@ public:
             Value val = (i < args.size()) ? args[i] : default_value(p->type);
             if (p->type) val.type = p->type;
             f.env[p] = std::move(val);
+        }
+        // Ctor `__most_derived` flag — the virtual-base init block reads it
+        // via VarRef and skips vbase init when false ([class.base.init]/13).
+        if (fn.most_derived_local) {
+            Value md; md.type = fn.most_derived_local->type;
+            md.payload = ctor_is_most_derived;
+            f.env[fn.most_derived_local] = std::move(md);
         }
         Value ret;
         // Exception-safe: a `throw` unwinds via a host exception, so pop
@@ -1130,7 +1146,9 @@ private:
                         ctrl.push_back(std::move(k));
                         ctrl.push_back(Step::ev(arg_node(*call, next)));
                     } else {
-                        reg = run_function(*s.callee, s.args);
+                        reg = run_function(*s.callee, s.args,
+                                           s.node ? !s.node->ctor_subobject_call
+                                                  : true);
                     }
                     break;
             }
@@ -1401,7 +1419,7 @@ private:
                         seed.push_back(Value{});
                 }
                 if (arg_count(n) == 0) {
-                    reg = run_function(*callee, seed);
+                    reg = run_function(*callee, seed, !n.ctor_subobject_call);
                     return;
                 }
                 Step k; k.kind = Step::KCallArg; k.node = &n;

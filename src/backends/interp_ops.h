@@ -9,8 +9,11 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "ir/ir.h"
+
+class SymbolTable;
 
 namespace ir {
 
@@ -34,5 +37,13 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
 // backend's lvalue path since they need slot access.
 Value apply_unary_op(UnOp op, const Value& operand,
                      TypePtr result_type, const FailFn& fail);
+
+// C14 / P2741 — runtime dispatch for `std::meta` consteval predicates
+// when the AST fold path couldn't reduce the call (info stored in a
+// variable / returned from a function survives as a bodyless `Call`).
+// Returns true + fills `out` when handled; false to fall through to the
+// caller's "no body" error.
+bool try_dispatch_meta(const Function& fn, const std::vector<Value>& args,
+                       const ::SymbolTable& symbols, Value& out);
 
 }  // namespace ir

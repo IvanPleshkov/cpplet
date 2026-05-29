@@ -179,7 +179,7 @@ Single backend entry point already exists → two backends can coexist.
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Design + this doc; audit eval recursion points → enumerate `Kont` variants; `Machine`/`Frame`/`Kont` interfaces | ✅ |
-| 1 | CEK core: literals, arithmetic, variables, calls, branches/loops, pointers/refs/globals — parity on subset | 🟡 in progress |
+| 1 | CEK core + full language coverage — parity on the entire `--execute` corpus | ✅ **402/402 MATCH, DIFF 0** |
 
 **Phase 1 — first slice (landed):** shared leaf-ops extracted to
 [`interp_ops`](../src/backends/interp_ops.h) (`to_bool`/`to_int`/
@@ -243,14 +243,29 @@ bare `throw;`, Block cleanup on the unwind path, exception-safe frames
 terminate catch. `ContractCheck` (observe/enforce/quick_enforce +
 `__cpp_contracts_invoke`), polymorphic `FieldAccess` translation
 (`find_field_path_in`/`find_subobject_path_in`), `ExprBlock` (rvalue +
-place), and comma-`Block` for-steps. Current corpus status:
-**MATCH 399 / DIFF 0 / UNSUP 3 / HANG 0 / ERR 0** (of 402), default suite
-still 940/0. **Remaining 3 UNSUP (deep/niche, deferred):** virtual-base
-diamond layout (`use of unbound variable`), C++26 reflection runtime
-metafunction dispatch (`is_class` bodyless — needs `try_dispatch_meta`),
-and a `Placeholder` from template-for-over-tuple lowering. Next: close
-the last three, then begin Phase 2/3 proper (statement reification +
-explicit CEK unwinding) toward flipping the default backend.
+place), and comma-`Block` for-steps. Corpus after this slice: MATCH 399.
+
+**Phase 1 — fifth slice (last three → FULL PARITY, landed):**
+virtual-base diamond fixed by binding the ctor's `most_derived_local`
+from the Call's `ctor_subobject_call` flag in `run_function` (the vbase
+init block reads it to skip vbase init in subobject ctors). C++26
+reflection runtime dispatch: `try_dispatch_meta` extracted to the shared
+[`interp_ops`](../src/backends/interp_ops.cpp) (tree-interp keeps its own
+copy — dedup deferred to the default flip) and called from the bodyless-
+function path. The template-for-over-tuple `Placeholder` was a stale
+measurement artifact (a broken `-I std` arg join in the ad-hoc tally),
+not a real gap — it MATCHes. **FINAL STATUS: MATCH 402 / 402, DIFF 0,
+UNSUP 0, HANG 0, ERR 0** — full differential parity with the tree-interp
+oracle across the entire `--execute` corpus; default suite still 940/0.
+
+Phase 1 is **done**: the explicit-stack backend (expression trampoline +
+recursive statements + host-exception unwinding + re-entrant calls) is a
+drop-in, behaviourally-identical alternative to tree-interp, selected via
+`CPPLET_BACKEND=stack`. Next: Phase 2/3 proper — reify STATEMENTS and the
+exception UNWIND onto the explicit stack (today they ride host C++
+recursion / host exceptions), which is the prerequisite for cross-call
+suspension and the cooperative scheduler (§4–5). Only after that does
+thread simulation become possible.
 | 2 | Classes / vtables / ctors / Place (lvalue) model — parity | 🟡 mostly covered (single-inheritance + polymorphic fields; vbase diamond open) |
 | 3 | **Explicit exception unwinding** (§4.1) — parity on try/catch/RAII | 🟡 host-exception parity landed; explicit CEK unwinding still TODO |
 | 4 | Coroutines run unchanged on new backend; full-suite parity → **flip default** | ❌ |
