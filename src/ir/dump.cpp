@@ -51,6 +51,8 @@ const char* un_op_name(UnOp op) {
     return "?";
 }
 
+}  // namespace
+
 const char* ir_kind_name(IrKind k) {
     switch (k) {
         case IrKind::IntConst:       return "IntConst";
@@ -90,12 +92,11 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::Catch:          return "Catch";
         case IrKind::ExprStmt:       return "ExprStmt";
         case IrKind::VarDecl:        return "VarDecl";
+        case IrKind::ContractCheck:  return "ContractCheck";
         case IrKind::Placeholder:    return "Placeholder";
     }
     return "?";
 }
-
-}  // namespace
 
 void dump_type(std::ostream& out, const Type& t) {
     switch (t.kind) {

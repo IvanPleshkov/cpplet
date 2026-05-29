@@ -10,6 +10,10 @@ struct IrNode;
 struct Function;
 struct Class;
 struct GlobalVar;
+enum class IrKind;
+
+// Name of an IR node kind (e.g. `FieldAccess`). Exposed for diagnostics.
+const char* ir_kind_name(IrKind k);
 
 // Print a Tree IR Module as an indented S-expression, matching the
 // style of parser/ast.cpp's `print_ast`. Used by `--dump-tree-ir`

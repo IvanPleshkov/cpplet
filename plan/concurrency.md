@@ -179,7 +179,7 @@ Single backend entry point already exists → two backends can coexist.
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Design + this doc; audit eval recursion points → enumerate `Kont` variants; `Machine`/`Frame`/`Kont` interfaces | ✅ |
-| 1 | CEK core: literals, arithmetic, variables, calls, branches/loops — parity on subset | 🟡 first slice landed |
+| 1 | CEK core: literals, arithmetic, variables, calls, branches/loops, pointers/refs/globals — parity on subset | 🟡 in progress |
 
 **Phase 1 — first slice (landed):** shared leaf-ops extracted to
 [`interp_ops`](../src/backends/interp_ops.h) (`to_bool`/`to_int`/
@@ -192,15 +192,67 @@ literals, var read/write, `BinaryOp` (incl. `&&`/`||` short-circuit and
 unsigned-aware ops), unary `- ! ~` + `++`/`--`, `Assign`, `Ternary`,
 `Convert`, direct `Call`, `if`/`while`/`for`/`return`/`VarDecl`/
 `break`/`continue`. Selected via `CPPLET_BACKEND=stack`; default stays
-TreeInterp so the suite is untouched (940/0). Differential parity
-confirmed on arithmetic / loops / recursion (fib, factorial) /
-unsigned compares. **Not yet:** pointers/structs/arrays,
-`FieldAccess`/`Subscript`, `Materialize`, globals, statement
-reification, exception unwinding (§4.1), cross-call suspension. Next:
-a differential harness (run the suites under both backends, diff), then
-grow the subset toward full parity.
-| 2 | Classes / vtables / ctors / Place (lvalue) model — parity | ❌ |
-| 3 | **Explicit exception unwinding** (§4.1) — parity on try/catch/RAII | ❌ |
+TreeInterp so the suite is untouched (940/0).
+
+**Phase 1 — second slice (landed):** differential harness
+[`tests/diff-backends.sh`](../tests/diff-backends.sh) runs the whole
+`--execute` corpus under both backends and categorises MATCH / DIFF
+(real divergence — must be 0) / UNSUP (coverage gap) / ERR. It drove
+three convert/diagnostic DIFFs to fix (int-width masking +
+sign-extension, `__builtin_bit_cast` IEEE-754 reinterpretation, P2795
+`[[indeterminate]]` read trap) and gated the addition of: pointer
+`AddrOf`/`Deref` rvalues, **references** (reference vars + params via
+place auto-deref, plus reference-rvalue-into-non-reference-slot deref in
+`VarDecl`/`Assign`), and **lazy-initialised globals** (`GlobalRef`
+lvalue+rvalue; lazy so an unsupported global init doesn't fail programs
+that never touch it). Corpus after this slice: MATCH 139 / DIFF 0.
+
+**Phase 1 — third slice (aggregates + construction, landed):** the
+harness gained a per-test wall-clock cap (`HANG` category) after a
+pointer-`++` bug spun three runaway processes — `inc_dec` now does
+pointer arithmetic (step one cell) like tree-interp. Then the aggregate
+value model: recursive `default_value` (structs/arrays as `ValueList`
+with base-subobject layout + default-member-initializers), `FieldAccess`
+(direct index; reference-field auto-deref for `&x` lambda captures;
+polymorphic base-through-derived deferred → UNSUP), `Subscript`
+(array + pointer base), `Materialize` (temp slot), and Block `cleanup`
+(RAII dtors on every scope-exit path). Object construction:
+`Construct` (ctor-init / array / aggregate brace-init), `New`
+(all 5 heap modes + a stable `heap_` block model), `Delete`
+(`run_complete_destruction`, V1-leak), and `StringConst` (cached
+char-cell block). `ir_kind_name` is now exported (precise UNSUP
+diagnostics). Corpus after this slice: MATCH 310 / DIFF 0.
+
+**Phase 1 — fourth slice (calls, control, exceptions, contracts — landed):**
+function pointers (`FuncAddr` → `Function*`; indirect `Call` resolving the
+fn-ptr from `children[0]`, incl. the captureless-lambda null-`this`
+prepend), `VirtualCall` (vtable-slot dispatch + name-lookup fallback),
+reference-returning `Call`/`VirtualCall` as lvalues. Intrinsic dispatch
+(`try_intrinsic`): coroutine `set_current_frame`/`current_frame`/
+`coro_done`/`coro_destroy`/`coro_resume` (incl. `promise.
+unhandled_exception()` on a throwing body), I/O `write_stdout`/`stderr`/
+`read_stdin_byte`, and `__cpplet_terminate`. `Goto`/`Label` (Block
+resume-at-label, propagated through loops) — unblocks the coroutine state
+machine. **Exceptions via host C++ exceptions** (statements are recursive
+on the host stack, so this is the pragmatic path; explicit CEK unwinding
+is deferred to Phase 3): `Throw`/`Try`/`Catch` with `catch_matches`
+(exact/base/`...`), by-value slicing to the caught base subobject,
+reference handlers via a stable storage cell, `active_exceptions_` for
+bare `throw;`, Block cleanup on the unwind path, exception-safe frames
+(`run_function`/field-init/globals), `NoexceptViolation`, and a top-level
+terminate catch. `ContractCheck` (observe/enforce/quick_enforce +
+`__cpp_contracts_invoke`), polymorphic `FieldAccess` translation
+(`find_field_path_in`/`find_subobject_path_in`), `ExprBlock` (rvalue +
+place), and comma-`Block` for-steps. Current corpus status:
+**MATCH 399 / DIFF 0 / UNSUP 3 / HANG 0 / ERR 0** (of 402), default suite
+still 940/0. **Remaining 3 UNSUP (deep/niche, deferred):** virtual-base
+diamond layout (`use of unbound variable`), C++26 reflection runtime
+metafunction dispatch (`is_class` bodyless — needs `try_dispatch_meta`),
+and a `Placeholder` from template-for-over-tuple lowering. Next: close
+the last three, then begin Phase 2/3 proper (statement reification +
+explicit CEK unwinding) toward flipping the default backend.
+| 2 | Classes / vtables / ctors / Place (lvalue) model — parity | 🟡 mostly covered (single-inheritance + polymorphic fields; vbase diamond open) |
+| 3 | **Explicit exception unwinding** (§4.1) — parity on try/catch/RAII | 🟡 host-exception parity landed; explicit CEK unwinding still TODO |
 | 4 | Coroutines run unchanged on new backend; full-suite parity → **flip default** | ❌ |
 | 5 | Suspend protocol + cooperative scheduler + virtual clock + deadlock detection | ❌ |
 | 6 | Intrinsics: `thread`/`mutex`/`cv`/`this_thread`/atomics (SC) + `<thread>`/`<mutex>`/`<atomic>` std headers | ❌ |
