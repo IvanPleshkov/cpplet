@@ -110,6 +110,105 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         // (the RHS). The implicit `this` already sits at param 0,
         // so the explicit RHS binds to param index 1.
         IrNodePtr rhs_ir = lower_expr(*n.children[1]);
+        // CB-183.d — converting-ctor insertion for class-typed
+        // assignment when the RHS is not the LHS class. The picker
+        // resolved to a `operator=(const T&)` / `operator=(T&&)`
+        // overload (Reference param), but the RHS lowers to a
+        // different struct type (e.g. a lambda closure assigned
+        // to a `std::function<R(Args...)>`). Without the conversion,
+        // `bind_ref` would address the raw RHS struct and the
+        // op= body would read `o.p_` on a non-function-struct,
+        // crashing the interp. Build an ExprBlock that constructs
+        // a hidden temp of T via the templated converting ctor,
+        // then passes `&temp` as the op= argument:
+        //
+        //   ExprBlock(
+        //     VarDecl(__tmp T),
+        //     ExprStmt(Call(ctor, &__tmp, rhs)),
+        //     Call(op=, &lhs, &__tmp)
+        //   )
+        if (target->params.size() >= 2
+            && target->params[1]->type
+            && target->params[1]->type->kind == TypeKind::Reference
+            && target->params[1]->type->pointee
+            && target->params[1]->type->pointee->kind == TypeKind::Struct
+            && target->params[1]->type->pointee->class_def
+            && rhs_ir && rhs_ir->type
+            && rhs_ir->type->kind == TypeKind::Struct
+            && rhs_ir->type->class_def
+            && rhs_ir->type->class_def
+                 != target->params[1]->type->pointee->class_def) {
+            Class* tgt_cls =
+                target->params[1]->type->pointee->class_def;
+            Node args_holder;
+            args_holder.kind = NodeKind::ArgList;
+            args_holder.start_loc = n.start_loc;
+            args_holder.end_loc = n.end_loc;
+            args_holder.children.push_back(deep_copy(*n.children[1]));
+            Function* ctor = try_instantiate_ctor_template(
+                tgt_cls, args_holder, n);
+            if (ctor) {
+                auto tmp_var_owned = std::make_unique<Variable>();
+                std::string tmp_nm = "__tmp_";
+                tmp_nm.append(std::to_string(temp_counter_++));
+                tmp_var_owned->name = st_.intern(tmp_nm);
+                tmp_var_owned->type =
+                    target->params[1]->type->pointee;
+                tmp_var_owned->start_loc = n.start_loc;
+                Variable* tmp_var = tmp_var_owned.get();
+                current_fn_->locals.push_back(std::move(tmp_var_owned));
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(tmp_var);
+                }
+                auto eb = make_node(IrKind::ExprBlock, n);
+                eb->type = call->type;
+                {
+                    auto vd = make_node(IrKind::VarDecl, n);
+                    vd->var_ref = tmp_var;
+                    eb->children.push_back(std::move(vd));
+                }
+                {
+                    auto vr_tmp = make_node(IrKind::VarRef, n);
+                    vr_tmp->var_ref = tmp_var;
+                    vr_tmp->type = tmp_var->type;
+                    auto addr_tmp = make_node(IrKind::UnaryOp, n);
+                    addr_tmp->un_op = UnOp::AddrOf;
+                    addr_tmp->type =
+                        module_->types.pointer_to(tmp_var->type);
+                    addr_tmp->children.push_back(std::move(vr_tmp));
+                    auto ctor_call = make_node(IrKind::Call, n);
+                    ctor_call->callee = ctor;
+                    ctor_call->type = ctor->return_type;
+                    ctor_call->children.push_back(std::move(addr_tmp));
+                    if (ctor->params.size() >= 2
+                        && ctor->params[1]->type
+                        && ctor->params[1]->type->kind
+                              == TypeKind::Reference) {
+                        ctor_call->children.push_back(
+                            bind_ref(std::move(rhs_ir),
+                                      ctor->params[1]->type,
+                                      *n.children[1]));
+                    } else {
+                        ctor_call->children.push_back(
+                            to_rvalue(std::move(rhs_ir)));
+                    }
+                    auto stmt = make_node(IrKind::ExprStmt, n);
+                    stmt->children.push_back(std::move(ctor_call));
+                    eb->children.push_back(std::move(stmt));
+                }
+                {
+                    auto vr_tmp2 = make_node(IrKind::VarRef, n);
+                    vr_tmp2->var_ref = tmp_var;
+                    vr_tmp2->type = tmp_var->type;
+                    call->children.push_back(
+                        bind_ref(std::move(vr_tmp2),
+                                  target->params[1]->type,
+                                  *n.children[1]));
+                }
+                eb->children.push_back(std::move(call));
+                return eb;
+            }
+        }
         if (target->params.size() >= 2
             && target->params[1]->type
             && target->params[1]->type->kind == TypeKind::Reference) {

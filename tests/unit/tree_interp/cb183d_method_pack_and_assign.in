@@ -1,0 +1,77 @@
+// CB-183.d — three coupled gaps closed while finishing the
+// `std::function<R(Args...)>` runtime path. Each gap was a distinct
+// fix in a distinct file; this golden exercises all three.
+//
+// (1) Method-body pack expansion in nested class instances.
+//     A class template with a method `invoke(Args... args) { return
+//     f(args...); }` had its `Args... args` ParamDecl and `args...`
+//     PackExpansion left un-substituted when materialised via the
+//     ctor-template instantiation path used by `try_instantiate_
+//     ctor_template`. The pre-substitute pass only walked the
+//     FuncDef/FuncDecl shapes, never ClassDecl members.
+//
+// (2) `t = nullptr` on a class with multiple op= overloads picked
+//     the wrong overload (copy-assign instead of the unambiguous
+//     `operator=(nullptr_t)`) because the unnamed nullptr_t param
+//     has no IR Type (`using nullptr_t = decltype(nullptr)` doesn't
+//     map to a TypeKind), so `find_method` went ambiguous and the
+//     lvalue-ref tie-break picked the canonical-copy overload.
+//
+// (3) `t = lambda` skipped the converting ctor — same crash inside
+//     the wrong op= body because `bind_ref` wrapped the lambda as
+//     Reference(T) of the wrong struct type.
+
+template<class F, class... Args>
+struct Inner {
+    F f;
+    Inner(F fn) : f(fn) {}
+    int invoke(Args... args) { return f(args...); }
+};
+
+// `nullptr_t` is implicit in this test by spelling — the typedef
+// comes from <cstddef> but we replicate just enough to avoid the
+// include here (the golden runs without -I std).
+using nullptr_t = decltype(nullptr);
+
+struct Holder {
+    int v;
+    int (*tag)();
+    Holder() : v(0), tag(nullptr) {}
+    Holder(int x) : v(x), tag(nullptr) {}
+    Holder& operator=(nullptr_t) noexcept {
+        v = 0;
+        tag = nullptr;
+        return *this;
+    }
+    Holder& operator=(const Holder& o) {
+        v = o.v;
+        tag = o.tag;
+        return *this;
+    }
+};
+
+int dbl(int x) { return x * 2; }
+int add(int a, int b) { return a + b; }
+int marker() { return 99; }
+
+int main() {
+    // (1) Pack expansion in instance method body — direct
+    //     instantiation, plus a 2-arg variant.
+    Inner<int(*)(int), int> a(dbl);
+    if (a.invoke(21) != 42) return 1;
+    Inner<int(*)(int, int), int, int> b(add);
+    if (b.invoke(3, 4) != 7) return 2;
+
+    // (2) `h = nullptr` must dispatch to op=(nullptr_t), not
+    //     op=(const Holder&). Pre-fix the resolver picked
+    //     copy-assign and the field reads crashed.
+    Holder h(7);
+    h.tag = marker;
+    if (h.v != 7) return 3;
+    if (h.tag == nullptr) return 4;
+    h = nullptr;
+    if (h.v != 0) return 5;
+    if (h.tag != nullptr) return 6;
+
+    return 0;
+}

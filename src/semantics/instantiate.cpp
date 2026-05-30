@@ -1801,114 +1801,183 @@ Instance* materialize_one(const Node& template_decl,
         }
     }
     // Function parameter pack expansion: when the wrapped decl is a
-    // FuncDef / FuncDecl whose ParamList contains a pack ParamDecl,
-    // expand that ParamDecl into N concrete ParamDecls with fresh
-    // identifier names (`<orig>_0`, `<orig>_1`, …), and add a
-    // function-pack binding (`<orig>` → list of fresh-name NameRefs)
-    // to `combined_pack`. Subsequent substitute() then expands any
-    // `args...` body references via the combined map.
+    // FuncDef / FuncDecl (or a member ctor/dtor of a class instance)
+    // whose ParamList contains a pack ParamDecl, expand that
+    // ParamDecl into N concrete ParamDecls with fresh identifier
+    // names (`<orig>_0`, `<orig>_1`, …), and add a function-pack
+    // binding (`<orig>` → list of fresh-name NameRefs). Subsequent
+    // substitute() then expands any `args...` body references via
+    // the combined map.
     //
     // The expansion mutates a deep-copy of the body — we never touch
     // the source template tree.
     NodePtr local_body = deep_copy(*body_source);
     SubstitutionPackMap combined_pack = effective_pack_mapping;
+    // Helper: expand pack ParamDecl(s) inside a ParamList at
+    // `params_idx` of `fn_node` (a FuncDef/FuncDecl/CtorDef/CtorDecl).
+    // Bindings are accumulated into `out_pack` so the caller's
+    // subsequent substitute() can rewrite `args...` references in
+    // the body.
+    auto expand_fn_pack_params = [&](Node& fn_node,
+                                      std::size_t params_idx,
+                                      SubstitutionPackMap& out_pack) {
+        if (fn_node.children.size() <= params_idx) return;
+        if (!fn_node.children[params_idx]
+            || fn_node.children[params_idx]->kind != NodeKind::ParamList) {
+            return;
+        }
+        Node& pl = *fn_node.children[params_idx];
+        std::vector<NodePtr> new_children;
+        new_children.reserve(pl.children.size());
+        for (auto& pd_ptr : pl.children) {
+            if (!pd_ptr || pd_ptr->kind != NodeKind::ParamDecl
+                || !pd_ptr->is_pack) {
+                new_children.push_back(std::move(pd_ptr));
+                continue;
+            }
+            Node& pd = *pd_ptr;
+            if (pd.children.size() < 1) {
+                new_children.push_back(std::move(pd_ptr));
+                continue;
+            }
+            const Node& pack_type_raw = *pd.children[0];
+            const Node* pack_type_ptr = &pack_type_raw;
+            const Node* pack_ref_wrap = nullptr;
+            if (pack_type_ptr->kind == NodeKind::ReferenceType
+                && !pack_type_ptr->children.empty()) {
+                pack_ref_wrap = pack_type_ptr;
+                pack_type_ptr = pack_type_ptr->children[0].get();
+            }
+            if (!pack_type_ptr
+                || pack_type_ptr->kind != NodeKind::NameRef) {
+                new_children.push_back(std::move(pd_ptr));
+                continue;
+            }
+            const Node& pack_type = *pack_type_ptr;
+            auto pit = effective_pack_mapping.find(pack_type.text);
+            if (pit == effective_pack_mapping.end()) {
+                new_children.push_back(std::move(pd_ptr));
+                continue;
+            }
+            const std::vector<const Node*>& elements = pit->second;
+            std::string_view func_pack_name;
+            if (pd.children.size() >= 2
+                && pd.children[1]->kind == NodeKind::NameRef) {
+                func_pack_name = pd.children[1]->text;
+            }
+            std::vector<const Node*> fresh_refs;
+            for (std::size_t e = 0; e < elements.size(); ++e) {
+                auto npd = std::make_unique<Node>();
+                npd->kind = NodeKind::ParamDecl;
+                npd->start_loc = pd.start_loc;
+                npd->end_loc = pd.end_loc;
+                NodePtr elem_type = deep_copy(*elements[e]);
+                if (pack_ref_wrap) {
+                    auto ref = std::make_unique<Node>();
+                    ref->kind = NodeKind::ReferenceType;
+                    ref->punct_id = pack_ref_wrap->punct_id;
+                    ref->start_loc = pack_ref_wrap->start_loc;
+                    ref->end_loc = pack_ref_wrap->end_loc;
+                    ref->children.push_back(std::move(elem_type));
+                    elem_type = std::move(ref);
+                }
+                npd->children.push_back(std::move(elem_type));
+                if (!func_pack_name.empty()) {
+                    std::string fresh_str;
+                    fresh_str.reserve(func_pack_name.size() + 4);
+                    fresh_str.append(func_pack_name.data(),
+                                      func_pack_name.size());
+                    fresh_str.push_back('_');
+                    fresh_str += std::to_string(e);
+                    auto fresh_name = std::make_unique<Node>();
+                    fresh_name->kind = NodeKind::NameRef;
+                    fresh_name->text = st.intern(fresh_str);
+                    fresh_name->start_loc = pd.start_loc;
+                    fresh_name->end_loc = pd.end_loc;
+                    fresh_refs.push_back(fresh_name.get());
+                    npd->children.push_back(std::move(fresh_name));
+                }
+                new_children.push_back(std::move(npd));
+            }
+            if (!func_pack_name.empty()) {
+                auto& list = out_pack[func_pack_name];
+                for (const Node* n : fresh_refs) list.push_back(n);
+            }
+        }
+        pl.children = std::move(new_children);
+    };
+    // Top-level FuncDef/FuncDecl: params at children[2].
     if (local_body->kind == NodeKind::FuncDef
         || local_body->kind == NodeKind::FuncDecl) {
-        if (local_body->children.size() >= 3
-            && local_body->children[2]->kind == NodeKind::ParamList) {
-            Node& pl = *local_body->children[2];
-            std::vector<NodePtr> new_children;
-            new_children.reserve(pl.children.size());
-            for (auto& pd_ptr : pl.children) {
-                if (pd_ptr->kind != NodeKind::ParamDecl || !pd_ptr->is_pack) {
-                    new_children.push_back(std::move(pd_ptr));
-                    continue;
-                }
-                Node& pd = *pd_ptr;
-                if (pd.children.size() < 1) {
-                    new_children.push_back(std::move(pd_ptr));
-                    continue;
-                }
-                const Node& pack_type_raw = *pd.children[0];
-                // Forwarding-reference / lvalue-reference param pack:
-                // `Args&&... args` / `Args&... args`. Peel the
-                // outer ReferenceType so the pack-name lookup hits
-                // the inner template-param name; we re-wrap each
-                // generated per-element ParamDecl's type back in a
-                // ReferenceType below so the picker / IR see the
-                // expected `T_i &` / `T_i &&` shape per slot.
-                const Node* pack_type_ptr = &pack_type_raw;
-                const Node* pack_ref_wrap = nullptr;
-                if (pack_type_ptr->kind == NodeKind::ReferenceType
-                    && !pack_type_ptr->children.empty()) {
-                    pack_ref_wrap = pack_type_ptr;
-                    pack_type_ptr = pack_type_ptr->children[0].get();
-                }
-                if (!pack_type_ptr
-                    || pack_type_ptr->kind != NodeKind::NameRef) {
-                    new_children.push_back(std::move(pd_ptr));
-                    continue;
-                }
-                const Node& pack_type = *pack_type_ptr;
-                auto pit = effective_pack_mapping.find(pack_type.text);
-                if (pit == effective_pack_mapping.end()) {
-                    new_children.push_back(std::move(pd_ptr));
-                    continue;
-                }
-                const std::vector<const Node*>& elements = pit->second;
-                std::string_view func_pack_name;
-                if (pd.children.size() >= 2
-                    && pd.children[1]->kind == NodeKind::NameRef) {
-                    func_pack_name = pd.children[1]->text;
-                }
-                // Generate one ParamDecl per pack element.
-                std::vector<const Node*> fresh_refs;
-                for (std::size_t e = 0; e < elements.size(); ++e) {
-                    auto npd = std::make_unique<Node>();
-                    npd->kind = NodeKind::ParamDecl;
-                    npd->start_loc = pd.start_loc;
-                    npd->end_loc = pd.end_loc;
-                    // Concrete type (deep-copy from pack_mapping element).
-                    NodePtr elem_type = deep_copy(*elements[e]);
-                    if (pack_ref_wrap) {
-                        auto ref = std::make_unique<Node>();
-                        ref->kind = NodeKind::ReferenceType;
-                        ref->punct_id = pack_ref_wrap->punct_id;
-                        ref->start_loc = pack_ref_wrap->start_loc;
-                        ref->end_loc = pack_ref_wrap->end_loc;
-                        ref->children.push_back(std::move(elem_type));
-                        elem_type = std::move(ref);
-                    }
-                    npd->children.push_back(std::move(elem_type));
-                    // Fresh identifier `<func_pack_name>_<i>`.
-                    if (!func_pack_name.empty()) {
-                        std::string fresh_str;
-                        fresh_str.reserve(func_pack_name.size() + 4);
-                        fresh_str.append(func_pack_name.data(), func_pack_name.size());
-                        fresh_str.push_back('_');
-                        fresh_str += std::to_string(e);
-                        auto fresh_name = std::make_unique<Node>();
-                        fresh_name->kind = NodeKind::NameRef;
-                        fresh_name->text = st.intern(fresh_str);
-                        fresh_name->start_loc = pd.start_loc;
-                        fresh_name->end_loc = pd.end_loc;
-                        fresh_refs.push_back(fresh_name.get());
-                        npd->children.push_back(std::move(fresh_name));
-                    }
-                    new_children.push_back(std::move(npd));
-                }
-                if (!func_pack_name.empty()) {
-                    auto& list = combined_pack[func_pack_name];
-                    for (const Node* n : fresh_refs) list.push_back(n);
-                }
-                // pd_ptr is now empty (its contents moved into the npd
-                // copies above for type/name slots — but actually we
-                // *deep_copied* from elements and built fresh names, so
-                // pd_ptr's data is still intact and would be leaked.
-                // Discard it by not appending — local_body keeps the
-                // ownership chain via children swap below.
+        expand_fn_pack_params(*local_body, 2, combined_pack);
+    }
+    // CB-183.d — Class instance: walk ClassBody methods and expand
+    // each method's pack ParamDecls SEPARATELY (each method gets its
+    // own per-method pack_mapping so different methods' `args` packs
+    // don't collide). Substitute then runs once over the whole class
+    // body using effective_pack_mapping; the per-method PackExpansion
+    // references in bodies have been pre-substituted inline by
+    // walking each method with its own combined map.
+    if (local_body->kind == NodeKind::ClassDecl) {
+        Node* class_body = nullptr;
+        for (auto& c : local_body->children) {
+            if (c && c->kind == NodeKind::ClassBody) {
+                class_body = c.get();
+                break;
             }
-            pl.children = std::move(new_children);
+        }
+        if (class_body) {
+            for (auto& member : class_body->children) {
+                if (!member) continue;
+                // Find the inner fn-like node (peeling
+                // DeclModifierList without losing the wrapper).
+                Node* fn_node = member.get();
+                if (fn_node->kind == NodeKind::DeclModifierList) {
+                    for (auto& mc : fn_node->children) {
+                        if (!mc) continue;
+                        NodeKind kk = mc->kind;
+                        if (kk == NodeKind::FuncDef
+                            || kk == NodeKind::FuncDecl
+                            || kk == NodeKind::CtorDef
+                            || kk == NodeKind::CtorDecl) {
+                            fn_node = mc.get();
+                            break;
+                        }
+                    }
+                }
+                const NodeKind k = fn_node->kind;
+                std::size_t params_idx = SIZE_MAX;
+                if (k == NodeKind::FuncDef
+                    || k == NodeKind::FuncDecl) {
+                    params_idx = 2;
+                } else if (k == NodeKind::CtorDef
+                           || k == NodeKind::CtorDecl) {
+                    params_idx = 1;
+                }
+                if (params_idx == SIZE_MAX) continue;
+                // Per-method local pack mapping starts from the
+                // outer class's mapping. Mutates `fn_node` in place
+                // (expanding its pack ParamDecls) and records the
+                // function-pack binding so the body's `args...`
+                // expansions can find their fresh names.
+                SubstitutionPackMap per_method = effective_pack_mapping;
+                expand_fn_pack_params(*fn_node, params_idx, per_method);
+                // If per-method gained a new function-pack binding
+                // (vs the outer pack mapping), pre-substitute the
+                // OUTER member node (DeclModifierList if any) with
+                // the per-method mapping so `args...` body refs
+                // rewrite to the fresh per-method names AND the
+                // wrapping modifiers (`virtual`, `constexpr`) stay
+                // attached.
+                if (per_method.size() > effective_pack_mapping.size()) {
+                    SubstitutionResult pre =
+                        substitute(*member, effective_mapping,
+                                    per_method);
+                    if (pre.ok && pre.tree) {
+                        member = std::move(pre.tree);
+                    }
+                }
+            }
         }
     }
 

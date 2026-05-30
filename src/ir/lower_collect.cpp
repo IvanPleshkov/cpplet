@@ -251,6 +251,20 @@ void Lowerer::flatten_class_methods() {
     // mirroring the field-flattening rule for virtual subobjects.
     for (const auto& cls : module_->classes) {
         if (!cls) continue;
+        // CB-183.d — idempotency: a class whose own methods are
+        // already preceded by foreign-owning_class entries has been
+        // flattened. The on-demand class-collect path in
+        // `try_instantiate_ctor_template` re-runs this helper after
+        // adding a single new class; existing classes must stay
+        // untouched.
+        bool already_flattened = false;
+        for (Function* m : cls->methods) {
+            if (m && m->owning_class && m->owning_class != cls.get()) {
+                already_flattened = true;
+                break;
+            }
+        }
+        if (already_flattened) continue;
         std::vector<Function*> inherited;
         auto add_unique = [&](Function* f) {
             if (!f) return;
@@ -306,6 +320,10 @@ bool Lowerer::matches_override(Function* base, Function* derived) {
 void Lowerer::build_vtables() {
     for (const auto& cls : module_->classes) {
         if (!cls) continue;
+        // CB-183.d — idempotency: skip classes whose vtable was
+        // already built (re-run from `try_instantiate_ctor_template`
+        // for newly-collected class instances must not append again).
+        if (!cls->vtable.empty()) continue;
         // Append each direct base's vtable, deduping by Function*
         // identity so a virtual base reached through multiple
         // inheritance paths contributes its entries exactly once.

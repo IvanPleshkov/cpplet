@@ -929,6 +929,17 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
                 flatten_class_fields(*tree);
                 collect_functions(*tree);
             }
+            // CB-183.d — vtable for the new classes. Inherit
+            // methods from bases first (`flatten_class_methods`)
+            // then build the per-class vtable so virtual dispatch
+            // through `__fn_base<R, Args...>* p_` lands on
+            // `__fn_holder<R, F, Args...>::invoke`. Both helpers
+            // walk `module_->classes` from the start; their internal
+            // idempotency (vtable populated only when empty;
+            // flatten guard skips already-flattened classes) keeps
+            // pre-existing classes untouched.
+            flatten_class_methods();
+            build_vtables();
         }
         // The instance Function may not yet be in `fn_ast_to_ir_`
         // because the IR-collection pass ran before this on-demand

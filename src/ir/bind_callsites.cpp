@@ -234,6 +234,49 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 }
             }
             if (recv_cls) {
+                // CB-183.d — when the RHS is a `nullptr` literal,
+                // overload resolution picks the `operator=(nullptr_t)`
+                // overload directly: it's an exact match. Without this
+                // pre-check, the canonical-copy/move pair below would
+                // be selected and `nullptr` would get materialised as
+                // a class temporary via the `function(nullptr_t)`
+                // converting ctor, which then binds to a Reference
+                // param of the wrong overload. AST-level detection
+                // because the IR param's `type` is null for
+                // unresolved `nullptr_t` spellings (see CB-183.d
+                // notes).
+                if (n.children[1]
+                    && n.children[1]->kind == NodeKind::NullPtrLit) {
+                    for (Function* m : recv_cls->methods) {
+                        if (!m || m->name != op_name
+                            || m->owning_class != recv_cls) continue;
+                        if (!m->ast_back) continue;
+                        const Node& fn_ast = *m->ast_back;
+                        if (fn_ast.children.size() < 3) continue;
+                        const Node& pl = *fn_ast.children[2];
+                        if (pl.kind != NodeKind::ParamList) continue;
+                        const Node* first_pd = nullptr;
+                        for (const auto& c : pl.children) {
+                            if (c && c->kind == NodeKind::ParamDecl) {
+                                first_pd = c.get();
+                                break;
+                            }
+                        }
+                        if (!first_pd || first_pd->children.empty()) continue;
+                        const Node* pt = first_pd->children[0].get();
+                        while (pt && pt->kind == NodeKind::QualifiedType
+                               && !pt->children.empty()) {
+                            pt = pt->children[0].get();
+                        }
+                        if (pt && pt->kind == NodeKind::NameRef
+                            && pt->resolved_decl
+                            && pt->resolved_decl->name == "nullptr_t") {
+                            target = m;
+                            break;
+                        }
+                    }
+                    if (target) return target;
+                }
                 // CB-177 — when several same-arity assignment operators
                 // are available on a class-template instance (the
                 // canonical pair `(const A&) = delete` + `(T)` from

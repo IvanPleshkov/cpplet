@@ -2152,6 +2152,66 @@ but its method bodies' pack expansions still land as
 `Placeholder "unsupported expression kind"`. Tracking as CB-183.d
 when revisited.
 
+## CB-183.d — Pack-aware substitution in instance method bodies + nullptr_t/lambda assignment ✅ RESOLVED 2026-05-30
+
+Final piece of the `std::function<R(Args...)>` runtime path. Three
+coupled gaps surfaced together; each was a distinct fix but they're
+filed under one ID because `tests/std/functional/function_basic.in`
+needs all three to pass.
+
+1. **Method-body pack expansion in nested class instances.** Method
+   bodies of an instantiated nested class (e.g. `__fn_holder<R, F,
+   Args...>::invoke(Args... args) { return f(args...); }`) carried
+   raw `Args...` ParamDecls and `args...` PackExpansion exprs after
+   class-level substitution — the pre-substitute pass only walked
+   FuncDef/FuncDecl, never ClassDecl members. Fix in
+   `src/semantics/instantiate.cpp::materialize_one`: extracted the
+   per-fn pack expansion into a lambda and added a ClassDecl branch
+   that walks ClassBody methods, peels any DeclModifierList wrapper
+   (preserving `virtual`/`constexpr` modifiers — substituting the
+   OUTER member, not the peeled inner, keeps the wrapper attached),
+   and runs the pre-substitute per method.
+
+2. **`f = nullptr` picks wrong op= overload.** Resolver fell back to
+   `operator=(const function&)` because (a) the AssignmentExpr had
+   no `resolved_decl` and (b) `find_method` returned ambiguous over
+   the 3 same-arity op= overloads (the unnamed `nullptr_t` param's
+   IR type lowers to null since `nullptr_t = decltype(nullptr)`
+   doesn't map to a TypeKind). The wrong overload then materialised
+   `nullptr` as a `function` temp via the converting ctor and bound
+   `&Materialize(NullPtrConst)` to a Reference param — runtime
+   read `o.p_` on a non-function struct → "FieldAccess parent is
+   not a struct value". Fix in `src/ir/bind_callsites.cpp::
+   resolve_binary_op_target`: when the RHS is `NullPtrLit`, prefer
+   an op= candidate whose first AST param spelling is `NameRef
+   nullptr_t`. AST-level detection because the IR param type is
+   null. Same shape would affect any `unique_ptr<T> p; p = nullptr;`
+   sequence.
+
+3. **`r = lambda` skips converting ctor.** Resolver picked
+   `operator=(const function&)` and `bind_ref` wrapped the lambda
+   as `&Materialize(Construct __lambda_0)` typed Reference(function)
+   — type mismatch — same "FieldAccess on non-function struct"
+   crash inside the op= body. Fix in
+   `src/ir/lower_operators.cpp::lower_overloaded_bin_op`: after
+   detecting that the picked op= takes a Reference to class T but
+   the RHS is a different struct class U, build an `ExprBlock(
+   VarDecl(__tmp T), ExprStmt(Call(ctor, &__tmp, rhs)),
+   Call(op=, &lhs, &__tmp))` where `ctor` is the templated
+   converting ctor materialised via `try_instantiate_ctor_template`.
+   `r = [](int x){...};` now converts the lambda to a `function`
+   temp via the on-demand-instantiated `function(F)` ctor and
+   move-assigns into `r`.
+
+**Verified.** Unit suite 950/950; std suite 713/715 (no regressions;
+the same 2 — `any/any_cast.in` and `functional/function_basic.in` —
+remain). `function_basic.in` now passes cases 1–12 + 15–16 (swap);
+the remaining `static_cast<std::function<int(int)>&&>(m)` shape
+(case 13) blocks on a separate parser limitation: template-id with
+a FunctionType arg followed by `*` / `&` / `&&` doesn't fold
+correctly in expression position (`F<int(int)>* p;` fails the same
+way). Tracking that as a follow-on parser blocker.
+
 ## CB-183 — Variadic `std::thread` ctor — pack-capture closure body not lowered
 
 Open. Discovered while extending `std::thread` to the spec's

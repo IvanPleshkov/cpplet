@@ -1304,6 +1304,30 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             }
         }
     }
+    // CB-183.d — copy-init `T t = lambda;` where the lambda is a
+    // closure-class temporary. Route through the ctor picker so a
+    // converting templated ctor like `function<R(Args...)>(F)`
+    // fires (F=closure type) instead of dropping the closure value
+    // directly into the target's slot.
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::LambdaExpr) {
+        Node args_holder;
+        args_holder.kind = NodeKind::ArgList;
+        args_holder.start_loc = n.start_loc;
+        args_holder.end_loc = n.end_loc;
+        args_holder.children.push_back(deep_copy(*n.children[2]));
+        if (auto block = build_class_ctor_call_block(n, v_ptr,
+                                                      args_holder)) {
+            if (!block_locals_.empty()) {
+                block_locals_.back().push_back(v_ptr);
+            }
+            return block;
+        }
+    }
     auto out = make_node(IrKind::VarDecl, n);
     out->var_ref = v_ptr;
     if (n.children.size() >= 3 && n.children[2]) {
