@@ -60,15 +60,14 @@ void evaluate_static_asserts(Module& module, Backend& backend,
             diag.error(loc_of(sa), std::move(msg));
         } catch (const std::exception& e) {
             // P2900R14: a contract violation during constant
-            // evaluation makes the evaluation non-constant. cpplet's
-            // tree-interp raises the violation as a runtime_error
-            // ("tree-interp: contract violation: …"); detect that
-            // shape and reword the static_assert diagnostic so it
-            // reads as a non-constant outcome rather than an internal
-            // evaluation failure.
+            // evaluation makes the evaluation non-constant. The
+            // interpreter raises the violation as a runtime_error
+            // ("contract violation: …"); detect that shape and
+            // reword the static_assert diagnostic so it reads as a
+            // non-constant outcome rather than an internal evaluation
+            // failure.
             std::string_view what = e.what();
-            const std::string_view contract_pfx =
-                "tree-interp: contract violation: ";
+            const std::string_view contract_pfx = "contract violation: ";
             std::string msg;
             if (what.size() >= contract_pfx.size()
                 && what.substr(0, contract_pfx.size()) == contract_pfx) {

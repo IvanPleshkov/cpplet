@@ -179,9 +179,11 @@ Single backend entry point already exists → two backends can coexist.
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Design + this doc; audit eval recursion points → enumerate `Kont` variants; `Machine`/`Frame`/`Kont` interfaces | ✅ |
-| 1 | CEK core + full language coverage (expression trampoline; statements/calls/throw still on host stack) — parity | ✅ **402/402 MATCH, DIFF 0** (`stack` backend) |
-| 2 | Classes / vtables / ctors / Place (lvalue) konts — reified on the explicit stack | ✅ **402/402 MATCH, DIFF 0** (`cps` backend) |
-| 3 | **Explicit exception unwinding** (§4.1) — Throw/Try as `Unwind` mode, cleanup-during-unwind via `KResumeUnwind`, FTry/catch_matches/by-value slice — parity | ✅ **402/402 MATCH, DIFF 0** (`cps` backend) |
+| 1 | CEK core + full language coverage (expression trampoline; statements/calls/throw still on host stack) — transitional `stack_interp` backend, reached 402/402 | ✅ (retired — superseded by `cps`) |
+| 2 | Classes / vtables / ctors / Place (lvalue) konts — reified on the explicit stack | ✅ **402/402** (`cps` backend) |
+| 3 | **Explicit exception unwinding** (§4.1) — Throw/Try as `Unwind` mode, cleanup-during-unwind via `KResumeUnwind`, FTry/catch_matches/by-value slice | ✅ **402/402** (`cps` backend) |
+| 4 | `cps` is the runtime `--execute` default; `stack_interp` retired | ✅ **flipped** |
+| 5 | Unify: `cps` drives BOTH compile-time constexpr (`evaluate_expr` / `evaluate_to_string`) AND runtime; `tree_interp` retired entirely | ✅ **one interpreter, one source of truth** |
 
 **Phase 1 — first slice (landed):** shared leaf-ops extracted to
 [`interp_ops`](../src/backends/interp_ops.h) (`to_bool`/`to_int`/

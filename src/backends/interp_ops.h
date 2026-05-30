@@ -1,10 +1,10 @@
 #pragma once
 
-// Backend-agnostic leaf operations over `ir::Value`. Shared by the
-// recursive `tree_interp` backend and the explicit-stack `stack_interp`
-// backend so both compute identical results from already-evaluated
-// operands — only the CONTROL structure (host recursion vs. reified
-// trampoline) differs between them. See plan/concurrency.md.
+// Backend-agnostic leaf operations over `ir::Value`. Used by the one
+// interpreter (`cps_interp`) that drives both compile-time constexpr and
+// runtime `--execute` (plan/concurrency.md — the unified-interpreter
+// property). Each helper is a pure value-on-value compute that the CEK
+// trampoline calls once its inputs are settled.
 
 #include <cstdint>
 #include <functional>

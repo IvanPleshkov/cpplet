@@ -31,8 +31,6 @@
 #include "semantics/symbol_table.h"
 #include "semantics/validate_designated_inits.h"
 
-#include "backends/tree_interp/tree_interp.h"
-#include "backends/stack_interp/stack_interp.h"
 #include "backends/cps_interp/cps_interp.h"
 #include "ir/constexpr_eval.h"
 #include "ir/dump.h"
@@ -1149,7 +1147,7 @@ int Compiler::dump_tree_ir() {
     // `ContractCheck` handler. 0=ignore 1=observe 2=enforce 3=quick_enforce.
     module->contracts_semantic = static_cast<int>(contracts_semantic_);
     module->source_file_path = input_path_;
-    ir::TreeInterpBackend backend;
+    ir::CpsInterpBackend backend;
     // C++26 reflection — let the interpreter route runtime
     // metafunction calls back through the SymbolTable's reflection
     // registry. Non-reflection programs ignore the pointer.
@@ -1326,7 +1324,7 @@ int Compiler::execute() {
     // semantic + report the source file path on violations.
     module->contracts_semantic = static_cast<int>(contracts_semantic_);
     module->source_file_path = input_path_;
-    ir::TreeInterpBackend backend;
+    ir::CpsInterpBackend backend;
     backend.set_symbol_table(&st);
     backend.compile_module(*module);
 
@@ -1361,27 +1359,11 @@ int Compiler::execute() {
         return 1;
     }
     try {
-        ir::Value result;
-        // Phase 1 (plan/concurrency.md): the explicit-stack backend is
-        // selected via `CPPLET_BACKEND=stack` while under construction.
-        // All compile-time work above stays on TreeInterp; only the
-        // runtime execution routes through the new backend, so the
-        // differential harness can diff the two on the same program.
-        const char* be_sel = std::getenv("CPPLET_BACKEND");
-        const std::string be = be_sel ? be_sel : "";
-        if (be == "stack") {
-            ir::StackInterpBackend sbackend;
-            sbackend.set_symbol_table(&st);
-            sbackend.compile_module(*module);
-            result = sbackend.evaluate(*module->entry, {});
-        } else if (be == "cps") {
-            ir::CpsInterpBackend cbackend;
-            cbackend.set_symbol_table(&st);
-            cbackend.compile_module(*module);
-            result = cbackend.evaluate(*module->entry, {});
-        } else {
-            result = backend.evaluate(*module->entry, {});
-        }
+        // ONE interpreter — `cps_interp` handles both compile-time
+        // constexpr (`evaluate_expr` / `evaluate_to_string` above) and
+        // runtime `--execute`. Source of truth (plan/concurrency.md, the
+        // unified-interpreter property).
+        ir::Value result = backend.evaluate(*module->entry, {});
         // Phase 4 lowering only supports int-returning mains. The
         // returned value is used as the process exit code (clamped
         // to 0-255). The program's own stdout is the only thing on

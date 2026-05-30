@@ -22,6 +22,44 @@ namespace {
 
 struct Place { Value* slot = nullptr; };
 
+std::string render_type(const Type& t) {
+    switch (t.kind) {
+        case TypeKind::Void:  return "void";
+        case TypeKind::Bool:  return "bool";
+        case TypeKind::Int: {
+            std::string base;
+            switch (t.int_.bits) {
+                case 8:  base = "char"; break;
+                case 16: base = "short"; break;
+                case 32: base = "int"; break;
+                case 64: base = "long long"; break;
+                default: base = "int" + std::to_string(t.int_.bits); break;
+            }
+            if (!t.int_.sgn && t.int_.bits != 8) return "unsigned " + base;
+            return base;
+        }
+        case TypeKind::Float:
+            return t.float_.bits == 64 ? "double" : "float";
+        case TypeKind::Pointer:
+            return (t.pointee ? render_type(*t.pointee) : std::string("?")) + "*";
+        case TypeKind::Reference:
+            return (t.pointee ? render_type(*t.pointee) : std::string("?")) + "&";
+        case TypeKind::Array:
+            return (t.array.elem ? render_type(*t.array.elem) : std::string("?"))
+                   + "[" + std::to_string(t.array.size) + "]";
+        case TypeKind::Struct:
+            return t.class_def ? std::string(t.class_def->name) : "<struct>";
+        default: return "<unknown>";
+    }
+}
+std::string render_type_or_unknown(TypePtr t) {
+    return t ? render_type(*t) : std::string("<unknown>");
+}
+std::string loc_suffix(const IrNode& n) {
+    return " (at " + std::to_string(n.start_loc.line) + ":"
+         + std::to_string(n.start_loc.column) + ")";
+}
+
 bool is_base_of(const Class* base, const Class* derived) {
     if (!base || !derived) return false;
     if (base == derived) return true;
@@ -187,7 +225,8 @@ public:
         Value out;
         if (run_entry_uncaught(fn, args, out))
             throw std::runtime_error(
-                "terminate called after throwing an uncaught exception");
+                "terminate called after throwing an instance of '"
+                + render_type_or_unknown(uw_.thrown_type) + "'");
         return out;
     }
 
@@ -262,9 +301,10 @@ private:
             std::string name;
             if (src && src->kind == IrKind::VarRef && src->var_ref)
                 name = " '" + std::string(src->var_ref->name) + "'";
-            throw std::runtime_error(
-                "read of `[[indeterminate]]` variable" + name
-                + " before any assignment ([P2795], C++26)");
+            std::string msg = "read of `[[indeterminate]]` variable" + name
+                + " before any assignment ([P2795], C++26)";
+            if (src) msg += loc_suffix(*src);
+            throw std::runtime_error(msg);
         }
         return slot ? *slot : Value{};
     }
@@ -573,6 +613,7 @@ private:
         Ctrl act = mk(Ctrl::FActivation);
         act.type = fn.return_type;
         act.flag = fn.is_noexcept;   // a throw escaping a noexcept fn terminates
+        act.callee = &fn;            // carried for noexcept-violation diagnostics
         push(act);
         push(xs(fn.body.get()));
     }
@@ -812,6 +853,7 @@ private:
             msg += (n.int_value == 0) ? "pre"
                  : (n.int_value == 1) ? "post" : "contract_assert";
             msg += " ([P2900], C++26)";
+            msg += loc_suffix(n);
             throw std::runtime_error(msg);
         }
     }
@@ -1333,9 +1375,15 @@ private:
                     // [except.spec]/9 — a throw escaping a noexcept function
                     // terminates (plain runtime_error → non-zero exit, no
                     // `cps-interp:` prefix so it's not miscounted as UNSUP).
-                    if (c.flag)
-                        throw std::runtime_error(
-                            "terminate called: noexcept function threw");
+                    if (c.flag) {
+                        std::string fn = c.callee && c.callee->name.size()
+                            ? std::string(c.callee->name) : std::string();
+                        std::string msg = "terminate called: noexcept function";
+                        if (!fn.empty()) msg += " '" + fn + "'";
+                        msg += " threw an instance of '"
+                            + render_type_or_unknown(uw_.thrown_type) + "'";
+                        throw std::runtime_error(msg);
+                    }
                     // else propagate to the caller's handler.
                 } else {
                     boom("break/continue/goto escaped its function");
@@ -1755,13 +1803,51 @@ Value CpsInterpBackend::evaluate(const Function& fn,
     return machine.run_entry(fn, args);
 }
 
-Value CpsInterpBackend::evaluate_expr(const IrNode&) {
-    throw std::runtime_error("cps-interp: evaluate_expr not yet supported");
+Value CpsInterpBackend::evaluate_expr(const IrNode& expr) {
+    if (!module_) throw std::runtime_error("cps-interp: compile_module not called");
+    Machine machine(module_, symbols_);
+    try {
+        return machine.eval_standalone(expr);
+    } catch (const std::exception& e) {
+        // Surface as a plain runtime_error (no `cps-interp:` prefix — the
+        // harness uses that prefix for UNSUP gating, not for real errors).
+        throw std::runtime_error(e.what());
+    }
 }
 
+// C14 / P2741 — decode a standalone `std::basic_string` value into a byte
+// string before the machine's Shared pools go out of scope. Recognises the
+// canonical `_data` (Value* at a contiguous char block) + `_size` (int64)
+// layout. Anything else → nullopt (caller falls back to a generic message).
 std::optional<std::string>
-CpsInterpBackend::evaluate_to_string(const IrNode&) {
-    return std::nullopt;
+CpsInterpBackend::evaluate_to_string(const IrNode& expr) {
+    if (!module_) return std::nullopt;
+    Machine machine(module_, symbols_);
+    Value v;
+    try { v = machine.eval_standalone(expr); }
+    catch (...) { return std::nullopt; }
+    if (!v.type || v.type->kind != TypeKind::Struct) return std::nullopt;
+    Class* c = v.type->class_def;
+    if (!c) return std::nullopt;
+    auto* fields = std::get_if<ValueList>(&v.payload);
+    if (!fields) return std::nullopt;
+    std::size_t di = c->fields.size(), si = c->fields.size();
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        if (c->fields[i].name == "_data") di = i;
+        else if (c->fields[i].name == "_size") si = i;
+    }
+    if (di >= fields->size() || si >= fields->size()) return std::nullopt;
+    auto* dp = std::get_if<Value*>(&(*fields)[di].payload);
+    auto* sz = std::get_if<std::int64_t>(&(*fields)[si].payload);
+    if (!dp || !*dp || !sz || *sz < 0) return std::nullopt;
+    std::string out; out.reserve(static_cast<std::size_t>(*sz));
+    Value* p = *dp;
+    for (std::int64_t i = 0; i < *sz; ++i) {
+        auto* ch = std::get_if<std::int64_t>(&p[i].payload);
+        if (!ch) return std::nullopt;
+        out.push_back(static_cast<char>(*ch & 0xff));
+    }
+    return out;
 }
 
 }  // namespace ir
