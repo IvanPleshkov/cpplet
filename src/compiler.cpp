@@ -33,6 +33,7 @@
 
 #include "backends/tree_interp/tree_interp.h"
 #include "backends/stack_interp/stack_interp.h"
+#include "backends/cps_interp/cps_interp.h"
 #include "ir/constexpr_eval.h"
 #include "ir/dump.h"
 #include "ir/ir.h"
@@ -1367,11 +1368,17 @@ int Compiler::execute() {
         // runtime execution routes through the new backend, so the
         // differential harness can diff the two on the same program.
         const char* be_sel = std::getenv("CPPLET_BACKEND");
-        if (be_sel && std::string(be_sel) == "stack") {
+        const std::string be = be_sel ? be_sel : "";
+        if (be == "stack") {
             ir::StackInterpBackend sbackend;
             sbackend.set_symbol_table(&st);
             sbackend.compile_module(*module);
             result = sbackend.evaluate(*module->entry, {});
+        } else if (be == "cps") {
+            ir::CpsInterpBackend cbackend;
+            cbackend.set_symbol_table(&st);
+            cbackend.compile_module(*module);
+            result = cbackend.evaluate(*module->entry, {});
         } else {
             result = backend.evaluate(*module->entry, {});
         }

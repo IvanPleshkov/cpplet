@@ -1,0 +1,1767 @@
+#include "backends/cps_interp/cps_interp.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <variant>
+#include <vector>
+
+#include "backends/interp_ops.h"
+#include "ir/dump.h"
+
+namespace ir {
+namespace {
+
+[[noreturn]] void boom(const std::string& m) {
+    throw std::runtime_error("cps-interp: " + m);
+}
+
+struct Place { Value* slot = nullptr; };
+
+bool is_base_of(const Class* base, const Class* derived) {
+    if (!base || !derived) return false;
+    if (base == derived) return true;
+    for (Class* b : derived->bases)
+        if (b && is_base_of(base, b)) return true;
+    return false;
+}
+bool is_vbase_slot(Class* cls, std::size_t i) {
+    if (!cls || i >= cls->field_origin.size()) return false;
+    Class* o = cls->field_origin[i];
+    if (!o || o == cls) return false;
+    for (Class* v : cls->virtual_subobjects) if (v == o) return true;
+    return false;
+}
+bool find_subobject_path(Class* cls, Class* target,
+                         std::vector<std::size_t>& out) {
+    out.clear();
+    if (!cls || !target) return false;
+    if (cls == target) return true;
+    std::vector<std::vector<std::size_t>> hits;
+    auto walk = [&](auto& self, Class* c, bool sub,
+                    std::vector<std::size_t> p) -> void {
+        if (!c) return;
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            if (c->field_origin[i] == c) continue;
+            if (sub && is_vbase_slot(c, i)) continue;
+            auto pp = p; pp.push_back(i);
+            if (c->field_origin[i] == target) hits.push_back(std::move(pp));
+            else self(self, c->field_origin[i], true, std::move(pp));
+        }
+    };
+    walk(walk, cls, false, {});
+    if (hits.size() != 1) return false;
+    out = std::move(hits.front());
+    return true;
+}
+Function* dynamic_method_lookup(Class* cls, std::string_view name) {
+    if (!cls) return nullptr;
+    for (Function* m : cls->methods)
+        if (m && m->owning_class == cls && m->name == name) return m;
+    for (Function* m : cls->methods)
+        if (m && m->name == name) return m;
+    return nullptr;
+}
+bool find_field_path(Class* cls, std::string_view name,
+                     std::vector<std::size_t>& out) {
+    out.clear();
+    if (!cls) return false;
+    std::vector<std::vector<std::size_t>> hits;
+    auto walk = [&](auto& self, Class* c, bool sub,
+                    std::vector<std::size_t> p) -> void {
+        if (!c) return;
+        const std::size_t before = hits.size();
+        for (std::size_t i = 0; i < c->fields.size(); ++i)
+            if (c->field_origin[i] == c && c->fields[i].name == name) {
+                auto pp = p; pp.push_back(i); hits.push_back(std::move(pp));
+            }
+        if (hits.size() > before) return;
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            if (c->field_origin[i] == c) continue;
+            if (sub && is_vbase_slot(c, i)) continue;
+            auto pp = p; pp.push_back(i);
+            self(self, c->field_origin[i], true, std::move(pp));
+        }
+    };
+    walk(walk, cls, false, {});
+    if (hits.size() != 1) return false;
+    out = std::move(hits.front());
+    return true;
+}
+
+// catch-handler match: `catch(...)` (null type) always; exact canonical
+// type; or base-of-derived (incl. pointer-to-base).
+bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
+    if (!handler.type) return true;
+    if (!thrown_type) return false;
+    if (handler.type == thrown_type) return true;
+    if (handler.class_ref) {
+        if (thrown_type->kind == TypeKind::Struct
+            && is_base_of(handler.class_ref, thrown_type->class_def)) return true;
+        if (handler.type->kind == TypeKind::Pointer
+            && thrown_type->kind == TypeKind::Pointer && thrown_type->pointee
+            && thrown_type->pointee->kind == TypeKind::Struct
+            && is_base_of(handler.class_ref, thrown_type->pointee->class_def))
+            return true;
+    }
+    return false;
+}
+
+struct Env {
+    std::unordered_map<const Variable*, Value> vars;
+};
+
+// One entry on the unified control stack: either a continuation to run, or
+// a frame marker that scopes cleanup / loops / activations and is the
+// target of abnormal-completion unwinding.
+struct Ctrl {
+    enum Tag {
+        // descend
+        EvalRV, EvalPlace, ExecStmt,
+        // expression continuations
+        KConvert, KLToR, KBinRhs, KBinComb, KAndRhs, KOrRhs, KUnaryVal,
+        KIncDec, KAddrOf, KDeref, KAssignDest, KAssignStore, KTernary, KCallArg,
+        KFieldBase, KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
+        KConstructArg, KConstructFinish,
+        KNewAlloc, KNewCtorArg, KNewFinish, KNewPlace, KDelete, KCallTarget,
+        KVCallThis, KVCallArg, KCallPlace, KContract,
+        // statement continuations
+        KVarBind, KRet, KIfBranch, KLoopHead, KLoopCheck, KForStep,
+        KResumeUnwind, KThrow, KPopException,
+        // frame markers
+        FActivation, FScope, FLoop, FTry, FContract,
+    } tag;
+    const IrNode* node = nullptr;   // descend target / pending node
+    const IrNode* aux = nullptr;    // else-branch / loop body / rhs
+    Value held;                     // binop lhs, etc.
+    Place place;                    // assign dest
+    TypePtr type = nullptr;         // convert/result type; activation ret type
+    BinOp binop{};
+    UnOp unop{};
+    std::size_t idx = 0;            // call/ctor arg index
+    std::size_t base_idx = 0;       // New: first ctor-arg child index
+    std::vector<Value> args;        // call arg accumulator
+    const Function* callee = nullptr;
+    bool flag = false;              // KConvert: __builtin_bit_cast marker
+    std::string_view label;         // KResumeUnwind: saved Goto label
+};
+
+// Abnormal-completion signal carried while `mode_ == Unwinding`.
+struct Unwind {
+    enum Kind { Return, Break, Continue, Goto, Throw } kind = Return;
+    Value value;
+    std::string_view label;   // Goto target
+    TypePtr thrown_type = nullptr;   // Throw: dynamic type of the thrown object
+};
+
+// Process-level shared state (§3 partition). Every Machine — entry and
+// nested — points at one of these; nested machines see the same globals,
+// heap, and string pool as the top-level run.
+struct Shared {
+    std::unordered_map<const GlobalVar*, std::unique_ptr<Value>> globals;
+    std::vector<std::unique_ptr<std::vector<Value>>> heap;
+    std::unordered_map<Value*, std::size_t> heap_array_count;
+    std::vector<std::unique_ptr<std::vector<Value>>> string_pool;
+    std::unordered_map<const IrNode*, Value*> string_pool_index;
+};
+
+class Machine {
+public:
+    // Entry-point ctor: owns its Shared state.
+    Machine(const Module* m, const SymbolTable* st)
+        : module_(m), symbols_(st),
+          shared_owned_(std::make_unique<Shared>()), shared_(shared_owned_.get()) {
+        (void)symbols_; (void)module_;
+    }
+    // Nested ctor: borrows the parent's Shared state (globals/heap/pools).
+    Machine(const Module* m, const SymbolTable* st, Shared* shared)
+        : module_(m), symbols_(st), shared_(shared) {
+        (void)symbols_; (void)module_;
+    }
+
+    Value run_entry(const Function& fn, const std::vector<Value>& args) {
+        Value out;
+        if (run_entry_uncaught(fn, args, out))
+            throw std::runtime_error(
+                "terminate called after throwing an uncaught exception");
+        return out;
+    }
+
+    // Run to completion; returns true (and leaves the machine in Unwinding/
+    // Throw) if an exception escaped the entry function uncaught. Lets the
+    // coroutine resume path run `promise.unhandled_exception()` instead of
+    // terminating.
+    bool run_entry_uncaught(const Function& fn, const std::vector<Value>& args,
+                            Value& out) {
+        enter_function(fn, args);
+        trampoline();
+        out = result_;
+        return unwinding_ && uw_.kind == Unwind::Throw;
+    }
+
+    // Evaluate a standalone rvalue expression to completion (used for
+    // global initializers). No activation/return — the trampoline ends
+    // when the single expression's konts drain.
+    Value eval_standalone(const IrNode& expr) {
+        envs_.push_back({});
+        push(ev(&expr));
+        trampoline();
+        return reg_;
+    }
+
+private:
+    std::vector<Env> envs_;
+    std::vector<Ctrl> ctrl_;
+    std::unique_ptr<Shared> shared_owned_;   // entry machine only
+    Shared* shared_ = nullptr;               // pointed at the live shared state
+    std::vector<Value*> coro_current_frame_;
+    struct ActiveExc { Value value; TypePtr type; };
+    std::vector<ActiveExc> active_exceptions_;
+    std::vector<std::unique_ptr<Value>> exception_storage_;
+    Value reg_;
+    Place reg_place_;
+    bool unwinding_ = false;
+    Unwind uw_;
+    Value result_;
+    const Module* module_ = nullptr;
+    const SymbolTable* symbols_ = nullptr;
+
+    // ---- helpers ----
+    Value* var_slot(const Variable* v) {
+        auto it = envs_.back().vars.find(v);
+        if (it == envs_.back().vars.end()) boom("use of unbound variable");
+        return &it->second;
+    }
+
+    // Globals: stable-address cells, lazily initialised. The init value is
+    // computed by a NESTED machine (globals settle before any thread runs,
+    // so a non-suspendable sub-run is fine); the cell lives here so `&g`
+    // stays stable for the whole program.
+    Value* global_slot(const GlobalVar* g) {
+        auto it = shared_->globals.find(g);
+        if (it != shared_->globals.end()) return it->second.get();
+        auto [pos, _] = shared_->globals.emplace(
+            g, std::make_unique<Value>(default_value(g ? g->type : nullptr)));
+        Value* cell = pos->second.get();
+        if (g && g->init) {
+            Machine sub(module_, symbols_, shared_);
+            Value v = sub.eval_standalone(*g->init);
+            if (v.type) cell->type = v.type;
+            cell->payload = std::move(v.payload);
+        }
+        return cell;
+    }
+
+    // C10 / P2795 — trap a read of an `[[indeterminate]]` slot.
+    Value read_through(const IrNode* src, Value* slot) {
+        if (slot && slot->is_indeterminate) {
+            std::string name;
+            if (src && src->kind == IrKind::VarRef && src->var_ref)
+                name = " '" + std::string(src->var_ref->name) + "'";
+            throw std::runtime_error(
+                "read of `[[indeterminate]]` variable" + name
+                + " before any assignment ([P2795], C++26)");
+        }
+        return slot ? *slot : Value{};
+    }
+
+    Value scalar_default(TypePtr t) {
+        Value v; v.type = t;
+        if (t && t->kind == TypeKind::Bool)       v.payload = false;
+        else if (t && t->kind == TypeKind::Float)  v.payload = 0.0;
+        else if (t && t->kind == TypeKind::Pointer && t->pointee
+                 && t->pointee->kind == TypeKind::Function)
+            v.payload = static_cast<Function*>(nullptr);
+        else if (t && (t->kind == TypeKind::Pointer
+                       || t->kind == TypeKind::Reference))
+            v.payload = static_cast<Value*>(nullptr);
+        else                                       v.payload = std::int64_t{0};
+        return v;
+    }
+
+    // Full default value — structs/arrays recurse into a flat ValueList.
+    // Field default-member-initializers are evaluated by a NESTED machine
+    // (default-construction is not a suspend point in practice).
+    Value default_value(TypePtr t) {
+        if (!t) return scalar_default(t);
+        if (t->kind == TypeKind::Struct) {
+            Value v; v.type = t; v.payload = build_struct_fields(t->class_def);
+            return v;
+        }
+        if (t->kind == TypeKind::Array) {
+            ValueList elems; elems.reserve(t->array.size);
+            for (std::uint32_t i = 0; i < t->array.size; ++i)
+                elems.push_back(default_value(t->array.elem));
+            Value v; v.type = t; v.payload = std::move(elems); return v;
+        }
+        return scalar_default(t);
+    }
+
+    ValueList build_struct_fields(Class* c) {
+        ValueList fields;
+        if (!c) return fields;
+        fields.reserve(c->fields.size());
+        for (std::size_t i = 0; i < c->fields.size(); ++i) {
+            const bool own = (i < c->field_origin.size()
+                              && c->field_origin[i] == c);
+            if (own && i < c->field_init_ir.size() && c->field_init_ir[i]) {
+                Machine sub(module_, symbols_, shared_);
+                Value fv = sub.eval_standalone(*c->field_init_ir[i]);
+                if (c->fields[i].type) fv.type = c->fields[i].type;
+                fields.push_back(std::move(fv));
+            } else if (own) {
+                fields.push_back(default_value(c->fields[i].type));
+            } else {
+                Value sv; sv.type = c->fields[i].type;
+                sv.payload = build_struct_fields(
+                    i < c->field_origin.size() ? c->field_origin[i] : nullptr);
+                fields.push_back(std::move(sv));
+            }
+        }
+        return fields;
+    }
+
+    Value convert(const Value& v, TypePtr t, bool bitcast = false) {
+        Value out; out.type = t;
+        if (!t) { out = v; out.type = t; return out; }
+        if (bitcast) {
+            const TypePtr st = v.type;
+            if (t->kind == TypeKind::Int && st && st->kind == TypeKind::Float) {
+                if (auto* d = std::get_if<double>(&v.payload)) {
+                    if (st->float_.bits == 32) {
+                        float f = static_cast<float>(*d); std::uint32_t b = 0;
+                        std::memcpy(&b, &f, sizeof(b));
+                        out.payload = static_cast<std::int64_t>(b);
+                    } else {
+                        double dd = *d; std::uint64_t b = 0;
+                        std::memcpy(&b, &dd, sizeof(b));
+                        out.payload = static_cast<std::int64_t>(b);
+                    }
+                    return out;
+                }
+            } else if (t->kind == TypeKind::Float && st
+                       && st->kind == TypeKind::Int) {
+                if (auto* i = std::get_if<std::int64_t>(&v.payload)) {
+                    if (t->float_.bits == 32) {
+                        std::uint32_t b = static_cast<std::uint32_t>(*i);
+                        float f = 0; std::memcpy(&f, &b, sizeof(b));
+                        out.payload = static_cast<double>(f);
+                    } else {
+                        std::uint64_t b = static_cast<std::uint64_t>(*i);
+                        double d = 0; std::memcpy(&d, &b, sizeof(b));
+                        out.payload = d;
+                    }
+                    return out;
+                }
+            }
+        }
+        if (t->kind == TypeKind::Bool) { out.payload = to_bool(v); return out; }
+        if (t->kind == TypeKind::Float) {
+            if (auto* d = std::get_if<double>(&v.payload)) out.payload = *d;
+            else out.payload = static_cast<double>(to_int(v));
+            return out;
+        }
+        if (t->kind == TypeKind::Int) {
+            std::int64_t i = to_int(v);
+            const std::uint8_t bits = t->int_.bits ? t->int_.bits : 64;
+            if (bits < 64) {
+                const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
+                std::uint64_t u = static_cast<std::uint64_t>(i) & mask;
+                if (t->int_.sgn) {
+                    const std::uint64_t sign = std::uint64_t{1} << (bits - 1);
+                    if (u & sign) u |= ~mask;
+                }
+                i = static_cast<std::int64_t>(u);
+            }
+            out.payload = i; return out;
+        }
+        out.payload = v.payload; return out;
+    }
+
+    void push(Ctrl c) { ctrl_.push_back(std::move(c)); }
+    static Ctrl mk(Ctrl::Tag t) { Ctrl c; c.tag = t; return c; }
+    static Ctrl ev(const IrNode* n) { Ctrl c; c.tag = Ctrl::EvalRV; c.node = n; return c; }
+    static Ctrl evp(const IrNode* n) { Ctrl c; c.tag = Ctrl::EvalPlace; c.node = n; return c; }
+    static Ctrl xs(const IrNode* n) { Ctrl c; c.tag = Ctrl::ExecStmt; c.node = n; return c; }
+
+    // Bodyless `__cpplet_*` stubs intercepted by name. coro_resume runs
+    // the resume function via a NESTED machine (a coroutine resume is a
+    // self-contained sub-run; suspension across it is a later refinement).
+    bool try_intrinsic(const Function& fn, const std::vector<Value>& args,
+                       Value& out) {
+        const std::string_view nm = fn.name;
+        if (nm == "__cpplet_terminate") {
+            // Silent termination — driver exits non-zero, no `cps-interp:`
+            // prefix so the harness treats it as a real result, not UNSUP.
+            throw std::runtime_error("");
+        }
+        if (nm == "__cpplet_set_current_frame") {
+            Value* fp = (!args.empty()
+                         && std::holds_alternative<Value*>(args[0].payload))
+                            ? std::get<Value*>(args[0].payload) : nullptr;
+            coro_current_frame_.push_back(fp); out = Value{}; return true;
+        }
+        if (nm == "__cpplet_current_frame") {
+            out = Value{};
+            out.payload = coro_current_frame_.empty()
+                              ? nullptr : coro_current_frame_.back();
+            return true;
+        }
+        if (nm == "__cpplet_coro_done") {
+            bool done = false;
+            if (!args.empty()
+                && std::holds_alternative<Value*>(args[0].payload)) {
+                Value* fp = std::get<Value*>(args[0].payload);
+                if (fp && std::holds_alternative<ValueList>(fp->payload)) {
+                    const auto& f = std::get<ValueList>(fp->payload);
+                    if (!f.empty()
+                        && std::holds_alternative<std::int64_t>(f[0].payload))
+                        done = std::get<std::int64_t>(f[0].payload) == -1;
+                }
+            }
+            out = Value{}; out.payload = done; return true;
+        }
+        if (nm == "__cpplet_coro_destroy") {
+            if (!args.empty()
+                && std::holds_alternative<Value*>(args[0].payload)) {
+                Value* fp = std::get<Value*>(args[0].payload);
+                if (fp && std::holds_alternative<ValueList>(fp->payload)) {
+                    auto& f = std::get<ValueList>(fp->payload);
+                    if (!f.empty()) f[0].payload = static_cast<std::int64_t>(-1);
+                }
+            }
+            out = Value{}; return true;
+        }
+        if (nm == "__cpplet_coro_resume") {
+            out = Value{};
+            if (args.empty()
+                || !std::holds_alternative<Value*>(args[0].payload)) return true;
+            Value* fp = std::get<Value*>(args[0].payload);
+            if (!fp || !fp->type || fp->type->kind != TypeKind::Struct
+                || !fp->type->class_def) return true;
+            if (std::holds_alternative<ValueList>(fp->payload)) {
+                const auto& f = std::get<ValueList>(fp->payload);
+                if (!f.empty()
+                    && std::holds_alternative<std::int64_t>(f[0].payload)
+                    && std::get<std::int64_t>(f[0].payload) == -1) return true;
+            }
+            std::string_view cls = fp->type->class_def->name;
+            const std::string_view pfx = "__CoroFrame_";
+            if (cls.size() < pfx.size() || cls.substr(0, pfx.size()) != pfx)
+                return true;
+            std::string rn = "__"; rn.append(cls.substr(pfx.size()));
+            rn.append("_resume");
+            const Function* rf = nullptr;
+            if (module_)
+                for (auto& f : module_->functions)
+                    if (f && f->name == rn) { rf = f.get(); break; }
+            if (!rf || !rf->body) return true;
+            Value arg; arg.payload = fp;
+            Machine sub(module_, symbols_, shared_);
+            sub.coro_current_frame_ = coro_current_frame_;
+            Value sout;
+            bool uncaught = sub.run_entry_uncaught(*rf, {std::move(arg)}, sout);
+            if (uncaught) {
+                // Standard's implicit `catch (...) { promise.
+                // unhandled_exception(); }` around the coroutine body.
+                Class* fc = fp->type->class_def;
+                std::size_t pf = static_cast<std::size_t>(-1);
+                for (std::size_t i = 0; i < fc->fields.size(); ++i)
+                    if (fc->fields[i].name == "promise") { pf = i; break; }
+                if (pf != static_cast<std::size_t>(-1)
+                    && std::holds_alternative<ValueList>(fp->payload)) {
+                    const auto& pft = fc->fields[pf].type;
+                    Function* ueh = nullptr;
+                    if (pft && pft->kind == TypeKind::Struct && pft->class_def)
+                        for (Function* m : pft->class_def->methods)
+                            if (m && m->name == "unhandled_exception"
+                                && m->owning_class == pft->class_def) { ueh = m; break; }
+                    auto& fields = std::get<ValueList>(fp->payload);
+                    if (ueh && ueh->body) {
+                        Value ta; ta.payload = &fields[pf];
+                        Machine s2(module_, symbols_, shared_);
+                        s2.run_entry(*ueh, {std::move(ta)});
+                    }
+                    if (!fields.empty())
+                        fields[0].payload = static_cast<std::int64_t>(-1);
+                }
+            }
+            out = sout;
+            return true;
+        }
+        if (nm == "__cpplet_write_stdout" || nm == "__cpplet_write_stderr") {
+            if (args.size() >= 2
+                && std::holds_alternative<Value*>(args[0].payload)) {
+                Value* base = std::get<Value*>(args[0].payload);
+                std::int64_t count = to_int(args[1]);
+                if (base && count > 0) {
+                    std::string buf;
+                    for (std::int64_t k = 0; k < count; ++k)
+                        buf.push_back(static_cast<char>(to_int(base[k]) & 0xFF));
+                    std::FILE* dest = (nm == "__cpplet_write_stderr")
+                                          ? stderr : stdout;
+                    std::fwrite(buf.data(), 1, buf.size(), dest);
+                    std::fflush(dest);
+                }
+            }
+            out = Value{}; return true;
+        }
+        if (nm == "__cpplet_read_stdin_byte") {
+            out = Value{};
+            out.payload = static_cast<std::int64_t>(std::fgetc(stdin));
+            return true;
+        }
+        return false;
+    }
+
+    Value eval_string_const(const IrNode& n) {
+        auto it = shared_->string_pool_index.find(&n);
+        if (it != shared_->string_pool_index.end())
+            return ptr_val(n.type, it->second);
+        auto cells = std::make_unique<std::vector<Value>>();
+        TypePtr char_t = (n.type && n.type->pointee) ? n.type->pointee : nullptr;
+        int elem_bits = 8;
+        if (char_t && char_t->kind == TypeKind::Int) elem_bits = char_t->int_.bits;
+        else if (n.field_index > 0) elem_bits = static_cast<int>(n.field_index);
+        const std::size_t eb = static_cast<std::size_t>(elem_bits / 8);
+        if (eb == 0 || eb > 8) boom("StringConst: invalid element width");
+        const std::size_t count = n.text.size() / eb;
+        cells->reserve(count + 1);
+        for (std::size_t i = 0; i < count; ++i) {
+            std::uint64_t code = 0;
+            for (std::size_t b = 0; b < eb; ++b)
+                code |= static_cast<std::uint64_t>(
+                    static_cast<std::uint8_t>(n.text[i * eb + b])) << (8 * b);
+            Value cell; cell.type = char_t;
+            cell.payload = static_cast<std::int64_t>(code);
+            cells->push_back(std::move(cell));
+        }
+        Value term; term.type = char_t; term.payload = std::int64_t{0};
+        cells->push_back(std::move(term));
+        Value* base = cells->data();
+        shared_->string_pool.push_back(std::move(cells));
+        shared_->string_pool_index.emplace(&n, base);
+        return ptr_val(n.type, base);
+    }
+
+    void enter_function(const Function& fn, const std::vector<Value>& args) {
+        if (Value out; try_intrinsic(fn, args, out)) { reg_ = out; return; }
+        if (!fn.body) {
+            if (symbols_) {
+                Value out;
+                if (try_dispatch_meta(fn, args, *symbols_, out)) { reg_ = out; return; }
+            }
+            boom("function '" + std::string(fn.name) + "' has no body");
+        }
+        Env e;
+        for (std::size_t i = 0; i < fn.params.size(); ++i) {
+            const Variable* p = fn.params[i].get();
+            Value val = (i < args.size()) ? args[i] : default_value(p->type);
+            if (p->type) val.type = p->type;
+            e.vars[p] = std::move(val);
+        }
+        if (fn.most_derived_local) {
+            Value md; md.type = fn.most_derived_local->type;
+            md.payload = true;
+            e.vars[fn.most_derived_local] = std::move(md);
+        }
+        envs_.push_back(std::move(e));
+        Ctrl act = mk(Ctrl::FActivation);
+        act.type = fn.return_type;
+        act.flag = fn.is_noexcept;   // a throw escaping a noexcept fn terminates
+        push(act);
+        push(xs(fn.body.get()));
+    }
+
+    // --- args helpers for direct calls ---
+    static std::size_t arg_count(const IrNode& call) {
+        std::size_t n = 0;
+        const std::size_t start = (call.callee == nullptr) ? 1 : 0;
+        for (std::size_t i = start; i < call.children.size(); ++i)
+            if (call.children[i]) ++n;
+        return n;
+    }
+    static const IrNode* arg_node(const IrNode& call, std::size_t k) {
+        const std::size_t start = (call.callee == nullptr) ? 1 : 0;
+        std::size_t seen = 0;
+        for (std::size_t i = start; i < call.children.size(); ++i) {
+            if (!call.children[i]) continue;
+            if (seen == k) return call.children[i].get();
+            ++seen;
+        }
+        return nullptr;
+    }
+
+    // Is the cleanup statement's primary VarRef target live in the current
+    // env? (A `return`/goto past a never-run VarDecl leaves it unbound.)
+    bool cleanup_live(const IrNode* c) {
+        const IrNode* cur = c;
+        while (cur && cur->kind != IrKind::VarRef && !cur->children.empty())
+            cur = cur->children[0].get();
+        if (cur && cur->kind == IrKind::VarRef && cur->var_ref)
+            return envs_.back().vars.find(cur->var_ref) != envs_.back().vars.end();
+        return true;
+    }
+    bool scope_has_live_cleanup(const IrNode* block) {
+        for (const auto& c : block->cleanup)
+            if (c && cleanup_live(c.get())) return true;
+        return false;
+    }
+    // Push the block's cleanup dtor-statements so they run in destruction
+    // order (the list is already in order; reverse-push for LIFO).
+    void push_scope_cleanup(const IrNode* block) {
+        for (auto it = block->cleanup.rbegin(); it != block->cleanup.rend(); ++it)
+            if (*it && cleanup_live(it->get())) push(xs(it->get()));
+    }
+
+    // --- Construct (class/array prvalue) ---
+    static std::size_t construct_arg_count(const IrNode& n) {
+        std::size_t k = 0;
+        for (auto& c : n.children) if (c) ++k;
+        return k;
+    }
+    static const IrNode* construct_arg(const IrNode& n, std::size_t k) {
+        std::size_t seen = 0;
+        for (auto& c : n.children) {
+            if (!c) continue;
+            if (seen == k) return c.get();
+            ++seen;
+        }
+        return nullptr;
+    }
+    // Once all child rvalues are collected, either run the ctor (ctor-init)
+    // or assemble the aggregate ValueList directly.
+    void construct_enter(const IrNode& n, std::vector<Value>& childVals) {
+        if (n.class_ref && n.callee && n.var_ref) {
+            envs_.back().vars[n.var_ref] = default_value(n.type);
+            Value* slot = &envs_.back().vars[n.var_ref];
+            std::vector<Value> args; args.reserve(1 + childVals.size());
+            Value this_v; this_v.type = n.type; this_v.payload = slot;
+            args.push_back(std::move(this_v));
+            for (auto& v : childVals) args.push_back(v);
+            Ctrl fin = mk(Ctrl::KConstructFinish); fin.node = &n;
+            push(std::move(fin));
+            enter_function(*n.callee, args);
+            return;
+        }
+        reg_ = assemble_construct(n, childVals);
+    }
+    Value assemble_construct(const IrNode& n, std::vector<Value>& childVals) {
+        Value v; v.type = n.type;
+        Class* cls = n.class_ref;
+        if (!cls) {
+            // Array brace-init.
+            if (n.type && n.type->kind == TypeKind::Array) {
+                ValueList elems;
+                const std::size_t extent =
+                    static_cast<std::size_t>(n.type->array.size);
+                elems.reserve(extent);
+                for (std::size_t i = 0; i < extent; ++i) {
+                    if (i < childVals.size()) elems.push_back(childVals[i]);
+                    else elems.push_back(default_value(n.type->array.elem));
+                }
+                v.payload = std::move(elems); return v;
+            }
+            boom("Construct missing class_ref");
+        }
+        // Aggregate brace-init: own fields from children, base subobjects
+        // default, field-init fallback for missing trailing own fields.
+        ValueList fields; fields.reserve(cls->fields.size());
+        std::size_t own_pos = 0;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            const bool is_own = (i < cls->field_origin.size())
+                                && cls->field_origin[i] == cls;
+            if (is_own) {
+                if (own_pos < childVals.size()) {
+                    fields.push_back(childVals[own_pos]);
+                } else if (i < cls->field_init_ir.size()
+                           && cls->field_init_ir[i]) {
+                    Machine sub(module_, symbols_, shared_);
+                    Value fv = sub.eval_standalone(*cls->field_init_ir[i]);
+                    fields.push_back(std::move(fv));
+                } else {
+                    fields.push_back(default_value(cls->fields[i].type));
+                }
+                ++own_pos;
+            } else {
+                Value sv; sv.type = cls->fields[i].type;
+                sv.payload = build_struct_fields(
+                    i < cls->field_origin.size() ? cls->field_origin[i] : nullptr);
+                fields.push_back(std::move(sv));
+            }
+        }
+        v.payload = std::move(fields); return v;
+    }
+
+    // --- New / Delete (heap) ---
+    Value* alloc_block(TypePtr pointee, std::size_t count) {
+        auto block = std::make_unique<std::vector<Value>>();
+        block->reserve(count == 0 ? 1 : count);
+        for (std::size_t i = 0; i < count; ++i)
+            block->push_back(default_value(pointee));
+        if (count == 0) block->push_back(default_value(pointee));
+        Value* base = block->data();
+        shared_->heap.push_back(std::move(block));
+        return base;
+    }
+    static Value ptr_val(TypePtr t, Value* base) {
+        Value v; v.type = t; v.payload = base; return v;
+    }
+    // Begin collecting ctor args for `new T(args)` (mode 3) / placement
+    // (mode 4): args are children[baseIdx..], `this` = base. On the last
+    // arg, enter the ctor and finish by yielding `result` (block base or
+    // placement ptr).
+    void start_new_ctor(const IrNode& n, Value* base, Value* this_target,
+                        std::size_t baseIdx) {
+        std::size_t total = construct_arg_count(n);
+        if (baseIdx >= total || !n.callee || !n.callee->body) {
+            // no ctor args / no body — run a no-arg ctor if present.
+            if (n.callee && n.callee->body) {
+                std::vector<Value> args;
+                args.push_back(ptr_val(n.type, this_target));
+                Ctrl fin = mk(Ctrl::KNewFinish); fin.place.slot = base;
+                fin.type = n.type;
+                push(std::move(fin));
+                enter_function(*n.callee, args);
+            } else {
+                reg_ = ptr_val(n.type, base);
+            }
+            return;
+        }
+        Ctrl k = mk(Ctrl::KNewCtorArg); k.node = &n; k.idx = baseIdx;
+        k.base_idx = baseIdx; k.place.slot = base;
+        // stash this_target in held.payload as a Value* so KNewFinish/enter
+        // can target it (placement reuses an existing slot).
+        Value tv; tv.payload = this_target; k.held = tv;
+        push(std::move(k));
+        push(ev(construct_arg(n, baseIdx)));
+    }
+    void run_complete_destruction(Value* cell) {
+        if (!cell || !cell->type) return;
+        if (cell->type->kind != TypeKind::Struct) return;
+        Class* dyn = cell->type->class_def;
+        if (!dyn) return;
+        auto own_dtor = [](Class* c) -> Function* {
+            for (Function* m : c->methods)
+                if (m && m->is_destructor && m->owning_class == c) return m;
+            return nullptr;
+        };
+        auto invoke = [&](Function* d) {
+            if (!d || !d->body) return;
+            Value this_arg;
+            this_arg.type = d->params.empty() ? nullptr : d->params.front()->type;
+            this_arg.payload = cell;
+            Machine sub(module_, symbols_, shared_);
+            sub.run_entry(*d, {std::move(this_arg)});
+        };
+        invoke(own_dtor(dyn));
+        for (auto it = dyn->virtual_subobjects.rbegin();
+             it != dyn->virtual_subobjects.rend(); ++it)
+            if (*it) invoke(own_dtor(*it));
+    }
+
+    // C2 / P2900 — predicate already evaluated to `ok`. On failure, run the
+    // handler (nested machine) and/or terminate per the TU semantic.
+    void finish_contract(const IrNode& n, bool ok, bool predicate_threw) {
+        const int sem = module_ ? module_->contracts_semantic : 2;
+        if (sem == 0) return;
+        if (ok && !predicate_threw) return;
+        const bool call_handler = (sem == 1 || sem == 2);
+        const bool terminate = (sem == 2 || sem == 3);
+        bool handler_called = false;
+        if (call_handler && module_) {
+            Function* invoke = nullptr;
+            for (auto& f : module_->functions)
+                if (f && f->name == "__cpp_contracts_invoke") { invoke = f.get(); break; }
+            if (invoke && invoke->body) {
+                handler_called = true;
+                auto mk_cstr = [&](const std::string& s) -> Value* {
+                    auto blk = std::make_unique<std::vector<Value>>();
+                    for (unsigned char ch : s) {
+                        Value c; c.payload = static_cast<std::int64_t>(ch);
+                        blk->push_back(std::move(c));
+                    }
+                    Value t; t.payload = std::int64_t{0}; blk->push_back(std::move(t));
+                    Value* base = blk->data(); shared_->heap.push_back(std::move(blk));
+                    return base;
+                };
+                const int sem_tag = (sem == 1) ? 2 : (sem == 2) ? 3 : 4;
+                std::vector<Value> args(6);
+                args[0].payload = static_cast<std::int64_t>(n.int_value + 1);
+                args[1].payload = static_cast<std::int64_t>(sem_tag);
+                args[2].payload = static_cast<std::int64_t>(predicate_threw ? 2 : 1);
+                args[3].payload = mk_cstr(std::string(n.text));
+                args[4].payload = mk_cstr(module_->source_file_path);
+                args[5].payload = static_cast<std::int64_t>(n.start_loc.line);
+                Machine sub(module_, symbols_, shared_); sub.run_entry(*invoke, args);
+                if (!terminate) return;
+            }
+        }
+        if (terminate) {
+            if (handler_called) {
+                Value zero; zero.payload = std::int64_t{0};
+                uw_ = Unwind{Unwind::Throw, zero, {}, nullptr};
+                unwinding_ = true;
+                return;
+            }
+            std::string msg = "contract violation: ";
+            msg += (n.int_value == 0) ? "pre"
+                 : (n.int_value == 1) ? "post" : "contract_assert";
+            msg += " ([P2900], C++26)";
+            throw std::runtime_error(msg);
+        }
+    }
+
+    void push_loop_advance(const IrNode* loop) {
+        push(mk_node(Ctrl::KLoopHead, loop));
+        if (loop->kind == IrKind::For)
+            push(mk_node(Ctrl::KForStep, loop));
+    }
+    static Ctrl mk_node(Ctrl::Tag t, const IrNode* n) {
+        Ctrl c; c.tag = t; c.node = n; return c;
+    }
+
+    // ---- the trampoline ----
+    void trampoline() {
+        auto fail = [](const std::string& m) { boom(m); };
+        while (!ctrl_.empty()) {
+            if (unwinding_) { unwind_one(); continue; }
+            Ctrl c = std::move(ctrl_.back());
+            ctrl_.pop_back();
+            switch (c.tag) {
+                case Ctrl::EvalRV:   eval_rv(*c.node); break;
+                case Ctrl::EvalPlace: eval_place(*c.node); break;
+                case Ctrl::ExecStmt: exec_stmt(*c.node); break;
+
+                case Ctrl::KConvert: reg_ = convert(reg_, c.type, c.flag); break;
+                case Ctrl::KLToR:    reg_ = read_through(c.node, reg_place_.slot); break;
+                case Ctrl::KAddrOf: {
+                    Value v; v.type = c.type; v.payload = reg_place_.slot;
+                    reg_ = v; break;
+                }
+                case Ctrl::KDeref: {
+                    auto* p = std::get_if<Value*>(&reg_.payload);
+                    if (!p || !*p) boom("null pointer deref");
+                    reg_ = **p; break;
+                }
+                case Ctrl::KFieldBase: {
+                    Value* parent = reg_place_.slot;
+                    if (!parent) boom("FieldAccess on null place");
+                    auto* fields = std::get_if<ValueList>(&parent->payload);
+                    if (!fields) boom("FieldAccess parent is not a struct value");
+                    const IrNode& fn = *c.node;
+                    Class* stat = fn.class_ref;
+                    Class* dyn = (parent->type
+                                  && parent->type->kind == TypeKind::Struct)
+                                     ? parent->type->class_def : nullptr;
+                    if (stat && dyn && stat != dyn
+                        && fn.field_index < stat->fields.size()) {
+                        Class* origin = (fn.field_index < stat->field_origin.size())
+                                            ? stat->field_origin[fn.field_index]
+                                            : nullptr;
+                        std::vector<std::size_t> path; bool ok = false;
+                        if (origin == stat)
+                            ok = find_field_path(
+                                dyn, stat->fields[fn.field_index].name, path);
+                        else if (origin)
+                            ok = find_subobject_path(dyn, origin, path);
+                        if (ok) {
+                            Value* cur = parent;
+                            for (std::size_t step : path) {
+                                auto* f = std::get_if<ValueList>(&cur->payload);
+                                if (!f || step >= f->size())
+                                    boom("FieldAccess: runtime path out of range");
+                                cur = &(*f)[step];
+                            }
+                            if (fn.type && fn.type->kind == TypeKind::Reference) {
+                                auto* t = std::get_if<Value*>(&cur->payload);
+                                if (!t || !*t) boom("use of uninitialised reference field");
+                                reg_place_.slot = *t;
+                            } else reg_place_.slot = cur;
+                            break;
+                        }
+                    }
+                    if (fn.field_index >= fields->size())
+                        boom("FieldAccess index out of range");
+                    Value* slot = &(*fields)[fn.field_index];
+                    if (fn.type && fn.type->kind == TypeKind::Reference) {
+                        auto* tgt = std::get_if<Value*>(&slot->payload);
+                        if (!tgt || !*tgt) boom("use of uninitialised reference field");
+                        reg_place_.slot = *tgt;
+                    } else reg_place_.slot = slot;
+                    break;
+                }
+                case Ctrl::KSubIndex: {
+                    const IrNode& sn = *c.node;
+                    const IrNode& base_n = *sn.children[0];
+                    TypePtr bp = base_n.type;
+                    if (bp && bp->kind == TypeKind::Reference && bp->pointee)
+                        bp = bp->pointee;
+                    bool is_array = (bp && bp->kind == TypeKind::Array);
+                    Ctrl sb = mk(Ctrl::KSubBase); sb.held = reg_; sb.flag = is_array;
+                    push(std::move(sb));
+                    if (is_array) push(evp(&base_n)); else push(ev(&base_n));
+                    break;
+                }
+                case Ctrl::KSubBase: {
+                    std::int64_t idx = to_int(c.held);
+                    if (c.flag) {
+                        auto* elems = std::get_if<ValueList>(&reg_place_.slot->payload);
+                        if (!elems) boom("Subscript base isn't an array value");
+                        if (idx < 0 || static_cast<std::size_t>(idx) >= elems->size())
+                            boom("Subscript index out of range");
+                        reg_place_.slot = &(*elems)[static_cast<std::size_t>(idx)];
+                    } else {
+                        auto* tgt = std::get_if<Value*>(&reg_.payload);
+                        if (!tgt || !*tgt) boom("Subscript on null pointer");
+                        reg_place_.slot = *tgt + idx;
+                    }
+                    break;
+                }
+                case Ctrl::KMaterialize: {
+                    const IrNode& mn = *c.node;
+                    Value v = reg_; if (mn.type) v.type = mn.type;
+                    auto [it, _] = envs_.back().vars.insert_or_assign(
+                        mn.var_ref, std::move(v));
+                    reg_place_.slot = &it->second;
+                    break;
+                }
+                case Ctrl::KDerefPlace: {
+                    auto* p = std::get_if<Value*>(&reg_.payload);
+                    if (!p || !*p) boom("null pointer deref");
+                    reg_place_.slot = *p; break;
+                }
+                case Ctrl::KReadPlace:
+                    reg_ = read_through(c.node, reg_place_.slot);
+                    break;
+                case Ctrl::KConstructArg: {
+                    c.args.push_back(reg_);
+                    if (c.idx + 1 < construct_arg_count(*c.node)) {
+                        std::size_t next = c.idx + 1;
+                        const IrNode* cn = c.node;
+                        std::vector<Value> acc = std::move(c.args);
+                        Ctrl k = mk(Ctrl::KConstructArg); k.node = cn;
+                        k.idx = next; k.args = std::move(acc);
+                        push(std::move(k));
+                        push(ev(construct_arg(*cn, next)));
+                    } else {
+                        construct_enter(*c.node, c.args);
+                    }
+                    break;
+                }
+                case Ctrl::KConstructFinish:
+                    // Ctor returned (void); yield the constructed temp.
+                    reg_ = envs_.back().vars[c.node->var_ref];
+                    break;
+                case Ctrl::KNewAlloc: {
+                    const IrNode& nn = *c.node;
+                    if (c.idx == 1) {   // new T[count]
+                        std::int64_t cnt = to_int(reg_);
+                        if (cnt < 0) boom("new[]: negative element count");
+                        Value* base = alloc_block(nn.type->pointee,
+                                                  static_cast<std::size_t>(cnt));
+                        shared_->heap_array_count[base] = static_cast<std::size_t>(cnt);
+                        reg_ = ptr_val(nn.type, base);
+                    } else {            // new T(init)
+                        Value* base = alloc_block(nn.type->pointee, 1);
+                        Value iv = reg_;
+                        if (nn.type->pointee) iv.type = nn.type->pointee;
+                        *base = iv;
+                        reg_ = ptr_val(nn.type, base);
+                    }
+                    break;
+                }
+                case Ctrl::KNewCtorArg: {
+                    c.args.push_back(reg_);
+                    if (c.idx + 1 < construct_arg_count(*c.node)) {
+                        Ctrl k = mk(Ctrl::KNewCtorArg); k.node = c.node;
+                        k.idx = c.idx + 1; k.base_idx = c.base_idx;
+                        k.place = c.place; k.held = c.held;
+                        k.args = std::move(c.args);
+                        push(std::move(k));
+                        push(ev(construct_arg(*c.node, c.idx + 1)));
+                    } else {
+                        Value* this_t = nullptr;
+                        if (auto* p = std::get_if<Value*>(&c.held.payload)) this_t = *p;
+                        std::vector<Value> args; args.reserve(1 + c.args.size());
+                        args.push_back(ptr_val(c.node->type, this_t));
+                        for (auto& v : c.args) args.push_back(v);
+                        Ctrl fin = mk(Ctrl::KNewFinish);
+                        fin.place.slot = c.place.slot; fin.type = c.node->type;
+                        push(std::move(fin));
+                        enter_function(*c.node->callee, args);
+                    }
+                    break;
+                }
+                case Ctrl::KNewFinish:
+                    reg_ = ptr_val(c.type, c.place.slot);
+                    break;
+                case Ctrl::KNewPlace: {
+                    const IrNode& nn = *c.node;
+                    auto* tgt = std::get_if<Value*>(&reg_.payload);
+                    if (!tgt || !*tgt) boom("placement-new: null place pointer");
+                    Value* slot = *tgt;
+                    *slot = default_value(nn.type->pointee);
+                    start_new_ctor(nn, slot, slot, 1);
+                    break;
+                }
+                case Ctrl::KDelete: {
+                    Value voidv; voidv.type = c.type;
+                    auto* tgt = std::get_if<Value*>(&reg_.payload);
+                    if (!tgt || !*tgt) { reg_ = voidv; break; }
+                    Value* base = *tgt;
+                    std::size_t count = 1;
+                    if (c.flag) {
+                        auto it = shared_->heap_array_count.find(base);
+                        if (it != shared_->heap_array_count.end()) count = it->second;
+                    }
+                    for (std::size_t i = 0; i < count; ++i)
+                        run_complete_destruction(base + i);
+                    reg_ = voidv;
+                    break;
+                }
+                case Ctrl::KBinRhs: {
+                    Ctrl comb = mk(Ctrl::KBinComb);
+                    comb.binop = c.binop; comb.held = reg_; comb.type = c.type;
+                    push(std::move(comb));
+                    push(ev(c.node));
+                    break;
+                }
+                case Ctrl::KBinComb:
+                    reg_ = apply_bin_op(c.binop, c.held, reg_, c.type, fail);
+                    break;
+                case Ctrl::KAndRhs:
+                    if (!to_bool(reg_)) reg_ = bool_val(false, c.type);
+                    else { push(conv_bool(c.type)); push(ev(c.node)); }
+                    break;
+                case Ctrl::KOrRhs:
+                    if (to_bool(reg_)) reg_ = bool_val(true, c.type);
+                    else { push(conv_bool(c.type)); push(ev(c.node)); }
+                    break;
+                case Ctrl::KUnaryVal:
+                    reg_ = apply_unary_op(c.unop, reg_, c.type, fail);
+                    break;
+                case Ctrl::KIncDec:
+                    reg_ = inc_dec(c.unop, reg_place_, c.type);
+                    break;
+                case Ctrl::KAssignDest: {
+                    // reg_place_ now holds the dest; capture it, then eval
+                    // rhs and store.
+                    Ctrl store = mk(Ctrl::KAssignStore);
+                    store.place = reg_place_;
+                    push(std::move(store));
+                    push(ev(c.node));   // c.node is the rhs
+                    break;
+                }
+                case Ctrl::KAssignStore: {
+                    Value v = reg_; Value* dst = c.place.slot;
+                    if (v.type && v.type->kind == TypeKind::Reference
+                        && (!dst->type || dst->type->kind != TypeKind::Reference)) {
+                        if (auto* t = std::get_if<Value*>(&v.payload); t && *t)
+                            v = **t;
+                    }
+                    *dst = v; reg_ = v;
+                    break;
+                }
+                case Ctrl::KTernary:
+                    push(ev(to_bool(reg_) ? c.node : c.aux));
+                    break;
+                case Ctrl::KCallArg: kont_call_arg(std::move(c)); break;
+                case Ctrl::KVCallThis: {
+                    // reg_ = receiver pointer; resolve the dynamic override.
+                    const IrNode& vn = *c.node;
+                    auto* pp = std::get_if<Value*>(&reg_.payload);
+                    Value* recv = pp ? *pp : nullptr;
+                    if (!recv) boom("virtual-call: null receiver");
+                    if (!recv->type || recv->type->kind != TypeKind::Struct)
+                        boom("virtual-call: receiver isn't a struct");
+                    Class* dyn = recv->type->class_def;
+                    Function* actual = nullptr;
+                    const std::uint32_t slot = vn.field_index;
+                    if (dyn && slot < dyn->vtable.size() && dyn->vtable[slot]
+                        && vn.callee && dyn->vtable[slot]->name == vn.callee->name)
+                        actual = dyn->vtable[slot];
+                    if (!actual && vn.callee)
+                        actual = dynamic_method_lookup(dyn, vn.callee->name);
+                    if (!actual) boom("virtual-call: method not found");
+                    if (!actual->body)
+                        boom("pure virtual function called");
+                    // collect children[1..] args, this=recv pointer first.
+                    Value this_v = reg_;
+                    if (construct_arg_count(vn) <= 1) {
+                        enter_function(*actual, {this_v});
+                    } else {
+                        Ctrl k = mk(Ctrl::KVCallArg); k.node = &vn;
+                        k.callee = actual; k.idx = 1; k.held = this_v;
+                        push(std::move(k));
+                        push(ev(construct_arg(vn, 1)));
+                    }
+                    break;
+                }
+                case Ctrl::KVCallArg: {
+                    c.args.push_back(reg_);
+                    if (c.idx + 1 < construct_arg_count(*c.node)) {
+                        Ctrl k = mk(Ctrl::KVCallArg); k.node = c.node;
+                        k.callee = c.callee; k.idx = c.idx + 1;
+                        k.held = c.held; k.args = std::move(c.args);
+                        push(std::move(k));
+                        push(ev(construct_arg(*c.node, c.idx + 1)));
+                    } else {
+                        std::vector<Value> args; args.reserve(1 + c.args.size());
+                        args.push_back(c.held);   // this
+                        for (auto& v : c.args) args.push_back(v);
+                        enter_function(*c.callee, args);
+                    }
+                    break;
+                }
+                case Ctrl::KCallPlace: {
+                    // ref-returning call: reg_ holds a Value* — that's the place.
+                    auto* t = std::get_if<Value*>(&reg_.payload);
+                    if (!t || !*t) boom("reference-returning call yielded null");
+                    reg_place_.slot = *t;
+                    break;
+                }
+                case Ctrl::KContract:
+                    finish_contract(*c.node, to_bool(reg_), false);
+                    break;
+                case Ctrl::KCallTarget: {
+                    auto* fp = std::get_if<Function*>(&reg_.payload);
+                    if (!fp || !*fp) boom("indirect call through null fn-ptr");
+                    const Function* callee = *fp;
+                    std::vector<Value> seed;
+                    if (callee->owning_class && !callee->params.empty()
+                        && callee->params[0]
+                        && callee->params[0]->name == "this")
+                        seed.push_back(Value{});
+                    start_call(*c.node, callee, std::move(seed));
+                    break;
+                }
+
+                case Ctrl::KVarBind: {
+                    Value val = reg_;
+                    const Variable* v = c.node->var_ref;
+                    // Reference-rvalue into a non-reference slot → deref.
+                    if (val.type && val.type->kind == TypeKind::Reference
+                        && v && v->type && v->type->kind != TypeKind::Reference) {
+                        if (auto* t = std::get_if<Value*>(&val.payload); t && *t)
+                            val = **t;
+                    }
+                    if (v && v->type) val.type = v->type;
+                    envs_.back().vars[v] = std::move(val);
+                    break;
+                }
+                case Ctrl::KRet:
+                    uw_ = Unwind{Unwind::Return, reg_};
+                    unwinding_ = true;
+                    break;
+                case Ctrl::KIfBranch:
+                    if (to_bool(reg_)) push(xs(c.node));
+                    else if (c.aux) push(xs(c.aux));
+                    break;
+                case Ctrl::KLoopHead: {
+                    Ctrl chk = mk_node(Ctrl::KLoopCheck, c.node);
+                    push(std::move(chk));
+                    push(ev(loop_cond(c.node)));
+                    break;
+                }
+                case Ctrl::KLoopCheck:
+                    if (to_bool(reg_)) {
+                        push_loop_advance(c.node);
+                        push(xs(loop_body(c.node)));
+                    }
+                    // false: fall through; the FLoop marker pops next.
+                    break;
+                case Ctrl::KForStep: {
+                    const IrNode* step = c.node->children[2].get();
+                    if (step) {
+                        if (step->kind == IrKind::Block) push(xs(step));
+                        else push(ev(step));
+                    }
+                    break;
+                }
+
+                case Ctrl::FActivation:
+                    // Body fell off the end with no `return`.
+                    envs_.pop_back();
+                    reg_ = default_value(c.type);
+                    if (ctrl_.empty()) result_ = reg_;
+                    break;
+                case Ctrl::FScope:
+                    // Scope exited normally — run its RAII cleanup (dtors).
+                    push_scope_cleanup(c.node);
+                    break;
+                case Ctrl::KResumeUnwind:
+                    // Cleanup finished mid-unwind — restore the signal.
+                    uw_ = Unwind{static_cast<Unwind::Kind>(c.idx), c.held,
+                                 c.label, c.type};
+                    unwinding_ = true;
+                    break;
+                case Ctrl::KThrow:
+                    uw_ = Unwind{Unwind::Throw, reg_, {}, c.type};
+                    unwinding_ = true;
+                    break;
+                case Ctrl::KPopException:
+                    if (!active_exceptions_.empty()) active_exceptions_.pop_back();
+                    if (c.flag && !exception_storage_.empty())
+                        exception_storage_.pop_back();
+                    break;
+                case Ctrl::FLoop:
+                    // Loop completed normally.
+                    break;
+                case Ctrl::FTry:
+                    // Try body completed normally — no handler runs.
+                    break;
+                case Ctrl::FContract:
+                    // Predicate completed normally — guard pops.
+                    break;
+            }
+        }
+    }
+
+    void unwind_one() {
+        Ctrl c = std::move(ctrl_.back());
+        ctrl_.pop_back();
+        switch (c.tag) {
+            case Ctrl::FScope: {
+                // Goto targeting a Label in THIS block: resume there with no
+                // cleanup (locals stay in scope — intra-block jump).
+                if (uw_.kind == Unwind::Goto) {
+                    std::size_t target = static_cast<std::size_t>(-1);
+                    const auto& ch = c.node->children;
+                    for (std::size_t j = 0; j < ch.size(); ++j)
+                        if (ch[j] && ch[j]->kind == IrKind::Label
+                            && ch[j]->label_name == uw_.label) { target = j; break; }
+                    if (target != static_cast<std::size_t>(-1)) {
+                        unwinding_ = false;
+                        push(mk_node(Ctrl::FScope, c.node));
+                        for (std::size_t k = ch.size(); k-- > target; )
+                            if (ch[k]) push(xs(ch[k].get()));
+                        break;
+                    }
+                }
+                // Otherwise (Return/Break/Continue, or cross-block Goto): run
+                // RAII cleanup, then resume the unwind. A KResumeUnwind below
+                // the cleanup restores the signal (incl. the Goto label).
+                if (scope_has_live_cleanup(c.node)) {
+                    Ctrl resume = mk(Ctrl::KResumeUnwind);
+                    resume.idx = static_cast<std::size_t>(uw_.kind);
+                    resume.held = uw_.value;
+                    resume.label = uw_.label;
+                    resume.type = uw_.thrown_type;   // preserve a Throw's type
+                    unwinding_ = false;
+                    push(std::move(resume));
+                    push_scope_cleanup(c.node);
+                }
+                break;
+            }
+            case Ctrl::FLoop:
+                if (uw_.kind == Unwind::Break) { unwinding_ = false; }
+                else if (uw_.kind == Unwind::Continue) {
+                    unwinding_ = false;
+                    push_loop_advance(c.node);
+                }
+                // Return: keep unwinding past the loop.
+                break;
+            case Ctrl::FTry: {
+                if (uw_.kind != Unwind::Throw) break;   // pass other unwinds
+                const IrNode& tn = *c.node;
+                for (std::size_t i = 1; i < tn.children.size(); ++i) {
+                    const IrNode* cc = tn.children[i].get();
+                    if (!cc || cc->kind != IrKind::Catch) continue;
+                    if (!catch_matches(uw_.thrown_type, *cc)) continue;
+                    const bool by_ref = (cc->var_ref && cc->var_ref->type
+                        && cc->var_ref->type->kind == TypeKind::Reference);
+                    bool storage_pushed = false;
+                    if (cc->var_ref) {
+                        if (by_ref) {
+                            auto cell = std::make_unique<Value>(uw_.value);
+                            Value rv; rv.type = cc->var_ref->type;
+                            rv.payload = cell.get();
+                            envs_.back().vars[cc->var_ref] = std::move(rv);
+                            exception_storage_.push_back(std::move(cell));
+                            storage_pushed = true;
+                        } else {
+                            Value sliced = uw_.value;
+                            Class* derived = (uw_.thrown_type
+                                && uw_.thrown_type->kind == TypeKind::Struct)
+                                    ? uw_.thrown_type->class_def : nullptr;
+                            Class* base = cc->class_ref;
+                            if (derived && base && derived != base) {
+                                std::vector<std::size_t> path;
+                                if (find_subobject_path(derived, base, path)) {
+                                    Value* cur = &sliced; bool ok = true;
+                                    for (auto idx : path) {
+                                        auto* f = std::get_if<ValueList>(&cur->payload);
+                                        if (!f || idx >= f->size()) { ok = false; break; }
+                                        cur = &(*f)[idx];
+                                    }
+                                    if (ok) { Value sc = *cur; sliced = std::move(sc); }
+                                }
+                            }
+                            envs_.back().vars[cc->var_ref] = std::move(sliced);
+                        }
+                    }
+                    active_exceptions_.push_back({uw_.value, uw_.thrown_type});
+                    unwinding_ = false;
+                    Ctrl pop = mk(Ctrl::KPopException); pop.flag = storage_pushed;
+                    push(std::move(pop));
+                    if (!cc->children.empty() && cc->children[0])
+                        push(xs(cc->children[0].get()));
+                    return;
+                }
+                break;   // no handler matched — keep unwinding
+            }
+            case Ctrl::FContract:
+                // Predicate threw — catch and route to the handler with
+                // det_tag=2 (evaluation_exception detection mode).
+                if (uw_.kind == Unwind::Throw) {
+                    unwinding_ = false;
+                    finish_contract(*c.node, false, true);
+                }
+                break;
+            case Ctrl::FActivation:
+                envs_.pop_back();
+                if (uw_.kind == Unwind::Return) {
+                    reg_ = uw_.value;
+                    unwinding_ = false;
+                    if (ctrl_.empty()) result_ = reg_;
+                } else if (uw_.kind == Unwind::Throw) {
+                    // [except.spec]/9 — a throw escaping a noexcept function
+                    // terminates (plain runtime_error → non-zero exit, no
+                    // `cps-interp:` prefix so it's not miscounted as UNSUP).
+                    if (c.flag)
+                        throw std::runtime_error(
+                            "terminate called: noexcept function threw");
+                    // else propagate to the caller's handler.
+                } else {
+                    boom("break/continue/goto escaped its function");
+                }
+                break;
+            default:
+                // Any continuation being unwound past — discard.
+                break;
+        }
+    }
+
+    // --- small kont builders ---
+    static Value bool_val(bool b, TypePtr t) { Value v; v.type = t; v.payload = b; return v; }
+    static Ctrl conv_bool(TypePtr t) { Ctrl c; c.tag = Ctrl::KConvert; c.type = t; return c; }
+
+    Value inc_dec(UnOp op, Place p, TypePtr resultType) {
+        const std::int64_t delta =
+            (op == UnOp::PreInc || op == UnOp::PostInc) ? 1 : -1;
+        const bool is_pre = (op == UnOp::PreInc || op == UnOp::PreDec);
+        if (p.slot->type && p.slot->type->kind == TypeKind::Pointer) {
+            auto* curr = std::get_if<Value*>(&p.slot->payload);
+            if (!curr) boom("inc/dec of pointer cell with non-pointer payload");
+            Value* before = *curr;
+            Value* after = before + delta;
+            p.slot->payload = after;
+            Value out; out.type = resultType;
+            out.payload = is_pre ? after : before;
+            return out;
+        }
+        std::int64_t prev = to_int(*p.slot);
+        Value updated; updated.type = p.slot->type; updated.payload = prev + delta;
+        *p.slot = updated;
+        Value out; out.type = resultType;
+        out.payload = is_pre ? (prev + delta) : prev;
+        return out;
+    }
+
+    static const IrNode* loop_cond(const IrNode* loop) {
+        return loop->kind == IrKind::For ? loop->children[1].get()
+                                         : loop->children[0].get();
+    }
+    static const IrNode* loop_body(const IrNode* loop) {
+        return loop->kind == IrKind::For ? loop->children[3].get()
+                                         : loop->children[1].get();
+    }
+
+    // Begin a call with the resolved callee and any seed args (e.g. a null
+    // `this` for captureless-lambda fn-ptrs). 0 real args → enter directly.
+    void start_call(const IrNode& n, const Function* callee,
+                    std::vector<Value> seed) {
+        if (arg_count(n) == 0) { enter_function(*callee, seed); return; }
+        Ctrl k = mk(Ctrl::KCallArg); k.node = &n; k.callee = callee;
+        k.idx = 0; k.args = std::move(seed);
+        push(std::move(k));
+        push(ev(arg_node(n, 0)));
+    }
+
+    void kont_call_arg(Ctrl c) {
+        c.args.push_back(reg_);
+        if (c.idx + 1 < arg_count(*c.node)) {
+            std::size_t next = c.idx + 1;
+            const IrNode* call = c.node;
+            const Function* callee = c.callee;
+            std::vector<Value> acc = std::move(c.args);
+            Ctrl k = mk(Ctrl::KCallArg); k.node = call; k.callee = callee;
+            k.idx = next; k.args = std::move(acc);
+            push(std::move(k));
+            push(ev(arg_node(*call, next)));
+        } else {
+            enter_function(*c.callee, c.args);
+        }
+    }
+
+    // ---- statement executor (reified) ----
+    void exec_stmt(const IrNode& n) {
+        switch (n.kind) {
+            case IrKind::Block: {
+                push(mk_node(Ctrl::FScope, &n));
+                for (auto it = n.children.rbegin(); it != n.children.rend(); ++it)
+                    if (*it) push(xs(it->get()));
+                break;
+            }
+            case IrKind::ExprStmt:
+                if (!n.children.empty() && n.children[0]) push(ev(n.children[0].get()));
+                break;
+            case IrKind::Return:
+                if (!n.children.empty() && n.children[0]) {
+                    push(mk(Ctrl::KRet));
+                    push(ev(n.children[0].get()));
+                } else {
+                    uw_ = Unwind{Unwind::Return, scalar_default(nullptr)};
+                    unwinding_ = true;
+                }
+                break;
+            case IrKind::VarDecl: {
+                if (!n.children.empty() && n.children[0]) {
+                    Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
+                    push(std::move(bind));
+                    push(ev(n.children[0].get()));
+                } else {
+                    Value val = default_value(n.var_ref ? n.var_ref->type : nullptr);
+                    if (n.var_ref && n.var_ref->is_indeterminate)
+                        val.is_indeterminate = true;
+                    envs_.back().vars[n.var_ref] = std::move(val);
+                }
+                break;
+            }
+            case IrKind::If: {
+                Ctrl br = mk(Ctrl::KIfBranch);
+                br.node = n.children[1].get();
+                br.aux = (n.children.size() >= 3) ? n.children[2].get() : nullptr;
+                push(std::move(br));
+                push(ev(n.children[0].get()));
+                break;
+            }
+            case IrKind::While:
+                push(mk_node(Ctrl::FLoop, &n));
+                push(mk_node(Ctrl::KLoopHead, &n));
+                break;
+            case IrKind::For:
+                push(mk_node(Ctrl::FLoop, &n));
+                push(mk_node(Ctrl::KLoopHead, &n));
+                if (n.children[0]) push(xs(n.children[0].get()));   // init
+                break;
+            case IrKind::Break:    uw_ = Unwind{Unwind::Break, {}, {}}; unwinding_ = true; break;
+            case IrKind::Continue: uw_ = Unwind{Unwind::Continue, {}, {}}; unwinding_ = true; break;
+            case IrKind::Goto:
+                uw_ = Unwind{Unwind::Goto, {}, n.label_name, nullptr};
+                unwinding_ = true;
+                break;
+            case IrKind::Label:
+                if (!n.children.empty() && n.children[0])
+                    push(xs(n.children[0].get()));
+                break;
+            case IrKind::Throw:
+                if (n.children.empty() || !n.children[0]) {
+                    if (active_exceptions_.empty())
+                        boom("`throw;` outside an active exception handler");
+                    const auto& a = active_exceptions_.back();
+                    uw_ = Unwind{Unwind::Throw, a.value, {}, a.type};
+                    unwinding_ = true;
+                } else {
+                    Ctrl k = mk(Ctrl::KThrow); k.type = n.children[0]->type;
+                    push(std::move(k));
+                    push(ev(n.children[0].get()));
+                }
+                break;
+            case IrKind::Try:
+                push(mk_node(Ctrl::FTry, &n));
+                push(xs(n.children[0].get()));
+                break;
+            case IrKind::Catch:
+                break;   // dispatched from FTry during unwind
+            case IrKind::ContractCheck: {
+                const int sem = module_ ? module_->contracts_semantic : 2;
+                if (sem == 0 || n.children.empty() || !n.children[0]) break;
+                // FContract catches an Unwind::Throw from the predicate so
+                // we can dispatch the "predicate threw" path (det_tag=2).
+                push(mk_node(Ctrl::FContract, &n));
+                Ctrl k = mk(Ctrl::KContract); k.node = &n;
+                push(std::move(k)); push(ev(n.children[0].get()));
+                break;
+            }
+            default:
+                boom(std::string("statement kind not yet supported: ")
+                     + ir_kind_name(n.kind));
+        }
+    }
+
+    // ---- rvalue descent (reified) ----
+    void eval_rv(const IrNode& n) {
+        switch (n.kind) {
+            case IrKind::IntConst:   reg_.type = n.type; reg_.payload = n.int_value; return;
+            case IrKind::BoolConst:  reg_.type = n.type; reg_.payload = n.bool_value; return;
+            case IrKind::FloatConst: reg_.type = n.type; reg_.payload = n.float_value; return;
+            case IrKind::NullPtrConst:
+                reg_.type = n.type; reg_.payload = static_cast<Value*>(nullptr); return;
+            case IrKind::VarRef: {
+                Value* slot = var_slot(n.var_ref);
+                if (n.var_ref && n.var_ref->type
+                    && n.var_ref->type->kind == TypeKind::Reference) {
+                    auto* tgt = std::get_if<Value*>(&slot->payload);
+                    if (tgt && *tgt) { reg_ = **tgt; return; }
+                }
+                reg_ = *slot; return;
+            }
+            case IrKind::GlobalRef: reg_ = *global_slot(n.global_ref); return;
+            case IrKind::FieldAccess:
+            case IrKind::Subscript:
+            case IrKind::Materialize: {
+                Ctrl k = mk(Ctrl::KReadPlace); k.node = &n;
+                push(std::move(k)); push(evp(&n)); return;
+            }
+            case IrKind::LValueToRValue: {
+                Ctrl k = mk(Ctrl::KLToR); k.node = n.children[0].get();
+                push(std::move(k));
+                push(evp(n.children[0].get()));
+                return;
+            }
+            case IrKind::Convert: {
+                Ctrl k = mk(Ctrl::KConvert); k.type = n.type;
+                k.flag = (n.int_value == 1);
+                push(std::move(k));
+                push(ev(n.children[0].get()));
+                return;
+            }
+            case IrKind::BinaryOp: {
+                if (n.bin_op == BinOp::LogicalAnd || n.bin_op == BinOp::LogicalOr) {
+                    Ctrl k = mk(n.bin_op == BinOp::LogicalAnd ? Ctrl::KAndRhs
+                                                              : Ctrl::KOrRhs);
+                    k.node = n.children[1].get(); k.type = n.type;
+                    push(std::move(k));
+                    push(ev(n.children[0].get()));
+                    return;
+                }
+                Ctrl k = mk(Ctrl::KBinRhs); k.binop = n.bin_op;
+                k.type = n.type; k.node = n.children[1].get();
+                push(std::move(k));
+                push(ev(n.children[0].get()));
+                return;
+            }
+            case IrKind::UnaryOp: {
+                switch (n.un_op) {
+                    case UnOp::Neg: case UnOp::BitNot: case UnOp::LogicalNot: {
+                        Ctrl k = mk(Ctrl::KUnaryVal); k.unop = n.un_op; k.type = n.type;
+                        push(std::move(k));
+                        push(ev(n.children[0].get()));
+                        return;
+                    }
+                    case UnOp::PreInc: case UnOp::PreDec:
+                    case UnOp::PostInc: case UnOp::PostDec: {
+                        Ctrl k = mk(Ctrl::KIncDec); k.unop = n.un_op; k.type = n.type;
+                        push(std::move(k));
+                        push(evp(n.children[0].get()));
+                        return;
+                    }
+                    case UnOp::AddrOf: {
+                        Ctrl k = mk(Ctrl::KAddrOf); k.type = n.type;
+                        push(std::move(k));
+                        push(evp(n.children[0].get()));
+                        return;
+                    }
+                    case UnOp::Deref: {
+                        Ctrl k = mk(Ctrl::KDeref); k.type = n.type;
+                        push(std::move(k));
+                        push(ev(n.children[0].get()));
+                        return;
+                    }
+                    default:
+                        boom("unary op not yet supported in cps slice 1");
+                }
+            }
+            case IrKind::Assign: {
+                // Eval dest place → (KAssignDest captures it) → eval rhs →
+                // (KAssignStore writes). `node` carries the rhs.
+                Ctrl dest = mk(Ctrl::KAssignDest);
+                dest.node = n.children[1].get();
+                push(std::move(dest));
+                push(evp(n.children[0].get()));
+                return;
+            }
+            case IrKind::Ternary: {
+                Ctrl k = mk(Ctrl::KTernary);
+                k.node = n.children[1].get(); k.aux = n.children[2].get();
+                push(std::move(k));
+                push(ev(n.children[0].get()));
+                return;
+            }
+            case IrKind::Construct: {
+                if (construct_arg_count(n) == 0) {
+                    std::vector<Value> none;
+                    construct_enter(n, none);
+                    return;
+                }
+                Ctrl k = mk(Ctrl::KConstructArg); k.node = &n; k.idx = 0;
+                push(std::move(k));
+                push(ev(construct_arg(n, 0)));
+                return;
+            }
+            case IrKind::New: {
+                if (!n.type || n.type->kind != TypeKind::Pointer
+                    || !n.type->pointee) boom("new: missing pointee type");
+                const int mode = static_cast<int>(n.int_value);
+                if (mode == 4) {   // placement
+                    Ctrl k = mk(Ctrl::KNewPlace); k.node = &n;
+                    push(std::move(k)); push(ev(n.children[0].get()));
+                    return;
+                }
+                if (mode == 3) {   // class-with-ctor
+                    Value* base = alloc_block(n.type->pointee, 1);
+                    start_new_ctor(n, base, base, 0);
+                    return;
+                }
+                if (mode == 2) {   // scalar-with-init `new T(v)`
+                    Ctrl k = mk(Ctrl::KNewAlloc); k.node = &n; k.idx = 2;
+                    push(std::move(k)); push(ev(n.children[0].get()));
+                    return;
+                }
+                // mode 0/1: array iff a count child is present (matches
+                // tree-interp — array-ness is "has count child", not a
+                // specific int_value), else scalar default-init.
+                if (!n.children.empty() && n.children[0]) {
+                    Ctrl k = mk(Ctrl::KNewAlloc); k.node = &n; k.idx = 1;
+                    push(std::move(k)); push(ev(n.children[0].get()));
+                    return;
+                }
+                Value* base = alloc_block(n.type->pointee, 1);
+                reg_ = ptr_val(n.type, base);
+                return;
+            }
+            case IrKind::Delete: {
+                Ctrl k = mk(Ctrl::KDelete); k.type = n.type;
+                k.flag = (n.int_value == 1);
+                push(std::move(k)); push(ev(n.children[0].get()));
+                return;
+            }
+            case IrKind::StringConst: reg_ = eval_string_const(n); return;
+            case IrKind::FuncAddr:
+                if (!n.callee) boom("FuncAddr with null callee");
+                reg_.type = n.type; reg_.payload = n.callee; return;
+            case IrKind::VirtualCall: {
+                if (!n.callee) boom("virtual-call with null static callee");
+                if (n.children.empty()) boom("virtual-call missing this");
+                Ctrl k = mk(Ctrl::KVCallThis); k.node = &n;
+                push(std::move(k)); push(ev(n.children[0].get()));
+                return;
+            }
+            case IrKind::ExprBlock: {
+                if (n.children.empty()) boom("ExprBlock empty");
+                push(ev(n.children.back().get()));
+                for (std::size_t i = n.children.size() - 1; i > 0; ) {
+                    --i;
+                    if (n.children[i]) push(xs(n.children[i].get()));
+                }
+                return;
+            }
+            case IrKind::Call: {
+                if (n.callee == nullptr) {
+                    Ctrl k = mk(Ctrl::KCallTarget); k.node = &n;
+                    push(std::move(k)); push(ev(n.children[0].get()));
+                    return;
+                }
+                start_call(n, n.callee, {});
+                return;
+            }
+            default:
+                boom(std::string("expression kind not yet supported: ")
+                     + ir_kind_name(n.kind));
+        }
+    }
+
+    void eval_place(const IrNode& n) {
+        switch (n.kind) {
+            case IrKind::VarRef: {
+                Value* slot = var_slot(n.var_ref);
+                if (n.var_ref && n.var_ref->type
+                    && n.var_ref->type->kind == TypeKind::Reference) {
+                    auto* tgt = std::get_if<Value*>(&slot->payload);
+                    if (!tgt || !*tgt) boom("use of uninitialised reference");
+                    reg_place_.slot = *tgt; return;
+                }
+                reg_place_.slot = slot; return;
+            }
+            case IrKind::GlobalRef:
+                reg_place_.slot = global_slot(n.global_ref); return;
+            case IrKind::FieldAccess: {
+                Ctrl k = mk(Ctrl::KFieldBase); k.node = &n;
+                push(std::move(k)); push(evp(n.children[0].get())); return;
+            }
+            case IrKind::Subscript: {
+                Ctrl k = mk(Ctrl::KSubIndex); k.node = &n;
+                push(std::move(k)); push(ev(n.children[1].get())); return;
+            }
+            case IrKind::Materialize: {
+                if (!n.var_ref) boom("materialize without temp slot");
+                Ctrl k = mk(Ctrl::KMaterialize); k.node = &n;
+                push(std::move(k)); push(ev(n.children[0].get())); return;
+            }
+            case IrKind::UnaryOp:
+                if (n.un_op == UnOp::Deref) {
+                    Ctrl k = mk(Ctrl::KDerefPlace);
+                    push(std::move(k)); push(ev(n.children[0].get())); return;
+                }
+                boom("lvalue unary op not supported in cps");
+            case IrKind::Call:
+            case IrKind::VirtualCall: {
+                // A call returning `T&` yields a `Value*` — usable as lvalue.
+                if (!n.type || n.type->kind != TypeKind::Reference)
+                    boom("non-reference call used as lvalue");
+                Ctrl k = mk(Ctrl::KCallPlace);
+                push(std::move(k)); push(ev(&n));
+                return;
+            }
+            case IrKind::ExprBlock: {
+                if (n.children.empty()) boom("ExprBlock empty (lvalue)");
+                push(evp(n.children.back().get()));
+                for (std::size_t i = n.children.size() - 1; i > 0; ) {
+                    --i;
+                    if (n.children[i]) push(xs(n.children[i].get()));
+                }
+                return;
+            }
+            default:
+                boom(std::string("lvalue kind not yet supported: ")
+                     + ir_kind_name(n.kind));
+        }
+    }
+};
+
+}  // namespace
+
+void CpsInterpBackend::compile_module(const Module& m) { module_ = &m; }
+
+Value CpsInterpBackend::evaluate(const Function& fn,
+                                 const std::vector<Value>& args) {
+    Machine machine(module_, symbols_);
+    return machine.run_entry(fn, args);
+}
+
+Value CpsInterpBackend::evaluate_expr(const IrNode&) {
+    throw std::runtime_error("cps-interp: evaluate_expr not yet supported");
+}
+
+std::optional<std::string>
+CpsInterpBackend::evaluate_to_string(const IrNode&) {
+    return std::nullopt;
+}
+
+}  // namespace ir

@@ -179,7 +179,9 @@ Single backend entry point already exists → two backends can coexist.
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Design + this doc; audit eval recursion points → enumerate `Kont` variants; `Machine`/`Frame`/`Kont` interfaces | ✅ |
-| 1 | CEK core + full language coverage — parity on the entire `--execute` corpus | ✅ **402/402 MATCH, DIFF 0** |
+| 1 | CEK core + full language coverage (expression trampoline; statements/calls/throw still on host stack) — parity | ✅ **402/402 MATCH, DIFF 0** (`stack` backend) |
+| 2 | Classes / vtables / ctors / Place (lvalue) konts — reified on the explicit stack | ✅ **402/402 MATCH, DIFF 0** (`cps` backend) |
+| 3 | **Explicit exception unwinding** (§4.1) — Throw/Try as `Unwind` mode, cleanup-during-unwind via `KResumeUnwind`, FTry/catch_matches/by-value slice — parity | ✅ **402/402 MATCH, DIFF 0** (`cps` backend) |
 
 **Phase 1 — first slice (landed):** shared leaf-ops extracted to
 [`interp_ops`](../src/backends/interp_ops.h) (`to_bool`/`to_int`/
@@ -261,13 +263,43 @@ oracle across the entire `--execute` corpus; default suite still 940/0.
 Phase 1 is **done**: the explicit-stack backend (expression trampoline +
 recursive statements + host-exception unwinding + re-entrant calls) is a
 drop-in, behaviourally-identical alternative to tree-interp, selected via
-`CPPLET_BACKEND=stack`. Next: Phase 2/3 proper — reify STATEMENTS and the
-exception UNWIND onto the explicit stack (today they ride host C++
-recursion / host exceptions), which is the prerequisite for cross-call
-suspension and the cooperative scheduler (§4–5). Only after that does
-thread simulation become possible.
-| 2 | Classes / vtables / ctors / Place (lvalue) model — parity | 🟡 mostly covered (single-inheritance + polymorphic fields; vbase diamond open) |
-| 3 | **Explicit exception unwinding** (§4.1) — parity on try/catch/RAII | 🟡 host-exception parity landed; explicit CEK unwinding still TODO |
+`CPPLET_BACKEND=stack`.
+
+**Phase 2/3 — fully reified CEK machine (landed):** new
+[`cps_interp`](../src/backends/cps_interp/) backend selectable via
+`CPPLET_BACKEND=cps`. Single unified control stack (continuations + frame
+markers Activation/Scope/Loop/Try/Contract); per-thread state (env stack,
+ctrl, reg, mode, coro frames, active exceptions) is heap-resident, with a
+Process-shared `Shared` struct for globals/heap/string-pool (the §3
+partition). **Calls are reified** — `enter_function` pushes an
+ActivationFrame + the body's ExecStmt, the caller's continuation sits
+below; on return the activation pops and the caller naturally consumes
+`reg`. **All abnormal completion is one `Unwind` mode** (Return / Break /
+Continue / Goto / Throw) that pops control entries until the matching
+frame: ScopeFrames run their cleanup via `KResumeUnwind` (cleanup-during-
+unwind, §4.1's hard part), Loop frames re-arm on Continue, Try frames
+match handlers via `catch_matches` with by-value slicing through
+`find_subobject_path`, Goto resumes at the labelled child of its Scope,
+Activation pops env (and terminates on a noexcept-violation). Hot
+constructs reified: `Construct` (ctor-init via the activation mechanism
+with `KConstructFinish` yielding the temp), `New` (5 heap modes incl.
+placement, with `KNew*` collecting args + the activation), `VirtualCall`
+(vtable + `KVCallThis`), indirect calls via `KCallTarget`, polymorphic
+`FieldAccess` translation, `ExprBlock`, `ContractCheck` with `FContract`
+guard catching predicate throws (det_tag=2 path), `__cpplet_*` intrinsics
+(coroutine + I/O + terminate), `coro_resume` with the standard
+`promise.unhandled_exception()` catch via `run_entry_uncaught`. **Status:
+402/402 MATCH, DIFF 0, UNSUP 0, HANG 0, ERR 0** — full parity with
+tree-interp across the entire `--execute` corpus, with **nothing on the
+host C++ stack** (statements, calls, exceptions all on the explicit CEK
+stack). Default unit suite still 940/0. Selected via
+`CPPLET_BACKEND=cps`; cps is slightly slower than `stack` (more bookkeep
+per step — use `CAP=20` or higher on the differential harness).
+
+This unblocks the actual goal: **the entire machine is suspendable**.
+Cross-call suspension is now a matter of returning from the trampoline's
+step loop with the (envs, ctrl, reg, mode, shared) tuple intact — that
+is the next phase.
 | 4 | Coroutines run unchanged on new backend; full-suite parity → **flip default** | ❌ |
 | 5 | Suspend protocol + cooperative scheduler + virtual clock + deadlock detection | ❌ |
 | 6 | Intrinsics: `thread`/`mutex`/`cv`/`this_thread`/atomics (SC) + `<thread>`/`<mutex>`/`<atomic>` std headers | ❌ |
