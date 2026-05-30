@@ -94,6 +94,7 @@ struct ComposerRules {
     RulePtr access_spec;
     RulePtr operator_name;
     RulePtr elaborated_type_spec;
+    RulePtr pack_expansion;
 };
 
 const ComposerRules& composer_rules() {
@@ -111,6 +112,7 @@ const ComposerRules& composer_rules() {
         make_access_spec_rule(),
         make_operator_name_rule(),
         make_elaborated_type_spec_rule(),
+        make_pack_expansion_rule(),
     };
     return r;
 }
@@ -195,6 +197,13 @@ void compose_types_at_scope(Node& parent) {
         cr.template_disambiguator.get(),
         cr.typename_prefix.get(),
         cr.qualified_name.get(),
+        // CB-183.b — pack-expansion BEFORE template-id-typed so
+        // `Base<Args...>` inside a class body folds during compose.
+        // Without it, `Args ...` stays as separate siblings,
+        // template-id-typed bails on the `...` TokenPunct, and
+        // pointer-type misses its chance to claim
+        // `Base<Args...>* p_;` as a member-pointer var-decl.
+        cr.pack_expansion.get(),
         cr.template_id_typed.get(),
         cr.member_pointer_type.get(),
         cr.pointer_type.get(),

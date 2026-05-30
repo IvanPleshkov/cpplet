@@ -81,7 +81,10 @@ public:
         return k == NodeKind::NameRef || k == NodeKind::QualifiedName;
     }
     bool accepts_second_kind(NodeKind k) const override {
-        return k == NodeKind::ParenGroup;
+        // ParenExpr: `Cls(nullptr_t)` where paren-expr folded
+        // `(nullptr_t)` before ctor-def could see the
+        // (NameRef)-as-type shape. is_func_param_paren accepts.
+        return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr;
     }
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::ClassBody

@@ -72,7 +72,15 @@ public:
         const Node* head_name = peek(p, i, -(back + 1));
         if (!head_name || (head_name->kind != NodeKind::NameRef
                             && head_name->kind != NodeKind::QualifiedName)) return {};
-        if (!head_pg || head_pg->kind != NodeKind::ParenGroup) return {};
+        // CB-183.b — accept ParenExpr too: `Cls(nullptr_t) :
+        // p_(nullptr) {}` had its `(nullptr_t)` folded by paren-expr
+        // before ctor-def fired, so the ctor-head is now
+        // `NameRef + ParenExpr` instead of `NameRef + ParenGroup`.
+        // is_func_param_paren / take_param_list_from already accept
+        // the same ParenExpr shape downstream.
+        if (!head_pg
+            || (head_pg->kind != NodeKind::ParenGroup
+                 && head_pg->kind != NodeKind::ParenExpr)) return {};
 
         const Node* colon = peek(p, i);
         if (!is_punct(colon, PunctuatorId::Colon)) return {};

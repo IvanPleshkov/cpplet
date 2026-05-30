@@ -2036,6 +2036,50 @@ sit on deeper gaps:
     forwarding-pack) doesn't pick the matching member-template
     ctor.
 
+## CB-183.b — Parser gaps for class-body shapes used by `std::function` ✅ RESOLVED 2026-05-30
+
+Three parser-side issues blocked `std::function<R(Args...)>`'s
+member layout from forming. With all three lifted, the
+type-erased base + closure-class machinery laid down in
+`std/functional` now lowers all members cleanly; the remaining
+gap is template-instantiation-side (CB-183.c, below).
+
+**1. `Cls(nullptr_t)` ctor mis-folds.** `paren-expr` collapses
+`(nullptr_t)` to `ParenExpr(NameRef nullptr_t)` before
+`ctor-def` sees the `(NameRef)`-as-parameter shape; `ctor-def`'s
+`accepts_second_kind` only allowed `ParenGroup`. Fix in
+`src/parser/rule_helpers.h` (`is_func_param_paren` /
+`take_param_list_from`) + `src/parser/rules/ctor_def.cpp` +
+`src/parser/rules/mem_init_list.cpp`: also accept ParenExpr
+holding a single NameRef / QualifiedName as the parameter-list
+shape, since paren-expr's wrapping doesn't disambiguate
+type-vs-expression — the member-context already does.
+
+**2. `T<Args...>* p_;` field declaration mis-folds.** Inside
+`compose_types_at_scope`, `template-id-typed` ran BEFORE
+`pack-expansion`, so `Args ...` siblings stayed unfolded and
+`template-id-typed` bailed at the loose `...` TokenPunct. With
+no TemplateId formed, `pointer-type` never saw the
+`TemplateId + *` pair, and `binary-op` (main fixpoint, later)
+grabbed the `*` as multiplication. Fix in
+`src/parser/skeleton_compose.cpp`: register
+`pack-expansion` in the composer chain BEFORE
+`template-id-typed`. The variadic-class field-declarator path
+now folds end-to-end during compose, so `pointer-type` claims
+`Base<Args...>* p_;` as the field type.
+
+**Verified:** unit 948/948, std 713/715 (no regressions). The
+canonical `std::function<R(Args...)>` member layout —
+`function(nullptr_t)`, `function(const function&)`,
+`function(function&&)`, the `__fn_base<R, Args...>* p_` field,
+the dtor's `delete p_;` — all lower correctly. `function_basic`
+still fails because the templated `function(F)` ctor's
+mem-init body `new __fn_holder<R, F, Args...>(f)` ends with
+`Placeholder "new: type didn't lower"` — the nested-template
+`__fn_holder<...>` instance isn't materialised from inside the
+substituted templated-ctor body. That's a separate
+instantiation-scan gap (CB-183.c, deferred).
+
 ## CB-183 — Variadic `std::thread` ctor — pack-capture closure body not lowered
 
 Open. Discovered while extending `std::thread` to the spec's

@@ -654,7 +654,24 @@ inline int op_precedence(PunctuatorId p) {
 // child)? Used by func-def / func-decl / ctor-* / dtor-* to
 // distinguish a declarator from an expression-statement call.
 inline bool is_func_param_paren(const Node* pg) {
-    if (!pg || pg->kind != NodeKind::ParenGroup) return false;
+    if (!pg) return false;
+    // Single-unnamed-Type ParenGroup, or — when paren-expr already
+    // wrapped it — a ParenExpr containing a single NameRef /
+    // QualifiedName. The latter happens for `Cls(nullptr_t)` inside
+    // a class body where paren-expr fired before ctor-def could
+    // see the `(NameRef)` shape; the NameRef is unambiguously a
+    // type at parse time (the resolver hasn't pinned it yet, but
+    // the surrounding member-context guarantees the parameter
+    // interpretation). Accept both shapes so ctor-def / dtor-def /
+    // func-decl can claim the right form.
+    if (pg->kind == NodeKind::ParenExpr
+        && pg->children.size() == 1
+        && pg->children[0]
+        && (pg->children[0]->kind == NodeKind::NameRef
+             || pg->children[0]->kind == NodeKind::QualifiedName)) {
+        return true;
+    }
+    if (pg->kind != NodeKind::ParenGroup) return false;
     if (pg->children.empty()) return true;
     if (pg->children.size() == 1
         && pg->children[0]->kind == NodeKind::ParamList) return true;
@@ -680,6 +697,16 @@ inline NodePtr take_param_list_from(Node& pg_node) {
     auto& only = pg_node.children[0];
     if (only->kind == NodeKind::ParamList) return std::move(only);
     if (is_type_kind(only->kind)) {
+        auto pd = fresh(NodeKind::ParamDecl, *only, *only);
+        pd->children.push_back(std::move(only));
+        pl->children.push_back(std::move(pd));
+    } else if ((only->kind == NodeKind::NameRef
+                 || only->kind == NodeKind::QualifiedName)
+               && pg_node.kind == NodeKind::ParenExpr) {
+        // CB-183.a/b — ParenExpr-wrapped NameRef as a single-unnamed
+        // parameter (e.g. `Cls(nullptr_t)`). is_func_param_paren
+        // accepted this shape; synthesize a ParamDecl just like the
+        // type-kind branch above.
         auto pd = fresh(NodeKind::ParamDecl, *only, *only);
         pd->children.push_back(std::move(only));
         pl->children.push_back(std::move(pd));
