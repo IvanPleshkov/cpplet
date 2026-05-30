@@ -1,4 +1,5 @@
 #include "ir/lower_internal.h"
+#include <cstdio>
 
 // Class-typed initialisation helpers.
 //
@@ -903,6 +904,32 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
             : instantiate_on_demand(member, mapping, pack_mapping,
                                      st_, reg_, diag_);
         if (!inst_decl || !inst_decl->ast_node) return nullptr;
+        // CB-183.c — the freshly-substituted ctor body may carry
+        // nested explicit TemplateIds like `new __fn_holder<R, F,
+        // Args...>(f)` whose primaries weren't reached by the
+        // batch `instantiate_all` pass (R/F/Args were dependent
+        // then; F is bound now). Drain those nested requests
+        // inline so the `new` sees a real
+        // `__fn_holder<int, fn-ptr, int>` instance to back its
+        // lowering. Then IR-collect any class instance not yet
+        // mapped in `class_ast_to_ir_` so downstream `lower_type`
+        // resolves the matching ir::Class.
+        drain_pending_instances(st_, reg_, diag_);
+        std::vector<const Node*> new_class_trees;
+        for (const auto& entry : reg_.entries()) {
+            if (!entry || entry->pruned || !entry->tree) continue;
+            if (entry->tree->kind != NodeKind::ClassDecl) continue;
+            if (class_ast_to_ir_.count(entry->tree.get())) continue;
+            collect_classes(*entry->tree);
+            new_class_trees.push_back(entry->tree.get());
+        }
+        if (!new_class_trees.empty()) {
+            resolve_class_bases();
+            for (const Node* tree : new_class_trees) {
+                flatten_class_fields(*tree);
+                collect_functions(*tree);
+            }
+        }
         // The instance Function may not yet be in `fn_ast_to_ir_`
         // because the IR-collection pass ran before this on-demand
         // instantiation. Register it now as a method of `cls`.

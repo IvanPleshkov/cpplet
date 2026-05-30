@@ -132,6 +132,15 @@ void Lowerer::resolve_one_base(Class& cls, const Node& base_spec) {
 void Lowerer::flatten_class_fields(const Node& /*root*/) {
     for (const auto& cls : module_->classes) {
         if (!cls) continue;
+        // CB-183.c — idempotency guard: a class that already has
+        // its `nv_fields` populated has been flattened; running
+        // again would double the subobject slots. The on-demand
+        // class-collection path in `try_instantiate_ctor_template`
+        // re-invokes this function after adding a single new
+        // class so the new instance picks up its layout, but the
+        // existing entries must stay untouched.
+        if (!cls->nv_fields.empty() || !cls->fields.empty()
+            || !cls->virtual_subobjects.empty()) continue;
         // Step 1: compute the transitive virtual-subobject set.
         // Declaration-order DFS over the base graph; each Class*
         // recorded once (the most-derived class controls layout

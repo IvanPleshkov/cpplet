@@ -1,0 +1,44 @@
+// CB-183.c — nested explicit TemplateId in the substituted ctor body
+// of a templated member-ctor.
+//
+// The motivating shape is `std::function`'s type-erased ctor:
+//
+//   template<class F> function(F f) : p_(new __fn_holder<R, F, Args...>(f)) {}
+//
+// where `__fn_holder<R, F, Args...>` is itself a class template. Before
+// the fix, `try_instantiate_ctor_template` invoked
+// `instantiate_on_demand` for the ctor instance but the nested
+// `__fn_holder<int, fn-ptr, …>` reference in the substituted body
+// was never materialised — the batch `instantiate_all` pass had
+// already finished, and on-demand callers from the IR layer
+// didn't drain transitively. The `new __fn_holder<…>(f)` then
+// lowered to `Placeholder "new: type didn't lower"`.
+//
+// Fix: `drain_pending_instances` (called from
+// `try_instantiate_ctor_template`) walks the registry for any
+// unscanned fn-shape instance, scans the body for further
+// TemplateId requests, and materialises each. The IR side then
+// `collect_classes` + `flatten_class_fields` + `collect_functions`
+// for the new class instances so the `new` resolves.
+
+template<class T> struct Holder { T v; Holder(T x) : v(x) {} };
+
+template<class T> struct Outer {
+    Holder<T>* p;
+    template<class U>
+    Outer(U x) : p(new Holder<T>(static_cast<T>(x))) {}
+    ~Outer() { delete p; }
+};
+
+int main() {
+    Outer<int> o1(42);
+    if (o1.p->v != 42) return 1;
+
+    // Mixed types — the member-ctor takes U=double but the class is
+    // Outer<int>, so the nested `Holder<int>` instance must come
+    // from the drain pass.
+    Outer<int> o2(3.5);
+    if (o2.p->v != 3) return 2;
+
+    return 0;
+}

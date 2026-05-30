@@ -2080,6 +2080,78 @@ mem-init body `new __fn_holder<R, F, Args...>(f)` ends with
 substituted templated-ctor body. That's a separate
 instantiation-scan gap (CB-183.c, deferred).
 
+## CB-183.c — Nested TemplateId in substituted member-ctor body never materialised ✅ RESOLVED (partial) 2026-05-30
+
+Discovered while extending `std::function` after CB-183.b lifted the
+parser gaps. The canonical type-erased ctor
+
+```cpp
+template<class F> function(F f)
+    : p_(new __fn_holder<R, F, Args...>(f)) {}
+```
+
+instantiated for `function<int(int)>` + F=fn-ptr, but the
+`__fn_holder<int, fn-ptr, int>` nested TemplateId in the
+substituted body never produced an instance: the batch
+`instantiate_all` pass had already finished, and the on-demand
+caller from the IR layer (`try_instantiate_ctor_template`) didn't
+drain transitive references. The `new __fn_holder<…>(f)` lowered
+to `Placeholder "new: type didn't lower"`.
+
+**Repro:** `tests/unit/tree_interp/cb183c_nested_template_in_ctor_body.in`
+exercises a stripped-down shape:
+
+```cpp
+template<class T> struct Outer {
+    Holder<T>* p;
+    template<class U> Outer(U x) : p(new Holder<T>(static_cast<T>(x))) {}
+};
+Outer<int> o(3.5);   // → Placeholder "new: type didn't lower" pre-fix
+```
+
+**Fix.** Three coupled changes:
+
+1. `src/semantics/instantiate.h` / `instantiate.cpp` — add
+   `InstanceRegistry::set_root_ast` / `root_ast` so `instantiate_all`
+   can cache the root AST, and expose
+   `drain_pending_instances(SymbolTable&, InstanceRegistry&,
+   Diagnostics&, …)`. The new public helper scans every fn-shape
+   instance whose body hasn't yet been walked for nested explicit
+   TemplateIds, materialises each, and recurses into the new
+   instances' bodies. Fn-shape gate (`FuncDef` / `CtorDef` /
+   `DtorDef` variants) keeps the helper away from cached class
+   bodies that downstream passes haven't normalised — `std::queue<int>`
+   default-container shorthand regressed when class trees went
+   through this path.
+
+2. `src/ir/lower_class_init.cpp::try_instantiate_ctor_template` —
+   after `instantiate_on_demand` returns the new ctor instance,
+   call `drain_pending_instances` to flush nested-class requests
+   into the registry, then sweep `reg_.entries()` for any
+   `ClassDecl` not yet in `class_ast_to_ir_` and IR-collect it:
+   `collect_classes` + `flatten_class_fields` + `collect_functions`
+   per new class so the `new` expression in the body finds a real
+   `ir::Class` with fields and methods.
+
+3. `src/ir/lower_collect.cpp::flatten_class_fields` —
+   idempotency guard: skip classes whose `nv_fields` /
+   `virtual_subobjects` are already populated, so the re-run from
+   step 2 doesn't double-subobject existing classes.
+
+**Verified.** Unit suite 950/950 with `cb183c_nested_template_in_ctor_body.in`
+covering the simple-nested-ctor shape; std suite stays 713/715
+(no regressions). The `std::function<int(int)>` build path now
+lowers all members through to runtime — the `new __fn_holder<R, F,
+Args...>(f)` resolves; what remains for the canonical
+`function<R(Args...)>` path is **pack-aware substitution inside
+member-function bodies of nested class instances** (e.g.
+`Holder<R, F, Args...>::invoke(Args... args) { return f(args...); }`
+where `args...` doesn't expand to the per-element params after
+substitution). That's a separate gap — the new instance materialises
+but its method bodies' pack expansions still land as
+`Placeholder "unsupported expression kind"`. Tracking as CB-183.d
+when revisited.
+
 ## CB-183 — Variadic `std::thread` ctor — pack-capture closure body not lowered
 
 Open. Discovered while extending `std::thread` to the spec's

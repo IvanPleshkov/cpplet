@@ -1,0 +1,61 @@
+// CB-183.b — class-body shapes used by `std::function<R(Args...)>`
+// surface two parser gaps that prevented the type-erased base + pack
+// field-declarator from forming. Once lifted, the canonical layout
+// folds end-to-end:
+//
+//   1. `Cls(nullptr_t) : p_(nullptr) {}` — paren-expr collapsed
+//      `(nullptr_t)` before ctor-def could see the (NameRef)-as-type
+//      param shape. ctor-def + mem-init-list now accept a single-
+//      NameRef ParenExpr as a parameter list.
+//   2. `Base<Args...>* p_;` — pack-expansion ran AFTER template-id-
+//      typed in the compose chain, so `Args ...` stayed unfolded and
+//      pointer-type missed its chance to claim the field. Reordering
+//      pack-expansion before template-id-typed in compose fixed it.
+//
+// Both shapes drive `std::function<R(Args...)>`'s member layout
+// (the nullptr_t ctor, the `__fn_base<R, Args...>* p_` field). This
+// test exercises them in a tiny standalone class so any future
+// regression is obvious.
+
+using nullptr_t = decltype(nullptr);
+
+template<class R, class... Args> struct Base { int tag; };
+
+template<class> class Fn;
+template<class R, class... Args>
+class Fn<R(Args...)> {
+public:
+    Fn() noexcept : p_(nullptr) {}
+    Fn(nullptr_t) noexcept : p_(nullptr) {}
+    ~Fn() { delete p_; }
+
+    int probe() const { return p_ == nullptr ? 17 : 23; }
+
+    void bind(Base<R, Args...>* base) { p_ = base; }
+
+private:
+    Base<R, Args...>* p_;
+};
+
+int main() {
+    Fn<int(int)> f0;
+    if (f0.probe() != 17) return 1;
+
+    Base<int, int>* b = new Base<int, int>;
+    b->tag = 42;
+    Fn<int(int)> f2;
+    f2.bind(b);
+    if (f2.probe() != 23) return 2;
+
+    // Spell-check that the `Fn(nullptr_t)` ctor parses end-to-end.
+    // `Fn<int(int)>` carries the nullptr_t ctor as a real method —
+    // pre-CB-183.b the parser left it as loose siblings and the
+    // class only carried the default ctor. We can't directly call
+    // `Fn(nullptr)` yet (ctor picker still has gaps with NameRef-
+    // typed unnamed params), but we can confirm the class layout
+    // by ensuring the field write `bind` and the dtor's
+    // `delete p_` lower against a real `p_` slot — both fail when
+    // the field decl falls through to BinaryOp at parse time.
+
+    return 0;
+}

@@ -1,5 +1,7 @@
 #include "semantics/instantiate.h"
 
+#include <cstdio>
+
 #include "diagnostics/diagnostics.h"
 #include "semantics/canonical_name.h"
 #include "semantics/declaration.h"
@@ -2217,6 +2219,10 @@ int instantiate_all(SymbolTable& st,
                     Diagnostics& diagnostics,
                     Node& root,
                     int max_depth) {
+    // CB-183.c — cache root on the registry so on-demand callers
+    // can drain nested TemplateId requests without an explicit
+    // root parameter.
+    registry.set_root_ast(&root);
     std::unordered_map<std::string_view, const Node*> templates;
     collect_templates(root, templates);
     std::unordered_map<std::string_view, const Node*> alias_templates;
@@ -2295,6 +2301,55 @@ int instantiate_all(SymbolTable& st,
     }
 
     return created;
+}
+
+void drain_pending_instances(SymbolTable& st,
+                              InstanceRegistry& registry,
+                              Diagnostics& diagnostics,
+                              int depth,
+                              int max_depth) {
+    const Node* root_ast = registry.root_ast();
+    if (!root_ast) return;
+    std::unordered_map<std::string_view, const Node*> templates;
+    collect_templates(*root_ast, templates);
+    std::deque<Request> queue;
+    // Seed: every registered instance whose body still has
+    // unscanned nested TemplateIds. Restricted to fn-shape trees
+    // (FuncDef/CtorDef/DtorDef variants) so cached class bodies
+    // that downstream passes haven't normalised aren't re-walked
+    // (`std::queue<int>` default-container shorthand regressed
+    // when class trees went through this).
+    for (const auto& entry : registry.entries()) {
+        if (!entry || entry->pruned || entry->scan_done || !entry->tree) {
+            continue;
+        }
+        const NodeKind k = entry->tree->kind;
+        const bool is_fn_shape =
+            k == NodeKind::FuncDef
+            || k == NodeKind::FuncDecl
+            || k == NodeKind::CtorDef
+            || k == NodeKind::CtorDecl
+            || k == NodeKind::DtorDef
+            || k == NodeKind::DtorDecl;
+        if (!is_fn_shape) continue;
+        entry->scan_done = true;
+        scan_for_requests(*entry->tree, templates, depth + 1, queue, st);
+    }
+    while (!queue.empty()) {
+        Request req = std::move(queue.front());
+        queue.pop_front();
+        SubstitutionMap mapping;
+        SubstitutionPackMap pack_mapping;
+        if (!build_mapping(*req.template_decl, *req.template_id,
+                            mapping, pack_mapping, st)) continue;
+        Instance* sub = materialize_one(*req.template_decl, mapping,
+                                          pack_mapping, st, registry,
+                                          diagnostics, req.depth, max_depth);
+        if (!sub || sub->pruned) continue;
+        if (sub->scan_done) continue;
+        sub->scan_done = true;
+        scan_for_requests(*sub->tree, templates, req.depth + 1, queue, st);
+    }
 }
 
 Declaration* instantiate_on_demand(const Node& template_decl,

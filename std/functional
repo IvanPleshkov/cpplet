@@ -178,7 +178,7 @@ public:
     F f;
     __fn_holder(F fn) : f(fn) {}
     R invoke(Args... args) override { return f(args...); }
-    __fn_base<R, Args...>* clone() const override { return new __fn_holder(f); }
+    __fn_base<R, Args...>* clone() const override { return new __fn_holder<R, F, Args...>(f); }
 };
 
 template<class> class function;

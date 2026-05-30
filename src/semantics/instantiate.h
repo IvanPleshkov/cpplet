@@ -88,6 +88,14 @@ public:
         return entries_;
     }
 
+    // CB-183.c — Root AST pointer cache, populated by
+    // `instantiate_all` so on-demand `instantiate_on_demand` calls
+    // can collect templates without a separate root argument. Set
+    // every batch pass; nulled when the registry outlives one
+    // root (e.g. between TU parse / compile cycles).
+    void set_root_ast(const Node* root) { root_ast_ = root; }
+    const Node* root_ast() const { return root_ast_; }
+
 private:
     std::vector<std::unique_ptr<Instance>> entries_;
     std::unordered_map<std::string_view, Instance*> by_name_;
@@ -100,6 +108,7 @@ private:
         const Node*,
         std::unordered_map<std::string_view, Instance*>>
         by_template_decl_;
+    const Node* root_ast_ = nullptr;
 };
 
 // True when `arg` is a template-argument node that `build_mapping`
@@ -209,3 +218,26 @@ Declaration* instantiate_on_demand(
     Diagnostics& diagnostics,
     int depth = 1,
     int max_depth = 1024);
+
+// CB-183.c — Walk the registry for instances whose substituted bodies
+// reference further class / function templates that the batch
+// `instantiate_all` pass missed (because the missing references
+// only crystallised after a later on-demand instantiation —
+// `function(F) : p_(new __fn_holder<R, F, Args...>(f))` is the
+// motivating shape). Each newly-discovered TemplateId triggers a
+// fresh `materialize_one` whose body is itself scanned, so nested
+// chains drain transitively.
+//
+// `instantiate_all` populates the root-AST cache on `registry`;
+// callers MUST have run `instantiate_all` at least once before
+// invoking this — otherwise the function is a no-op.
+//
+// Opt-in: callers from the IR layer drive this after their own
+// on-demand call so the freshly-substituted ctor body's nested
+// TemplateIds (e.g. `__fn_holder<int, F, int>`) get their
+// matching class instances built before lowering walks the body.
+void drain_pending_instances(SymbolTable& st,
+                              InstanceRegistry& registry,
+                              Diagnostics& diagnostics,
+                              int depth = 1,
+                              int max_depth = 1024);
