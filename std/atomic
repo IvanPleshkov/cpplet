@@ -48,38 +48,83 @@ struct atomic {
     atomic& operator=(const atomic&) = delete;
     atomic& operator=(const atomic&) volatile = delete;
 
-    bool is_lock_free() const noexcept { throw 0; }
-    bool is_lock_free() const volatile noexcept { throw 0; }
-    void store(T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    void store(T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
-    T load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    T load(memory_order = memory_order_seq_cst) const volatile noexcept { throw 0; }
-    operator T() const noexcept { throw 0; }
-    operator T() const volatile noexcept { throw 0; }
-    T exchange(T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    T exchange(T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
+    // cpplet's cooperative scheduler switches threads only at sync
+    // intrinsics; every other operation is atomic by construction. SC is
+    // therefore the only memory order we have to model — the order
+    // arguments are accepted for source compatibility but ignored.
+    bool is_lock_free() const noexcept { return true; }
+    bool is_lock_free() const volatile noexcept { return true; }
+    void store(T desired, memory_order = memory_order_seq_cst) noexcept { value_ = desired; }
+    void store(T desired, memory_order = memory_order_seq_cst) volatile noexcept { value_ = desired; }
+    T load(memory_order = memory_order_seq_cst) const noexcept { return value_; }
+    T load(memory_order = memory_order_seq_cst) const volatile noexcept { return value_; }
+    operator T() const noexcept { return load(); }
+    operator T() const volatile noexcept { return load(); }
+    T exchange(T desired, memory_order = memory_order_seq_cst) noexcept {
+        T old = value_; value_ = desired; return old;
+    }
+    T exchange(T desired, memory_order = memory_order_seq_cst) volatile noexcept {
+        T old = value_; value_ = desired; return old;
+    }
     T operator=(T desired) noexcept { store(desired); return desired; }
     T operator=(T desired) volatile noexcept { store(desired); return desired; }
 
-    bool compare_exchange_weak(T&, T, memory_order, memory_order) noexcept { throw 0; }
-    bool compare_exchange_weak(T&, T, memory_order, memory_order) volatile noexcept { throw 0; }
-    bool compare_exchange_weak(T&, T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    bool compare_exchange_weak(T&, T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
-    bool compare_exchange_strong(T&, T, memory_order, memory_order) noexcept { throw 0; }
-    bool compare_exchange_strong(T&, T, memory_order, memory_order) volatile noexcept { throw 0; }
-    bool compare_exchange_strong(T&, T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    bool compare_exchange_strong(T&, T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
+    bool compare_exchange_weak(T& expected, T desired, memory_order, memory_order) noexcept {
+        return compare_exchange_strong(expected, desired);
+    }
+    bool compare_exchange_weak(T& expected, T desired, memory_order, memory_order) volatile noexcept {
+        return compare_exchange_strong(expected, desired);
+    }
+    bool compare_exchange_weak(T& expected, T desired, memory_order = memory_order_seq_cst) noexcept {
+        return compare_exchange_strong(expected, desired);
+    }
+    bool compare_exchange_weak(T& expected, T desired, memory_order = memory_order_seq_cst) volatile noexcept {
+        return compare_exchange_strong(expected, desired);
+    }
+    bool compare_exchange_strong(T& expected, T desired, memory_order, memory_order) noexcept {
+        return compare_exchange_strong(expected, desired);
+    }
+    bool compare_exchange_strong(T& expected, T desired, memory_order, memory_order) volatile noexcept {
+        return compare_exchange_strong(expected, desired);
+    }
+    bool compare_exchange_strong(T& expected, T desired, memory_order = memory_order_seq_cst) noexcept {
+        if (value_ == expected) { value_ = desired; return true; }
+        expected = value_; return false;
+    }
+    bool compare_exchange_strong(T& expected, T desired, memory_order = memory_order_seq_cst) volatile noexcept {
+        if (value_ == expected) { value_ = desired; return true; }
+        expected = value_; return false;
+    }
 
-    T fetch_add(T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    T fetch_add(T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
-    T fetch_sub(T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    T fetch_sub(T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
-    T fetch_and(T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    T fetch_and(T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
-    T fetch_or(T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    T fetch_or(T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
-    T fetch_xor(T, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    T fetch_xor(T, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
+    T fetch_add(T x, memory_order = memory_order_seq_cst) noexcept          { T old = value_; value_ = value_ + x; return old; }
+    T fetch_add(T x, memory_order = memory_order_seq_cst) volatile noexcept { T old = value_; value_ = value_ + x; return old; }
+    T fetch_sub(T x, memory_order = memory_order_seq_cst) noexcept          { T old = value_; value_ = value_ - x; return old; }
+    T fetch_sub(T x, memory_order = memory_order_seq_cst) volatile noexcept { T old = value_; value_ = value_ - x; return old; }
+    T fetch_and(T x, memory_order = memory_order_seq_cst) noexcept          { T old = value_; value_ = value_ & x; return old; }
+    T fetch_and(T x, memory_order = memory_order_seq_cst) volatile noexcept { T old = value_; value_ = value_ & x; return old; }
+    T fetch_or (T x, memory_order = memory_order_seq_cst) noexcept          { T old = value_; value_ = value_ | x; return old; }
+    T fetch_or (T x, memory_order = memory_order_seq_cst) volatile noexcept { T old = value_; value_ = value_ | x; return old; }
+    T fetch_xor(T x, memory_order = memory_order_seq_cst) noexcept          { T old = value_; value_ = value_ ^ x; return old; }
+    T fetch_xor(T x, memory_order = memory_order_seq_cst) volatile noexcept { T old = value_; value_ = value_ ^ x; return old; }
+    // Compound assign operators ([atomics.types.operations]/p27).
+    T operator++()    noexcept { return fetch_add(1) + 1; }
+    T operator++()    volatile noexcept { return fetch_add(1) + 1; }
+    T operator++(int) noexcept { return fetch_add(1); }
+    T operator++(int) volatile noexcept { return fetch_add(1); }
+    T operator--()    noexcept { return fetch_sub(1) - 1; }
+    T operator--()    volatile noexcept { return fetch_sub(1) - 1; }
+    T operator--(int) noexcept { return fetch_sub(1); }
+    T operator--(int) volatile noexcept { return fetch_sub(1); }
+    T operator+=(T x) noexcept { return fetch_add(x) + x; }
+    T operator+=(T x) volatile noexcept { return fetch_add(x) + x; }
+    T operator-=(T x) noexcept { return fetch_sub(x) - x; }
+    T operator-=(T x) volatile noexcept { return fetch_sub(x) - x; }
+    T operator&=(T x) noexcept { return fetch_and(x) & x; }
+    T operator&=(T x) volatile noexcept { return fetch_and(x) & x; }
+    T operator|=(T x) noexcept { return fetch_or (x) | x; }
+    T operator|=(T x) volatile noexcept { return fetch_or (x) | x; }
+    T operator^=(T x) noexcept { return fetch_xor(x) ^ x; }
+    T operator^=(T x) volatile noexcept { return fetch_xor(x) ^ x; }
 #ifdef CPPLET26
     // https://en.cppreference.com/w/cpp/atomic/atomic/fetch_max (P0493)
     T fetch_max(T, memory_order = memory_order_seq_cst) noexcept { throw 0; }

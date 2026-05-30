@@ -245,7 +245,8 @@ public:
         // interpretation.
         if (slots.size() == 1 && slots[0].name == kNoName
             && p.children[slots[0].type]->kind != NodeKind::ParamDecl
-            && !p.is_pack) {
+            && !p.is_pack
+            && slots[0].init == kNoInit) {
             // The cast/parenthesised-type ambiguity (`(int)x`) only
             // bites when the surrounding context could be either an
             // expression or a declarator. ParenGroup formation
@@ -253,6 +254,12 @@ public:
             // function-declarator left-context — in that case the
             // single-unnamed-param interpretation is correct and
             // must not be refused. CB-104.
+            //
+            // A default-init (`int = 5`) also disambiguates — C-style
+            // casts never carry `= expr`, so the presence of an init
+            // expression unambiguously marks this as a param list. Per
+            // [dcl.fct.default] the parameter may be unnamed; many std
+            // headers exploit this for tag-type/memory-order knobs.
             return {};
         }
         // Mirror CB-104's PackExpansion-as-type-slot rescue: when

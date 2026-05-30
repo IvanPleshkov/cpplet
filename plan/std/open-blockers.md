@@ -1716,3 +1716,62 @@ ctor param** combination fails.
 None on the std side — this is a compiler regression in the
 forwarding-ref → const-ref binding lower path. Reverting that
 lowering change restores all 63 tests.
+
+## CB-176 — Parser: unnamed param with default refused (single-slot ambiguity guard) ✅ RESOLVED 2026-05-31
+
+`param-list`'s single-slot guard refused `(Type = init)` as a param
+list to avoid mis-classifying C-style casts `(int)x`. But casts
+never carry `= expr`, so the presence of a default initializer
+unambiguously marks the ParenGroup as a function-declarator. Without
+this the std headers' `void store(T, memory_order = memory_order_seq_cst);`
+shape lowered to a Placeholder ("call target unresolved" / "method
+not found").
+
+**Repro (pre-fix):**
+```cpp
+struct A { int v; int load(int = 0) const { return v; } };
+int main() { A a; a.v = 7; return a.load(); }     // → Placeholder
+```
+
+**Fix:** in `src/parser/rules/param_list.cpp`, the single-unnamed-slot
+refusal now skips when `slots[0].init != kNoInit`. Verified suite
+940/940 stays green; the std/atomic header's unnamed-default ops
+(`store`/`load`/CAS/`fetch_*`) all parse and dispatch correctly.
+
+## CB-177 — Template class `operator=(T)` vs deleted `operator=(const A&)` — wrong overload picked
+
+Discovered while bringing up `std::atomic<T>` (Phase 7). For a class
+template with both the canonical deleted copy-assignment and a value
+operator=, the lowerer picks the deleted `(const A&)` overload and
+materialises the rhs as an `A<T>` — even when **no converting ctor
+exists**, which means the deleted overload isn't actually viable.
+Non-template classes with the same shape resolve correctly.
+
+**Repro:**
+```cpp
+template<class T>
+struct A {
+    T v;
+    A() noexcept : v(0) {}
+    A(const A&) = delete;
+    A& operator=(const A&) = delete;        // ← lowerer picks this
+    T operator=(T x) noexcept { v = x; return x; }
+};
+int main() {
+    A<int> a;
+    a = 100;                                // → "function 'operator=' has no body"
+    return a.v;
+}
+```
+
+IR shows `(Call operator= (AddrOf a) (AddrOf (Materialize (IntConst 100))))`
+— a Materialize(int → A<int>) with no converting ctor exists. The
+viability check skips template-instance methods.
+
+**Impact:** blocks `std::atomic`, `std::unique_ptr`, any std type with
+the explicit `= delete` copy-assignment + value/move-assignment pair.
+
+**Workaround:** none that's spec-faithful. Removing the `= delete`
+deviates from the standard's observable API (`is_copy_assignable_v`
+etc.). Fix the resolver: template-instance methods need the same
+viability ranking as non-template ones.
