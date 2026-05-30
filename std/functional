@@ -160,30 +160,78 @@ public:
 // template fns that call a function-typed param via `f(args...)`
 // don't lower (CB-142). Stays stubbed until the picker handles
 // that combo.
+// Type-erased polymorphic invoker base: one partial spec per
+// signature. Concrete `__fn_holder<R, F, Args...>` derives from
+// `__fn_base<R, Args...>` and stores the captured callable; the
+// owning `function<R(Args...)>` keeps a `__fn_base<R, Args...>*` and
+// dispatches through `invoke()`.
+template<class R, class... Args>
+class __fn_base {
+public:
+    virtual ~__fn_base() {}
+    virtual R invoke(Args... args) = 0;
+    virtual __fn_base* clone() const = 0;
+};
+template<class R, class F, class... Args>
+class __fn_holder : public __fn_base<R, Args...> {
+public:
+    F f;
+    __fn_holder(F fn) : f(fn) {}
+    R invoke(Args... args) override { return f(args...); }
+    __fn_base<R, Args...>* clone() const override { return new __fn_holder(f); }
+};
+
 template<class> class function;
 template<class R, class... Args>
 class function<R(Args...)> {
 public:
     using result_type = R;
-    function() noexcept = default;
-    function(nullptr_t) noexcept {}
-    function(const function&) { throw 0; }
-    function(function&&) noexcept { throw 0; }
-    template<class F> function(F) { throw 0; }
-    ~function() { throw 0; }
+    function() noexcept : p_(nullptr) {}
+    function(nullptr_t) noexcept : p_(nullptr) {}
+    function(const function& o) : p_(o.p_ ? o.p_->clone() : nullptr) {}
+    function(function&& o) noexcept : p_(o.p_) { o.p_ = nullptr; }
+    template<class F> function(F f) : p_(new __fn_holder<R, F, Args...>(f)) {}
+    ~function() { delete p_; }
 
-    function& operator=(const function&) { throw 0; }
-    function& operator=(function&&) { throw 0; }
-    function& operator=(nullptr_t) noexcept { throw 0; }
-    template<class F> function& operator=(F&&) { throw 0; }
+    function& operator=(const function& o) {
+        if (this != &o) {
+            delete p_;
+            p_ = o.p_ ? o.p_->clone() : nullptr;
+        }
+        return *this;
+    }
+    function& operator=(function&& o) noexcept {
+        if (this != &o) {
+            delete p_;
+            p_ = o.p_;
+            o.p_ = nullptr;
+        }
+        return *this;
+    }
+    function& operator=(nullptr_t) noexcept {
+        delete p_;
+        p_ = nullptr;
+        return *this;
+    }
+    template<class F> function& operator=(F&& f) {
+        delete p_;
+        p_ = new __fn_holder<R, typename remove_reference<F>::type, Args...>(
+            static_cast<F&&>(f));
+        return *this;
+    }
     template<class F> function& operator=(reference_wrapper<F>) noexcept { throw 0; }
 
-    void swap(function&) noexcept { throw 0; }
-    explicit operator bool() const noexcept { throw 0; }
-    R operator()(Args...) const { throw 0; }
+    void swap(function& o) noexcept {
+        __fn_base<R, Args...>* t = p_; p_ = o.p_; o.p_ = t;
+    }
+    explicit operator bool() const noexcept { return p_ != nullptr; }
+    R operator()(Args... args) const { return p_->invoke(args...); }
     const type_info& target_type() const noexcept { throw 0; }
     template<class T> T* target() noexcept { throw 0; }
     template<class T> const T* target() const noexcept { throw 0; }
+
+private:
+    __fn_base<R, Args...>* p_;
 };
 
 template<class R, class... Args> function(R(*)(Args...)) -> function<R(Args...)>;

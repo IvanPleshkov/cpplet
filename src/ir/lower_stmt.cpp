@@ -1261,6 +1261,49 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             return block;
         }
     }
+    // CB-183.a — copy-init `T t = expr;` where `expr` is a NameRef
+    // resolving to a DIFFERENT-typed entity (function name, non-class
+    // variable, enumerator). Route through the ctor picker so a
+    // converting templated ctor like `function<R(Args...)>(F)` fires
+    // instead of stuffing the raw FuncAddr / int into the class
+    // slot. Restricted to non-class sources so the CB-126 same-class
+    // forwarding path (which uses copy/move semantics) keeps owning
+    // `T s = other_T;` shapes.
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::NameRef
+        && n.children[2]->resolved_decl) {
+        const Declaration* src = n.children[2]->resolved_decl;
+        const bool src_is_class_typed =
+            (src->kind == DeclKind::Variable
+             && src->ast_node
+             && !src->ast_node->children.empty()
+             && src->ast_node->children[0]
+             && src->ast_node->children[0]->kind == NodeKind::NameRef
+             && src->ast_node->children[0]->resolved_decl
+             && src->ast_node->children[0]->resolved_decl
+                  == v_ptr->type->class_def->ast_back->resolved_decl);
+        if (!src_is_class_typed
+            && (src->kind == DeclKind::Function
+                || src->kind == DeclKind::Variable
+                || src->kind == DeclKind::Enumerator)) {
+            Node args_holder;
+            args_holder.kind = NodeKind::ArgList;
+            args_holder.start_loc = n.start_loc;
+            args_holder.end_loc = n.end_loc;
+            args_holder.children.push_back(deep_copy(*n.children[2]));
+            if (auto block = build_class_ctor_call_block(n, v_ptr,
+                                                          args_holder)) {
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return block;
+            }
+        }
+    }
     auto out = make_node(IrKind::VarDecl, n);
     out->var_ref = v_ptr;
     if (n.children.size() >= 3 && n.children[2]) {

@@ -449,9 +449,17 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
     for (std::size_t i = 0; i < bound_head; ++i) {
         const Node* name_node = param_name(*params.children[i]);
         if (!name_node) {
-            // Unnamed param (`template<class A, class = void>`) —
-            // nothing to bind in the SubstitutionMap, but the arg
-            // still contributes to the canonical name. Skip.
+            // CB-183 — Unnamed primary param
+            // (`template<class> class function;`). Bind the arg
+            // under a synthetic per-position key so spell_canonical
+            // and synth_template_id can recover it when iterating
+            // the primary's params. Without this the canonical name
+            // collapses to `function<>` and every spec of a
+            // body-less primary instantiates as the same empty
+            // class.
+            std::string syn = "__cpplet_unnamed_t_";
+            syn += std::to_string(i);
+            out[st.intern(syn)] = args.children[i].get();
             continue;
         }
         if (name_node->kind != NodeKind::NameRef) return false;
@@ -792,6 +800,7 @@ bool spell_canonical(const Node& template_decl,
     out += '<';
     const Node& params = *template_decl.children[0];
     bool first = true;
+    std::size_t param_index = 0;
     for (const auto& p : params.children) {
         const Node* name_node = nullptr;
         const Node* unnamed_default = nullptr;
@@ -806,7 +815,26 @@ bool spell_canonical(const Node& template_decl,
         } else if (p->kind == NodeKind::TemplateNonTypeParam) {
             if (p->children.size() >= 2) name_node = p->children[1].get();
         }
-        if (!name_node && !unnamed_default) continue;
+        // CB-183 — Primary template with a NAMELESS parameter
+        // (`template<class> class function;`). build_mapping binds
+        // the arg under a synthetic per-position key
+        // `__cpplet_unnamed_t_<idx>` so we can recover it here. The
+        // canonical name then carries the actual arg ('function<int
+        // (int)>') instead of collapsing to `function<>` and
+        // colliding across instantiations / shadowing partial-spec
+        // matching.
+        if (!name_node && !unnamed_default) {
+            std::string syn = "__cpplet_unnamed_t_";
+            syn += std::to_string(param_index);
+            auto it = mapping.find(syn);
+            ++param_index;
+            if (it == mapping.end()) return false;
+            if (!first) out += ", ";
+            spell(*it->second, out);
+            first = false;
+            continue;
+        }
+        ++param_index;
         if (p->is_pack && name_node) {
             auto pit = pack_mapping.find(name_node->text);
             if (pit == pack_mapping.end()) continue;
@@ -918,6 +946,7 @@ NodePtr synth_template_id(const Node& template_decl,
     // in `mapping` to look up, but the canonical spelling still
     // needs the position filled.
     const Node& params = *template_decl.children[0];
+    std::size_t param_index = 0;
     for (const auto& p : params.children) {
         const Node* name_node = nullptr;
         const Node* unnamed_default = nullptr;
@@ -932,7 +961,20 @@ NodePtr synth_template_id(const Node& template_decl,
         } else if (p->kind == NodeKind::TemplateNonTypeParam) {
             if (p->children.size() >= 2) name_node = p->children[1].get();
         }
-        if (!name_node && !unnamed_default) continue;
+        // CB-183 — Unnamed primary param: recover the bound arg
+        // via the synthetic `__cpplet_unnamed_t_<idx>` key seeded
+        // by build_mapping. Mirrors spell_canonical's fallback so
+        // the slow path also produces the right TemplateArgList.
+        if (!name_node && !unnamed_default) {
+            std::string syn = "__cpplet_unnamed_t_";
+            syn += std::to_string(param_index);
+            auto it = mapping.find(syn);
+            ++param_index;
+            if (it == mapping.end()) continue;
+            args->children.push_back(deep_copy(*it->second));
+            continue;
+        }
+        ++param_index;
         if (p->is_pack && name_node) {
             auto pit = pack_mapping.find(name_node->text);
             if (pit == pack_mapping.end()) continue;  // empty pack

@@ -93,6 +93,19 @@ public:
                 continue;
             }
             if (!t || !is_type_kind(t->kind)) break;
+            // CB-183 — `PackExpansion(<expr>)` is an expression-pack
+            // (call-site arg expand `f(args...)` or
+            // `f(static_cast<Args&&>(args)...)`), NOT a parameter-pack
+            // type. Reject so the surrounding `(arg, arg_pack...)`
+            // ParenGroup keeps its call-arg interpretation. Without
+            // this filter the param-list rule mis-claimed bodies like
+            // `any(in_place_type<T>, static_cast<Args&&>(args)...)`
+            // as a ParamList(ParamDecl, ParamDecl pack).
+            if (t->kind == NodeKind::PackExpansion
+                && !t->children.empty() && t->children[0]) {
+                const NodeKind inner_k = t->children[0]->kind;
+                if (!is_type_kind(inner_k)) break;
+            }
             ParamSlot slot{j, kNoName, kNoInit, false, is_this};
             j += 1;
             // `Concept auto Name` (abbreviated function template) —

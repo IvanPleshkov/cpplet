@@ -2375,6 +2375,21 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             call_out.children.push_back(
                 bind_ref(std::move(lowered), ref_type, *a));
         } else {
+            // CB-183 / CB-175 — perfect-forwarding pack expansion
+            // emits `static_cast<T&&>(args_i)` which lowers to
+            // `AddrOf(VarRef args_i)` typed Reference(T). Used at a
+            // non-reference param position the raw AddrOf would pass
+            // a `Value*` payload (an address) where the callee
+            // expects the referent's value. Peel the AddrOf so the
+            // inner lvalue runs through `to_rvalue` normally.
+            if (lowered && lowered->type
+                && lowered->type->kind == TypeKind::Reference
+                && lowered->kind == IrKind::UnaryOp
+                && lowered->un_op == UnOp::AddrOf
+                && !lowered->children.empty()
+                && lowered->children[0]) {
+                lowered = std::move(lowered->children[0]);
+            }
             call_out.children.push_back(to_rvalue(std::move(lowered)));
         }
         ++i;

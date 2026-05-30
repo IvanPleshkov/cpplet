@@ -1984,6 +1984,58 @@ they still hold.
 **Verified:** unit suite 947/947 (`std_thread_lambda.in` added);
 std suite unchanged at 704/715. `std::thread t([]{ … })` end-to-end.
 
+## CB-183.a — Pack-expansion in instantiated body — forwarding `static_cast<Args&&>(args)...` ✅ RESOLVED 2026-05-30
+
+Three distinct gaps surfaced together. The pure-variadic
+`std::thread`'s canonical body shape unblocks them.
+
+**1. Call-site AddrOf passed to non-reference param.** `lower_call_args`
+emitted `AddrOf(VarRef args_i)` (typed `Reference(T)`) for
+`static_cast<T&&>(args_i)`, and when the target's param was
+non-reference the IR carried a `Value*` payload where the callee
+expected a referent's value. Fix in `src/ir/lower_call.cpp`: peel the
+AddrOf so `to_rvalue` reads through the inner lvalue. CB-175's
+forwarding-ref / const-ref-ctor regression sat on top of the same
+gap.
+
+**2. Parser misreads `f(arg, expr_pack...)` as a parameter list.**
+`f(in_place_type<T>, static_cast<Args&&>(args)...)` inside a return
+statement folded as `ParenGroup(ParamList(ParamDecl, ParamDecl pack))`
+because the second slot — a `PackExpansion(NamedCast)` — was
+type-kind by NodeKind alone. Fix in
+`src/parser/rules/param_list.cpp`: reject the slot when its
+`PackExpansion` wraps an expression-kind child (NamedCast / CallExpr
+/ etc.). Call-arg interpretation wins, the surrounding CallExpr
+folds, and the body lowers.
+
+**3. Canonical naming for unnamed primary `template<class> class fn;`.**
+`std::function`, `std::move_only_function`, `std::function_ref` all
+forward-declare with `template<class>` (no name). build_mapping
+couldn't bind anything (no name key), `spell_canonical` /
+`synth_template_id` skipped the slot, and `function<int(int)>`
+canonicalised to `function<>` — collapsing every instantiation into a
+single empty body that never matched the partial spec. Fix in
+`src/semantics/instantiate.cpp`: build_mapping binds unnamed slots
+under a synthetic `__cpplet_unnamed_t_<idx>` key; spell_canonical
+and synth_template_id recover the bound arg via the same key. The
+correct canonical name (`function<int(int)>`) now flows through, the
+partial spec matches, and the spec's body is what gets substituted.
+
+**Verified:** unit suite 948/948 (no regressions); std suite stays
+713/715. `static_cast<Args&&>(args)...` forwarding works end-to-end
+for non-class arg types; `function<int(int)>` / `function<int()>`
+correctly instantiate the partial spec's body. The two remaining
+std-suite failures (`any/any_cast`, `functional/function_basic`)
+sit on deeper gaps:
+  - `function::operator()` body is still `throw 0;` in
+    `std/functional` — type-erased dispatch (vtable + clone) needs
+    a real impl; runtime correctly invokes the operator now.
+  - `any_cast` instantiation of `make_any<T>` /
+    `emplace<T, Args...>` calls `any(in_place_type<T>, Args&&...)`
+    whose ctor template-arg deduction (mixed `in_place_type_t<T>` +
+    forwarding-pack) doesn't pick the matching member-template
+    ctor.
+
 ## CB-183 — Variadic `std::thread` ctor — pack-capture closure body not lowered
 
 Open. Discovered while extending `std::thread` to the spec's
