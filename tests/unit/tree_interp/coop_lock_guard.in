@@ -1,0 +1,29 @@
+// Phase 7 — RAII via `std::lock_guard<std::mutex>` releases the mutex on
+// scope exit, including early return. Both workers contend on the same
+// mutex around a yield-mid-section race window; the lock guard makes
+// each `++counter` indivisible cooperatively. Final value: 2 × 5 = 10.
+#include "mutex"
+
+extern "C" int  __cpplet_thread_spawn(void (*fn)(void*), void* arg);
+extern "C" void __cpplet_thread_join(int);
+extern "C" void __cpplet_thread_yield();
+
+std::mutex g_mtx;
+int g_counter = 0;
+
+void worker(void*) {
+    for (int i = 0; i < 5; ++i) {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        int v = g_counter;
+        __cpplet_thread_yield();
+        g_counter = v + 1;
+    }   // dtor unlocks
+}
+
+int main() {
+    int t1 = __cpplet_thread_spawn(worker, (void*)0);
+    int t2 = __cpplet_thread_spawn(worker, (void*)0);
+    __cpplet_thread_join(t1);
+    __cpplet_thread_join(t2);
+    return g_counter;
+}

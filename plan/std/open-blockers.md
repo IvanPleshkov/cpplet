@@ -1738,7 +1738,7 @@ refusal now skips when `slots[0].init != kNoInit`. Verified suite
 940/940 stays green; the std/atomic header's unnamed-default ops
 (`store`/`load`/CAS/`fetch_*`) all parse and dispatch correctly.
 
-## CB-177 — Template class `operator=(T)` vs deleted `operator=(const A&)` — wrong overload picked
+## CB-177 — Template class `operator=(T)` vs deleted `operator=(const A&)` — wrong overload picked ✅ RESOLVED 2026-05-31
 
 Discovered while bringing up `std::atomic<T>` (Phase 7). For a class
 template with both the canonical deleted copy-assignment and a value
@@ -1775,3 +1775,67 @@ the explicit `= delete` copy-assignment + value/move-assignment pair.
 deviates from the standard's observable API (`is_copy_assignable_v`
 etc.). Fix the resolver: template-instance methods need the same
 viability ranking as non-template ones.
+
+## CB-178 — Class-template instantiator drops methods with multiple unnamed params ✅ WORKAROUND (named params)
+
+Discovered while bringing up `std::atomic::compare_exchange_*` (Phase 7).
+For a class template whose method has two adjacent unnamed parameters
+(`bool f(T& e, T d, memory_order, memory_order)`), the instantiator
+emits a malformed instance: the parameters escape into class scope as
+loose `Decl Variable` entries and the method body becomes a bare
+`Scope Block` under the class — the method itself disappears.
+
+**Repro:**
+```cpp
+enum class O { x };
+template<class T>
+struct A {
+    T v;
+    bool f(T& e, T d, O, O) noexcept { return v == e; }
+};
+int main() {
+    A<int> a; a.v = 7; int e = 7;
+    return a.f(e, 100, O::x, O::x);   // → "method not found"
+}
+```
+`--dump-instance-symbols` on `A<int>` shows the two `O` params dumped
+loose at class scope; `f` is gone.
+
+**Workaround:** name the parameters (spec-faithful — the C++ standard
+names CES's mem-order params `success` / `failure`). Applied in
+`std/atomic` for all `compare_exchange_*` four-arg overloads.
+
+**Proper fix:** the class-template method instantiator needs to walk
+ParamDecls of the source method even when name slots are absent and
+preserve the method declaration shape.
+
+## CB-179 — Reference-typed field mem-init: rvalues the init expression instead of binding ✅ RESOLVED 2026-05-31
+
+Discovered while bringing up `std::lock_guard` (Phase 7 std/mutex). The
+ctor mem-init prologue (`lower_bodies.cpp`) routed every single-arg
+field init through `to_rvalue(lower_expr(init))` — fine for scalars
+and class fields, but **wrong for reference fields**: a reference's
+cell holds the referent's address (`Value*`), so the init must take
+the address of the init lvalue, not LValueToRValue it.
+
+**Repro (pre-fix):**
+```cpp
+struct M { int v; };
+struct G {
+    M& pm;
+    G(M& m) : pm(m) {}
+};
+int main() { M m; m.v = 42; G g(m); return g.pm.v; }   // → "use of uninitialised reference field"
+```
+
+**Fix:** in `build_ctor_mem_init_prologue` (`src/ir/lower_bodies.cpp`),
+when the target field's type is Reference, route the init through
+`bind_ref(lower_expr(init), field_type, init)` instead of
+`to_rvalue(...)`. Companion fix in `src/backends/cps_interp/cps_interp.cpp`
+KFieldBase: an UNBOUND reference field (null payload) on first write
+during mem-init now yields the slot itself so the assign can bind it
+— previously the auto-deref boomed before the init store could fire.
+
+Verified via `tests/unit/tree_interp/coop_lock_guard.in`: RAII unlock
+via `std::lock_guard` correctly releases the mutex on scope exit.
+

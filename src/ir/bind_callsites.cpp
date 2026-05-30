@@ -233,10 +233,47 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 }
             }
             if (recv_cls) {
+                // CB-177 — when several same-arity assignment operators
+                // are available on a class-template instance (the
+                // canonical pair `(const A&) = delete` + `(T)` from
+                // `std::atomic`, `std::unique_ptr`, …), `find_method`
+                // can't disambiguate by name+arity alone and a wrong
+                // pick lowers `a = rhs` as a Call into the deleted
+                // overload, materialising `rhs` as an `A` via a
+                // converting ctor that may not exist. Filter the
+                // candidate set by exact RHS type match first: a
+                // first-param type identical to the RHS needs no
+                // user-defined conversion and outranks the
+                // canonical-copy overload per [over.match.best].
+                NodePtr rhs_t_ast = infer_type(*n.children[1], st_,
+                                                 current_scope_);
+                TypePtr rhs_t = rhs_t_ast ? lower_type(*rhs_t_ast)
+                                          : TypePtr{};
+                if (rhs_t && rhs_t->kind == TypeKind::Reference)
+                    rhs_t = rhs_t->pointee;
+                if (rhs_t) {
+                    Function* exact = nullptr;
+                    bool exact_ambig = false;
+                    for (Function* m : recv_cls->methods) {
+                        if (!m || m->name != op_name
+                            || m->owning_class != recv_cls) continue;
+                        if (m->params.size() != 2) continue;
+                        const Variable* p = m->params[1].get();
+                        if (!p || !p->type) continue;
+                        TypePtr pt = p->type;
+                        if (pt->kind == TypeKind::Reference) pt = pt->pointee;
+                        if (pt == rhs_t) {
+                            if (exact) exact_ambig = true;
+                            else exact = m;
+                        }
+                    }
+                    if (exact && !exact_ambig) target = exact;
+                }
                 bool ambig = false;
-                target = find_method(recv_cls, op_name, ambig,
-                                      /*recv_is_const=*/false,
-                                      /*call_arg_count=*/1);
+                if (!target)
+                    target = find_method(recv_cls, op_name, ambig,
+                                          /*recv_is_const=*/false,
+                                          /*call_arg_count=*/1);
                 // Lvalue-vs-rvalue tie-break for assignment-class
                 // operators that overload on `const T&` and
                 // `T&&` (the canonical output-iterator shape —

@@ -568,12 +568,20 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             }
             continue;
         }
-        // Scalar / pointer field — keep the existing single-arg
-        // bitwise-assign lowering. Multi-arg mem-init to a
-        // scalar field is ill-formed and falls through silently.
+        // Scalar / pointer / reference field — keep the existing single-
+        // arg bitwise-assign lowering. Multi-arg mem-init to a scalar
+        // field is ill-formed and falls through silently. Reference
+        // fields need the init's ADDRESS (the slot stores `Value*` at
+        // the referent), not its rvalued value — route through
+        // `bind_ref` like reference parameters do.
         if (args_n.children.empty() || !args_n.children[0]) continue;
         const Node& init_expr = *args_n.children[0];
-        auto rhs = to_rvalue(lower_expr(init_expr));
+        IrNodePtr rhs;
+        if (field_type && field_type->kind == TypeKind::Reference) {
+            rhs = bind_ref(lower_expr(init_expr), field_type, init_expr);
+        } else {
+            rhs = to_rvalue(lower_expr(init_expr));
+        }
         if (!rhs) continue;
         // `*this` lvalue → field access.
         auto this_ref = make_node(IrKind::VarRef, *c);

@@ -69,31 +69,34 @@ struct atomic {
     T operator=(T desired) noexcept { store(desired); return desired; }
     T operator=(T desired) volatile noexcept { store(desired); return desired; }
 
-    bool compare_exchange_weak(T& expected, T desired, memory_order, memory_order) noexcept {
-        return compare_exchange_strong(expected, desired);
+    // C++26 cas — `_weak` is permitted spurious failure; we never
+    // fail spuriously here (cooperative scheduler ⇒ no contention),
+    // so `_weak` shares the strong body. Each overload inlines the
+    // same logic — delegating overloads tripped class-template
+    // instantiation in this compiler (CB-177 vicinity).
+    bool compare_exchange_weak(T& e, T d, memory_order success, memory_order failure) noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
     }
-    bool compare_exchange_weak(T& expected, T desired, memory_order, memory_order) volatile noexcept {
-        return compare_exchange_strong(expected, desired);
+    bool compare_exchange_weak(T& e, T d, memory_order success, memory_order failure) volatile noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
     }
-    bool compare_exchange_weak(T& expected, T desired, memory_order = memory_order_seq_cst) noexcept {
-        return compare_exchange_strong(expected, desired);
+    bool compare_exchange_weak(T& e, T d, memory_order = memory_order_seq_cst) noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
     }
-    bool compare_exchange_weak(T& expected, T desired, memory_order = memory_order_seq_cst) volatile noexcept {
-        return compare_exchange_strong(expected, desired);
+    bool compare_exchange_weak(T& e, T d, memory_order = memory_order_seq_cst) volatile noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
     }
-    bool compare_exchange_strong(T& expected, T desired, memory_order, memory_order) noexcept {
-        return compare_exchange_strong(expected, desired);
+    bool compare_exchange_strong(T& e, T d, memory_order success, memory_order failure) noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
     }
-    bool compare_exchange_strong(T& expected, T desired, memory_order, memory_order) volatile noexcept {
-        return compare_exchange_strong(expected, desired);
+    bool compare_exchange_strong(T& e, T d, memory_order success, memory_order failure) volatile noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
     }
-    bool compare_exchange_strong(T& expected, T desired, memory_order = memory_order_seq_cst) noexcept {
-        if (value_ == expected) { value_ = desired; return true; }
-        expected = value_; return false;
+    bool compare_exchange_strong(T& e, T d, memory_order = memory_order_seq_cst) noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
     }
-    bool compare_exchange_strong(T& expected, T desired, memory_order = memory_order_seq_cst) volatile noexcept {
-        if (value_ == expected) { value_ = desired; return true; }
-        expected = value_; return false;
+    bool compare_exchange_strong(T& e, T d, memory_order = memory_order_seq_cst) volatile noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
     }
 
     T fetch_add(T x, memory_order = memory_order_seq_cst) noexcept          { T old = value_; value_ = value_ + x; return old; }
@@ -170,12 +173,12 @@ struct atomic<T*> {
     T* operator=(T* desired) noexcept { store(desired); return desired; }
     T* operator=(T* desired) volatile noexcept { store(desired); return desired; }
 
-    bool compare_exchange_weak(T*&, T*, memory_order, memory_order) noexcept { throw 0; }
-    bool compare_exchange_weak(T*&, T*, memory_order, memory_order) volatile noexcept { throw 0; }
+    bool compare_exchange_weak(T*&, T*, memory_order success, memory_order failure) noexcept { throw 0; }
+    bool compare_exchange_weak(T*&, T*, memory_order success, memory_order failure) volatile noexcept { throw 0; }
     bool compare_exchange_weak(T*&, T*, memory_order = memory_order_seq_cst) noexcept { throw 0; }
     bool compare_exchange_weak(T*&, T*, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
-    bool compare_exchange_strong(T*&, T*, memory_order, memory_order) noexcept { throw 0; }
-    bool compare_exchange_strong(T*&, T*, memory_order, memory_order) volatile noexcept { throw 0; }
+    bool compare_exchange_strong(T*&, T*, memory_order success, memory_order failure) noexcept { throw 0; }
+    bool compare_exchange_strong(T*&, T*, memory_order success, memory_order failure) volatile noexcept { throw 0; }
     bool compare_exchange_strong(T*&, T*, memory_order = memory_order_seq_cst) noexcept { throw 0; }
     bool compare_exchange_strong(T*&, T*, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
 
@@ -222,9 +225,9 @@ template<> struct atomic<FP> { \
     FP load(memory_order = memory_order_seq_cst) const noexcept { throw 0; } \
     operator FP() const noexcept { throw 0; } \
     FP exchange(FP, memory_order = memory_order_seq_cst) noexcept { throw 0; } \
-    bool compare_exchange_weak(FP&, FP, memory_order, memory_order) noexcept { throw 0; } \
+    bool compare_exchange_weak(FP&, FP, memory_order success, memory_order failure) noexcept { throw 0; } \
     bool compare_exchange_weak(FP&, FP, memory_order = memory_order_seq_cst) noexcept { throw 0; } \
-    bool compare_exchange_strong(FP&, FP, memory_order, memory_order) noexcept { throw 0; } \
+    bool compare_exchange_strong(FP&, FP, memory_order success, memory_order failure) noexcept { throw 0; } \
     bool compare_exchange_strong(FP&, FP, memory_order = memory_order_seq_cst) noexcept { throw 0; } \
     FP fetch_add(FP, memory_order = memory_order_seq_cst) noexcept { throw 0; } \
     FP fetch_sub(FP, memory_order = memory_order_seq_cst) noexcept { throw 0; } \
@@ -258,9 +261,9 @@ struct atomic<shared_ptr<T>> {
     shared_ptr<T> load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     operator shared_ptr<T>() const noexcept { throw 0; }
     shared_ptr<T> exchange(shared_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    bool compare_exchange_weak(shared_ptr<T>&, shared_ptr<T>, memory_order, memory_order) noexcept { throw 0; }
+    bool compare_exchange_weak(shared_ptr<T>&, shared_ptr<T>, memory_order success, memory_order failure) noexcept { throw 0; }
     bool compare_exchange_weak(shared_ptr<T>&, shared_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    bool compare_exchange_strong(shared_ptr<T>&, shared_ptr<T>, memory_order, memory_order) noexcept { throw 0; }
+    bool compare_exchange_strong(shared_ptr<T>&, shared_ptr<T>, memory_order success, memory_order failure) noexcept { throw 0; }
     bool compare_exchange_strong(shared_ptr<T>&, shared_ptr<T>, memory_order = memory_order_seq_cst) noexcept { throw 0; }
     void wait(shared_ptr<T>, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     void notify_one() noexcept { throw 0; }
@@ -306,9 +309,9 @@ struct atomic_ref {
     void store(T, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     T load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     T exchange(T, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    bool compare_exchange_weak(T&, T, memory_order, memory_order) const noexcept { throw 0; }
+    bool compare_exchange_weak(T&, T, memory_order success, memory_order failure) const noexcept { throw 0; }
     bool compare_exchange_weak(T&, T, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    bool compare_exchange_strong(T&, T, memory_order, memory_order) const noexcept { throw 0; }
+    bool compare_exchange_strong(T&, T, memory_order success, memory_order failure) const noexcept { throw 0; }
     bool compare_exchange_strong(T&, T, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     void wait(T, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     void notify_one() const noexcept { throw 0; }
@@ -362,9 +365,9 @@ struct atomic_ref<T*> {
     T* load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     void store(T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     T* exchange(T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    bool compare_exchange_weak(T*&, T*, memory_order, memory_order) const noexcept { throw 0; }
+    bool compare_exchange_weak(T*&, T*, memory_order success, memory_order failure) const noexcept { throw 0; }
     bool compare_exchange_weak(T*&, T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    bool compare_exchange_strong(T*&, T*, memory_order, memory_order) const noexcept { throw 0; }
+    bool compare_exchange_strong(T*&, T*, memory_order success, memory_order failure) const noexcept { throw 0; }
     bool compare_exchange_strong(T*&, T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     T* fetch_add(difference_type, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     T* fetch_sub(difference_type, memory_order = memory_order_seq_cst) const noexcept { throw 0; }

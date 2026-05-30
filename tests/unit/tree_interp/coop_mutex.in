@@ -1,0 +1,32 @@
+// Phase 7 — std/mutex protects a critical section across cooperative
+// threads. Each worker increments a shared int 5 times around a
+// read-yield-write window that, WITHOUT the mutex, would race (a yield
+// between the read and the write lets the other worker observe the
+// stale value). The mutex serialises the section → final count is the
+// expected 10 = 2 workers × 5 increments.
+#include "mutex"
+
+extern "C" int  __cpplet_thread_spawn(void (*fn)(void*), void* arg);
+extern "C" void __cpplet_thread_join(int);
+extern "C" void __cpplet_thread_yield();
+
+std::mutex g_mtx;
+int g_counter = 0;
+
+void worker(void*) {
+    for (int i = 0; i < 5; ++i) {
+        g_mtx.lock();
+        int v = g_counter;
+        __cpplet_thread_yield();        // hands control to peer mid-section
+        g_counter = v + 1;
+        g_mtx.unlock();
+    }
+}
+
+int main() {
+    int t1 = __cpplet_thread_spawn(worker, (void*)0);
+    int t2 = __cpplet_thread_spawn(worker, (void*)0);
+    __cpplet_thread_join(t1);
+    __cpplet_thread_join(t2);
+    return g_counter;
+}

@@ -6,6 +6,13 @@
 #include "system_error"
 #include "tuple"
 
+// Backend hooks — the cooperative scheduler treats `lock` as a sync
+// point: a thread that finds the mutex held suspends until the owner
+// unlocks; the scheduler atomically flips the cell on resume.
+extern "C" void __cpplet_mutex_lock(void* m);
+extern "C" int  __cpplet_mutex_try_lock(void* m);
+extern "C" void __cpplet_mutex_unlock(void* m);
+
 namespace std {
 
 // https://en.cppreference.com/w/cpp/thread/mutex
@@ -16,10 +23,13 @@ public:
     ~mutex() = default;
     mutex(const mutex&) = delete;
     mutex& operator=(const mutex&) = delete;
-    void lock() { throw 0; }
-    bool try_lock() { throw 0; }
-    void unlock() { throw 0; }
-    native_handle_type native_handle() { throw 0; }
+    void lock() { __cpplet_mutex_lock(&__state_); }
+    bool try_lock() { return __cpplet_mutex_try_lock(&__state_) != 0; }
+    void unlock() { __cpplet_mutex_unlock(&__state_); }
+    native_handle_type native_handle() { return &__state_; }
+private:
+    // 0=free, 1=held. The scheduler's wait queue keys on `&__state_`.
+    int __state_ = 0;
 };
 
 // https://en.cppreference.com/w/cpp/thread/recursive_mutex

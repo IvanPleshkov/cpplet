@@ -264,6 +264,13 @@ public:
     }
     int  wait_tid() const { return wait_tid_; }
     void clear_wait() { wait_tid_ = -1; }
+    Value* wait_mutex() const { return wait_mutex_; }
+    // Acquire-on-wake: scheduler observed the cell free and flipped it
+    // to held atomically before resuming us; clear the wait pointer.
+    void acquire_mutex() {
+        if (wait_mutex_) { wait_mutex_->payload = std::int64_t{1}; }
+        wait_mutex_ = nullptr;
+    }
     Value result_value() const { return result_; }
     TypePtr uncaught_throw_type() const { return uw_.thrown_type; }
 
@@ -290,6 +297,7 @@ private:
     Scheduler* sched_ = nullptr;             // multi-thread driver (or null)
     bool suspended_ = false;                 // yield/join → trampoline exits
     int  wait_tid_ = -1;                     // joined tid (or -1)
+    Value* wait_mutex_ = nullptr;            // mutex cell to acquire (or null)
     std::vector<Value*> coro_current_frame_;
     struct ActiveExc { Value value; TypePtr type; };
     std::vector<ActiveExc> active_exceptions_;
@@ -495,6 +503,42 @@ private:
             if (sched_thread_done(tid)) return true;   // already done — no wait
             wait_tid_ = tid;
             suspended_ = true;
+            return true;
+        }
+        // ---- mutex intrinsics (Phase 7 std/mutex backing) ----
+        // Each std::mutex carries a single `int __state_` cell; 0=free, 1=held.
+        // The pointer the std header passes is `&__state_` — a `Value*` in
+        // cps's payload, pointing at the cell that stores the int.
+        if (nm == "__cpplet_mutex_lock") {
+            out = Value{};
+            if (args.empty()) return true;
+            auto* tgt = std::get_if<Value*>(&args[0].payload);
+            if (!tgt || !*tgt) return true;
+            if (to_int(**tgt) == 0) {
+                (*tgt)->payload = std::int64_t{1};   // acquire
+            } else {
+                wait_mutex_ = *tgt;                  // block; scheduler retries
+                suspended_ = true;
+            }
+            return true;
+        }
+        if (nm == "__cpplet_mutex_try_lock") {
+            out = Value{}; out.payload = std::int64_t{0};
+            if (args.empty()) return true;
+            auto* tgt = std::get_if<Value*>(&args[0].payload);
+            if (!tgt || !*tgt) return true;
+            if (to_int(**tgt) == 0) {
+                (*tgt)->payload = std::int64_t{1};
+                out.payload = std::int64_t{1};       // acquired
+            }
+            return true;
+        }
+        if (nm == "__cpplet_mutex_unlock") {
+            out = Value{};
+            if (args.empty()) return true;
+            auto* tgt = std::get_if<Value*>(&args[0].payload);
+            if (!tgt || !*tgt) return true;
+            (*tgt)->payload = std::int64_t{0};
             return true;
         }
         if (nm == "__cpplet_set_current_frame") {
@@ -982,8 +1026,10 @@ private:
                             }
                             if (fn.type && fn.type->kind == TypeKind::Reference) {
                                 auto* t = std::get_if<Value*>(&cur->payload);
-                                if (!t || !*t) boom("use of uninitialised reference field");
-                                reg_place_.slot = *t;
+                                // Bound ref → deref; unbound (first
+                                // write at mem-init) → slot itself.
+                                if (t && *t) reg_place_.slot = *t;
+                                else reg_place_.slot = cur;
                             } else reg_place_.slot = cur;
                             break;
                         }
@@ -993,8 +1039,12 @@ private:
                     Value* slot = &(*fields)[fn.field_index];
                     if (fn.type && fn.type->kind == TypeKind::Reference) {
                         auto* tgt = std::get_if<Value*>(&slot->payload);
-                        if (!tgt || !*tgt) boom("use of uninitialised reference field");
-                        reg_place_.slot = *tgt;
+                        // Auto-deref a bound reference field. An UNBOUND
+                        // ref field (null payload) — possible during
+                        // ctor mem-init for the first write — yields the
+                        // slot itself so the assign writes through to it.
+                        if (tgt && *tgt) reg_place_.slot = *tgt;
+                        else reg_place_.slot = slot;
                     } else reg_place_.slot = slot;
                     break;
                 }
@@ -1889,6 +1939,10 @@ public:
                 if (wid >= 0) {
                     if (thread_done_id(wid)) m->clear_wait();
                     else continue;   // still waiting on tid
+                }
+                if (Value* mu = m->wait_mutex()) {
+                    if (to_int(*mu) == 0) m->acquire_mutex();   // free → take
+                    else continue;                              // still held
                 }
                 m->resume();
                 any_progress = true;
