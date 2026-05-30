@@ -1,4 +1,5 @@
 #include "ir/lower_internal.h"
+#include "semantics/canonical_name.h"
 
 // Two-pass refactor — binding pass.
 //
@@ -631,6 +632,79 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                         break;
                     }
                 }
+            }
+        }
+    }
+    // CB-184 — explicit-template-args call `my_cast<int>(p)` /
+    // `std::any_cast<T>(p)`. The TemplateId itself doesn't carry
+    // resolved_decl; the head's resolved_decl points at the primary
+    // template (which never gets an IR Function — only instances do),
+    // so the maps above all miss. Rebuild the mangled spelling
+    // `<head><arg, …>` via `canonical::spell` and suffix-match a
+    // Function in `module_->functions` — same shape as the FuncAddr
+    // CB-181 fix in lower_expr.cpp, here for the direct-call path.
+    if (!target && callee.kind == NodeKind::TemplateId
+        && callee.children.size() >= 2
+        && callee.children[0] && callee.children[1]
+        && callee.children[1]->kind == NodeKind::TemplateArgList) {
+        const Node& head = *callee.children[0];
+        std::string_view head_text;
+        if (head.kind == NodeKind::NameRef) head_text = head.text;
+        else if (head.kind == NodeKind::QualifiedName
+                  && !head.children.empty()
+                  && head.children.back())
+            head_text = head.children.back()->text;
+        if (!head_text.empty()) {
+            std::string mangled;
+            mangled.append(head_text.data(), head_text.size());
+            mangled.push_back('<');
+            const Node& args = *callee.children[1];
+            bool ok = true;
+            for (std::size_t k = 0; k < args.children.size(); ++k) {
+                if (k) mangled.append(", ");
+                if (!args.children[k]
+                    || !canonical::spell(*args.children[k], mangled)) {
+                    ok = false; break;
+                }
+            }
+            if (ok) {
+                mangled.push_back('>');
+                Function* match = nullptr;
+                bool ambig = false;
+                for (const auto& fp : module_->functions) {
+                    Function* f = fp.get();
+                    if (!f) continue;
+                    // Skip class members: ctors/dtors/methods share
+                    // name suffixes with free function templates
+                    // (e.g. `X<int>::X<int>` has name "X<int>" and
+                    // would shadow the free `operator+<X<int>>`
+                    // call's intent). Only free function templates
+                    // should resolve via this fallback.
+                    if (f->owning_class) continue;
+                    if (f->is_constructor || f->is_destructor) continue;
+                    std::string_view fname = f->name;
+                    if (fname.size() < mangled.size()) continue;
+                    if (fname.substr(fname.size() - mangled.size())
+                        != mangled) continue;
+                    // Require the suffix to start at a name-segment
+                    // boundary — either the full name (no prefix) or
+                    // preceded by `::`. Otherwise `reverse_iterator<int*>`
+                    // would silently match `make_reverse_iterator<int*>`
+                    // (the templated free fn whose body returns
+                    // `reverse_iterator<Iterator>(i)`), and the call site
+                    // would re-bind to itself → infinite recursion at
+                    // runtime.
+                    const std::size_t prefix_len = fname.size()
+                        - mangled.size();
+                    if (prefix_len > 0) {
+                        if (prefix_len < 2) continue;
+                        if (fname.substr(prefix_len - 2, 2) != "::")
+                            continue;
+                    }
+                    if (match && match != f) { ambig = true; break; }
+                    match = f;
+                }
+                if (match && !ambig) target = match;
             }
         }
     }

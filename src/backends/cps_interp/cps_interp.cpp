@@ -1415,6 +1415,14 @@ private:
                 if (uw_.kind == Unwind::Break) { unwinding_ = false; }
                 else if (uw_.kind == Unwind::Continue) {
                     unwinding_ = false;
+                    // Re-arm the loop marker so the *next* iteration's
+                    // continue / break also lands here. The initial
+                    // While/For entry pushes one FLoop; `unwind_one`
+                    // already popped it for this iteration, so without
+                    // re-pushing we'd run the next iteration with no
+                    // loop guard and the second `continue` would
+                    // escape past the function frame.
+                    push(mk_node(Ctrl::FLoop, c.node));
                     push_loop_advance(c.node);
                 }
                 // Return: keep unwinding past the loop.

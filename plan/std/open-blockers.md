@@ -2034,3 +2034,115 @@ needed.
 parallel; per-arity dispatch lowers cleanly and the cooperative
 scheduler joins all three.
 
+## CB-184 — Glvalue ternary lowered to rvalue → ref-returning `std::min` returned dangling temp ✅ RESOLVED 2026-05-30
+
+Discovered while sweeping std-suite failures (5 algorithm tests:
+`clamp_basic`, `min_max`, `min_max_clamp_compare`, `min_max_comp`,
+`ranges_sort_min_max`). All shared the runtime error
+`reference-returning call yielded null`.
+
+**Root cause** in `src/ir/lower_expr.cpp::TernaryExpr` lowering. The
+rule unconditionally `to_rvalue`-d both arms, so a body like
+
+```cpp
+const T& min(const T& a, const T& b) { return a < b ? a : b; }
+```
+
+lowered to `Ternary(LValueToRValue(VarRef a), LValueToRValue(VarRef b))`
+typed as `T` (rvalue). The Return saw a non-lvalue, non-Reference
+expression and routed through `bind_ref`'s "Prvalue of addressable
+type — materialise" path: it built `AddrOf(Materialize(Ternary))`,
+which spawns a fresh callee-local temp and returns its address.
+That temp's storage dies when the function returns — the caller's
+`LValueToRValue` of the result reads from a null/garbage place
+and trips `KCallPlace`'s null-guard.
+
+Per [expr.cond]/4-9, when both arms are glvalues of the same type
+the ternary IS a glvalue and yields a reference to ONE of the arms
+(not a fresh temp). cpplet's IR didn't model that.
+
+**Fix.** Two coupled changes:
+1. `lower_expr.cpp::TernaryExpr` — lower the arms WITHOUT to_rvalue
+   first. If both arms are lvalue-kind (or are themselves glvalue
+   ternaries — recursive case for `a < lo ? lo : (hi < v ? hi : v)`),
+   keep them lvalues and stamp the Ternary's type as the arm type.
+   Otherwise fall through to the original rvalue lowering.
+2. `lower_internal.h::bind_ref` — when the expr to bind is itself a
+   glvalue ternary, distribute `bind_ref` into both arms recursively:
+   `Ternary(cond, bind_ref(a), bind_ref(b))`. Each arm's AddrOf
+   evaluates an lvalue and yields a `Value*`; the ternary picks one
+   at runtime.
+
+**Verified:** unit suite stays 948/948; std suite +5 tests
+(`algorithm/{clamp_basic, min_max, min_max_clamp_compare,
+min_max_comp, ranges_sort_min_max}`) — 704 → 709.
+
+## CB-185 — TemplateId callee at direct-call site doesn't resolve to instance ✅ RESOLVED 2026-05-30
+
+Discovered while bringing up `std::any_cast<T>(p)` and
+`std::function<int(int)>::operator()(x)` shapes. The TemplateId-
+shaped callee — `f<T>(args)` whether bare or qualified
+(`std::f<T>`, `obj.f<T>`) — never resolved to the instantiated
+`Function*` and landed at `placeholder "call target unresolved"`.
+
+**Root cause** in `src/ir/bind_callsites.cpp::resolve_call_target_free`.
+For TemplateId callees the head NameRef's `resolved_decl` points at
+the primary template (which never gets an IR Function — only
+instances do), and `n.resolved_decl` on the TemplateId itself isn't
+pinned. The map lookup in `fn_ast_to_ir_` therefore missed. The
+name-fallback path also missed for the same reason — the primary's
+`ast_node` has no IR Function.
+
+**Fix.** When the callee is a `TemplateId` and earlier lookups
+fail, rebuild the mangled spelling `<head><arg, ...>` via
+`canonical::spell` (the same helper the instantiator uses to name
+instances) and suffix-match in `module_->functions`. Skip class
+members (`owning_class`, ctors, dtors) so a `reverse_iterator<T>`
+ctor doesn't shadow a free function call. Anchor the suffix at a
+name-segment boundary (`::` or whole-string) — without that anchor
+a call to `reverse_iterator<int*>(i)` inside
+`make_reverse_iterator<int*>`'s body would suffix-match the
+enclosing function and call itself → SIGKILL via stack-overflow
+recursion.
+
+Mirrors CB-156's class-member-template fallback and CB-181's
+FuncAddr fallback; same canonical-name routing.
+
+**Verified:** unit suite stays 948/948; std suite +4 tests
+(`iterator/reverse_iterator_ops` and other TemplateId-callee
+sites). `any_cast` and `function_basic` still fail because their
+bodies use `static_cast<Args&&>(args)...` pack expansion which is
+a separate compiler gap (CB-183-class).
+
+## CB-186 — `continue` inside `while`/`for` loop escapes function frame ✅ RESOLVED 2026-05-30
+
+Discovered while sweeping std-suite failures (4 tests:
+`format/brace_escape`, `queue/bfs_demo`, `regex/replace_basic`,
+`stack/dfs_demo`). Even the trivial repro
+
+```cpp
+int sum = 0;
+for (int i = 0; i < 10; ++i) {
+    if (i % 2 == 0) continue;
+    sum += i;
+}
+```
+
+tripped `break/continue/goto escaped its function`. Break worked;
+continue did not.
+
+**Root cause** in `src/backends/cps_interp/cps_interp.cpp::unwind_one`.
+The FLoop case handled `Unwind::Continue` by clearing `unwinding_`
+and calling `push_loop_advance` — which pushes only `KLoopHead`.
+But the FLoop entry itself was POPPED by `unwind_one` (the standard
+unwind protocol), so the second iteration ran with NO FLoop marker
+on the ctrl stack. The next `continue` then unwound past the
+function's FActivation frame and tripped its catch-all.
+
+**Fix.** In the Continue branch of FLoop's unwind, re-push a fresh
+FLoop marker BEFORE `push_loop_advance`. Break stays as-is (we're
+leaving the loop entirely; no need to re-arm).
+
+**Verified:** unit suite stays 948/948; std suite +4 tests
+(format/queue/regex/stack demos). 709 → 713.
+

@@ -808,8 +808,40 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 return placeholder(n, "ternary missing operand");
             }
             auto cond = to_rvalue(lower_expr(*n.children[0]));
-            auto then_e = to_rvalue(lower_expr(*n.children[1]));
-            auto else_e = to_rvalue(lower_expr(*n.children[2]));
+            // Lower the arms without to_rvalue first so we can detect
+            // the glvalue-glvalue shape ([expr.cond]/4-9) — when both
+            // arms are lvalues of the same lowered type, the ternary
+            // itself is an lvalue and yields a reference to the chosen
+            // operand. Required so `a < b ? a : b` inside
+            // `const T& min(const T& a, const T& b)` returns a
+            // reference to ONE OF the caller's arguments, not a
+            // dangling AddrOf-of-Materialize temp inside the callee.
+            // Nested glvalue-ternaries also count as glvalue arms.
+            auto then_lv = lower_expr(*n.children[1]);
+            auto else_lv = lower_expr(*n.children[2]);
+            auto arm_is_glvalue = [](const IrNode* arm) {
+                if (!arm) return false;
+                if (is_lvalue_kind(arm->kind)) return true;
+                if (arm->kind == IrKind::UnaryOp
+                    && arm->un_op == UnOp::Deref) return true;
+                if (arm->kind == IrKind::Ternary) return true;
+                return false;
+            };
+            const bool then_is_lv = arm_is_glvalue(then_lv.get());
+            const bool else_is_lv = arm_is_glvalue(else_lv.get());
+            const bool same_type = then_lv && else_lv
+                && then_lv->type && else_lv->type
+                && then_lv->type == else_lv->type;
+            if (then_is_lv && else_is_lv && same_type) {
+                auto out = make_node(IrKind::Ternary, n);
+                out->type = then_lv->type;
+                out->children.push_back(std::move(cond));
+                out->children.push_back(std::move(then_lv));
+                out->children.push_back(std::move(else_lv));
+                return out;
+            }
+            auto then_e = to_rvalue(std::move(then_lv));
+            auto else_e = to_rvalue(std::move(else_lv));
             auto out = make_node(IrKind::Ternary, n);
             // The arms' types may differ formally (e.g. one is
             // `int` and the other is a class with an implicit
@@ -1073,6 +1105,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     for (const auto& fp : module_->functions) {
                         Function* f = fp.get();
                         if (!f) continue;
+                        if (f->is_constructor
+                            || f->is_destructor) continue;
                         std::string_view fname = f->name;
                         // Trailing-suffix match — Function names are
                         // bare-mangled or `Outer<…>::inner<…>`.
@@ -1080,6 +1114,16 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         if (fname.substr(fname.size()
                                           - mangled.size()) != mangled) {
                             continue;
+                        }
+                        // Anchor at a name-segment boundary so
+                        // `reverse_iterator<int*>` doesn't suffix-
+                        // match `make_reverse_iterator<int*>`.
+                        const std::size_t prefix_len = fname.size()
+                            - mangled.size();
+                        if (prefix_len > 0) {
+                            if (prefix_len < 2) continue;
+                            if (fname.substr(prefix_len - 2, 2) != "::")
+                                continue;
                         }
                         if (match && match != f) { ambig = true; break; }
                         match = f;

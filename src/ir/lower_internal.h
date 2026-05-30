@@ -1064,6 +1064,37 @@ private:
             addr->children.push_back(std::move(expr));
             return addr;
         }
+        // Glvalue ternary `cond ? lv_a : lv_b` ([expr.cond]/4-9):
+        // when both arms are lvalues (or themselves nested glvalue
+        // ternaries), the ternary as a whole is an lvalue. Distribute
+        // `bind_ref` into each arm so the result is
+        // `Ternary(cond, bind_ref(a), bind_ref(b))` — each arm yields
+        // a `Value*` and the ternary picks one. Required for
+        // `return a < b ? a : b;` shapes in `std::min` / `std::max`
+        // and `clamp`'s nested form `a < lo ? lo : (hi < a ? hi : a)`.
+        auto arm_is_glvalue = [](const IrNode* arm) {
+            if (!arm) return false;
+            if (is_lvalue_kind(arm->kind)) return true;
+            if (arm->kind == IrKind::UnaryOp
+                && arm->un_op == UnOp::Deref) return true;
+            if (arm->kind == IrKind::Ternary) return true;
+            return false;
+        };
+        if (expr->kind == IrKind::Ternary
+            && expr->children.size() == 3
+            && arm_is_glvalue(expr->children[1].get())
+            && arm_is_glvalue(expr->children[2].get())) {
+            auto then_addr = bind_ref(std::move(expr->children[1]),
+                                       ref_type, src);
+            auto else_addr = bind_ref(std::move(expr->children[2]),
+                                       ref_type, src);
+            auto wrapped = make_node(IrKind::Ternary, src);
+            wrapped->type = ref_type;
+            wrapped->children.push_back(std::move(expr->children[0]));
+            wrapped->children.push_back(std::move(then_addr));
+            wrapped->children.push_back(std::move(else_addr));
+            return wrapped;
+        }
         // Reference-valued rvalue (e.g. Call returning `T&`) carries
         // a `Value*` payload already — bind it directly.
         if (expr->type
