@@ -1577,6 +1577,25 @@ int Lowerer::ctor_param_score(const Function& ctor,
             }
             return -1;
         }
+        // CB-180 — param is the SELF-class type. Inside `class T {
+        // T(const T&); }`, the param's NameRef text matches the
+        // owning class's name AND its lowered type comes back as
+        // `Reference(nullptr)` (self-class not lowered yet at ctor-
+        // decl time). When the call-site arg is anything other than
+        // a Struct, no implicit conversion exists — reject so the
+        // overload picker doesn't fall through to "conservative
+        // accept = 1" and crown the deleted copy ctor over a sibling
+        // template ctor. Without this, `std::thread t(&worker)`
+        // picks `thread(const thread&) = delete` over the templated
+        // `thread(F&&)`.
+        if (pty->kind == NodeKind::NameRef
+            && ctor.owning_class) {
+            std::string_view cn = ctor.owning_class->name;
+            if (cn.size() >= pty->text.size()
+                && cn.substr(0, pty->text.size()) == pty->text) {
+                return -1;
+            }
+        }
         if (pty->kind == NodeKind::BuiltinType && at
             && (at->kind == TypeKind::Int
                 || at->kind == TypeKind::Float

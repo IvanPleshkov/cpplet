@@ -1839,3 +1839,95 @@ during mem-init now yields the slot itself so the assign can bind it
 Verified via `tests/unit/tree_interp/coop_lock_guard.in`: RAII unlock
 via `std::lock_guard` correctly releases the mutex on scope exit.
 
+## CB-180 — Self-class ctor param + non-struct arg picks deleted copy ctor over template ✅ RESOLVED 2026-05-30
+
+Discovered while bringing up `std::thread` (Phase 7). The canonical
+`std::thread` shape
+
+```cpp
+class thread {
+    template<class F> explicit thread(F&& f)
+        : tid_(__cpplet_thread_spawn(&__entry<F>, new F(static_cast<F&&>(f)))) {}
+    thread(const thread&) = delete;
+    thread(thread&& o) noexcept : tid_(o.tid_) { o.tid_ = -1; }   // user-defined body
+};
+```
+
+made `std::thread t(&worker)` fail with **"call to deleted constructor 'thread'"**.
+The picker chose the deleted copy ctor over the templated `thread(F&&)`. The
+trigger combination: deleted copy ctor + user-defined (not `= default;`) move
+ctor. `= default;` move ctor made the template win.
+
+**Root cause** in `src/ir/lower_stmt.cpp::ctor_param_score`. The deleted copy
+ctor's param `const thread&` has lowered type `Reference(nullptr)` (self-class
+not lowered at ctor-decl time). After the reference-peel, `pt` is null → the
+function falls into the AST-fallback. The fallback's NameRef branch only
+matched when arg's type was `Struct` of the same class; for a non-struct
+arg (function pointer, builtin, etc.) it dropped through to a conservative
+`return 1` ("accept with low score"). That score-1 beat the templated
+ctor's not-yet-instantiated state, so `pick_constructor` returned the
+deleted copy ctor as the unique match. The duplicated user-defined move ctor
+mattered only inasmuch as it gave the picker TWO 1-arg ctors to weigh —
+the `= default;` move ctor must be excluded from arity-only scoring.
+
+**Fix.** In the AST-fallback NameRef branch of `ctor_param_score`, after the
+matching-class struct-arg check, reject when `pty->text` matches the ctor's
+own class name (`ctor.owning_class->name`) and the arg is non-struct. Self-
+class param + non-struct arg has no implicit conversion — no point letting it
+score above template fallback.
+
+**Verified:** unit suite still 944/944 after fix; std suite unchanged at
+704/715. `std::thread t(fn)`, `std::thread t([]{ ... })` now compile past
+overload resolution.
+
+## CB-181 — `&fn<T>` / TemplateId in expression position doesn't lower to FuncAddr ✅ RESOLVED 2026-05-30
+
+Discovered while bringing up `std::thread` (Phase 7). The canonical type-
+erased thread entry-point shape `__cpplet_thread_spawn(&__entry<F>, …)`
+inside the templated ctor body emitted `(UnaryOp AddrOf (Placeholder
+"unsupported template-id expr"))` — the bare TemplateId
+`__entry<F>` in expression context never resolved to its instantiated
+Function, and `&` couldn't take a placeholder's address.
+
+**Repro (pre-fix):**
+```cpp
+template<class T> void entry(void* p) {}
+int main() {
+    void (*fp)(void*) = &entry<int>;   // → "lvalue kind not yet supported: Placeholder"
+    return fp ? 0 : 1;
+}
+```
+
+**Root cause** in `src/ir/lower_expr.cpp`'s `TemplateId` case. The branch
+only handled concept-id evaluation (returning a `BoolConst`); every other
+TemplateId — including function-template instantiations sitting in
+expression context — fell through to the catch-all
+`placeholder(n, "unsupported template-id expr")`. The resolver doesn't
+pin a `resolved_decl` on the TemplateId itself (only on the head NameRef
+of the primary template), so the standard NameRef → FuncAddr decay path
+in `lower_expr` for plain function names never fires for `name<args>`.
+
+**Fix.** Two-tier resolution:
+1. If `n.resolved_decl` IS pinned to a `DeclKind::Function`, look up
+   the instantiated `Function*` in `fn_ast_to_ir_` and emit a FuncAddr.
+2. Otherwise, fall back to mangled-name lookup over `module_->functions`:
+   build `<head><arg, ...>` via `canonical::spell` (matching the
+   instantiator's registration spelling) and match a Function whose
+   `name` ends with that suffix — class-prefixed instances like
+   `thread::__entry<void()*>` and bare ones like `entry<int>` both
+   surface this way.
+
+Companion fix in `std/thread`: simplified the ctor to take `F` by value
+(deduction yields the decayed type directly — no need for
+`remove_reference` in the body) and the `__entry` to copy `*p` into a
+local before calling, sidestepping CB-181's residual `(*p)()`-where-
+p-is-`F**` issue. Both forms are spec-compliant for callable types.
+
+**Verified:** unit suite 946/946 after fix (`std_thread_basic.in`,
+`std_thread_mutex.in` added); std suite unchanged at 704/715.
+`std::thread t(worker)` (function name) and `std::thread t(fp)`
+(function-pointer variable) both spawn and join cleanly under the
+cooperative scheduler. Lambda form (`std::thread t([]{ ... })`)
+remains blocked separately by a lambda-as-temporary lowering gap
+unrelated to this CB.
+

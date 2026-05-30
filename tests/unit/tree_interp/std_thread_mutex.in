@@ -1,0 +1,32 @@
+// Phase 7 — `std::thread` + `std::mutex` together. Two threads each
+// increment a shared counter 5 times under the mutex; the lock makes
+// the read-yield-write sequence atomic against the other worker, so
+// the final count is the expected 10 = 2 × 5. Verifies the full
+// header stack: `std::thread` spawn/join layered over the
+// cooperative scheduler, `std::mutex` blocking via
+// `__cpplet_mutex_{lock,unlock}` intrinsics.
+#include "thread"
+#include "mutex"
+
+extern "C" void __cpplet_thread_yield();
+
+std::mutex g_mtx;
+int g_counter = 0;
+
+void worker() {
+    for (int i = 0; i < 5; ++i) {
+        g_mtx.lock();
+        int v = g_counter;
+        __cpplet_thread_yield();  // race window — mutex must serialise it.
+        g_counter = v + 1;
+        g_mtx.unlock();
+    }
+}
+
+int main() {
+    std::thread t1(worker);
+    std::thread t2(worker);
+    t1.join();
+    t2.join();
+    return g_counter;
+}

@@ -1,4 +1,5 @@
 #include "ir/lower_internal.h"
+#include "semantics/canonical_name.h"
 
 // Expression lowering.
 //
@@ -1005,6 +1006,85 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     out->bool_value = cr.satisfied;
                     out->type = module_->types.bool_t();
                     return out;
+                }
+            }
+            // CB-181 — `&__entry<F>` for a function template:
+            // resolve the TemplateId to the instantiated Function
+            // and emit a FuncAddr, mirroring the function-name decay
+            // path for plain NameRefs. Without this `&fn<T>` lands
+            // as a Placeholder, breaking `std::thread`'s
+            // type-erased entry-point hand-off.
+            // CB-181 — `&__entry<F>` / `entry<int>` for a function
+            // template in expression position: emit a FuncAddr to
+            // the instantiated Function, mirroring the function-
+            // name → FuncAddr decay path for plain NameRefs.
+            // Without this `&fn<T>` lands as a Placeholder, which
+            // breaks `std::thread`'s type-erased entry-point hand-
+            // off (and any code that takes the address of a member
+            // function template).
+            auto emit_funcaddr = [&](Function* target) -> IrNodePtr {
+                auto out = make_node(IrKind::FuncAddr, n);
+                out->callee = target;
+                std::vector<TypePtr> param_types;
+                param_types.reserve(target->params.size());
+                for (const auto& pv : target->params) {
+                    if (pv) param_types.push_back(pv->type);
+                }
+                TypePtr fn_t = module_->types.function_of(
+                    target->return_type, std::move(param_types));
+                out->type = module_->types.pointer_to(fn_t);
+                return out;
+            };
+            if (const Declaration* d = n.resolved_decl) {
+                if (d->kind == DeclKind::Function && d->ast_node) {
+                    auto it = fn_ast_to_ir_.find(d->ast_node);
+                    if (it != fn_ast_to_ir_.end()) {
+                        return emit_funcaddr(it->second);
+                    }
+                }
+            }
+            // Fall back to mangled-name lookup over the module's
+            // Function list. Build `<head><arg, ...>` via
+            // `canonical::spell`, then match a Function whose
+            // `name` ends with that mangled form (the dump prefix
+            // `cls::` lives on `owning_class`, not on `name`).
+            // Mirrors CB-156's member-template fallback in
+            // `lower_call.cpp`.
+            if (n.children.size() >= 2 && n.children[0]
+                && n.children[1]
+                && n.children[1]->kind == NodeKind::TemplateArgList) {
+                std::string_view head_text = n.children[0]->text;
+                std::string mangled;
+                mangled.append(head_text.data(), head_text.size());
+                mangled.push_back('<');
+                const Node& args = *n.children[1];
+                bool ok = true;
+                for (std::size_t k = 0; k < args.children.size(); ++k) {
+                    if (k) mangled.append(", ");
+                    if (!args.children[k]
+                        || !canonical::spell(*args.children[k], mangled)) {
+                        ok = false; break;
+                    }
+                }
+                if (ok) {
+                    mangled.push_back('>');
+                    Function* match = nullptr;
+                    bool ambig = false;
+                    for (const auto& fp : module_->functions) {
+                        Function* f = fp.get();
+                        if (!f) continue;
+                        std::string_view fname = f->name;
+                        // Trailing-suffix match — Function names are
+                        // bare-mangled or `Outer<…>::inner<…>`.
+                        if (fname.size() < mangled.size()) continue;
+                        if (fname.substr(fname.size()
+                                          - mangled.size()) != mangled) {
+                            continue;
+                        }
+                        if (match && match != f) { ambig = true; break; }
+                        match = f;
+                    }
+                    if (match && !ambig) return emit_funcaddr(match);
                 }
             }
             return placeholder(n, "unsupported template-id expr");

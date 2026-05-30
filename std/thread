@@ -10,6 +10,12 @@
 #include "chrono"
 #include "compare"
 
+// Backend hooks — the cooperative scheduler intercepts these and runs
+// each thread as a separate Machine over the shared Process state.
+extern "C" int  __cpplet_thread_spawn(void (*fn)(void*), void* arg);
+extern "C" void __cpplet_thread_join(int tid);
+extern "C" void __cpplet_thread_yield();
+
 namespace std {
 
 // https://en.cppreference.com/w/cpp/thread/thread
@@ -26,21 +32,53 @@ public:
 
     using native_handle_type = void*;
 
-    thread() noexcept {}
-    template<class F, class... Args> explicit thread(F&& f, Args&&... args) { throw 0; }
-    ~thread() { throw 0; }
-    thread(const thread&) = delete;
-    thread(thread&&) noexcept { throw 0; }
-    thread& operator=(const thread&) = delete;
-    thread& operator=(thread&&) noexcept { throw 0; }
+    thread() noexcept : tid_(-1) {}
 
-    void swap(thread&) noexcept { throw 0; }
-    bool joinable() const noexcept { throw 0; }
-    void join() { throw 0; }
-    void detach() { throw 0; }
-    id get_id() const noexcept { throw 0; }
-    native_handle_type native_handle() { throw 0; }
-    static unsigned int hardware_concurrency() noexcept { throw 0; }
+    // [thread.thread.constr]/3: the new thread executes
+    // `INVOKE(decay-copy(f), decay-copy(args)...)`. Variadic-args
+    // form requires std::tuple + std::apply (skeletons in this tree);
+    // pending that, the zero-arg overload below covers function /
+    // function-pointer / lambda / callable-object call shapes — the
+    // canonical thread-spawn surface for demos and tests. F is taken
+    // by value so deduction yields the decayed type directly — passing
+    // a function lvalue / lambda rvalue both copy-construct cleanly
+    // into the heap state without needing `remove_reference` /
+    // `decay` machinery in the ctor body.
+    template<class F>
+    explicit thread(F f)
+        : tid_(__cpplet_thread_spawn(&__entry<F>, new F(f)))
+    {}
+
+    ~thread() {
+        // [thread.thread.destr]/1 — if joinable, terminate().
+        if (tid_ >= 0) __builtin_trap();
+    }
+    thread(const thread&) = delete;
+    thread(thread&& other) noexcept : tid_(other.tid_) { other.tid_ = -1; }
+    thread& operator=(const thread&) = delete;
+    thread& operator=(thread&& other) noexcept {
+        if (tid_ >= 0) __builtin_trap();
+        tid_ = other.tid_; other.tid_ = -1; return *this;
+    }
+
+    void swap(thread& o) noexcept { int t = tid_; tid_ = o.tid_; o.tid_ = t; }
+    bool joinable() const noexcept { return tid_ >= 0; }
+    void join() { if (tid_ >= 0) { __cpplet_thread_join(tid_); tid_ = -1; } }
+    void detach() { tid_ = -1; }
+    id get_id() const noexcept { id r; r.v = (unsigned long)(tid_ + 1); return r; }
+    native_handle_type native_handle() { return (void*)(long)tid_; }
+    static unsigned int hardware_concurrency() noexcept { return 1; }
+
+private:
+    int tid_;
+
+    template<class F>
+    static void __entry(void* arg) {
+        F* p = static_cast<F*>(arg);
+        F callable = *p;
+        callable();
+        delete p;
+    }
 };
 
 void swap(thread& x, thread& y) noexcept { x.swap(y); }

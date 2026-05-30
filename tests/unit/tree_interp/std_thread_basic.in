@@ -1,0 +1,18 @@
+// Phase 7 — `std::thread` spawns a worker that runs to completion;
+// `join()` waits for it via the cooperative scheduler. The spec
+// shape `std::thread t(callable); t.join();` is the smallest end-
+// to-end demonstration of the header layered over the
+// `__cpplet_thread_{spawn,join}` intrinsics. Final count = 37 set
+// by the worker before main returns.
+#include "thread"
+
+int g_value = 0;
+void worker() { g_value = 37; }
+
+int main() {
+    std::thread t(worker);
+    if (!t.joinable()) return 1;
+    t.join();
+    if (t.joinable()) return 2;
+    return g_value;
+}
