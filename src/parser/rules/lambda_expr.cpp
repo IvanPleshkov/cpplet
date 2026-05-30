@@ -108,10 +108,23 @@ public:
             explicit_tparams = std::move(tpl);
             after_tparams = gt_idx + 1;
         }
+        // Per [expr.prim.lambda]/3, the lambda-declarator (the
+        // parenthesised parameter list and trailing specifiers) is
+        // OPTIONAL when the lambda has no parameters and no other
+        // specifiers — `[]{ body }` is equivalent to
+        // `[](){ body }`. When the next node is a Block (lambda
+        // body) directly, accept the no-paren shape: synthesise an
+        // empty ParamList downstream and leave `body_idx` pointing
+        // at that Block.
         const Node* pg = peek(p, after_tparams);
-        if (!pg || pg->kind != NodeKind::ParenGroup) return {};
+        const bool no_param_list =
+            pg && (pg->kind == NodeKind::Block
+                    || pg->kind == NodeKind::TryStmt);
+        if (!pg || (pg->kind != NodeKind::ParenGroup
+                     && !no_param_list)) return {};
 
-        std::size_t body_idx = after_tparams + 1;
+        std::size_t body_idx = no_param_list
+            ? after_tparams : after_tparams + 1;
         bool is_static = false;
         // Optional `mutable` / `static` / `constexpr` / `consteval`
         // specifiers between the param list and the (optional)
@@ -373,8 +386,12 @@ public:
         }
 
         // Build ParamList from the inner ParenGroup. Empty params
-        // (`[]() {}`) is legal — produce an empty ParamList.
-        NodePtr param_list = take_param_list_from(*p.children[after_tparams]);
+        // (`[]() {}`) is legal — produce an empty ParamList. The
+        // paren-less shape `[]{ body }` ([expr.prim.lambda]/3)
+        // synthesises an empty ParamList here.
+        NodePtr param_list = no_param_list
+            ? fresh(NodeKind::ParamList, *body, *body)
+            : take_param_list_from(*p.children[after_tparams]);
 
         auto rep = fresh(NodeKind::LambdaExpr, *bg, *body);
         // Record `static` (C++23 P1169) on the LambdaExpr so

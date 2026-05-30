@@ -1,0 +1,14 @@
+// Phase 7 — `std::thread` accepts a closure callable. Lambda
+// expression as a temporary ctor argument is the canonical
+// modern-C++ thread-spawn shape (`std::thread t([]{ ... });`); the
+// closure object copies into the heap state and runs in the new
+// thread. Final count = 41 set by the lambda body.
+#include "thread"
+
+int g_value = 0;
+
+int main() {
+    std::thread t([]{ g_value = 41; });
+    t.join();
+    return g_value;
+}

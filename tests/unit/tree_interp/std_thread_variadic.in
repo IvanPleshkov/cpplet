@@ -1,0 +1,22 @@
+// Phase 7 — `std::thread` accepts a callable plus arguments. The
+// per-arity ctor overloads (0/1/2/3) each package F + decay-copies
+// of the args into a heap state struct; the worker reconstitutes
+// them and runs `f(args...)` per [thread.thread.constr]/3. Three
+// threads, three arities, joined in order; final exit code sums
+// their independent contributions to a shared total.
+#include "thread"
+
+int g_total = 0;
+void one(int a) { g_total += a; }
+void two(int a, int b) { g_total += a * b; }
+void three(int a, int b, int c) { g_total += a + b + c; }
+
+int main() {
+    std::thread t1(one, 5);            // +5
+    std::thread t2(two, 4, 7);         // +28
+    std::thread t3(three, 1, 2, 3);    // +6
+    t1.join();
+    t2.join();
+    t3.join();
+    return g_total;                    // 5 + 28 + 6 = 39
+}

@@ -2147,6 +2147,48 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         return out;
     }
 
+    // IIFE: `[]{ body }(args)`. The callee is a LambdaExpr that
+    // `lower_lambdas` has synthesised into a closure class with
+    // an `operator()`. Lower the LambdaExpr as a prvalue (yields
+    // a value of the closure type), materialise it so it has
+    // addressable storage, then dispatch the implicit-`this`
+    // call to the closure's `operator()`. Same shape as the
+    // CallExpr-callee branch below.
+    if (callee.kind == NodeKind::LambdaExpr) {
+        IrNodePtr recv_ir = lower_expr(callee);
+        if (recv_ir && recv_ir->type
+            && recv_ir->type->kind == TypeKind::Struct
+            && recv_ir->type->class_def) {
+            Class* cls = recv_ir->type->class_def;
+            bool ambiguous = false;
+            int op_arg_count = -1;
+            if (n.children.size() >= 2 && n.children[1]
+                && n.children[1]->kind == NodeKind::ArgList) {
+                op_arg_count = static_cast<int>(
+                    n.children[1]->children.size());
+            }
+            Function* method = find_method(cls,
+                                            std::string_view("operator()"),
+                                            ambiguous,
+                                            /*receiver_is_const=*/false,
+                                            op_arg_count);
+            if (method) {
+                recv_ir = materialize_if_class_prvalue(std::move(recv_ir), n);
+                auto this_addr = make_node(IrKind::UnaryOp, n);
+                this_addr->un_op = UnOp::AddrOf;
+                this_addr->type =
+                    module_->types.pointer_to(recv_ir->type);
+                this_addr->children.push_back(std::move(recv_ir));
+                auto out = make_node(IrKind::Call, n);
+                out->callee = method;
+                out->type = method->return_type;
+                out->children.push_back(std::move(this_addr));
+                lower_call_args(n, *out, /*this_arg=*/nullptr);
+                return out;
+            }
+        }
+    }
+
     // Prvalue-callable dispatch: `T{args}(call-args)` /
     // `make_obj()(call-args)` where the callee is a CallExpr
     // producing a class-typed prvalue with `operator()`. Lower

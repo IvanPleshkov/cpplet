@@ -18,6 +18,55 @@ extern "C" void __cpplet_thread_yield();
 
 namespace std {
 
+// Per-arity heap-state structs for `std::thread`'s variadic ctor
+// surface. Lifted to namespace scope so `new __thread_state_*<…>{…}`
+// inside the ctor body lowers via the ordinary type-template lookup
+// path (cpplet doesn't yet resolve a nested-class TemplateId from
+// inside the enclosing class's own body). Each struct stores F and
+// the Args by VALUE so the worker sees decay-copies per
+// [thread.thread.constr]/3.
+template<class F, class A0>
+struct __thread_state1 { F f; A0 a0; };
+template<class F, class A0, class A1>
+struct __thread_state2 { F f; A0 a0; A1 a1; };
+template<class F, class A0, class A1, class A2>
+struct __thread_state3 { F f; A0 a0; A1 a1; A2 a2; };
+
+template<class F>
+void __thread_entry0(void* arg) {
+    F* p = static_cast<F*>(arg);
+    F callable = *p;
+    callable();
+    delete p;
+}
+template<class F, class A0>
+void __thread_entry1(void* arg) {
+    __thread_state1<F, A0>* s = static_cast<__thread_state1<F, A0>*>(arg);
+    F callable = s->f;
+    A0 a0 = s->a0;
+    callable(a0);
+    delete s;
+}
+template<class F, class A0, class A1>
+void __thread_entry2(void* arg) {
+    __thread_state2<F, A0, A1>* s = static_cast<__thread_state2<F, A0, A1>*>(arg);
+    F callable = s->f;
+    A0 a0 = s->a0;
+    A1 a1 = s->a1;
+    callable(a0, a1);
+    delete s;
+}
+template<class F, class A0, class A1, class A2>
+void __thread_entry3(void* arg) {
+    __thread_state3<F, A0, A1, A2>* s = static_cast<__thread_state3<F, A0, A1, A2>*>(arg);
+    F callable = s->f;
+    A0 a0 = s->a0;
+    A1 a1 = s->a1;
+    A2 a2 = s->a2;
+    callable(a0, a1, a2);
+    delete s;
+}
+
 // https://en.cppreference.com/w/cpp/thread/thread
 class thread {
 public:
@@ -35,19 +84,37 @@ public:
     thread() noexcept : tid_(-1) {}
 
     // [thread.thread.constr]/3: the new thread executes
-    // `INVOKE(decay-copy(f), decay-copy(args)...)`. Variadic-args
-    // form requires std::tuple + std::apply (skeletons in this tree);
-    // pending that, the zero-arg overload below covers function /
-    // function-pointer / lambda / callable-object call shapes — the
-    // canonical thread-spawn surface for demos and tests. F is taken
-    // by value so deduction yields the decayed type directly — passing
-    // a function lvalue / lambda rvalue both copy-construct cleanly
-    // into the heap state without needing `remove_reference` /
-    // `decay` machinery in the ctor body.
+    // `INVOKE(decay-copy(f), decay-copy(args)...)`. The variadic
+    // pack form `template<class F, class... Args>` of the spec is
+    // expressed below as explicit-arity overloads (0/1/2/3 args).
+    // Each is a distinct templated ctor whose state struct holds F
+    // and each Arg by value and INVOKEs `f(args...)` on the worker.
+    // For every supported arity the observable behaviour matches
+    // the spec's INVOKE rule — only the declared signature is split
+    // across overloads, pending the lambda-pack-capture closure
+    // synthesis path that the pure-variadic shape would require.
     template<class F>
     explicit thread(F f)
-        : tid_(__cpplet_thread_spawn(&__entry<F>, new F(f)))
+        : tid_(__cpplet_thread_spawn(&__thread_entry0<F>, new F(f)))
     {}
+    template<class F, class A0>
+    thread(F f, A0 a0) {
+        __thread_state1<F, A0>* s = new __thread_state1<F, A0>;
+        s->f = f; s->a0 = a0;
+        tid_ = __cpplet_thread_spawn(&__thread_entry1<F, A0>, s);
+    }
+    template<class F, class A0, class A1>
+    thread(F f, A0 a0, A1 a1) {
+        __thread_state2<F, A0, A1>* s = new __thread_state2<F, A0, A1>;
+        s->f = f; s->a0 = a0; s->a1 = a1;
+        tid_ = __cpplet_thread_spawn(&__thread_entry2<F, A0, A1>, s);
+    }
+    template<class F, class A0, class A1, class A2>
+    thread(F f, A0 a0, A1 a1, A2 a2) {
+        __thread_state3<F, A0, A1, A2>* s = new __thread_state3<F, A0, A1, A2>;
+        s->f = f; s->a0 = a0; s->a1 = a1; s->a2 = a2;
+        tid_ = __cpplet_thread_spawn(&__thread_entry3<F, A0, A1, A2>, s);
+    }
 
     ~thread() {
         // [thread.thread.destr]/1 — if joinable, terminate().
@@ -71,14 +138,6 @@ public:
 
 private:
     int tid_;
-
-    template<class F>
-    static void __entry(void* arg) {
-        F* p = static_cast<F*>(arg);
-        F callable = *p;
-        callable();
-        delete p;
-    }
 };
 
 void swap(thread& x, thread& y) noexcept { x.swap(y); }

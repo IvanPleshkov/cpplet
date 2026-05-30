@@ -1931,3 +1931,106 @@ cooperative scheduler. Lambda form (`std::thread t([]{ ... })`)
 remains blocked separately by a lambda-as-temporary lowering gap
 unrelated to this CB.
 
+## CB-182 — Paren-less lambda `[]{ body }` + IIFE call on a LambdaExpr ✅ RESOLVED 2026-05-30
+
+Discovered while extending `std::thread` (Phase 7) to accept a lambda
+ctor arg. Two coupled gaps surfaced together:
+
+1. **Parser:** the lambda-expr rule required a `ParenGroup` between the
+   capture-introducer and the body, refusing `[]{ body }`. Per
+   [expr.prim.lambda]/3 the lambda-declarator is optional when the
+   lambda has no parameters; `[]{ … }` is exactly equivalent to
+   `[]() { … }`. Without this, `std::thread t([]{ … });`,
+   `auto fn = []{ … };`, and `static_assert([]{ … }());` all left
+   the BracketGroup / Block tokens unfolded — the surrounding
+   var-decl / static_assert never recognised them.
+
+2. **Lowerer:** the call-site dispatcher had a "prvalue-callable"
+   branch for `T{args}(call-args)` / `make_obj()(call-args)` (callee
+   is a CallExpr producing a class-typed value with `operator()`),
+   but no symmetric branch for `LambdaExpr(call-args)` — the IIFE
+   shape `[]{ … }()`. The callee fell through to
+   `placeholder "call callee shape not yet lowered"`.
+
+**Repro (pre-fix):**
+```cpp
+int g = 0;
+int main() {
+    auto fn = []{ g = 17; };        // — never folded (no params)
+    int r = []{ return 5; }();      // — placeholder at call-site
+    return g + r;
+}
+```
+
+**Fix.**
+- `src/parser/rules/lambda_expr.cpp`: when the node after the
+  introducer (and optional explicit template-param list) is a `Block`
+  or `TryStmt` rather than a `ParenGroup`, treat it as the body and
+  synthesise an empty `ParamList`. Mirrors `[](){ body }` exactly
+  downstream.
+- `src/ir/lower_call.cpp`: add a `LambdaExpr` callee branch alongside
+  the `CallExpr` branch. Lower the LambdaExpr as a prvalue, materialise
+  to a temp via `materialize_if_class_prvalue`, dispatch the closure's
+  `operator()` with an `AddrOf(temp)` `this` argument.
+
+**Note** — the pre-existing test
+`tests/unit/tree_interp/std_traits_via_intrinsics.in` contained
+`static_assert([]{ … }());` shapes that pre-fix went unparsed (raw
+`TokenKw static_assert + ParenGroup + ;` survived to AST), so the
+static_assert evaluator silently skipped them — a false-pass. With
+CB-182 those shapes now actually parse and constexpr-evaluate, and
+they still hold.
+
+**Verified:** unit suite 947/947 (`std_thread_lambda.in` added);
+std suite unchanged at 704/715. `std::thread t([]{ … })` end-to-end.
+
+## CB-183 — Variadic `std::thread` ctor — pack-capture closure body not lowered
+
+Open. Discovered while extending `std::thread` to the spec's
+variadic-args form. The canonical libstdc++/libc++ implementation
+packages the callable + args into a pack-capture lambda or a
+`tuple` + `apply` machine; both paths leak into compiler gaps:
+
+1. **Pack-capture lambda.** `[f, args...](){ f(args...); }` parses
+   into a `LambdaExpr(Capture(f), Capture(PackExpansion(args)), …)`,
+   and `synthesize_pack_capture_closures` materialises a per-instance
+   closure class. But the synthesised closure's `operator()` body
+   retains an unsubstituted `f(args...)` that lands as
+   `Placeholder "call target unresolved"` at IR-lower time — the
+   call's callee NameRef isn't re-resolved against the per-instance
+   class fields, so the spawn runs against a placeholder.
+
+2. **`tuple` + `apply`.** Both `std::tuple` and `std::apply` are
+   `throw 0;` skeletons in this tree; lifting them out of skeleton
+   form is its own multi-CB project (storage via recursive
+   inheritance / index_sequence / fold-expression machinery), so
+   the variadic-thread side can't ride that route either.
+
+**Repro:**
+```cpp
+template<class F, class... Args>
+auto wrap(F f, Args... args) {
+    return [f, args...]() mutable { f(args...); };
+}
+void worker(int a, int b) { /*…*/ }
+int main() { auto fn = wrap(worker, 1, 2); fn(); }
+// → cps-interp: expression kind not yet supported: Placeholder
+```
+
+**Workaround (in `std/thread`):** explicit-arity ctor overloads
+(0/1/2/3 args). Each is a distinct `template<class F, class A0, …>
+thread(F, A0, …)` that copies F + each Arg into a namespace-scope
+heap state struct (`__thread_state{1,2,3}`) and spawns a per-arity
+entry point that reads the fields and invokes `f(args...)` directly.
+Observable behaviour matches the spec's
+`INVOKE(decay-copy(f), decay-copy(args)...)` exactly for arities ≤
+3 — only the declared signature is split across overloads instead
+of being a single pack. Extending past arity-3 is mechanical
+(more overloads) and not motivated until variadic is genuinely
+needed.
+
+**Verified end-to-end:** unit suite 948/948 with
+`std_thread_variadic.in` exercising arities 1, 2, 3 in
+parallel; per-arity dispatch lowers cleanly and the cooperative
+scheduler joins all three.
+
