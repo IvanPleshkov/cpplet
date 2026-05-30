@@ -184,6 +184,7 @@ Single backend entry point already exists → two backends can coexist.
 | 3 | **Explicit exception unwinding** (§4.1) — Throw/Try as `Unwind` mode, cleanup-during-unwind via `KResumeUnwind`, FTry/catch_matches/by-value slice | ✅ **402/402** (`cps` backend) |
 | 4 | `cps` is the runtime `--execute` default; `stack_interp` retired | ✅ **flipped** |
 | 5 | Unify: `cps` drives BOTH compile-time constexpr (`evaluate_expr` / `evaluate_to_string`) AND runtime; `tree_interp` retired entirely | ✅ **one interpreter, one source of truth** |
+| 6 | Suspend protocol + cooperative scheduler + sync intrinsics (`__cpplet_thread_{yield,spawn,join}`); Process/Thread partition realised (Shared globals/heap, per-thread envs/ctrl/reg/mode); first multi-thread demos pass | ✅ **two threads, deterministic round-robin, 942/942 suite** |
 
 **Phase 1 — first slice (landed):** shared leaf-ops extracted to
 [`interp_ops`](../src/backends/interp_ops.h) (`to_bool`/`to_int`/

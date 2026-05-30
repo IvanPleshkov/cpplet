@@ -1,0 +1,23 @@
+// Phase 6 — cooperative scheduler smoke test. Two threads each increment a
+// shared int 3 times around a yield; main joins both → counter is exactly 6
+// (deterministic, no host threading).
+extern "C" int  __cpplet_thread_spawn(void (*fn)(void*), void* arg);
+extern "C" void __cpplet_thread_join(int);
+extern "C" void __cpplet_thread_yield();
+
+void worker(void* arg) {
+    int* counter = (int*)arg;
+    for (int i = 0; i < 3; ++i) {
+        ++(*counter);
+        __cpplet_thread_yield();
+    }
+}
+
+int main() {
+    int counter = 0;
+    int t1 = __cpplet_thread_spawn(worker, &counter);
+    int t2 = __cpplet_thread_spawn(worker, &counter);
+    __cpplet_thread_join(t1);
+    __cpplet_thread_join(t2);
+    return counter;
+}

@@ -1,0 +1,24 @@
+// Phase 6 — deterministic round-robin scheduling demonstrated by stdout
+// interleaving. Two threads print 'A'/'B' three times around a yield; the
+// scheduler iterates [main, t1, t2] each pass, main blocks on join → output
+// is exactly "ABABAB".
+extern "C" int  __cpplet_thread_spawn(void (*fn)(void*), void* arg);
+extern "C" void __cpplet_thread_join(int);
+extern "C" void __cpplet_thread_yield();
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+
+void worker(void* a) {
+    const char* label = (const char*)a;
+    for (int i = 0; i < 3; ++i) {
+        __cpplet_write_stdout(label, 1);
+        __cpplet_thread_yield();
+    }
+}
+
+int main() {
+    int t1 = __cpplet_thread_spawn(worker, (void*)"A");
+    int t2 = __cpplet_thread_spawn(worker, (void*)"B");
+    __cpplet_thread_join(t1);
+    __cpplet_thread_join(t2);
+    return 0;
+}

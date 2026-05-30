@@ -207,6 +207,8 @@ struct Shared {
     std::unordered_map<const IrNode*, Value*> string_pool_index;
 };
 
+class Scheduler;   // forward decl — Machine carries a back-pointer
+
 class Machine {
 public:
     // Entry-point ctor: owns its Shared state.
@@ -218,6 +220,13 @@ public:
     // Nested ctor: borrows the parent's Shared state (globals/heap/pools).
     Machine(const Module* m, const SymbolTable* st, Shared* shared)
         : module_(m), symbols_(st), shared_(shared) {
+        (void)symbols_; (void)module_;
+    }
+    // Scheduled ctor: borrows Shared + plugged into a Scheduler that owns
+    // multiple Machines (each a cooperative thread).
+    Machine(const Module* m, const SymbolTable* st, Shared* shared,
+            Scheduler* sched)
+        : module_(m), symbols_(st), shared_(shared), sched_(sched) {
         (void)symbols_; (void)module_;
     }
 
@@ -242,6 +251,27 @@ public:
         return unwinding_ && uw_.kind == Unwind::Throw;
     }
 
+    // --- scheduler-facing API: prepare(thread) + resume() until yielded ---
+    // Push the entry activation but DO NOT run the trampoline. Pairs with
+    // resume() so the scheduler can drive multiple Machines cooperatively.
+    void prepare(const Function& fn, const std::vector<Value>& args) {
+        enter_function(fn, args);
+    }
+    void resume() { suspended_ = false; trampoline(); }
+    bool finished_ok() const { return ctrl_.empty() && !suspended_; }
+    bool terminated_by_throw() const {
+        return ctrl_.empty() && unwinding_ && uw_.kind == Unwind::Throw;
+    }
+    int  wait_tid() const { return wait_tid_; }
+    void clear_wait() { wait_tid_ = -1; }
+    Value result_value() const { return result_; }
+    TypePtr uncaught_throw_type() const { return uw_.thrown_type; }
+
+    // Bridges to the Scheduler (out-of-line below — Scheduler is forward-
+    // declared at the top of this anon namespace).
+    int  sched_spawn(const Function& fn, const std::vector<Value>& args);
+    bool sched_thread_done(int tid) const;
+
     // Evaluate a standalone rvalue expression to completion (used for
     // global initializers). No activation/return — the trampoline ends
     // when the single expression's konts drain.
@@ -257,6 +287,9 @@ private:
     std::vector<Ctrl> ctrl_;
     std::unique_ptr<Shared> shared_owned_;   // entry machine only
     Shared* shared_ = nullptr;               // pointed at the live shared state
+    Scheduler* sched_ = nullptr;             // multi-thread driver (or null)
+    bool suspended_ = false;                 // yield/join → trampoline exits
+    int  wait_tid_ = -1;                     // joined tid (or -1)
     std::vector<Value*> coro_current_frame_;
     struct ActiveExc { Value value; TypePtr type; };
     std::vector<ActiveExc> active_exceptions_;
@@ -438,6 +471,31 @@ private:
             // Silent termination — driver exits non-zero, no `cps-interp:`
             // prefix so the harness treats it as a real result, not UNSUP.
             throw std::runtime_error("");
+        }
+        // ---- Phase 6 cooperative-scheduler intrinsics ----
+        if (nm == "__cpplet_thread_yield") {
+            suspended_ = true; out = Value{}; return true;
+        }
+        if (nm == "__cpplet_thread_spawn") {
+            // signature: int spawn(void(*fn)(void*), void* arg).
+            out = Value{}; out.payload = static_cast<std::int64_t>(-1);
+            if (!sched_ || args.size() < 2) return true;
+            auto* fp = std::get_if<Function*>(&args[0].payload);
+            if (!fp || !*fp) return true;
+            int tid = sched_spawn(**fp, {args[1]});
+            out.payload = static_cast<std::int64_t>(tid);
+            return true;
+        }
+        if (nm == "__cpplet_thread_join") {
+            // Block this thread until target finishes; scheduler clears
+            // `wait_tid_` once that thread is done and resumes us.
+            out = Value{};
+            if (args.empty() || !sched_) return true;
+            int tid = static_cast<int>(to_int(args[0]));
+            if (sched_thread_done(tid)) return true;   // already done — no wait
+            wait_tid_ = tid;
+            suspended_ = true;
+            return true;
         }
         if (nm == "__cpplet_set_current_frame") {
             Value* fp = (!args.empty()
@@ -869,8 +927,11 @@ private:
 
     // ---- the trampoline ----
     void trampoline() {
+        // Each iteration honours `suspended_` — a sync-intrinsic (yield /
+        // join) sets it and the loop exits; the scheduler can then schedule
+        // another thread or resume this one later.
         auto fail = [](const std::string& m) { boom(m); };
-        while (!ctrl_.empty()) {
+        while (!ctrl_.empty() && !suspended_) {
             if (unwinding_) { unwind_one(); continue; }
             Ctrl c = std::move(ctrl_.back());
             ctrl_.pop_back();
@@ -1793,14 +1854,103 @@ private:
     }
 };
 
+// Cooperative round-robin scheduler over multiple Machines (one per
+// thread). Each Machine has its own per-thread state (envs / ctrl / reg /
+// mode / active_exceptions) but they share one `Shared` (heap / globals /
+// string-pool) — the §3 Process/Thread partition realised. Sync intrinsics
+// (`__cpplet_thread_yield`, `__cpplet_thread_join`) flip a Machine's
+// `suspended_` flag; the scheduler picks up the next runnable thread.
+class Scheduler {
+public:
+    Scheduler(const Module* m, const SymbolTable* st)
+        : module_(m), symbols_(st), shared_(std::make_unique<Shared>()) {}
+
+    int spawn(const Function& fn, const std::vector<Value>& args) {
+        auto t = std::make_unique<Thread>();
+        t->machine = std::make_unique<Machine>(
+            module_, symbols_, shared_.get(), this);
+        t->machine->prepare(fn, args);
+        const int tid = static_cast<int>(threads_.size());
+        threads_.push_back(std::move(t));
+        return tid;
+    }
+
+    void run() {
+        // Cooperative round-robin. Stops when all threads finish or no
+        // runnable thread made progress in a full pass (deadlock).
+        while (true) {
+            bool any_progress = false;
+            bool any_alive = false;
+            for (auto& t : threads_) {
+                if (t->done) continue;
+                any_alive = true;
+                Machine* m = t->machine.get();
+                const int wid = m->wait_tid();
+                if (wid >= 0) {
+                    if (thread_done_id(wid)) m->clear_wait();
+                    else continue;   // still waiting on tid
+                }
+                m->resume();
+                any_progress = true;
+                if (m->terminated_by_throw()) {
+                    // Uncaught throw in this thread → terminate program
+                    // (std::terminate semantics).
+                    throw std::runtime_error(
+                        "terminate called after throwing an instance of '"
+                        + render_type_or_unknown(m->uncaught_throw_type())
+                        + "'");
+                }
+                if (m->finished_ok()) {
+                    t->done = true;
+                    t->result = m->result_value();
+                }
+            }
+            if (!any_alive) break;
+            if (!any_progress)
+                throw std::runtime_error("deadlock: all threads blocked");
+        }
+    }
+
+    Value main_result() const {
+        return threads_.empty() ? Value{} : threads_[0]->result;
+    }
+    bool thread_done_id(int tid) const {
+        return tid >= 0 && tid < static_cast<int>(threads_.size())
+               && threads_[tid]->done;
+    }
+
+private:
+    struct Thread {
+        std::unique_ptr<Machine> machine;
+        Value result;
+        bool done = false;
+    };
+    const Module* module_;
+    const SymbolTable* symbols_;
+    std::unique_ptr<Shared> shared_;
+    std::vector<std::unique_ptr<Thread>> threads_;
+};
+
+// Machine ↔ Scheduler bridge — defined out-of-line so the Machine class can
+// stay above Scheduler in the file.
+inline int  Machine::sched_spawn(const Function& fn,
+                                 const std::vector<Value>& args) {
+    return sched_->spawn(fn, args);
+}
+inline bool Machine::sched_thread_done(int tid) const {
+    return sched_->thread_done_id(tid);
+}
+
 }  // namespace
 
 void CpsInterpBackend::compile_module(const Module& m) { module_ = &m; }
 
 Value CpsInterpBackend::evaluate(const Function& fn,
                                  const std::vector<Value>& args) {
-    Machine machine(module_, symbols_);
-    return machine.run_entry(fn, args);
+    Scheduler sched(module_, symbols_);
+    sched.spawn(fn, args);     // main thread = tid 0
+    sched.run();
+    return sched.main_result();
 }
 
 Value CpsInterpBackend::evaluate_expr(const IrNode& expr) {
