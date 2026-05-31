@@ -22,6 +22,19 @@ public:
         if (op->punct_id != PunctuatorId::Amp
             && op->punct_id != PunctuatorId::Star) return {};
         if (!operand || !is_expr_kind(operand->kind)) return {};
+        // CB-189(b) — defer unary `&`/`*` when operand is a NameRef
+        // (or QualifiedName) followed by `<`. The trailing `<` may
+        // open a TemplateId that template-id-typed should fold
+        // first; otherwise the operand is a stale Name and the
+        // template-id args dangle as raw tokens. If the shape is
+        // actually a comparison (`&foo < x`), template-id-ambig
+        // and downstream rules will resolve it on a later pass.
+        if ((operand->kind == NodeKind::NameRef
+             || operand->kind == NodeKind::QualifiedName)
+            && op->punct_id == PunctuatorId::Amp) {
+            const Node* maybe_lt = peek(p, i, 2);
+            if (is_punct(maybe_lt, PunctuatorId::Less)) return {};
+        }
         if (i > 0) {
             const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) {

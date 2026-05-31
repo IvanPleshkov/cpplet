@@ -71,6 +71,16 @@ public:
         const Node* callee = peek(p, i);
         const Node* tail = peek(p, i, 1);
         if (!callee || !is_expr_kind(callee->kind)) return {};
+        // CB-189(b) — defer when the slot to our left is a `decltype`
+        // keyword. `decltype (e) (init)` is a value-init shape: the
+        // first ParenExpr belongs to `decltype` (forming
+        // `DecltypeExpr(e)`), the second is the init arg for a `new`
+        // or functional-cast. Without the defer, func-call eagerly
+        // folds `(e)(init)` as a call, leaving `decltype` stranded.
+        if (i > 0) {
+            const Node* prev = peek(p, i, -1);
+            if (is_kw(prev, KeywordId::Decltype)) return {};
+        }
         // Look-behind: a type-shaped thing immediately to our left
         // means this isn't a call but a function declarator — defer
         // to func-def / func-decl. Covers ordinary `int f(...)`,

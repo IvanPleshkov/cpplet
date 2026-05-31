@@ -131,7 +131,13 @@ public:
                 // (`A::B`) that an expression reading is
                 // structurally impossible — a comparison wouldn't
                 // produce a QualifiedName.
-                || x->kind == NodeKind::QualifiedName) {
+                || x->kind == NodeKind::QualifiedName
+                // CB-189(b) — `decltype(expr)` in template-arg
+                // position is unambiguously a type. No expression
+                // reading produces a DecltypeExpr subtree.
+                // Needed for `__thread_entry<decltype(closure)>`
+                // inside a templated ctor.
+                || x->kind == NodeKind::DecltypeExpr) {
                 has_unambig_type = true;
             }
         }

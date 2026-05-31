@@ -25,6 +25,18 @@ namespace std {
 // inside the enclosing class's own body). Each struct stores F and
 // the Args by VALUE so the worker sees decay-copies per
 // [thread.thread.constr]/3.
+//
+// CB-189 (2026-05-31) — compiler-side infrastructure for the
+// canonical `template<class F, class... Args> thread(F, Args...)`
+// shape is now in place (per-instance pack-capture closures inside
+// templated ctors / `decltype(closure)` resolution / cross-fn
+// TemplateId deduction). The remaining blocker is variadic-ctor
+// instantiation for non-template classes: the picker doesn't yet
+// request a `thread::thread<F, Args...>` instance for
+// `std::thread t(worker)` style call sites, so the canonical revert
+// surfaces "lambda: closure IR not built" placeholders for arity 0
+// / explicit-arity cases. Tracked separately; the explicit-arity
+// 0/1/2/3 overloads below stay until that picker gap closes.
 template<class F, class A0>
 struct __thread_state1 { F f; A0 a0; };
 template<class F, class A0, class A1>
@@ -91,8 +103,8 @@ public:
     // and each Arg by value and INVOKEs `f(args...)` on the worker.
     // For every supported arity the observable behaviour matches
     // the spec's INVOKE rule — only the declared signature is split
-    // across overloads, pending the lambda-pack-capture closure
-    // synthesis path that the pure-variadic shape would require.
+    // across overloads, pending the variadic-ctor instantiation
+    // path for non-template classes (CB-189 follow-on).
     template<class F>
     explicit thread(F f)
         : tid_(__cpplet_thread_spawn(&__thread_entry0<F>, new F(f)))

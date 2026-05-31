@@ -1277,9 +1277,19 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         // FuncDef); checking it directly is enough.
         std::function<bool(const Node&)> walk_param =
             [&](const Node& node) -> bool {
+            // FuncDef has ParamList at index 2 (ReturnType, NameRef,
+            // ParamList, Block). CtorDef has it at index 1 (NameRef,
+            // ParamList, [MemInitList], Block) — CB-189(c).
+            const Node* pl_ptr = nullptr;
             if (node.kind == NodeKind::FuncDef
                 && node.children.size() >= 3) {
-                const Node& pl = *node.children[2];
+                pl_ptr = node.children[2].get();
+            } else if (node.kind == NodeKind::CtorDef
+                && node.children.size() >= 2) {
+                pl_ptr = node.children[1].get();
+            }
+            if (pl_ptr) {
+                const Node& pl = *pl_ptr;
                 if (pl.kind == NodeKind::ParamList) {
                     for (const auto& pd : pl.children) {
                         if (!pd || pd->kind != NodeKind::ParamDecl) continue;
@@ -1555,6 +1565,27 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
                         }
                     }
                 }
+                // CB-189(c) — non-pack closures inside instantiated
+                // function templates also need per-instance synthesis.
+                // The primary closure class has template-dependent
+                // field types (e.g. `(Field f ?)`) and an operator()
+                // body whose unqualified calls (`f(a0)`) can't lower
+                // because they bind to the primary's stale fields.
+                // The outer template's substitute pass already made
+                // this LambdaExpr's captures point at concrete decls;
+                // synthesizing a per-instance closure here freezes
+                // the right field types and re-pins the body.
+                // synthesize_pack_capture_closures only runs from
+                // materialize_one's post-substitute pass — so any
+                // LambdaExpr we see IS inside an instantiation.
+                if (!has_pack_shape) {
+                    for (const auto& cap : n.children[0]->children) {
+                        if (!cap) continue;
+                        if (cap->keyword_id == KeywordId::This) continue;
+                        has_pack_shape = true;
+                        break;
+                    }
+                }
                 if (has_pack_shape) pending.push_back(&n);
             }
         }
@@ -1588,11 +1619,31 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
             // dispatch to bind the OLD operator() body, which has
             // the un-expanded pack reference.
             std::string_view new_text = le->text;
+            // CB-189(a) — look up the per-instance closure's Type
+            // Declaration once so retype can update BOTH the text
+            // and the resolved_decl. Without the resolved_decl
+            // update, the substituted body of a downstream function-
+            // template (e.g. `spawn<C>` calling `entry<C>(p)`)
+            // carries `(NameRef "__lambda_0_0" -> resolved_decl=
+            // primary "__lambda_0")` — the text-vs-resolved_decl
+            // mismatch causes canonical_name to spell the primary
+            // and the nested entry-template instance ends up keyed
+            // against `__lambda_0` instead of `__lambda_0_0`.
+            Declaration* new_type_decl = nullptr;
+            if (const auto* hit = st.root().find_direct(new_text)) {
+                for (Declaration* d : *hit) {
+                    if (d && d->kind == DeclKind::Type) {
+                        new_type_decl = d;
+                        break;
+                    }
+                }
+            }
             std::function<void(Node&)> retype = [&](Node& n) {
                 if (n.kind == NodeKind::NameRef && n.text == old_text) {
                     if (n.resolved_decl
                         && n.resolved_decl->kind == DeclKind::Type) {
                         n.text = new_text;
+                        if (new_type_decl) n.resolved_decl = new_type_decl;
                     }
                 }
                 if (n.kind == NodeKind::CallExpr
@@ -1609,6 +1660,36 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
                         if (owner && owner->name == old_text) {
                             callee.resolved_decl = nullptr;
                             n.resolved_decl = nullptr;
+                        }
+                    }
+                    // CB-189(a) — a TemplateId callee
+                    // (`entry<C>(p)`) whose TemplateArgList carries
+                    // a NameRef matching the old closure name has a
+                    // stale resolution pinned at the entry<primary>
+                    // instance's Declaration. Clear the pins so
+                    // resolve_callee re-runs against the now-
+                    // retyped (`entry<__lambda_0_0>`) shape.
+                    if (callee.kind == NodeKind::TemplateId
+                        && callee.children.size() >= 2
+                        && callee.children[1]) {
+                        const Node& args = *callee.children[1];
+                        bool has_old_arg = false;
+                        for (const auto& a : args.children) {
+                            if (a && a->kind == NodeKind::NameRef
+                                && a->text == old_text) {
+                                has_old_arg = true;
+                                break;
+                            }
+                        }
+                        if (has_old_arg) {
+                            callee.resolved_decl = nullptr;
+                            n.resolved_decl = nullptr;
+                            if (!callee.children.empty()
+                                && callee.children[0]
+                                && callee.children[0]->kind
+                                     == NodeKind::NameRef) {
+                                callee.children[0]->resolved_decl = nullptr;
+                            }
                         }
                     }
                 }
@@ -1985,6 +2066,20 @@ Instance* materialize_one(const Node& template_decl,
     if (local_body->kind == NodeKind::FuncDef
         || local_body->kind == NodeKind::FuncDecl) {
         expand_fn_pack_params(*local_body, 2, combined_pack);
+    }
+    // CB-189(c) — Top-level CtorDef/CtorDecl: params at children[1].
+    // Pack expansion previously only fired for FuncDef/FuncDecl, so a
+    // canonical `template<class F, class... Args> thread(F, Args...)`
+    // ctor kept `args` as a single unexpanded `(ParamDecl pack)` and
+    // the closure inside its body had only `f` as a captured field —
+    // missing `args_0, args_1, …`. Routing CtorDef through the same
+    // helper expands the pack params and seeds `combined_pack` so
+    // `args...` references in the ctor body / closure body substitute
+    // properly. Same params index (children[1]) as in
+    // `find_param_in_root` above.
+    if (local_body->kind == NodeKind::CtorDef
+        || local_body->kind == NodeKind::CtorDecl) {
+        expand_fn_pack_params(*local_body, 1, combined_pack);
     }
     // CB-183.d — Class instance: walk ClassBody methods and expand
     // each method's pack ParamDecls SEPARATELY (each method gets its

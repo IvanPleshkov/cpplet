@@ -337,6 +337,34 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     if (lt && rt && lt == rt) return lt;
                 }
             }
+            // CB-189(b) — `decltype(name)` where `name` is a local /
+            // param / field with a known declared type. The closure-
+            // type case is the load-bearing one: inside a templated
+            // ctor, `auto closure = [f, args...]{ … };` binds a per-
+            // instance closure-class type that the AST-level Type
+            // lookup can't spell, but the VarDecl's declared type
+            // slot (substituted at instantiation) carries it. Pull
+            // the type out by walking the NameRef → Declaration →
+            // ast_node's first child (the type slot for VarDecl /
+            // ParamDecl / FieldDecl).
+            if (!t.children.empty() && t.children[0]) {
+                const Node& inner = *t.children[0];
+                if (inner.kind == NodeKind::NameRef
+                    && inner.resolved_decl
+                    && inner.resolved_decl->kind == DeclKind::Variable
+                    && inner.resolved_decl->ast_node) {
+                    const Node& dn = *inner.resolved_decl->ast_node;
+                    if ((dn.kind == NodeKind::VarDecl
+                         || dn.kind == NodeKind::ParamDecl
+                         || dn.kind == NodeKind::FieldDecl)
+                        && !dn.children.empty()
+                        && dn.children[0]) {
+                        if (TypePtr inner_t = lower_type(*dn.children[0])) {
+                            return inner_t;
+                        }
+                    }
+                }
+            }
             return nullptr;
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {

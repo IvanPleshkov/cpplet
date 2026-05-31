@@ -628,8 +628,19 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
     // would otherwise route every unqualified call to the
     // first overload in source order, regardless of how
     // many args the caller supplied. CB-35.
+    //
+    // CB-189(a) — skip this fallback when the callee is a
+    // TemplateId. The bare-name lookup ignores the template
+    // args and routes to whatever instance was registered first
+    // under the bare head name; for `entry<__lambda_0_0>(p)`
+    // inside a per-instance closure's host template, the
+    // pre-synth `entry<__lambda_0>` Decl gets picked even
+    // though the TemplateId arg names the right per-instance
+    // closure. The TemplateId suffix-match below uses the args
+    // and is the correct path here.
     if (!target && current_scope_ && name_node
-        && name_node->kind == NodeKind::NameRef) {
+        && name_node->kind == NodeKind::NameRef
+        && callee.kind != NodeKind::TemplateId) {
         LookupRequest req;
         req.path = {name_node->text};
         req.from_scope = current_scope_;

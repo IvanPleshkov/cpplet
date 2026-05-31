@@ -223,6 +223,31 @@ bool spell(const Node& n, std::string& out) {
             out += ')';
             return true;
         }
+        case NodeKind::DecltypeExpr: {
+            // CB-189(b) — `decltype(name)` in a canonical context
+            // (template-arg of a fn-template instance, or NewExpr
+            // type slot). Peel to the underlying declared type of
+            // `name` via the resolved_decl's ast_node when possible.
+            // Otherwise fall through to default (false) — callers
+            // upstream tolerate spell failure for shapes they can't
+            // canonicalise.
+            if (n.children.empty() || !n.children[0]) return false;
+            const Node& inner = *n.children[0];
+            if (inner.kind == NodeKind::NameRef
+                && inner.resolved_decl
+                && inner.resolved_decl->kind == DeclKind::Variable
+                && inner.resolved_decl->ast_node) {
+                const Node& dn = *inner.resolved_decl->ast_node;
+                if ((dn.kind == NodeKind::VarDecl
+                     || dn.kind == NodeKind::ParamDecl
+                     || dn.kind == NodeKind::FieldDecl)
+                    && !dn.children.empty()
+                    && dn.children[0]) {
+                    return spell(*dn.children[0], out);
+                }
+            }
+            return false;
+        }
         case NodeKind::QualifiedType: {
             // `const T` / `volatile T` etc. The keyword is the
             // qualifier; the type proper is in children[0].

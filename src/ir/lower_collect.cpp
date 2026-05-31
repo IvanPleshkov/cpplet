@@ -84,6 +84,18 @@ void Lowerer::collect_classes(const Node& n) {
             }
             return;
         }
+        case NodeKind::CtorDef: {
+            // CB-189(c) — templated-ctor instances also get
+            // per-instance closure ClassDecls dropped into their
+            // children by `synthesize_pack_capture_closures`. Walk
+            // all children so any trailing synth ClassDecl is
+            // collected. Body (Block) child is also walked; its
+            // nested ClassDecls (rare) come along the same path.
+            for (const auto& c : n.children) {
+                if (c) collect_classes(*c);
+            }
+            return;
+        }
         case NodeKind::Block: {
             for (const auto& c : n.children) {
                 if (c) collect_classes(*c);
@@ -464,6 +476,20 @@ void Lowerer::collect_functions(const Node& n) {
                 collect_functions(*n.children.back());
             }
             return;
+        case NodeKind::CtorDef: {
+            // CB-189(c) — symmetric to the FuncDef case above.
+            // The CtorDef ITSELF gets collected through the
+            // ClassDecl walk above; here we only need to pick up
+            // synth ClassDecls dropped into its children (and
+            // their methods) by
+            // `synthesize_pack_capture_closures`. Walk all children
+            // so trailing synth ClassDecls and the body Block both
+            // contribute.
+            for (const auto& c : n.children) {
+                if (c) collect_functions(*c);
+            }
+            return;
+        }
         case NodeKind::Block:
             for (const auto& c : n.children) {
                 if (c) collect_functions(*c);
