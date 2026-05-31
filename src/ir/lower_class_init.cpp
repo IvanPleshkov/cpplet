@@ -914,14 +914,108 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
         // lowering. Then IR-collect any class instance not yet
         // mapped in `class_ast_to_ir_` so downstream `lower_type`
         // resolves the matching ir::Class.
+        // CB-190 — if the new ctor instance's tree contains a per-
+        // instance closure ClassDecl synthesized by
+        // `synthesize_pack_capture_closures` (any ClassDecl among
+        // the CtorDef's children — the synth pushes them there), the
+        // closure's local VarDecl has been retyped to the new class.
+        // Re-run overload resolution on the body so any CallExpr
+        // whose deduction depends on the closure's type re-deduces
+        // against the per-instance class and pins the right
+        // function-template instance (`runner<__lambda_0_0>` instead
+        // of the primary's `runner<__lambda_0>` instance). Skipping
+        // this re-resolve in the no-closure-synth case avoids
+        // disturbing already-correct sites that re-resolution might
+        // re-pin differently.
+        bool has_synth_closure = false;
+        if (inst_decl->ast_node) {
+            for (const auto& ch : inst_decl->ast_node->children) {
+                if (ch && ch->kind == NodeKind::ClassDecl) {
+                    has_synth_closure = true;
+                    break;
+                }
+            }
+        }
+        if (has_synth_closure) {
+            resolve_overloads(st_, reg_, diag_,
+                              const_cast<Node&>(*inst_decl->ast_node));
+        }
         drain_pending_instances(st_, reg_, diag_);
         std::vector<const Node*> new_class_trees;
+        // Snapshot the pre-collection class set so we can detect
+        // closures synthesized into FuncDef/CtorDef instances below.
+        const std::size_t pre_class_count = module_->classes.size();
         for (const auto& entry : reg_.entries()) {
             if (!entry || entry->pruned || !entry->tree) continue;
             if (entry->tree->kind != NodeKind::ClassDecl) continue;
             if (class_ast_to_ir_.count(entry->tree.get())) continue;
             collect_classes(*entry->tree);
             new_class_trees.push_back(entry->tree.get());
+        }
+        // CB-190 — also walk FuncDef/CtorDef instances for
+        // per-instance closure ClassDecls that `synthesize_pack_
+        // capture_closures` dropped into the function body's tree.
+        // The loop above filters to `kind == ClassDecl` entries, so
+        // a templated ctor instantiated on demand here (e.g. a
+        // `template<class F, class... Args> C(F, Args...)` with a
+        // pack-capture closure inside) misses the synth ClassDecls
+        // unless we recurse through its CtorDef/FuncDef explicitly.
+        // collect_classes' FuncDef + CtorDef cases recurse into
+        // children, so a single call per instance picks up the
+        // trailing synth ClassDecls.
+        for (const auto& entry : reg_.entries()) {
+            if (!entry || entry->pruned || !entry->tree) continue;
+            const NodeKind k = entry->tree->kind;
+            if (k != NodeKind::FuncDef && k != NodeKind::CtorDef) continue;
+            collect_classes(*entry->tree);
+        }
+        // Any new ir::Class added by the FuncDef/CtorDef walk above
+        // needs the standard flatten + collect_functions pass too.
+        for (std::size_t ci = pre_class_count; ci < module_->classes.size(); ++ci) {
+            Class* cls_p = module_->classes[ci].get();
+            if (!cls_p || !cls_p->ast_back) continue;
+            // Skip if already in new_class_trees (the first loop
+            // covered it via direct ClassDecl entry).
+            bool already = false;
+            for (const Node* t : new_class_trees) {
+                if (t == cls_p->ast_back) { already = true; break; }
+            }
+            if (already) continue;
+            new_class_trees.push_back(cls_p->ast_back);
+        }
+        // CB-190 — also collect any FuncDef instance added by the
+        // resolve_overloads-driven instantiate_on_demand above
+        // (e.g. `runner<__lambda_0_0>` requested fresh because the
+        // ctor's body now references a per-instance closure type).
+        // Without this, lower_call's `resolve_call_target_free`
+        // can't find the new Function in `fn_ast_to_ir_` and falls
+        // back to the previously-created primary-typed instance.
+        // Gated by `has_synth_closure` for the same reason as the
+        // resolve_overloads call above.
+        if (has_synth_closure) {
+            for (const auto& entry : reg_.entries()) {
+                if (!entry || entry->pruned || !entry->tree) continue;
+                const NodeKind ek = entry->tree->kind;
+                if (ek != NodeKind::FuncDef && ek != NodeKind::FuncDecl) continue;
+                if (fn_ast_to_ir_.count(entry->tree.get())) continue;
+                Class* fn_owning = nullptr;
+                const bool fn_is_static_member =
+                    entry->decl
+                    && entry->decl->specialization_of
+                    && entry->decl->specialization_of->is_static_member;
+                if (!fn_is_static_member
+                    && entry->decl && entry->decl->owning_scope
+                    && entry->decl->owning_scope->kind == ScopeKind::Class
+                    && entry->decl->owning_scope->owning_decl
+                    && entry->decl->owning_scope->owning_decl->ast_node) {
+                    auto it = class_ast_to_ir_.find(
+                        entry->decl->owning_scope->owning_decl->ast_node);
+                    if (it != class_ast_to_ir_.end()) {
+                        fn_owning = it->second;
+                    }
+                }
+                collect_one_function(*entry->tree, fn_owning, {});
+            }
         }
         if (!new_class_trees.empty()) {
             resolve_class_bases();

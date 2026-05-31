@@ -1,0 +1,59 @@
+// CB-189(b) — `decltype(closure)` inside a templated function
+// referring to a per-instance closure class. Before the fix the
+// shape lowered to a chain of placeholders: parser left
+// `runner<decltype(closure)>` as raw tokens (template-id-typed
+// didn't recognise DecltypeExpr as an unambiguous type-arg),
+// `lower_type` didn't resolve `DecltypeExpr(NameRef of a local
+// Variable)` to the underlying declared type, and
+// `canonical::spell` didn't spell DecltypeExpr so even after
+// parsing the suffix-match keyed against `runner<decltype(closure)>`
+// instead of `runner<__lambda_0_N>`.
+//
+// Four-layer fix:
+//   1. Parser `template-id-typed`: DecltypeExpr added to the
+//      `has_unambig_type` set.
+//   2. Parser `unary-prefix`: defer `&Name` / `*Name` when followed
+//      by `<` so `template-id-typed` claims the trailing args
+//      first instead of letting unary-prefix eat the name.
+//   3. IR `lower_type`: handle `DecltypeExpr(NameRef of a
+//      VarDecl/ParamDecl/FieldDecl)` by reading the underlying
+//      declared type slot.
+//   4. `canonical::spell`: added a DecltypeExpr case that peels
+//      the same NameRef → declared-type chain so canonical keys
+//      pick the right instance.
+
+int g = 0;
+
+template<class C>
+void runner(C& callable) { callable(); }
+
+template<class F, class... Args>
+int run(F f, Args... args) {
+    auto closure = [f, args...]() mutable { f(args...); };
+    // `runner<decltype(closure)>` — the TemplateId-arg form is the
+    // primary shape exercised here; combined with the lookup-and-
+    // spell paths it dispatches to the per-instance closure
+    // class's `operator()`.
+    runner<decltype(closure)>(closure);
+    return 0;
+}
+
+void w0() { g = 41; }
+void w1(int a) { g = a; }
+void w2(int a, int b) { g = a + b; }
+
+int main() {
+    g = 0;
+    run(w0);
+    if (g != 41) return 1;
+
+    g = 0;
+    run(w1, 8);
+    if (g != 8) return 2;
+
+    g = 0;
+    run(w2, 11, 12);
+    if (g != 23) return 3;
+
+    return 0;
+}

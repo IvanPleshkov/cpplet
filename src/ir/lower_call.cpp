@@ -436,6 +436,31 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 ctor = try_instantiate_ctor_template(
                     cls, *args_holder, n);
             }
+            // CB-190 — implicit-copy fallback: `new C(closure)`
+            // where `C` is a closure class (no user-declared ctor)
+            // and the single arg is of type `C`. Emit
+            // `int_value=5` marker so eval_new heap-allocates a
+            // slot and copies the arg in. Mirrors the placement-
+            // new copy-fallback at line 139-148. Without this the
+            // canonical `new decltype(closure)(closure)` shape used
+            // by `std::thread`'s ctor lowers to a bare `(New)`
+            // whose slot stays default-initialised — `this->f`
+            // reads null and the worker indirect-call faults.
+            if (!ctor && ok && arg_irs.size() == 1) {
+                TypePtr arg_t = arg_types[0];
+                if (arg_t && arg_t->kind == TypeKind::Reference) {
+                    arg_t = arg_t->pointee;
+                }
+                if (arg_t && arg_t->kind == TypeKind::Struct
+                    && arg_t->class_def == cls) {
+                    out->int_value = 5;   // class-implicit-copy
+                                          // marker
+                    out->class_ref = cls;
+                    out->children.push_back(
+                        to_rvalue(std::move(arg_irs[0])));
+                    return out;
+                }
+            }
             if (ctor) {
                 out->int_value = 3;       // class-with-ctor marker
                 out->callee = ctor;

@@ -1,0 +1,61 @@
+// CB-189(a) — cross-fn template-arg deduction with per-instance
+// closure type. `wrap<F,Args...>` builds a pack-capture closure and
+// hands it to a templated helper `dispatch(C)` that invokes
+// `runner<C>(c)`. Before the fix, `Function dispatch<__lambda_0_0>`
+// (param correctly retyped to the per-instance closure) called
+// `Call runner<__lambda_0>` (primary, with `Placeholder "call
+// target unresolved"` operator() body) instead of
+// `Call runner<__lambda_0_0>` (per-instance). Two root causes:
+//
+//   (1) `synthesize_pack_capture_closures`' retype walk rewrote
+//       `NameRef.text` primary → per-instance but left
+//       `resolved_decl` pinned at the primary, so canonical_name
+//       spelled the primary key and the nested TemplateId resolved
+//       against the wrong instance.
+//   (2) `bind_callsites.cpp::resolve_call_target_free` ran a bare-
+//       name LookupRequest fallback before the TemplateId suffix-
+//       match — it ignored template args and routed every
+//       TemplateId callsite to whatever instance was registered
+//       first under the head name.
+//
+// Fix: in the retype walk, look up the per-instance Type Decl once
+// and update BOTH `.text` and `.resolved_decl`; also clear the
+// `resolved_decl` pins on a CallExpr+TemplateId callee whose args
+// contain an old-text NameRef. In `resolve_call_target_free`, skip
+// the bare-name LookupRequest fallback when the callee is a
+// TemplateId — the TemplateId suffix-match path is the correct
+// route there.
+
+int g = 0;
+
+template<class F>
+void runner(F& callable) {
+    callable();
+}
+
+template<class C>
+int dispatch(C closure) {
+    runner<C>(closure);
+    return 0;
+}
+
+void worker2(int a, int b) { g = a + b; }
+void worker3(int a, int b, int c) { g = a + b + c; }
+
+template<class F, class... Args>
+int wrap(F f, Args... args) {
+    auto closure = [f, args...]() mutable { f(args...); };
+    return dispatch(closure);
+}
+
+int main() {
+    g = 0;
+    wrap(worker2, 3, 4);
+    if (g != 7) return 1;
+
+    g = 0;
+    wrap(worker3, 10, 20, 30);
+    if (g != 60) return 2;
+
+    return 0;
+}

@@ -17,6 +17,7 @@
 #include "semantics/deduce.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/overload.h"
 #include "semantics/resolver.h"
 #include "semantics/scope.h"
 #include "semantics/specialize.h"

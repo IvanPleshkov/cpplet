@@ -166,7 +166,7 @@ struct Ctrl {
         KIncDec, KAddrOf, KDeref, KAssignDest, KAssignStore, KTernary, KCallArg,
         KFieldBase, KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
         KConstructArg, KConstructFinish,
-        KNewAlloc, KNewCtorArg, KNewFinish, KNewPlace, KDelete, KCallTarget,
+        KNewAlloc, KNewCtorArg, KNewFinish, KNewPlace, KNewCopy, KDelete, KCallTarget,
         KVCallThis, KVCallArg, KCallPlace, KContract,
         // statement continuations
         KVarBind, KRet, KIfBranch, KLoopHead, KLoopCheck, KForStep,
@@ -1189,6 +1189,20 @@ private:
                     start_new_ctor(nn, slot, slot, 1);
                     break;
                 }
+                case Ctrl::KNewCopy: {
+                    // CB-190 — class-implicit-copy New: heap-allocate
+                    // a slot and copy the arg Value (which is now in
+                    // `reg_`) into it. Mirrors the placement-new
+                    // implicit-copy slot rewrite but allocates fresh
+                    // storage. Used by the canonical
+                    // `new decltype(closure)(closure)` shape in
+                    // `std::thread`'s ctor body.
+                    const IrNode& nn = *c.node;
+                    Value* base = alloc_block(nn.type->pointee, 1);
+                    *base = reg_;
+                    reg_ = ptr_val(nn.type, base);
+                    break;
+                }
                 case Ctrl::KDelete: {
                     Value voidv; voidv.type = c.type;
                     auto* tgt = std::get_if<Value*>(&reg_.payload);
@@ -1846,6 +1860,12 @@ private:
                 if (mode == 3) {   // class-with-ctor
                     Value* base = alloc_block(n.type->pointee, 1);
                     start_new_ctor(n, base, base, 0);
+                    return;
+                }
+                if (mode == 5) {   // class-implicit-copy (CB-190)
+                    Ctrl k = mk(Ctrl::KNewCopy); k.node = &n;
+                    push(std::move(k));
+                    push(ev(n.children[0].get()));
                     return;
                 }
                 if (mode == 2) {   // scalar-with-init `new T(v)`

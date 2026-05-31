@@ -1,0 +1,76 @@
+// CB-190 — variadic ctor of a non-template class that builds a
+// pack-capture closure inside its body and dispatches the closure
+// through another function template (`runner<C>(closure)`). The
+// shape is the same one `std/thread`'s canonical ctor uses:
+//
+//   template<class F, class... Args>
+//   explicit thread(F f, Args... args) {
+//       auto closure = [f, args...]() mutable { f(args...); };
+//       tid_ = __cpplet_thread_spawn(
+//           &__thread_entry<decltype(closure)>,
+//           new decltype(closure)(closure));
+//   }
+//
+// Before the fix, CB-189(a/b/c) brought the compiler infrastructure
+// for per-instance closures inside templated ctors / decltype-of-
+// closure / cross-fn TemplateId deduction up to par for FREE
+// function templates and non-template classes' non-variadic ctor
+// templates. But the variadic-ctor-of-non-template-class case
+// was driven by `try_instantiate_ctor_template` from the IR layer
+// AFTER the global `resolve_overloads` pass closed, so the
+// per-instance closure type never reached the picker — the call
+// `runner(closure)` inside the new ctor instance kept its primary-
+// closure resolution and dispatched to the wrong instance
+// (`runner<__lambda_0>` instead of `runner<__lambda_0_0>`).
+//
+// Three coupled fixes in [`src/ir/lower_class_init.cpp`] inside
+// `try_instantiate_ctor_template`:
+//   1. After `instantiate_on_demand` returns the new ctor instance,
+//      detect whether the substituted body contains a synth closure
+//      ClassDecl (the synth path pushes per-instance closures into
+//      the CtorDef's children). Gate the re-resolve on that — no
+//      synth means no work, avoiding regressions on unrelated ctor-
+//      template instantiations.
+//   2. When the gate fires, call `resolve_overloads` on the new
+//      ctor's tree. The picker re-deduces sites whose args now point
+//      at retyped closures and requests per-instance fn-template
+//      instances through `instantiate_on_demand`.
+//   3. Walk `reg_.entries()` for any newly-added FuncDef instance
+//      not yet in `fn_ast_to_ir_` and collect it (`collect_one_
+//      function`). Without this, `resolve_call_target_free` for the
+//      `runner(closure)` callsite can't find the freshly-built
+//      `runner<__lambda_0_0>` Function and falls back to the older
+//      primary-closure-typed instance.
+//
+// Plus a single fix in [`src/ir/lower_call.cpp`]: implicit-copy
+// fallback for `new T(arg)` where `T` is a struct without a user-
+// declared ctor and `arg` is of type `T` — emit `New(int_value=5)`
+// with the arg as init source. Mirrors the placement-new copy-
+// fallback for the canonical `new decltype(closure)(closure)` shape
+// where the closure class has no user ctor (only memberwise copy).
+// The interp's KNewCopy continuation heap-allocates a slot, copies
+// the arg Value in, and returns the pointer.
+
+int g = 0;
+
+template<class C>
+void runner(C& callable) { callable(); }
+
+void worker(int a, int b, int c) { g = a + b + c; }
+
+class K {
+public:
+    template<class F, class... Args>
+    explicit K(F f, Args... args) {
+        auto closure = [f, args...]() mutable { f(args...); };
+        runner(closure);
+    }
+};
+
+int main() {
+    g = 0;
+    K k(worker, 5, 7, 11);
+    if (g != 23) return 1;
+
+    return 0;
+}

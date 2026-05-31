@@ -1,0 +1,60 @@
+// CB-189(c) — non-pack closures inside templated ctors of non-
+// template classes need per-instance synthesis. Before the fix the
+// `synthesize_pack_capture_closures` trigger only fired when the
+// LambdaExpr carried a pack capture (`[args...]`) at source level.
+// A closure with only non-pack captures (`[f, a0]() mutable {
+// f(a0); }`) inside a templated ctor `Holder<F, A0> ...` skipped
+// per-instance synthesis entirely — the primary `__lambda_0`
+// retained `(Field f ?) (Field a0 ?)` and its operator() body had
+// `Placeholder "call target unresolved"`. Two coupled fixes:
+//
+//   1. `synthesize_pack_capture_closures` trigger relaxed: also
+//      fire on any LambdaExpr with non-`this` captures. The
+//      existing synthesis machinery already walked caps in source
+//      order for both pack and non-pack shapes; only the trigger
+//      gated it off.
+//   2. `find_param_in_root` (inside `synthesize_for_lambda`)
+//      handled FuncDef's ParamList at children[2] but ignored
+//      CtorDef — the templated-ctor instance walks a CtorDef tree
+//      whose ParamList sits at children[1]. Without this, every
+//      capture entry's source-type lookup bailed and the synth
+//      aborted before adding any field.
+//   3. IR `collect_classes` / `collect_functions` gained CtorDef
+//      cases. The synth ClassDecls get pushed into the CtorDef's
+//      children (after the Block body); FuncDef's case recursed
+//      into `children.back()` which now becomes the new ClassDecl
+//      and picks it up. CtorDef's pre-fix branch was missing
+//      entirely, so the synth ClassDecl never reached IR even
+//      after synthesize_for_lambda succeeded.
+
+int g = 0;
+
+void worker(int a, int b) { g = a + b; }
+
+// Non-template class with a templated ctor. The ctor body builds a
+// pack-capture closure WITHOUT a `...` capture — `[f, a, b]` is
+// three by-name captures, and is_pack=false on each. Pre-fix this
+// shape stayed at the primary `__lambda_0` with `(Field f ?)`.
+class Trigger {
+public:
+    template<class F, class A, class B>
+    Trigger(F f, A a, B b) {
+        auto closure = [f, a, b]() mutable { f(a, b); };
+        closure();
+    }
+};
+
+// Pack-shaped ctor (variadic Args...) is intentionally NOT tested
+// here — variadic-ctor instantiation for non-template classes is
+// blocked separately on CB-190 (the picker doesn't request a
+// `T::T<F, Args...>` instance at call sites). The CB-189(c)
+// trigger-relaxation infrastructure handles the pack case too;
+// once CB-190 lands, a variadic-ctor variant can be added.
+
+int main() {
+    g = 0;
+    { Trigger t(worker, 13, 14); }
+    if (g != 27) return 1;
+
+    return 0;
+}
