@@ -111,7 +111,27 @@ public:
                 // A `Name ...` arg can only mean pack expansion in a
                 // template-arg list — there's no comparison reading
                 // that produces a PackExpansion.
-                || x->kind == NodeKind::PackExpansion) {
+                || x->kind == NodeKind::PackExpansion
+                // CB-187 — a FunctionType arg (`F<int(int)>`) is
+                // unambiguously a type-arg: no comparison reading
+                // produces a FunctionType subtree (`a < b > (c)`
+                // only ever folds as a CallExpr or BinaryOp, never
+                // as `FunctionType(b)`). Without this, by the time
+                // `template-id-typed` ran, the surrounding `*p =
+                // nullptr` shape had already been claimed by the
+                // unary-`*` and binary-`=` rules, eating the
+                // trailing `*` that the unambig-trailing branch
+                // below would have keyed on.
+                || x->kind == NodeKind::FunctionType
+                // Array-type arg (`F<int[3]>`) follows the same
+                // logic — there's no expression-level reading
+                // that produces an ArrayType subtree.
+                || x->kind == NodeKind::ArrayType
+                // QualifiedName carries enough structure
+                // (`A::B`) that an expression reading is
+                // structurally impossible — a comparison wouldn't
+                // produce a QualifiedName.
+                || x->kind == NodeKind::QualifiedName) {
                 has_unambig_type = true;
             }
         }

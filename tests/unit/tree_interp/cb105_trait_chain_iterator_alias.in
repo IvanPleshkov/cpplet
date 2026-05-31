@@ -1,0 +1,67 @@
+// CB-105 (deduction slice) — `vector::insert(InputIt, InputIt)`-style
+// overloads whose first param is a class-scope alias chain through
+// `typename trait<A>::member` (the canonical `using const_iterator =
+// typename allocator_traits<Allocator>::const_pointer;` shape) used to
+// fall back to the wrong non-template `(size_type, T&)` overload at
+// the call site. `rank_template_candidate`'s CB-55 wildcard accepted
+// `typename C<T>::member`-typed params only when the SUBSTITUTED
+// pattern surfaced as a `QualifiedName` directly; with a class-scope
+// using-alias the substituted pattern stays as a `NameRef` pointing
+// at the instance's alias decl, so the QualifiedName-with-TemplateId
+// probe never fired and `conversion_rank` returned `Incompat`.
+//
+// Fix in [`src/semantics/overload.cpp::rank_template_candidate`]:
+// when the post-substitute conversion rank is `Incompat`, also peel
+// through any chain of UsingAliasDecl / TypedefDecl references on
+// the pattern side and either (a) detect the same wildcard shape
+// (QualifiedName + TemplateId head) on the peeled tree, or
+// (b) re-rank the arg against the fully-peeled concrete type —
+// covering both `const_iterator → typename trait<A>::pointer` and
+// `const_iterator → const T*` alias chains. Unblocks the canonical
+// `std::vector<T>::insert(it, first, last)` for raw-pointer ranges.
+
+template<class A> struct trait { using ptr = A*; using cptr = const A*; };
+
+template<class T, class A = trait<T>>
+struct container {
+    using value_type = T;
+    using size_type = unsigned long;
+    using pointer = typename A::ptr;
+    using const_pointer = typename A::cptr;
+    using iterator = pointer;
+    using const_iterator = const_pointer;
+
+    int last_picked = 0;
+
+    void insert(const_iterator pos, size_type n, const T& x) {
+        (void)pos; (void)n; (void)x;
+        last_picked = 1;
+    }
+    template<class InputIt>
+    void insert(const_iterator pos, InputIt first, InputIt last) {
+        (void)pos; (void)first; (void)last;
+        last_picked = 2;
+    }
+};
+
+int main() {
+    int arr[3] = {1, 2, 3};
+    container<int> c;
+    const int* pos = nullptr;
+
+    // (pos, ptr, ptr) — template overload (InputIt = int*).
+    c.insert(pos, arr, arr + 3);
+    if (c.last_picked != 2) return 1;
+
+    // (pos, size_type, T&) — non-template overload.
+    c.insert(pos, 5UL, arr[0]);
+    if (c.last_picked != 1) return 2;
+
+    // (pos, ptr, ptr) again — int* not const-qualified, still goes
+    // to the template (InputIt deduces to int*).
+    int* ip = arr;
+    c.insert(pos, ip, ip + 3);
+    if (c.last_picked != 2) return 3;
+
+    return 0;
+}

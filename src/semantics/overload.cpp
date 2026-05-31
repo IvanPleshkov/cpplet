@@ -2079,6 +2079,67 @@ int rank_template_candidate(const Declaration& cand,
                     && probe->children[0]->kind == NodeKind::TemplateId) {
                     r = kRankUserConversion;
                 }
+                // CB-105 — same trait-member shape, but reached
+                // through a class-scope `using const_iterator =
+                // typename allocator_traits<A>::const_pointer;`
+                // alias. After substitute the param-type slot is a
+                // bare NameRef pointing at the instance's alias
+                // decl, not the QualifiedName itself; peel through
+                // the alias and re-check for the same wildcard
+                // shape so e.g. `vector::insert(const_iterator,
+                // InputIt, InputIt)` stays viable against a
+                // `(const int*, int*, int*)` call.
+                if (r == kRankIncompat) {
+                    auto local_unwrap_step = [](const Node* n) -> const Node* {
+                        if (!n) return n;
+                        if (n->kind != NodeKind::NameRef
+                            && n->kind != NodeKind::QualifiedName) return n;
+                        const Declaration* d = n->resolved_decl;
+                        if (!d || !d->ast_node) return n;
+                        const Node& decl = *d->ast_node;
+                        if (decl.kind == NodeKind::UsingAliasDecl
+                            && decl.children.size() >= 2) {
+                            return decl.children[1].get();
+                        }
+                        if (decl.kind == NodeKind::TypedefDecl
+                            && !decl.children.empty()) {
+                            return decl.children[0].get();
+                        }
+                        return n;
+                    };
+                    const Node* peeled = sub.tree.get();
+                    for (int depth = 0; depth < 8 && peeled; ++depth) {
+                        const Node* next = local_unwrap_step(peeled);
+                        if (!next || next == peeled) break;
+                        peeled = next;
+                    }
+                    if (peeled && peeled != sub.tree.get()) {
+                        const Node* inner = peeled;
+                        while (inner
+                               && (inner->kind == NodeKind::QualifiedType
+                                    || inner->kind == NodeKind::ReferenceType
+                                    || inner->kind == NodeKind::PointerType)) {
+                            if (inner->children.empty()) { inner = nullptr; break; }
+                            inner = inner->children[0].get();
+                        }
+                        if (inner && inner->kind == NodeKind::QualifiedName
+                            && !inner->children.empty()
+                            && inner->children[0]
+                            && inner->children[0]->kind == NodeKind::TemplateId) {
+                            r = kRankUserConversion;
+                        } else {
+                            // The alias may peel all the way to a
+                            // concrete structural type (`const int*`
+                            // after `const_iterator → const_pointer
+                            // → pointer → int*`). Re-rank against
+                            // that.
+                            int r2 = conversion_rank(*inferred, *peeled,
+                                                      st, scope, param_scope,
+                                                      /*allow_udc=*/true, lv);
+                            if (r2 != kRankIncompat) r = r2;
+                        }
+                    }
+                }
             }
         }
         out_storage.push_back(std::move(sub.tree));

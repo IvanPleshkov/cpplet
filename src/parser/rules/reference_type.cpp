@@ -226,7 +226,14 @@ public:
                 // never be a binary-and operand.
                 if (prev->kind == NodeKind::TokenPunct
                     && op_precedence(prev->punct_id) > 0
-                    && t->kind != NodeKind::BuiltinType) return {};
+                    && t->kind != NodeKind::BuiltinType
+                    // CB-187 — `<` Less just left of a TemplateId
+                    // marks a named-cast / template-arg-list open,
+                    // not a comparison. `static_cast<Tmpl<X>&&>(arg)`
+                    // must fold `Tmpl<X>&&` into a ReferenceType so
+                    // the enclosing named-cast can claim it.
+                    && !(prev->punct_id == PunctuatorId::Less
+                         && t->kind == NodeKind::TemplateId)) return {};
                 // Mirror pointer-type: defer when an unfolded qualified-
                 // name's `::` is sitting just left of the type slot.
                 if (is_punct(prev, PunctuatorId::ScopeResolution)) return {};
