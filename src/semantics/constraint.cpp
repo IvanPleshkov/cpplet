@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/fold_variable_templates.h"
 #include "semantics/intrinsics.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -1140,6 +1141,54 @@ ConstraintResult evaluate_constraint(const Node& expr,
         return {!r.satisfied, r.failed_at};
     }
     if (expr.kind == NodeKind::TemplateId) {
+        // First try the concept path. Concepts produce a real
+        // verdict; var-templates / unknown names fall through to
+        // the var-template fold below.
+        if (is_concept_id_node(expr, scope)) {
+            return eval_concept_id(expr, mapping, pack_mapping, st, scope);
+        }
+        // CB-105 — variable-template TemplateId
+        // (`is_integral_v<InputIt>`, etc.). The fold_variable_templates
+        // pass inlines var-templates eagerly during the
+        // pre-instantiation rewrite, but a constraint expression on
+        // a template member's `requires` clause references the
+        // template parameter directly (`InputIt` is dependent at
+        // fold time), so the TemplateId survives intact into
+        // constraint evaluation. Substitute the dependent args here
+        // and run a one-shot var-template fold on the result; the
+        // inlined initializer is typically a trait CallExpr
+        // (`__is_integral(int*)`) which the CallExpr branch below
+        // folds to a BoolLit. Without this the picker rejected the
+        // overload whose constraint was `!is_integral_v<T>` for a
+        // pointer T, leaving only the wrong-arg non-template
+        // candidate viable.
+        SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
+        if (sub.ok && sub.tree) {
+            // Wrap in a synthetic ExprStmt so
+            // `fold_variable_templates`' child-walk has a parent to
+            // rewrite into; the helper mutates children of its
+            // input rather than the input itself.
+            Node wrapper;
+            wrapper.kind = NodeKind::ExprStmt;
+            wrapper.children.push_back(std::move(sub.tree));
+            semantics::fold_variable_templates(wrapper, &st);
+            const Node* folded_root = wrapper.children.empty()
+                ? nullptr : wrapper.children[0].get();
+            if (folded_root && folded_root->kind == NodeKind::BoolLit) {
+                const bool v = (folded_root->keyword_id == KeywordId::True);
+                return {v, v ? nullptr : &expr};
+            }
+            // After folding, the result may itself be a `CallExpr`
+            // wrapping a trait intrinsic. Try the intrinsic folder
+            // once more on the post-var-template tree.
+            if (folded_root && folded_root->kind == NodeKind::CallExpr) {
+                NodePtr folded = semantics::try_fold_intrinsic_call(*folded_root, st);
+                if (folded && folded->kind == NodeKind::BoolLit) {
+                    const bool v = (folded->keyword_id == KeywordId::True);
+                    return {v, v ? nullptr : &expr};
+                }
+            }
+        }
         return eval_concept_id(expr, mapping, pack_mapping, st, scope);
     }
     if (expr.kind == NodeKind::RequiresExpr) {

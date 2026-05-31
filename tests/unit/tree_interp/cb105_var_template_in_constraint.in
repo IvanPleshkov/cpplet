@@ -1,0 +1,57 @@
+// CB-105 (constraint-evaluation slice) — a `requires (!is_integral_v
+// <T>)` clause on a class-template member-function template was being
+// silently treated as `eval_concept_id(is_integral_v<…>)` and bailing
+// to "satisfied by default" because `is_integral_v` is a VARIABLE
+// template, not a concept. The negated form then dropped the
+// constraint to `unsatisfied` and the template overload was rejected,
+// leaving only a wrong-arg non-template candidate viable.
+//
+// Fix in [`src/semantics/constraint.cpp::evaluate_constraint`]: when
+// the TemplateId isn't a concept, substitute it against the live
+// mapping, run a one-shot `fold_variable_templates` on the result,
+// and re-invoke the trait-intrinsic folder. The canonical
+// `is_integral_v<T>` shape (`__is_integral(T)` initializer) folds to
+// a `BoolLit` via the intrinsic path that the CallExpr arm already
+// uses.
+//
+// This unblocks the constraint-eval half of the `vector::insert(
+// InputIt, InputIt)` shape. A wider alias-chain deduction gap
+// (`typename allocator_traits<A>::pointer` in the param type)
+// remains and prevents the FULL `std::vector<int>::insert(ptr,
+// ptr)` shape from selecting the template overload — tracked
+// separately.
+
+#include <type_traits>
+
+template<class T> struct V {
+    using size_type = unsigned long;
+    using const_iterator = const T*;
+    int last_picked = 0;
+    void insert(const_iterator pos, size_type n, const T& x) {
+        (void)pos; (void)n; (void)x;
+        last_picked = 1;
+    }
+    template<class InputIt>
+    requires (!std::is_integral_v<InputIt>)
+    void insert(const_iterator pos, InputIt first, InputIt last) {
+        (void)pos; (void)first; (void)last;
+        last_picked = 2;
+    }
+};
+
+int main() {
+    int arr[3] = {1, 2, 3};
+    V<int> v;
+    const int* pos = nullptr;
+    v.insert(pos, arr, arr + 3);            // should pick template (InputIt)
+    if (v.last_picked != 2) return 1;
+    v.insert(pos, 5UL, arr[0]);             // should pick non-template
+    if (v.last_picked != 1) return 2;
+
+    // Pointer InputIt — constraint `!is_integral_v<int*>` = !false = true → ok.
+    int* ip = arr;
+    v.insert(pos, ip, ip + 3);
+    if (v.last_picked != 2) return 3;
+
+    return 0;
+}
