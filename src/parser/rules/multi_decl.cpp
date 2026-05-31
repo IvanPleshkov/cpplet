@@ -113,6 +113,29 @@ public:
                     || is_punct(after_name, PunctuatorId::Ellipsis))) {
                 return {};
             }
+            // CB-178 — broader param-list signal: any sibling in the
+            // ParenGroup that's a compound type node (`T&`, `T*`,
+            // `T[N]`, function-pointer-typed param, qualified type,
+            // …) can only appear in type position, which means this
+            // ParenGroup is a function parameter list, not a multi-
+            // declarator. Bail so `param-list` folds the whole list
+            // once. Without this guard, `bool f(T& e, T d, O, O)`
+            // had `multi-decl` claim the `T d, O` slice and drop the
+            // method entirely from the substituted class instance.
+            for (const auto& c : p.children) {
+                if (!c) continue;
+                switch (c->kind) {
+                    case NodeKind::ReferenceType:
+                    case NodeKind::PointerType:
+                    case NodeKind::ArrayType:
+                    case NodeKind::MemberPointerType:
+                    case NodeKind::FunctionType:
+                    case NodeKind::ParamDecl:
+                        return {};
+                    default:
+                        break;
+                }
+            }
         }
 
         // Build VarDecl for the first declarator.

@@ -30,6 +30,13 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         if (i != 0) return {};
         if (p.children.size() < 3) return {};
+        // CB-178 — `p.is_pack` was set by `close_frame` when the
+        // ParenGroup's left context is unambiguously a function
+        // declarator (`Type Name (`). The contents are a param-list,
+        // never a call-arg list — defer to `param-list` so bare-
+        // NameRef-as-type params (`f(O, O)`) keep their declaration
+        // interpretation.
+        if (p.is_pack) return {};
         const Node* first = peek(p, 0);
         // Type-trait intrinsics like `__is_trivially_constructible(T,
         // const T&)` take type arguments, not expressions. Accept

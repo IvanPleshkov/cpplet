@@ -1139,7 +1139,14 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
 
     std::vector<const Node*> pack_groups;
     collect_pack_groups(caps, pack_groups);
-    if (pack_groups.empty()) return false;
+    // CB-183 — used to bail here when no pack expanded to non-empty;
+    // that dropped the 0-arg `wrap(f)` shape (pack `args...`
+    // expanded to nothing, but the LambdaExpr still has a
+    // template-dependent non-pack capture `f` whose primary-closure
+    // field type is `?`). The non-pack-capture walk below handles
+    // that case — fall through and let it run. Bail only if there
+    // ARE no captures at all (caller checks pack-shape before we
+    // get here).
 
     // Gather all field-NameRefs from the pack groups in order. The
     // resolved_decl on each names the source function param that
@@ -1162,20 +1169,59 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     // We use it both to skip the leading field-name NameRef when
     // collecting source params AND as the pack name to expand in
     // the operator() body further down.
+    //
+    // Walk caps.children in their original order so closure-field
+    // order matches the LambdaExpr's capture-list order — the
+    // post-instantiation `Construct` call (built from the primary
+    // closure's field layout) hands arguments positionally, so
+    // mismatched order silently writes f-ptr into the wrong slot
+    // and the body's call dispatches through whatever bytes
+    // happen to land in `this->f`. CB-183.
     std::string_view pack_init_field_name;
-    for (const Node* grp : pack_groups) {
-        std::size_t start = 0;
-        if (!grp->text.empty()) {
-            pack_init_field_name = grp->text;
-            start = 1;
+    for (const auto& cap_owned : caps.children) {
+        const Node* cap = cap_owned.get();
+        if (!cap) continue;
+        if (cap->keyword_id == KeywordId::This) continue;
+        if (cap->punct_id == PunctuatorId::Ellipsis) {
+            // Pack capture: walk children (skipping the optional
+            // leading field-name NameRef for pack-init shape).
+            std::size_t start = 0;
+            if (!cap->text.empty()) {
+                pack_init_field_name = cap->text;
+                start = 1;
+            }
+            for (std::size_t i = start; i < cap->children.size(); ++i) {
+                const auto& nm = cap->children[i];
+                if (!nm || nm->kind != NodeKind::NameRef) continue;
+                if (!nm->resolved_decl) return false;
+                entries.push_back({nm->text,
+                            const_cast<Declaration*>(nm->resolved_decl)});
+            }
+            continue;
         }
-        for (std::size_t i = start; i < grp->children.size(); ++i) {
-            const auto& nm = grp->children[i];
-            if (!nm || nm->kind != NodeKind::NameRef) continue;
-            if (!nm->resolved_decl) return false;
-            entries.push_back({nm->text,
-                                const_cast<Declaration*>(nm->resolved_decl)});
+        // Single non-pack capture: first non-null NameRef child
+        // pins the captured entity. By-ref `[&x]` and by-value
+        // `[x]` share the same shape; the field's type is the
+        // source-param's declared type (resolved by the lookup
+        // below), so the by-ref vs by-value distinction is
+        // orthogonal to field synthesis here.
+        const Node* nm = nullptr;
+        for (const auto& c : cap->children) {
+            if (c && c->kind == NodeKind::NameRef) {
+                nm = c.get(); break;
+            }
         }
+        if (!nm) continue;
+        if (!nm->resolved_decl) {
+            // No pinned resolution — likely a substitute-introduced
+            // bare NameRef. Look up the name in the surrounding
+            // function's ParamList below; we still add the entry
+            // with a null src_decl placeholder.
+            entries.push_back({nm->text, nullptr});
+            continue;
+        }
+        entries.push_back({nm->text,
+                            const_cast<Declaration*>(nm->resolved_decl)});
     }
     if (entries.empty()) return false;
 
@@ -1480,7 +1526,36 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
                 && n.children[0]->kind == NodeKind::CaptureList) {
                 std::vector<const Node*> packs;
                 collect_pack_groups(*n.children[0], packs);
-                if (!packs.empty()) pending.push_back(&n);
+                bool has_pack_shape = !packs.empty();
+                // CB-183 — also dispatch synth when the LambdaExpr
+                // CARRIED a pack capture at source level even if it
+                // expanded to zero elements (`wrap(f)` with empty
+                // `Args...`). The primary closure still has a `?`-
+                // typed field for `f` (template-dependent), so the
+                // body can't lower without a per-instance class
+                // tailored to the concrete F.
+                // Two detectors: the Capture's own
+                // `punct_id == Ellipsis` survives substitution
+                // intact; and an empty Capture child is the
+                // post-substitute signature of a pack that
+                // expanded to zero elements (substitute drops the
+                // PackExpansion wrapper without leaving a marker
+                // on the surviving Capture in some paths).
+                if (!has_pack_shape) {
+                    for (const auto& cap : n.children[0]->children) {
+                        if (!cap) continue;
+                        if (cap->punct_id == PunctuatorId::Ellipsis) {
+                            has_pack_shape = true;
+                            break;
+                        }
+                        if (cap->children.empty()
+                            && cap->keyword_id != KeywordId::This) {
+                            has_pack_shape = true;
+                            break;
+                        }
+                    }
+                }
+                if (has_pack_shape) pending.push_back(&n);
             }
         }
         for (auto& c : n.children) {

@@ -222,7 +222,16 @@ public:
                         }
                     }
                 }
-                if (!t_is_template_type_param && !has_default_eq) {
+                // CB-178 — `p.is_pack` is set by `close_frame` when
+                // the ParenGroup's left context is an unambiguous
+                // function-declarator shape (`Type Name (`). Bare-
+                // NameRef-as-type params are then unambiguously
+                // params, not call-arg identifiers, even with no
+                // prior named slot. Without this, `bool f(O, O)` on
+                // a class-template method dropped the method entirely
+                // because the rule bailed at the first unnamed slot.
+                if (!t_is_template_type_param && !has_default_eq
+                    && !p.is_pack) {
                     bool any_prior_named = false;
                     for (const ParamSlot& ps : slots) {
                         if (ps.name != kNoName) { any_prior_named = true; break; }

@@ -1,0 +1,53 @@
+// CB-178 — class-template method with adjacent unnamed parameters
+// was dropped by the instantiator because `multi-decl` claimed a
+// `Type Name, Type, …` slice inside the param ParenGroup before
+// `param-list` could fold it. The pre-fold then propagated a
+// malformed ParenGroup (containing a `VarDecl` mid-list) into the
+// substituted class body, where the method had nowhere to land —
+// `--dump-instance-symbols A<int>` showed the two unnamed type
+// params dumped LOOSE at class scope and `f` itself was gone.
+//
+// Fix in [`src/parser/rules/multi_decl.cpp`]: extend the
+// ParenGroup-context bail-out to refuse the split whenever any
+// sibling in the ParenGroup is a compound-type node
+// (`ReferenceType`, `PointerType`, `ArrayType`, `MemberPointerType`,
+// `FunctionType`) or a pre-folded `ParamDecl`. Those nodes only
+// appear in type position, which means the ParenGroup is a function
+// parameter list — `param-list` must claim it whole.
+//
+// Repro mirrors the original blocker: a class template `A<T>` with
+// a method `bool f(T& e, T d, O, O)` where `O` is an enum class.
+
+enum class O { x, y };
+
+template<class T>
+struct A {
+    T v;
+    bool f(T& e, T d, O, O) noexcept {
+        e = d;
+        return v == d;
+    }
+};
+
+int main() {
+    A<int> a;
+    a.v = 7;
+    int e = 0;
+    // Mutates e via the T& param + reads v via the body. The
+    // method must exist on the instance for this to compile and
+    // dispatch — pre-fix it was missing.
+    if (!a.f(e, 7, O::x, O::y)) return 1;
+    if (e != 7) return 2;
+    if (a.f(e, 100, O::x, O::y)) return 3;
+    if (e != 100) return 4;
+
+    // Three-param form to lock the wider pattern: same `T&`-out-
+    // param + named `T` + multiple trailing unnamed enum params.
+    A<long> b;
+    b.v = 42;
+    long le = 0;
+    if (!b.f(le, 42, O::x, O::y)) return 5;
+    if (le != 42) return 6;
+
+    return 0;
+}

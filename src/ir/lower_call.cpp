@@ -1013,7 +1013,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 if (alias_t
                     && (alias_t->kind == TypeKind::Int
                          || alias_t->kind == TypeKind::Float
-                         || alias_t->kind == TypeKind::Bool)) {
+                         || alias_t->kind == TypeKind::Bool
+                         || alias_t->kind == TypeKind::Pointer)) {
                     const Node& args = *n.children[1];
                     if (args.children.empty()) {
                         // Value-init: zero of target type.
@@ -1026,6 +1027,15 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         if (alias_t->kind == TypeKind::Bool) {
                             auto z = make_node(IrKind::BoolConst, n);
                             z->bool_value = false;
+                            z->type = alias_t;
+                            return z;
+                        }
+                        // CB-97 — pointer alias chain (`using T =
+                        // typename iter_traits<It>::value_type;`
+                        // resolving to `int*`) — `T()` value-inits
+                        // to a null pointer.
+                        if (alias_t->kind == TypeKind::Pointer) {
+                            auto z = make_node(IrKind::NullPtrConst, n);
                             z->type = alias_t;
                             return z;
                         }

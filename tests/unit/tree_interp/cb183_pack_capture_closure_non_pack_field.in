@@ -1,0 +1,60 @@
+// CB-183 — variadic `wrap(F f, Args... args)` returning a
+// pack-capture lambda `[f, args...](){ f(args...); }` lost the
+// non-pack capture (`f`) when the per-instance closure class was
+// synthesised. `synthesize_for_lambda` (in
+// `src/semantics/instantiate.cpp`) walked `pack_groups` only, so
+// for `[f, args...]` the resulting closure class had only the
+// `args_0`, `args_1`, … pack fields — the closure body's
+// `f(args...)` then resolved nowhere and lowered to
+// `Placeholder "call target unresolved"`.
+//
+// Fix: walk the CaptureList in order and process both shapes —
+// pack captures unchanged (populate per-element fields), and
+// single non-pack captures add a same-named field. The order of
+// entries matches the source capture-list order so the post-
+// instantiation `Construct` call (built from the primary closure
+// class's field layout) hands arguments to the right slots.
+//
+// Pre-fix repro tripped "cps-interp: expression kind not yet
+// supported: Placeholder" at the closure invocation site. With the
+// fix it dispatches through `this->f` correctly.
+
+int g_seen = 0;
+
+void worker0() { g_seen = 42; }
+void worker1(int a) { g_seen = a; }
+void worker2(int a, int b) { g_seen = a + b; }
+void worker3(int a, int b, int c) { g_seen = a * b + c; }
+
+template<class F, class... Args>
+auto wrap(F f, Args... args) {
+    return [f, args...]() mutable { f(args...); };
+}
+
+int main() {
+    // Zero-arg pack — non-pack `f` only, pack expands empty.
+    g_seen = 0;
+    auto fn0 = wrap(worker0);
+    fn0();
+    if (g_seen != 42) return 1;
+
+    // One-arg pack.
+    g_seen = 0;
+    auto fn1 = wrap(worker1, 7);
+    fn1();
+    if (g_seen != 7) return 2;
+
+    // Two-arg pack.
+    g_seen = 0;
+    auto fn2 = wrap(worker2, 1, 2);
+    fn2();
+    if (g_seen != 3) return 3;
+
+    // Three-arg pack — locks in the wider-arity path.
+    g_seen = 0;
+    auto fn3 = wrap(worker3, 5, 4, 6);
+    fn3();
+    if (g_seen != 26) return 4;   // 5*4 + 6
+
+    return 0;
+}

@@ -1,0 +1,60 @@
+// CB-97 — `using T = typename trait<It>::value_type; *first = T();`
+// in a function-template body lowered the `T()` call to a
+// `Placeholder "call target unresolved"` because the CB-29 / CB-60
+// functional-cast branch in `lower_call_expr` only ranged over Int /
+// Float / Bool aliases. Pointer-typed value-init (`T = int*` after
+// alias-chase through the primary `iter_traits<T> { using value_type
+// = T; }`) fell through to the placeholder path; the std-side
+// algorithm bodies couldn't use the canonical alias spelling and
+// were forced through an `__init(T*)` helper that deduced T from the
+// pointee instead.
+//
+// Fix in [`src/ir/lower_call.cpp`]: extend the value-init switch to
+// also accept `TypeKind::Pointer` and emit an IR `NullPtrConst` of
+// the resolved pointer type. Bool / Int / Float paths are unchanged.
+
+template<class T> struct iter_traits { using value_type = T; };
+
+// Pointer partial spec — the canonical iter_traits<T*> form — gives
+// `value_type = T` (the pointee). With it, `T = int*` →
+// `value_type = int` and `T()` value-inits to 0.
+template<class T> struct iter_traits<T*> { using value_type = T; };
+
+template<class It> void zero_through(It first) {
+    using V = typename iter_traits<It>::value_type;
+    *first = V();
+}
+
+template<class It> int value_init() {
+    using V = typename iter_traits<It>::value_type;
+    return V() + 1;          // V() == 0 for scalar V (the spec point)
+}
+
+int main() {
+    // Scalar `V = int` via the pointer partial spec.
+    int x = 42;
+    zero_through(&x);
+    if (x != 0) return 1;
+
+    // Bool / float value-init through the alias chain too.
+    bool b = true;
+    zero_through(&b);
+    if (b) return 2;
+
+    float f = 3.14f;
+    zero_through(&f);
+    if (f != 0.0f) return 3;
+
+    // Direct `V() + 1` shape — `V` resolves via the primary
+    // `iter_traits<int>` ({ using value_type = T; }) → `value_type =
+    // int`, `V() = 0`, returns 1.
+    if (value_init<int>() != 1) return 4;
+
+    // Pointer-typed alias — `iter_traits<int*>::value_type` per the
+    // partial spec is `int` (not `int*`), so the value-init still
+    // lands on 0. This is the canonical std-library shape that the
+    // `__init(T*)` workaround was sidestepping.
+    if (value_init<int*>() != 1) return 5;
+
+    return 0;
+}
