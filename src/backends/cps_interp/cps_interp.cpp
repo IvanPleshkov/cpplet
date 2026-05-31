@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -205,6 +206,15 @@ struct Shared {
     std::unordered_map<Value*, std::size_t> heap_array_count;
     std::vector<std::unique_ptr<std::vector<Value>>> string_pool;
     std::unordered_map<const IrNode*, Value*> string_pool_index;
+    // CB-145 — `static T x;` inside a function body. The slot lives in
+    // a stable cell on Shared instead of the call-frame env so `&x`
+    // stays the same across calls, and the initializer runs exactly
+    // once (gated by `static_inited`). Critical for the per-template-
+    // instance tag idiom: `tag<int>()` and `tag<double>()` get
+    // distinct Variables (their `&x` differ — distinct per T), while
+    // repeated `tag<int>()` calls return the same address.
+    std::unordered_map<const Variable*, std::unique_ptr<Value>> static_locals;
+    std::unordered_set<const Variable*> static_inited;
 };
 
 class Scheduler;   // forward decl — Machine carries a back-pointer
@@ -312,9 +322,26 @@ private:
 
     // ---- helpers ----
     Value* var_slot(const Variable* v) {
+        // CB-145 — `static T x;` slot lives in Shared, not the
+        // per-call env, so `&x` is stable across calls and across
+        // template instances (each instance has its own Variable*).
+        if (v && v->is_static) return static_slot(v);
         auto it = envs_.back().vars.find(v);
         if (it == envs_.back().vars.end()) boom("use of unbound variable");
         return &it->second;
+    }
+
+    // CB-145 — stable cell for a function-scope `static` local. The
+    // first call to `static_slot(v)` allocates a default-initialised
+    // Value; subsequent calls return the same address. The
+    // initializer (if any) runs at VarDecl time, gated by
+    // `static_inited`.
+    Value* static_slot(const Variable* v) {
+        auto it = shared_->static_locals.find(v);
+        if (it != shared_->static_locals.end()) return it->second.get();
+        auto [pos, _] = shared_->static_locals.emplace(
+            v, std::make_unique<Value>(default_value(v ? v->type : nullptr)));
+        return pos->second.get();
     }
 
     // Globals: stable-address cells, lazily initialised. The init value is
@@ -1304,7 +1331,14 @@ private:
                             val = **t;
                     }
                     if (v && v->type) val.type = v->type;
-                    envs_.back().vars[v] = std::move(val);
+                    // CB-145 — static locals' init writes to the stable
+                    // Shared cell (allocated by `static_slot` at the
+                    // VarDecl gate above), not the call-frame env.
+                    if (v && v->is_static) {
+                        *static_slot(v) = std::move(val);
+                    } else {
+                        envs_.back().vars[v] = std::move(val);
+                    }
                     break;
                 }
                 case Ctrl::KRet:
@@ -1598,6 +1632,24 @@ private:
                 }
                 break;
             case IrKind::VarDecl: {
+                // CB-145 — `static T x [= init];` initialises exactly
+                // once per Variable*. Subsequent encounters skip the
+                // init expression and leave the existing static cell
+                // alone.
+                if (n.var_ref && n.var_ref->is_static) {
+                    if (shared_->static_inited.count(n.var_ref)) {
+                        break;
+                    }
+                    shared_->static_inited.insert(n.var_ref);
+                    // Touch the slot so it exists before the init runs.
+                    (void)static_slot(n.var_ref);
+                    if (!n.children.empty() && n.children[0]) {
+                        Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
+                        push(std::move(bind));
+                        push(ev(n.children[0].get()));
+                    }
+                    break;
+                }
                 if (!n.children.empty() && n.children[0]) {
                     Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
                     push(std::move(bind));

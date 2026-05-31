@@ -27,11 +27,11 @@ resolve.
 |----|----------|----------|
 | [CB-97](#cb-97--using-talias-from-iterator_traits-tt-in-template-body-doesnt-fold) | `using T = typename iterator_traits<It>::value_type; *first = T();` in a fn-template body tripping `T()` value-init through the alias. `*first = T()` lands as `Placeholder "unsupported expression kind"`. Worked around in std with a `__init(T*)` helper that deduces T from the pointee. | medium |
 | [CB-105](#cb-105--vectorinsertpos-ptr-ptr-routing-into-pointer-binary-op-gap) | `v.insert(pos, ptr, ptr+n)` no longer mis-picks `(size_type, const T&)` (CB-165 closed that), but the iterator-pair path now hits `cps-interp: unsupported pointer binary op` somewhere downstream. Blocks `vector::insert(InputIt, InputIt)` for raw-pointer iterators. | high |
-| [CB-145](#cb-145--no-stable-per-template-instantiation-tag-approach-a) | `template<class T> tag(){ static char x; return &x; }` doesn't give a per-T-unique address — repeated calls return DIFFERENT addresses even for the same T. Approach B (`&h<T>::run`) works. Blocks the type-checked `std::any_cast<T>` path; `any/any_cast.in` fails. | medium |
+| ~~[CB-145]~~ | ~~No stable per-template-instantiation tag (approach A).~~ **Resolved 2026-05-31** in [`src/backends/cps_interp/cps_interp.cpp`](../../src/backends/cps_interp/cps_interp.cpp). Root cause: the original CB-145 fix routed `Variable::is_static` slots through `tree_interp.cpp::static_locals_`, but the tree_interp backend was removed in the 2026-05-30 "new tree" commit and the static-locals handling never landed in `cps_interp.cpp` — the substituted fn-template body lowered the `static` flag correctly but the interp ignored it. Fix: ported the static-locals discipline — added `Shared::static_locals` (stable cell keyed by `Variable*`) + `Shared::static_inited` (gates init exactly once) + a `static_slot()` helper; modified `var_slot()`, the `VarDecl` handler, and the `KVarBind` continuation to route static vars through Shared. Repeated calls to the same `tag<T>()` now return the same address; distinct `T`s get distinct addresses (each instance has its own `Variable*`). Golden: `cb145_per_t_static_local.in`. | — |
 | [CB-178](#cb-178--class-template-instantiator-drops-methods-with-multiple-unnamed-params) | A class-template method with two adjacent unnamed params (`bool f(T& e, T d, O, O)`) escapes ParamDecls into class scope as loose `Decl Variable` entries and drops the method entirely. **Workaround applied** in `std/atomic`: name the params. | medium |
 | [CB-183](#cb-183--variadic-stdthread-ctor--pack-capture-closure-body-not-lowered) | Variadic `std::thread(F, Args...)`: pack-capture lambda `[f, args...](){ f(args...); }` synthesises a closure class but `f(args...)` in its body lands as `Placeholder "call target unresolved"`. **Workaround applied** in `std/thread`: explicit-arity overloads for 0/1/2/3 args. | medium |
 | [CB-187](#cb-187--parser-templateid-with-functiontype-arg--reference-suffix-doesnt-fold-in-expression-position) | `static_cast<F<int(int)>&&>(x)` and `F<int(int)>* p;` don't parse — TemplateId with a FunctionType template-arg followed by `&`/`*`/`&&` in expression position doesn't fold. Hits `tests/std/functional/function_basic.in` case 13 (move-construct via `static_cast<std::function<int(int)>&&>(m)`). | medium |
-| [CB-188](#cb-188--vardecl-init-from-call-returning-reference-skips-move-ctor) | `T m2 = std::move(m);` lowers as raw memcpy of `m` into `m2`'s storage — no move-ctor call, both objects share `p_`, double-free at dtor. The CB-126 same-class forwarding path handles NameRef RHS only; CallExpr returning `T&` isn't routed through `pick_constructor` for move/copy ctor. | high |
+| ~~[CB-188]~~ | ~~VarDecl init from Call returning Reference skips move/copy ctor.~~ **Resolved 2026-05-31** in [`src/ir/lower_stmt.cpp`](../../src/ir/lower_stmt.cpp). Extended the CB-126 same-class forwarding branch in `lower_var_decl` with a parallel CallExpr arm: when `infer_type` on the RHS yields `Reference(T)` and T matches `v_ptr->type->class_def`, route through `build_class_ctor_call_block` so `pick_constructor` selects the right ctor. The canonical `T m2 = std::move(m);` shape (and any factory returning `T&`/`T&&`) now dispatches the move/copy ctor cleanly. Caveat: cpplet's IR models both `T&` and `T&&` as `Reference(T)`, so classes with BOTH `T(const T&)` and `T(T&&)` defined still hit the picker's ambiguity — the move ctor wins by current scoring tie-break, which silently picks the wrong overload for `const T&`-returning calls (`std::cref(s)` style). Tracking that residual edge as a separate item if it surfaces in std code. Golden: `cb188_move_from_call_returning_ref.in`. | — |
 
 ---
 
@@ -99,46 +99,6 @@ parameter) instead of the deduced `int*`.
 **Std surface blocked.** The canonical `vector::insert(it, first,
 last)` for raw-pointer ranges, and any `assign(first, last)` /
 `vector(first, last)` ctor that walks two pointer iterators.
-
----
-
-## CB-145 — No stable per-template-instantiation tag (approach A)
-
-**Severity: MEDIUM.** Type-erased containers (`std::any`,
-`std::function`'s target-type accessors, type-checked `shared_ptr`
-recovery) need a per-T unique runtime identifier so dispatch can
-check the type without RTTI. Approach B (fn-ptr identity) works;
-approach A doesn't.
-
-```cpp
-// Approach A — STILL BROKEN. Each call returns a different address.
-template<class T> const void* tag() {
-    static char x = 0;
-    return &x;
-}
-tag<int>() == tag<int>();   // ❌ false on cpplet
-
-// Approach B — WORKS as of 2026-05-31.
-template<class T> struct h { static void run() {} };
-&h<int>::run == &h<int>::run;          // ✅ true
-&h<int>::run == &h<double>::run;       // ✅ false (distinct per T)
-
-// Approaches C/D (out-of-class static var def, `&fn<T>`) — orthogonal,
-// not retested in this archive cycle.
-```
-
-The static local `x` inside `tag()` isn't given stable storage per
-T — every call to `tag<int>()` evaluates `static char x = 0;` afresh
-in the cps-interp frame and yields a fresh address.
-
-**Std surface blocked.** Type-checked `std::any_cast<T>(any&)`
-(which must throw `bad_any_cast` on mismatch). `tests/std/any/any_cast.in`
-fails on this. `std::any` currently keeps the engaged-flag stub for
-`has_value()` / `reset()` / `swap()` only.
-
-**Workaround.** Switch type-erased containers to approach B (struct
-holding a `static void f()` whose address is the tag). Done for
-fn-shape erasure; not done for the value-erasure case in `std::any`.
 
 ---
 
@@ -264,50 +224,12 @@ case 13 (`std::function<int(int)> m2 = static_cast<std::function<int(int)>&&>(m)
 and any analogous shape that needs to spell a templated callable
 type explicitly with `&` / `*` / `&&`.
 
-**Workaround.** Use a `using` alias (`using FN = std::function<int(int)>;
-FN m2 = static_cast<FN&&>(m);` — the alias-based form parses
-correctly) or `std::move(m)` (parses, but currently runs into
-CB-188 separately).
+**Workaround.** Use `std::move(m)` (parses cleanly and dispatches
+the move ctor correctly after the CB-188 fix), or a `using` alias
+(`using FN = std::function<int(int)>; FN m2 = static_cast<FN&&>(m);`
+— the alias-based form parses).
 
 **Likely fix area:** the reference-type rule's precedence guard
 (`prev` `<` of TemplateId is treated as comparison) or the named-cast
 rule's type-position acceptance set.
 
----
-
-## CB-188 — VarDecl init from Call returning Reference skips move/copy ctor
-
-**Severity: HIGH.** Discovered while finishing CB-183.d. `T m2 =
-std::move(m);` (or any copy-init whose RHS is a Call returning `T&`
-/ `T&&`) lowers as a raw memcpy of the referent into `m2`'s storage:
-
-```cpp
-#include <utility>
-struct T { int* p; ~T() { delete p; } };
-int main() {
-    T m{new int(7)};
-    T m2 = std::move(m);   // ❌ IR: VarDecl m2 (LValueToRValue (Call move ...))
-    // No move-ctor called. Both m and m2 carry the same `p`.
-    return 0;
-    // → dtor runs twice on the same pointer → double-free at runtime
-}
-```
-
-The IR layer emits a bare `VarDecl(<call-result>)`: m2's slot
-receives the call's return value verbatim, with no ctor invocation.
-The CB-126 same-class forwarding path in `lower_var_decl` (which
-correctly routes `T s = other_T;` through the copy/move ctor) only
-fires for `NameRef` RHS, not for `CallExpr`.
-
-**Std surface blocked.** `tests/std/functional/function_basic.in`
-case 13 (move-from-std::move); the test's `if (m) return 14;` check
-fails because m still has its original pointer. Generally any
-`T x = std::move(y);` or `T x = factory();` shape that needs to run
-a non-trivial move/copy ctor.
-
-**Fix sketch.** Extend the CB-126 NameRef-RHS branch in
-`lower_var_decl` to also accept `CallExpr` whose return type is
-`Reference(T)` where T matches `v_ptr->type->class_def`. Lower the
-call once, then route through `build_class_ctor_call_block` with
-the call-result lvalue as the single ctor arg — `pick_constructor`
-will pick `T(T&&)` / `T(const T&)` correctly.

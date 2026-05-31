@@ -1,0 +1,47 @@
+// CB-188 — `T t = call(...);` where the call returns `T&` / `T&&`
+// must dispatch through the move/copy ctor, not memcpy the
+// referent's payload into the new variable's slot.
+//
+// The canonical `std::move(x)` shape is exactly this — pre-fix,
+// both `m` and `m2` shared the same heap-owned pointer field after
+// `T m2 = std::move(m);` and the dtor double-freed at scope exit.
+//
+// The fix extends the CB-126 same-class-NameRef forwarding branch
+// in `lower_var_decl` to also accept a CallExpr RHS whose inferred
+// return type is `Reference(T)` where T matches the LHS class —
+// routes through `build_class_ctor_call_block` so `pick_constructor`
+// picks the matching ctor (move when only `T(T&&)` is defined, copy
+// when only `T(const T&)`).
+//
+// Note: cpplet's IR models both `T&` and `T&&` as `Reference(T)`, so
+// when a class declares BOTH `T(const T&)` and `T(T&&)` the picker
+// can't distinguish at the call-result site. This golden therefore
+// uses a class with only the move ctor (the worst-case shape for
+// the bug — pre-fix, `std::move(m)` lost m's heap pointer to a
+// double-free; post-fix, ownership transfers cleanly).
+
+template<class U> U&& my_move(U& u) { return static_cast<U&&>(u); }
+
+struct R {
+    int* p;
+    R(int x) : p(new int(x)) {}
+    // Copy ctor deleted — move-only type.
+    R(const R&) = delete;
+    R(R&& o) noexcept : p(o.p) { o.p = nullptr; }
+    ~R() { delete p; }
+    int get() const { return p ? *p : -1; }
+};
+
+int main() {
+    R m(7);
+    R m2 = my_move(m);          // move-ctor: m2.p = m.p; m.p = nullptr.
+    if (m2.get() != 7) return 1;
+    if (m.get() != -1) return 2; // moved-from is empty.
+
+    // Chained: pass m2 through another my_move to m3.
+    R m3 = my_move(m2);
+    if (m3.get() != 7) return 3;
+    if (m2.get() != -1) return 4;
+
+    return 0;
+}

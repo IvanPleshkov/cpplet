@@ -1220,6 +1220,57 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             }
         }
     }
+    // CB-188 — copy-init `T t = call(...);` where the call returns
+    // `T&` / `T&&` (the canonical `std::move(x)` shape, or any
+    // factory returning a reference to a same-class object). The
+    // previous fallback dropped the call's value into `t`'s slot
+    // via `LValueToRValue(Call …)` — a raw memcpy of the referent
+    // that skipped the move/copy ctor entirely, so the source and
+    // destination ended up sharing heap-owned fields and tripped a
+    // double-free at dtor time. Route through `pick_constructor` +
+    // `build_class_ctor_call_block` so the right T(T&&) / T(const T&)
+    // ctor fires. Restricted to the case where infer_type yields a
+    // Reference to the SAME class as v_ptr — a different-class call
+    // return goes through the converting-ctor branch below (CB-146 /
+    // CB-183.d) or stays on the bare-copy path.
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::CallExpr) {
+        NodePtr ret_t_ast = infer_type(*n.children[2], st_,
+                                         current_scope_);
+        TypePtr ret_t = ret_t_ast ? lower_type(*ret_t_ast)
+                                  : TypePtr{};
+        if (ret_t && ret_t->kind == TypeKind::Reference) {
+            TypePtr referent = ret_t->pointee;
+            if (referent
+                && referent->kind == TypeKind::Struct
+                && referent->class_def == v_ptr->type->class_def) {
+                Class* cls = v_ptr->type->class_def;
+                TypePtr arg_ref_t =
+                    module_->types.reference_to(referent);
+                std::vector<TypePtr> probe_args{arg_ref_t};
+                Function* ctor = pick_constructor(cls, probe_args);
+                if (ctor && ctor->ast_back) {
+                    Node args_holder;
+                    args_holder.kind = NodeKind::ArgList;
+                    args_holder.start_loc = n.start_loc;
+                    args_holder.end_loc = n.end_loc;
+                    args_holder.children.push_back(
+                        deep_copy(*n.children[2]));
+                    if (auto block = build_class_ctor_call_block(
+                            n, v_ptr, args_holder)) {
+                        if (!block_locals_.empty()) {
+                            block_locals_.back().push_back(v_ptr);
+                        }
+                        return block;
+                    }
+                }
+            }
+        }
+    }
     // CB-146 — copy-init `T a = expr;` where `expr` needs a converting
     // CONSTRUCTOR `T(U)` (e.g. `std::string s = "abc"` → `string(const
     // char*)`, or `S a = 5` → `S(int)`). The InitList / paren / empty /

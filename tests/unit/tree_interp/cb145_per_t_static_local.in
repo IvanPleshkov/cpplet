@@ -1,0 +1,52 @@
+// CB-145 — `static T x;` inside a function-template body needs a
+// stable per-instantiation address. Each `tag<T>()` instantiation
+// gets its own Variable; repeated calls return the SAME address;
+// distinct T's return DIFFERENT addresses.
+//
+// The CB-145 fix routes `Variable::is_static` slots through
+// `Shared::static_locals` (a stable cell keyed by Variable*) instead
+// of the per-call env, and gates the initializer via
+// `Shared::static_inited` so it runs exactly once. Mirrors the
+// global-cell discipline already in place for `GlobalVar` slots.
+
+template<class T> const void* tag() {
+    static char x = 0;
+    return &x;
+}
+
+int counter_for_T() {
+    static int n = 0;
+    return ++n;
+}
+
+template<class T> int per_T_counter() {
+    static int n = 0;
+    return ++n;
+}
+
+int main() {
+    // Non-template static — repeated calls increment the same slot.
+    if (counter_for_T() != 1) return 1;
+    if (counter_for_T() != 2) return 2;
+    if (counter_for_T() != 3) return 3;
+
+    // Template static — same instantiation, repeated calls increment.
+    if (per_T_counter<int>() != 1) return 4;
+    if (per_T_counter<int>() != 2) return 5;
+    // Different instantiation — its own counter, starts at 1.
+    if (per_T_counter<double>() != 1) return 6;
+    if (per_T_counter<double>() != 2) return 7;
+    if (per_T_counter<int>() != 3) return 8;
+
+    // Per-T tag idiom (the original CB-145 motivation): same address
+    // on repeated calls within one T; distinct address across T's.
+    const void* a = tag<int>();
+    const void* b = tag<int>();
+    if (a != b) return 9;
+    const void* c = tag<double>();
+    if (a == c) return 10;
+    const void* d = tag<double>();
+    if (c != d) return 11;
+
+    return 0;
+}
