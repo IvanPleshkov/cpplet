@@ -406,6 +406,102 @@ public:
         RuleResult result;
         result.consumed = gt_idx + 1 - i;
         result.replacement = std::move(rep);
+        // CB-187 — trailing `&` / `&&` after the closing `>` of the
+        // template-id forms a declarator-suffix reference type. The
+        // dispatcher's restart-skip doesn't reliably bring
+        // `reference_type` back into the candidate set after this
+        // rule fires when the inner template-arg list contains a
+        // FunctionType (`F<int(int)>&&` — observed parsing for
+        // `static_cast<std::function<int(int)>&&>(m)`); the
+        // `reference_type` slot is never re-scanned and the chain
+        // never folds. Fix here by absorbing the `&` / `&&` token in
+        // the same firing and emitting `ReferenceType(TemplateId)`
+        // directly. Restricted to shapes where the slot after the
+        // `&`/`&&` is one of `,` / `>` / `)` / `;` / `=` — those are
+        // the only contexts where a reference *declarator-suffix*
+        // is unambiguous; an expression `tmpl<x> && y` reading is
+        // syntactically impossible because `<` opened a template-arg
+        // list, not a comparison (the `has_unambig_type` /
+        // `multiple_args` / `unambig_trailing` / `unambig_leading`
+        // gate above already committed to that interpretation).
+        if (!split_close && gt_idx + 1 < p.children.size()) {
+            const Node* amp = peek(p, gt_idx, 1);
+            const bool is_amp =
+                amp && amp->kind == NodeKind::TokenPunct
+                && (amp->punct_id == PunctuatorId::Amp
+                     || amp->punct_id == PunctuatorId::LogicalAnd);
+            // Don't wrap when the LEFT context has a `const` /
+            // `volatile` cv-qualifier — `const Tmpl<args>&` is
+            // canonically `ReferenceType(QualifiedType(const,
+            // TemplateId))`, with the qualified-type wrap landing
+            // first. Synthesising ReferenceType here would reverse
+            // the nesting to `QualifiedType(const,
+            // ReferenceType(TemplateId))`, which semantically means
+            // the same thing but breaks every AST golden that
+            // matches against the canonical layered shape. Defer to
+            // `reference_type` for those cases — it sees the full
+            // `QualifiedType(const, TemplateId)` once
+            // `qualified-type-const` wraps the inner type.
+            bool left_has_cv = false;
+            if (is_amp && i > 0) {
+                const Node* prev = peek(p, i, -1);
+                if (prev && prev->kind == NodeKind::TokenKw
+                    && (prev->keyword_id == KeywordId::Const
+                         || prev->keyword_id == KeywordId::Volatile)) {
+                    left_has_cv = true;
+                }
+            }
+            if (is_amp && !left_has_cv
+                && gt_idx + 2 < p.children.size()) {
+                const Node* after_amp = peek(p, gt_idx, 2);
+                bool wrap_ok = false;
+                if (after_amp && after_amp->kind == NodeKind::TokenPunct) {
+                    switch (after_amp->punct_id) {
+                        case PunctuatorId::Comma:
+                        case PunctuatorId::Greater:
+                        case PunctuatorId::RightShift:
+                        case PunctuatorId::RightParen:
+                        case PunctuatorId::Semicolon:
+                        case PunctuatorId::Assign:
+                            wrap_ok = true;
+                            break;
+                        default:
+                            break;
+                    }
+                } else if (after_amp
+                            && after_amp->kind == NodeKind::NameRef
+                            && gt_idx + 3 < p.children.size()) {
+                    // `Tmpl<args>&& name <term>` — only treat as a
+                    // reference declarator when the slot AFTER the
+                    // name is an unambiguous declarator terminator
+                    // (`;`, `=`, `,`, `)`). Otherwise the shape is
+                    // a logical-AND chain on a templated boolean
+                    // (`Yes<T> && No<T>` in a concept body) and
+                    // wrapping would mis-parse the comparison.
+                    const Node* after_name = peek(p, gt_idx, 3);
+                    if (after_name
+                        && after_name->kind == NodeKind::TokenPunct) {
+                        switch (after_name->punct_id) {
+                            case PunctuatorId::Semicolon:
+                            case PunctuatorId::Assign:
+                            case PunctuatorId::Comma:
+                            case PunctuatorId::RightParen:
+                                wrap_ok = true;
+                                break;
+                            default:
+                                break;
+                        }
+                    }
+                }
+                if (wrap_ok) {
+                    auto rt = fresh(NodeKind::ReferenceType, *nm, *amp);
+                    rt->punct_id = amp->punct_id;
+                    rt->children.push_back(std::move(result.replacement));
+                    result.replacement = std::move(rt);
+                    result.consumed += 1;
+                }
+            }
+        }
         if (split_close) {
             // The closing token was `>>`; we consumed one `>` to
             // close ourselves and leave the other behind for the

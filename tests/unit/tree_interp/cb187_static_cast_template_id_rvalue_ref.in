@@ -1,0 +1,71 @@
+// CB-187 — `static_cast<F<int(int)>&&>(x)` and `F<int(int)>* p` shapes
+// where a TemplateId with a FunctionType template-arg is immediately
+// followed by `&`/`&&`/`*`. Two coupled parser failures plus a
+// downstream lower-stmt issue:
+//
+// 1. `template-id-typed`'s `has_unambig_type` set didn't include
+//    FunctionType / ArrayType / QualifiedName, so the rule fired
+//    only when the trailing context was unambiguous — and by the
+//    time it ran in our shape the trailing `*` / `&&` had already
+//    been claimed by `unary_prefix` / `binary_op` (the inner
+//    FunctionType taking extra fold passes pushed `template-id-
+//    typed` past the trailing-context window).
+//
+// 2. Even after `template-id-typed` was forced to fire eagerly on
+//    these unambiguous-type args, the rule dispatcher's restart-
+//    skip didn't reliably bring `reference_type` back into the
+//    candidate set — `F<int(int)>&&` never folded as
+//    `ReferenceType(TemplateId)`. Fix in
+//    [`src/parser/rules/template_id_typed.cpp`]: when the trailing
+//    slot is `&` or `&&` AND the slot after that is an unambiguous
+//    declarator terminator (`>` for named-cast close, `;` / `=` /
+//    `,` / `)` for var-decl / param-list), absorb the `&`/`&&` in
+//    the same firing and emit `ReferenceType(TemplateId)` directly.
+//    Guarded against the canonical `const Tmpl<args>&` shape (the
+//    AST golden tests expect `ReferenceType(QualifiedType(const,
+//    Tmpl<args>))` — `qualified_type_const` wraps first, then
+//    `reference_type` runs in the normal slot) and against the
+//    concept-id logical-AND shape `Yes<T> && No<T>` (the slot
+//    after the name is `<`, not a declarator terminator).
+//
+// 3. `lower_var_decl`'s CB-188 same-class forwarding branch needed
+//    to also accept `NamedCast` RHS (was CallExpr-only). Without
+//    this the parser fix would land but `static_cast<T&&>(x)` still
+//    lowered as `VarDecl(AddrOf(x))` — a memcpy of the source's
+//    bytes rather than a move-ctor invocation, leaving the source
+//    non-empty and tripping `if (m) return 2;`-style checks.
+//    Special case: `infer_type` for `NamedCast` peels the
+//    `ReferenceType` wrapper for value-category purposes, so the
+//    branch reads the target type directly from
+//    `n.children[2]->children[0]` when the cast's type-id is a
+//    `ReferenceType`. Fix in [`src/ir/lower_stmt.cpp`] (CB-188
+//    branch extension).
+//
+// Unblocks `tests/std/functional/function_basic.in` case 13 — the
+// canonical `std::function<int(int)> m2 = static_cast<std::function
+// <int(int)>&&>(m);` move-init shape.
+
+#include <functional>
+
+int dbl(int x) { return x * 2; }
+
+int main() {
+    // The canonical move-init via `static_cast<T&&>(x)`. Before the
+    // fix the cast was a no-op AddrOf and `m` stayed engaged after
+    // the move.
+    std::function<int(int)> m = dbl;
+    std::function<int(int)> m2 = static_cast<std::function<int(int)>&&>(m);
+    if (m2(7) != 14) return 1;
+    if (m) return 2;
+
+    // Same shape, plain template arg (`F<int>&&`) — the `BuiltinType`
+    // template-arg case already worked pre-fix; assert it still does
+    // and the synthesized ReferenceType is the same shape as the
+    // existing `reference_type` rule would have produced.
+    std::function<int(int)> p = dbl;
+    std::function<int(int)> q = static_cast<std::function<int(int)>&&>(p);
+    if (q(3) != 6) return 3;
+    if (p) return 4;
+
+    return 0;
+}

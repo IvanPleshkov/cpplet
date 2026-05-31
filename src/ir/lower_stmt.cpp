@@ -1238,11 +1238,30 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         && v_ptr->type->class_def
         && n.children.size() >= 3
         && n.children[2]
-        && n.children[2]->kind == NodeKind::CallExpr) {
-        NodePtr ret_t_ast = infer_type(*n.children[2], st_,
-                                         current_scope_);
-        TypePtr ret_t = ret_t_ast ? lower_type(*ret_t_ast)
-                                  : TypePtr{};
+        && (n.children[2]->kind == NodeKind::CallExpr
+             // CB-187 — same shape via `static_cast<T&&>(x)` (the
+             // pre-`std::move`-existed move-init idiom). After my
+             // template-id-typed reference-suffix synthesis, the
+             // RHS lowers as `NamedCast(ReferenceType(T), x)`;
+             // `infer_type` peels the ReferenceType wrapper for
+             // value-category purposes, so we have to inspect the
+             // NamedCast's target type directly to recover the
+             // reference-ness here. Same fix as CB-188 — route
+             // through the ctor picker so `T(T&&)` fires.
+             || n.children[2]->kind == NodeKind::NamedCast)) {
+        TypePtr ret_t;
+        if (n.children[2]->kind == NodeKind::NamedCast
+            && !n.children[2]->children.empty()
+            && n.children[2]->children[0]
+            && n.children[2]->children[0]->kind
+                    == NodeKind::ReferenceType) {
+            ret_t = lower_type(*n.children[2]->children[0]);
+        } else {
+            NodePtr ret_t_ast = infer_type(*n.children[2], st_,
+                                             current_scope_);
+            ret_t = ret_t_ast ? lower_type(*ret_t_ast)
+                              : TypePtr{};
+        }
         if (ret_t && ret_t->kind == TypeKind::Reference) {
             TypePtr referent = ret_t->pointee;
             if (referent
