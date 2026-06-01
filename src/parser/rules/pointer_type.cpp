@@ -51,6 +51,26 @@ public:
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
+        // CB-195 — reference-to-pointer: `[Type, *, &, …]` or
+        // `[Type, *, &&, …]` (`T*&`, `T*&&`). Fold `[Type, *]` into
+        // a PointerType so reference-type's next pass can wrap it.
+        // Only fires inside a `ParenGroup` marked `is_pack` (CB-178
+        // / CB-194 declarator silhouette) so the binary-op `T * &…`
+        // reading at expression scope stays intact. Surfaced on
+        // `atomic<T*>::compare_exchange_*` whose first param is
+        // `T*& expected`.
+        if (is_punct(name, PunctuatorId::Amp)
+            || is_punct(name, PunctuatorId::LogicalAnd)) {
+            if (p.kind == NodeKind::ParenGroup && p.is_pack) {
+                if (i > 0) {
+                    const Node* prev = peek(p, i, -1);
+                    if (prev && is_expr_kind(prev->kind)) return {};
+                }
+                auto rep = fresh(NodeKind::PointerType, *t, *star);
+                rep->children.push_back(std::move(p.children[i]));
+                return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+            }
+        }
         // Name-less pointer type: `[Type, *, terminator]` where the
         // slot following `*` is a punctuator that can't be a name
         // (`;`, `=`, `,`, `)`, `>`). This covers `typedef int* IP;`

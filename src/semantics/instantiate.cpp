@@ -2426,6 +2426,38 @@ Instance* materialize_one(const Node& template_decl,
         // templates) must thread it too.
         alias->specialization_of =
             st.primary_for_template_decl(&template_decl);
+        // CB-200 — pin a synthesised TemplateArgList onto both
+        // the mangled spec (when caller resolved it via the
+        // `outer->find_direct(name_for_decl)` lookup above) and
+        // the bare-name alias. The picker's `spec_args_match`
+        // filter compares this against the call site's `<…>` to
+        // accept/drop the spec — without it, the alias (whose
+        // bare-name lookup is what unqualified `any_cast<int>(b)`
+        // surfaces) sails through the filter regardless of args
+        // and the wrong-T instance gets picked. Built fresh via
+        // `synth_template_id`: the local `synth` (if any) has its
+        // children moved into the new instance tree by now.
+        if (!inst->spec_args_owned) {
+            NodePtr args_owner = synth_template_id(template_decl, mapping,
+                                                    st, pack_mapping);
+            if (args_owner
+                && args_owner->kind == NodeKind::TemplateId
+                && args_owner->children.size() >= 2
+                && args_owner->children[1]
+                && args_owner->children[1]->kind
+                      == NodeKind::TemplateArgList) {
+                inst->spec_args_owned =
+                    std::move(args_owner->children[1]);
+            }
+        }
+        if (inst->spec_args_owned) {
+            alias->specialization_args = inst->spec_args_owned.get();
+            if (inst->decl
+                && !inst->decl->specialization_args) {
+                inst->decl->specialization_args =
+                    inst->spec_args_owned.get();
+            }
+        }
         alias->location = inst->tree->start_loc;
         inst->bare_name_alias = alias;
     }

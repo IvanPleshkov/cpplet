@@ -3,6 +3,7 @@
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
 #include "semantics/adl.h"
+#include "semantics/canonical_name.h"
 #include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -2315,6 +2316,20 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
         // them turns the rank tier into a stalemate (every spec
         // ranks identically against the call args). The matching
         // spec — if one exists — stays in the running.
+        // CB-200 residual — when the spec is an instantiated
+        // function-template instance (no explicit `template<>` was
+        // written in source), `specialization_args` is null but
+        // the instance's NAME carries the substituted args (e.g.
+        // `per_T_counter<int>`). Compare the call's mangled-with-
+        // explicit-args spelling against the spec's name as a
+        // canonical-spelling fallback. Without this, the
+        // explicit-arg filter dropped every instantiated spec and
+        // the picker resolved to "none"; bind_callsites' CB-184
+        // fallback then suffix-matched the first matching IR
+        // Function (often the wrong one — recursive inner
+        // `any_cast<T>(&operand)` inside the value-form's body
+        // landed on the pointer-form spec when both were
+        // materialised under the same canonical name).
         if (explicit_template_args && d->is_specialization
             && !spec_args_match(*d, *explicit_template_args)) {
             continue;

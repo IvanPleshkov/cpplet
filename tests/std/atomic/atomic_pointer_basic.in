@@ -1,17 +1,10 @@
 // `std::atomic<T*>` — pointer specialisation. Cooperative scheduler
 // ⇒ ops are atomic by construction; memory-order args ignored.
-// V2 (post CB-194): `store`, `exchange`, and the rebinding
-// `operator=(T*)` now fold inside the partial-spec class body.
-// CB-194 fixed the `Type Name (` declarator silhouette at decl
-// scope so `void store(T*, memory_order = …)` parses uniformly
-// across primary / partial-spec class bodies.
-// `compare_exchange_weak` / `_strong` and the implicit
-// `operator T*()` remain blocked: the CAS overloads take a
-// `T*& expected` reference-to-pointer first parameter which
-// the class-body parser doesn't fold inside a partial spec,
-// and the conversion-operator declarator for a pointer-returning
-// conversion likewise sits outside the silhouette. Both wait on
-// follow-on parser slices.
+// V3 (post CB-194/195/196): the full canonical API works on the
+// partial spec — `store` / `load` / `exchange` / `operator=(T*)`
+// (CB-194), `compare_exchange_weak` / `_strong` with `T*&` first
+// parameter (CB-195), and the implicit `operator T*()` conversion
+// (CB-196).
 #include <atomic>
 
 int main() {
@@ -46,12 +39,9 @@ int main() {
     r = (a -= 3);
     if (r != &xs[0]) return 12;
 
-    // store — CB-194 unblocked the `void store(T*, memory_order =
-    // …)` shape in partial-spec class bodies.
+    // store / exchange.
     a.store(&xs[2]);
     if (a.load() != &xs[2]) return 13;
-
-    // exchange — same shape relief; returns the old value.
     int* prev = a.exchange(&xs[3]);
     if (prev != &xs[2]) return 14;
     if (a.load() != &xs[3]) return 15;
@@ -59,6 +49,32 @@ int main() {
     // operator=(T*) — rebinds via store(); returns the new T*.
     a = &xs[1];
     if (a.load() != &xs[1]) return 16;
+
+    // Implicit operator T*() (CB-196 unblock).
+    int* extracted = a;
+    if (extracted != &xs[1]) return 17;
+
+    // compare_exchange_strong — success path (CB-195 unblock).
+    int* expected = &xs[1];
+    bool ok = a.compare_exchange_strong(expected, &xs[2]);
+    if (!ok) return 18;
+    if (a.load() != &xs[2]) return 19;
+
+    // compare_exchange_strong — failure path: expected ≠ current,
+    // function returns false and writes the actual current value
+    // back into `expected`.
+    int* wrong = &xs[0];
+    ok = a.compare_exchange_strong(wrong, &xs[3]);
+    if (ok) return 20;
+    if (wrong != &xs[2]) return 21;
+    if (a.load() != &xs[2]) return 22;
+
+    // compare_exchange_weak — same success contract as strong on
+    // a cooperative scheduler (no spurious failures).
+    expected = &xs[2];
+    ok = a.compare_exchange_weak(expected, &xs[0]);
+    if (!ok) return 23;
+    if (a.load() != &xs[0]) return 24;
 
     return 0;
 }

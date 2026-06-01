@@ -1522,21 +1522,23 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             }
             // User-defined conversion T → primitive when init is a
             // class-typed prvalue / lvalue and the var is a builtin
-            // (int / bool / float / …). The class's conversion
-            // operator (synthesised by `conversion-op-decl`) has
-            // a name like `operator int` / `operator bool` /
-            // `operator value_type` (alias target). Iterate the
-            // class's methods and pick any whose name starts with
-            // `operator ` AND whose return type lowers compatible
-            // with `v_ptr->type`. Materialise the init, then emit
-            // `Call(op, &temp)`. CB-54.
+            // (int / bool / float / pointer / …). The class's
+            // conversion operator (synthesised by
+            // `conversion-op-decl`) has a name like `operator int` /
+            // `operator bool` / `operator value_type` (alias target).
+            // Iterate the class's methods and pick any whose name
+            // starts with `operator ` AND whose return type lowers
+            // compatible with `v_ptr->type`. Materialise the init,
+            // then emit `Call(op, &temp)`. CB-54; pointer arm added
+            // for CB-196 (`operator T*()` on `atomic<T*>`).
             if (init && init->type
                 && init->type->kind == TypeKind::Struct
                 && init->type->class_def
                 && v_ptr->type
                 && (v_ptr->type->kind == TypeKind::Int
                      || v_ptr->type->kind == TypeKind::Bool
-                     || v_ptr->type->kind == TypeKind::Float)) {
+                     || v_ptr->type->kind == TypeKind::Float
+                     || v_ptr->type->kind == TypeKind::Pointer)) {
                 Class* cls = init->type->class_def;
                 Function* op_fn = nullptr;
                 for (Function* m : cls->methods) {
@@ -1550,6 +1552,20 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     if (m->return_type->kind == TypeKind::Int
                         && m->return_type->int_.bits
                               != v_ptr->type->int_.bits) continue;
+                    if (m->return_type->kind == TypeKind::Pointer) {
+                        // Pointee identity check — `operator int*()`
+                        // and `operator double*()` on the same class
+                        // would both kind-match but only the one
+                        // whose pointee matches the variable is the
+                        // correct conversion.
+                        if (!m->return_type->pointee
+                            || !v_ptr->type->pointee) continue;
+                        if (m->return_type->pointee->kind
+                              != v_ptr->type->pointee->kind) continue;
+                        if (m->return_type->pointee->kind == TypeKind::Int
+                            && m->return_type->pointee->int_.bits
+                                  != v_ptr->type->pointee->int_.bits) continue;
+                    }
                     op_fn = m; break;
                 }
                 if (op_fn) {

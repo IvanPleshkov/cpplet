@@ -1130,19 +1130,55 @@ int Compiler::dump_tree_ir() {
     // When this pass adds no new instances, the post-instantiate
     // mark / fold / overload cascade has nothing to do — skip it
     // (~250 ms savings on heavy std-header translation units).
+    // CB-200 transitive residual — iterate (instantiate, mark,
+    // fold, resolve_overloads, resolve_auto) until no new
+    // instances are added. The single-shot version missed the
+    // chain produced by a value-form template instance whose
+    // body needs ITS pointer-form materialised after the value
+    // form is itself materialised on demand by resolve_overloads.
+    // Cap at 8 rounds defensively — each round only fires when
+    // the previous one created something new, so a stable TU
+    // converges in 1–2 rounds.
+    int chain_round = 0;
     int inst_created2 = 0;
-    t("instantiate_all#chain", [&] { inst_created2 = instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
-    if (inst_created2 > 0) {
-        t("mark_dependent_names#chain", [&] {
+    do {
+        ++chain_round;
+        std::string label = "instantiate_all#chain";
+        if (chain_round > 1) label += std::to_string(chain_round);
+        inst_created2 = 0;
+        t(label.c_str(), [&] {
+            inst_created2 = instantiate_all(st, registry, diagnostics_,
+                                             *root, max_instantiation_depth_);
+        });
+        if (const char* dbg = std::getenv("CPPLET_DBG_CHAIN"))
+            if (dbg && *dbg == '1')
+                fprintf(stderr, "[DBG-CHAIN] round=%d inst_created=%d\n",
+                        chain_round, inst_created2);
+        if (inst_created2 <= 0) break;
+        std::string mark_label = "mark_dependent_names#chain";
+        std::string fold_label = "fold_intrinsics#chain";
+        std::string ro_label = "resolve_overloads#chain3";
+        std::string auto_label = "resolve_auto_types#chain3";
+        if (chain_round > 1) {
+            mark_label += std::to_string(chain_round);
+            fold_label += std::to_string(chain_round);
+            ro_label += std::to_string(chain_round);
+            auto_label += std::to_string(chain_round);
+        }
+        t(mark_label.c_str(), [&] {
             mark_dependent_names_with_instances(st, *root, registry);
         });
-        t("fold_intrinsics#chain", [&] {
+        t(fold_label.c_str(), [&] {
             semantics::fold_intrinsics(*root, st, input_path_,
                                         &registry, &diagnostics_);
         });
-        t("resolve_overloads#chain3", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-        t("resolve_auto_types#chain3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
-    }
+        t(ro_label.c_str(), [&] {
+            resolve_overloads(st, registry, diagnostics_, *root);
+        });
+        t(auto_label.c_str(), [&] {
+            resolve_auto_types_with_instances(st, *root, registry);
+        });
+    } while (chain_round < 8);
     t("resolve_coroutine_promise_types", [&] { resolve_coroutine_promise_types(st, *root, diagnostics_); });
     t("lower_coroutines", [&] { lower_coroutines(st, *root, diagnostics_); });
     t("resolve_auto_types#coro", [&] { resolve_auto_types_with_instances(st, *root, registry); });
@@ -1307,20 +1343,23 @@ int Compiler::execute() {
             }
         }
     }
-    // Second eager instantiation pass — the C3 picker's on-demand
-    // path created function instances (`wrap<int>`) whose substituted
-    // bodies may still mention non-dependent class templates
-    // (`LessTmpl<int> cmp;`). Re-run `instantiate_all` so those
-    // class instances materialise; follow with one more
-    // `resolve_overloads` cycle so call sites that need the freshly-
-    // materialised class's methods can pick them up.
-    instantiate_all(st, registry, diagnostics_, *root,
-                    max_instantiation_depth_);
-    mark_dependent_names_with_instances(st, *root, registry);
-    semantics::fold_intrinsics(*root, st, input_path_,
-                                &registry, &diagnostics_);
-    resolve_overloads(st, registry, diagnostics_, *root);
-    resolve_auto_types_with_instances(st, *root, registry);
+    // CB-200 transitive residual — iterate (instantiate, mark,
+    // fold, resolve_overloads, resolve_auto) until no new
+    // instances are added AND no new callsites are resolved.
+    // Both `instantiate_all` (templates found by scanning) and
+    // `resolve_overloads` (templates picked by overload
+    // resolution) can add instances; either path can produce
+    // bodies whose inner callsites need a follow-up pass.
+    for (int chain_round_x = 0; chain_round_x < 8; ++chain_round_x) {
+        int inst_created_x = instantiate_all(st, registry, diagnostics_, *root,
+                                              max_instantiation_depth_);
+        mark_dependent_names_with_instances(st, *root, registry);
+        semantics::fold_intrinsics(*root, st, input_path_,
+                                    &registry, &diagnostics_);
+        bool ro_progress = resolve_overloads(st, registry, diagnostics_, *root);
+        resolve_auto_types_with_instances(st, *root, registry);
+        if (inst_created_x <= 0 && !ro_progress) break;
+    }
     resolve_coroutine_promise_types(st, *root, diagnostics_);
     lower_coroutines(st, *root, diagnostics_);
     resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps

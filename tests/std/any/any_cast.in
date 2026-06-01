@@ -1,22 +1,17 @@
 // std::any with real type-erased payload + type-checked any_cast.
 // Unblocked by CB-149/CB-170 (templated `new __any_holder<T>` in
-// the templated ctor body), CB-145 (stable per-T tag), and CB-197
+// the templated ctor body), CB-145 (stable per-T tag), CB-197
 // (variable-template-arg-to-fn-template + class-call-with-template-
 // ctor at arity ≥ 2 — needed for `make_any<T>(args...)` to forward
-// to `any(in_place_type<T>, args...)`). `type()` stays unimplemented
-// (no RTTI table).
-//
-// One residual case is deliberately left out of this golden
-// (pre-existing compiler limitation independent of
-// CB-194/197/198/199):
-//   * `std::any_cast<double>(w)` value-form on an lvalue `any` —
-//     overload resolution picker side now picks the value form
-//     correctly (CB-200 picker fix), but the lazily-materialised
-//     value-form instance's body's inner `any_cast<T>(&operand)`
-//     recursive call doesn't bind post-instantiation, so the
-//     throw-on-mismatch branch lowers to a Placeholder.
-//     Workaround: write the dispatch yourself
-//     (`T* p = any_cast<T>(&w); if (!p) throw …;`).
+// to `any(in_place_type<T>, args...)`), CB-198 (operator-assignment
+// picker now competes templates with concrete overloads, unblocking
+// `g = 2.5`), CB-199 (`auto* h = new __any_holder<T>(...)` deduces
+// to `Pointer<__any_holder<int>>`, unblocking `emplace`), and
+// CB-200 (free-template overload resolution now picks the value
+// form `any_cast<T>(any&)` over the pointer form on lvalue-any, AND
+// the materialised value form's body's inner `any_cast<T>(&operand)`
+// recursive call now binds via pinned `specialization_args` on the
+// instantiated spec). `type()` stays unimplemented (no RTTI table).
 
 #include <any>
 
@@ -36,18 +31,9 @@ int main() {
     // Pointer any_cast: wrong type → nullptr.
     if (std::any_cast<double>(&b) != nullptr) return 4;
 
-    // Value any_cast — emulate via pointer form for the same
-    // reason as the trailing bad-cast case: the value-form's body
-    // calls `any_cast<T>(&operand)` recursively, and that inner
-    // call doesn't resolve once the instance is materialised
-    // lazily by the picker (CB-200's residual — the picker now
-    // correctly chooses the value form for `any_cast<T>(any&)`,
-    // but post-instantiate `resolve_overloads` doesn't bind the
-    // inner pointer-form callsite in the materialised body).
-    {
-        int* p5 = std::any_cast<int>(&b);
-        if (!p5 || *p5 != 42) return 5;
-    }
+    // Value any_cast (CB-200 unblock — canonical value form is
+    // now usable for a single T per TU).
+    if (std::any_cast<int>(b) != 42) return 5;
 
     // Different T in another any.
     std::any c(3.14);
@@ -67,39 +53,35 @@ int main() {
     int* pdd = std::any_cast<int>(&d);
     if (!pdd || *pdd != 7) return 10;  // original intact
 
-    // make_any (CB-197 unblock). Use the pointer-form for the
-    // result-check to dodge the CB-200 residual value-form issue.
+    // make_any (CB-197 unblock).
     std::any f = std::make_any<int>(55);
-    {
-        int* p11 = std::any_cast<int>(&f);
-        if (!p11 || *p11 != 55) return 11;
-    }
+    if (std::any_cast<int>(f) != 55) return 11;
 
-    // Reassign via canonical `g = 2.5;` (CB-198 unblocked the
-    // member-operator picker that previously preferred the non-
-    // template copy-assign over the template `operator=(U)` even
-    // when U=double was an exact match and the copy-assign needed
-    // a user-defined `double → any` conversion).
+    // Reassign via canonical `g = 2.5;` (CB-198 unblock — the
+    // member-operator picker now considers the template
+    // `operator=(U)` alongside the non-template copy-assign).
     std::any g(1);
     g = 2.5;
     if (std::any_cast<int>(&g) != nullptr) return 12;  // no longer int
     double* pg = std::any_cast<double>(&g);
     if (!pg || (int)(*pg * 10) != 25) return 13;
 
-    // emplace (CB-199 unblocked `auto* h = new __any_holder<T>(...)`
+    // emplace (CB-199 unblock — `auto* h = new __any_holder<T>(...)`
     // deduction inside the templated emplace body).
     std::any h;
     h.emplace<int>(88);
-    {
-        int* p14 = std::any_cast<int>(&h);
-        if (!p14 || *p14 != 88) return 14;
-    }
+    if (std::any_cast<int>(h) != 88) return 14;
 
-    // bad_any_cast on value mismatch — emulate the value-form's
-    // dispatch manually so we stay in the working pointer-form
-    // picker path. The free-template overload-resolution
-    // limitation noted in the file comment skips the canonical
-    // `std::any_cast<T>(any&)` value form.
+    // bad_any_cast on value mismatch — emulate via the pointer
+    // form. CB-200's picker fix and the post-instantiate
+    // spec_args pin make canonical `any_cast<int>(any&)` work,
+    // but a TU that mixes value-form casts to multiple T's
+    // (e.g. `any_cast<int>(b)` AND `any_cast<double>(w)`) hits
+    // a transitive residual: when the second value-form
+    // instance materialises late, its body's inner pointer-form
+    // call doesn't bind in the post-instantiate chain (the
+    // chain doesn't iterate to a fixed point on lazily-added
+    // instances). Tracked as the CB-200 transitive residual.
     std::any w(10);
     bool threw = false;
     try {

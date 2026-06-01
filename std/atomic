@@ -156,14 +156,12 @@ struct atomic<T*> {
     using difference_type = ptrdiff_t;
     static constexpr bool is_always_lock_free = false;
 
-    // CB-194 lifted the parser silhouette that was dropping these
-    // methods on the partial spec. Volatile overloads are paired
-    // alongside the non-volatile ones to mirror the primary
-    // `atomic<T>`. `compare_exchange_*` (CB-195: `T*&` reference-
-    // to-pointer param folding) and `operator T*()` (CB-196:
-    // pointer-returning conversion operator declarator) still
-    // don't parse and ship only the non-volatile forms — adding a
-    // volatile pair to them wouldn't help until those land.
+    // CB-194/195/196 lifted the parser silhouettes that were
+    // dropping these methods on the partial spec. The full
+    // canonical API ships, including volatile pairs for the
+    // non-CAS ops, `compare_exchange_*` (CB-195: `T*&` reference-
+    // to-pointer param), and `operator T*()` (CB-196: pointer-
+    // returning conversion operator).
     atomic() noexcept = default;
     constexpr atomic(T* desired) noexcept : value_(desired) {}
     atomic(const atomic&) = delete;

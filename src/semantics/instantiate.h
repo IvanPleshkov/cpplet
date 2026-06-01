@@ -55,6 +55,13 @@ struct Instance {
     // Owned via the synth `Node` allocator inside SymbolTable; the
     // arg children are themselves deep-copied from the mapping.
     NodePtr synth_args_tree;
+    // CB-200 — TemplateArgList owned by this Instance, pinned onto
+    // both `decl->specialization_args` and `bare_name_alias->
+    // specialization_args` so the picker's `spec_args_match`
+    // filter (which keys off `specialization_args` to compare
+    // against the call site's `<…>`) accepts whichever Decl
+    // ordinary lookup surfaces first.
+    NodePtr spec_args_owned;
 };
 
 // Append-only store of all instantiated templates, keyed by canonical
