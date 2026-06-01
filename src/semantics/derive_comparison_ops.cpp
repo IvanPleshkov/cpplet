@@ -35,6 +35,25 @@ bool is_spaceship_decl(const Node& outer) {
         && name.punct_id == PunctuatorId::Spaceship;
 }
 
+// CB-193 — `operator<=>` with a USER-WRITTEN body (NOT `= default`).
+// Per [class.spaceship], the four relational operators (`<`, `>`,
+// `<=`, `>=`) auto-rewrite to `(a <=> b) op 0` against ANY `<=>` —
+// defaulted or user-body. cpplet's rewrite pass originally only
+// fired for the defaulted form (`is_spaceship_decl`), so a class
+// with a real `<=>` body lost the four relational ops. `==` / `!=`
+// stay un-synthesised here per the standard: from a user-body
+// `<=>` the user must spell `==` separately (or write `<=> = default`
+// which routes through the existing six-op synth path).
+bool is_user_spaceship_decl(const Node& outer) {
+    const Node& n = *unwrap_modifier_list(outer);
+    if (n.kind != NodeKind::FuncDef) return false;
+    if (n.is_defaulted) return false;
+    if (n.children.size() < 2) return false;
+    const Node& name = *n.children[1];
+    return name.kind == NodeKind::OperatorName
+        && name.punct_id == PunctuatorId::Spaceship;
+}
+
 // `friend bool operator== = default;` (or member form) without a
 // sibling defaulted `<=>`. CB-94 — chrono::weekday / stop_token /
 // any equality-only class. We synthesise just the `==` body
@@ -244,6 +263,61 @@ NodePtr build_relational_body(PunctuatorId op,
     return blk;
 }
 
+// CB-193 — Body builder for relational ops derived from a USER-BODY
+// `<=>`. Per [class.spaceship], `a < b` rewrites to `(a <=> b) < 0`
+// (and similarly for `>`, `<=`, `>=`). The user's `<=>` is called
+// once, then compared to literal `0` via the comparison-category's
+// `operator<(X, int)` overload set in `<compare>`.
+//
+// For friend form: `return (__lhs <=> __rhs) op 0;`
+// For member form: `return (*this <=> __rhs) op 0;`
+//
+// The body never touches the class's fields directly — `fields` is
+// not consulted here. The actual ordering logic lives in the user's
+// `<=>` body, this just chains the comparison.
+NodePtr build_relational_via_spaceship_body(PunctuatorId op,
+                                             const Node& src,
+                                             bool friend_form) {
+    auto blk = std::make_unique<Node>();
+    blk->kind = NodeKind::Block;
+    blk->start_loc = src.start_loc;
+    blk->end_loc = src.end_loc;
+
+    // LHS of `<=>`: `__lhs` for friend, `*this` for member.
+    NodePtr lhs;
+    if (friend_form) {
+        lhs = make_name_ref("__lhs", src);
+    } else {
+        // `*this` — UnaryOp Deref of ThisExpr.
+        auto deref = std::make_unique<Node>();
+        deref->kind = NodeKind::UnaryOp;
+        deref->punct_id = PunctuatorId::Star;
+        deref->start_loc = src.start_loc;
+        deref->end_loc = src.end_loc;
+        deref->children.push_back(make_this_expr(src));
+        lhs = std::move(deref);
+    }
+    NodePtr rhs = make_name_ref("__rhs", src);
+
+    // `<=>` call on (lhs, rhs).
+    NodePtr ship = make_binary_op(PunctuatorId::Spaceship,
+                                   std::move(lhs), std::move(rhs), src);
+
+    // Literal `0` to compare against.
+    auto zero = std::make_unique<Node>();
+    zero->kind = NodeKind::IntegerLit;
+    zero->int_value = 0;
+    zero->start_loc = src.start_loc;
+    zero->end_loc = src.end_loc;
+
+    // `(ship) op 0` — outer comparison.
+    NodePtr cmp = make_binary_op(op, std::move(ship),
+                                  std::move(zero), src);
+
+    blk->children.push_back(make_return(std::move(cmp), src));
+    return blk;
+}
+
 // `==` / `!=` chain: pairwise compare each field; mismatch flips the
 // running answer. Bodies built with explicit if-returns to avoid
 // short-circuit IR shapes we can't always lower (`&&` chains of
@@ -312,9 +386,14 @@ NodePtr build_synth_param_list(const Node& source_paramlist,
 // body comes from the op-specific builders above; the param list is
 // rewritten so the body can address the right-hand side via the
 // stable name `__rhs` (and `__lhs` for non-member friend synths).
+// CB-193 — when `via_user_spaceship` is set, the relational op
+// bodies route through `(*this <=> rhs) op 0` (or `(__lhs <=> __rhs)
+// op 0` for friends) instead of walking `fields`. `==` / `!=`
+// aren't synthesised in this mode — see is_user_spaceship_decl.
 NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
                              const std::vector<std::string_view>& fields,
-                             bool friend_form) {
+                             bool friend_form,
+                             bool via_user_spaceship = false) {
     auto rep = std::make_unique<Node>();
     rep->kind = NodeKind::FuncDef;
     rep->start_loc = source.start_loc;
@@ -354,7 +433,9 @@ NodePtr synth_comparison_def(const Node& source, PunctuatorId op,
         case PunctuatorId::LessEqual:
         case PunctuatorId::Greater:
         case PunctuatorId::GreaterEqual:
-            body = build_relational_body(op, fields, source, friend_form);
+            body = via_user_spaceship
+                ? build_relational_via_spaceship_body(op, source, friend_form)
+                : build_relational_body(op, fields, source, friend_form);
             break;
         case PunctuatorId::Equal:
             body = build_equality_body(true, fields, source, friend_form);
@@ -391,12 +472,15 @@ std::vector<std::string_view> collect_field_names(const Node& body) {
 
 void process_class_body(Node& body) {
     std::vector<std::size_t> spaceship_positions;
+    std::vector<std::size_t> user_spaceship_positions;
     std::vector<std::size_t> equality_only_positions;
     for (std::size_t k = 0; k < body.children.size(); ++k) {
         const Node* c = body.children[k].get();
         if (!c) continue;
         if (is_spaceship_decl(*c)) {
             spaceship_positions.push_back(k);
+        } else if (is_user_spaceship_decl(*c)) {
+            user_spaceship_positions.push_back(k);
         } else if (is_equality_default_decl(*c)) {
             equality_only_positions.push_back(k);
         }
@@ -408,6 +492,7 @@ void process_class_body(Node& body) {
         equality_only_positions.clear();
     }
     if (spaceship_positions.empty()
+        && user_spaceship_positions.empty()
         && equality_only_positions.empty()) return;
 
     const std::vector<std::string_view> fields = collect_field_names(body);
@@ -443,6 +528,88 @@ void process_class_body(Node& body) {
         for (std::size_t i = 0; i < kOps.size(); ++i) {
             NodePtr synth = synth_comparison_def(src, kOps[i], fields,
                                                   friend_form);
+            synth->start_loc.column += i + 1;
+            NodePtr to_insert = std::move(synth);
+            if (propagate_constexpr || friend_form) {
+                auto wrap = std::make_unique<Node>();
+                wrap->kind = NodeKind::DeclModifierList;
+                wrap->start_loc = to_insert->start_loc;
+                wrap->end_loc = to_insert->end_loc;
+                if (friend_form) {
+                    wrap->children.push_back(
+                        make_modifier_kw(KeywordId::Friend, *to_insert));
+                }
+                if (propagate_constexpr) {
+                    wrap->children.push_back(
+                        make_modifier_kw(KeywordId::Constexpr, *to_insert));
+                }
+                wrap->children.push_back(std::move(to_insert));
+                to_insert = std::move(wrap);
+            }
+            body.children.insert(body.children.begin() + pos + 1 + i,
+                                 std::move(to_insert));
+        }
+    }
+
+    // CB-193 — user-body `<=>`. Synthesise the four relational ops
+    // (`<`, `>`, `<=`, `>=`) that route through the user's `<=>`:
+    // `a < b` ↔ `(a <=> b) < 0` per [class.spaceship]. `==`/`!=`
+    // are NOT generated here — the standard only auto-derives them
+    // when `<=>` is `= default`, which routes through the loop
+    // above. The user must spell `==` separately if needed.
+    //
+    // Skip the synthesis when the class body ALREADY defines any of
+    // the four relational ops directly — the comparison-category
+    // types in `<compare>` (partial_ordering / weak_ordering /
+    // strong_ordering) spell their `operator<(X, int)` etc. as
+    // explicit friend bodies alongside `operator<=>(X, int)`, and
+    // auto-deriving on top would create signature-duplicate
+    // overload pairs the picker has to disambiguate. The check
+    // looks for ANY `operator<`/`>`/`<=`/`>=` declaration in the
+    // class body, not just same-signature; users who wrote one
+    // relational op typically wrote them all, so the
+    // conservative skip avoids the cycle entirely.
+    static constexpr std::array<PunctuatorId, 4> kRelOps = {
+        PunctuatorId::Less,
+        PunctuatorId::LessEqual,
+        PunctuatorId::Greater,
+        PunctuatorId::GreaterEqual,
+    };
+    auto class_has_relational_op = [](const Node& cb) {
+        for (const auto& c : cb.children) {
+            if (!c) continue;
+            const Node* inner = unwrap_modifier_list(*c);
+            if (!inner) continue;
+            if (inner->kind != NodeKind::FuncDecl
+                && inner->kind != NodeKind::FuncDef) continue;
+            if (inner->children.size() < 2) continue;
+            const Node& nm = *inner->children[1];
+            if (nm.kind != NodeKind::OperatorName) continue;
+            switch (nm.punct_id) {
+                case PunctuatorId::Less:
+                case PunctuatorId::LessEqual:
+                case PunctuatorId::Greater:
+                case PunctuatorId::GreaterEqual:
+                    return true;
+                default: break;
+            }
+        }
+        return false;
+    };
+    const bool skip_user_spaceship_synth = class_has_relational_op(body);
+    if (skip_user_spaceship_synth) user_spaceship_positions.clear();
+    for (auto it = user_spaceship_positions.rbegin();
+         it != user_spaceship_positions.rend(); ++it) {
+        const std::size_t pos = *it;
+        const Node& outer = *body.children[pos];
+        const Node& src = *unwrap_modifier_list(outer);
+        const bool propagate_constexpr = source_is_constexpr(outer);
+        const bool friend_form = source_is_friend(outer);
+        for (std::size_t i = 0; i < kRelOps.size(); ++i) {
+            NodePtr synth = synth_comparison_def(src, kRelOps[i],
+                                                  /*fields=*/{},
+                                                  friend_form,
+                                                  /*via_user_spaceship=*/true);
             synth->start_loc.column += i + 1;
             NodePtr to_insert = std::move(synth);
             if (propagate_constexpr || friend_form) {

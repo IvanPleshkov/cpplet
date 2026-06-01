@@ -1,0 +1,84 @@
+// CB-193 — `<`/`>`/`<=`/`>=` are auto-derived from a USER-BODY
+// `operator<=>` (not just `= default`). Per [class.spaceship],
+// `a < b` rewrites to `(a <=> b) < 0`, and similarly for the
+// other three relational ops. The comparison-category types in
+// `<compare>` overload `operator<(X, int)` etc. to give those
+// rewrites their standard meaning.
+//
+// cpplet's `derive_comparison_ops` originally only triggered on
+// `is_defaulted` spaceships, so a class with a user-written
+// `<=>` body lost the four relational ops and `a < b` fell
+// through to whatever name-only lookup found (often nothing —
+// silent compile or silent miscompare).
+//
+// Fix: extend `derive_comparison_ops` with `is_user_spaceship_decl`
+// and a `build_relational_via_spaceship_body` that emits
+// `return (a <=> b) op 0;` bodies. Guarded by a check that the
+// class doesn't already define any of the four relational ops —
+// the comparison-category classes themselves (`partial_ordering`
+// etc.) spell `operator<=>(X, int)` alongside explicit
+// `operator<(X, int)`, and a naive auto-derive would create
+// signature-duplicate overload pairs the picker has to dedupe.
+
+struct strong_ordering {
+    int value;
+    constexpr explicit strong_ordering(int v) noexcept : value(v) {}
+    friend constexpr bool operator<(strong_ordering v, int) noexcept { return v.value < 0; }
+    friend constexpr bool operator>(strong_ordering v, int) noexcept { return v.value > 0; }
+    friend constexpr bool operator<=(strong_ordering v, int) noexcept { return v.value <= 0; }
+    friend constexpr bool operator>=(strong_ordering v, int) noexcept { return v.value >= 0; }
+};
+inline constexpr strong_ordering so_less{-1};
+inline constexpr strong_ordering so_equal{0};
+inline constexpr strong_ordering so_greater{1};
+
+// Friend-form user-body `<=>` over an int field.
+struct Tf {
+    int v;
+    friend strong_ordering operator<=>(Tf a, Tf b) noexcept {
+        if (a.v < b.v) return so_less;
+        if (a.v > b.v) return so_greater;
+        return so_equal;
+    }
+};
+
+// Member-form user-body `<=>` — same logic.
+struct Tm {
+    int v;
+    strong_ordering operator<=>(const Tm& rhs) const noexcept {
+        if (v < rhs.v) return so_less;
+        if (v > rhs.v) return so_greater;
+        return so_equal;
+    }
+};
+
+int main() {
+    // Friend form — auto-derived <, >, <=, >= work in both
+    // distinct and equal cases.
+    Tf fa{1};
+    Tf fb{2};
+    if (!(fa < fb)) return 1;
+    if (fa > fb) return 2;
+    if (!(fa <= fb)) return 3;
+    if (fa >= fb) return 4;
+    Tf fc{1};
+    if (fa < fc) return 5;
+    if (fa > fc) return 6;
+    if (!(fa <= fc)) return 7;
+    if (!(fa >= fc)) return 8;
+
+    // Member form — same expected behaviour.
+    Tm ma{1};
+    Tm mb{2};
+    if (!(ma < mb)) return 9;
+    if (ma > mb) return 10;
+    if (!(ma <= mb)) return 11;
+    if (ma >= mb) return 12;
+    Tm mc{1};
+    if (ma < mc) return 13;
+    if (ma > mc) return 14;
+    if (!(ma <= mc)) return 15;
+    if (!(ma >= mc)) return 16;
+
+    return 0;
+}

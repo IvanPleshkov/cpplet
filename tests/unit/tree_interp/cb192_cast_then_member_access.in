@@ -1,0 +1,65 @@
+// CB-192 — C-style cast through a using-alias-named type
+// (`(size_t)id.v`) parsed with the wrong precedence: the cast
+// greedily claimed the immediate NameRef operand, leaving the
+// trailing `.v` to fold as `MemberAccess(CastExpr, v)`. Since
+// `CastExpr` to `size_t` (an integer-typed alias) is not a
+// class-typed result, the member-access lowering then errored
+// out with `Placeholder "member-access on non-class type"`.
+//
+// [expr.cast]: a cast operand is a unary-expression, and
+// `a.b` / `a->b` is a postfix-expression (= a unary-expression).
+// So `(T)a.b` MUST parse as `(T)(a.b)` — the cast binds outside
+// the member-access, not inside.
+//
+// Fix in [`src/parser/rules/cast_named_primary_ambig.cpp`]: defer
+// the rule when the slot immediately after `rhs` is `.` / `->`.
+// That lets the postfix-member rule claim `id.v` first; the cast
+// then fires on `(size_t)(id.v)` cleanly. Surfaced on
+// `std::hash<std::thread::id>::operator()` which spells exactly
+// `(size_t)id.v` (param `id` of nested-class type `thread::id`,
+// returning `size_t`).
+
+using size_t = unsigned long;
+
+namespace ns {
+    struct id { unsigned long v; };
+}
+
+template<class T> struct H;
+template<>
+struct H<ns::id> {
+    size_t operator()(ns::id id) const noexcept {
+        return (size_t)id.v;
+    }
+};
+
+// Also exercise `->` arrow access — same parse rule, same fix.
+template<class T> struct G;
+template<>
+struct G<ns::id> {
+    size_t operator()(ns::id* p) const noexcept {
+        return (size_t)p->v;
+    }
+};
+
+int main() {
+    ns::id x;
+    x.v = 42;
+
+    // Dot member access — primary repro shape.
+    H<ns::id> h;
+    if ((int)h(x) != 42) return 1;
+
+    // Arrow member access — same precedence rule must apply.
+    G<ns::id> g;
+    if ((int)g(&x) != 42) return 2;
+
+    // Nested member access: cast binds outside ALL `.`s in a chain.
+    struct Outer { ns::id inner; };
+    Outer o;
+    o.inner.v = 99;
+    size_t s = (size_t)o.inner.v;
+    if ((int)s != 99) return 3;
+
+    return 0;
+}

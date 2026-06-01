@@ -184,13 +184,10 @@ private:
 void swap(jthread& x, jthread& y) noexcept { x.swap(y); }
 
 template<class T> struct hash;
-// hash<thread::id> — body kept stubbed: cpplet currently resolves
-// `tid.v` inside this explicit specialisation to "member-access on
-// non-class type" even when `Param tid (Struct id)` is correct in
-// the IR. Likely a class_def-back-pointer gap in the nested-class
-// (`thread::id`) lookup path. Tracked separately.
 template<> struct hash<thread::id> {
-    size_t operator()(thread::id id) const noexcept { throw 0; }
+    size_t operator()(thread::id id) const noexcept {
+        return (size_t)id.v;
+    }
 };
 
 template<class CharT, class Traits>

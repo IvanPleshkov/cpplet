@@ -50,6 +50,26 @@ public:
             return {};
         }
 
+        // CB-192 — defer when `rhs` is followed by a member-access
+        // punctuator (`.` / `->`). The cast operand under
+        // [expr.cast] is a unary-expression, and `a.b` / `a->b` is
+        // a postfix-expression (= a unary-expression) — the cast
+        // should bind to the WHOLE `id.v`, not just `id`. Without
+        // this guard the rule eagerly forms `(size_t)id` and the
+        // trailing `.v` ends up wrapped as
+        // `MemberAccess(Ambiguous(CastExpr…), v)` whose left side
+        // is a non-class CastExpr result → "member-access on non-
+        // class type" placeholder. Same logic applies to subscript
+        // (`[`) but `cast-named-primary-ambig` doesn't reach those
+        // shapes (rhs is already folded to a SubscriptExpr by the
+        // time we run).
+        const Node* after_rhs = peek(p, i, 2);
+        if (after_rhs && after_rhs->kind == NodeKind::TokenPunct
+            && (after_rhs->punct_id == PunctuatorId::Dot
+                 || after_rhs->punct_id == PunctuatorId::Arrow)) {
+            return {};
+        }
+
         // Allowlist the token immediately before the ParenGroup. A
         // C-cast `(T)primary` legitimately follows: nothing (start of
         // an expression / arg-list / statement), an operator or
