@@ -1,0 +1,33 @@
+// `std::jthread` with cooperative shutdown — the worker polls
+// `stop_token::stop_requested()` and exits when the jthread's
+// destructor requests stop. The worker yields between iterations
+// so the main thread (waiting in the dtor) gets a chance to mark
+// the stop state via request_stop().
+#include "thread"
+
+int g = 0;
+
+void worker(std::stop_token st) {
+    int iters = 0;
+    while (!st.stop_requested() && iters < 1000) {
+        ++iters;
+        ++g;
+        std::this_thread::yield();
+    }
+    g = g + 10000;   // sentinel — worker actually exited
+}
+
+int main() {
+    {
+        std::jthread jt(worker);
+        // Let the worker run a few iterations, then drop out of
+        // scope. jthread's dtor: request_stop + join. The worker
+        // sees stop_requested == true at its next iteration and
+        // adds the 10000 sentinel.
+        for (int i = 0; i < 3; ++i) {
+            std::this_thread::yield();
+        }
+    }
+    if (g < 10000) return 1;
+    return 0;
+}

@@ -467,6 +467,33 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             }
             Function* fctor = args_ok
                 ? pick_constructor(field_cls, arg_types) : nullptr;
+            // Templated-ctor fallback — when no concrete ctor matches,
+            // try the picker against the field class's ctor templates.
+            // Required for the canonical
+            // `: t_(__make_stop_aware(f, st, args...))` shape in
+            // `jthread`'s variadic ctor, where the field is
+            // `std::thread` and the arg is a per-instance closure
+            // class. `std::thread`'s variadic ctor template needs to
+            // be instantiated against that closure type so the
+            // mem-init dispatches a real ctor call instead of falling
+            // through to bitwise-assign.
+            // Track whether this fctor came from the on-demand
+            // template-instantiation fallback. Such an instance was
+            // just collected here; its body lowering is queued for
+            // later in `pending_bodies_` and isn't yet populated. The
+            // standard `if (fctor && fctor->body)` guard below would
+            // drop the call, so for newly-instantiated ctors we
+            // bypass the body check and let body-lowering catch up.
+            // CB-191 follow-on — used by `jthread`'s mem-init for
+            // `t_(closure)` where `field_cls = std::thread` needs a
+            // ctor instance keyed against the closure type produced
+            // here.
+            bool fctor_is_freshly_instantiated = false;
+            if (!fctor && args_ok && field_cls && field_cls->ast_back) {
+                fctor = try_instantiate_ctor_template(
+                    field_cls, args_n, *c);
+                fctor_is_freshly_instantiated = (fctor != nullptr);
+            }
             // Skip defaulted / declared-only ctors — they carry no
             // user-written body, and the runtime's "function has no
             // body" guard would fail the call. The previous mem-init
@@ -501,7 +528,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 addr->children.push_back(std::move(fa));
                 return addr;
             };
-            if (fctor && fctor->body) {
+            if (fctor && (fctor->body || fctor_is_freshly_instantiated)) {
                 auto call = make_node(IrKind::Call, *c);
                 call->callee = fctor;
                 call->type = module_->types.void_t();

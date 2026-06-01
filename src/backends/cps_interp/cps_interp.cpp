@@ -274,6 +274,12 @@ public:
     }
     int  wait_tid() const { return wait_tid_; }
     void clear_wait() { wait_tid_ = -1; }
+    // Self-tid: the Scheduler stamps this on `spawn()` so the
+    // `__cpplet_thread_current_tid` intrinsic (used by
+    // `std::this_thread::get_id`) can read it back. Defaults to -1
+    // for Machines that don't belong to a Scheduler.
+    int  self_tid() const { return self_tid_; }
+    void set_self_tid(int t) { self_tid_ = t; }
     Value* wait_mutex() const { return wait_mutex_; }
     // Acquire-on-wake: scheduler observed the cell free and flipped it
     // to held atomically before resuming us; clear the wait pointer.
@@ -307,6 +313,7 @@ private:
     Scheduler* sched_ = nullptr;             // multi-thread driver (or null)
     bool suspended_ = false;                 // yield/join → trampoline exits
     int  wait_tid_ = -1;                     // joined tid (or -1)
+    int  self_tid_ = -1;                     // own tid in the Scheduler (or -1)
     Value* wait_mutex_ = nullptr;            // mutex cell to acquire (or null)
     std::vector<Value*> coro_current_frame_;
     struct ActiveExc { Value value; TypePtr type; };
@@ -510,6 +517,14 @@ private:
         // ---- Phase 6 cooperative-scheduler intrinsics ----
         if (nm == "__cpplet_thread_yield") {
             suspended_ = true; out = Value{}; return true;
+        }
+        if (nm == "__cpplet_thread_current_tid") {
+            // signature: int __cpplet_thread_current_tid().
+            // Returns this Machine's tid as registered by the
+            // Scheduler. -1 if not running under a Scheduler.
+            out = Value{};
+            out.payload = static_cast<std::int64_t>(self_tid_);
+            return true;
         }
         if (nm == "__cpplet_thread_spawn") {
             // signature: int spawn(void(*fn)(void*), void* arg).
@@ -1999,8 +2014,9 @@ public:
         auto t = std::make_unique<Thread>();
         t->machine = std::make_unique<Machine>(
             module_, symbols_, shared_.get(), this);
-        t->machine->prepare(fn, args);
         const int tid = static_cast<int>(threads_.size());
+        t->machine->set_self_tid(tid);
+        t->machine->prepare(fn, args);
         threads_.push_back(std::move(t));
         return tid;
     }

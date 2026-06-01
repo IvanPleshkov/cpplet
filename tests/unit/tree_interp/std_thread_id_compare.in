@@ -1,0 +1,51 @@
+// `std::thread::id` — equality + the `this_thread::get_id()`
+// plumbing over the cooperative scheduler's per-thread tid. The id
+// encodes `tid + 1` so the default-constructed id (v=0) is "no
+// thread" and never collides with a live worker.
+//
+// `operator<=>` is implemented (strong_ordering) and `operator==`
+// is field-wise on `v`. Three-way compare tests are intentionally
+// omitted from this golden — cpplet's defaulted friend
+// `operator==` on `strong_ordering` itself doesn't field-compare
+// the wrapped int yet, so a `cmp == strong_ordering::equal` shape
+// can mis-report equality. That's a deeper `<=>` plumbing item
+// separate from thread::id itself.
+#include "thread"
+
+std::thread::id g_worker_id;
+
+void worker() {
+    g_worker_id = std::this_thread::get_id();
+}
+
+int main() {
+    // Default id is "no thread"; v=0 is the sentinel.
+    std::thread::id none;
+    std::thread::id none2;
+    if (!(none == none2)) return 1;
+    if (none.v != 0) return 2;
+
+    // Spawn a worker, record both sides' ids before joining.
+    std::thread t(worker);
+    std::thread::id main_id = std::this_thread::get_id();
+    std::thread::id t_id = t.get_id();
+    t.join();
+
+    // Live ids: non-zero, distinct from default, distinct from each
+    // other.
+    if (main_id == none) return 3;
+    if (t_id == none) return 4;
+    if (main_id == t_id) return 5;
+    if (g_worker_id == none) return 6;
+
+    // Worker observed its own id via `this_thread::get_id()` —
+    // should match the parent's view via `t.get_id()`.
+    if (!(g_worker_id == t_id)) return 7;
+
+    // Encoding: main is scheduler tid 0 → v=1; worker is tid 1 →
+    // v=2.
+    if (main_id.v != 1) return 8;
+    if (t_id.v != 2) return 9;
+
+    return 0;
+}

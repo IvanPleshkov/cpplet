@@ -1,0 +1,20 @@
+// `std::jthread` — auto-joining thread with a `stop_source`. The
+// worker takes `stop_token` as its first parameter and the jthread
+// ctor forwards it through `thread`'s canonical variadic ctor
+// (`thread(f, stop_token, args...)`). Destructor calls
+// `request_stop()` + `join()` for cooperative shutdown.
+#include "thread"
+
+int g = 0;
+
+void worker(std::stop_token, int val) {
+    g = val;
+}
+
+int main() {
+    {
+        std::jthread jt(worker, 42);
+        // jt's dtor requests stop + joins. Worker just sets g = 42.
+    }
+    return g - 42;
+}

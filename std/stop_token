@@ -14,37 +14,142 @@ class stop_source;
 class stop_token;
 template<class Callback> class stop_callback;
 
+// Shared state behind `stop_source` + `stop_token`. Heap-allocated by
+// the first non-nostopstate `stop_source()` ctor and reference-
+// counted across every `stop_source` / `stop_token` that observes it.
+// Plain `int` fields are sufficient on cpplet's cooperative scheduler
+// — the only context switches are at explicit yield points, so reads
+// and writes of `requested` and `refcount` aren't racy.
+struct __stop_state {
+    int requested;
+    int refcount;
+};
+
 // https://en.cppreference.com/w/cpp/thread/stop_token
 class stop_token {
 public:
-    stop_token() noexcept = default;
-    stop_token(const stop_token&) noexcept = default;
-    stop_token(stop_token&&) noexcept = default;
-    ~stop_token() = default;
-    stop_token& operator=(const stop_token&) noexcept = default;
-    stop_token& operator=(stop_token&&) noexcept = default;
-    void swap(stop_token&) noexcept { throw 0; }
-    [[nodiscard]] bool stop_requested() const noexcept { throw 0; }
-    [[nodiscard]] bool stop_possible() const noexcept { throw 0; }
-    friend bool operator==(const stop_token&, const stop_token&) = default;
+    stop_token() noexcept : state_(nullptr) {}
+    stop_token(const stop_token& other) noexcept : state_(other.state_) {
+        if (state_) state_->refcount = state_->refcount + 1;
+    }
+    stop_token(stop_token&& other) noexcept : state_(other.state_) {
+        other.state_ = nullptr;
+    }
+    ~stop_token() {
+        if (state_) {
+            state_->refcount = state_->refcount - 1;
+            if (state_->refcount == 0) delete state_;
+        }
+    }
+    stop_token& operator=(const stop_token& other) noexcept {
+        if (this == &other) return *this;
+        if (state_) {
+            state_->refcount = state_->refcount - 1;
+            if (state_->refcount == 0) delete state_;
+        }
+        state_ = other.state_;
+        if (state_) state_->refcount = state_->refcount + 1;
+        return *this;
+    }
+    stop_token& operator=(stop_token&& other) noexcept {
+        if (this == &other) return *this;
+        if (state_) {
+            state_->refcount = state_->refcount - 1;
+            if (state_->refcount == 0) delete state_;
+        }
+        state_ = other.state_;
+        other.state_ = nullptr;
+        return *this;
+    }
+    void swap(stop_token& other) noexcept {
+        __stop_state* tmp = state_;
+        state_ = other.state_;
+        other.state_ = tmp;
+    }
+    [[nodiscard]] bool stop_requested() const noexcept {
+        return state_ != nullptr && state_->requested != 0;
+    }
+    [[nodiscard]] bool stop_possible() const noexcept {
+        return state_ != nullptr;
+    }
+    friend bool operator==(const stop_token& a, const stop_token& b) noexcept {
+        return a.state_ == b.state_;
+    }
+    // Internal — used by `stop_source::get_token()` to share state.
+    stop_token(__stop_state* s) noexcept : state_(s) {
+        if (s) s->refcount = s->refcount + 1;
+    }
+private:
+    __stop_state* state_;
+    friend class stop_source;
 };
 
 // https://en.cppreference.com/w/cpp/thread/stop_source
 class stop_source {
 public:
-    stop_source() {}
-    explicit stop_source(nostopstate_t) noexcept {}
-    stop_source(const stop_source&) noexcept = default;
-    stop_source(stop_source&&) noexcept = default;
-    ~stop_source() = default;
-    stop_source& operator=(const stop_source&) noexcept = default;
-    stop_source& operator=(stop_source&&) noexcept = default;
-    void swap(stop_source&) noexcept { throw 0; }
-    [[nodiscard]] stop_token get_token() const noexcept { throw 0; }
-    [[nodiscard]] bool stop_possible() const noexcept { throw 0; }
-    [[nodiscard]] bool stop_requested() const noexcept { throw 0; }
-    bool request_stop() noexcept { throw 0; }
-    friend bool operator==(const stop_source&, const stop_source&) = default;
+    stop_source() {
+        state_ = new __stop_state;
+        state_->requested = 0;
+        state_->refcount = 1;
+    }
+    explicit stop_source(nostopstate_t) noexcept : state_(nullptr) {}
+    stop_source(const stop_source& other) noexcept : state_(other.state_) {
+        if (state_) state_->refcount = state_->refcount + 1;
+    }
+    stop_source(stop_source&& other) noexcept : state_(other.state_) {
+        other.state_ = nullptr;
+    }
+    ~stop_source() {
+        if (state_) {
+            state_->refcount = state_->refcount - 1;
+            if (state_->refcount == 0) delete state_;
+        }
+    }
+    stop_source& operator=(const stop_source& other) noexcept {
+        if (this == &other) return *this;
+        if (state_) {
+            state_->refcount = state_->refcount - 1;
+            if (state_->refcount == 0) delete state_;
+        }
+        state_ = other.state_;
+        if (state_) state_->refcount = state_->refcount + 1;
+        return *this;
+    }
+    stop_source& operator=(stop_source&& other) noexcept {
+        if (this == &other) return *this;
+        if (state_) {
+            state_->refcount = state_->refcount - 1;
+            if (state_->refcount == 0) delete state_;
+        }
+        state_ = other.state_;
+        other.state_ = nullptr;
+        return *this;
+    }
+    void swap(stop_source& other) noexcept {
+        __stop_state* tmp = state_;
+        state_ = other.state_;
+        other.state_ = tmp;
+    }
+    [[nodiscard]] stop_token get_token() const noexcept {
+        return stop_token(state_);
+    }
+    [[nodiscard]] bool stop_possible() const noexcept {
+        return state_ != nullptr;
+    }
+    [[nodiscard]] bool stop_requested() const noexcept {
+        return state_ != nullptr && state_->requested != 0;
+    }
+    bool request_stop() noexcept {
+        if (state_ == nullptr) return false;
+        if (state_->requested != 0) return false;
+        state_->requested = 1;
+        return true;
+    }
+    friend bool operator==(const stop_source& a, const stop_source& b) noexcept {
+        return a.state_ == b.state_;
+    }
+private:
+    __stop_state* state_;
 };
 
 // https://en.cppreference.com/w/cpp/thread/stop_callback

@@ -15,6 +15,7 @@
 extern "C" int  __cpplet_thread_spawn(void (*fn)(void*), void* arg);
 extern "C" void __cpplet_thread_join(int tid);
 extern "C" void __cpplet_thread_yield();
+extern "C" int  __cpplet_thread_current_tid();
 
 namespace std {
 
@@ -43,8 +44,14 @@ public:
     class id {
     public:
         id() noexcept : v(0) {}
-        friend bool operator==(id, id) noexcept = default;
-        friend strong_ordering operator<=>(id x, id y) noexcept { throw 0; }
+        friend bool operator==(id x, id y) noexcept {
+            return x.v == y.v;
+        }
+        friend strong_ordering operator<=>(id x, id y) noexcept {
+            if (x.v < y.v) return strong_ordering::less;
+            if (x.v > y.v) return strong_ordering::greater;
+            return strong_ordering::equal;
+        }
         unsigned long v;
     };
 
@@ -94,9 +101,18 @@ void swap(thread& x, thread& y) noexcept { x.swap(y); }
 
 namespace this_thread {
 // https://en.cppreference.com/w/cpp/thread/get_id
-thread::id get_id() noexcept { throw 0; }
-// https://en.cppreference.com/w/cpp/thread/yield
-void yield() noexcept { throw 0; }
+// Mirrors `thread::get_id`'s `v = tid + 1` encoding so the default-
+// constructed `id` (v=0) compares unequal to any live thread's id.
+thread::id get_id() noexcept {
+    thread::id r;
+    r.v = (unsigned long)(__cpplet_thread_current_tid() + 1);
+    return r;
+}
+// https://en.cppreference.com/w/cpp/thread/yield — wires directly
+// into the cooperative scheduler. The cps_interp intrinsic flips
+// the current Machine to `suspended_` and yields control back to
+// the scheduler, which round-robins to another runnable thread.
+void yield() noexcept { __cpplet_thread_yield(); }
 // https://en.cppreference.com/w/cpp/thread/sleep_until
 template<class Clock, class Duration>
 void sleep_until(const chrono::time_point<Clock, Duration>&) { throw 0; }
@@ -106,35 +122,78 @@ void sleep_for(const chrono::duration<Rep, Period>&) { throw 0; }
 }
 
 // https://en.cppreference.com/w/cpp/thread/jthread
+// `jthread` owns a `stop_source` and joins + requests-stop on
+// destruction. Worker dispatch goes through `thread`'s canonical
+// variadic ctor directly with the stop_token prepended to the arg
+// list, so the user writes `[](std::stop_token st, …){ … }` (or a
+// free function with the same signature). The standard's optional
+// `is_invocable_v<F, stop_token, Args...>` SFINAE branch (which
+// would let a non-stop-aware F run without the leading token) is
+// narrowed for now — `is_invocable` itself is still a stub, and
+// `jthread`'s stop-aware contract is the common case anyway.
 class jthread {
 public:
     using id = thread::id;
     using native_handle_type = thread::native_handle_type;
 
-    jthread() noexcept {}
-    template<class F, class... Args> explicit jthread(F&& f, Args&&... args) { throw 0; }
-    ~jthread() { throw 0; }
-    jthread(const jthread&) = delete;
-    jthread(jthread&&) noexcept { throw 0; }
-    jthread& operator=(const jthread&) = delete;
-    jthread& operator=(jthread&&) noexcept { throw 0; }
+    jthread() noexcept : ssource_(nostopstate), t_() {}
+    template<class F, class... Args>
+    explicit jthread(F f, Args... args)
+        : ssource_(),
+          t_(f, ssource_.get_token(), args...) {}
 
-    void swap(jthread&) noexcept { throw 0; }
-    [[nodiscard]] bool joinable() const noexcept { throw 0; }
-    void join() { throw 0; }
-    void detach() { throw 0; }
-    [[nodiscard]] id get_id() const noexcept { throw 0; }
-    [[nodiscard]] native_handle_type native_handle() { throw 0; }
-    [[nodiscard]] stop_source get_stop_source() noexcept { throw 0; }
-    [[nodiscard]] stop_token get_stop_token() const noexcept { throw 0; }
-    bool request_stop() noexcept { throw 0; }
-    static unsigned int hardware_concurrency() noexcept { throw 0; }
+    ~jthread() {
+        if (t_.joinable()) {
+            ssource_.request_stop();
+            t_.join();
+        }
+    }
+
+    jthread(const jthread&) = delete;
+    jthread(jthread&& other) noexcept
+        : ssource_(static_cast<stop_source&&>(other.ssource_)),
+          t_(static_cast<thread&&>(other.t_)) {}
+    jthread& operator=(const jthread&) = delete;
+    jthread& operator=(jthread&& other) noexcept {
+        if (t_.joinable()) {
+            ssource_.request_stop();
+            t_.join();
+        }
+        ssource_ = static_cast<stop_source&&>(other.ssource_);
+        t_ = static_cast<thread&&>(other.t_);
+        return *this;
+    }
+
+    void swap(jthread& o) noexcept {
+        t_.swap(o.t_);
+        ssource_.swap(o.ssource_);
+    }
+    [[nodiscard]] bool joinable() const noexcept { return t_.joinable(); }
+    void join() { t_.join(); }
+    void detach() { t_.detach(); }
+    [[nodiscard]] id get_id() const noexcept { return t_.get_id(); }
+    [[nodiscard]] native_handle_type native_handle() { return t_.native_handle(); }
+    [[nodiscard]] stop_source get_stop_source() noexcept { return ssource_; }
+    [[nodiscard]] stop_token get_stop_token() const noexcept { return ssource_.get_token(); }
+    bool request_stop() noexcept { return ssource_.request_stop(); }
+    static unsigned int hardware_concurrency() noexcept { return thread::hardware_concurrency(); }
+
+private:
+    stop_source ssource_;
+    thread t_;
 };
 
 void swap(jthread& x, jthread& y) noexcept { x.swap(y); }
 
 template<class T> struct hash;
-template<> struct hash<thread::id> { size_t operator()(thread::id id) const noexcept { throw 0; } };
+// hash<thread::id> — body kept stubbed: cpplet currently resolves
+// `tid.v` inside this explicit specialisation to "member-access on
+// non-class type" even when `Param tid (Struct id)` is correct in
+// the IR. Likely a class_def-back-pointer gap in the nested-class
+// (`thread::id`) lookup path. Tracked separately.
+template<> struct hash<thread::id> {
+    size_t operator()(thread::id id) const noexcept { throw 0; }
+};
 
 template<class CharT, class Traits>
 basic_ostream<CharT, Traits>& operator<<(basic_ostream<CharT, Traits>& os, thread::id id);

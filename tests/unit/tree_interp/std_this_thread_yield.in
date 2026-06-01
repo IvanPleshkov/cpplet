@@ -1,0 +1,34 @@
+// `std::this_thread::yield()` — cooperative scheduler handoff. The
+// std-side body wraps the `__cpplet_thread_yield` intrinsic that
+// the cps_interp uses to flip the running Machine to `suspended_`
+// and let the scheduler round-robin to another runnable thread.
+//
+// Two workers each log their tag three times, calling yield()
+// between writes. Final assertion is shape-only — exact
+// interleaving depends on scheduler order — but both threads must
+// reach their three-iteration count.
+#include "thread"
+
+int g_log[10];
+int g_idx = 0;
+
+void worker(int tag) {
+    for (int i = 0; i < 3; ++i) {
+        g_log[g_idx++] = tag;
+        std::this_thread::yield();
+    }
+}
+
+int main() {
+    std::thread t1(worker, 1);
+    std::thread t2(worker, 2);
+    t1.join();
+    t2.join();
+    int c1 = 0, c2 = 0;
+    for (int i = 0; i < g_idx; ++i) {
+        if (g_log[i] == 1) c1++;
+        else if (g_log[i] == 2) c2++;
+    }
+    if (c1 != 3 || c2 != 3) return 1;
+    return 0;
+}

@@ -1,0 +1,47 @@
+// `std::stop_source` + `std::stop_token` — shared-state refcounted
+// cooperation primitive. Backed by a heap-allocated `__stop_state`
+// pointed at by both the source and any tokens copied from it; the
+// refcount keeps the state alive until both sides are gone.
+#include "stop_token"
+
+int main() {
+    std::stop_source src;
+    if (!src.stop_possible()) return 1;
+    if (src.stop_requested()) return 2;
+
+    std::stop_token tok = src.get_token();
+    if (!tok.stop_possible()) return 3;
+    if (tok.stop_requested()) return 4;
+
+    if (!src.request_stop()) return 5;
+    if (!src.stop_requested()) return 6;
+    if (!tok.stop_requested()) return 7;
+
+    // Second request_stop returns false (already requested).
+    if (src.request_stop()) return 8;
+
+    // Default-constructed token has no state.
+    std::stop_token empty;
+    if (empty.stop_possible()) return 9;
+    if (empty.stop_requested()) return 10;
+
+    // nostopstate source — heap state not allocated; request fails.
+    std::stop_source nostop{std::nostopstate};
+    if (nostop.stop_possible()) return 11;
+    if (nostop.request_stop()) return 12;
+
+    // Token copy shares the same heap state.
+    std::stop_token tok2 = tok;
+    if (!tok2.stop_requested()) return 13;
+
+    // Source copy shares state too.
+    std::stop_source src2 = src;
+    if (!src2.stop_requested()) return 14;
+
+    // Equality compares state pointers.
+    if (!(src == src2)) return 15;
+    std::stop_source src3;
+    if (src == src3) return 16;
+
+    return 0;
+}
