@@ -46,7 +46,15 @@ public:
     // https://en.cppreference.com/w/cpp/utility/variant/operator%3D
     constexpr variant& operator=(const variant&) { throw 0; }
     constexpr variant& operator=(variant&&) noexcept { throw 0; }
-    template<class T> variant& operator=(T&&) { throw 0; }
+    // Stubbed converting `operator=(T&&)` removed because CB-198's
+    // picker fix lets it win against the partial-spec's concrete
+    // `operator=(const variant&)` for `variant lvalue = variant
+    // lvalue` (forwarding-reference template deduces to `variant&`
+    // which beats const-binding cv-adjust rank). The primary
+    // template stays an unimplemented stub overall — when
+    // member-pack expansion lands the partial-spec will absorb the
+    // 2-alt path's concrete overloads. CB-198.
+    // template<class T> variant& operator=(T&&) { throw 0; }
 
     // https://en.cppreference.com/w/cpp/utility/variant/emplace
     template<class T, class... Args> T& emplace(Args&&...) { throw 0; }

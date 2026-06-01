@@ -1286,8 +1286,27 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             dp = inject_lookup(p, param_scope ? param_scope : scope);
         }
         if (da && dp && da->ast_node && da->ast_node == dp->ast_node) {
-            // Cv-adjust rank: not "exact" in the structural sense, but
-            // semantically the same type. One step up from incompatible.
+            // Same canonical class type reached via different spellings
+            // (one side is `QualifiedName ns::A`, the other `NameRef A`,
+            // or one comes from `resolve_qname_member`'s injected
+            // class-name path). When the original arg / param had the
+            // same cv-qualifiers, this is an Exact match — the spelling
+            // difference is purely a parse-shape artifact, not a type
+            // difference. Only charge `kRankCvAdjust` when there's an
+            // actual cv-difference between the original arg and param.
+            // Without this distinction, `T(A&)` and `T(const A&)` both
+            // ranked `kRankCvAdjust` for a `QualifiedName(ns, A)` arg
+            // (both reached the `da == dp` path), tied at rank 10, and
+            // the picker fell through partial ordering to pick first-
+            // viable — making qualified-name calls silently route to
+            // the wrong overload. CB-200.
+            const bool arg_has_const =
+                arg_type.kind == NodeKind::QualifiedType
+                && arg_type.keyword_id == KeywordId::Const;
+            const bool param_has_const =
+                param_type.kind == NodeKind::QualifiedType
+                && param_type.keyword_id == KeywordId::Const;
+            if (arg_has_const == param_has_const) return kRankExact;
             return kRankCvAdjust;
         }
         // B5 — derived-to-base. Passing a `Derived` value where the
@@ -3876,22 +3895,19 @@ const Declaration* try_member_operator(SymbolTable& st,
     }
     if (member_fns.empty()) return nullptr;
     std::vector<const Node*> explicit_args(args.begin() + 1, args.end());
-    // Two-tier search:
-    //   Tier 1: concrete-only set (mirrors pre-CB-107 behaviour) —
-    //     when at least one concrete member-operator exists, let it
-    //     compete only with peers. Keeps `any& operator=(any&&)`
-    //     winning over the unrelated `template<class T> operator=(T&&)`
-    //     for `any = static_cast<any&&>(x)`.
-    //   Tier 2: full set including templates — fires only when no
-    //     concrete member-operator is declared at all. Lets a class
-    //     whose ONLY operator is templated (`template<class X>
-    //     C& operator+=(const C<X>&)`) dispatch through the template
-    //     when nothing else matches. CB-107.
-    std::vector<const Declaration*> concrete_fns = drop_templates(member_fns);
-    if (!concrete_fns.empty()) {
-        PickResult pick = pick_best(concrete_fns, explicit_args, st, scope);
-        return pick.concrete;
-    }
+    // CB-198 — pass concrete + template member-operators to
+    // `pick_best` together so per-arg conversion-rank decides.
+    // The previous two-tier approach (concrete-only first; templates
+    // only when no concrete exists) silently picked the copy-assign
+    // `operator=(const T&)` over a `template<class U> operator=(U)`
+    // even when the U-template was an exact match and the copy
+    // required a user-defined-conversion sequence on the RHS
+    // (`any = 2.5` going through `2.5 → any(double) → const any&`
+    // instead of `template<U=double> operator=(double)`). `pick_best`
+    // already prefers concrete over template at equal rank — so the
+    // historical anchor case (`any = static_cast<any&&>(x)` picking
+    // move-assign over a templated forwarding overload) still wins
+    // through the tier partition.
     PickResult pick = pick_best(member_fns, explicit_args, st, scope);
     if (pick.concrete) return pick.concrete;
     if (registry && diagnostics) {

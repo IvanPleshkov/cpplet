@@ -127,14 +127,16 @@ NodePtr decay_auto_inference(NodePtr t) {
 
 // Detect whether `t` contains an `auto`-anchor — i.e. is either bare
 // `BuiltinType auto`, `decltype(auto)`, or a chain of `ReferenceType`
-// / `QualifiedType` wrappers ending in one of those. Enables resolving
-// the qualifier variants (`auto&`, `const auto`, `const auto&`) and
-// the C++14 `decltype(auto)` placeholder.
+// / `QualifiedType` / `PointerType` wrappers ending in one of those.
+// Enables resolving the qualifier variants (`auto&`, `const auto`,
+// `const auto&`), the pointer variant `auto*`, and the C++14
+// `decltype(auto)` placeholder.
 bool contains_auto_anchor(const Node& t) {
     if (is_auto_builtin(t)) return true;
     if (is_decltype_auto(t)) return true;
     if (t.kind == NodeKind::ReferenceType
-        || t.kind == NodeKind::QualifiedType) {
+        || t.kind == NodeKind::QualifiedType
+        || t.kind == NodeKind::PointerType) {
         if (!t.children.empty()) {
             return contains_auto_anchor(*t.children[0]);
         }
@@ -143,14 +145,18 @@ bool contains_auto_anchor(const Node& t) {
 }
 
 // Replace the `BuiltinType auto` anchor inside a wrapper chain with
-// `inferred`. The wrapper chain (`auto&`, `const auto`, `const auto&`)
-// stays intact so the variable keeps the user-written
-// reference / cv-qualifier shape. Returns true when a replacement
-// happened. Caller handles the bare-auto case (no wrappers) by
-// swapping `inferred` into the parent's slot directly.
+// `inferred`. The wrapper chain (`auto&`, `const auto`, `const
+// auto&`, `auto*`) stays intact so the variable keeps the user-
+// written reference / cv-qualifier / pointer shape. Returns true
+// when a replacement happened. Caller handles the bare-auto case
+// (no wrappers) by swapping `inferred` into the parent's slot
+// directly. For `auto*`, the caller is responsible for peeling one
+// pointer level off the inferred initializer type (so that
+// `auto* p = new T(...)` deduces `auto = T`, not `auto = T*`).
 bool splice_auto_anchor(Node& t, NodePtr inferred) {
     if (t.kind == NodeKind::ReferenceType
-        || t.kind == NodeKind::QualifiedType) {
+        || t.kind == NodeKind::QualifiedType
+        || t.kind == NodeKind::PointerType) {
         if (t.children.empty()) return false;
         if (is_auto_builtin(*t.children[0])
             || is_decltype_auto(*t.children[0])) {
@@ -158,6 +164,21 @@ bool splice_auto_anchor(Node& t, NodePtr inferred) {
             return true;
         }
         return splice_auto_anchor(*t.children[0], std::move(inferred));
+    }
+    return false;
+}
+
+// True iff the auto-anchor sits inside a `PointerType` wrapper
+// chain (`auto*` / `const auto*` / `auto* const`). Used to drive
+// the [dcl.spec.auto.deduct]/(5.1) "T*" deduction step — strip one
+// pointer layer from the initializer type so the auto binds to the
+// pointee.
+bool wrapper_chain_has_pointer(const Node& t) {
+    if (t.kind == NodeKind::PointerType) return true;
+    if ((t.kind == NodeKind::ReferenceType
+          || t.kind == NodeKind::QualifiedType)
+        && !t.children.empty()) {
+        return wrapper_chain_has_pointer(*t.children[0]);
     }
     return false;
 }
@@ -202,6 +223,22 @@ void resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
         }
     } else if (wrapper_chain_has_reference(type)) {
         inferred = strip_top_reference(std::move(inferred));
+    } else if (wrapper_chain_has_pointer(type)) {
+        // `auto* p = …` per [dcl.spec.auto.deduct]/(5.1):
+        // deduction proceeds against a `T*` pattern, so we strip
+        // one pointer layer from the initializer's inferred type
+        // and splice the pointee into the auto slot. The user's
+        // `*` (and any surrounding cv) stays on the declaration.
+        if (inferred->kind == NodeKind::PointerType
+            && !inferred->children.empty()) {
+            inferred = std::move(inferred->children[0]);
+        } else {
+            // Initializer didn't yield a pointer type — leave the
+            // declaration un-deduced so downstream lowering surfaces
+            // a clean diagnostic instead of an internally-consistent
+            // wrong type.
+            return;
+        }
     } else {
         inferred = decay_auto_inference(std::move(inferred));
     }
