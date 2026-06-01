@@ -1,0 +1,45 @@
+// `std::atomic<T*>` — pointer specialisation. Cooperative scheduler
+// ⇒ ops are atomic by construction; memory-order args ignored.
+// V1 covers the parts that don't trip cpplet's class-body parser
+// on the `T*` partial spec: `load`, `fetch_add` / `fetch_sub`, and
+// the matching `++` / `--` / `+=` / `-=` operators. `store`,
+// `exchange`, `compare_exchange_*`, and the implicit `operator T*()`
+// conversion don't fold inside the partial-spec class body (CB-178-
+// family parser regression — `T* param` triggers a binary-op pre-
+// fold of subsequent siblings); covered by a follow-on parser fix.
+#include <atomic>
+
+int main() {
+    int xs[4] = {10, 20, 30, 40};
+
+    // Direct-init via ctor (works — ctor is folded properly).
+    std::atomic<int*> a(&xs[0]);
+    if (a.load() != &xs[0]) return 1;
+    if (*a.load() != 10) return 2;
+
+    // fetch_add: ptr arithmetic in element units.
+    int* old = a.fetch_add(2);
+    if (old != &xs[0]) return 3;
+    if (a.load() != &xs[2]) return 4;
+    if (*a.load() != 30) return 5;
+
+    // fetch_sub — symmetric.
+    old = a.fetch_sub(1);
+    if (old != &xs[2]) return 6;
+    if (a.load() != &xs[1]) return 7;
+
+    // ++ / -- operators.
+    int* after = ++a;
+    if (after != &xs[2]) return 8;
+    int* before = a--;
+    if (before != &xs[2]) return 9;
+    if (a.load() != &xs[1]) return 10;
+
+    // += / -=.
+    int* r = (a += 2);
+    if (r != &xs[3]) return 11;
+    r = (a -= 3);
+    if (r != &xs[0]) return 12;
+
+    return 0;
+}

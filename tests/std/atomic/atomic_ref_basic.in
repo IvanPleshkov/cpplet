@@ -1,0 +1,43 @@
+// `std::atomic_ref<T>` — non-owning atomic view over an existing T.
+// Stores a `T*` internally; load/store/exchange/CAS route through
+// `*p_`. Cooperative scheduler ⇒ no real atomicity needed between
+// yield points.
+#include <atomic>
+
+int main() {
+    int x = 42;
+    std::atomic_ref<int> r(x);
+
+    // Load mirrors the underlying storage.
+    if (r.load() != 42) return 1;
+
+    // Store writes through the reference; the original x sees the
+    // new value.
+    r.store(99);
+    if (x != 99) return 2;
+    if (r.load() != 99) return 3;
+
+    // exchange — return previous, install new.
+    int prev = r.exchange(7);
+    if (prev != 99) return 4;
+    if (x != 7) return 5;
+
+    // CAS — succeeds when expected matches.
+    int expected = 7;
+    if (!r.compare_exchange_strong(expected, 100)) return 6;
+    if (x != 100) return 7;
+
+    // CAS failing: expected refreshed with current.
+    expected = 50;
+    if (r.compare_exchange_strong(expected, 200)) return 8;
+    if (expected != 100) return 9;
+    if (x != 100) return 10;
+
+    // Assignment operator + implicit T conversion in one chain.
+    r = 11;
+    int read_back = r;
+    if (read_back != 11) return 11;
+    if (x != 11) return 12;
+
+    return 0;
+}

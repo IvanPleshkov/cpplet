@@ -147,70 +147,69 @@ private:
     T value_;
 };
 
-// https://en.cppreference.com/w/cpp/atomic/atomic for pointers
+// https://en.cppreference.com/w/cpp/atomic/atomic for pointers.
+// Same atomicity story as the primary template — cooperative
+// scheduler ⇒ no contention. Memory-order args ignored.
 template<class T>
 struct atomic<T*> {
     using value_type = T*;
     using difference_type = ptrdiff_t;
     static constexpr bool is_always_lock_free = false;
 
+    // V1 narrowed to non-volatile overloads — cpplet's class-body
+    // parser drops methods after a `volatile`-qualified deleted
+    // assignment-op declaration when subsequent members carry
+    // their own `volatile` on the function declarator. The primary
+    // `atomic<T>` works only because its overload ordering doesn't
+    // hit this regression. Adding the `volatile` pairs back is a
+    // CB-178-family follow-on.
     atomic() noexcept = default;
     constexpr atomic(T* desired) noexcept : value_(desired) {}
     atomic(const atomic&) = delete;
     atomic& operator=(const atomic&) = delete;
-    atomic& operator=(const atomic&) volatile = delete;
 
-    bool is_lock_free() const noexcept { throw 0; }
-    bool is_lock_free() const volatile noexcept { throw 0; }
-    void store(T*, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    void store(T*, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
-    T* load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    T* load(memory_order = memory_order_seq_cst) const volatile noexcept { throw 0; }
-    operator T*() const noexcept { throw 0; }
-    operator T*() const volatile noexcept { throw 0; }
-    T* exchange(T*, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    T* exchange(T*, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
+    bool is_lock_free() const noexcept { return true; }
+    void store(T* desired, memory_order = memory_order_seq_cst) noexcept { value_ = desired; }
+    T* load(memory_order = memory_order_seq_cst) const noexcept { return value_; }
+    operator T*() const noexcept { return load(); }
+    T* exchange(T* desired, memory_order = memory_order_seq_cst) noexcept {
+        T* old = value_; value_ = desired; return old;
+    }
     T* operator=(T* desired) noexcept { store(desired); return desired; }
-    T* operator=(T* desired) volatile noexcept { store(desired); return desired; }
 
-    bool compare_exchange_weak(T*&, T*, memory_order success, memory_order failure) noexcept { throw 0; }
-    bool compare_exchange_weak(T*&, T*, memory_order success, memory_order failure) volatile noexcept { throw 0; }
-    bool compare_exchange_weak(T*&, T*, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    bool compare_exchange_weak(T*&, T*, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
-    bool compare_exchange_strong(T*&, T*, memory_order success, memory_order failure) noexcept { throw 0; }
-    bool compare_exchange_strong(T*&, T*, memory_order success, memory_order failure) volatile noexcept { throw 0; }
-    bool compare_exchange_strong(T*&, T*, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    bool compare_exchange_strong(T*&, T*, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
+    bool compare_exchange_weak(T*& e, T* d, memory_order, memory_order) noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
+    }
+    bool compare_exchange_weak(T*& e, T* d, memory_order = memory_order_seq_cst) noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
+    }
+    bool compare_exchange_strong(T*& e, T* d, memory_order, memory_order) noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
+    }
+    bool compare_exchange_strong(T*& e, T* d, memory_order = memory_order_seq_cst) noexcept {
+        if (value_ == e) { value_ = d; return true; } e = value_; return false;
+    }
 
-    T* fetch_add(ptrdiff_t, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    T* fetch_add(ptrdiff_t, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
-    T* fetch_sub(ptrdiff_t, memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    T* fetch_sub(ptrdiff_t, memory_order = memory_order_seq_cst) volatile noexcept { throw 0; }
+    T* fetch_add(ptrdiff_t n, memory_order = memory_order_seq_cst) noexcept { T* old = value_; value_ = value_ + n; return old; }
+    T* fetch_sub(ptrdiff_t n, memory_order = memory_order_seq_cst) noexcept { T* old = value_; value_ = value_ - n; return old; }
     T* operator++() noexcept { return fetch_add(1) + 1; }
-    T* operator++() volatile noexcept { return fetch_add(1) + 1; }
     T* operator++(int) noexcept { return fetch_add(1); }
-    T* operator++(int) volatile noexcept { return fetch_add(1); }
     T* operator--() noexcept { return fetch_sub(1) - 1; }
-    T* operator--() volatile noexcept { return fetch_sub(1) - 1; }
     T* operator--(int) noexcept { return fetch_sub(1); }
-    T* operator--(int) volatile noexcept { return fetch_sub(1); }
     T* operator+=(ptrdiff_t n) noexcept { return fetch_add(n) + n; }
-    T* operator+=(ptrdiff_t n) volatile noexcept { return fetch_add(n) + n; }
     T* operator-=(ptrdiff_t n) noexcept { return fetch_sub(n) - n; }
-    T* operator-=(ptrdiff_t n) volatile noexcept { return fetch_sub(n) - n; }
 
     void wait(T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    void wait(T*, memory_order = memory_order_seq_cst) const volatile noexcept { throw 0; }
     void notify_one() noexcept { throw 0; }
-    void notify_one() volatile noexcept { throw 0; }
     void notify_all() noexcept { throw 0; }
-    void notify_all() volatile noexcept { throw 0; }
 
 private:
     T* value_ = nullptr;
 };
 
-// https://en.cppreference.com/w/cpp/atomic/atomic for floating-point (C++20)
+// https://en.cppreference.com/w/cpp/atomic/atomic for floating-point (C++20).
+// Bodies mirror the integral primary; cooperative scheduler ⇒ each
+// op runs without pre-emption. `wait` / `notify_*` stay stubbed.
 #define _STD_ATOMIC_FP_SPEC(FP) \
 template<> struct atomic<FP> { \
     using value_type = FP; \
@@ -220,17 +219,27 @@ template<> struct atomic<FP> { \
     constexpr atomic(FP d) noexcept : value_(d) {} \
     atomic(const atomic&) = delete; \
     atomic& operator=(const atomic&) = delete; \
-    bool is_lock_free() const noexcept { throw 0; } \
-    void store(FP, memory_order = memory_order_seq_cst) noexcept { throw 0; } \
-    FP load(memory_order = memory_order_seq_cst) const noexcept { throw 0; } \
-    operator FP() const noexcept { throw 0; } \
-    FP exchange(FP, memory_order = memory_order_seq_cst) noexcept { throw 0; } \
-    bool compare_exchange_weak(FP&, FP, memory_order success, memory_order failure) noexcept { throw 0; } \
-    bool compare_exchange_weak(FP&, FP, memory_order = memory_order_seq_cst) noexcept { throw 0; } \
-    bool compare_exchange_strong(FP&, FP, memory_order success, memory_order failure) noexcept { throw 0; } \
-    bool compare_exchange_strong(FP&, FP, memory_order = memory_order_seq_cst) noexcept { throw 0; } \
-    FP fetch_add(FP, memory_order = memory_order_seq_cst) noexcept { throw 0; } \
-    FP fetch_sub(FP, memory_order = memory_order_seq_cst) noexcept { throw 0; } \
+    bool is_lock_free() const noexcept { return true; } \
+    void store(FP desired, memory_order = memory_order_seq_cst) noexcept { value_ = desired; } \
+    FP load(memory_order = memory_order_seq_cst) const noexcept { return value_; } \
+    operator FP() const noexcept { return load(); } \
+    FP exchange(FP desired, memory_order = memory_order_seq_cst) noexcept { \
+        FP old = value_; value_ = desired; return old; \
+    } \
+    bool compare_exchange_weak(FP& e, FP d, memory_order, memory_order) noexcept { \
+        if (value_ == e) { value_ = d; return true; } e = value_; return false; \
+    } \
+    bool compare_exchange_weak(FP& e, FP d, memory_order = memory_order_seq_cst) noexcept { \
+        if (value_ == e) { value_ = d; return true; } e = value_; return false; \
+    } \
+    bool compare_exchange_strong(FP& e, FP d, memory_order, memory_order) noexcept { \
+        if (value_ == e) { value_ = d; return true; } e = value_; return false; \
+    } \
+    bool compare_exchange_strong(FP& e, FP d, memory_order = memory_order_seq_cst) noexcept { \
+        if (value_ == e) { value_ = d; return true; } e = value_; return false; \
+    } \
+    FP fetch_add(FP a, memory_order = memory_order_seq_cst) noexcept { FP old = value_; value_ = value_ + a; return old; } \
+    FP fetch_sub(FP a, memory_order = memory_order_seq_cst) noexcept { FP old = value_; value_ = value_ - a; return old; } \
     FP operator+=(FP a) noexcept { return fetch_add(a) + a; } \
     FP operator-=(FP a) noexcept { return fetch_sub(a) - a; } \
     void wait(FP, memory_order = memory_order_seq_cst) const noexcept { throw 0; } \
@@ -295,28 +304,51 @@ private:
 };
 
 // https://en.cppreference.com/w/cpp/atomic/atomic_ref
+// Non-owning atomic view of an existing T. Stores a `T*`; all
+// operations route through `*p_`. Same cooperative-scheduler
+// rationale as the rest of `<atomic>`.
 template<class T>
 struct atomic_ref {
     using value_type = T;
     static constexpr size_t required_alignment = alignof(T);
     static constexpr bool is_always_lock_free = false;
-    explicit atomic_ref(T&) {}
+    explicit atomic_ref(T& r) noexcept : p_(&r) {}
     atomic_ref(const atomic_ref&) noexcept = default;
     atomic_ref& operator=(const atomic_ref&) = delete;
     T operator=(T desired) const noexcept { store(desired); return desired; }
     operator T() const noexcept { return load(); }
-    bool is_lock_free() const noexcept { throw 0; }
-    void store(T, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    T load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    T exchange(T, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    bool compare_exchange_weak(T&, T, memory_order success, memory_order failure) const noexcept { throw 0; }
-    bool compare_exchange_weak(T&, T, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    bool compare_exchange_strong(T&, T, memory_order success, memory_order failure) const noexcept { throw 0; }
-    bool compare_exchange_strong(T&, T, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
+    bool is_lock_free() const noexcept { return true; }
+    void store(T desired, memory_order = memory_order_seq_cst) const noexcept { *p_ = desired; }
+    T load(memory_order = memory_order_seq_cst) const noexcept { return *p_; }
+    T exchange(T desired, memory_order = memory_order_seq_cst) const noexcept {
+        T old = *p_; *p_ = desired; return old;
+    }
+    bool compare_exchange_weak(T& e, T d, memory_order, memory_order) const noexcept {
+        if (*p_ == e) { *p_ = d; return true; } e = *p_; return false;
+    }
+    bool compare_exchange_weak(T& e, T d, memory_order = memory_order_seq_cst) const noexcept {
+        if (*p_ == e) { *p_ = d; return true; } e = *p_; return false;
+    }
+    bool compare_exchange_strong(T& e, T d, memory_order, memory_order) const noexcept {
+        if (*p_ == e) { *p_ = d; return true; } e = *p_; return false;
+    }
+    bool compare_exchange_strong(T& e, T d, memory_order = memory_order_seq_cst) const noexcept {
+        if (*p_ == e) { *p_ = d; return true; } e = *p_; return false;
+    }
     void wait(T, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     void notify_one() const noexcept { throw 0; }
     void notify_all() const noexcept { throw 0; }
+
+protected:
+    T* p_ = nullptr;
 };
+
+// Arithmetic-T `atomic_ref` adds `fetch_add` / `fetch_sub` and
+// the matching compound-assign operators. Spelled as a base class
+// for the explicit `float`/`double`/`long double` specs below to
+// reuse without re-declaring the lot. The integer-T case is
+// handled via partial-spec further down (`atomic_ref<int>` etc.)
+// when needed; for now the primary covers store/load/exchange/CAS.
 
 // https://en.cppreference.com/w/cpp/atomic/atomic_flag
 // https://en.cppreference.com/w/cpp/atomic/atomic_ref for arithmetic types
@@ -324,10 +356,15 @@ template<class T>
 struct __atomic_ref_arith : atomic_ref<T> {
     using atomic_ref<T>::atomic_ref;
     using atomic_ref<T>::operator=;
-    T fetch_add(T arg, memory_order order = memory_order_seq_cst) const noexcept { throw 0; }
-    T fetch_sub(T arg, memory_order order = memory_order_seq_cst) const noexcept { throw 0; }
-    T operator+=(T arg) const noexcept { throw 0; }
-    T operator-=(T arg) const noexcept { throw 0; }
+    using atomic_ref<T>::p_;
+    T fetch_add(T arg, memory_order = memory_order_seq_cst) const noexcept {
+        T old = *p_; *p_ = *p_ + arg; return old;
+    }
+    T fetch_sub(T arg, memory_order = memory_order_seq_cst) const noexcept {
+        T old = *p_; *p_ = *p_ - arg; return old;
+    }
+    T operator+=(T arg) const noexcept { return fetch_add(arg) + arg; }
+    T operator-=(T arg) const noexcept { return fetch_sub(arg) - arg; }
 };
 
 template<> struct atomic_ref<float> : __atomic_ref_arith<float> {
@@ -356,21 +393,35 @@ struct atomic_ref<T*> {
     using difference_type = ptrdiff_t;
     static constexpr size_t required_alignment = alignof(T*);
     static constexpr bool is_always_lock_free = false;
-    explicit atomic_ref(T*&) {}
+    explicit atomic_ref(T*& r) noexcept : p_(&r) {}
     atomic_ref(const atomic_ref&) noexcept = default;
     atomic_ref& operator=(const atomic_ref&) = delete;
     T* operator=(T* desired) const noexcept { store(desired); return desired; }
     operator T*() const noexcept { return load(); }
-    bool is_lock_free() const noexcept { throw 0; }
-    T* load(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    void store(T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    T* exchange(T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    bool compare_exchange_weak(T*&, T*, memory_order success, memory_order failure) const noexcept { throw 0; }
-    bool compare_exchange_weak(T*&, T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    bool compare_exchange_strong(T*&, T*, memory_order success, memory_order failure) const noexcept { throw 0; }
-    bool compare_exchange_strong(T*&, T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    T* fetch_add(difference_type, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    T* fetch_sub(difference_type, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
+    bool is_lock_free() const noexcept { return true; }
+    T* load(memory_order = memory_order_seq_cst) const noexcept { return *p_; }
+    void store(T* desired, memory_order = memory_order_seq_cst) const noexcept { *p_ = desired; }
+    T* exchange(T* desired, memory_order = memory_order_seq_cst) const noexcept {
+        T* old = *p_; *p_ = desired; return old;
+    }
+    bool compare_exchange_weak(T*& e, T* d, memory_order, memory_order) const noexcept {
+        if (*p_ == e) { *p_ = d; return true; } e = *p_; return false;
+    }
+    bool compare_exchange_weak(T*& e, T* d, memory_order = memory_order_seq_cst) const noexcept {
+        if (*p_ == e) { *p_ = d; return true; } e = *p_; return false;
+    }
+    bool compare_exchange_strong(T*& e, T* d, memory_order, memory_order) const noexcept {
+        if (*p_ == e) { *p_ = d; return true; } e = *p_; return false;
+    }
+    bool compare_exchange_strong(T*& e, T* d, memory_order = memory_order_seq_cst) const noexcept {
+        if (*p_ == e) { *p_ = d; return true; } e = *p_; return false;
+    }
+    T* fetch_add(difference_type n, memory_order = memory_order_seq_cst) const noexcept {
+        T* old = *p_; *p_ = *p_ + n; return old;
+    }
+    T* fetch_sub(difference_type n, memory_order = memory_order_seq_cst) const noexcept {
+        T* old = *p_; *p_ = *p_ - n; return old;
+    }
     T* operator++() const noexcept { return fetch_add(1) + 1; }
     T* operator++(int) const noexcept { return fetch_add(1); }
     T* operator--() const noexcept { return fetch_sub(1) - 1; }
@@ -380,19 +431,37 @@ struct atomic_ref<T*> {
     void wait(T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     void notify_one() const noexcept { throw 0; }
     void notify_all() const noexcept { throw 0; }
+
+private:
+    T** p_ = nullptr;
 };
 
+// `atomic_flag` — the simplest atomic primitive. On cpplet's
+// cooperative scheduler, every non-yield operation runs without
+// pre-emption, so a plain `bool value_` is already atomic. The
+// memory-order args are accepted for source compatibility and
+// ignored (only seq_cst is modelled). `wait` / `notify_*` are
+// stubbed pending the futex-style scheduler hook.
 struct atomic_flag {
     constexpr atomic_flag() noexcept = default;
     atomic_flag(const atomic_flag&) = delete;
     atomic_flag& operator=(const atomic_flag&) = delete;
 
-    bool test(memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    bool test_and_set(memory_order = memory_order_seq_cst) noexcept { throw 0; }
-    void clear(memory_order = memory_order_seq_cst) noexcept { throw 0; }
+    bool test(memory_order = memory_order_seq_cst) const noexcept {
+        return value_;
+    }
+    bool test_and_set(memory_order = memory_order_seq_cst) noexcept {
+        bool old = value_; value_ = true; return old;
+    }
+    void clear(memory_order = memory_order_seq_cst) noexcept {
+        value_ = false;
+    }
     void wait(bool, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
     void notify_one() noexcept { throw 0; }
     void notify_all() noexcept { throw 0; }
+
+private:
+    bool value_ = false;
 };
 
 using atomic_bool          = atomic<bool>;
@@ -461,27 +530,29 @@ template<class T> T atomic_fetch_max_explicit(atomic<T>* obj, T arg, memory_orde
 template<class T> T atomic_fetch_min_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_min(arg, o); }
 #endif
 
-bool atomic_flag_test(const atomic_flag* obj) noexcept;
-bool atomic_flag_test_and_set(atomic_flag* obj) noexcept;
-void atomic_flag_clear(atomic_flag* obj) noexcept;
-bool atomic_flag_test_explicit(const atomic_flag* obj, memory_order) noexcept;
-bool atomic_flag_test_and_set_explicit(atomic_flag* obj, memory_order) noexcept;
-void atomic_flag_clear_explicit(atomic_flag* obj, memory_order) noexcept;
-void atomic_flag_wait(const atomic_flag* obj, bool old) noexcept;
-void atomic_flag_wait_explicit(const atomic_flag* obj, bool old, memory_order) noexcept;
-void atomic_flag_notify_one(atomic_flag* obj) noexcept;
-void atomic_flag_notify_all(atomic_flag* obj) noexcept;
+inline bool atomic_flag_test(const atomic_flag* obj) noexcept { return obj->test(); }
+inline bool atomic_flag_test_and_set(atomic_flag* obj) noexcept { return obj->test_and_set(); }
+inline void atomic_flag_clear(atomic_flag* obj) noexcept { obj->clear(); }
+inline bool atomic_flag_test_explicit(const atomic_flag* obj, memory_order o) noexcept { return obj->test(o); }
+inline bool atomic_flag_test_and_set_explicit(atomic_flag* obj, memory_order o) noexcept { return obj->test_and_set(o); }
+inline void atomic_flag_clear_explicit(atomic_flag* obj, memory_order o) noexcept { obj->clear(o); }
+// `wait` / `notify_*` on `atomic_flag` aren't proxied here — the
+// underlying methods are still stubbed pending the futex hook.
 
-template<class T> void atomic_init(atomic<T>*, T) noexcept;
+template<class T> void atomic_init(atomic<T>* obj, T desired) noexcept { obj->store(desired); }
 
 // https://en.cppreference.com/w/cpp/atomic/atomic_compare_exchange_strong
-template<class T> bool atomic_compare_exchange_weak_explicit(atomic<T>* obj, T* expected, T desired, memory_order success, memory_order failure) noexcept { throw 0; }
-template<class T> bool atomic_compare_exchange_strong_explicit(atomic<T>* obj, T* expected, T desired, memory_order success, memory_order failure) noexcept { throw 0; }
-template<class T> T atomic_fetch_add_explicit(atomic<T>* obj, T arg, memory_order order) noexcept { throw 0; }
-template<class T> T atomic_fetch_sub_explicit(atomic<T>* obj, T arg, memory_order order) noexcept { throw 0; }
-template<class T> T atomic_fetch_and_explicit(atomic<T>* obj, T arg, memory_order order) noexcept { throw 0; }
-template<class T> T atomic_fetch_or_explicit(atomic<T>* obj, T arg, memory_order order) noexcept { throw 0; }
-template<class T> T atomic_fetch_xor_explicit(atomic<T>* obj, T arg, memory_order order) noexcept { throw 0; }
+template<class T> bool atomic_compare_exchange_weak_explicit(atomic<T>* obj, T* expected, T desired, memory_order s, memory_order f) noexcept {
+    return obj->compare_exchange_weak(*expected, desired, s, f);
+}
+template<class T> bool atomic_compare_exchange_strong_explicit(atomic<T>* obj, T* expected, T desired, memory_order s, memory_order f) noexcept {
+    return obj->compare_exchange_strong(*expected, desired, s, f);
+}
+template<class T> T atomic_fetch_add_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_add(arg, o); }
+template<class T> T atomic_fetch_sub_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_sub(arg, o); }
+template<class T> T atomic_fetch_and_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_and(arg, o); }
+template<class T> T atomic_fetch_or_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_or(arg, o); }
+template<class T> T atomic_fetch_xor_explicit(atomic<T>* obj, T arg, memory_order o) noexcept { return obj->fetch_xor(arg, o); }
 template<class T> void atomic_wait(const atomic<T>* obj, T old) noexcept { throw 0; }
 template<class T> void atomic_wait_explicit(const atomic<T>* obj, T old, memory_order) noexcept { throw 0; }
 template<class T> void atomic_notify_one(atomic<T>* obj) noexcept { throw 0; }

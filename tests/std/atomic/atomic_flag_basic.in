@@ -1,0 +1,32 @@
+// `std::atomic_flag` — simplest atomic primitive: a bool with
+// test / test_and_set / clear. On cpplet's cooperative scheduler
+// it's backed by a plain bool (no real atomicity needed between
+// yield points). `wait` / `notify_*` are still stubs pending the
+// futex-style scheduler hook.
+
+#include <atomic>
+
+int main() {
+    std::atomic_flag f;
+    if (f.test()) return 1;                  // default-constructed = false
+
+    if (f.test_and_set()) return 2;          // was false → returns false
+    if (!f.test()) return 3;                 // now true
+    if (!f.test_and_set()) return 4;         // was true → returns true
+
+    f.clear();
+    if (f.test()) return 5;                  // cleared
+
+    // Free-function aliases proxy to the methods.
+    if (std::atomic_flag_test_and_set(&f)) return 6;
+    if (!std::atomic_flag_test(&f)) return 7;
+    std::atomic_flag_clear(&f);
+    if (std::atomic_flag_test(&f)) return 8;
+
+    // memory_order args accepted, ignored.
+    if (f.test_and_set(std::memory_order_relaxed)) return 9;
+    f.clear(std::memory_order_release);
+    if (f.test()) return 10;
+
+    return 0;
+}

@@ -866,7 +866,45 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
             }
         }
     }
-    if (n.resolved_decl && n.resolved_decl->ast_node) {
+    // PostfixUnaryOp (`a++` / `a--`) routes to the 1-arg overload
+    // `operator++(int)` / `operator--(int)`. The dummy `int` is
+    // what disambiguates pre from post — the call site emits only
+    // `this`, but the method lookup must match arity-1. The
+    // resolver pins `resolved_decl` at one of the two same-named
+    // operators (declaration-order-first, usually the pre form);
+    // re-pick by arity here for postfix on a class operand.
+    if (n.kind == NodeKind::PostfixUnaryOp
+        && (n.punct_id == PunctuatorId::PlusPlus
+             || n.punct_id == PunctuatorId::MinusMinus)
+        && !n.children.empty()) {
+        std::string_view op_name =
+            (n.punct_id == PunctuatorId::PlusPlus) ? "operator++" : "operator--";
+        NodePtr recv_t = infer_type(*n.children[0], st_,
+                                      current_scope_);
+        const Node* probe = recv_t.get();
+        while (probe
+               && (probe->kind == NodeKind::ReferenceType
+                    || probe->kind == NodeKind::QualifiedType)) {
+            if (probe->children.empty() || !probe->children[0]) {
+                probe = nullptr; break;
+            }
+            probe = probe->children[0].get();
+        }
+        if (probe) {
+            TypePtr recv_irt = lower_type(*probe);
+            Class* recv_cls = (recv_irt
+                && recv_irt->kind == TypeKind::Struct)
+                    ? recv_irt->class_def : nullptr;
+            if (recv_cls) {
+                bool ambig = false;
+                Function* post = find_method(recv_cls, op_name, ambig,
+                                              /*recv_is_const=*/false,
+                                              /*call_arg_count=*/1);
+                if (post) target = post;
+            }
+        }
+    }
+    if (!target && n.resolved_decl && n.resolved_decl->ast_node) {
         auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
         if (it != fn_ast_to_ir_.end()) {
             target = it->second;
