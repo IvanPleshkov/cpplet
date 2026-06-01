@@ -173,6 +173,42 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                     decl_context = true;
                 }
             }
+            // CB-191 — overloaded-operator declarator shapes like
+            // `operator==(T, T) = default;` parse, at prefold time,
+            // with the operator name still split as raw tokens:
+            // `TokenKw operator` followed by punctuator token(s)
+            // (`==`, `<`, `<=`, `>=`, `+`, etc.). The `operator_name`
+            // rule fuses them into a single `OperatorName` later —
+            // but prefold-time `(` closing runs BEFORE rules, so
+            // we still see the raw shape here. Walk backwards
+            // through the recent puncts; if we find a `TokenKw
+            // operator` keyword within 3 slots, this `(` opens the
+            // params of an overloaded-operator declarator and
+            // must be a decl context. Without this, `(T, T)` falls
+            // into the bare-NameRef-as-type guard in `param-list`
+            // (no prior named slot, no default-init `=` inside the
+            // parens) and the rule bails — args fold as
+            // `ParenExpr(CommaExpr(T, T))` and the FuncDecl never
+            // forms.
+            if (!decl_context && sibs.size() >= 2) {
+                const std::size_t kWindow = 3;
+                std::size_t scanned = 0;
+                for (std::size_t k = sibs.size() - 1;
+                     k-- > 0 && scanned < kWindow; ) {
+                    const Node* s = sibs[k].get();
+                    if (!s) continue;
+                    ++scanned;
+                    if (s->kind == NodeKind::TokenKw
+                        && s->keyword_id == KeywordId::Operator) {
+                        decl_context = true;
+                        break;
+                    }
+                    // Stop if we hit something that clearly isn't
+                    // the operator-name fusion (e.g. semicolon or
+                    // a folded decl) — keeps the scan tight.
+                    if (s->kind != NodeKind::TokenPunct) break;
+                }
+            }
         }
         if (decl_context) group->is_pack = true;
     }

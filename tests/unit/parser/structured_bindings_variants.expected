@@ -6286,18 +6286,17 @@
                   (QualifiedName
                     (NameRef partial_ordering)
                     (NameRef equivalent))))))
-          (TokenKw friend)
-          (TokenKw constexpr)
-          (BuiltinType bool)
-          (OperatorName operator==)
-          (ParenExpr
-            (CommaExpr
-              (NameRef weak_ordering)
-              (NameRef weak_ordering)))
-          (TokenKw noexcept)
-          (TokenPunct =)
-          (TokenKw default)
-          (TokenPunct ;)
+          (DeclModifierList
+            (TokenKw friend)
+            (TokenKw constexpr)
+            (FuncDecl
+              (BuiltinType bool)
+              (OperatorName operator==)
+              (ParamList
+                (ParamDecl
+                  (NameRef weak_ordering))
+                (ParamDecl
+                  (NameRef weak_ordering)))))
           (DeclModifierList
             (TokenKw friend)
             (TokenKw constexpr)
@@ -6638,18 +6637,17 @@
                   (QualifiedName
                     (NameRef weak_ordering)
                     (NameRef equivalent))))))
-          (TokenKw friend)
-          (TokenKw constexpr)
-          (BuiltinType bool)
-          (OperatorName operator==)
-          (ParenExpr
-            (CommaExpr
-              (NameRef strong_ordering)
-              (NameRef strong_ordering)))
-          (TokenKw noexcept)
-          (TokenPunct =)
-          (TokenKw default)
-          (TokenPunct ;)
+          (DeclModifierList
+            (TokenKw friend)
+            (TokenKw constexpr)
+            (FuncDecl
+              (BuiltinType bool)
+              (OperatorName operator==)
+              (ParamList
+                (ParamDecl
+                  (NameRef strong_ordering))
+                (ParamDecl
+                  (NameRef strong_ordering)))))
           (DeclModifierList
             (TokenKw friend)
             (TokenKw constexpr)

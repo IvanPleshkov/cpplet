@@ -43,7 +43,7 @@
       (TokenPunct ::)
       (TokenPunct *)
       (OperatorName operator->*)
-      (ParenGroup
+      (ParenGroup pack
         (ParamList
           (ParamDecl
             (MemberPointerType

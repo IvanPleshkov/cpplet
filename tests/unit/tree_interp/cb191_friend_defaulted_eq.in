@@ -1,0 +1,79 @@
+// CB-191 — defaulted friend `operator==(T, T) = default;` was
+// silently mis-folded by the parser. The `(T, T)` arg list (bare
+// type names, no var names) couldn't form a ParamList because
+// `param-list`'s bare-NameRef guard required a prior named slot,
+// a default-init `=` inside the parens, or the ParenGroup's
+// `is_pack` flag (the CB-178 marker for fn-declarator shapes).
+// None of those signals were set for the operator-declarator
+// form, so the args folded as `ParenExpr(CommaExpr(T, T))` and
+// the surrounding `friend bool operator==(...) noexcept = default;`
+// never formed a FuncDecl — `derive_comparison_ops` then had
+// nothing to rewrite, so `==` resolved to whatever
+// `operator==` candidates the picker found by-name (often the
+// trivial bitwise / pointer-compare path), and `T{1} == T{0}`
+// silently reported `true`.
+//
+// Fix: in [`src/parser/parser.cpp`]'s prefold ParenGroup closer,
+// also set `decl_context = true` when the `(` is preceded by an
+// overloaded-operator name shape (`TokenKw operator` followed by
+// punctuator tokens like `==` / `<` / `+` / `->*` within the
+// last few siblings — operator-name fusion runs later, so prefold
+// sees the raw tokens). That sets `ParenGroup::is_pack`, which
+// makes `param-list`'s bare-NameRef path treat the args as
+// declarator params. The synthesized op now field-compares the
+// struct members, and `derive_comparison_ops`'s synth picks it up.
+
+struct strong_ordering {
+    int value;
+    constexpr explicit strong_ordering(int v) noexcept : value(v) {}
+    friend constexpr bool operator==(strong_ordering a, strong_ordering b) noexcept {
+        return a.value == b.value;
+    }
+};
+inline constexpr strong_ordering so_less{-1};
+inline constexpr strong_ordering so_equal{0};
+inline constexpr strong_ordering so_greater{1};
+
+// `==` is defaulted with UNNAMED params; `<=>` has a user body
+// (not `= default`). Pre-fix this dropped the `==` declarator on
+// the floor and the synth never produced a body.
+struct T {
+    unsigned long v;
+    T() : v(0) {}
+    friend bool operator==(T, T) noexcept = default;
+    friend strong_ordering operator<=>(T x, T y) noexcept {
+        if (x.v < y.v) return so_less;
+        if (x.v > y.v) return so_greater;
+        return so_equal;
+    }
+};
+
+// Multi-field shape — covers the field-walk part of the synth's
+// equality body builder.
+struct U {
+    int a;
+    int b;
+    friend bool operator==(U, U) = default;
+};
+
+int main() {
+    // Single-field T.
+    T t1, t2;
+    t1.v = 1;
+    t2.v = 0;
+    if (t1 == t2) return 1;     // differ
+    t1.v = 0;
+    if (!(t1 == t2)) return 2;  // equal
+
+    // Multi-field U.
+    U u1, u2;
+    u1.a = 1; u1.b = 2;
+    u2.a = 1; u2.b = 2;
+    if (!(u1 == u2)) return 3;
+    u2.b = 99;
+    if (u1 == u2) return 4;     // differ on b
+    u2.a = 99; u2.b = 2;
+    if (u1 == u2) return 5;     // differ on a
+
+    return 0;
+}

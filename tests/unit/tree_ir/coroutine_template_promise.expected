@@ -490,6 +490,44 @@
             (GlobalRef equivalent))))))
   (Function operator== constexpr
     (Returns (Bool))
+    (Param __lhs (Struct weak_ordering))
+    (Param __rhs (Struct weak_ordering))
+    (Body
+      (Block
+        (If
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef __lhs)))
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef __rhs))))
+          (Block
+            (Return
+              (BoolConst false))))
+        (Return
+          (BoolConst true)))))
+  (Function operator!= constexpr
+    (Returns (Bool))
+    (Param __lhs (Struct weak_ordering))
+    (Param __rhs (Struct weak_ordering))
+    (Body
+      (Block
+        (If
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef __lhs)))
+            (LValueToRValue
+              (FieldAccess weak_ordering.value
+                (VarRef __rhs))))
+          (Block
+            (Return
+              (BoolConst true))))
+        (Return
+          (BoolConst false)))))
+  (Function operator== constexpr
+    (Returns (Bool))
     (Param v (Struct weak_ordering))
     (Param  (Int 32 signed))
     (Body
@@ -693,6 +731,44 @@
         (Return
           (LValueToRValue
             (GlobalRef equivalent))))))
+  (Function operator== constexpr
+    (Returns (Bool))
+    (Param __lhs (Struct strong_ordering))
+    (Param __rhs (Struct strong_ordering))
+    (Body
+      (Block
+        (If
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef __lhs)))
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef __rhs))))
+          (Block
+            (Return
+              (BoolConst false))))
+        (Return
+          (BoolConst true)))))
+  (Function operator!= constexpr
+    (Returns (Bool))
+    (Param __lhs (Struct strong_ordering))
+    (Param __rhs (Struct strong_ordering))
+    (Body
+      (Block
+        (If
+          (BinaryOp Ne
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef __lhs)))
+            (LValueToRValue
+              (FieldAccess strong_ordering.value
+                (VarRef __rhs))))
+          (Block
+            (Return
+              (BoolConst true))))
+        (Return
+          (BoolConst false)))))
   (Function operator== constexpr
     (Returns (Bool))
     (Param v (Struct strong_ordering))

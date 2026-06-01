@@ -44,9 +44,7 @@ public:
     class id {
     public:
         id() noexcept : v(0) {}
-        friend bool operator==(id x, id y) noexcept {
-            return x.v == y.v;
-        }
+        friend bool operator==(id, id) noexcept = default;
         friend strong_ordering operator<=>(id x, id y) noexcept {
             if (x.v < y.v) return strong_ordering::less;
             if (x.v > y.v) return strong_ordering::greater;
