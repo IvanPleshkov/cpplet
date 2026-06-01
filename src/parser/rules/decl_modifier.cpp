@@ -17,6 +17,7 @@ bool is_decl_modifier_kw(KeywordId k) {
         case KeywordId::Consteval:
         case KeywordId::Constinit:
         case KeywordId::Mutable:
+        case KeywordId::ThreadLocal:
             return true;
         default:
             return false;

@@ -1131,12 +1131,13 @@ void Lowerer::collect_globals(const Node& n) {
     collect_globals_inner(n, &st_.root());
 }
 
-void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope) {
+void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
+                                     bool is_thread_local) {
     switch (n.kind) {
         case NodeKind::Root:
         case NodeKind::NamespaceBody:
             for (const auto& c : n.children) {
-                if (c) collect_globals_inner(*c, parent_scope);
+                if (c) collect_globals_inner(*c, parent_scope, is_thread_local);
             }
             return;
         case NodeKind::NamespaceDecl: {
@@ -1148,22 +1149,33 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope) {
             if (Scope* s = st_.scope_for(&n)) inner_scope = s;
             for (const auto& c : n.children) {
                 if (c && c->kind == NodeKind::NamespaceBody) {
-                    collect_globals_inner(*c, inner_scope);
+                    collect_globals_inner(*c, inner_scope, is_thread_local);
                 }
             }
             return;
         }
-        case NodeKind::DeclModifierList:
+        case NodeKind::DeclModifierList: {
             // `inline T name = …;` / `constexpr T name = …;` — the
-            // VarDecl sits as the last non-keyword child.
+            // VarDecl sits as the last non-keyword child. Also scan
+            // for `thread_local` so the inner VarDecl handler can
+            // tag the resulting `GlobalVar::is_thread_local`.
+            bool tl = is_thread_local;
+            for (const auto& c : n.children) {
+                if (c && c->kind == NodeKind::TokenKw
+                    && c->keyword_id == KeywordId::ThreadLocal) {
+                    tl = true;
+                    break;
+                }
+            }
             for (std::size_t k = n.children.size(); k > 0; --k) {
                 const Node* c = n.children[k - 1].get();
                 if (!c) continue;
                 if (c->kind == NodeKind::TokenKw) continue;
-                collect_globals_inner(*c, parent_scope);
+                collect_globals_inner(*c, parent_scope, tl);
                 break;
             }
             return;
+        }
         case NodeKind::VarDecl: {
             if (n.children.size() < 2 || !n.children[1]) return;
             const Node& name_n = *n.children[1];
@@ -1237,6 +1249,7 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope) {
             gv->type = type;
             gv->start_loc = n.start_loc;
             gv->ast_back = &n;
+            gv->is_thread_local = is_thread_local;
             global_var_map_[d] = gv.get();
             module_->globals.push_back(std::move(gv));
             return;

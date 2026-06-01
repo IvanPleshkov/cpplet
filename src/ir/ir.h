@@ -395,6 +395,15 @@ struct Variable {
     // idiom (`template<class T> const void* tag(){ static char x;
     // return &x; }`) to yield a stable address.
     bool is_static = false;
+    // `thread_local T x;` — one cell PER THREAD. Like `static` for
+    // address stability across calls within a thread, but the cell
+    // lives on the Machine instead of Shared, and each thread
+    // initialises its own copy on first reach. Set in tandem with
+    // (or independent of) `is_static` — the standard treats
+    // `static thread_local` and bare `thread_local` identically at
+    // file-scope; at function-scope, plain `thread_local` is
+    // implicitly static-storage too.
+    bool is_thread_local = false;
 };
 
 // Data member of a Class. Order in `Class::fields` is the field
@@ -473,6 +482,11 @@ struct GlobalVar {
     IrNodePtr init;   // optional initializer expression
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
+    // `thread_local T g;` at namespace scope — each thread gets its
+    // own cell, lazily initialised on first access from that thread.
+    // The cell lives on the per-Machine map, not on Shared, so
+    // worker threads don't see main's value (or each other's).
+    bool is_thread_local = false;
 };
 
 struct Function {

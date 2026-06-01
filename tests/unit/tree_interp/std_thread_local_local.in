@@ -1,0 +1,40 @@
+// `thread_local` at function scope — per-thread persistent cell
+// across calls, like `static`, but the cell lives on the Machine
+// (per-thread) instead of Shared (per-process). Each thread runs
+// the initialiser exactly once on first reach.
+#include "thread"
+
+int g_observed_initial[4];
+int g_idx = 0;
+
+void worker_body(std::stop_token, int seed) {
+    thread_local int counter = 1000;
+    // First access in this thread → counter == 1000 (init fired).
+    // Subsequent calls within the same thread would see the
+    // previous value, but each jthread runs the body once.
+    g_observed_initial[g_idx++] = counter;
+    counter = seed;
+}
+
+int main() {
+    // Run three workers; each should observe the fresh init value
+    // (1000) on its first read, not a value left over from another
+    // thread's store.
+    {
+        std::jthread t1(worker_body, 11);
+        t1.join();
+    }
+    {
+        std::jthread t2(worker_body, 22);
+        t2.join();
+    }
+    {
+        std::jthread t3(worker_body, 33);
+        t3.join();
+    }
+    if (g_idx != 3) return 1;
+    if (g_observed_initial[0] != 1000) return 2;
+    if (g_observed_initial[1] != 1000) return 3;
+    if (g_observed_initial[2] != 1000) return 4;
+    return 0;
+}

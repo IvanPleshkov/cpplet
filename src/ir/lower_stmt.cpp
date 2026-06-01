@@ -67,6 +67,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             // behaviour is unchanged.
             const Node* w = nullptr;
             bool has_static_kw = false;
+            bool has_thread_local_kw = false;
             if (!n.children.empty()) {
                 for (std::size_t k = n.children.size(); k > 0; --k) {
                     if (n.children[k - 1]
@@ -76,11 +77,9 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     }
                 }
                 for (const auto& c : n.children) {
-                    if (c && c->kind == NodeKind::TokenKw
-                        && c->keyword_id == KeywordId::Static) {
-                        has_static_kw = true;
-                        break;
-                    }
+                    if (!c || c->kind != NodeKind::TokenKw) continue;
+                    if (c->keyword_id == KeywordId::Static) has_static_kw = true;
+                    if (c->keyword_id == KeywordId::ThreadLocal) has_thread_local_kw = true;
                 }
             }
             if (w) {
@@ -95,6 +94,17 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 if (has_static_kw && out && out->kind == IrKind::VarDecl
                     && out->var_ref) {
                     out->var_ref->is_static = true;
+                }
+                // `thread_local T x;` — same stable-cell discipline
+                // as `static`, but the cell lives on the Machine
+                // (per-thread) rather than Shared (per-process). At
+                // function scope, plain `thread_local` is implicitly
+                // static-storage too; the interp's `var_slot` checks
+                // `is_thread_local` first so the per-thread cell wins
+                // over the per-process one.
+                if (has_thread_local_kw && out && out->kind == IrKind::VarDecl
+                    && out->var_ref) {
+                    out->var_ref->is_thread_local = true;
                 }
             } else {
                 out = make_node(IrKind::Block, n);

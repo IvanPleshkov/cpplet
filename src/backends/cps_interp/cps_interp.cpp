@@ -314,6 +314,16 @@ private:
     bool suspended_ = false;                 // yield/join → trampoline exits
     int  wait_tid_ = -1;                     // joined tid (or -1)
     int  self_tid_ = -1;                     // own tid in the Scheduler (or -1)
+    // `thread_local` storage — one cell per Variable / GlobalVar*
+    // per Machine. Each thread initialises its own copy on first
+    // access (gated by `*_inited` sets). Mirrors `Shared::static_
+    // locals` but lives here so worker threads can't see main's
+    // value (or each other's). Required for any std code that uses
+    // `thread_local` for per-thread caches / TLS-style state.
+    std::unordered_map<const Variable*, std::unique_ptr<Value>> thread_local_locals_;
+    std::unordered_set<const Variable*> thread_local_inited_;
+    std::unordered_map<const GlobalVar*, std::unique_ptr<Value>> thread_local_globals_;
+    std::unordered_set<const GlobalVar*> thread_local_global_inited_;
     Value* wait_mutex_ = nullptr;            // mutex cell to acquire (or null)
     std::vector<Value*> coro_current_frame_;
     struct ActiveExc { Value value; TypePtr type; };
@@ -329,6 +339,13 @@ private:
 
     // ---- helpers ----
     Value* var_slot(const Variable* v) {
+        // `thread_local T x;` — per-thread stable cell on this
+        // Machine. Checked BEFORE `is_static` because at function
+        // scope `thread_local` implies static storage too, but the
+        // cell needs to be PER THREAD (Shared::static_locals is
+        // per process). The two flags are independent at the AST
+        // level; for slot lookup the thread-local route wins.
+        if (v && v->is_thread_local) return thread_local_slot(v);
         // CB-145 — `static T x;` slot lives in Shared, not the
         // per-call env, so `&x` is stable across calls and across
         // template instances (each instance has its own Variable*).
@@ -336,6 +353,17 @@ private:
         auto it = envs_.back().vars.find(v);
         if (it == envs_.back().vars.end()) boom("use of unbound variable");
         return &it->second;
+    }
+
+    // Per-Machine stable cell for a `thread_local` local. Mirrors
+    // `static_slot` but the map lives on the Machine instead of
+    // Shared, so each thread gets its own copy.
+    Value* thread_local_slot(const Variable* v) {
+        auto it = thread_local_locals_.find(v);
+        if (it != thread_local_locals_.end()) return it->second.get();
+        auto [pos, _] = thread_local_locals_.emplace(
+            v, std::make_unique<Value>(default_value(v ? v->type : nullptr)));
+        return pos->second.get();
     }
 
     // CB-145 — stable cell for a function-scope `static` local. The
@@ -356,12 +384,38 @@ private:
     // so a non-suspendable sub-run is fine); the cell lives here so `&g`
     // stays stable for the whole program.
     Value* global_slot(const GlobalVar* g) {
+        // `thread_local T g;` — route to the per-Machine map so each
+        // thread sees its own copy. First access in each thread runs
+        // the initializer against this Machine's view of state.
+        if (g && g->is_thread_local) return thread_local_global_slot(g);
         auto it = shared_->globals.find(g);
         if (it != shared_->globals.end()) return it->second.get();
         auto [pos, _] = shared_->globals.emplace(
             g, std::make_unique<Value>(default_value(g ? g->type : nullptr)));
         Value* cell = pos->second.get();
         if (g && g->init) {
+            Machine sub(module_, symbols_, shared_);
+            Value v = sub.eval_standalone(*g->init);
+            if (v.type) cell->type = v.type;
+            cell->payload = std::move(v.payload);
+        }
+        return cell;
+    }
+
+    // Per-Machine slot for a `thread_local` global. Each thread runs
+    // the initializer exactly once on first access, gated by
+    // `thread_local_global_inited_`. The initialiser is computed by
+    // a nested Machine that BORROWS this Machine's thread-local
+    // state through the Shared pointer — but the cell itself lives
+    // on this Machine, so other threads can't see the value.
+    Value* thread_local_global_slot(const GlobalVar* g) {
+        auto it = thread_local_globals_.find(g);
+        if (it != thread_local_globals_.end()) return it->second.get();
+        auto [pos, _] = thread_local_globals_.emplace(
+            g, std::make_unique<Value>(default_value(g ? g->type : nullptr)));
+        Value* cell = pos->second.get();
+        if (g && g->init
+            && thread_local_global_inited_.insert(g).second) {
             Machine sub(module_, symbols_, shared_);
             Value v = sub.eval_standalone(*g->init);
             if (v.type) cell->type = v.type;
@@ -1360,10 +1414,15 @@ private:
                             val = **t;
                     }
                     if (v && v->type) val.type = v->type;
-                    // CB-145 — static locals' init writes to the stable
-                    // Shared cell (allocated by `static_slot` at the
-                    // VarDecl gate above), not the call-frame env.
-                    if (v && v->is_static) {
+                    // `thread_local` locals' init writes to the per-
+                    // Machine cell (allocated by `thread_local_slot`
+                    // at the VarDecl gate above). Checked before
+                    // `is_static` for the same reason as `var_slot`.
+                    if (v && v->is_thread_local) {
+                        *thread_local_slot(v) = std::move(val);
+                    } else if (v && v->is_static) {
+                        // CB-145 — static locals' init writes to the
+                        // stable Shared cell, not the call-frame env.
                         *static_slot(v) = std::move(val);
                     } else {
                         envs_.back().vars[v] = std::move(val);
@@ -1661,6 +1720,25 @@ private:
                 }
                 break;
             case IrKind::VarDecl: {
+                // `thread_local T x [= init];` initialises exactly
+                // once PER THREAD per Variable*. Subsequent
+                // encounters in the same thread skip the init; other
+                // threads run their own. Checked before `is_static`
+                // since both flags can be set simultaneously and the
+                // thread-local route is the per-thread one.
+                if (n.var_ref && n.var_ref->is_thread_local) {
+                    if (thread_local_inited_.count(n.var_ref)) {
+                        break;
+                    }
+                    thread_local_inited_.insert(n.var_ref);
+                    (void)thread_local_slot(n.var_ref);
+                    if (!n.children.empty() && n.children[0]) {
+                        Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
+                        push(std::move(bind));
+                        push(ev(n.children[0].get()));
+                    }
+                    break;
+                }
                 // CB-145 — `static T x [= init];` initialises exactly
                 // once per Variable*. Subsequent encounters skip the
                 // init expression and leave the existing static cell
@@ -2024,10 +2102,19 @@ public:
     void run() {
         // Cooperative round-robin. Stops when all threads finish or no
         // runnable thread made progress in a full pass (deadlock).
+        // Iteration is INDEX-BASED, not range-for over `threads_` —
+        // `m->resume()` may invoke `__cpplet_thread_spawn`, which
+        // calls `sched_spawn` → `threads_.push_back`. A reallocation
+        // would invalidate a `for (auto& t : threads_)` iterator
+        // (the `t` reference dangles after the vector grows). The
+        // index walks until the current `size()` only, so newly-
+        // spawned threads are picked up on the next outer pass.
         while (true) {
             bool any_progress = false;
             bool any_alive = false;
-            for (auto& t : threads_) {
+            const std::size_t snap = threads_.size();
+            for (std::size_t i = 0; i < snap; ++i) {
+                auto& t = threads_[i];
                 if (t->done) continue;
                 any_alive = true;
                 Machine* m = t->machine.get();
@@ -2042,6 +2129,9 @@ public:
                 }
                 m->resume();
                 any_progress = true;
+                // `m->resume()` may have grown `threads_` — refresh
+                // the reference before touching it again.
+                auto& t_after = threads_[i];
                 if (m->terminated_by_throw()) {
                     // Uncaught throw in this thread → terminate program
                     // (std::terminate semantics).
@@ -2051,8 +2141,8 @@ public:
                         + "'");
                 }
                 if (m->finished_ok()) {
-                    t->done = true;
-                    t->result = m->result_value();
+                    t_after->done = true;
+                    t_after->result = m->result_value();
                 }
             }
             if (!any_alive) break;

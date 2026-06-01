@@ -311,7 +311,8 @@ private:
     // NamespaceDecl case descends into its `introduced_scope` so
     // VarDecls inside `namespace ns { … }` look up correctly.
     void collect_globals(const Node& n);
-    void collect_globals_inner(const Node& n, Scope* parent_scope);
+    void collect_globals_inner(const Node& n, Scope* parent_scope,
+                                bool is_thread_local = false);
 
     // After bodies are lowered, walk the namespace-scope VarDecls
     // again and lower their initializer expressions. Class-typed

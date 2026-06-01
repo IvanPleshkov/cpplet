@@ -1,0 +1,44 @@
+// `thread_local` at namespace scope — each thread sees its own
+// cell, initialised lazily on first access. The cooperative
+// scheduler routes thread_local globals through a per-Machine map
+// instead of `Shared::globals`, so worker threads can't observe or
+// clobber the main thread's value.
+#include "thread"
+
+thread_local int g_tls = 100;
+
+void worker(std::stop_token, int set_to) {
+    // Each worker sees its OWN g_tls. The initialiser runs once on
+    // first access in this thread (so worker sees 100 before
+    // overwriting). The store doesn't escape back to main.
+    if (g_tls != 100) {
+        g_tls = -1;  // sentinel: init didn't fire per-thread
+        return;
+    }
+    g_tls = set_to;
+}
+
+int main() {
+    // Main initialises g_tls to 100 on first read.
+    if (g_tls != 100) return 1;
+    g_tls = 1;
+
+    // Spawn three workers; each gets its own g_tls. Their stores to
+    // g_tls don't reach main.
+    {
+        std::jthread t1(worker, 42);
+        t1.join();
+    }
+    {
+        std::jthread t2(worker, 77);
+        t2.join();
+    }
+    {
+        std::jthread t3(worker, 99);
+        t3.join();
+    }
+
+    // Main's g_tls survives — workers wrote to their own cells.
+    if (g_tls != 1) return 2;
+    return 0;
+}

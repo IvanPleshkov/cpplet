@@ -422,6 +422,7 @@ void dump_global(std::ostream& out, const GlobalVar& g, int indent) {
     out << "(GlobalVar " << g.name << ' ';
     if (g.type) dump_type(out, *g.type);
     else        out << "?";
+    if (g.is_thread_local) out << " thread_local";
     if (g.init) {
         out << '\n';
         dump_node(out, *g.init, indent + 2);
