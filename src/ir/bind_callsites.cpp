@@ -723,8 +723,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             }
             if (ok) {
                 mangled.push_back('>');
-                Function* match = nullptr;
-                bool ambig = false;
+                std::vector<Function*> matches;
                 for (const auto& fp : module_->functions) {
                     Function* f = fp.get();
                     if (!f) continue;
@@ -755,10 +754,89 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
                         if (fname.substr(prefix_len - 2, 2) != "::")
                             continue;
                     }
-                    if (match && match != f) { ambig = true; break; }
-                    match = f;
+                    matches.push_back(f);
                 }
-                if (match && !ambig) target = match;
+                if (matches.size() == 1) {
+                    target = matches.front();
+                } else if (matches.size() > 1) {
+                    // CB-200 transitive — `any_cast<int>` has overloaded
+                    // templates that all instantiate under the SAME
+                    // canonical name. Disambiguate by walking the call
+                    // args and matching each to candidate param types
+                    // (peeling Reference/Pointer/cv layers via simple
+                    // structural compare). Pick the unique candidate
+                    // whose param signature aligns with the call shape.
+                    auto same_struct = [](TypePtr a, TypePtr b) {
+                        if (!a || !b) return false;
+                        if (a->kind != TypeKind::Struct
+                            || b->kind != TypeKind::Struct) return false;
+                        return a->class_def == b->class_def;
+                    };
+                    auto peel = [](TypePtr t) {
+                        while (t && (t->kind == TypeKind::Reference)) {
+                            t = t->pointee;
+                        }
+                        return t;
+                    };
+                    Function* best = nullptr;
+                    int best_score = -1;
+                    bool tie = false;
+                    auto sig_same = [](Function* a, Function* b) {
+                        if (!a || !b) return false;
+                        if (a->params.size() != b->params.size()) return false;
+                        for (std::size_t k = 0; k < a->params.size(); ++k) {
+                            TypePtr ta = a->params[k] ? a->params[k]->type : nullptr;
+                            TypePtr tb = b->params[k] ? b->params[k]->type : nullptr;
+                            if (ta != tb) return false;
+                        }
+                        return a->return_type == b->return_type;
+                    };
+                    if (n.children.size() >= 2 && n.children[1]
+                        && n.children[1]->kind == NodeKind::ArgList) {
+                        const Node& args_n = *n.children[1];
+                        for (Function* f : matches) {
+                            // Arity check.
+                            if (f->params.size() != args_n.children.size()) continue;
+                            int score = 0;
+                            bool ok = true;
+                            for (std::size_t k = 0; k < args_n.children.size(); ++k) {
+                                if (!args_n.children[k]) { ok = false; break; }
+                                IrNodePtr arg_ir =
+                                    lower_expr(*args_n.children[k]);
+                                if (!arg_ir) { ok = false; break; }
+                                TypePtr arg_t = arg_ir->type;
+                                TypePtr param_t = f->params[k]
+                                    ? f->params[k]->type : nullptr;
+                                if (!arg_t || !param_t) { ok = false; break; }
+                                // Exact kind match scores best; pointer-
+                                // to-pointer with same struct pointee
+                                // scores next.
+                                if (arg_t->kind == param_t->kind) {
+                                    if (arg_t->kind == TypeKind::Pointer) {
+                                        if (same_struct(peel(arg_t->pointee),
+                                                         peel(param_t->pointee))) {
+                                            score += 10;
+                                        } else if (arg_t->pointee && param_t->pointee
+                                                   && arg_t->pointee->kind == param_t->pointee->kind) {
+                                            score += 5;
+                                        }
+                                    } else {
+                                        score += 10;
+                                    }
+                                } else {
+                                    ok = false; break;
+                                }
+                            }
+                            if (!ok) continue;
+                            if (score > best_score) {
+                                best = f; best_score = score; tie = false;
+                            } else if (score == best_score) {
+                                if (!sig_same(best, f)) tie = true;
+                            }
+                        }
+                    }
+                    if (best && !tie) target = best;
+                }
             }
         }
     }

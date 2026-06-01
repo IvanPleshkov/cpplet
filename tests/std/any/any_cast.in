@@ -72,24 +72,13 @@ int main() {
     h.emplace<int>(88);
     if (std::any_cast<int>(h) != 88) return 14;
 
-    // bad_any_cast on value mismatch — emulate via the pointer
-    // form. CB-200's picker fix and the post-instantiate
-    // spec_args pin make canonical `any_cast<int>(any&)` work,
-    // but a TU that mixes value-form casts to multiple T's
-    // (e.g. `any_cast<int>(b)` AND `any_cast<double>(w)`) hits
-    // a transitive residual: when the second value-form
-    // instance materialises late, its body's inner pointer-form
-    // call doesn't bind in the post-instantiate chain (the
-    // chain doesn't iterate to a fixed point on lazily-added
-    // instances). Tracked as the CB-200 transitive residual.
+    // bad_any_cast on value mismatch (CB-200 unblock; multi-T
+    // value-form residual lifted via bind_callsites arg-typed
+    // disambiguation when canonical-name suffix has overloads).
     std::any w(10);
     bool threw = false;
-    try {
-        double* p = std::any_cast<double>(&w);
-        if (!p) throw std::bad_any_cast();
-    } catch (const std::bad_any_cast&) {
-        threw = true;
-    }
+    try { (void)std::any_cast<double>(w); }
+    catch (const std::bad_any_cast&) { threw = true; }
     if (!threw) return 15;
 
     return 0;

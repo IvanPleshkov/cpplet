@@ -1351,14 +1351,16 @@ int Compiler::execute() {
     // resolution) can add instances; either path can produce
     // bodies whose inner callsites need a follow-up pass.
     for (int chain_round_x = 0; chain_round_x < 8; ++chain_round_x) {
-        int inst_created_x = instantiate_all(st, registry, diagnostics_, *root,
-                                              max_instantiation_depth_);
+        const std::size_t entries_before = registry.entries().size();
+        (void)instantiate_all(st, registry, diagnostics_, *root,
+                               max_instantiation_depth_);
         mark_dependent_names_with_instances(st, *root, registry);
         semantics::fold_intrinsics(*root, st, input_path_,
                                     &registry, &diagnostics_);
         bool ro_progress = resolve_overloads(st, registry, diagnostics_, *root);
         resolve_auto_types_with_instances(st, *root, registry);
-        if (inst_created_x <= 0 && !ro_progress) break;
+        const std::size_t entries_after = registry.entries().size();
+        if (entries_after == entries_before && !ro_progress) break;
     }
     resolve_coroutine_promise_types(st, *root, diagnostics_);
     lower_coroutines(st, *root, diagnostics_);
