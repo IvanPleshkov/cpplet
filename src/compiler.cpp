@@ -1073,6 +1073,21 @@ int Compiler::dump_tree_ir() {
     t("mark_dependent_names#post-instantiate", [&] {
         mark_dependent_names_with_instances(st, *root, registry);
     });
+    // Re-fold variable templates on newly-materialised instance
+    // bodies. The pre-instantiate pass folds `Var<T>` references in
+    // the user TU, but when an instance is produced — e.g. the body
+    // of `make_any<int, int>` substituted from a primary template —
+    // the substituted body may now contain freshly-revealed
+    // `Var<int>` TemplateIds that the original fold never saw.
+    // Without this re-fold, `make_any<T>(args...) -> any(
+    // in_place_type<T>, ...)` leaves `in_place_type<int>` as a raw
+    // TemplateId inside the instance body; the picker then can't
+    // see the in_place_type_t<int> tag-typed first argument and
+    // fails overload resolution against `any(in_place_type_t<T>,
+    // Args&&... args)`. CB-197.
+    t("fold_variable_templates#post-instantiate", [&] {
+        semantics::fold_variable_templates(*root, &st);
+    });
     t("fold_intrinsics#post-instantiate", [&] {
         semantics::fold_intrinsics(*root, st, input_path_,
                                     &registry, &diagnostics_);

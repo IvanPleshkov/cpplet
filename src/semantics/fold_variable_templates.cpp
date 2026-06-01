@@ -1394,11 +1394,59 @@ void rewrite(Node& n, const TargetMaps& maps) {
                                 SubstitutionResult sub =
                                     substitute(*init, mapping, pack_map);
                                 if (sub.ok && sub.tree) {
-                                    sub.tree->start_loc = child->start_loc;
-                                    sub.tree->end_loc = child->end_loc;
-                                    n.children[i] = std::move(sub.tree);
-                                    changed = true;
-                                    continue;
+                                    // CB-197: for class-typed var
+                                    // templates initialised with an
+                                    // empty brace `template<...> Type
+                                    // name{};` (the canonical "tag"
+                                    // variable-template idiom — e.g.
+                                    // `std::in_place_type<T>`), the
+                                    // bare substituted `InitList()`
+                                    // strips type information and the
+                                    // call-site picker can no longer
+                                    // deduce against a `Tag<T>`
+                                    // parameter. Wrap the substituted
+                                    // init with the substituted
+                                    // declared type as a functional-
+                                    // cast `Type{...}` so the result
+                                    // carries the typed shape the
+                                    // picker expects.
+                                    NodePtr replacement = std::move(sub.tree);
+                                    if (replacement
+                                        && replacement->kind
+                                            == NodeKind::InitList
+                                        && vd->children.size() >= 1
+                                        && vd->children[0]) {
+                                        SubstitutionResult ty_sub =
+                                            substitute(*vd->children[0],
+                                                       mapping, pack_map);
+                                        if (ty_sub.ok && ty_sub.tree) {
+                                            auto wrap = std::make_unique<Node>();
+                                            wrap->kind = NodeKind::CallExpr;
+                                            wrap->start_loc = child->start_loc;
+                                            wrap->end_loc = child->end_loc;
+                                            ty_sub.tree->start_loc =
+                                                child->start_loc;
+                                            ty_sub.tree->end_loc =
+                                                child->end_loc;
+                                            replacement->start_loc =
+                                                child->start_loc;
+                                            replacement->end_loc =
+                                                child->end_loc;
+                                            wrap->children.push_back(
+                                                std::move(ty_sub.tree));
+                                            wrap->children.push_back(
+                                                std::move(replacement));
+                                            replacement = std::move(wrap);
+                                        }
+                                    } else if (replacement) {
+                                        replacement->start_loc = child->start_loc;
+                                        replacement->end_loc = child->end_loc;
+                                    }
+                                    if (replacement) {
+                                        n.children[i] = std::move(replacement);
+                                        changed = true;
+                                        continue;
+                                    }
                                 }
                             }
                         }

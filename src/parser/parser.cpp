@@ -33,6 +33,17 @@ struct PrefoldFrame {
     NodePtr opener;                          // null for root frame
     NodeKind close_kind = NodeKind::Block;   // intended group kind
     PunctuatorId expected_close = PunctuatorId::Invalid;
+    // CB-194 — set when this Block-opening `{` is preceded by a
+    // class-head (`struct/class/union [Name] [: Bases]`) or a
+    // `namespace [Name]` silhouette. We can't promote `close_kind`
+    // to `ClassBody` / `NamespaceBody` at open time (the post-fold
+    // rule path expects raw `Block` from prefold), but we still
+    // want to know at decl-scope contexts inside this frame whether
+    // we're in a class/namespace body or a function-body block, so
+    // that `Type Name (` declarator silhouettes can be marked as
+    // unambiguous param-lists without false positives on direct-
+    // init shapes like `S_long c(a);` at function-body scope.
+    bool is_decl_body = false;
 };
 
 // Walk leftward through `siblings` (already-accumulated children of
@@ -209,6 +220,109 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                     if (s->kind != NodeKind::TokenPunct) break;
                 }
             }
+            // CB-194 — `Type Name (` function-declarator silhouette
+            // at decl scope (ClassBody / NamespaceBody / Root) is an
+            // unambiguous param-list context. Marking the
+            // ParenGroup as `is_pack` makes the `binary-op` rule
+            // defer `=` so a `Type Name (T*, mem_order = …)` param
+            // list folds before binary-op claims the
+            // `memory_order = memory_order_seq_cst` default-init
+            // and strands the rest. Required to make the canonical
+            // `atomic<T*>::store` / `exchange` / `compare_exchange_*`
+            // shapes parse — primary `atomic<T>` happens to work
+            // because the first param's bare-NameRef-T triggers a
+            // different param-list code path that defers binary-op.
+            // Restricted to decl-scope parents so expression-level
+            // `f(...)` calls and `T x(arg)` direct-init shapes stay
+            // unaffected — param-list still bails on non-type first
+            // params, so a misclassified ParenGroup falls through
+            // to the right reading.
+            if (!decl_context && prev && sibs.size() >= 2) {
+                const Node* pre_prev = nullptr;
+                // Walk back over `*` / `&` / `&&` (raw pointer /
+                // ref puncts) so that a `T*` / `T*&` return-type
+                // silhouette like `T* exchange(...)` or `T*&
+                // get(...)` still resolves to the base type-shape
+                // (`T`) at pre_prev. Without this hop, the raw
+                // `*` punctuator at prefold time fails
+                // is_type_shape and the CB-194 silhouette doesn't
+                // fire on pointer-returning methods.
+                auto is_ptr_ref_punct = [](const Node* n) {
+                    if (!n || n->kind != NodeKind::TokenPunct) return false;
+                    return n->punct_id == PunctuatorId::Star
+                        || n->punct_id == PunctuatorId::Amp
+                        || n->punct_id == PunctuatorId::LogicalAnd;
+                };
+                for (std::size_t k = sibs.size() - 1; k-- > 0;) {
+                    if (!sibs[k]) continue;
+                    if (is_ptr_ref_punct(sibs[k].get())) continue;
+                    pre_prev = sibs[k].get(); break;
+                }
+                // At prefold time, identifiers are still raw
+                // TokenId (NameRef-fold runs later) and builtin-type
+                // keywords are still TokenKw (the BuiltinType fold
+                // also runs later). Accept those raw shapes alongside
+                // the post-fold ones so the `Type Name (` silhouette
+                // is caught here.
+                auto is_type_shape = [](const Node* n) {
+                    if (!n) return false;
+                    switch (n->kind) {
+                        case NodeKind::BuiltinType:
+                        case NodeKind::NameRef:
+                        case NodeKind::QualifiedName:
+                        case NodeKind::PointerType:
+                        case NodeKind::ReferenceType:
+                        case NodeKind::TemplateId:
+                        case NodeKind::TokenId:
+                            return true;
+                        case NodeKind::TokenKw:
+                            switch (n->keyword_id) {
+                                case KeywordId::Void:
+                                case KeywordId::Bool:
+                                case KeywordId::Char:
+                                case KeywordId::Char8T:
+                                case KeywordId::Char16T:
+                                case KeywordId::Char32T:
+                                case KeywordId::WCharT:
+                                case KeywordId::Short:
+                                case KeywordId::Int:
+                                case KeywordId::Long:
+                                case KeywordId::Signed:
+                                case KeywordId::Unsigned:
+                                case KeywordId::Float:
+                                case KeywordId::Double:
+                                case KeywordId::Auto:
+                                    return true;
+                                default: return false;
+                            }
+                        default: return false;
+                    }
+                };
+                // Only fire at unambiguous decl-scope parents.
+                // The root frame (file-scope) and any frame opened
+                // by a `{` that we detected as class-head or
+                // namespace-head silhouette qualify. Function-body
+                // Blocks (close_kind=Block, is_decl_body=false) do
+                // NOT — at function-body scope `S_long c(a);` is
+                // direct-init, not a function declarator, and
+                // marking the ParenGroup is_pack=true would block
+                // both arg-list and param-list from claiming it
+                // (param-list still bails on its non-type first
+                // child, but arg-list refuses to engage when
+                // is_pack is set), stranding the ParenGroup
+                // unfolded and triggering a Placeholder downstream.
+                const PrefoldFrame& parent = stack.back();
+                const bool decl_parent =
+                    parent.opener == nullptr        // root frame
+                    || parent.is_decl_body;          // class / namespace body
+                const bool prev_is_name =
+                    prev->kind == NodeKind::NameRef
+                    || prev->kind == NodeKind::TokenId;
+                if (decl_parent && prev_is_name
+                    && is_type_shape(pre_prev)) {
+                    decl_context = true;
+                }
+            }
         }
         if (decl_context) group->is_pack = true;
     }
@@ -246,6 +360,47 @@ void prefold_groups(Node& root) {
                 f.opener = std::move(cur);
                 f.close_kind = NodeKind::Block;
                 f.expected_close = PunctuatorId::RightBrace;
+                // CB-194 — detect class-head / namespace-head
+                // silhouette so contained ParenGroups can know
+                // they're at decl scope vs function-body scope.
+                {
+                    KeywordId dummy = KeywordId::Invalid;
+                    if (detect_class_head_raw(stack.back().children, dummy)) {
+                        f.is_decl_body = true;
+                    } else {
+                        // Walk left over transparent tokens looking
+                        // for a `namespace` keyword. Identifiers /
+                        // `::` puncts (qualified namespace name)
+                        // and a single optional `inline` are
+                        // transparent; anything else stops the walk.
+                        const auto& sibs = stack.back().children;
+                        std::size_t walked = 0;
+                        constexpr std::size_t kMaxLookback = 16;
+                        for (std::size_t scan = sibs.size();
+                             scan > 0 && walked < kMaxLookback;) {
+                            --scan;
+                            const Node* x = sibs[scan].get();
+                            if (!x) continue;
+                            ++walked;
+                            if (x->kind == NodeKind::TokenKw) {
+                                if (x->keyword_id == KeywordId::Namespace) {
+                                    f.is_decl_body = true;
+                                    break;
+                                }
+                                if (x->keyword_id == KeywordId::Inline) {
+                                    continue;
+                                }
+                                break;
+                            }
+                            if (x->kind == NodeKind::TokenId) continue;
+                            if (x->kind == NodeKind::TokenPunct
+                                && x->punct_id == PunctuatorId::ScopeResolution) {
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                }
                 stack.push_back(std::move(f));
                 continue;
             }

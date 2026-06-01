@@ -92,6 +92,39 @@ public:
                 ++j;
                 continue;
             }
+            // CB-194 — generic `binary-op` may have grabbed an
+            // unnamed defaulted param like `memory_order =
+            // memory_order_seq_cst` before param-list ran,
+            // producing a `BinaryOp(=, NameRef-type, NameRef-init)`
+            // at the slot's first position. Unfuse in place,
+            // record the slot's type + init directly, and
+            // continue with the next comma — the `=` is gone
+            // so the loop's regular name/init path would
+            // otherwise mistake the init NameRef for the param
+            // name. Only fire when the surrounding ParenGroup
+            // is is_pack-marked (unambiguous function-declarator
+            // context).
+            if (t && t->kind == NodeKind::BinaryOp
+                && t->punct_id == PunctuatorId::Assign
+                && t->children.size() == 2
+                && t->children[0] && t->children[1]
+                && is_type_kind(t->children[0]->kind)
+                && is_expr_kind(t->children[1]->kind)
+                && p.is_pack) {
+                Node* binop = p.children[j].get();
+                NodePtr type_owned = std::move(binop->children[0]);
+                NodePtr init_owned = std::move(binop->children[1]);
+                p.children[j] = std::move(type_owned);
+                p.children.insert(p.children.begin() + j + 1,
+                                  std::move(init_owned));
+                ParamSlot slot{j, kNoName, j + 1, false, is_this};
+                j += 2;
+                slots.push_back(slot);
+                if (j >= p.children.size()) break;
+                if (!is_punct(peek(p, j), PunctuatorId::Comma)) break;
+                ++j;
+                continue;
+            }
             if (!t || !is_type_kind(t->kind)) break;
             // CB-183 — `PackExpansion(<expr>)` is an expression-pack
             // (call-site arg expand `f(args...)` or

@@ -1,18 +1,23 @@
 // `std::atomic<T*>` — pointer specialisation. Cooperative scheduler
 // ⇒ ops are atomic by construction; memory-order args ignored.
-// V1 covers the parts that don't trip cpplet's class-body parser
-// on the `T*` partial spec: `load`, `fetch_add` / `fetch_sub`, and
-// the matching `++` / `--` / `+=` / `-=` operators. `store`,
-// `exchange`, `compare_exchange_*`, and the implicit `operator T*()`
-// conversion don't fold inside the partial-spec class body (CB-178-
-// family parser regression — `T* param` triggers a binary-op pre-
-// fold of subsequent siblings); covered by a follow-on parser fix.
+// V2 (post CB-194): `store`, `exchange`, and the rebinding
+// `operator=(T*)` now fold inside the partial-spec class body.
+// CB-194 fixed the `Type Name (` declarator silhouette at decl
+// scope so `void store(T*, memory_order = …)` parses uniformly
+// across primary / partial-spec class bodies.
+// `compare_exchange_weak` / `_strong` and the implicit
+// `operator T*()` remain blocked: the CAS overloads take a
+// `T*& expected` reference-to-pointer first parameter which
+// the class-body parser doesn't fold inside a partial spec,
+// and the conversion-operator declarator for a pointer-returning
+// conversion likewise sits outside the silhouette. Both wait on
+// follow-on parser slices.
 #include <atomic>
 
 int main() {
     int xs[4] = {10, 20, 30, 40};
 
-    // Direct-init via ctor (works — ctor is folded properly).
+    // Direct-init via ctor.
     std::atomic<int*> a(&xs[0]);
     if (a.load() != &xs[0]) return 1;
     if (*a.load() != 10) return 2;
@@ -40,6 +45,20 @@ int main() {
     if (r != &xs[3]) return 11;
     r = (a -= 3);
     if (r != &xs[0]) return 12;
+
+    // store — CB-194 unblocked the `void store(T*, memory_order =
+    // …)` shape in partial-spec class bodies.
+    a.store(&xs[2]);
+    if (a.load() != &xs[2]) return 13;
+
+    // exchange — same shape relief; returns the old value.
+    int* prev = a.exchange(&xs[3]);
+    if (prev != &xs[2]) return 14;
+    if (a.load() != &xs[3]) return 15;
+
+    // operator=(T*) — rebinds via store(); returns the new T*.
+    a = &xs[1];
+    if (a.load() != &xs[1]) return 16;
 
     return 0;
 }

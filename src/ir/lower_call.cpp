@@ -894,14 +894,25 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                             // on a temporary
                             // (`return refwrap<T>(t);` inside
                             // `std::ref`), not on a VarDecl.
-                            // Gated to single-arg shape: span /
-                            // pair / tuple have multiple viable
-                            // 2+ arg template ctors and the
-                            // first-deduction-wins picker would
-                            // route through the wrong one,
-                            // breaking aggregate-init paths
-                            // that already worked.
-                            if (!ctor && arg_irs.size() == 1) {
+                            // CB-197 widened from single-arg to
+                            // any arity: `try_instantiate_ctor_
+                            // template` itself runs partial-
+                            // ordering (Pass 2) across viable
+                            // template ctors and only commits
+                            // to a unique most-specialised match,
+                            // so the original `span` / `pair` /
+                            // `tuple` first-deduction-wins concern
+                            // doesn't apply — Pass 1 stays gated
+                            // to safe shapes, Pass 2 picks the
+                            // overload set's true winner. Without
+                            // the lift, `make_any<T>(args...)`'s
+                            // substituted body — which calls
+                            // `any(in_place_type_t<T>{}, args...)`
+                            // — landed at "call target unresolved"
+                            // because no non-template `any` ctor
+                            // matched and the 2-arg case never
+                            // tried template-ctor instantiation.
+                            if (!ctor) {
                                 ctor = try_instantiate_ctor_template(
                                     cls_type->class_def, args, n);
                             }

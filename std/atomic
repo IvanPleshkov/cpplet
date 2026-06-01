@@ -156,26 +156,35 @@ struct atomic<T*> {
     using difference_type = ptrdiff_t;
     static constexpr bool is_always_lock_free = false;
 
-    // V1 narrowed to non-volatile overloads — cpplet's class-body
-    // parser drops methods after a `volatile`-qualified deleted
-    // assignment-op declaration when subsequent members carry
-    // their own `volatile` on the function declarator. The primary
-    // `atomic<T>` works only because its overload ordering doesn't
-    // hit this regression. Adding the `volatile` pairs back is a
-    // CB-178-family follow-on.
+    // CB-194 lifted the parser silhouette that was dropping these
+    // methods on the partial spec. Volatile overloads are paired
+    // alongside the non-volatile ones to mirror the primary
+    // `atomic<T>`. `compare_exchange_*` (CB-195: `T*&` reference-
+    // to-pointer param folding) and `operator T*()` (CB-196:
+    // pointer-returning conversion operator declarator) still
+    // don't parse and ship only the non-volatile forms — adding a
+    // volatile pair to them wouldn't help until those land.
     atomic() noexcept = default;
     constexpr atomic(T* desired) noexcept : value_(desired) {}
     atomic(const atomic&) = delete;
     atomic& operator=(const atomic&) = delete;
+    atomic& operator=(const atomic&) volatile = delete;
 
-    bool is_lock_free() const noexcept { return true; }
-    void store(T* desired, memory_order = memory_order_seq_cst) noexcept { value_ = desired; }
-    T* load(memory_order = memory_order_seq_cst) const noexcept { return value_; }
+    bool is_lock_free() const noexcept          { return true; }
+    bool is_lock_free() const volatile noexcept { return true; }
+    void store(T* desired, memory_order = memory_order_seq_cst) noexcept          { value_ = desired; }
+    void store(T* desired, memory_order = memory_order_seq_cst) volatile noexcept { value_ = desired; }
+    T* load(memory_order = memory_order_seq_cst) const noexcept          { return value_; }
+    T* load(memory_order = memory_order_seq_cst) const volatile noexcept { return value_; }
     operator T*() const noexcept { return load(); }
     T* exchange(T* desired, memory_order = memory_order_seq_cst) noexcept {
         T* old = value_; value_ = desired; return old;
     }
-    T* operator=(T* desired) noexcept { store(desired); return desired; }
+    T* exchange(T* desired, memory_order = memory_order_seq_cst) volatile noexcept {
+        T* old = value_; value_ = desired; return old;
+    }
+    T* operator=(T* desired) noexcept          { store(desired); return desired; }
+    T* operator=(T* desired) volatile noexcept { store(desired); return desired; }
 
     bool compare_exchange_weak(T*& e, T* d, memory_order, memory_order) noexcept {
         if (value_ == e) { value_ = d; return true; } e = value_; return false;
@@ -190,18 +199,29 @@ struct atomic<T*> {
         if (value_ == e) { value_ = d; return true; } e = value_; return false;
     }
 
-    T* fetch_add(ptrdiff_t n, memory_order = memory_order_seq_cst) noexcept { T* old = value_; value_ = value_ + n; return old; }
-    T* fetch_sub(ptrdiff_t n, memory_order = memory_order_seq_cst) noexcept { T* old = value_; value_ = value_ - n; return old; }
-    T* operator++() noexcept { return fetch_add(1) + 1; }
-    T* operator++(int) noexcept { return fetch_add(1); }
-    T* operator--() noexcept { return fetch_sub(1) - 1; }
-    T* operator--(int) noexcept { return fetch_sub(1); }
-    T* operator+=(ptrdiff_t n) noexcept { return fetch_add(n) + n; }
-    T* operator-=(ptrdiff_t n) noexcept { return fetch_sub(n) - n; }
+    T* fetch_add(ptrdiff_t n, memory_order = memory_order_seq_cst) noexcept          { T* old = value_; value_ = value_ + n; return old; }
+    T* fetch_add(ptrdiff_t n, memory_order = memory_order_seq_cst) volatile noexcept { T* old = value_; value_ = value_ + n; return old; }
+    T* fetch_sub(ptrdiff_t n, memory_order = memory_order_seq_cst) noexcept          { T* old = value_; value_ = value_ - n; return old; }
+    T* fetch_sub(ptrdiff_t n, memory_order = memory_order_seq_cst) volatile noexcept { T* old = value_; value_ = value_ - n; return old; }
+    T* operator++() noexcept             { return fetch_add(1) + 1; }
+    T* operator++() volatile noexcept    { return fetch_add(1) + 1; }
+    T* operator++(int) noexcept          { return fetch_add(1); }
+    T* operator++(int) volatile noexcept { return fetch_add(1); }
+    T* operator--() noexcept             { return fetch_sub(1) - 1; }
+    T* operator--() volatile noexcept    { return fetch_sub(1) - 1; }
+    T* operator--(int) noexcept          { return fetch_sub(1); }
+    T* operator--(int) volatile noexcept { return fetch_sub(1); }
+    T* operator+=(ptrdiff_t n) noexcept          { return fetch_add(n) + n; }
+    T* operator+=(ptrdiff_t n) volatile noexcept { return fetch_add(n) + n; }
+    T* operator-=(ptrdiff_t n) noexcept          { return fetch_sub(n) - n; }
+    T* operator-=(ptrdiff_t n) volatile noexcept { return fetch_sub(n) - n; }
 
-    void wait(T*, memory_order = memory_order_seq_cst) const noexcept { throw 0; }
-    void notify_one() noexcept { throw 0; }
-    void notify_all() noexcept { throw 0; }
+    void wait(T*, memory_order = memory_order_seq_cst) const noexcept          { throw 0; }
+    void wait(T*, memory_order = memory_order_seq_cst) const volatile noexcept { throw 0; }
+    void notify_one() noexcept          { throw 0; }
+    void notify_one() volatile noexcept { throw 0; }
+    void notify_all() noexcept          { throw 0; }
+    void notify_all() volatile noexcept { throw 0; }
 
 private:
     T* value_ = nullptr;

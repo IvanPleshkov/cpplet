@@ -11076,22 +11076,22 @@
       (TokenKw constexpr)
       (BuiltinType void)
       (NameRef swap)
-      (ParenGroup
-        (ArgList
-          (SubscriptExpr
-            (CallExpr
-              (NameRef T)
-              (ArgList
-                (UnaryOp &
-                  (NameRef a))))
-            (NameRef N))
-          (SubscriptExpr
-            (CallExpr
-              (NameRef T)
-              (ArgList
-                (UnaryOp &
-                  (NameRef b))))
-            (NameRef N))))
+      (ParenGroup pack
+        (SubscriptExpr
+          (CallExpr
+            (NameRef T)
+            (ArgList
+              (UnaryOp &
+                (NameRef a))))
+          (NameRef N))
+        (TokenPunct ,)
+        (SubscriptExpr
+          (CallExpr
+            (NameRef T)
+            (ArgList
+              (UnaryOp &
+                (NameRef b))))
+          (NameRef N)))
       (NoexceptExpr
         (TemplateId
           (NameRef is_nothrow_swappable_v)

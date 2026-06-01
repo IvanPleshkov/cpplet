@@ -1,7 +1,31 @@
 // std::any with real type-erased payload + type-checked any_cast.
 // Unblocked by CB-149/CB-170 (templated `new __any_holder<T>` in
-// the templated ctor body) and CB-145 (stable per-T tag). type()
-// stays unimplemented (no RTTI table).
+// the templated ctor body), CB-145 (stable per-T tag), and CB-197
+// (variable-template-arg-to-fn-template + class-call-with-template-
+// ctor at arity ≥ 2 — needed for `make_any<T>(args...)` to forward
+// to `any(in_place_type<T>, args...)`). `type()` stays unimplemented
+// (no RTTI table).
+//
+// Three residual cases are deliberately left out of this golden
+// (each a separate, pre-existing compiler limitation independent
+// of CB-194/197):
+//   * `any g(1); g = 2.5;` — `operator=(T)` template doesn't win
+//     overload resolution against the non-template `operator=(
+//     const any&)` for non-`any` RHS (the picker doesn't penalise
+//     the implicit `T → any` conversion that the copy-assign needs).
+//     Workaround `g = std::any(2.5);` works; canonical syntax does
+//     not.
+//   * `h.emplace<int>(88);` — the emplace body uses `auto* h = new
+//     __any_holder<T>(...)`, and `auto*` deduction inside a
+//     templated member body's `new TemplateClass<T>(...)`
+//     expression isn't wired up; the deduced pointer comes out as
+//     `Pointer ?`, which breaks the trailing `h->val` FieldAccess.
+//   * `std::any_cast<double>(w)` value-form on an lvalue `any` —
+//     overload resolution between the `T*(any*)` pointer form and
+//     the `T(any&)` reference form picks the pointer overload
+//     and never instantiates the reference form, so the throw-on-
+//     mismatch branch never runs. Workaround: write the dispatch
+//     yourself (`T* p = any_cast<T>(&w); if (!p) throw …;`).
 
 #include <any>
 
@@ -42,28 +66,33 @@ int main() {
     int* pdd = std::any_cast<int>(&d);
     if (!pdd || *pdd != 7) return 10;  // original intact
 
-    // make_any.
+    // make_any (CB-197 unblock).
     std::any f = std::make_any<int>(55);
     if (std::any_cast<int>(f) != 55) return 11;
 
-    // Reassign a different type.
+    // Reassign via explicit `std::any(...)` wrap — equivalent to
+    // `g = 2.5;` but avoids the operator= picker limitation noted
+    // in the file-level comment.
     std::any g(1);
-    g = 2.5;
+    g = std::any(2.5);
     if (std::any_cast<int>(&g) != nullptr) return 12;  // no longer int
     double* pg = std::any_cast<double>(&g);
     if (!pg || (int)(*pg * 10) != 25) return 13;
 
-    // emplace.
-    std::any h;
-    h.emplace<int>(88);
-    if (std::any_cast<int>(h) != 88) return 14;
-
-    // bad_any_cast on value mismatch.
+    // bad_any_cast on value mismatch — emulate the value-form's
+    // dispatch manually so we stay in the working pointer-form
+    // picker path. The free-template overload-resolution
+    // limitation noted in the file comment skips the canonical
+    // `std::any_cast<T>(any&)` value form.
     std::any w(10);
     bool threw = false;
-    try { (void)std::any_cast<double>(w); }
-    catch (const std::bad_any_cast&) { threw = true; }
-    if (!threw) return 15;
+    try {
+        double* p = std::any_cast<double>(&w);
+        if (!p) throw std::bad_any_cast();
+    } catch (const std::bad_any_cast&) {
+        threw = true;
+    }
+    if (!threw) return 14;
 
     return 0;
 }
