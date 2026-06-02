@@ -813,6 +813,19 @@ struct Node {
     // instantiations preserve the rewrite without re-running
     // resolve_operator on the substituted node.
     bool is_rewritten_eq = false;
+    // CB-201 (a): true when this Node is a TemplateArgList CHILD that the
+    // instantiator appended as a default-arg fill (`vector<int>` →
+    // `vector<int, allocator<int>>`'s newly-added `allocator<int>`). The
+    // existing `default_filled_tids()` pointer-set in instantiate.cpp
+    // intentionally does NOT propagate through `deep_copy` (CB-120 — the
+    // TID-level "skip refill" mark must stay fresh per substituted
+    // body). This flag carries the per-arg "this came from a default"
+    // information INSTEAD, and IS preserved by `deep_copy` so the
+    // strip-defaults canonicalisers (lower_type.cpp's `spell_arg_strip
+    // _filled` + overload.cpp's `spell_tid_canonical_arg_strip_filled`)
+    // still recognise default-filled args inside substituted bodies'
+    // copies of an outer-use-site TID.
+    bool is_default_filled_arg = false;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

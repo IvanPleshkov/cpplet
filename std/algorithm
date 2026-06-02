@@ -2639,28 +2639,29 @@ class default_searcher {
 public:
     constexpr default_searcher(ForwardIt pat_first, ForwardIt pat_last, BinaryPredicate pred = BinaryPredicate())
         : first_(pat_first), last_(pat_last), pred_(pred) {}
-    // Spec: returns `pair<iter, iter>` from operator(). The canonical
-    // body's recursive call `searcher(first, last)` in `search()`
-    // (below) routes through callable-object dispatch (CB-135), which
-    // attempts to find the class-template instance via the receiver's
-    // type spelling. cpplet's canonical-name expansion in
-    // `materialise_pick`'s CB-135 path adds default template args
-    // (`vector<int>` → `vector<int, allocator<int>>`) while the
-    // registry keys the instance by the call-site spelling without
-    // defaults, so the spec lookup misses and the materialised
-    // operator() doesn't get its `owning_class` set. Without an
-    // owning class, IR's `find_method("operator()")` on the receiver
-    // misses, and lowering placeholders the call. Workaround: expose
-    // pattern bounds and the predicate as public members so
-    // `search()` (below) loops without going through operator(),
-    // sidestepping CB-135. Fixing this requires unifying the canonical-
-    // name expansion across `materialise_pick` and the registry.
-    // CB-135 follow-on.
-    constexpr ForwardIt pat_begin() const { return first_; }
-    constexpr ForwardIt pat_end() const { return last_; }
-    constexpr BinaryPredicate predicate() const { return pred_; }
     template<class ForwardIt2>
-    constexpr pair<ForwardIt2, ForwardIt2> operator()(ForwardIt2 first, ForwardIt2 last) const { throw 0; }
+    constexpr pair<ForwardIt2, ForwardIt2> operator()(ForwardIt2 first, ForwardIt2 last) const {
+        ForwardIt2 it = first;
+        while (it != last) {
+            ForwardIt2 a = it;
+            ForwardIt b = first_;
+            while (b != last_ && a != last && *a == *b) {
+                ++a;
+                ++b;
+            }
+            if (b == last_) {
+                pair<ForwardIt2, ForwardIt2> r;
+                r.first = it;
+                r.second = a;
+                return r;
+            }
+            ++it;
+        }
+        pair<ForwardIt2, ForwardIt2> r;
+        r.first = last;
+        r.second = last;
+        return r;
+    }
 };
 
 // Asymptotically-optimal variants don't get specialised algorithms in
@@ -2694,28 +2695,9 @@ public:
     pair<RandomIt2, RandomIt2> operator()(RandomIt2 first, RandomIt2 last) const { throw 0; }
 };
 
-// `search(first, last, searcher)` — peeks at the searcher's pattern
-// bounds via `pat_begin`/`pat_end` accessors and runs a naive scan
-// using plain `==`. Spec calls `searcher(first, last).first` but
-// `searcher`'s operator() instance doesn't get its `owning_class`
-// set in IR due to the CB-135 canonical-name-mismatch above; going
-// through accessor methods avoids the call.
 template<class ForwardIt, class Searcher>
 constexpr ForwardIt search(ForwardIt first, ForwardIt last, const Searcher& searcher) {
-    auto pat_b = searcher.pat_begin();
-    auto pat_e = searcher.pat_end();
-    ForwardIt it = first;
-    while (it != last) {
-        ForwardIt a = it;
-        auto b = pat_b;
-        while (b != pat_e && a != last && *a == *b) {
-            ++a;
-            ++b;
-        }
-        if (b == pat_e) return it;
-        ++it;
-    }
-    return last;
+    return searcher(first, last).first;
 }
 
 }  // namespace std

@@ -528,6 +528,16 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // only ever query the PARENT TemplateId, so adding leaf arg
             // nodes here is inert for them.
             default_filled_tids().insert(sub.tree.get());
+            // CB-201 (a) — also set the Node-level flag so the mark
+            // survives the deep_copy that substitute() performs when
+            // it splices an outer-use-site TID into a substituted body.
+            // The pointer-set above keys on Node address and is
+            // intentionally NOT propagated through deep_copy (CB-120 —
+            // the TID-level skip marker must stay per-Node so each
+            // substituted body's TID still goes through build_mapping
+            // to fill its OWN defaults). The flag carries the
+            // per-arg "this came from a default" signal alongside.
+            sub.tree->is_default_filled_arg = true;
             mut_args.children.push_back(std::move(sub.tree));
             // Unnamed param — nothing to bind in the
             // SubstitutionMap, but the synthesised arg still
@@ -1006,7 +1016,11 @@ NodePtr synth_template_id(const Node& template_decl,
 }  // namespace
 
 bool template_arg_is_default_filled(const Node& arg) {
-    return is_default_filled(arg);
+    // Check both the pointer-set (live AST nodes the instantiator
+    // appended directly) and the Node-level flag (CB-201 (a) —
+    // propagated through deep_copy so substituted-body copies of
+    // outer-use-site TIDs still recognise default-filled args).
+    return is_default_filled(arg) || arg.is_default_filled_arg;
 }
 
 const Instance* InstanceRegistry::find(std::string_view canonical_name) const {

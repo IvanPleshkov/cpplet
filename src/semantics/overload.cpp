@@ -32,6 +32,51 @@ namespace {
 // picker seeds those args into the candidate's mapping before
 // deduction so non-deducible NTTPs (`f<0>(x)` where `I` is a NTTP)
 // still resolve.
+bool spell_tid_canonical(const Node& n, std::string& out);
+
+// Recursive companion to `spell_tid_canonical` that strips
+// trailing args the instantiator default-filled
+// (`template_arg_is_default_filled`). Mirrors `lower_type.cpp`'s
+// CB-167 `spell_arg_strip_filled` so CB-135's receiver-type
+// lookup spells nested TemplateIds the way the registry keyed
+// them BEFORE the instantiator mutated the same TemplateId AST
+// node in place (`vector<int>` → `vector<int, allocator<int>>`
+// after vector<int>'s own instantiation appended the default).
+// Top-level TIDs keep all their args (the registry's instance
+// name records every arg the primary template's params would
+// fill, defaults included); only nested arg-position TIDs get
+// stripped. CB-135 follow-on.
+bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
+    if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
+        && n.children[0] && n.children[1]
+        && n.children[1]->kind == NodeKind::TemplateArgList) {
+        if (!spell_tid_canonical(*n.children[0], out)) return false;
+        out += '<';
+        const Node& args = *n.children[1];
+        bool first = true;
+        for (const auto& arg : args.children) {
+            if (!arg) continue;
+            if (template_arg_is_default_filled(*arg)) continue;
+            if (!first) out += ", ";
+            first = false;
+            if (!spell_tid_canonical_arg_strip_filled(*arg, out)) return false;
+        }
+        out += '>';
+        return true;
+    }
+    if (n.kind == NodeKind::QualifiedName) {
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            if (i) out += "::";
+            if (!n.children[i]
+                || !spell_tid_canonical_arg_strip_filled(*n.children[i], out)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return spell_tid_canonical(n, out);
+}
+
 // Spell a TemplateId as one canonical path component, matching what
 // the instantiator registers as the instance's Declaration name. Used
 // to let the picker walk into instance scopes via the standard
@@ -3078,9 +3123,14 @@ void resolve_callee(SymbolTable& st,
                     bool ok = true;
                     for (std::size_t i = 0; i < args.children.size(); ++i) {
                         if (i) outer_canon += ", ";
+                        // Use the strip-default variant so a nested
+                        // TID arg (`vector<int>::iterator` whose
+                        // `vector<int>` got its allocator default
+                        // filled in place) re-spells the way the
+                        // registry recorded it. CB-135 follow-on.
                         if (!args.children[i]
-                            || !spell_tid_canonical(*args.children[i],
-                                                     outer_canon)) {
+                            || !spell_tid_canonical_arg_strip_filled(
+                                    *args.children[i], outer_canon)) {
                             ok = false;
                             break;
                         }

@@ -21,8 +21,38 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** none. CB-195 / CB-196 / CB-200 transitive
-multi-T residual all resolved.
+**Currently open:** none. CB-201 resolved.
+
+**CB-201** *(default-filled args lose their mark across deep_copy)*
+**Resolved 2026-06-02** across three files:
+- [`src/parser/ast.h`](../../src/parser/ast.h) +
+  [`src/parser/ast.cpp`](../../src/parser/ast.cpp) — added a
+  Node-level `is_default_filled_arg` flag; deep_copy carries it
+  through (the existing `default_filled_tids()` pointer-set in
+  instantiate.cpp intentionally does NOT propagate per CB-120,
+  to keep the TID-level skip marker per-Node so each substituted
+  body's own default-fill still runs).
+- [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp) —
+  `build_mapping`'s default-arg append site now sets the flag on
+  the appended-arg root alongside inserting into
+  `default_filled_tids()`. `template_arg_is_default_filled` ORs
+  both signals.
+- [`src/semantics/overload.cpp`](../../src/semantics/overload.cpp) —
+  added `spell_tid_canonical_arg_strip_filled` (mirror of
+  lower_type.cpp's CB-167 helper). CB-135's receiver-type
+  spelling now strips default-filled args in nested TIDs.
+- Plus the earlier-landed CB-135 QualifiedName(ns, TID) peel
+  fix in the same file.
+
+What I initially thought was a separate (b) — aliased iterator
+types — turned out to be the same root cause: the substituted
+`searcher` param's AST was a deep_copy whose appended defaults
+lost their original mark; once the flag survives, the
+strip-defaults pass produces a registry-matching canonical.
+Goldens: [`tests/std/algorithm/search_searcher.in`](../../tests/std/algorithm/search_searcher.in)
+now runs the canonical `searcher(first, last).first` body
+through `std::search`; `default_searcher`'s
+`pat_begin`/`pat_end`/`predicate` accessors retired.
 
 **Recently resolved (this session):**
 - CB-195 (`T*&` reference-to-pointer parameter folding inside
