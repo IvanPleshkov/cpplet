@@ -166,9 +166,15 @@ public:
         r.second = true;
         return r;
     }
-    // `insert(InputIt, InputIt)` and `insert(initializer_list)` omitted
-    // — picker can't disambiguate them against the single-pair shape
-    // (CB-105 family). Users call `insert(pair)` per element.
+    template<class InputIt>
+        requires (!is_integral_v<InputIt>)
+    void insert(InputIt first, InputIt last) {
+        while (first != last) { insert(*first); ++first; }
+    }
+    void insert(initializer_list<value_type> il) {
+        const value_type* src = il.begin();
+        for (size_t i = 0, n = il.size(); i < n; ++i) insert(src[i]);
+    }
 
     pair<iterator, bool> insert_or_assign(const Key& k, T v) {
         size_t idx = _bsearch(k);

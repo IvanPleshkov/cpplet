@@ -278,14 +278,13 @@ public:
         size_ += n;
         return storage_ + idx;
     }
-    // InputIt insert: picker can't disambiguate against the count
-    // overload above (CB-105 family — requires clause not honored
-    // when overloaded against non-templated count form). Parked.
-    // Commented because once CB-194's `Type Name (` decl silhouette
-    // started parsing class-body member templates uniformly, the
-    // overload set picked this stubbed-throw template ahead of the
-    // count overload for `insert(pos, N, x)` shapes.
-    // template<class InputIt> constexpr iterator insert(const_iterator, InputIt, InputIt) { throw 0; }
+    // InputIt insert: gated with `requires (!is_integral_v<InputIt>)`
+    // so the picker filters it out for `insert(pos, N, x)` shapes
+    // (N integral routes to the count overload). CB-105's constraint-
+    // eval landing makes the requires-clause filter fire correctly.
+    template<class InputIt>
+        requires (!is_integral_v<InputIt>)
+    constexpr iterator insert(const_iterator, InputIt, InputIt) { throw 0; }
     constexpr iterator insert(const_iterator pos, initializer_list<T> il) {
         size_type idx = pos - storage_;
         size_type n = il.size();

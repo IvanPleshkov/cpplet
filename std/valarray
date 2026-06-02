@@ -126,10 +126,6 @@ public:
         return r;
     }
 
-    // Scalar `op=(const T&)` overloads omitted — coexisting with the
-    // valarray-valarray overload trips picker ambiguity on `v += x`
-    // (CB-105 family). Express scalar broadcast as
-    // `v += valarray<T>(s, v.size())`.
     valarray& operator+=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] += o._data[i]; return *this; }
     valarray& operator-=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] -= o._data[i]; return *this; }
     valarray& operator*=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] *= o._data[i]; return *this; }
@@ -137,6 +133,13 @@ public:
     valarray& operator%=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] %= o._data[i]; return *this; }
     valarray& operator&=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] &= o._data[i]; return *this; }
     valarray& operator|=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] |= o._data[i]; return *this; }
+    valarray& operator+=(const T& s) { for (size_t i = 0; i < _size; ++i) _data[i] += s; return *this; }
+    valarray& operator-=(const T& s) { for (size_t i = 0; i < _size; ++i) _data[i] -= s; return *this; }
+    valarray& operator*=(const T& s) { for (size_t i = 0; i < _size; ++i) _data[i] *= s; return *this; }
+    valarray& operator/=(const T& s) { for (size_t i = 0; i < _size; ++i) _data[i] /= s; return *this; }
+    valarray& operator%=(const T& s) { for (size_t i = 0; i < _size; ++i) _data[i] %= s; return *this; }
+    valarray& operator&=(const T& s) { for (size_t i = 0; i < _size; ++i) _data[i] &= s; return *this; }
+    valarray& operator|=(const T& s) { for (size_t i = 0; i < _size; ++i) _data[i] |= s; return *this; }
     valarray& operator^=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] ^= o._data[i]; return *this; }
     valarray& operator<<=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] <<= o._data[i]; return *this; }
     valarray& operator>>=(const valarray& o) { for (size_t i = 0; i < _size; ++i) _data[i] >>= o._data[i]; return *this; }
