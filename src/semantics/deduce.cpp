@@ -443,8 +443,19 @@ NodePtr infer_type(const Node& expr,
         case NodeKind::StringLit: {
             // `"..."` → `const char*`. Synthesise the type so the
             // overload picker can match against
-            // `operator<<(Ostream&, const char*)` etc.
-            auto inner = make_builtin(KeywordId::Char, expr);
+            // `operator<<(Ostream&, const char*)` etc. The literal's
+            // encoding prefix (carried as `keyword_id` per the
+            // string-literal rule) determines the element type:
+            // `L"…"` → `const wchar_t*`, `u"…"` → `const char16_t*`,
+            // `U"…"` → `const char32_t*`, `u8"…"` → `const char8_t*`.
+            KeywordId elem_kw = expr.keyword_id;
+            if (elem_kw != KeywordId::WCharT
+                && elem_kw != KeywordId::Char8T
+                && elem_kw != KeywordId::Char16T
+                && elem_kw != KeywordId::Char32T) {
+                elem_kw = KeywordId::Char;
+            }
+            auto inner = make_builtin(elem_kw, expr);
             auto cv = std::make_unique<Node>();
             cv->kind = NodeKind::QualifiedType;
             cv->keyword_id = KeywordId::Const;

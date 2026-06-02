@@ -278,10 +278,8 @@ public:
         size_ += n;
         return storage_ + idx;
     }
-    // InputIt insert: gated with `requires (!is_integral_v<InputIt>)`
-    // so the picker filters it out for `insert(pos, N, x)` shapes
-    // (N integral routes to the count overload). CB-105's constraint-
-    // eval landing makes the requires-clause filter fire correctly.
+    // SFINAE-disabled when InputIt is integral so `insert(pos, N, x)`
+    // routes to the count overload above (LWG 2189 / 2945).
     template<class InputIt>
         requires (!is_integral_v<InputIt>)
     constexpr iterator insert(const_iterator, InputIt, InputIt) { throw 0; }
@@ -296,9 +294,7 @@ public:
         size_ += n;
         return storage_ + idx;
     }
-    // Takes `iterator` instead of `const_iterator` per CB-165 —
-    // the picker can't find the method through `const T*` pos.
-    template<class R> constexpr iterator insert_range(iterator pos, R&& rg) {
+    template<class R> constexpr iterator insert_range(const_iterator pos, R&& rg) {
         size_type idx = pos - storage_;
         size_type before = size_;
         for (auto it = rg.begin(); it != rg.end(); ++it) push_back(*it);

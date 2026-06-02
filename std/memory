@@ -642,11 +642,7 @@ void make_unique(Args&&...) = delete;
 template<class T>
     requires (!is_array_v<T>)
 unique_ptr<T> make_unique_for_overwrite() {
-    // `new T()` in template body trips an "unsupported expression
-    // kind" (sub-case of CB-136 for non-placement zero-arg new).
-    // Workaround: default-construct on the stack then heap-copy.
-    T tmp = T();
-    unique_ptr<T> r(new T(tmp));
+    unique_ptr<T> r(new T());
     return r;
 }
 template<class T>

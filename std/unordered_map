@@ -199,11 +199,12 @@ public:
         return n->value;
     }
 
-    // Two-arg `emplace(Key, T)` covers the common in-place insert
-    // shape. Picker can't disambiguate `insert(Key, T)` against
-    // `template<InputIt> insert(It, It)` (a known CB-105-class issue)
-    // so the standard `insert(pair)` / `emplace(K, T)` split is the
-    // way in.
+    // Spec: `template<class... Args> emplace(Args&&...)`. The variadic
+    // shape requires reference-collapse in pack expansion which cpplet
+    // pack lowering doesn't handle yet — forwarding `Args&&...` to
+    // `pair<K,T>` ctor mis-deduces lvalues as rvalues and the source
+    // shared_ptr moves into pair instead of copying. Workaround: fixed
+    // 2-arg form covers the `(K, T)` shape. CB-FWD (new).
     pair<iterator, bool> emplace(Key k, T v) {
         _ensure();
         size_t bi = _hash(k) % _bcap;
@@ -235,7 +236,9 @@ public:
     pair<iterator, bool> insert(pair<Key, T> p) {
         return emplace(p.first, p.second);
     }
-    template<class InputIt> void insert(InputIt first, InputIt last) {
+    template<class InputIt>
+        requires (!is_integral_v<InputIt>)
+    void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }
 
