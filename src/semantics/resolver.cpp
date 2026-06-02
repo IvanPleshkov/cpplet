@@ -645,6 +645,19 @@ void mark_dependent_names_with_instances(SymbolTable& st, Node& root,
     for (std::size_t i = 0; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];
         if (!inst || inst->pruned || !inst->tree) continue;
-        mark_walk(st, *inst->tree, &st.root(), NodeKind::Root, 0);
+        // For a function-template instance whose decl was registered
+        // inside a class scope (member-template-of-class-template
+        // instance), start the walk at that class scope so unqualified
+        // field references (`first_`) in the substituted body re-resolve
+        // to the class instance's field rather than failing through
+        // root scope. Without this, member templates of class templates
+        // lose their class context for field lookup once substitute
+        // drops the primary's Variable pins per CB-75. CB-135 follow-on.
+        Scope* start = &st.root();
+        if (inst->decl && inst->decl->owning_scope
+            && inst->decl->owning_scope->kind == ScopeKind::Class) {
+            start = inst->decl->owning_scope;
+        }
+        mark_walk(st, *inst->tree, start, NodeKind::Root, 0);
     }
 }

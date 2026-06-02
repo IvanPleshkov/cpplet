@@ -2639,19 +2639,23 @@ class default_searcher {
 public:
     constexpr default_searcher(ForwardIt pat_first, ForwardIt pat_last, BinaryPredicate pred = BinaryPredicate())
         : first_(pat_first), last_(pat_last), pred_(pred) {}
-    // Spec: returns `pair<iter, iter>` from operator(). Inside a
-    // member-template-of-class-template instance, unqualified field
-    // lookup for `first_` / `last_` resolves to the primary's
-    // dependent Variable Declaration; the resolver pins it in the
-    // primary body, but substitute drops Variable pins per CB-75 to
-    // force per-instance re-resolution. The post-instantiate
-    // mark_walk on the function-template instance walks the
-    // operator()<G> instance tree against root scope (the class
-    // instance's scope isn't reached via scope_for on the function
-    // instance's nodes), so `first_` doesn't re-bind to the class
-    // instance's field. Workaround: expose pat_begin/pat_end/predicate
-    // accessors so `search()` (below) loops without going through
-    // operator(). CB-135 follow-on.
+    // Spec: returns `pair<iter, iter>` from operator(). The canonical
+    // body's recursive call `searcher(first, last)` in `search()`
+    // (below) routes through callable-object dispatch (CB-135), which
+    // attempts to find the class-template instance via the receiver's
+    // type spelling. cpplet's canonical-name expansion in
+    // `materialise_pick`'s CB-135 path adds default template args
+    // (`vector<int>` → `vector<int, allocator<int>>`) while the
+    // registry keys the instance by the call-site spelling without
+    // defaults, so the spec lookup misses and the materialised
+    // operator() doesn't get its `owning_class` set. Without an
+    // owning class, IR's `find_method("operator()")` on the receiver
+    // misses, and lowering placeholders the call. Workaround: expose
+    // pattern bounds and the predicate as public members so
+    // `search()` (below) loops without going through operator(),
+    // sidestepping CB-135. Fixing this requires unifying the canonical-
+    // name expansion across `materialise_pick` and the registry.
+    // CB-135 follow-on.
     constexpr ForwardIt pat_begin() const { return first_; }
     constexpr ForwardIt pat_end() const { return last_; }
     constexpr BinaryPredicate predicate() const { return pred_; }
@@ -2692,10 +2696,10 @@ public:
 
 // `search(first, last, searcher)` — peeks at the searcher's pattern
 // bounds via `pat_begin`/`pat_end` accessors and runs a naive scan
-// using plain `==`. Spec calls `searcher(first, last).first` but the
-// searcher's operator() body trips on unqualified-field lookup inside
-// member-template-of-class-template instances (CB-135 follow-on);
-// going through accessor methods avoids the issue.
+// using plain `==`. Spec calls `searcher(first, last).first` but
+// `searcher`'s operator() instance doesn't get its `owning_class`
+// set in IR due to the CB-135 canonical-name-mismatch above; going
+// through accessor methods avoids the call.
 template<class ForwardIt, class Searcher>
 constexpr ForwardIt search(ForwardIt first, ForwardIt last, const Searcher& searcher) {
     auto pat_b = searcher.pat_begin();

@@ -3042,6 +3042,15 @@ void resolve_callee(SymbolTable& st,
                    && !rt->children.empty()) {
                 rt = rt->children[0].get();
             }
+            // For `std::Cls<...>`, the type slot is a `QualifiedName`
+            // wrapping the TemplateId at its leaf. Peel to the leaf so
+            // the canonical lookup hits the registry the same way as
+            // the unqualified `Cls<...>` spelling. CB-135 follow-on.
+            if (rt && rt->kind == NodeKind::QualifiedName
+                && !rt->children.empty() && rt->children.back()
+                && rt->children.back()->kind == NodeKind::TemplateId) {
+                rt = rt->children.back().get();
+            }
             if (!rt || rt->kind != NodeKind::TemplateId) continue;
             // Build the canonical from the bare class name (strip
             // any namespace prefix on the TemplateId head) — the
