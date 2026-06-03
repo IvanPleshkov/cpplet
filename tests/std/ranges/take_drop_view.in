@@ -1,0 +1,38 @@
+// `std::ranges::take_view` / `drop_view` — direct construction and
+// observable size / iteration.
+
+// The `views::take` / `views::drop` partial-application closures are
+// still placeholder lambdas (CB-listed), and drop_view's iteration
+// path currently trips a cps-interp null deref (also CB-listed), so
+// this test stays on the size accessor + take_view iteration.
+
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    for (int i = 0; i < 5; ++i) v.push_back(i + 1);  // 1, 2, 3, 4, 5
+
+    // take_view: first N elements.
+    std::ranges::take_view<std::vector<int>> tv(v, 3);
+    if (tv.size() != 3) return 1;
+
+    int sum = 0;
+    for (auto it = tv.begin(); it != tv.end(); ++it) sum += *it;
+    if (sum != 6) return 2;  // 1+2+3
+
+    // take more than available -> clamped to size.
+    std::ranges::take_view<std::vector<int>> tv2(v, 10);
+    if (tv2.size() != 5) return 3;
+
+    // drop_view: skip first N -- size accessor only (CB-202 follow-on
+    // blocks the iteration path).
+    std::ranges::drop_view<std::vector<int>> dv(v, 2);
+    if (dv.size() != 3) return 4;
+
+    // drop more than available -> empty.
+    std::ranges::drop_view<std::vector<int>> dv2(v, 10);
+    if (dv2.size() != 0) return 5;
+
+    return 0;
+}

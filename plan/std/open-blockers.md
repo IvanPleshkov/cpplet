@@ -21,7 +21,42 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** none. CB-201 resolved.
+**Currently open:** CB-202 (multiple manifestations of in-namespace
+name-lookup leaking Placeholder/uninitialised references).
+
+**CB-202** *(in-namespace name lookup leaks Placeholder /
+uninitialised reference)*. Inside a class member function whose
+enclosing class lives in `std::ranges`, several otherwise-legal
+forms fail at interpretation time:
+
+1. Calling a `std::ranges` CPO via the partially-qualified
+   `ranges::begin(base_)` form — the interpreter trips on
+   `cpplet: cps-interp: use of uninitialised reference`. Writing
+   `std::ranges::begin(base_)` (fully qualified) or
+   `base_.begin()` (member call) works. The `inline namespace
+   __ranges_acc` likely participates in the failed lookup since
+   the CPO instances live there, not directly in `std::ranges`.
+2. A cast `(range_difference_t<V>)expr` in a method body becomes
+   a Placeholder ("statement / expression kind not yet supported:
+   Placeholder"). The alias still resolves at field-declaration
+   sites (e.g. `range_difference_t<V> count_`), so the workaround
+   is to bind the value to a fresh local of that alias type
+   (`range_difference_t<V> s = std::ranges::size(base_);`) and
+   compare without an explicit in-line cast. `(ptrdiff_t)` /
+   `(std::ptrdiff_t)` / `(::std::ptrdiff_t)` casts hit the same
+   Placeholder; `(int)` / `(long)` (true primitives, not
+   typedefs) do not.
+3. The drop_view iteration path (range-for or hand-written
+   `it != dv.end(); ++it`) currently dereferences a null pointer.
+   `dv.size()` and `dv.end() - dv.begin()` both work; only the
+   full iteration trips. Likely the same root cause — the cps-
+   interp path through `iterator_t<V>` / `sentinel_t<V>` resolved
+   from inside `std::ranges` ends up dropping a slot pointer.
+
+Repros: `/tmp/tv32.cpp` (CPO form), `/tmp/td19.cpp` (cast form),
+`/tmp/dr4.cpp` (drop_view iteration). Workaround in `std/ranges`:
+fully-qualify `std::ranges::...` for CPOs, bind cast results to
+locals, and avoid drop_view iteration in tests for now.
 
 **CB-201** *(default-filled args lose their mark across deep_copy)*
 **Resolved 2026-06-02** across three files:

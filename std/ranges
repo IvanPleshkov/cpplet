@@ -84,7 +84,7 @@ struct __end_fn {
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/cbegin
-// Spec: returns ranges::begin(possibly-const(t)). cpplet uses member
+// Spec: returns std::ranges::begin(possibly-const(t)). cpplet uses member
 // `.cbegin()` when present, else falls through to begin on a const
 // view.
 struct __cbegin_fn {
@@ -160,7 +160,7 @@ struct __size_fn {
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/ssize
-// Spec: signed equivalent of ranges::size(t). cpplet maps size_t to
+// Spec: signed equivalent of std::ranges::size(t). cpplet maps size_t to
 // 64-bit unsigned and ptrdiff_t to 64-bit signed; cast through it.
 struct __ssize_fn {
     template<class T>
@@ -215,12 +215,12 @@ inline constexpr __cdata_fn cdata{};
 }
 
 // https://en.cppreference.com/w/cpp/ranges/iterator_t
-template<class T> using iterator_t = decltype(ranges::begin(declval<T&>()));
-template<class T> using sentinel_t = decltype(ranges::end(declval<T&>()));
-template<class T> using const_iterator_t = decltype(ranges::cbegin(declval<T&>()));
-template<class T> using const_sentinel_t = decltype(ranges::cend(declval<T&>()));
+template<class T> using iterator_t = decltype(std::ranges::begin(declval<T&>()));
+template<class T> using sentinel_t = decltype(std::ranges::end(declval<T&>()));
+template<class T> using const_iterator_t = decltype(std::ranges::cbegin(declval<T&>()));
+template<class T> using const_sentinel_t = decltype(std::ranges::cend(declval<T&>()));
 template<class T> using range_difference_t = iter_difference_t<iterator_t<T>>;
-template<class T> using range_size_t = decltype(ranges::size(declval<T&>()));
+template<class T> using range_size_t = decltype(std::ranges::size(declval<T&>()));
 template<class T> using range_value_t = iter_value_t<iterator_t<T>>;
 template<class T> using range_reference_t = iter_reference_t<iterator_t<T>>;
 template<class T> using range_const_reference_t = iter_const_reference_t<iterator_t<T>>;
@@ -229,7 +229,7 @@ template<class T> using range_common_reference_t = iter_common_reference_t<itera
 
 // https://en.cppreference.com/w/cpp/ranges/range
 template<class T>
-concept range = requires(T& t) { ranges::begin(t); ranges::end(t); };
+concept range = requires(T& t) { std::ranges::begin(t); std::ranges::end(t); };
 
 // https://en.cppreference.com/w/cpp/ranges/borrowed_range
 template<class T>
@@ -237,7 +237,7 @@ concept borrowed_range = range<T> && (is_lvalue_reference_v<T> || enable_borrowe
 
 // https://en.cppreference.com/w/cpp/ranges/sized_range
 template<class T>
-concept sized_range = range<T> && requires(T& t) { ranges::size(t); };
+concept sized_range = range<T> && requires(T& t) { std::ranges::size(t); };
 
 // https://en.cppreference.com/w/cpp/ranges/output_range
 template<class T>
@@ -303,11 +303,11 @@ class view_interface {
     constexpr const D& __derived() const noexcept { return static_cast<const D&>(*this); }
 public:
     constexpr bool empty()
-        requires requires(D& d) { ranges::begin(d) == ranges::end(d); }
-    { return ranges::begin(__derived()) == ranges::end(__derived()); }
+        requires requires(D& d) { std::ranges::begin(d) == std::ranges::end(d); }
+    { return std::ranges::begin(__derived()) == std::ranges::end(__derived()); }
     constexpr bool empty() const
-        requires requires(const D& d) { ranges::begin(d) == ranges::end(d); }
-    { return ranges::begin(__derived()) == ranges::end(__derived()); }
+        requires requires(const D& d) { std::ranges::begin(d) == std::ranges::end(d); }
+    { return std::ranges::begin(__derived()) == std::ranges::end(__derived()); }
     constexpr explicit operator bool()
         requires requires { empty(); }
     { return !empty(); }
@@ -315,37 +315,37 @@ public:
         requires requires { empty(); }
     { return !empty(); }
     constexpr auto data()
-        requires requires(D& d) { ranges::begin(d); }
-    { return ranges::begin(__derived()); }
+        requires requires(D& d) { std::ranges::begin(d); }
+    { return std::ranges::begin(__derived()); }
     constexpr auto data() const
-        requires requires(const D& d) { ranges::begin(d); }
-    { return ranges::begin(__derived()); }
+        requires requires(const D& d) { std::ranges::begin(d); }
+    { return std::ranges::begin(__derived()); }
     constexpr auto size()
-        requires requires(D& d) { ranges::end(d) - ranges::begin(d); }
-    { return ranges::end(__derived()) - ranges::begin(__derived()); }
+        requires requires(D& d) { std::ranges::end(d) - std::ranges::begin(d); }
+    { return std::ranges::end(__derived()) - std::ranges::begin(__derived()); }
     constexpr auto size() const
-        requires requires(const D& d) { ranges::end(d) - ranges::begin(d); }
-    { return ranges::end(__derived()) - ranges::begin(__derived()); }
+        requires requires(const D& d) { std::ranges::end(d) - std::ranges::begin(d); }
+    { return std::ranges::end(__derived()) - std::ranges::begin(__derived()); }
     constexpr auto& front()
-        requires requires(D& d) { *ranges::begin(d); }
-    { return *ranges::begin(__derived()); }
+        requires requires(D& d) { *std::ranges::begin(d); }
+    { return *std::ranges::begin(__derived()); }
     constexpr auto& front() const
-        requires requires(const D& d) { *ranges::begin(d); }
-    { return *ranges::begin(__derived()); }
+        requires requires(const D& d) { *std::ranges::begin(d); }
+    { return *std::ranges::begin(__derived()); }
     constexpr auto& back()
-        requires requires(D& d) { *(ranges::end(d) - 1); }
-    { return *(ranges::end(__derived()) - 1); }
+        requires requires(D& d) { *(std::ranges::end(d) - 1); }
+    { return *(std::ranges::end(__derived()) - 1); }
     constexpr auto& back() const
-        requires requires(const D& d) { *(ranges::end(d) - 1); }
-    { return *(ranges::end(__derived()) - 1); }
+        requires requires(const D& d) { *(std::ranges::end(d) - 1); }
+    { return *(std::ranges::end(__derived()) - 1); }
     template<class T>
     constexpr auto& operator[](T&& t)
-        requires requires(D& d) { ranges::begin(d)[t]; }
-    { return ranges::begin(__derived())[t]; }
+        requires requires(D& d) { std::ranges::begin(d)[t]; }
+    { return std::ranges::begin(__derived())[t]; }
     template<class T>
     constexpr auto& operator[](T&& t) const
-        requires requires(const D& d) { ranges::begin(d)[t]; }
-    { return ranges::begin(__derived())[t]; }
+        requires requires(const D& d) { std::ranges::begin(d)[t]; }
+    { return std::ranges::begin(__derived())[t]; }
 };
 
 // https://en.cppreference.com/w/cpp/ranges/subrange
@@ -358,7 +358,7 @@ class subrange : public view_interface<subrange<I, S, K>> {
 public:
     constexpr subrange() = default;
     constexpr subrange(I i, S s) : begin_(i), end_(s) {}
-    template<class R> constexpr subrange(R&& r) : begin_(ranges::begin(r)), end_(ranges::end(r)) {}
+    template<class R> constexpr subrange(R&& r) : begin_(std::ranges::begin(r)), end_(std::ranges::end(r)) {}
     constexpr I begin() const { return begin_; }
     constexpr S end() const { return end_; }
     constexpr bool empty() const { return begin_ == end_; }
@@ -523,12 +523,12 @@ public:
         constexpr explicit NAME(V v) : base_(static_cast<V&&>(v)) {} \
         constexpr V base() const& { return base_; } \
         constexpr V base() && { return static_cast<V&&>(base_); } \
-        constexpr auto begin() { return iterator(ranges::begin(base_)); } \
-        constexpr auto begin() const { return iterator(ranges::begin(base_)); } \
-        constexpr auto end() { return sentinel(ranges::end(base_)); } \
-        constexpr auto end() const { return sentinel(ranges::end(base_)); } \
-        constexpr auto size() requires sized_range<V> { return ranges::size(base_); } \
-        constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); } \
+        constexpr auto begin() { return iterator(std::ranges::begin(base_)); } \
+        constexpr auto begin() const { return iterator(std::ranges::begin(base_)); } \
+        constexpr auto end() { return sentinel(std::ranges::end(base_)); } \
+        constexpr auto end() const { return sentinel(std::ranges::end(base_)); } \
+        constexpr auto size() requires sized_range<V> { return std::ranges::size(base_); } \
+        constexpr auto size() const requires sized_range<const V> { return std::ranges::size(base_); } \
     private: \
         V base_{}
 
@@ -541,13 +541,13 @@ public:
         requires (different_from<T, ref_view>)
     constexpr ref_view(T&& t) : r_(__builtin_addressof(static_cast<R&>(t))) {}
     constexpr R& base() const { return *r_; }
-    constexpr iterator_t<R> begin() const { return ranges::begin(*r_); }
-    constexpr sentinel_t<R> end() const { return ranges::end(*r_); }
-    constexpr bool empty() const requires requires { ranges::empty(*r_); } {
-        return ranges::empty(*r_);
+    constexpr iterator_t<R> begin() const { return std::ranges::begin(*r_); }
+    constexpr sentinel_t<R> end() const { return std::ranges::end(*r_); }
+    constexpr bool empty() const requires requires { std::ranges::empty(*r_); } {
+        return std::ranges::empty(*r_);
     }
-    constexpr auto size() const requires sized_range<R> { return ranges::size(*r_); }
-    constexpr auto data() const requires contiguous_range<R> { return ranges::data(*r_); }
+    constexpr auto size() const requires sized_range<R> { return std::ranges::size(*r_); }
+    constexpr auto data() const requires contiguous_range<R> { return std::ranges::data(*r_); }
 };
 template<class R> ref_view(R&) -> ref_view<R>;
 
@@ -564,16 +564,16 @@ public:
     constexpr const R& base() const& noexcept { return r_; }
     constexpr R&& base() && noexcept { return static_cast<R&&>(r_); }
     constexpr const R&& base() const&& noexcept { return static_cast<const R&&>(r_); }
-    constexpr iterator_t<R> begin() { return ranges::begin(r_); }
-    constexpr sentinel_t<R> end() { return ranges::end(r_); }
-    constexpr iterator_t<const R> begin() const requires range<const R> { return ranges::begin(r_); }
-    constexpr sentinel_t<const R> end() const requires range<const R> { return ranges::end(r_); }
-    constexpr bool empty() requires requires { ranges::empty(r_); } { return ranges::empty(r_); }
-    constexpr bool empty() const requires requires { ranges::empty(r_); } { return ranges::empty(r_); }
-    constexpr auto size() requires sized_range<R> { return ranges::size(r_); }
-    constexpr auto size() const requires sized_range<const R> { return ranges::size(r_); }
-    constexpr auto data() requires contiguous_range<R> { return ranges::data(r_); }
-    constexpr auto data() const requires contiguous_range<const R> { return ranges::data(r_); }
+    constexpr iterator_t<R> begin() { return std::ranges::begin(r_); }
+    constexpr sentinel_t<R> end() { return std::ranges::end(r_); }
+    constexpr iterator_t<const R> begin() const requires range<const R> { return std::ranges::begin(r_); }
+    constexpr sentinel_t<const R> end() const requires range<const R> { return std::ranges::end(r_); }
+    constexpr bool empty() requires requires { std::ranges::empty(r_); } { return std::ranges::empty(r_); }
+    constexpr bool empty() const requires requires { std::ranges::empty(r_); } { return std::ranges::empty(r_); }
+    constexpr auto size() requires sized_range<R> { return std::ranges::size(r_); }
+    constexpr auto size() const requires sized_range<const R> { return std::ranges::size(r_); }
+    constexpr auto data() requires contiguous_range<R> { return std::ranges::data(r_); }
+    constexpr auto data() const requires contiguous_range<const R> { return std::ranges::data(r_); }
 };
 
 // https://en.cppreference.com/w/cpp/ranges/common_view
@@ -590,12 +590,12 @@ public:
     // simplified shape returns the underlying iterator directly —
     // when iterator and sentinel are already the same type (the
     // common case for vector/array/etc.), no wrapper is needed.
-    constexpr auto begin() { return ranges::begin(base_); }
-    constexpr auto begin() const { return ranges::begin(base_); }
-    constexpr auto end() { return ranges::end(base_); }
-    constexpr auto end() const { return ranges::end(base_); }
-    constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
-    constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
+    constexpr auto begin() { return std::ranges::begin(base_); }
+    constexpr auto begin() const { return std::ranges::begin(base_); }
+    constexpr auto end() { return std::ranges::end(base_); }
+    constexpr auto end() const { return std::ranges::end(base_); }
+    constexpr auto size() requires sized_range<V> { return std::ranges::size(base_); }
+    constexpr auto size() const requires sized_range<const V> { return std::ranges::size(base_); }
 };
 
 // https://en.cppreference.com/w/cpp/ranges/reverse_view
@@ -612,13 +612,13 @@ public:
     // bidirectional. reverse_iterator wraps an iterator pointing at
     // the element AFTER the one it logically refers to.
     constexpr reverse_iterator<iterator_t<V>> begin() {
-        return reverse_iterator<iterator_t<V>>(ranges::end(base_));
+        return reverse_iterator<iterator_t<V>>(std::ranges::end(base_));
     }
     constexpr reverse_iterator<iterator_t<V>> end() {
-        return reverse_iterator<iterator_t<V>>(ranges::begin(base_));
+        return reverse_iterator<iterator_t<V>>(std::ranges::begin(base_));
     }
-    constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
-    constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
+    constexpr auto size() requires sized_range<V> { return std::ranges::size(base_); }
+    constexpr auto size() const requires sized_range<const V> { return std::ranges::size(base_); }
 };
 
 // https://en.cppreference.com/w/cpp/ranges/filter_view
@@ -643,7 +643,7 @@ public:
         constexpr range_reference_t<V> operator*() const { return *current_; }
         constexpr iterator_t<V> operator->() const { return current_; }
         constexpr iterator& operator++() {
-            auto e = ranges::end(parent_->base_);
+            auto e = std::ranges::end(parent_->base_);
             ++current_;
             while (current_ != e && !parent_->pred_(*current_)) ++current_;
             return *this;
@@ -659,7 +659,7 @@ public:
         sentinel_t<V> end_;
     public:
         sentinel() = default;
-        constexpr explicit sentinel(filter_view& parent) : end_(ranges::end(parent.base_)) {}
+        constexpr explicit sentinel(filter_view& parent) : end_(std::ranges::end(parent.base_)) {}
         constexpr sentinel_t<V> base() const { return end_; }
         friend constexpr bool operator==(const iterator& x, const sentinel& y) {
             return x.base() == y.end_;
@@ -671,8 +671,8 @@ public:
     constexpr V base() && { return static_cast<V&&>(base_); }
     constexpr const Pred& pred() const { return pred_; }
     constexpr iterator begin() {
-        auto it = ranges::begin(base_);
-        auto e = ranges::end(base_);
+        auto it = std::ranges::begin(base_);
+        auto e = std::ranges::end(base_);
         while (it != e && !pred_(*it)) ++it;
         return iterator(*this, it);
     }
@@ -714,12 +714,12 @@ public:
     constexpr transform_view(V v, F f) : base_(static_cast<V&&>(v)), fun_(static_cast<F&&>(f)) {}
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr iterator begin() { return iterator(*this, ranges::begin(base_)); }
-    constexpr const_iterator begin() const { return const_iterator(*this, ranges::begin(base_)); }
-    constexpr iterator end() { return iterator(*this, ranges::end(base_)); }
-    constexpr const_iterator end() const { return const_iterator(*this, ranges::end(base_)); }
-    constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
-    constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
+    constexpr iterator begin() { return iterator(*this, std::ranges::begin(base_)); }
+    constexpr const_iterator begin() const { return const_iterator(*this, std::ranges::begin(base_)); }
+    constexpr iterator end() { return iterator(*this, std::ranges::end(base_)); }
+    constexpr const_iterator end() const { return const_iterator(*this, std::ranges::end(base_)); }
+    constexpr auto size() requires sized_range<V> { return std::ranges::size(base_); }
+    constexpr auto size() const requires sized_range<const V> { return std::ranges::size(base_); }
 };
 
 // https://en.cppreference.com/w/cpp/ranges/take_view
@@ -745,28 +745,38 @@ public:
     constexpr V base() && { return static_cast<V&&>(base_); }
     // Simplified begin/end: for sized random-access ranges (the only
     // shape cpplet currently exercises) we can return iterator
-    // bounds directly without a counted_iterator wrapper.
-    constexpr auto begin() { return ranges::begin(base_); }
-    constexpr auto begin() const { return ranges::begin(base_); }
+    // bounds directly without a counted_iterator wrapper. CB-202:
+    // call CPOs via the fully-qualified `std::ranges::...` form
+    // since the partial-qualifier `ranges::...` lookup from a class
+    // body inside `std::ranges` triggers an interpreter
+    // uninitialised-reference fault.
+    constexpr auto begin() { return std::ranges::begin(base_); }
+    constexpr auto begin() const { return std::ranges::begin(base_); }
     constexpr auto end() {
-        auto b = ranges::begin(base_);
-        auto e = ranges::end(base_);
+        auto b = std::ranges::begin(base_);
+        auto e = std::ranges::end(base_);
         auto avail = e - b;
         return b + (count_ < avail ? count_ : avail);
     }
     constexpr auto end() const {
-        auto b = ranges::begin(base_);
-        auto e = ranges::end(base_);
+        auto b = std::ranges::begin(base_);
+        auto e = std::ranges::end(base_);
         auto avail = e - b;
         return b + (count_ < avail ? count_ : avail);
     }
+    // CB-202: writing the cast as `(range_difference_t<V>)` from
+    // inside a member function whose enclosing class lives in
+    // `std::ranges` triggers a Placeholder during interpretation
+    // (the alias resolves at field-declaration sites but not inside
+    // a cast expression in a method body). Bind the size to a fresh
+    // local of the count_ type and compare without an explicit cast.
     constexpr auto size() requires sized_range<V> {
-        auto s = ranges::size(base_);
-        return count_ < (range_difference_t<V>)s ? (range_difference_t<V>)count_ : (range_difference_t<V>)s;
+        range_difference_t<V> s = std::ranges::size(base_);
+        return count_ < s ? count_ : s;
     }
     constexpr auto size() const requires sized_range<const V> {
-        auto s = ranges::size(base_);
-        return count_ < (range_difference_t<V>)s ? (range_difference_t<V>)count_ : (range_difference_t<V>)s;
+        range_difference_t<V> s = std::ranges::size(base_);
+        return count_ < s ? count_ : s;
     }
 };
 
@@ -795,10 +805,10 @@ public:
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
     constexpr const Pred& pred() const { return pred_; }
-    constexpr auto begin() { return ranges::begin(base_); }
-    constexpr auto begin() const { return ranges::begin(base_); }
-    constexpr auto end() { return sentinel<false>(ranges::end(base_), __builtin_addressof(pred_)); }
-    constexpr auto end() const { return sentinel<true>(ranges::end(base_), __builtin_addressof(pred_)); }
+    constexpr auto begin() { return std::ranges::begin(base_); }
+    constexpr auto begin() const { return std::ranges::begin(base_); }
+    constexpr auto end() { return sentinel<false>(std::ranges::end(base_), __builtin_addressof(pred_)); }
+    constexpr auto end() const { return sentinel<true>(std::ranges::end(base_), __builtin_addressof(pred_)); }
 };
 
 // https://en.cppreference.com/w/cpp/ranges/drop_view
@@ -812,26 +822,31 @@ public:
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
     constexpr iterator_t<V> begin() {
-        auto b = ranges::begin(base_);
-        auto e = ranges::end(base_);
+        auto b = std::ranges::begin(base_);
+        auto e = std::ranges::end(base_);
         auto avail = e - b;
         return b + (count_ < avail ? count_ : avail);
     }
     constexpr iterator_t<const V> begin() const {
-        auto b = ranges::begin(base_);
-        auto e = ranges::end(base_);
+        auto b = std::ranges::begin(base_);
+        auto e = std::ranges::end(base_);
         auto avail = e - b;
         return b + (count_ < avail ? count_ : avail);
     }
-    constexpr sentinel_t<V> end() { return ranges::end(base_); }
-    constexpr sentinel_t<const V> end() const { return ranges::end(base_); }
+    constexpr sentinel_t<V> end() { return std::ranges::end(base_); }
+    constexpr sentinel_t<const V> end() const { return std::ranges::end(base_); }
+    // CB-202: see take_view::size — `(range_difference_t<V>)` cast
+    // in a method body inside `std::ranges` becomes a Placeholder.
+    // Bind to a fresh local of the count_ type instead.
     constexpr auto size() requires sized_range<V> {
-        auto s = (range_difference_t<V>)ranges::size(base_);
-        return (range_difference_t<V>)(count_ < s ? s - count_ : 0);
+        range_difference_t<V> s = std::ranges::size(base_);
+        range_difference_t<V> zero = 0;
+        return count_ < s ? s - count_ : zero;
     }
     constexpr auto size() const requires sized_range<const V> {
-        auto s = (range_difference_t<V>)ranges::size(base_);
-        return (range_difference_t<V>)(count_ < s ? s - count_ : 0);
+        range_difference_t<V> s = std::ranges::size(base_);
+        range_difference_t<V> zero = 0;
+        return count_ < s ? s - count_ : zero;
     }
 };
 
@@ -847,19 +862,19 @@ public:
     constexpr V base() && { return static_cast<V&&>(base_); }
     constexpr const Pred& pred() const { return pred_; }
     constexpr iterator_t<V> begin() {
-        auto it = ranges::begin(base_);
-        auto e = ranges::end(base_);
+        auto it = std::ranges::begin(base_);
+        auto e = std::ranges::end(base_);
         while (it != e && pred_(*it)) ++it;
         return it;
     }
     constexpr iterator_t<const V> begin() const {
-        auto it = ranges::begin(base_);
-        auto e = ranges::end(base_);
+        auto it = std::ranges::begin(base_);
+        auto e = std::ranges::end(base_);
         while (it != e && pred_(*it)) ++it;
         return it;
     }
-    constexpr sentinel_t<V> end() { return ranges::end(base_); }
-    constexpr sentinel_t<const V> end() const { return ranges::end(base_); }
+    constexpr sentinel_t<V> end() { return std::ranges::end(base_); }
+    constexpr sentinel_t<const V> end() const { return std::ranges::end(base_); }
 };
 
 // https://en.cppreference.com/w/cpp/ranges/join_view
@@ -879,7 +894,7 @@ public:
 // inside a member template instance — the resolver reports the
 // member-call on a non-class type (the resolved type slot stays
 // unresolved through the V→vector<…> substitution chain). When
-// this lifts, the body's `ranges::begin(base_)` and `(*outer_).
+// this lifts, the body's `std::ranges::begin(base_)` and `(*outer_).
 // begin()` calls below will lower correctly and the test
 // `tests/std/ranges/join_view_basic.in` should pass.
 template<class V>
@@ -896,10 +911,10 @@ public:
         iterator_t<InnerBase> inner_{};
 
         constexpr void __satisfy() {
-            auto outer_end = ranges::end(parent_->base_);
+            auto outer_end = std::ranges::end(parent_->base_);
             while (outer_ != outer_end) {
-                inner_ = ranges::begin(*outer_);
-                if (inner_ != ranges::end(*outer_)) return;
+                inner_ = std::ranges::begin(*outer_);
+                if (inner_ != std::ranges::end(*outer_)) return;
                 ++outer_;
             }
         }
@@ -915,7 +930,7 @@ public:
         constexpr decltype(auto) operator*() const { return *inner_; }
         constexpr iterator& operator++() {
             ++inner_;
-            if (inner_ == ranges::end(*outer_)) {
+            if (inner_ == std::ranges::end(*outer_)) {
                 ++outer_;
                 __satisfy();
             }
@@ -932,7 +947,7 @@ public:
     public:
         sentinel_t<Base> end_{};
         sentinel() = default;
-        constexpr explicit sentinel(join_view& parent) : end_(ranges::end(parent.base_)) {}
+        constexpr explicit sentinel(join_view& parent) : end_(std::ranges::end(parent.base_)) {}
         friend constexpr bool operator==(const iterator& x, const sentinel& y) {
             return x.outer_ == y.end_;
         }
@@ -941,7 +956,7 @@ public:
     constexpr explicit join_view(V v) : base_(static_cast<V&&>(v)) {}
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() { return iterator(*this, ranges::begin(base_)); }
+    constexpr auto begin() { return iterator(*this, std::ranges::begin(base_)); }
     constexpr auto end() { return sentinel(*this); }
 };
 // https://en.cppreference.com/w/cpp/ranges/split_view
@@ -974,7 +989,7 @@ public:
         sentinel_t<V> end_{};
     public:
         sentinel() = default;
-        constexpr explicit sentinel(split_view& parent) : end_(ranges::end(parent.base_)) {}
+        constexpr explicit sentinel(split_view& parent) : end_(std::ranges::end(parent.base_)) {}
         friend constexpr bool operator==(const iterator&, const sentinel&) { throw 0; }
     };
     split_view() = default;
@@ -1052,12 +1067,12 @@ public:
     constexpr explicit elements_view(V v) : base_(static_cast<V&&>(v)) {}
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() { return iterator<false>(ranges::begin(base_)); }
-    constexpr auto begin() const { return iterator<true>(ranges::begin(base_)); }
-    constexpr auto end() { return sentinel<false>(ranges::end(base_)); }
-    constexpr auto end() const { return sentinel<true>(ranges::end(base_)); }
-    constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
-    constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
+    constexpr auto begin() { return iterator<false>(std::ranges::begin(base_)); }
+    constexpr auto begin() const { return iterator<true>(std::ranges::begin(base_)); }
+    constexpr auto end() { return sentinel<false>(std::ranges::end(base_)); }
+    constexpr auto end() const { return sentinel<true>(std::ranges::end(base_)); }
+    constexpr auto size() requires sized_range<V> { return std::ranges::size(base_); }
+    constexpr auto size() const requires sized_range<const V> { return std::ranges::size(base_); }
 };
 template<class V> using keys_view = elements_view<V, 0>;
 template<class V> using values_view = elements_view<V, 1>;
@@ -1136,12 +1151,12 @@ public:
     constexpr explicit as_const_view(V v) : base_(static_cast<V&&>(v)) {}
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() { return ranges::begin(base_); }
-    constexpr auto begin() const { return ranges::begin(base_); }
-    constexpr auto end() { return ranges::end(base_); }
-    constexpr auto end() const { return ranges::end(base_); }
-    constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
-    constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
+    constexpr auto begin() { return std::ranges::begin(base_); }
+    constexpr auto begin() const { return std::ranges::begin(base_); }
+    constexpr auto end() { return std::ranges::end(base_); }
+    constexpr auto end() const { return std::ranges::end(base_); }
+    constexpr auto size() requires sized_range<V> { return std::ranges::size(base_); }
+    constexpr auto size() const requires sized_range<const V> { return std::ranges::size(base_); }
 };
 
 // https://en.cppreference.com/w/cpp/ranges/as_rvalue_view
@@ -1156,19 +1171,19 @@ public:
     // as_rvalue_view's iterator is std::move_iterator<iterator_t<V>>;
     // sentinel is std::move_sentinel<sentinel_t<V>> per spec.
     constexpr move_iterator<iterator_t<V>> begin() {
-        return move_iterator<iterator_t<V>>(ranges::begin(base_));
+        return move_iterator<iterator_t<V>>(std::ranges::begin(base_));
     }
     constexpr move_iterator<iterator_t<const V>> begin() const requires range<const V> {
-        return move_iterator<iterator_t<const V>>(ranges::begin(base_));
+        return move_iterator<iterator_t<const V>>(std::ranges::begin(base_));
     }
     constexpr auto end() {
-        return move_sentinel<sentinel_t<V>>(ranges::end(base_));
+        return move_sentinel<sentinel_t<V>>(std::ranges::end(base_));
     }
     constexpr auto end() const requires range<const V> {
-        return move_sentinel<sentinel_t<const V>>(ranges::end(base_));
+        return move_sentinel<sentinel_t<const V>>(std::ranges::end(base_));
     }
-    constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
-    constexpr auto size() const requires sized_range<const V> { return ranges::size(base_); }
+    constexpr auto size() requires sized_range<V> { return std::ranges::size(base_); }
+    constexpr auto size() const requires sized_range<const V> { return std::ranges::size(base_); }
 };
 
 // https://en.cppreference.com/w/cpp/ranges/zip_view
@@ -1509,10 +1524,10 @@ public:
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
     constexpr auto begin() {
-        return iterator<false>(ranges::begin(base_), ranges::end(base_), n_);
+        return iterator<false>(std::ranges::begin(base_), std::ranges::end(base_), n_);
     }
     constexpr auto begin() const requires range<const V> {
-        return iterator<true>(ranges::begin(base_), ranges::end(base_), n_);
+        return iterator<true>(std::ranges::begin(base_), std::ranges::end(base_), n_);
     }
     constexpr auto end() { return default_sentinel; }
     constexpr auto end() const { return default_sentinel; }
@@ -1537,7 +1552,7 @@ public:
         // remains true between consecutive elements; the chunk
         // ends at the first position where pred returns false.
         constexpr iterator_t<V> __find_next(iterator_t<V> it) {
-            auto e = ranges::end(parent_->base_);
+            auto e = std::ranges::end(parent_->base_);
             if (it == e) return it;
             auto prev = it;
             ++it;
@@ -1569,7 +1584,7 @@ public:
             return x.current_ == y.current_;
         }
         friend constexpr bool operator==(const iterator& x, default_sentinel_t) {
-            return x.current_ == ranges::end(x.parent_->base_);
+            return x.current_ == std::ranges::end(x.parent_->base_);
         }
     };
     chunk_by_view() = default;
@@ -1577,7 +1592,7 @@ public:
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
     constexpr const Pred& pred() const { return pred_; }
-    constexpr iterator begin() { return iterator(*this, ranges::begin(base_)); }
+    constexpr iterator begin() { return iterator(*this, std::ranges::begin(base_)); }
     constexpr auto end() { return default_sentinel; }
 };
 
@@ -1658,25 +1673,25 @@ public:
     // n-1 positions; end's iterator points at the last full
     // window's last_ele_ (= last - (n-1)).
     constexpr auto begin() {
-        auto b = ranges::begin(base_);
+        auto b = std::ranges::begin(base_);
         return iterator<false>(b, b + (n_ - 1), n_);
     }
     constexpr auto begin() const requires range<const V> {
-        auto b = ranges::begin(base_);
+        auto b = std::ranges::begin(base_);
         return iterator<true>(b, b + (n_ - 1), n_);
     }
     constexpr auto end() {
-        return sentinel<false>(ranges::end(base_));
+        return sentinel<false>(std::ranges::end(base_));
     }
     constexpr auto end() const requires range<const V> {
-        return sentinel<true>(ranges::end(base_));
+        return sentinel<true>(std::ranges::end(base_));
     }
     constexpr auto size() requires sized_range<V> {
-        auto s = (range_difference_t<V>)ranges::size(base_);
+        auto s = (range_difference_t<V>)std::ranges::size(base_);
         return (range_difference_t<V>)(s - n_ + 1 > 0 ? s - n_ + 1 : 0);
     }
     constexpr auto size() const requires sized_range<const V> {
-        auto s = (range_difference_t<V>)ranges::size(base_);
+        auto s = (range_difference_t<V>)std::ranges::size(base_);
         return (range_difference_t<V>)(s - n_ + 1 > 0 ? s - n_ + 1 : 0);
     }
 };
@@ -1769,19 +1784,19 @@ public:
     constexpr V base() && { return static_cast<V&&>(base_); }
     constexpr range_difference_t<V> stride() const noexcept { return stride_; }
     constexpr auto begin() {
-        return iterator<false>(ranges::begin(base_), ranges::end(base_), stride_);
+        return iterator<false>(std::ranges::begin(base_), std::ranges::end(base_), stride_);
     }
     constexpr auto begin() const requires range<const V> {
-        return iterator<true>(ranges::begin(base_), ranges::end(base_), stride_);
+        return iterator<true>(std::ranges::begin(base_), std::ranges::end(base_), stride_);
     }
     constexpr auto end() { return default_sentinel; }
     constexpr auto end() const { return default_sentinel; }
     constexpr auto size() requires sized_range<V> {
-        auto s = (range_difference_t<V>)ranges::size(base_);
+        auto s = (range_difference_t<V>)std::ranges::size(base_);
         return (range_difference_t<V>)((s + stride_ - 1) / stride_);
     }
     constexpr auto size() const requires sized_range<const V> {
-        auto s = (range_difference_t<V>)ranges::size(base_);
+        auto s = (range_difference_t<V>)std::ranges::size(base_);
         return (range_difference_t<V>)((s + stride_ - 1) / stride_);
     }
 };
@@ -1825,7 +1840,7 @@ public:
         sentinel_t<Base> end_{};
     public:
         sentinel() = default;
-        constexpr explicit sentinel(Parent& parent) : end_(ranges::end(parent.base_)) {}
+        constexpr explicit sentinel(Parent& parent) : end_(std::ranges::end(parent.base_)) {}
         constexpr sentinel(sentinel<!Const>) { throw 0; }
         template<bool OtherConst> friend constexpr bool operator==(const iterator<OtherConst>&, const sentinel&) { throw 0; }
     };
@@ -2358,9 +2373,9 @@ public:
     constexpr explicit cache_latest_view(V v) : base_(static_cast<V&&>(v)) {}
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() { return ranges::begin(base_); }
-    constexpr auto end() { return ranges::end(base_); }
-    constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
+    constexpr auto begin() { return std::ranges::begin(base_); }
+    constexpr auto end() { return std::ranges::end(base_); }
+    constexpr auto size() requires sized_range<V> { return std::ranges::size(base_); }
 };
 template<class R> cache_latest_view(R&&) -> cache_latest_view<R>;
 
@@ -2377,9 +2392,9 @@ public:
     constexpr explicit to_input_view(V v) : base_(static_cast<V&&>(v)) {}
     constexpr V base() const& { return base_; }
     constexpr V base() && { return static_cast<V&&>(base_); }
-    constexpr auto begin() { return ranges::begin(base_); }
-    constexpr auto end() { return ranges::end(base_); }
-    constexpr auto size() requires sized_range<V> { return ranges::size(base_); }
+    constexpr auto begin() { return std::ranges::begin(base_); }
+    constexpr auto end() { return std::ranges::end(base_); }
+    constexpr auto size() requires sized_range<V> { return std::ranges::size(base_); }
 };
 template<class R> to_input_view(R&&) -> to_input_view<R>;
 

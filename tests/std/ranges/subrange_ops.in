@@ -1,0 +1,31 @@
+// `std::ranges::subrange` — begin/end/size/empty/next/prev/advance.
+
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(1);
+    v.push_back(2);
+    v.push_back(3);
+    v.push_back(4);
+    v.push_back(5);
+
+    std::ranges::subrange<int*> s(v.data(), v.data() + 5);
+    if (s.size() != 5) return 1;
+    if (s.empty()) return 2;
+    if (*s.begin() != 1) return 3;
+
+    std::ranges::subrange<int*> s2 = s.next(2);
+    if (s2.size() != 3) return 4;
+    if (*s2.begin() != 3) return 5;
+
+    std::ranges::subrange<int*> s3 = s2.prev(1);
+    if (*s3.begin() != 2) return 6;
+
+    std::ranges::subrange<int*> empty_s(v.data(), v.data());
+    if (!empty_s.empty()) return 7;
+    if (empty_s.size() != 0) return 8;
+
+    return 0;
+}

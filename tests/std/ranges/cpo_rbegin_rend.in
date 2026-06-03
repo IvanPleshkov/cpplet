@@ -1,0 +1,30 @@
+// `std::ranges::rbegin` / `rend` CPOs — reverse-iteration over a
+// std::vector via the member-call dispatch path.
+
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(10);
+    v.push_back(20);
+    v.push_back(30);
+
+    auto rb = std::ranges::rbegin(v);
+    auto re = std::ranges::rend(v);
+
+    if (*rb != 30) return 1;
+
+    int sum = 0, n = 0;
+    for (auto it = rb; it != re; ++it) {
+        sum += *it;
+        ++n;
+    }
+    if (n != 3) return 2;
+    if (sum != 60) return 3;
+
+    std::vector<int> empty_v;
+    if (std::ranges::rbegin(empty_v) != std::ranges::rend(empty_v)) return 4;
+
+    return 0;
+}
