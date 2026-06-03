@@ -28,7 +28,19 @@ template<> struct is_execution_policy<execution::sequenced_policy> : true_type {
 template<> struct is_execution_policy<execution::parallel_policy> : true_type {};
 template<> struct is_execution_policy<execution::parallel_unsequenced_policy> : true_type {};
 template<> struct is_execution_policy<execution::unsequenced_policy> : true_type {};
-template<class T> inline constexpr bool is_execution_policy_v = is_execution_policy<T>::value;
+// Departure: spec uses `is_execution_policy<T>::value`. cpplet's
+// constraint evaluator doesn't yet resolve `Cls<T>::value`
+// through the primary class template's inherited `false_type
+// ::value` inside a `requires` clause. Inlining the predicate
+// as a `__is_same(T, P)` intrinsic chain (rather than the
+// `is_same_v<T, P>` wrapper, which adds another class-template
+// lookup hop) lets the constraint evaluator fold the call
+// directly via the intrinsic folder.
+template<class T> inline constexpr bool is_execution_policy_v =
+    __is_same(T, execution::sequenced_policy)
+ || __is_same(T, execution::parallel_policy)
+ || __is_same(T, execution::parallel_unsequenced_policy)
+ || __is_same(T, execution::unsequenced_policy);
 
 }  // namespace std
 

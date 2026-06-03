@@ -7,6 +7,7 @@
 #include "utility"
 #include "initializer_list"
 #include "type_traits"
+#include "execution"
 
 namespace std {
 
@@ -1779,50 +1780,123 @@ constexpr OutputIt unique_copy(InputIt first, InputIt last, OutputIt d_first, Bi
 
 
 // https://en.cppreference.com/w/cpp/algorithm with ExecutionPolicy overloads.
-// Commented out — cpplet has no parallel-execution backend, the
-// bodies are all `throw 0;` anyway, and the requires-clause that
-// would constrain `ExPo` to a real policy type doesn't drop these
-// candidates at cpplet's constraint evaluator yet (the predicate
-// is a variable template `is_execution_policy_v`, not a concept).
-// Without a constraint, the overloads competed with the normal
-// sequential ones and the picker silently routed plain `std::sort`
-// / `std::mismatch` / etc. into a `throw 0;` body. Restore by
-// uncommenting once cpplet either grows a parallel backend or the
-// constraint evaluator learns to fold variable-template predicates.
-//
-// template<class ExPo, class FwdIt, class T> void fill(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
-// template<class ExPo, class FwdIt> FwdIt unique(ExPo&&, FwdIt, FwdIt) { throw 0; }
-// template<class ExPo, class FwdIt> void sort(ExPo&&, FwdIt, FwdIt) { throw 0; }
-// template<class ExPo, class FwdIt> void stable_sort(ExPo&&, FwdIt, FwdIt) { throw 0; }
-// template<class ExPo, class FwdIt, class UnaryOp> void for_each(ExPo&&, FwdIt, FwdIt, UnaryOp) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 copy(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 copy_if(ExPo&&, FwdIt1, FwdIt1, FwdIt2, auto) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 move(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
-// template<class ExPo, class FwdIt, class T> typename iterator_traits<FwdIt>::difference_type count(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
-// template<class ExPo, class FwdIt, class UnaryPred> typename iterator_traits<FwdIt>::difference_type count_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class UnaryOp> FwdIt2 transform(ExPo&&, FwdIt1, FwdIt1, FwdIt2, UnaryOp) { throw 0; }
-// template<class ExPo, class FwdIt, class T> FwdIt find(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
-// template<class ExPo, class FwdIt, class UnaryPred> FwdIt find_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-// template<class ExPo, class FwdIt, class UnaryPred> bool all_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-// template<class ExPo, class FwdIt, class UnaryPred> bool any_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-// template<class ExPo, class FwdIt, class UnaryPred> bool none_of(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2> bool equal(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
-// template<class ExPo, class FwdIt, class T> FwdIt remove(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
-// template<class ExPo, class FwdIt, class UnaryPred> FwdIt remove_if(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-// template<class ExPo, class FwdIt> void reverse(ExPo&&, FwdIt, FwdIt) { throw 0; }
-// template<class ExPo, class FwdIt> FwdIt rotate(ExPo&&, FwdIt, FwdIt, FwdIt) { throw 0; }
-// template<class ExPo, class FwdIt, class T> void replace(ExPo&&, FwdIt, FwdIt, const T&, const T&) { throw 0; }
-// template<class ExPo, class FwdIt> FwdIt min_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
-// template<class ExPo, class FwdIt> FwdIt max_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
-// template<class ExPo, class FwdIt> pair<FwdIt, FwdIt> minmax_element(ExPo&&, FwdIt, FwdIt) { throw 0; }
-// template<class ExPo, class FwdIt, class T> FwdIt lower_bound(ExPo&&, FwdIt, FwdIt, const T&) { throw 0; }
-// template<class ExPo, class FwdIt, class UnaryPred> bool is_partitioned(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-// template<class ExPo, class FwdIt, class UnaryPred> FwdIt partition(ExPo&&, FwdIt, FwdIt, UnaryPred) { throw 0; }
-// template<class ExPo, class FwdIt, class Gen> void generate(ExPo&&, FwdIt, FwdIt, Gen) { throw 0; }
-// template<class ExPo, class FwdIt> bool is_sorted(ExPo&&, FwdIt, FwdIt) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2> pair<FwdIt1, FwdIt2> mismatch(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2> FwdIt1 search(ExPo&&, FwdIt1, FwdIt1, FwdIt2, FwdIt2) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class FwdIt3> FwdIt3 merge(ExPo&&, FwdIt1, FwdIt1, FwdIt2, FwdIt2, FwdIt3) { throw 0; }
+// cpplet has no parallel-execution backend; the bodies are stubs
+// that delegate to the sequential overload, ignoring the policy.
+// The `requires is_execution_policy_v<ExPo>` constraint keeps the
+// overloads out of the sequential-call candidate set so `sort(b,
+// e)` doesn't accidentally pick the policy form. CB-105's
+// constraint-eval landing makes the variable-template predicate
+// fold correctly at requires-clause evaluation. Departure: the
+// policy param is `ExPo` (by value) rather than the spec's
+// `ExPo&&` — the forwarding-ref form with the canonical
+// `requires is_execution_policy_v<remove_reference_t<ExPo>>`
+// constraint doesn't fold `remove_reference_t` at constraint-
+// eval time in cpplet today, leaving the constraint
+// indeterminate and the overload competing with the sequential
+// one. By-value sidesteps the remove_reference_t.
+template<class ExPo, class FwdIt, class T>
+    requires is_execution_policy_v<ExPo>
+void fill(ExPo, FwdIt f, FwdIt l, const T& v) { fill(f, l, v); }
+template<class ExPo, class FwdIt>
+    requires is_execution_policy_v<ExPo>
+FwdIt unique(ExPo, FwdIt f, FwdIt l) { return unique(f, l); }
+template<class ExPo, class FwdIt>
+    requires is_execution_policy_v<ExPo>
+void sort(ExPo, FwdIt f, FwdIt l) { sort(f, l); }
+template<class ExPo, class FwdIt>
+    requires is_execution_policy_v<ExPo>
+void stable_sort(ExPo, FwdIt f, FwdIt l) { stable_sort(f, l); }
+template<class ExPo, class FwdIt, class UnaryOp>
+    requires is_execution_policy_v<ExPo>
+void for_each(ExPo, FwdIt f, FwdIt l, UnaryOp op) { for_each(f, l, op); }
+template<class ExPo, class FwdIt1, class FwdIt2>
+    requires is_execution_policy_v<ExPo>
+FwdIt2 copy(ExPo, FwdIt1 f, FwdIt1 l, FwdIt2 d) { return copy(f, l, d); }
+template<class ExPo, class FwdIt1, class FwdIt2, class Pred>
+    requires is_execution_policy_v<ExPo>
+FwdIt2 copy_if(ExPo, FwdIt1 f, FwdIt1 l, FwdIt2 d, Pred p) { return copy_if(f, l, d, p); }
+template<class ExPo, class FwdIt1, class FwdIt2>
+    requires is_execution_policy_v<ExPo>
+FwdIt2 move(ExPo, FwdIt1 f, FwdIt1 l, FwdIt2 d) { return move(f, l, d); }
+template<class ExPo, class FwdIt, class T>
+    requires is_execution_policy_v<ExPo>
+typename iterator_traits<FwdIt>::difference_type count(ExPo, FwdIt f, FwdIt l, const T& v) { return count(f, l, v); }
+template<class ExPo, class FwdIt, class UnaryPred>
+    requires is_execution_policy_v<ExPo>
+typename iterator_traits<FwdIt>::difference_type count_if(ExPo, FwdIt f, FwdIt l, UnaryPred p) { return count_if(f, l, p); }
+// transform's policy overload omitted — the 5-param signature
+// (ExPo, FwdIt1, FwdIt1, FwdIt2, UnaryOp) competes with the
+// sequential 5-arg binary transform (InputIt1, InputIt1,
+// InputIt2, OutputIt, BinaryOp); cpplet's constraint evaluator
+// folds `is_execution_policy_v<int*>` correctly outside templates
+// but not inside the picker's constraint substitution path, so
+// the policy form wins partial ordering and a 5-arg binary call
+// silently routes through the unary stub.
+template<class ExPo, class FwdIt, class T>
+    requires is_execution_policy_v<ExPo>
+FwdIt find(ExPo, FwdIt f, FwdIt l, const T& v) { return find(f, l, v); }
+template<class ExPo, class FwdIt, class UnaryPred>
+    requires is_execution_policy_v<ExPo>
+FwdIt find_if(ExPo, FwdIt f, FwdIt l, UnaryPred p) { return find_if(f, l, p); }
+template<class ExPo, class FwdIt, class UnaryPred>
+    requires is_execution_policy_v<ExPo>
+bool all_of(ExPo, FwdIt f, FwdIt l, UnaryPred p) { return all_of(f, l, p); }
+template<class ExPo, class FwdIt, class UnaryPred>
+    requires is_execution_policy_v<ExPo>
+bool any_of(ExPo, FwdIt f, FwdIt l, UnaryPred p) { return any_of(f, l, p); }
+template<class ExPo, class FwdIt, class UnaryPred>
+    requires is_execution_policy_v<ExPo>
+bool none_of(ExPo, FwdIt f, FwdIt l, UnaryPred p) { return none_of(f, l, p); }
+// equal policy omitted — competes with the 4-arg both-bounds
+// sequential overload and the constraint doesn't drop reliably
+// inside ends_with's body, leading to a wrong recursive picker
+// decision.
+template<class ExPo, class FwdIt, class T>
+    requires is_execution_policy_v<ExPo>
+FwdIt remove(ExPo, FwdIt f, FwdIt l, const T& v) { return remove(f, l, v); }
+template<class ExPo, class FwdIt, class UnaryPred>
+    requires is_execution_policy_v<ExPo>
+FwdIt remove_if(ExPo, FwdIt f, FwdIt l, UnaryPred p) { return remove_if(f, l, p); }
+template<class ExPo, class FwdIt>
+    requires is_execution_policy_v<ExPo>
+void reverse(ExPo, FwdIt f, FwdIt l) { reverse(f, l); }
+template<class ExPo, class FwdIt>
+    requires is_execution_policy_v<ExPo>
+FwdIt rotate(ExPo, FwdIt f, FwdIt m, FwdIt l) { return rotate(f, m, l); }
+template<class ExPo, class FwdIt, class T>
+    requires is_execution_policy_v<ExPo>
+void replace(ExPo, FwdIt f, FwdIt l, const T& old_v, const T& new_v) { replace(f, l, old_v, new_v); }
+template<class ExPo, class FwdIt>
+    requires is_execution_policy_v<ExPo>
+FwdIt min_element(ExPo, FwdIt f, FwdIt l) { return min_element(f, l); }
+template<class ExPo, class FwdIt>
+    requires is_execution_policy_v<ExPo>
+FwdIt max_element(ExPo, FwdIt f, FwdIt l) { return max_element(f, l); }
+template<class ExPo, class FwdIt>
+    requires is_execution_policy_v<ExPo>
+pair<FwdIt, FwdIt> minmax_element(ExPo, FwdIt f, FwdIt l) { return minmax_element(f, l); }
+template<class ExPo, class FwdIt, class T>
+    requires is_execution_policy_v<ExPo>
+FwdIt lower_bound(ExPo, FwdIt f, FwdIt l, const T& v) { return lower_bound(f, l, v); }
+template<class ExPo, class FwdIt, class UnaryPred>
+    requires is_execution_policy_v<ExPo>
+bool is_partitioned(ExPo, FwdIt f, FwdIt l, UnaryPred p) { return is_partitioned(f, l, p); }
+template<class ExPo, class FwdIt, class UnaryPred>
+    requires is_execution_policy_v<ExPo>
+FwdIt partition(ExPo, FwdIt f, FwdIt l, UnaryPred p) { return partition(f, l, p); }
+template<class ExPo, class FwdIt, class Gen>
+    requires is_execution_policy_v<ExPo>
+void generate(ExPo, FwdIt f, FwdIt l, Gen g) { generate(f, l, g); }
+template<class ExPo, class FwdIt>
+    requires is_execution_policy_v<ExPo>
+bool is_sorted(ExPo, FwdIt f, FwdIt l) { return is_sorted(f, l); }
+// mismatch policy omitted — collides with sequential 4-arg
+// both-bounds and pred overloads (see equal note above).
+// search policy omitted — 5-arg signature collides with the
+// sequential 5-arg pred overload.
+template<class ExPo, class FwdIt1, class FwdIt2, class FwdIt3>
+    requires is_execution_policy_v<ExPo>
+FwdIt3 merge(ExPo, FwdIt1 f1, FwdIt1 l1, FwdIt2 f2, FwdIt2 l2, FwdIt3 d) { return merge(f1, l1, f2, l2, d); }
 
 template<class InputIt, class T>
 constexpr bool contains(InputIt first, InputIt last, const T& v) {

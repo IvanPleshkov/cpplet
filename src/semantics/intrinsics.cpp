@@ -2202,6 +2202,29 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             canon(*ra_copy);
             rhs = ra_copy.get();
         }
+        // Resolved-decl canonicalisation: QualifiedName / NameRef
+        // type references with different spellings (`std::X::Y` vs
+        // `X::Y` from inside `namespace X`, or `T` vs `std::T` via
+        // `using namespace std`) point at the same Type Decl via
+        // `resolved_decl`. `types_equal` does structural text
+        // compare and would say they differ; collapse to the leaf
+        // Decl before comparing so the trait reports `true` for
+        // textually-different-but-same-Decl spellings.
+        auto pinned_decl = [](const Node& n) -> const Declaration* {
+            if (n.kind == NodeKind::NameRef) return n.resolved_decl;
+            if (n.kind == NodeKind::QualifiedName) {
+                if (n.resolved_decl) return n.resolved_decl;
+                if (!n.children.empty() && n.children.back()) {
+                    return n.children.back()->resolved_decl;
+                }
+            }
+            return nullptr;
+        };
+        const Declaration* ld = pinned_decl(*lhs);
+        const Declaration* rd = pinned_decl(*rhs);
+        if (ld && rd && ld == rd && ld->kind == DeclKind::Type) {
+            return make_bool_lit(true, call);
+        }
         return make_bool_lit(types_equal(*lhs, *rhs), call);
     }
     if (name == "__is_integral") {

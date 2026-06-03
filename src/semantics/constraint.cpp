@@ -1188,6 +1188,31 @@ ConstraintResult evaluate_constraint(const Node& expr,
                     return {v, v ? nullptr : &expr};
                 }
             }
+            // Recurse into the folded result so an inlined var-
+            // template definition that expands to a logical-op
+            // chain of intrinsics (`__is_same(T, P1) || __is_same(T,
+            // P2) || …` for `is_execution_policy_v<T>`) folds
+            // through the BinaryOp / UnaryOp / ParenExpr branches
+            // above. Without this recursion the chain reached
+            // `eval_concept_id`'s default-satisfied fallthrough
+            // and the constraint silently passed for any T.
+            if (folded_root
+                && (folded_root->kind == NodeKind::BinaryOp
+                     || folded_root->kind == NodeKind::UnaryOp
+                     || folded_root->kind == NodeKind::ParenExpr)) {
+                // The folded body's leaf NameRefs already had the
+                // outer-template-param substitution applied (it ran
+                // BEFORE fold_variable_templates), so pass empty
+                // mappings here — the body has no remaining
+                // dependent names that the outer mapping would
+                // resolve.
+                SubstitutionMap empty;
+                SubstitutionPackMap empty_packs;
+                ConstraintResult cr = evaluate_constraint(
+                    *folded_root, empty, empty_packs, st, scope);
+                if (cr.satisfied) return {true, nullptr};
+                return {false, &expr};
+            }
         }
         return eval_concept_id(expr, mapping, pack_mapping, st, scope);
     }
