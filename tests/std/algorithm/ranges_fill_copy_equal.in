@@ -1,0 +1,43 @@
+// `std::ranges::fill` / `copy` / `copy_if` / `equal` / `generate` —
+// range-form niebloid CPOs.
+
+#include <algorithm>
+#include <ranges>
+#include <vector>
+
+struct IsEven {
+    constexpr bool operator()(int x) const { return x % 2 == 0; }
+};
+
+int main() {
+    // fill — range form.
+    std::vector<int> v(5);
+    std::ranges::fill(v, 7);
+    if (v.size() != 5) return 1;
+    if (v[0] != 7 || v[1] != 7 || v[4] != 7) return 2;
+
+    // copy — range form.
+    std::vector<int> src;
+    for (int i = 1; i <= 5; ++i) src.push_back(i);
+    std::vector<int> dst;
+    dst.resize(5);
+    std::ranges::copy(src, dst.begin());
+    if (dst[0] != 1 || dst[4] != 5) return 3;
+
+    // equal — range form (both ranges).
+    if (!std::ranges::equal(src, dst)) return 4;
+
+    // copy_if — range form.
+    std::vector<int> evens;
+    evens.resize(3);
+    std::ranges::copy_if(src, evens.begin(), IsEven{});
+    if (evens[0] != 2 || evens[1] != 4) return 5;
+
+    // generate — range form.
+    std::vector<int> g(4);
+    int counter = 0;
+    std::ranges::generate(g, [&counter]() { return ++counter; });
+    if (g[0] != 1 || g[3] != 4) return 6;
+
+    return 0;
+}

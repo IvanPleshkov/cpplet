@@ -1,0 +1,37 @@
+// CB-203 regression: a class template instantiated with another
+// template-id whose tail args come from defaults (e.g. `H<mvec<int>>`
+// where `mvec` has `class A = int`) — the auto-deduced result of a
+// member call returning a nested class type must still find the
+// per-instance nested class. Pre-fix, the receiver-class lookup
+// missed because the canonical spelling included the mutated post-
+// default-fill args while the registry holds the user-written form.
+
+template<class T, class A = int>
+struct mvec { T* d; };
+
+template<class V>
+struct H {
+    struct I { int x; constexpr I(int v) : x(v) {} };
+    I make() { return I(42); }
+};
+
+int main() {
+    H<mvec<int>> h;
+    auto i = h.make();
+    if (i.x != 42) return 1;
+
+    // Explicit-default form should produce the same instance.
+    H<mvec<int, int>> h2;
+    auto i2 = h2.make();
+    if (i2.x != 42) return 2;
+
+    // __is_same agrees the two H types are identical.
+    using A = H<mvec<int>>;
+    using B = H<mvec<int, int>>;
+    if (!__is_same(A, B)) return 3;
+    using IA = H<mvec<int>>::I;
+    using IB = H<mvec<int, int>>::I;
+    if (!__is_same(IA, IB)) return 4;
+
+    return 0;
+}

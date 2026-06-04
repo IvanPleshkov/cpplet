@@ -1,17 +1,21 @@
-// `std::ranges::sort` / `min_element` / `max_element` / `min` / `max` / `clamp`.
+// `std::ranges::sort` / `min_element` / `max_element` / `is_sorted` /
+// `reverse` / `min` / `max` / `clamp`. Iter-pair form (existing) plus
+// range form (CB-204 unblock).
 
 #include <algorithm>
+#include <ranges>
+#include <vector>
 
 int main() {
     int arr[7] = {5, 2, 8, 1, 4, 9, 3};
 
-    // min_element / max_element on unsorted.
+    // min_element / max_element on unsorted, iter-pair form.
     int* mn = std::ranges::min_element(arr, arr + 7);
     int* mx = std::ranges::max_element(arr, arr + 7);
     if (*mn != 1) return 1;
     if (*mx != 9) return 2;
 
-    // sort.
+    // sort, iter-pair.
     std::ranges::sort(arr, arr + 7);
     if (arr[0] != 1) return 3;
     if (arr[6] != 9) return 4;
@@ -26,6 +30,26 @@ int main() {
     if (std::ranges::clamp(5, 0, 10) != 5) return 9;
     if (std::ranges::clamp(-3, 0, 10) != 0) return 10;
     if (std::ranges::clamp(99, 0, 10) != 10) return 11;
+
+    // Range form on a vector.
+    std::vector<int> v;
+    v.push_back(3); v.push_back(1); v.push_back(4);
+    v.push_back(1); v.push_back(5); v.push_back(9); v.push_back(2);
+
+    if (std::ranges::is_sorted(v)) return 12;
+    auto mi = std::ranges::min_element(v);
+    if (*mi != 1) return 13;
+    auto ma = std::ranges::max_element(v);
+    if (*ma != 9) return 14;
+
+    std::ranges::sort(v);
+    if (!std::ranges::is_sorted(v)) return 15;
+    if (v[0] != 1) return 16;
+    if (v[6] != 9) return 17;
+
+    std::ranges::reverse(v);
+    if (v[0] != 9) return 18;
+    if (v[6] != 1) return 19;
 
     return 0;
 }

@@ -1291,6 +1291,147 @@ NodePtr infer_type(const Node& expr,
                     res = try_lookup(std::move(qpath));
                 }
             }
+            // CB-203: if both attempts missed AND the TemplateId
+            // carries any `is_default_filled_arg` children (post-
+            // build_mapping mutation), retry with those stripped.
+            // Per-instance class registration uses the user-written
+            // shape from before the mutation, so the stripped form
+            // is what the registry holds. Restricted to the
+            // strip-required case — otherwise the regular path
+            // still wins.
+            if ((!res.found_any() || res.is_ambiguous)
+                && base->kind == NodeKind::TemplateId) {
+                std::string stripped;
+                std::function<bool(const Node&)> spell_strip;
+                spell_strip = [&](const Node& m) -> bool {
+                    switch (m.kind) {
+                        case NodeKind::NameRef:
+                            stripped.append(m.text.data(), m.text.size());
+                            return true;
+                        case NodeKind::QualifiedName:
+                            if (m.children.empty()
+                                || !m.children.back()
+                                || m.children.back()->kind
+                                        != NodeKind::NameRef) {
+                                return false;
+                            }
+                            stripped.append(m.children.back()->text.data(),
+                                            m.children.back()->text.size());
+                            return true;
+                        case NodeKind::IntegerLit:
+                            stripped += std::to_string(m.int_value);
+                            return true;
+                        case NodeKind::BuiltinType:
+                            switch (m.keyword_id) {
+                                case KeywordId::Void:   stripped += "void"; return true;
+                                case KeywordId::Bool:   stripped += "bool"; return true;
+                                case KeywordId::Int:    stripped += "int"; return true;
+                                case KeywordId::Char:   stripped += "char"; return true;
+                                case KeywordId::Float:  stripped += "float"; return true;
+                                case KeywordId::Double: stripped += "double"; return true;
+                                case KeywordId::Long:   stripped += "long"; return true;
+                                case KeywordId::Short:  stripped += "short"; return true;
+                                default: return false;
+                            }
+                        case NodeKind::TemplateId: {
+                            if (m.children.size() < 2) return false;
+                            if (!spell_strip(*m.children[0])) return false;
+                            stripped += '<';
+                            const Node& ma = *m.children[1];
+                            if (ma.kind != NodeKind::TemplateArgList) return false;
+                            bool need_comma = false;
+                            bool any_stripped = false;
+                            for (std::size_t i = 0;
+                                 i < ma.children.size(); ++i) {
+                                if (!ma.children[i]) return false;
+                                if (ma.children[i]->is_default_filled_arg) {
+                                    any_stripped = true;
+                                    continue;
+                                }
+                                if (need_comma) stripped += ", ";
+                                if (!spell_strip(*ma.children[i])) return false;
+                                need_comma = true;
+                            }
+                            stripped += '>';
+                            (void)any_stripped;
+                            return true;
+                        }
+                        default:
+                            return false;
+                    }
+                };
+                if (spell_strip(*base) && stripped != tid_canonical) {
+                    res = try_lookup({st.intern(stripped)});
+                }
+                // Second strip attempt: spell QualifiedName args with
+                // their full path (mirrors the CB-125 full-path
+                // retry). Class instances whose template-arg type
+                // lives in a namespace (`Holder<std::vector<int>>`)
+                // are registered under the full-path spelling.
+                if (!res.found_any()
+                    && base->kind == NodeKind::TemplateId) {
+                    std::string stripped_full;
+                    std::function<bool(const Node&)> spell_full_strip;
+                    spell_full_strip = [&](const Node& m) -> bool {
+                        switch (m.kind) {
+                            case NodeKind::NameRef:
+                                stripped_full.append(m.text.data(),
+                                                     m.text.size());
+                                return true;
+                            case NodeKind::QualifiedName:
+                                for (std::size_t i = 0;
+                                     i < m.children.size(); ++i) {
+                                    if (!m.children[i]) return false;
+                                    if (!spell_full_strip(*m.children[i])) return false;
+                                    if (i + 1 < m.children.size()) stripped_full += "::";
+                                }
+                                return true;
+                            case NodeKind::IntegerLit:
+                                stripped_full += std::to_string(m.int_value);
+                                return true;
+                            case NodeKind::BuiltinType:
+                                switch (m.keyword_id) {
+                                    case KeywordId::Void:   stripped_full += "void"; return true;
+                                    case KeywordId::Bool:   stripped_full += "bool"; return true;
+                                    case KeywordId::Int:    stripped_full += "int"; return true;
+                                    case KeywordId::Char:   stripped_full += "char"; return true;
+                                    case KeywordId::Float:  stripped_full += "float"; return true;
+                                    case KeywordId::Double: stripped_full += "double"; return true;
+                                    case KeywordId::Long:   stripped_full += "long"; return true;
+                                    case KeywordId::Short:  stripped_full += "short"; return true;
+                                    default: return false;
+                                }
+                            case NodeKind::TemplateId: {
+                                if (m.children.size() < 2) return false;
+                                if (!spell_full_strip(*m.children[0])) return false;
+                                stripped_full += '<';
+                                const Node& ma = *m.children[1];
+                                if (ma.kind != NodeKind::TemplateArgList) return false;
+                                bool need_comma = false;
+                                for (std::size_t i = 0;
+                                     i < ma.children.size(); ++i) {
+                                    if (!ma.children[i]) return false;
+                                    if (ma.children[i]->is_default_filled_arg) {
+                                        continue;
+                                    }
+                                    if (need_comma) stripped_full += ", ";
+                                    if (!spell_full_strip(*ma.children[i])) return false;
+                                    need_comma = true;
+                                }
+                                stripped_full += '>';
+                                return true;
+                            }
+                            default:
+                                return false;
+                        }
+                    };
+                    if (spell_full_strip(*base)
+                        && stripped_full != tid_canonical
+                        && stripped_full != stripped) {
+                        res = try_lookup({st.intern(stripped_full)});
+                    }
+                }
+            }
             // CB-125 second-attempt: the spell lambda above truncates
             // a QualifiedName arg to its leaf
             // (`Node<std::tracked<int>>` → `Node<tracked<int>>`),
@@ -1491,7 +1632,38 @@ NodePtr infer_type(const Node& expr,
                     matching_cv ? matching_cv
                                 : (n_concrete == 1 ? any_concrete : nullptr);
                 if (picked_fn && !picked_fn->ast_node->children.empty()) {
-                    return deep_copy(*picked_fn->ast_node->children[0]);
+                    NodePtr ret = deep_copy(*picked_fn->ast_node->children[0]);
+                    // CB-203: if the picked method's return-type slot
+                    // is a bare NameRef referring to a nested type of
+                    // the class template (its `resolved_decl` lives in
+                    // a Class scope different from the instance's),
+                    // repoint it to the same-named member in the
+                    // INSTANCE'S class_scope so downstream
+                    // `class_ast_to_ir_` finds the per-instance class.
+                    if (ret && ret->kind == NodeKind::NameRef
+                        && ret->resolved_decl
+                        && (ret->resolved_decl->kind == DeclKind::Type
+                            || ret->resolved_decl->kind == DeclKind::TypeAlias)
+                        && ret->resolved_decl->owning_scope
+                        && ret->resolved_decl->owning_scope->kind
+                                == ScopeKind::Class
+                        && ret->resolved_decl->owning_scope
+                                != class_scope) {
+                        const auto* mhit =
+                            class_scope->find_direct(ret->text);
+                        if (mhit) {
+                            for (Declaration* md : *mhit) {
+                                if (!md
+                                    || (md->kind != DeclKind::Type
+                                        && md->kind != DeclKind::TypeAlias)) {
+                                    continue;
+                                }
+                                ret->resolved_decl = md;
+                                break;
+                            }
+                        }
+                    }
+                    return ret;
                 }
                 // For multiple concrete overloads with no cv-match,
                 // fall through — resolved_decl path will run after
@@ -1499,7 +1671,30 @@ NodePtr infer_type(const Node& expr,
             }
             if (!fd) fd = hit->front();
             if (const Node* t = type_slot_of(*fd)) {
-                return deep_copy(*t);
+                NodePtr ret = deep_copy(*t);
+                if (ret && ret->kind == NodeKind::NameRef
+                    && ret->resolved_decl
+                    && (ret->resolved_decl->kind == DeclKind::Type
+                        || ret->resolved_decl->kind == DeclKind::TypeAlias)
+                    && ret->resolved_decl->owning_scope
+                    && ret->resolved_decl->owning_scope->kind
+                            == ScopeKind::Class
+                    && ret->resolved_decl->owning_scope != class_scope) {
+                    const auto* mhit =
+                        class_scope->find_direct(ret->text);
+                    if (mhit) {
+                        for (Declaration* md : *mhit) {
+                            if (!md
+                                || (md->kind != DeclKind::Type
+                                    && md->kind != DeclKind::TypeAlias)) {
+                                continue;
+                            }
+                            ret->resolved_decl = md;
+                            break;
+                        }
+                    }
+                }
+                return ret;
             }
             return nullptr;
         }

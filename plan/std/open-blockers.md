@@ -21,8 +21,7 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** CB-202(c), CB-203 partial (auto-deduce
-inner-class symptom).
+**Currently open:** CB-202(c) only.
 
 **CB-204** *(forwarding-ref deduction wraps the arg twice when
 the arg's type is a reference)*. **Resolved 2026-06-04**. A
@@ -49,28 +48,34 @@ landed in this session alongside the fix.
 
 **CB-203** *(default-arg fill on a class-template-id used as
 another template's argument leaks across instance lookup)*.
-**Partially resolved 2026-06-04** — the `__is_same` trait now
-canonicalises both sides by filling defaults from each
-template's primary parameter list before comparing. Remaining
-symptom: `auto i = h.make()` (where `h` is `H<mvec<int>>` and
-`make` returns a nested `H<V>::I`) still leaves `i` with a
-type whose subsequent field access falls into a Placeholder.
-The `infer_type`/`resolve_auto` path doesn't apply the same
-canonicalisation, so the auto-deduced type slot points at a
-different canonical instance than the one `lower_type` would
-look up.
+**Resolved 2026-06-04** across three pieces:
+- [`src/semantics/intrinsics.cpp`](../../src/semantics/intrinsics.cpp)
+  — `__is_same` recursively fills missing trailing args from
+  each TemplateId head's primary parameter defaults before
+  comparing.
+- [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp)
+  — `MemberAccess → infer_type`'s receiver-class lookup picks
+  up a strip-default-filled fallback canonical when the
+  regular `tid_canonical` spelling misses. `build_mapping`
+  mutates use-site TIDs in place to fill defaults, while
+  `spell_canonical` at registration time spells the pre-
+  mutation form, so the strip-filled retry is what bridges
+  the two. The picked method's return-type NameRef is then
+  repointed from the primary's nested class Decl to the
+  instance's same-named member when they differ, so
+  downstream `lower_type` finds the per-instance ir::Class.
 
-Fix landed in
-[`src/semantics/intrinsics.cpp`](../../src/semantics/intrinsics.cpp):
-added a recursive `normalize` lambda that fills missing
-trailing args from the primary's defaults; runs on both
-sides before falling back to `types_equal`.
+Regression test:
+[`tests/unit/template/nested_class_default_arg.in`](../../tests/unit/template/nested_class_default_arg.in)
+covers `auto i = h.make()` on `H<mvec<int>>` plus
+`__is_same` agreement with the explicit-default form
+`H<mvec<int, int>>`.
 
-Workaround for the remaining symptom: write the full
-template-arg list at use sites (e.g. `H<mvec<int, int>>`).
-This is what still blocks `filter_view` / `transform_view`
-iteration tests — the inner `iterator` / `sentinel` classes
-return a type that auto-deduces through this path.
+Note: this only addresses the receiver-class-lookup +
+nested-type return-type path. The full `filter_view` /
+`transform_view` iteration tests still fail upstream of CB-203
+on a different bug (cps-interp "FieldAccess parent is not a
+struct value"), to be separated under its own CB if pursued.
 
 **CB-202(c)** *(open part of CB-202: drop_view iteration /
 chained ranges::begin + iterator arithmetic inside `std::ranges`

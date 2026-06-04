@@ -2065,11 +2065,19 @@ struct __sort_fn {
     constexpr void operator()(It first, S last) const {
         std::sort(first, last);
     }
+    template<class R>
+    constexpr void operator()(R&& r) const {
+        std::sort(std::ranges::begin(r), std::ranges::end(r));
+    }
 };
 struct __stable_sort_fn {
     template<class It, class S>
     constexpr void operator()(It first, S last) const {
         std::stable_sort(first, last);
+    }
+    template<class R>
+    constexpr void operator()(R&& r) const {
+        std::stable_sort(std::ranges::begin(r), std::ranges::end(r));
     }
 };
 struct __partial_sort_fn {
@@ -2082,6 +2090,10 @@ struct __is_sorted_fn {
     template<class It, class S>
     constexpr bool operator()(It first, S last) const {
         return std::is_sorted(first, last);
+    }
+    template<class R>
+    constexpr bool operator()(R&& r) const {
+        return std::is_sorted(std::ranges::begin(r), std::ranges::end(r));
     }
 };
 struct __is_sorted_until_fn {
@@ -2117,11 +2129,19 @@ struct __copy_fn {
     constexpr Out operator()(It first, S last, Out out) const {
         return std::copy(first, last, out);
     }
+    template<class R, class Out>
+    constexpr auto operator()(R&& r, Out out) const {
+        return std::copy(std::ranges::begin(r), std::ranges::end(r), out);
+    }
 };
 struct __copy_if_fn {
     template<class It, class S, class Out, class Pred>
     constexpr Out operator()(It first, S last, Out out, Pred pred) const {
         return std::copy_if(first, last, out, pred);
+    }
+    template<class R, class Out, class Pred>
+    constexpr auto operator()(R&& r, Out out, Pred pred) const {
+        return std::copy_if(std::ranges::begin(r), std::ranges::end(r), out, pred);
     }
 };
 struct __copy_n_fn {
@@ -2173,6 +2193,10 @@ struct __fill_fn {
     constexpr void operator()(It first, S last, const T& v) const {
         std::fill(first, last, v);
     }
+    template<class R, class T>
+    constexpr void operator()(R&& r, const T& v) const {
+        std::fill(std::ranges::begin(r), std::ranges::end(r), v);
+    }
 };
 struct __fill_n_fn {
     template<class It, class Size, class T>
@@ -2184,6 +2208,10 @@ struct __generate_fn {
     template<class It, class S, class F>
     constexpr void operator()(It first, S last, F gen) const {
         std::generate(first, last, gen);
+    }
+    template<class R, class F>
+    constexpr void operator()(R&& r, F gen) const {
+        std::generate(std::ranges::begin(r), std::ranges::end(r), gen);
     }
 };
 struct __generate_n_fn {
@@ -2215,17 +2243,29 @@ struct __min_element_fn {
     constexpr It operator()(It first, S last) const {
         return std::min_element(first, last);
     }
+    template<class R>
+    constexpr auto operator()(R&& r) const {
+        return std::min_element(std::ranges::begin(r), std::ranges::end(r));
+    }
 };
 struct __max_element_fn {
     template<class It, class S>
     constexpr It operator()(It first, S last) const {
         return std::max_element(first, last);
     }
+    template<class R>
+    constexpr auto operator()(R&& r) const {
+        return std::max_element(std::ranges::begin(r), std::ranges::end(r));
+    }
 };
 struct __minmax_element_fn {
     template<class It, class S>
     constexpr auto operator()(It first, S last) const {
         return std::minmax_element(first, last);
+    }
+    template<class R>
+    constexpr auto operator()(R&& r) const {
+        return std::minmax_element(std::ranges::begin(r), std::ranges::end(r));
     }
 };
 struct __clamp_fn {
@@ -2238,6 +2278,11 @@ struct __equal_fn {
     template<class It1, class S1, class It2, class S2>
     constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
         return std::equal(f1, l1, f2, l2);
+    }
+    template<class R1, class R2>
+    constexpr bool operator()(R1&& r1, R2&& r2) const {
+        return std::equal(std::ranges::begin(r1), std::ranges::end(r1),
+                          std::ranges::begin(r2), std::ranges::end(r2));
     }
 };
 struct __all_of_fn {
@@ -2275,6 +2320,10 @@ struct __contains_fn {
     constexpr bool operator()(It first, S last, const T& v) const {
         return std::contains(first, last, v);
     }
+    template<class R, class T>
+    constexpr bool operator()(R&& r, const T& v) const {
+        return std::contains(std::ranges::begin(r), std::ranges::end(r), v);
+    }
 };
 struct __contains_subrange_fn {
     template<class It1, class S1, class It2, class S2>
@@ -2292,6 +2341,10 @@ struct __reverse_fn {
     template<class It, class S>
     constexpr void operator()(It first, S last) const {
         std::reverse(first, last);
+    }
+    template<class R>
+    constexpr void operator()(R&& r) const {
+        std::reverse(std::ranges::begin(r), std::ranges::end(r));
     }
 };
 struct __reverse_copy_fn {
@@ -2317,11 +2370,19 @@ struct __remove_fn {
     constexpr It operator()(It first, S last, const T& v) const {
         return std::remove(first, last, v);
     }
+    template<class R, class T>
+    constexpr auto operator()(R&& r, const T& v) const {
+        return std::remove(std::ranges::begin(r), std::ranges::end(r), v);
+    }
 };
 struct __remove_if_fn {
     template<class It, class S, class Pred>
     constexpr It operator()(It first, S last, Pred pred) const {
         return std::remove_if(first, last, pred);
+    }
+    template<class R, class Pred>
+    constexpr auto operator()(R&& r, Pred pred) const {
+        return std::remove_if(std::ranges::begin(r), std::ranges::end(r), pred);
     }
 };
 struct __remove_copy_fn {
@@ -2341,11 +2402,19 @@ struct __replace_fn {
     constexpr void operator()(It first, S last, const T& old, const T& neu) const {
         std::replace(first, last, old, neu);
     }
+    template<class R, class T>
+    constexpr void operator()(R&& r, const T& old, const T& neu) const {
+        std::replace(std::ranges::begin(r), std::ranges::end(r), old, neu);
+    }
 };
 struct __replace_if_fn {
     template<class It, class S, class Pred, class T>
     constexpr void operator()(It first, S last, Pred pred, const T& neu) const {
         std::replace_if(first, last, pred, neu);
+    }
+    template<class R, class Pred, class T>
+    constexpr void operator()(R&& r, Pred pred, const T& neu) const {
+        std::replace_if(std::ranges::begin(r), std::ranges::end(r), pred, neu);
     }
 };
 struct __replace_copy_fn {
@@ -2365,6 +2434,10 @@ struct __unique_fn {
     constexpr It operator()(It first, S last) const {
         return std::unique(first, last);
     }
+    template<class R>
+    constexpr auto operator()(R&& r) const {
+        return std::unique(std::ranges::begin(r), std::ranges::end(r));
+    }
 };
 struct __unique_copy_fn {
     template<class It, class S, class Out>
@@ -2377,11 +2450,19 @@ struct __lower_bound_fn {
     constexpr It operator()(It first, S last, const T& v) const {
         return std::lower_bound(first, last, v);
     }
+    template<class R, class T>
+    constexpr auto operator()(R&& r, const T& v) const {
+        return std::lower_bound(std::ranges::begin(r), std::ranges::end(r), v);
+    }
 };
 struct __upper_bound_fn {
     template<class It, class S, class T>
     constexpr It operator()(It first, S last, const T& v) const {
         return std::upper_bound(first, last, v);
+    }
+    template<class R, class T>
+    constexpr auto operator()(R&& r, const T& v) const {
+        return std::upper_bound(std::ranges::begin(r), std::ranges::end(r), v);
     }
 };
 struct __equal_range_fn {
@@ -2389,11 +2470,19 @@ struct __equal_range_fn {
     constexpr auto operator()(It first, S last, const T& v) const {
         return std::equal_range(first, last, v);
     }
+    template<class R, class T>
+    constexpr auto operator()(R&& r, const T& v) const {
+        return std::equal_range(std::ranges::begin(r), std::ranges::end(r), v);
+    }
 };
 struct __binary_search_fn {
     template<class It, class S, class T>
     constexpr bool operator()(It first, S last, const T& v) const {
         return std::binary_search(first, last, v);
+    }
+    template<class R, class T>
+    constexpr bool operator()(R&& r, const T& v) const {
+        return std::binary_search(std::ranges::begin(r), std::ranges::end(r), v);
     }
 };
 struct __merge_fn {

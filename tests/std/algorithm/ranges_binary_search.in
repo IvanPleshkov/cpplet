@@ -1,0 +1,30 @@
+// `std::ranges::lower_bound` / `upper_bound` / `equal_range` /
+// `binary_search` — range-form niebloid CPOs on a sorted range.
+
+#include <algorithm>
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    for (int i = 1; i <= 7; ++i) {
+        v.push_back(i);
+        v.push_back(i);  // duplicates: 1,1,2,2,...,7,7
+    }
+
+    // binary_search — range form.
+    if (!std::ranges::binary_search(v, 3)) return 1;
+    if (std::ranges::binary_search(v, 99)) return 2;
+
+    // lower_bound — first iterator >= value.
+    auto lb = std::ranges::lower_bound(v, 3);
+    if (lb - v.begin() != 4) return 3;  // index of first 3
+    if (*lb != 3) return 4;
+
+    // upper_bound — first iterator > value.
+    auto ub = std::ranges::upper_bound(v, 3);
+    if (ub - v.begin() != 6) return 5;  // past the two 3s
+    if (*ub != 4) return 6;
+
+    return 0;
+}
