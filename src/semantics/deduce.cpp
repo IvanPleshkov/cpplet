@@ -1807,6 +1807,26 @@ bool deduce_pattern(const Node& pattern,
             && inner.text.size() > 0) {
             // Build the bound type. lvalue arg → wrap in
             // ReferenceType(arg); rvalue arg → just arg.
+            //
+            // CB-204: when the caller-side arg has REFERENCE type
+            // (e.g. `infer_type` returned the declared type of a
+            // `vector<int>&` variable, which is itself a
+            // ReferenceType node), peel that outer reference first.
+            // The arg's value category drives the deduction via
+            // `arg_is_lvalue`; the declared reference-ness is
+            // absorbed by P's reference binding per
+            // [temp.deduct.call]/3. Without this peel, T binds to
+            // `Ref(Ref(vector<int>))` instead of `vector<int>&`,
+            // and the resulting instance never matches the
+            // overload-set's expected `T&&` shape — the call's
+            // operator() resolution returns a degenerate iterator
+            // at interpret time.
+            const Node* arg_for_bound = &arg;
+            if (arg.kind == NodeKind::ReferenceType
+                && !arg.children.empty()
+                && arg.children[0]) {
+                arg_for_bound = arg.children[0].get();
+            }
             NodePtr bound;
             if (arg_is_lvalue) {
                 auto rt = std::make_unique<Node>();
@@ -1814,10 +1834,10 @@ bool deduce_pattern(const Node& pattern,
                 rt->punct_id = PunctuatorId::Amp;
                 rt->start_loc = arg.start_loc;
                 rt->end_loc = arg.end_loc;
-                rt->children.push_back(deep_copy(arg));
+                rt->children.push_back(deep_copy(*arg_for_bound));
                 bound = std::move(rt);
             } else {
-                bound = deep_copy(arg);
+                bound = deep_copy(*arg_for_bound);
             }
             auto it = mapping.find(inner.text);
             if (it == mapping.end()) {

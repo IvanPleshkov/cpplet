@@ -1,0 +1,32 @@
+// `std::ranges::as_const_view` — wraps a range and yields
+// const-qualified element access via cbegin/cend.
+
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    for (int i = 1; i <= 4; ++i) v.push_back(i);
+
+    std::ranges::as_const_view<std::vector<int>> acv(v);
+    if (acv.size() != 4) return 1;
+
+    // Iterate: sum = 1+2+3+4 = 10.
+    int sum = 0;
+    for (auto it = acv.begin(); it != acv.end(); ++it) {
+        sum += *it;
+    }
+    if (sum != 10) return 2;
+
+    // Front element should be 1.
+    auto b = acv.begin();
+    if (*b != 1) return 3;
+
+    // Empty source -> empty const view.
+    std::vector<int> empty_v;
+    std::ranges::as_const_view<std::vector<int>> empty_acv(empty_v);
+    if (empty_acv.size() != 0) return 4;
+    if (empty_acv.begin() != empty_acv.end()) return 5;
+
+    return 0;
+}

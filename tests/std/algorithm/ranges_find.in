@@ -1,7 +1,9 @@
 // `std::ranges::find` / `find_if` / `find_if_not` — niebloid CPO.
-// CB-102 + CB-104 unblock the iterator-pair overloads.
+// Iter-pair form (CB-102 + CB-104) + range form (CB-204).
 
 #include <algorithm>
+#include <ranges>
+#include <vector>
 
 int main() {
     int arr[6] = {1, 2, 3, 4, 5, 3};
@@ -24,6 +26,25 @@ int main() {
     auto is_lt5 = [](int x) { return x < 5; };
     int* ge5 = std::ranges::find_if_not(arr, arr + 6, is_lt5);
     if (*ge5 != 5) return 5;
+
+    // Range form on a vector.
+    std::vector<int> v;
+    for (int i = 1; i <= 5; ++i) v.push_back(i);  // 1, 2, 3, 4, 5
+
+    auto rit = std::ranges::find(v, 3);
+    if (rit == v.end()) return 6;
+    if (*rit != 3) return 7;
+
+    auto rit2 = std::ranges::find(v, 99);
+    if (rit2 != v.end()) return 8;
+
+    auto rit3 = std::ranges::find_if(v, is_even);
+    if (rit3 == v.end()) return 9;
+    if (*rit3 != 2) return 10;
+
+    auto rit4 = std::ranges::find_if_not(v, is_even);
+    if (rit4 == v.end()) return 11;
+    if (*rit4 != 1) return 12;
 
     return 0;
 }

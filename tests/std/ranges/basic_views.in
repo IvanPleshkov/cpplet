@@ -1,0 +1,51 @@
+// Basic view types: single_view, empty_view, ref_view, owning_view,
+// common_view. All wrap a single source and forward begin/end/size
+// without iterator transformation.
+
+#include <ranges>
+#include <utility>
+#include <vector>
+
+int main() {
+    // single_view: one-element range.
+    std::ranges::single_view<int> sv(42);
+    if (sv.size() != 1) return 1;
+    auto sb = sv.begin();
+    auto se = sv.end();
+    if (se - sb != 1) return 2;
+    if (*sb != 42) return 3;
+
+    // empty_view: zero-element range.
+    std::ranges::empty_view<int> ev;
+    if (ev.size() != 0) return 4;
+    if (ev.begin() != ev.end()) return 5;
+
+    // ref_view: lvalue reference to an underlying range.
+    std::vector<int> v;
+    for (int i = 1; i <= 5; ++i) v.push_back(i);
+
+    std::ranges::ref_view<std::vector<int>> rv(v);
+    if (rv.size() != 5) return 6;
+    int sum = 0;
+    for (auto it = rv.begin(); it != rv.end(); ++it) sum += *it;
+    if (sum != 15) return 7;
+
+    // owning_view: takes ownership of the underlying range.
+    std::vector<int> v2;
+    for (int i = 1; i <= 4; ++i) v2.push_back(i);
+    std::ranges::owning_view<std::vector<int>> ov(std::move(v2));
+    if (ov.size() != 4) return 8;
+    int sum2 = 0;
+    for (auto it = ov.begin(); it != ov.end(); ++it) sum2 += *it;
+    if (sum2 != 10) return 9;  // 1+2+3+4
+
+    // common_view: same iter/sentinel types — for cpplet's
+    // simplified shape, just forwards begin/end.
+    std::ranges::common_view<std::vector<int>> cv(v);
+    if (cv.size() != 5) return 10;
+    int sum3 = 0;
+    for (auto it = cv.begin(); it != cv.end(); ++it) sum3 += *it;
+    if (sum3 != 15) return 11;
+
+    return 0;
+}

@@ -1136,7 +1136,32 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 // the target) the leaf intentionally stays unbound
                 // so the implicit `this` arg synthesis here can
                 // recover `&func`. CB-102.
-                Scope* cur = const_cast<Scope*>(&st_.root());
+                //
+                // CB-202: a member of a class in namespace `outer`
+                // can refer to `inner::func(...)` when `inner` is
+                // visible from `outer` (inline child, parent
+                // namespace, etc.). Anchoring the walk at the
+                // global root only matches absolutely-qualified
+                // paths and misses these. Anchor instead at the
+                // first scope along the parent chain that contains
+                // a direct match for the first NameRef.
+                Scope* cur = nullptr;
+                if (!callee.children.empty()
+                    && callee.children.front()
+                    && callee.children.front()->kind == NodeKind::NameRef) {
+                    std::string_view head =
+                        callee.children.front()->text;
+                    for (Scope* s = current_scope_; s != nullptr;
+                         s = s->parent) {
+                        if (s->find_direct(head)) {
+                            cur = s;
+                            break;
+                        }
+                    }
+                    if (!cur) {
+                        cur = const_cast<Scope*>(&st_.root());
+                    }
+                }
                 for (std::size_t i = 0; i + 1 < callee.children.size(); ++i) {
                     const Node* c = callee.children[i].get();
                     if (!c || c->kind != NodeKind::NameRef) {

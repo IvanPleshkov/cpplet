@@ -38,7 +38,9 @@ public:
         if (!lhs || lhs->kind != NodeKind::ParenGroup) return {};
         if (lhs->children.size() != 1 || !lhs->children[0]) return {};
         const NodeKind ik = lhs->children[0]->kind;
-        if (ik != NodeKind::NameRef && ik != NodeKind::QualifiedName) return {};
+        if (ik != NodeKind::NameRef
+            && ik != NodeKind::QualifiedName
+            && ik != NodeKind::TemplateId) return {};
         if (!rhs || !is_expr_kind(rhs->kind)) return {};
 
         // `(a)(b)` is genuinely call-vs-cast ambiguous (a might be a
@@ -67,6 +69,18 @@ public:
         if (after_rhs && after_rhs->kind == NodeKind::TokenPunct
             && (after_rhs->punct_id == PunctuatorId::Dot
                  || after_rhs->punct_id == PunctuatorId::Arrow)) {
+            return {};
+        }
+        // CB-202: same precedence concern for call / subscript /
+        // (paren-grouped operand). `(T)foo(x)` means cast applied
+        // to the whole call `foo(x)` — defer so func-call /
+        // subscript folds rhs first; cast-named-primary-ambig
+        // will fire on the next pass with the postfix-chain
+        // result in rhs. Mirrors cast-builtin's analogous
+        // postfix-binds-tighter guard.
+        if (after_rhs && (after_rhs->kind == NodeKind::ParenGroup
+                           || after_rhs->kind == NodeKind::ParenExpr
+                           || after_rhs->kind == NodeKind::BracketGroup)) {
             return {};
         }
 

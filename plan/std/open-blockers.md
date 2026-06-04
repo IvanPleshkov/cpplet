@@ -21,42 +21,122 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** CB-202 (multiple manifestations of in-namespace
-name-lookup leaking Placeholder/uninitialised references).
+**Currently open:** CB-202(c), CB-203 partial (auto-deduce
+inner-class symptom).
 
-**CB-202** *(in-namespace name lookup leaks Placeholder /
-uninitialised reference)*. Inside a class member function whose
-enclosing class lives in `std::ranges`, several otherwise-legal
-forms fail at interpretation time:
+**CB-204** *(forwarding-ref deduction wraps the arg twice when
+the arg's type is a reference)*. **Resolved 2026-06-04**. A
+function `void f(R&& r)` called with an lvalue arg `r` whose
+declared type is `vector<int>&` (e.g. a reference parameter
+upstream, a function returning `T&`, or `auto&`-deduced local)
+bound `T` to `ReferenceType(ReferenceType(vector<int>))`
+instead of `vector<int>&` (the correct lvalue-ref form). The
+substituted parameter became a degenerate value at IR time —
+the CPO's `operator()(T&& t)` body would later try to call
+`t.begin()` on what the interpreter saw as null.
 
-1. Calling a `std::ranges` CPO via the partially-qualified
-   `ranges::begin(base_)` form — the interpreter trips on
-   `cpplet: cps-interp: use of uninitialised reference`. Writing
-   `std::ranges::begin(base_)` (fully qualified) or
-   `base_.begin()` (member call) works. The `inline namespace
-   __ranges_acc` likely participates in the failed lookup since
-   the CPO instances live there, not directly in `std::ranges`.
-2. A cast `(range_difference_t<V>)expr` in a method body becomes
-   a Placeholder ("statement / expression kind not yet supported:
-   Placeholder"). The alias still resolves at field-declaration
-   sites (e.g. `range_difference_t<V> count_`), so the workaround
-   is to bind the value to a fresh local of that alias type
-   (`range_difference_t<V> s = std::ranges::size(base_);`) and
-   compare without an explicit in-line cast. `(ptrdiff_t)` /
-   `(std::ptrdiff_t)` / `(::std::ptrdiff_t)` casts hit the same
-   Placeholder; `(int)` / `(long)` (true primitives, not
-   typedefs) do not.
-3. The drop_view iteration path (range-for or hand-written
-   `it != dv.end(); ++it`) currently dereferences a null pointer.
-   `dv.size()` and `dv.end() - dv.begin()` both work; only the
-   full iteration trips. Likely the same root cause — the cps-
-   interp path through `iterator_t<V>` / `sentinel_t<V>` resolved
-   from inside `std::ranges` ends up dropping a slot pointer.
+Fix in [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp):
+in the forwarding-ref deduction branch, when the call arg's
+type is itself a `ReferenceType`, peel that outer reference
+first; the arg's value category (lvalue/rvalue) drives the
+binding via `arg_is_lvalue`, and the declared reference-ness is
+absorbed by P's reference binding per [temp.deduct.call]/3.
 
-Repros: `/tmp/tv32.cpp` (CPO form), `/tmp/td19.cpp` (cast form),
-`/tmp/dr4.cpp` (drop_view iteration). Workaround in `std/ranges`:
-fully-qualify `std::ranges::...` for CPOs, bind cast results to
-locals, and avoid drop_view iteration in tests for now.
+Unblocks the range-form overloads of `ranges::find` /
+`find_if` / `find_if_not` / `for_each` / `count` / `count_if`
+/ `all_of` / `any_of` / `none_of` in `std/algorithm` — all
+landed in this session alongside the fix.
+
+**CB-203** *(default-arg fill on a class-template-id used as
+another template's argument leaks across instance lookup)*.
+**Partially resolved 2026-06-04** — the `__is_same` trait now
+canonicalises both sides by filling defaults from each
+template's primary parameter list before comparing. Remaining
+symptom: `auto i = h.make()` (where `h` is `H<mvec<int>>` and
+`make` returns a nested `H<V>::I`) still leaves `i` with a
+type whose subsequent field access falls into a Placeholder.
+The `infer_type`/`resolve_auto` path doesn't apply the same
+canonicalisation, so the auto-deduced type slot points at a
+different canonical instance than the one `lower_type` would
+look up.
+
+Fix landed in
+[`src/semantics/intrinsics.cpp`](../../src/semantics/intrinsics.cpp):
+added a recursive `normalize` lambda that fills missing
+trailing args from the primary's defaults; runs on both
+sides before falling back to `types_equal`.
+
+Workaround for the remaining symptom: write the full
+template-arg list at use sites (e.g. `H<mvec<int, int>>`).
+This is what still blocks `filter_view` / `transform_view`
+iteration tests — the inner `iterator` / `sentinel` classes
+return a type that auto-deduces through this path.
+
+**CB-202(c)** *(open part of CB-202: drop_view iteration /
+chained ranges::begin + iterator arithmetic inside `std::ranges`
+classes)*. Partial mitigation landed in
+[`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp):
+`decltype(ranges::CPO(declval<T&>()))` for the
+`begin`/`end`/`cbegin`/`cend`/`rbegin`/`rend`/`size`/`data`
+CPOs now resolves to `T`'s member alias (`iterator` /
+`size_type` / `pointer`). This unblocks
+`iterator_t<T>` / `sentinel_t<T>` resolution to a concrete
+pointer type at variable-declaration sites. Drop_view's
+iteration still null-derefs when the begin() body composes
+`ranges::begin(base_) + arith` — the auto-deduced local in
+the *caller* picks up the iterator with an opaque type that
+no `++` overload matches.
+
+**CB-202** *(in-namespace name-lookup family)*. Originally three
+symptoms with the same family of in-namespace name-lookup faults.
+(a) and (b) are now resolved; (c) remains.
+
+**(a) Partial-qualifier CPO call uses uninitialised reference.**
+Resolved 2026-06-03. Inside a class whose enclosing namespace is
+`std::ranges`, calling a CPO via the partially-qualified
+`ranges::begin(base_)` form (i.e. dropping the `std::` prefix
+because we are already inside `std::ranges`) tripped
+`cpplet: cps-interp: use of uninitialised reference`. Root cause
+in [`src/ir/lower_call.cpp`](../../src/ir/lower_call.cpp): the
+QualifiedName-walker for callable-object `this`-recovery anchored
+the walk at the global root, so an unqualified prefix like
+`ranges` — visible from `std::ranges` itself, but not from
+the root namespace — never resolved and `recv_var` stayed null.
+Fix: anchor the walk at the nearest scope along the current-
+scope's parent chain that has a direct match for the leading
+NameRef; fall back to root only when nothing matches up the chain.
+`find_direct`'s existing inline-namespace transparency now does the
+right thing for callable-object `this` recovery too.
+
+**(b) Template-id alias in C-style cast leaks Placeholder.**
+Resolved 2026-06-03. A cast `(range_difference_t<V>)x` (template-
+id alias name in a C-style cast) was unrecognised as a cast, so
+the Ambiguous (cast vs paren-expr) introduced by
+`cast-named-primary-ambig` never collapsed and a Placeholder
+survived into IR. Two parser/resolver fixes:
+- [`src/parser/rules/cast_named_primary_ambig.cpp`](../../src/parser/rules/cast_named_primary_ambig.cpp) —
+  also accept `TemplateId` (not just `NameRef` / `QualifiedName`)
+  inside the cast's ParenGroup. Added the same `(T)foo(x)` /
+  `(T)foo[i]` postfix-binds-tighter guard the `cast-builtin` rule
+  already had so the cast doesn't eat just the name.
+- [`src/semantics/resolver.cpp`](../../src/semantics/resolver.cpp) —
+  `path_of` recurses through `TemplateId(NameRef|QualifiedName, …)`
+  so `try_resolve_cast_ambig` can look the template-name up the
+  normal way.
+
+**(c) `ranges::begin(base_) + arith` in a class in `std::ranges`
+yields a degenerate iterator.** Currently open. Returning the
+result of `ranges::begin(base_) + N` (directly or through an `auto`
+local) from a member function of a class in `std` / `std::ranges`
+produces an iterator value whose subsequent `++` / `*` hit the
+cps-interp's null-pointer-deref path. The exact same body works
+in any other namespace, and the same arithmetic on `base_.begin()
++ N` (member call instead of CPO) also works. Likely the
+return-value materialisation when the rvalue comes from a CPO
+call composed with arithmetic loses a slot pointer. Workaround in
+`std/ranges`: drop_view iteration is currently CB-listed in the
+test (`take_drop_view.in` exercises size only). Repro:
+`/tmp/dv_iter28.cpp`.
 
 **CB-201** *(default-filled args lose their mark across deep_copy)*
 **Resolved 2026-06-02** across three files:

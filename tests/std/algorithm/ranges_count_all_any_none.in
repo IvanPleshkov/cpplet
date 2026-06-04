@@ -1,0 +1,41 @@
+// `std::ranges::count` / `count_if` / `all_of` / `any_of` /
+// `none_of` / `for_each` niebloid CPOs — range form. The iter-pair
+// forms still work since they share the same CPO instance.
+
+#include <algorithm>
+#include <ranges>
+#include <vector>
+
+struct IsEven {
+    constexpr bool operator()(int x) const { return x % 2 == 0; }
+};
+
+struct IsPositive {
+    constexpr bool operator()(int x) const { return x > 0; }
+};
+
+struct IsNegative {
+    constexpr bool operator()(int x) const { return x < 0; }
+};
+
+int main() {
+    std::vector<int> v;
+    for (int i = 1; i <= 5; ++i) v.push_back(i);  // 1, 2, 3, 4, 5
+    v.push_back(3);                                // 1, 2, 3, 4, 5, 3
+
+    // ranges::count — number of elements equal to value.
+    if (std::ranges::count(v, 3) != 2) return 1;
+    if (std::ranges::count(v, 99) != 0) return 2;
+
+    // ranges::count_if — elements matching a predicate.
+    if (std::ranges::count_if(v, IsEven{}) != 2) return 3;  // 2, 4
+
+    // all_of, any_of, none_of.
+    if (!std::ranges::all_of(v, IsPositive{})) return 4;
+    if (std::ranges::all_of(v, IsEven{})) return 5;
+    if (!std::ranges::any_of(v, IsEven{})) return 6;
+    if (std::ranges::any_of(v, IsNegative{})) return 7;
+    if (!std::ranges::none_of(v, IsNegative{})) return 8;
+
+    return 0;
+}

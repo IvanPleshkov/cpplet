@@ -1999,17 +1999,29 @@ struct __find_fn {
     constexpr It operator()(It first, S last, const T& v) const {
         return std::find(first, last, v);
     }
+    template<class R, class T>
+    constexpr auto operator()(R&& r, const T& v) const {
+        return std::find(std::ranges::begin(r), std::ranges::end(r), v);
+    }
 };
 struct __find_if_fn {
     template<class It, class S, class Pred>
     constexpr It operator()(It first, S last, Pred pred) const {
         return std::find_if(first, last, pred);
     }
+    template<class R, class Pred>
+    constexpr auto operator()(R&& r, Pred pred) const {
+        return std::find_if(std::ranges::begin(r), std::ranges::end(r), pred);
+    }
 };
 struct __find_if_not_fn {
     template<class It, class S, class Pred>
     constexpr It operator()(It first, S last, Pred pred) const {
         return std::find_if_not(first, last, pred);
+    }
+    template<class R, class Pred>
+    constexpr auto operator()(R&& r, Pred pred) const {
+        return std::find_if_not(std::ranges::begin(r), std::ranges::end(r), pred);
     }
 };
 struct __find_last_fn {
@@ -2089,6 +2101,10 @@ struct __for_each_fn {
     constexpr auto operator()(It first, S last, F f) const {
         return std::for_each(first, last, f);
     }
+    template<class R, class F>
+    constexpr auto operator()(R&& r, F f) const {
+        return std::for_each(std::ranges::begin(r), std::ranges::end(r), f);
+    }
 };
 struct __for_each_n_fn {
     template<class It, class Size, class F>
@@ -2137,11 +2153,19 @@ struct __count_fn {
     constexpr auto operator()(It first, S last, const T& v) const {
         return std::count(first, last, v);
     }
+    template<class R, class T>
+    constexpr auto operator()(R&& r, const T& v) const {
+        return std::count(std::ranges::begin(r), std::ranges::end(r), v);
+    }
 };
 struct __count_if_fn {
     template<class It, class S, class Pred>
     constexpr auto operator()(It first, S last, Pred pred) const {
         return std::count_if(first, last, pred);
+    }
+    template<class R, class Pred>
+    constexpr auto operator()(R&& r, Pred pred) const {
+        return std::count_if(std::ranges::begin(r), std::ranges::end(r), pred);
     }
 };
 struct __fill_fn {
@@ -2221,17 +2245,29 @@ struct __all_of_fn {
     constexpr bool operator()(It first, S last, Pred pred) const {
         return std::all_of(first, last, pred);
     }
+    template<class R, class Pred>
+    constexpr bool operator()(R&& r, Pred pred) const {
+        return std::all_of(std::ranges::begin(r), std::ranges::end(r), pred);
+    }
 };
 struct __any_of_fn {
     template<class It, class S, class Pred>
     constexpr bool operator()(It first, S last, Pred pred) const {
         return std::any_of(first, last, pred);
     }
+    template<class R, class Pred>
+    constexpr bool operator()(R&& r, Pred pred) const {
+        return std::any_of(std::ranges::begin(r), std::ranges::end(r), pred);
+    }
 };
 struct __none_of_fn {
     template<class It, class S, class Pred>
     constexpr bool operator()(It first, S last, Pred pred) const {
         return std::none_of(first, last, pred);
+    }
+    template<class R, class Pred>
+    constexpr bool operator()(R&& r, Pred pred) const {
+        return std::none_of(std::ranges::begin(r), std::ranges::end(r), pred);
     }
 };
 struct __contains_fn {

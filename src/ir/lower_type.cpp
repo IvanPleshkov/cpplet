@@ -365,6 +365,134 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     }
                 }
             }
+            // CB-202(c) — `decltype(ranges::xxx(declval<T&>()))` for a
+            // `std::ranges` CPO. Drives the `iterator_t<T>` /
+            // `sentinel_t<T>` / `range_size_t<T>` / `range_value_t<T>`
+            // / etc. alias-template-id family; without resolving the
+            // call's return type the alias expansion stops at the
+            // `decltype(...)` body and the variable's type slot keeps
+            // the literal `iterator_t<T>` TemplateId. The IR then
+            // can't recognise pointer / iterator arithmetic on
+            // values of that type. Recognise the CPO by leaf name
+            // (`begin` / `end` / `cbegin` / `cend` / `rbegin` /
+            // `rend` / `size` / `data`) and synthesise the matching
+            // member-call shape on the declval's template arg.
+            if (!t.children.empty() && t.children[0]
+                && t.children[0]->kind == NodeKind::CallExpr
+                && t.children[0]->children.size() >= 2
+                && t.children[0]->children[0]
+                && t.children[0]->children[1]) {
+                const Node& call = *t.children[0];
+                const Node& callee = *call.children[0];
+                const Node& args = *call.children[1];
+                auto leaf_name = [&]() -> std::string_view {
+                    if (callee.kind == NodeKind::NameRef) return callee.text;
+                    if (callee.kind == NodeKind::QualifiedName
+                        && !callee.children.empty()
+                        && callee.children.back()
+                        && callee.children.back()->kind == NodeKind::NameRef) {
+                        return callee.children.back()->text;
+                    }
+                    return {};
+                }();
+                static constexpr std::string_view kCpoMethods[] = {
+                    "begin", "end", "cbegin", "cend",
+                    "rbegin", "rend", "size", "data",
+                };
+                bool is_cpo = false;
+                for (const auto& m : kCpoMethods) {
+                    if (leaf_name == m) { is_cpo = true; break; }
+                }
+                auto declval_arg_type =
+                    [](const Node& e) -> const Node* {
+                    if (e.kind != NodeKind::CallExpr
+                        || e.children.empty()
+                        || !e.children[0]) return nullptr;
+                    const Node& c = *e.children[0];
+                    if (c.kind != NodeKind::TemplateId
+                        || c.children.size() < 2
+                        || !c.children[0]) return nullptr;
+                    const Node& h = *c.children[0];
+                    if (h.kind != NodeKind::NameRef) return nullptr;
+                    if (h.text != "declval") return nullptr;
+                    const Node& a = *c.children[1];
+                    if (a.kind != NodeKind::TemplateArgList
+                        || a.children.empty()
+                        || !a.children[0]) return nullptr;
+                    return a.children[0].get();
+                };
+                if (is_cpo
+                    && args.kind == NodeKind::ArgList
+                    && args.children.size() == 1
+                    && args.children[0]) {
+                    if (const Node* recv_t =
+                            declval_arg_type(*args.children[0])) {
+                        // Peel one level of ReferenceType (`T&`) to
+                        // get to the underlying class type for the
+                        // member lookup.
+                        const Node* base = recv_t;
+                        if (base && base->kind == NodeKind::ReferenceType
+                            && !base->children.empty()
+                            && base->children[0]) {
+                            base = base->children[0].get();
+                        }
+                        if (base) {
+                            TypePtr base_ty = lower_type(*base);
+                            if (base_ty
+                                && base_ty->kind == TypeKind::Struct
+                                && base_ty->class_def
+                                && base_ty->class_def->ast_back) {
+                                Scope* sc = st_.scope_for(
+                                    base_ty->class_def->ast_back);
+                                if (sc) {
+                                    // Map CPO leaf to the member-
+                                    // alias name the class exposes.
+                                    std::string_view member;
+                                    if (leaf_name == "begin"
+                                        || leaf_name == "cbegin"
+                                        || leaf_name == "rbegin") {
+                                        member = "iterator";
+                                    } else if (leaf_name == "end"
+                                               || leaf_name == "cend"
+                                               || leaf_name == "rend") {
+                                        member = "iterator";
+                                    } else if (leaf_name == "size") {
+                                        member = "size_type";
+                                    } else if (leaf_name == "data") {
+                                        member = "pointer";
+                                    }
+                                    if (!member.empty()) {
+                                        const auto* hit =
+                                            sc->find_direct(member);
+                                        if (hit && !hit->empty()) {
+                                            for (Declaration* d : *hit) {
+                                                if (!d || !d->ast_node) continue;
+                                                if (d->kind != DeclKind::Type
+                                                    && d->kind != DeclKind::TypeAlias) {
+                                                    continue;
+                                                }
+                                                const Node& ad = *d->ast_node;
+                                                if (ad.kind == NodeKind::UsingAliasDecl
+                                                    && ad.children.size() >= 2) {
+                                                    if (TypePtr r = lower_type(*ad.children[1])) {
+                                                        return r;
+                                                    }
+                                                }
+                                                if (ad.kind == NodeKind::TypedefDecl
+                                                    && ad.children.size() >= 2) {
+                                                    if (TypePtr r = lower_type(*ad.children[0])) {
+                                                        return r;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             return nullptr;
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {

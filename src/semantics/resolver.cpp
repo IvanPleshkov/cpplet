@@ -144,6 +144,14 @@ std::vector<std::string_view> path_of(const Node& n) {
         }
         return parts;
     }
+    // CB-202: a TemplateId in a cast position (`(myalias<int>)x`)
+    // means the name to look up is the template's head. Recurse
+    // through TemplateId(NameRef/QualifiedName, TemplateArgList).
+    if (n.kind == NodeKind::TemplateId
+        && !n.children.empty()
+        && n.children[0]) {
+        return path_of(*n.children[0]);
+    }
     return {};
 }
 

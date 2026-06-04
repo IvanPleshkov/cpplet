@@ -2225,6 +2225,74 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         if (ld && rd && ld == rd && ld->kind == DeclKind::Type) {
             return make_bool_lit(true, call);
         }
+        // CB-203: TemplateId / nested-TemplateId canonicalisation.
+        // `H<mvec<int>>` and `H<mvec<int, int>>` (where `mvec` has
+        // `class A = int` as its second parameter's default) name
+        // the same type. Structural compare via `types_equal` would
+        // miss this — one side has the default arg appended (via
+        // the build_mapping default-fill marker) while the other
+        // doesn't. Normalise by filling defaults from each template's
+        // primary parameter list on both sides before comparing.
+        std::function<NodePtr(const Node&)> normalize;
+        normalize = [&](const Node& n) -> NodePtr {
+            NodePtr out = deep_copy(n);
+            // Recurse into children first (post-order normalisation
+            // ensures inner TemplateIds are filled before the outer).
+            for (auto& c : out->children) {
+                if (c) {
+                    NodePtr nc = normalize(*c);
+                    if (nc) c = std::move(nc);
+                }
+            }
+            if (out->kind != NodeKind::TemplateId
+                || out->children.size() < 2
+                || !out->children[0]
+                || !out->children[1]) {
+                return out;
+            }
+            const Node& head = *out->children[0];
+            const Declaration* probe = nullptr;
+            if (head.kind == NodeKind::NameRef) {
+                probe = head.resolved_decl;
+            } else if (head.kind == NodeKind::QualifiedName
+                       && !head.children.empty()
+                       && head.children.back()) {
+                probe = head.children.back()->resolved_decl;
+                if (!probe) probe = head.resolved_decl;
+            }
+            if (!probe || !probe->template_decl_node) return out;
+            const Node& tdecl = *probe->template_decl_node;
+            if (tdecl.kind != NodeKind::TemplateDecl
+                || tdecl.children.empty()) return out;
+            const Node& params = *tdecl.children[0];
+            if (params.kind != NodeKind::TemplateParamList) return out;
+            Node& args = *out->children[1];
+            if (args.kind != NodeKind::TemplateArgList) return out;
+            const std::size_t n_params = params.children.size();
+            const std::size_t n_args = args.children.size();
+            for (std::size_t i = n_args; i < n_params; ++i) {
+                const Node* p = params.children[i].get();
+                if (!p) break;
+                const Node* default_node = nullptr;
+                if (p->kind == NodeKind::TemplateTypeParam
+                    && p->children.size() >= 2) {
+                    default_node = p->children[1].get();
+                } else if (p->kind == NodeKind::TemplateNonTypeParam
+                           && p->children.size() >= 3) {
+                    default_node = p->children[2].get();
+                }
+                if (!default_node) break;
+                NodePtr filled = normalize(*default_node);
+                args.children.push_back(std::move(filled));
+            }
+            return out;
+        };
+        NodePtr lhs_n = normalize(*lhs);
+        NodePtr rhs_n = normalize(*rhs);
+        if (lhs_n && rhs_n
+            && types_equal(*lhs_n, *rhs_n)) {
+            return make_bool_lit(true, call);
+        }
         return make_bool_lit(types_equal(*lhs, *rhs), call);
     }
     if (name == "__is_integral") {

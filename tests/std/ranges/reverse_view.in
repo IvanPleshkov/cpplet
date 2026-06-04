@@ -1,0 +1,40 @@
+// `std::ranges::reverse_view` — wraps a bidirectional common range
+// and exposes iterators that walk in reverse order.
+
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    for (int i = 1; i <= 5; ++i) v.push_back(i);  // 1, 2, 3, 4, 5
+
+    std::ranges::reverse_view<std::vector<int>> rv(v);
+    if (rv.size() != 5) return 1;
+
+    // Iterate: should yield 5, 4, 3, 2, 1.
+    int expected = 5;
+    int seen = 0;
+    for (auto it = rv.begin(); it != rv.end(); ++it) {
+        if (*it != expected) return 2;
+        --expected;
+        ++seen;
+    }
+    if (seen != 5) return 3;
+
+    // Spot-check: front element is the last element of the base.
+    auto b = rv.begin();
+    if (*b != 5) return 4;
+    ++b;
+    if (*b != 4) return 5;
+
+    // base() round-trips: the underlying range's first element is 1.
+    if (rv.base().front() != 1) return 6;
+
+    // Empty source -> empty reverse view.
+    std::vector<int> empty_v;
+    std::ranges::reverse_view<std::vector<int>> empty_rv(empty_v);
+    if (empty_rv.size() != 0) return 7;
+    if (empty_rv.begin() != empty_rv.end()) return 8;
+
+    return 0;
+}

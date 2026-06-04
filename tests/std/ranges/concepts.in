@@ -1,0 +1,34 @@
+// `std::ranges` concept-level predicates: `range`, `sized_range`,
+// `common_range`, `view`, plus the iterator-category-driven
+// `input_range` / `forward_range` / `random_access_range` family.
+
+#include <array>
+#include <ranges>
+#include <vector>
+
+int main() {
+    // `range` — has begin / end.
+    if (!std::ranges::range<std::vector<int>>) return 1;
+    if (!std::ranges::range<std::array<int, 3>>) return 2;
+    if (!std::ranges::range<int[5]>) return 3;
+
+    // `sized_range` — `ranges::size(t)` is valid.
+    if (!std::ranges::sized_range<std::vector<int>>) return 4;
+    if (!std::ranges::sized_range<std::array<int, 3>>) return 5;
+
+    // `common_range` — begin/end types match.
+    if (!std::ranges::common_range<std::vector<int>>) return 6;
+
+    // `view` — containers are NOT views (they own their elements).
+    if (std::ranges::view<std::vector<int>>) return 7;
+
+    // `random_access_range` — vector / array iterators are random.
+    if (!std::ranges::random_access_range<std::vector<int>>) return 8;
+    if (!std::ranges::random_access_range<std::array<int, 3>>) return 9;
+
+    // `forward_range` / `input_range` — supersets of random access.
+    if (!std::ranges::forward_range<std::vector<int>>) return 10;
+    if (!std::ranges::input_range<std::vector<int>>) return 11;
+
+    return 0;
+}
