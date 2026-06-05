@@ -1,0 +1,58 @@
+// `std::default_searcher::operator()` — direct invocation (without
+// the `std::search` wrapper) returns {first, last} of the first
+// match, or {haystack-end, haystack-end} when the needle is absent.
+// boyer_moore_searcher / boyer_moore_horspool_searcher coverage is
+// pending construction-side picker work — their `operator()` bodies
+// now mirror the default_searcher body (a sibling fix to the
+// `Hash = void` default unblocks construction).
+
+#include <algorithm>
+
+int main() {
+    int hay[] = {1, 2, 3, 4, 5, 3, 4, 7};
+    int* hb = hay; int* he = hay + 8;
+    int needle[] = {3, 4};
+    int* nb = needle; int* ne = needle + 2;
+
+    std::default_searcher<int*> ds(nb, ne);
+    auto dr = ds(hb, he);
+    if (dr.first != hay + 2) return 1;
+    if (dr.second != hay + 4) return 2;
+
+    // Needle absent.
+    int miss[] = {9, 9};
+    int* mb = miss; int* me = miss + 2;
+    std::default_searcher<int*> ds_miss(mb, me);
+    auto dr_miss = ds_miss(hb, he);
+    if (dr_miss.first != he) return 3;
+    if (dr_miss.second != he) return 4;
+
+    // Empty needle: returns {first, first}.
+    int empty[1] = {0};
+    int* eb = empty;
+    std::default_searcher<int*> ds_empty(eb, eb);
+    auto dr_empty = ds_empty(hb, he);
+    if (dr_empty.first != hb) return 5;
+    if (dr_empty.second != hb) return 6;
+
+    // Needle longer than haystack: returns {last, last}.
+    int big[] = {1, 2, 3, 4, 5, 3, 4, 7, 8, 9, 10};
+    int* bb = big; int* be = big + 11;
+    std::default_searcher<int*> ds_big(bb, be);
+    auto dr_big = ds_big(hb, he);
+    if (dr_big.first != he) return 7;
+
+    // Needle at the very end of haystack: must report the tail match.
+    int tail[] = {7};
+    int* tb = tail; int* te = tail + 1;
+    std::default_searcher<int*> ds_tail(tb, te);
+    auto dr_tail = ds_tail(hb, he);
+    if (dr_tail.first != hay + 7) return 8;
+    if (dr_tail.second != hay + 8) return 9;
+
+    // std::search dispatch via the searcher class.
+    int* via_search = std::search(hb, he, ds);
+    if (via_search != hay + 2) return 10;
+
+    return 0;
+}

@@ -1,0 +1,38 @@
+// `std::ranges::construct_at` — CPO mirroring `std::construct_at`,
+// invokes a constructor at a given storage address. Local-array
+// storage stands in for `aligned_storage` here; matches the typical
+// use site (uninitialized region prepared by `allocator_traits::
+// allocate` or similar).
+
+#include <algorithm>
+
+struct Cell {
+    int x;
+    int y;
+    constexpr Cell(int a, int b) : x(a), y(b) {}
+};
+
+int main() {
+    // construct_at uses placement-new into the existing object's
+    // storage; we use a local Cell that was default-constructed
+    // first, then re-constructed via the CPO.
+    Cell c(0, 0);
+    if (c.x != 0) return 1;
+    Cell* p = std::ranges::construct_at(&c, 7, 11);
+    if (p != &c) return 2;
+    if (c.x != 7) return 3;
+    if (c.y != 11) return 4;
+
+    // No-arg case — default-construct into existing storage.
+    struct Default {
+        int v;
+        constexpr Default() : v(42) {}
+    };
+    Default d;
+    d.v = 0;  // clobber to confirm reconstruction.
+    Default* dp = std::ranges::construct_at(&d);
+    if (dp != &d) return 5;
+    if (d.v != 42) return 6;
+
+    return 0;
+}

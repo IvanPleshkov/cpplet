@@ -20,6 +20,7 @@ template<class I, class O> struct in_out_result { I in; O out; };
 template<class I, class O1, class O2> struct in_out_out_result { I in; O1 out1; O2 out2; };
 template<class I1, class I2, class O> struct in_in_out_result { I1 in1; I2 in2; O out; };
 template<class I, class F> struct in_fun_result { I in; F fun; };
+template<class I, class T> struct in_value_result { I in; T value; };
 
 namespace ranges {
 template<class I, class F> using for_each_result = in_fun_result<I, F>;
@@ -53,6 +54,8 @@ template<class T> using minmax_result = std::min_max_result<T>;
 template<class I> using minmax_element_result = std::min_max_result<I>;
 template<class I> using next_permutation_result = in_fun_result<I, bool>;
 template<class I> using prev_permutation_result = in_fun_result<I, bool>;
+template<class I, class T> using fold_left_with_iter_result = in_value_result<I, T>;
+template<class I, class T> using fold_left_first_with_iter_result = in_value_result<I, T>;
 }
 
 // https://en.cppreference.com/w/cpp/algorithm/all_any_none_of
@@ -2695,8 +2698,54 @@ struct __fold_right_last_fn {
         return std::fold_right_last(first, last, f);
     }
 };
-struct __fold_left_with_iter_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
-struct __fold_left_first_with_iter_fn { template<class... A> constexpr auto operator()(A&&... args) const { throw 0; } };
+// fold_left_with_iter returns {final iterator, accumulated value}.
+// Threads the iterator through the fold so callers that need both
+// the resulting position and the value get them in one pass —
+// observable in `std::ranges::fold_left_with_iter` per [alg.fold].
+struct __fold_left_with_iter_fn {
+    template<class It, class S, class T, class F>
+    constexpr auto operator()(It first, S last, T init, F f) const {
+        T acc = init;
+        while (first != last) {
+            acc = f(acc, *first);
+            ++first;
+        }
+        in_value_result<It, T> r;
+        r.in = first;
+        r.value = acc;
+        return r;
+    }
+};
+// fold_left_first_with_iter uses the first element as init. Per
+// [alg.fold]/13 the standard returns
+// `fold_left_first_with_iter_result<I, optional<U>>` so the empty
+// case is observable without throwing; cpplet's `<optional>` body
+// isn't wired through yet, so this overload throws on empty (same
+// shape as the plain `fold_left_first` body above) and otherwise
+// returns the iterator-plus-value pair without an optional wrapper.
+// Helper-fn shape lets `decltype(acc)` drive the in_value_result
+// instantiation in an expression context — used directly in the
+// return-type slot it trips the `typename …::type` parser path.
+template<class It, class T>
+constexpr auto __fold_left_first_with_iter_pack(It final, T value) {
+    in_value_result<It, T> r;
+    r.in = final;
+    r.value = value;
+    return r;
+}
+struct __fold_left_first_with_iter_fn {
+    template<class It, class S, class F>
+    constexpr auto operator()(It first, S last, F f) const {
+        if (first == last) throw 0;
+        auto acc = *first;
+        ++first;
+        while (first != last) {
+            acc = f(acc, *first);
+            ++first;
+        }
+        return __fold_left_first_with_iter_pack(first, acc);
+    }
+};
 
 inline constexpr __find_fn find{};
 inline constexpr __find_if_fn find_if{};
@@ -2822,7 +2871,12 @@ struct __partial_sort_copy_fn {
         return std::partial_sort_copy(f1, l1, f2, l2);
     }
 };
-struct __construct_at_fn { template<class T, class... A> constexpr T* operator()(T* p, A&&... args) const { throw 0; } };
+struct __construct_at_fn {
+    template<class T, class... A>
+    constexpr T* operator()(T* p, A&&... args) const {
+        return std::construct_at(p, static_cast<A&&>(args)...);
+    }
+};
 inline constexpr __iota_fn iota{};
 inline constexpr __swap_ranges_fn swap_ranges{};
 inline constexpr __lexicographical_compare_three_way_fn lexicographical_compare_three_way{};
@@ -2865,7 +2919,15 @@ public:
 
 // Asymptotically-optimal variants don't get specialised algorithms in
 // cpplet; we forward to the naive default_searcher body. Hash arg is
-// ignored.
+// ignored — standards observable behaviour (return value, predicate
+// usage) is preserved, only the complexity guarantee differs.
+// `Hash = void` is the cpplet stopgap default until a sibling fix
+// lands the standard `hash<iterator_traits<RandomIt>::value_type>`
+// default; construction with one template arg still trips the
+// picker on `void = void()`, so users currently must spell Hash
+// explicitly (`boyer_moore_searcher<int*, hash<int>>`). The
+// `operator()` body below works regardless of how the searcher
+// was constructed.
 template<class RandomIt, class Hash = void, class BinaryPredicate = equal_to<>>
 class boyer_moore_searcher {
     RandomIt first_, last_;
@@ -2877,7 +2939,28 @@ public:
     constexpr RandomIt pat_end() const { return last_; }
     constexpr BinaryPredicate predicate() const { return pred_; }
     template<class RandomIt2>
-    pair<RandomIt2, RandomIt2> operator()(RandomIt2 first, RandomIt2 last) const { throw 0; }
+    pair<RandomIt2, RandomIt2> operator()(RandomIt2 first, RandomIt2 last) const {
+        RandomIt2 it = first;
+        while (it != last) {
+            RandomIt2 a = it;
+            RandomIt b = first_;
+            while (b != last_ && a != last && *a == *b) {
+                ++a;
+                ++b;
+            }
+            if (b == last_) {
+                pair<RandomIt2, RandomIt2> r;
+                r.first = it;
+                r.second = a;
+                return r;
+            }
+            ++it;
+        }
+        pair<RandomIt2, RandomIt2> r;
+        r.first = last;
+        r.second = last;
+        return r;
+    }
 };
 
 template<class RandomIt, class Hash = void, class BinaryPredicate = equal_to<>>
@@ -2891,7 +2974,28 @@ public:
     constexpr RandomIt pat_end() const { return last_; }
     constexpr BinaryPredicate predicate() const { return pred_; }
     template<class RandomIt2>
-    pair<RandomIt2, RandomIt2> operator()(RandomIt2 first, RandomIt2 last) const { throw 0; }
+    pair<RandomIt2, RandomIt2> operator()(RandomIt2 first, RandomIt2 last) const {
+        RandomIt2 it = first;
+        while (it != last) {
+            RandomIt2 a = it;
+            RandomIt b = first_;
+            while (b != last_ && a != last && *a == *b) {
+                ++a;
+                ++b;
+            }
+            if (b == last_) {
+                pair<RandomIt2, RandomIt2> r;
+                r.first = it;
+                r.second = a;
+                return r;
+            }
+            ++it;
+        }
+        pair<RandomIt2, RandomIt2> r;
+        r.first = last;
+        r.second = last;
+        return r;
+    }
 };
 
 template<class ForwardIt, class Searcher>

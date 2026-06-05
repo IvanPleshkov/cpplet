@@ -3731,6 +3731,23 @@ bool operand_is_class_typed(const Node& expr, SymbolTable& st,
             return true;
         }
     }
+    // Auto-deduction may stash a NameRef whose `resolved_decl` is
+    // pinned to a nested ClassDecl (e.g. `auto it = w.begin()`
+    // where `begin` returns the inner `iterator` class of a class
+    // template). At the call site `iterator` isn't visible via
+    // ordinary lookup — it's nested inside the template instance —
+    // so the path-based lookup below would miss. Honor the pin
+    // directly when it points at a class. CB-205 follow-on:
+    // without this, `it != e` skips the `!=` → `==` rewrite at
+    // line 4127 and silently degrades to a bitwise BinaryOp Ne on
+    // structs, breaking every view-iterator `while (it != e)`.
+    if (probe->kind == NodeKind::NameRef
+        && probe->resolved_decl
+        && probe->resolved_decl->ast_node
+        && probe->resolved_decl->ast_node->kind
+                == NodeKind::ClassDecl) {
+        return true;
+    }
     std::vector<std::string_view> path;
     if (probe->kind == NodeKind::NameRef) {
         path.push_back(probe->text);

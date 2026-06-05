@@ -2178,6 +2178,46 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     lower_call_args(n, *out, /*this_arg=*/nullptr);
                     return out;
                 }
+                // Callable class FIELD via MemberAccess callee:
+                // `parent_->pred_(*it)` where `pred_` is a class-
+                // typed field of `parent_` carrying `operator()`.
+                // Find `operator()` on the field's class and emit
+                // a member call with `&field` as `this`. Mirrors the
+                // NameRef-callee field branch in `lower_call_expr`
+                // (CB-205 follow-on for the MemberAccess-callee
+                // shape — surfaces in `filter_view::iterator::
+                // operator++`'s `parent_->pred_(*current_)`).
+                if (fa && fa->type
+                    && fa->type->kind == TypeKind::Struct
+                    && fa->type->class_def) {
+                    Class* fcls = fa->type->class_def;
+                    bool op_ambig = false;
+                    int op_arg_count = -1;
+                    if (n.children.size() >= 2 && n.children[1]
+                        && n.children[1]->kind == NodeKind::ArgList) {
+                        op_arg_count = static_cast<int>(
+                            n.children[1]->children.size());
+                    }
+                    Function* op_call = find_method(fcls,
+                                                     "operator()",
+                                                     op_ambig,
+                                                     /*receiver_is_const=*/false,
+                                                     op_arg_count);
+                    if (op_call) {
+                        TypePtr ft = fa->type;
+                        auto this_addr = make_node(IrKind::UnaryOp, n);
+                        this_addr->un_op = UnOp::AddrOf;
+                        this_addr->type =
+                            module_->types.pointer_to(ft);
+                        this_addr->children.push_back(std::move(fa));
+                        auto out = make_node(IrKind::Call, n);
+                        out->callee = op_call;
+                        out->type = op_call->return_type;
+                        out->children.push_back(std::move(this_addr));
+                        lower_call_args(n, *out, /*this_arg=*/nullptr);
+                        return out;
+                    }
+                }
             }
             return placeholder(n, "method not found");
         }

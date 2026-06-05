@@ -1,0 +1,56 @@
+// `std::ranges::filter_view` — direct construction, iteration through
+// a predicate that selects a subset of underlying elements. Unblocked
+// by the CB-205 stack (callable-class-field implicit `this` for
+// `pred_(*it)`, inner-class alias peel in `resolve_class_decl`,
+// `infer_type` alias-peel in BinaryOp inference, plus the `!=` →
+// `==` rewrite gate accepting nested-class ClassDecl pins).
+
+#include <ranges>
+#include <vector>
+
+struct IsEven { constexpr bool operator()(int x) const { return x % 2 == 0; } };
+struct LessThan {
+    int threshold;
+    constexpr bool operator()(int x) const { return x < threshold; }
+};
+
+int main() {
+    std::vector<int> v;
+    for (int i = 1; i <= 8; ++i) v.push_back(i);
+
+    // Stateless predicate: keep even values.
+    std::ranges::filter_view<std::vector<int>, IsEven> fv(v, IsEven{});
+    int even_sum = 0;
+    for (auto it = fv.begin(); it != fv.end(); ++it) even_sum += *it;
+    if (even_sum != 20) return 1;  // 2+4+6+8
+
+    // Stateful predicate (captures a threshold).
+    std::ranges::filter_view<std::vector<int>, LessThan> fv2(v, LessThan{5});
+    int below = 0;
+    for (auto it = fv2.begin(); it != fv2.end(); ++it) below += *it;
+    if (below != 10) return 2;  // 1+2+3+4
+
+    // Predicate that matches nothing -> empty range.
+    std::vector<int> w;
+    w.push_back(1);
+    w.push_back(3);
+    w.push_back(5);
+    std::ranges::filter_view<std::vector<int>, IsEven> fv3(w, IsEven{});
+    int empty_sum = 0;
+    int count = 0;
+    for (auto it = fv3.begin(); it != fv3.end(); ++it) {
+        empty_sum += *it;
+        ++count;
+    }
+    if (empty_sum != 0) return 3;
+    if (count != 0) return 4;
+
+    // Predicate that matches everything.
+    struct Always { constexpr bool operator()(int) const { return true; } };
+    std::ranges::filter_view<std::vector<int>, Always> fv4(v, Always{});
+    int all_sum = 0;
+    for (auto it = fv4.begin(); it != fv4.end(); ++it) all_sum += *it;
+    if (all_sum != 36) return 5;  // 1+2+...+8
+
+    return 0;
+}

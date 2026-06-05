@@ -1,0 +1,40 @@
+// `std::ranges::fold_left_with_iter` — accumulating fold that also
+// returns the final iterator, packaged in `in_value_result`.
+// `fold_left_first_with_iter` mirrors `fold_left_first`'s behaviour
+// (UB on empty per cpplet's pending `<optional>` integration), and
+// here is exercised on non-empty input only.
+
+#include <algorithm>
+
+int main() {
+    int a[5] = {1, 2, 3, 4, 5};
+    auto add = [](int x, int y) { return x + y; };
+
+    // fold_left_with_iter with explicit init.
+    auto r = std::ranges::fold_left_with_iter(a, a + 5, 0, add);
+    if (r.in != a + 5) return 1;
+    if (r.value != 15) return 2;
+
+    // Non-zero init.
+    auto r2 = std::ranges::fold_left_with_iter(a, a + 5, 100, add);
+    if (r2.in != a + 5) return 3;
+    if (r2.value != 115) return 4;
+
+    // Empty range: returns init unchanged, iterator at end.
+    auto r3 = std::ranges::fold_left_with_iter(a, a, 42, add);
+    if (r3.in != a) return 5;
+    if (r3.value != 42) return 6;
+
+    // fold_left_first_with_iter on non-empty input.
+    auto r4 = std::ranges::fold_left_first_with_iter(a, a + 5, add);
+    if (r4.in != a + 5) return 7;
+    if (r4.value != 15) return 8;
+
+    // Single-element range.
+    int single[1] = {7};
+    auto r5 = std::ranges::fold_left_first_with_iter(single, single + 1, add);
+    if (r5.in != single + 1) return 9;
+    if (r5.value != 7) return 10;
+
+    return 0;
+}

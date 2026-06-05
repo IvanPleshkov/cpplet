@@ -21,8 +21,43 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** (none — CB-202(c) and CB-205 resolved
-2026-06-05).
+**Currently open:** CB-206 (transform_view inner-template iterator
+`conditional_t<bool, …>` substitution).
+
+**CB-206** *(`conditional_t<bool, …>` parent pointer doesn't reduce
+when used as a field type in an inner class template instance)*.
+Filed 2026-06-05. `transform_view`'s iterator is spelled as
+`template<bool Const> class iterator_impl` with
+`using Parent = conditional_t<Const, const transform_view,
+transform_view>;` and a `Parent* parent_;` field. After
+substitution of `Const = false`, the iterator-impl-instance IR
+shows `(Field parent_ (Pointer ?))` — the `Parent` alias resolved
+target's outer class wrapper isn't reduced, so `parent_->fun_(...)`
+inside `operator*()` lowers to the "member-call on non-class
+type" placeholder. Same-shape views that avoid the inner template
+parameterisation (filter_view, take_view, drop_view, reverse_view)
+all work end-to-end after the CB-205 / CB-202(c) stack.
+
+Workaround: spell `transform_view::iterator` as a non-templated
+inner class with `V` directly (sacrificing const-iterability — the
+`const_iterator` overloads of `begin()` / `end()` won't compile),
+or wait for partial-specialization-friendly substitution of
+`conditional_t<non-type, T, U>` when the non-type arg is a
+substituted-bool template parameter.
+
+Blocks: `transform_view` iteration tests, `tests/std/ranges/
+transform_view.in` (if added). Note: `transform_view` construction,
+`size()`, `base()` already work — only iterator-impl methods are
+affected.
+
+**CB-205** *(`auto` inside a class with an inner-iterator having
+`operator*` plus callable-class fields called as `pred_(x)` lose
+implicit `this`, plus `it != e` skip the `==`-rewrite when `it` is
+auto-deduced to a nested ClassDecl)*. Filed and **resolved
+2026-06-05** across six pieces — root cause turned out to be a
+stack of independent bugs that all surfaced when filter_view's
+`begin()` body, `iterator::operator++`, and the surrounding
+`while (it != e) { … ++it; }` loop were exercised end-to-end:
 
 **CB-205** *(`auto` inside a class with an inner-iterator having
 `operator*` plus callable-class fields called as `pred_(x)` lose
@@ -68,9 +103,35 @@ exercised end-to-end:
   callee's `this` slot — silently producing wrong return values
   (or crashes for stateful predicates). Surfaces in
   `filter_view::begin()`'s `while (it != e && !pred_(*it)) ++it;`.
+- [`src/ir/lower_call.cpp`](../../src/ir/lower_call.cpp) — mirror
+  branch for the MemberAccess-callee shape `obj->field_(args)` /
+  `obj.field_(args)`. Inside `iterator::operator++`,
+  `parent_->pred_(*current_)` lowers with `callee.kind ==
+  MemberAccess`, the existing find_field path only handled
+  function-pointer fields, and a class-typed field with
+  `operator()` fell through to "method not found". Fix: when
+  `find_field` yields a struct-typed field with `operator()`,
+  build the FieldAccess chain on the receiver and emit a member
+  call with `&field` as the implicit `this`.
+- [`src/semantics/overload.cpp`](../../src/semantics/overload.cpp)
+  — `operand_is_class_typed` now treats a `NameRef` whose pinned
+  `resolved_decl` is a `ClassDecl` as class-typed without going
+  through ordinary lookup. Required for the `!=` → `==` rewrite
+  path: `auto`-deduction stashes the inner `iterator` class name
+  as the var's type slot, but `iterator` isn't visible via
+  ordinary lookup at the outer call site (it's nested in the
+  template instance), so the rewrite gate failed and `it != e`
+  silently degraded to a bitwise BinaryOp Ne on structs — every
+  `while (it != e)` loop ran zero iterations.
 
-Unblocks: `filter_view`, `transform_view`, `take_view` iteration
-once their bodies are written in the natural `auto`-deduce style.
+Unblocks: `filter_view`, `take_view`, `drop_view`, `reverse_view`,
+`iota_view`, `repeat_view` end-to-end iteration. New regression
+tests:
+[`tests/std/ranges/filter_view.in`](../../tests/std/ranges/filter_view.in)
+covers stateless + stateful predicates plus the empty / all-pass
+edge cases;
+[`tests/std/ranges/take_drop_view.in`](../../tests/std/ranges/take_drop_view.in)
+extends to drop_view iteration.
 
 **CB-202(c)** *(open part of CB-202: drop_view iteration /
 chained ranges::begin + iterator arithmetic inside `std::ranges`
