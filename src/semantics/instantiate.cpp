@@ -613,7 +613,9 @@ void scan_for_requests(const Node& n,
                        SymbolTable& st,
                        const std::unordered_map<std::string_view, const Node*>* alias_templates = nullptr,
                        std::vector<NodePtr>* expanded_storage = nullptr,
-                       int alias_depth = 0) {
+                       int alias_depth = 0,
+                       const std::unordered_map<std::string_view, const Node*>* local_templates = nullptr,
+                       const std::unordered_set<std::string_view>* surrounding_template_names = nullptr) {
     // Bound the alias-template expansion recursion so a self-
     // referential alias body (e.g.
     // `using rebind_t<P, U> = typename pointer_traits<P>::template rebind<U>;`
@@ -631,9 +633,77 @@ void scan_for_requests(const Node& n,
     // levels.
     constexpr int kMaxAliasDepth = 8;
     if (alias_depth > kMaxAliasDepth) return;
-    if (n.kind == NodeKind::TemplateId && n.children.size() >= 2) {
+    // CB-206 — when a TemplateId reference inside a primary class
+    // template body names a template DECLARED INSIDE THAT SAME
+    // primary body (e.g. `Iter<1>` in `Wrap<V>`'s alias `iterator
+    // = Iter<1>` where `Iter` is `Wrap`'s nested template), skip
+    // root-scan queueing — the inner template's body sees the
+    // outer template's params (`V`), so substituting it with only
+    // the inner mapping (`N→1`) leaves `V` dependent and produces
+    // a broken `Wrap::Iter<1>` instance with `(Field val ?)`. The
+    // outer template's instantiation pass will later queue the
+    // same TemplateId WITH the outer substitution propagated (via
+    // the local_templates path on the substituted body) and
+    // produce a fully concrete `Wrap<int>::Iter<1>` instead.
+    // References to EXTERNAL templates (`integral_constant<size_t,
+    // 0>` in `rank<T>`'s base-spec) still queue at root scan
+    // because their body is independent of the surrounding
+    // template's params.
+    const bool is_surrounded =
+        surrounding_template_names
+        && n.kind == NodeKind::TemplateId
+        && n.children.size() >= 2
+        && surrounding_template_names->count(template_name_of(n));
+    if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
+        && !is_surrounded) {
         const std::string_view nm = template_name_of(n);
-        auto it = templates.find(nm);
+        // CB-206: prefer a LOCAL (per-outer-instance) template
+        // declaration over the global primary when the TemplateId
+        // sits inside an instance body. The local template carries
+        // the outer instance's substitution already applied (e.g.
+        // `Wrap<int>` body's nested `Iter` template has `V→int`
+        // already woven into its body), so instantiating from it
+        // produces a fully-concrete inner instance. The global
+        // primary lookup would substitute only the immediate args
+        // and leave outer-template params dependent, yielding
+        // `(Field val ?)` etc. in the IR.
+        auto it = templates.end();
+        if (local_templates) {
+            auto lit = local_templates->find(nm);
+            if (lit != local_templates->end()) {
+                it = templates.find(nm);   // keep `it != end` semantics
+                if (it == templates.end()) {
+                    // No global by this name — still use the local
+                    // as the request's template_decl below. Borrow
+                    // `it`'s slot via a temporary by walking the
+                    // existing branch with the local node.
+                    queue.push_back(Request{lit->second, &n, nullptr, depth});
+                    for (const auto& c : n.children) {
+                        scan_for_requests(*c, templates, depth, queue, st,
+                                           alias_templates,
+                                           expanded_storage,
+                                           alias_depth, local_templates);
+                    }
+                    return;
+                }
+                // Both global and local exist: shadow with the local
+                // for the request's template_decl, but follow the
+                // global's existing dependency-check semantics.
+                const bool cached_dep = has_dependent(*n.children[1]);
+                const bool ok = !cached_dep
+                                  || args_are_concrete(*n.children[1]);
+                if (ok) {
+                    queue.push_back(Request{lit->second, &n, nullptr, depth});
+                }
+                for (const auto& c : n.children) {
+                    scan_for_requests(*c, templates, depth, queue, st,
+                                       alias_templates, expanded_storage,
+                                       alias_depth, local_templates);
+                }
+                return;
+            }
+        }
+        it = templates.find(nm);
         if (it != templates.end()) {
             // Two-track dependency check. The cached `is_dependent`
             // flag fast-paths the common case where the template id
@@ -698,7 +768,9 @@ void scan_for_requests(const Node& n,
                                                    depth, queue, st,
                                                    alias_templates,
                                                    expanded_storage,
-                                                   alias_depth + 1);
+                                                   alias_depth + 1,
+                                                   local_templates,
+                                                   surrounding_template_names);
                             }
                         }
                     }
@@ -706,10 +778,52 @@ void scan_for_requests(const Node& n,
             }
         }
     }
+    // CB-206 — when descending into a TemplateDecl with dependent
+    // params, build a set of templates DECLARED INSIDE its body
+    // and pass that as the surrounding-template name set for the
+    // recursion. Inner TemplateId references whose name is in this
+    // set are skipped at root-scan queueing (see the
+    // `is_surrounded` check above); references to external
+    // templates pass through normally so primary-body shapes like
+    // `: integral_constant<size_t, 0>` (which names a NAMESPACE-
+    // scope template) still queue. Explicit specializations
+    // (`template<> struct foo<int> { … }`) have an empty
+    // TemplateParamList and don't introduce dependent params, so
+    // their body is treated as fully concrete and no
+    // surrounding-name shadowing applies.
+    auto has_dependent_params = [](const Node& tdecl) {
+        if (tdecl.children.empty() || !tdecl.children[0]) return false;
+        const Node& params = *tdecl.children[0];
+        if (params.kind != NodeKind::TemplateParamList) return false;
+        for (const auto& p : params.children) {
+            if (!p) continue;
+            if (p->kind == NodeKind::TemplateTypeParam
+                || p->kind == NodeKind::TemplateNonTypeParam
+                || p->kind == NodeKind::TemplateTemplateParam) {
+                return true;
+            }
+        }
+        return false;
+    };
+    std::unordered_set<std::string_view> child_surrounding_storage;
+    const std::unordered_set<std::string_view>* child_surrounding =
+        surrounding_template_names;
+    if (n.kind == NodeKind::TemplateDecl && has_dependent_params(n)) {
+        if (surrounding_template_names) {
+            child_surrounding_storage = *surrounding_template_names;
+        }
+        std::unordered_map<std::string_view, const Node*> inner;
+        collect_templates(n, inner);
+        for (auto& kv : inner) {
+            child_surrounding_storage.insert(kv.first);
+        }
+        child_surrounding = &child_surrounding_storage;
+    }
     for (const auto& c : n.children) {
         scan_for_requests(*c, templates, depth, queue, st,
                            alias_templates, expanded_storage,
-                           alias_depth);
+                           alias_depth, local_templates,
+                           child_surrounding);
     }
 }
 
@@ -2543,9 +2657,22 @@ int instantiate_all(SymbolTable& st,
             continue;
         }
         inst->scan_done = true;
+        // CB-206: collect class-template declarations LOCAL to the
+        // instance's substituted body. A nested `template<int N>
+        // class Iter { … }` inside `Wrap<int>` carries the outer
+        // substitution already (e.g. `Iter`'s body sees `V→int`),
+        // so a TemplateId like `Iter<1>` encountered inside the
+        // instance must instantiate from THIS local version rather
+        // than from the primary (where V is still dependent and the
+        // produced inner instance's fields land typed `?`).
+        std::unordered_map<std::string_view, const Node*>
+            inst_local_templates;
+        collect_templates(*inst->tree, inst_local_templates);
         scan_for_requests(*inst->tree, templates,
                           inst->depth + 1, queue, st,
-                          &alias_templates, &alias_expanded_storage);
+                          &alias_templates, &alias_expanded_storage,
+                          /*alias_depth=*/0,
+                          &inst_local_templates);
     }
 
     int created = 0;
@@ -2581,8 +2708,19 @@ int instantiate_all(SymbolTable& st,
         // grow the worklist by a constant forever.
         if (inst->scan_done) continue;
         inst->scan_done = true;
+        // CB-206 — same local-template override as the seed
+        // instance-scan loop above. Nested class templates in the
+        // substituted body carry the outer mapping already; a
+        // TemplateId reference inside the body should instantiate
+        // from THIS local version rather than from the global
+        // primary.
+        std::unordered_map<std::string_view, const Node*>
+            inst_local_templates;
+        collect_templates(*inst->tree, inst_local_templates);
         scan_for_requests(*inst->tree, templates, req.depth + 1, queue, st,
-                          &alias_templates, &alias_expanded_storage);
+                          &alias_templates, &alias_expanded_storage,
+                          /*alias_depth=*/0,
+                          &inst_local_templates);
     }
 
     return created;

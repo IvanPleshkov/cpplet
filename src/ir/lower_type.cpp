@@ -1362,6 +1362,42 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     }
                 }
             }
+            // CB-206: outer-instance-prefixed retry. A nested
+            // class template instantiated from an outer instance
+            // body (e.g. `Iter<1>` inside `Wrap<int>`'s alias)
+            // registers under the SUBSTITUTED-outer-prefix name
+            // `Wrap<int>::Iter<1>`, while the TemplateId's
+            // resolved_decl still points at the primary's nested
+            // Iter, so `canonicalize_template_id` spells only the
+            // bare `Iter<1>`. Walk `module_->classes` once and
+            // accept any class whose name suffix matches the bare
+            // canonical with a `::` join. Single-match wins;
+            // ambiguity falls through. The check runs ONLY when
+            // the bare canonical didn't already match — common
+            // class lookups stay on the early-return fast path.
+            if (spell_ok) {
+                const Class* suffix_hit = nullptr;
+                bool suffix_ambig = false;
+                std::string sep_canonical = "::" + canonical;
+                for (const auto& cls : module_->classes) {
+                    if (!cls) continue;
+                    std::string_view nm = cls->name;
+                    if (nm.size() <= sep_canonical.size()) continue;
+                    if (nm.compare(nm.size() - sep_canonical.size(),
+                                    sep_canonical.size(),
+                                    sep_canonical) == 0) {
+                        if (suffix_hit) {
+                            suffix_ambig = true;
+                            break;
+                        }
+                        suffix_hit = cls.get();
+                    }
+                }
+                if (suffix_hit && !suffix_ambig) {
+                    return a.struct_of(
+                        const_cast<Class*>(suffix_hit));
+                }
+            }
             // Alias-peeled retry: when the canonical didn't
             // match, peel any NameRef/QualifiedName argument
             // through its resolver-pinned using-alias / typedef

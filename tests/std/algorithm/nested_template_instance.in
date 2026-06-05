@@ -1,0 +1,48 @@
+// CB-206 regression: an inner class template instantiated as a
+// concrete specialization (`Iter<1>`) from inside an outer class
+// template's body used to bind the inner-template's body with
+// the OUTER template's params still dependent — the resulting
+// instance carried `?`-typed fields and downstream lookups
+// fell through to Placeholder. Fix routes the inner request
+// through the outer instance's local-templates table so the
+// outer mapping (`V→int`) and the inner mapping (`N→1`) are
+// both applied; and a suffix-match fallback in lower_type lets
+// the IR's primary-prefixed lookup spell find the outer-prefixed
+// instance.
+
+#include <algorithm>
+
+template<int N, class T, class F> struct pick { using type = T; };
+template<class T, class F> struct pick<0, T, F> { using type = F; };
+template<int N, class T, class F> using pick_t = typename pick<N, T, F>::type;
+
+template<class V>
+struct Wrap {
+    V outer;
+    template<int N>
+    struct Iter {
+        using Picked = pick_t<N, V, V>;
+        Picked val;
+    };
+    using iterator = Iter<1>;
+    using last_iter = Iter<0>;
+};
+
+int main() {
+    Wrap<int> w{0};
+    Wrap<int>::iterator it;
+    it.val = 42;
+    if (it.val != 42) return 1;
+
+    Wrap<int>::last_iter it0;
+    it0.val = 7;
+    if (it0.val != 7) return 2;
+
+    // The inner instance's field type is the substituted V (int),
+    // so the int storage works directly.
+    Wrap<int>::iterator other;
+    other.val = it.val + it0.val;
+    if (other.val != 49) return 3;
+
+    return 0;
+}

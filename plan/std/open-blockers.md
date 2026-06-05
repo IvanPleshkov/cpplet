@@ -21,8 +21,9 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** CB-206 (transform_view inner-template iterator
-`conditional_t<bool, …>` substitution).
+**Currently open:** (none — the only remaining transform_view
+symptom now reduces to a sibling `conditional_t<bool, T, F>`
+alias-reduction issue, see the CB-206 note below).
 
 **CB-207** *(`static_cast<T&&>(t)` synthetic AddrOf wrap leaked
 into value-operand positions, so transparent `<void>` functor
@@ -174,81 +175,74 @@ input.
 
 
 
-**CB-206** *(`conditional_t<bool, …>` parent pointer doesn't reduce
-when used as a field type in an inner class template instance)*.
-Filed 2026-06-05. `transform_view`'s iterator is spelled as
-`template<bool Const> class iterator_impl` with
-`using Parent = conditional_t<Const, const transform_view,
-transform_view>;` and a `Parent* parent_;` field. After
-substitution of `Const = false`, the iterator-impl-instance IR
-shows `(Field parent_ (Pointer ?))` — the `Parent` alias resolved
-target's outer class wrapper isn't reduced, so `parent_->fun_(...)`
-inside `operator*()` lowers to the "member-call on non-class
-type" placeholder. Same-shape views that avoid the inner template
-parameterisation (filter_view, take_view, drop_view, reverse_view)
-all work end-to-end after the CB-205 / CB-202(c) stack.
+**CB-206** *(an inner class template instantiated as a concrete
+specialization from inside an outer-class-template instance
+binds with the OUTER template's params still dependent — broken
+instance carries `?`-typed fields)*. Filed 2026-06-05.
+**Resolved 2026-06-06** across three pieces:
 
-Refined diagnosis 2026-06-06: the trigger isn't strictly
-`conditional_t<bool, …>`. It's the broader pattern of an INNER
-class template that uses a non-type template parameter to drive
-its own type aliases, instantiated as a CONCRETE specialization
-(`Iter<1>`) from inside an outer-class-template instance. Reduced
-repro that's independent of `conditional` / `transform_view`:
+- [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)
+  — `scan_for_requests` now takes an optional `local_templates`
+  map; the per-instance scan loops in `instantiate_all` build
+  the map from the substituted body and pass it. When a
+  TemplateId reference inside an instance body names a
+  template that's also in the local map, the request's
+  `template_decl` switches to the SUBSTITUTED local copy
+  (where the outer mapping is already woven in). For our
+  `Wrap<int>` instance, the body carries `template<int N>
+  class Iter { using Picked = pick_t<N, int, int>; };`
+  (V→int already applied), so `Iter<1>` instantiates from
+  this local copy and produces a fully concrete
+  `Wrap<int>::Iter<1>` instance.
+- [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)
+  — `scan_for_requests` also takes a
+  `surrounding_template_names` set, threaded down the
+  recursion. When descending into a TemplateDecl with
+  DEPENDENT params, the set is extended with all templates
+  declared inside the body. Inner TemplateIds whose name is
+  in the set are skipped at root-scan queueing — without the
+  shadow the root scan would create the broken
+  `Wrap::Iter<1>` (primary-prefixed, V still dependent) from
+  the primary's `iterator = Iter<1>` alias and that would
+  shadow the correctly-substituted instance later. The set
+  shadows only INNER templates; references to external
+  templates (`integral_constant<size_t, 0>` in `rank<T>`'s
+  base-spec) still queue normally so primary bodies that
+  alias external concrete TemplateIds keep producing their
+  instances.
+- [`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp) — a
+  suffix-match fallback in the class-template-id lookup
+  path. The TemplateId reference's resolved_decl still pins
+  at the primary's nested class, so
+  `canonicalize_template_id` spells the BARE leaf
+  (`Iter<1>`) — not the outer-prefixed
+  `Wrap<int>::Iter<1>`. After the bare lookup and existing
+  default-arg / strip-defaults fallbacks miss, walk
+  `module_->classes` and accept any class whose name ends
+  with `"::" + bare_canonical`. Single-match wins; ambiguous
+  matches fall through, so a sibling `Other<int>::Iter<1>`
+  wouldn't accidentally hijack the resolution.
 
-```cpp
-template<int N, class T, class F> struct pick { using type = T; };
-template<class T, class F> struct pick<0, T, F> { using type = F; };
-template<int N, class T, class F> using pick_t = typename pick<N, T, F>::type;
+Regression test:
+[`tests/std/algorithm/nested_template_instance.in`](../../tests/std/algorithm/nested_template_instance.in)
+covers the `Wrap<V>::Iter<N>`-shape access pattern with the
+`pick_t`-based selector, multiple specialization arities
+(`Iter<1>` / `Iter<0>`), and field round-trip.
 
-template<class V>
-struct Wrap {
-    V outer;
-    template<int N>
-    struct Iter {
-        using Picked = pick_t<N, V, V>;
-        Picked val;
-    };
-    using iterator = Iter<1>;
-};
-
-int main() {
-    Wrap<int>::iterator it;          // ← "member-access on non-class type"
-    return 0;
-}
-```
-
-IR dump shows the inner-template instance is collected as
-`Wrap::Iter<1>` (with the OUTER `Wrap::` prefix, not the
-`Wrap<int>::` instance form). The outer template arg `V = int`
-isn't threaded into the inner template's instantiation context,
-so the inner `using Picked = pick_t<N, V, V>` substitutes `N = 1`
-but leaves `V` dependent — and the alias `iterator = Iter<1>`
-at the outer-instance level chases to the primary's nested
-class, not to the instance's nested class. Downstream
-`Wrap<int>::iterator it;` declares a variable of the unresolved
-alias, and any member access on `it` lands on the
-"member-access on non-class type" placeholder.
-
-The transform_view symptom is one instance of this broader bug.
-Same-shape views that avoid the inner-template parameterisation
-(filter_view, take_view, drop_view, reverse_view) all work
-end-to-end after the CB-205 / CB-202(c) stack.
-
-Workaround: spell `transform_view::iterator` as a non-templated
-inner class with `V` directly (sacrificing const-iterability — the
-`const_iterator` overloads of `begin()` / `end()` won't compile).
-Real fix lives in the instance pipeline — outer-instance template
-mapping needs to flow into nested-template substitution when the
-nested template is instantiated as a concrete specialization, so
-that `Wrap<int>::Iter<1>` substitutes both `V = int` and `N = 1`
-into the inner-template body. Likely a one-piece change in
-[`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)'s
-nested-template-instance build path.
-
-Blocks: `transform_view` iteration tests, `tests/std/ranges/
-transform_view.in` (if added). Note: `transform_view` construction,
-`size()`, `base()` already work — only iterator-impl methods are
-affected.
+Unblocks: the iterator_impl-instance build for
+`transform_view`'s `template<bool Const>
+class iterator_impl` — the substituted
+`transform_view<vector<int>, F>::iterator_impl<false>`
+instance now correctly types `parent_` as `Pointer(Struct
+transform_view<vector<int>, F>)`. The TRANSFORM_VIEW-
+specific iteration still trips because `current_`'s type
+`iterator_t<conditional_t<Const, const V, V>>` carries an
+unreduced `conditional_t<false, …>` alias-template node at
+IR-lower time — that's a sibling alias-template-reduction
+issue (CB-29 territory), not part of this nested-instance
+substitution bug. Filter_view / take_view / drop_view /
+reverse_view already worked end-to-end after CB-205 /
+CB-202(c).
 
 **CB-205** *(`auto` inside a class with an inner-iterator having
 `operator*` plus callable-class fields called as `pred_(x)` lose
