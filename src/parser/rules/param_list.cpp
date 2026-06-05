@@ -23,6 +23,23 @@ public:
         if (i != 0) return {};
         const Node* first = peek(p, 0);
         if (!first) return {};
+        // CB-208 — advance `jj` past any tombstone slots so the
+        // comma-checks and slot-start lookups land on a live child.
+        // Tombstones appear in the middle of an unparsed param list
+        // when `binary-op` fuses an inner sub-expression of a
+        // default-arg (e.g. `get99()` → CallExpr, `1+1` → BinaryOp,
+        // `H()` → CallExpr) and the consumed `(`, `)`, `+`, `1`,
+        // etc. positions get nulled. Without skipping, the 2-arg
+        // raw `peek(p, j)` reads a tombstone, sees `null`, and the
+        // post-slot comma check at line ~287 breaks the loop early —
+        // the rule then rejects because of the trailing live
+        // children. Use this only for sibling-walk advancement; slot
+        // indices (`slot.type` / `slot.name` / `slot.init`) stay
+        // RAW so the post-loop ParamList build reads the correct
+        // positions.
+        auto skip_tombs = [&](std::size_t& jj) {
+            while (jj < p.children.size() && !p.children[jj]) ++jj;
+        };
         // Bare `(...)` — a no-named-param variadic function. Produce
         // a ParamList containing only a VariadicEllipsis marker.
         if (is_punct(first, PunctuatorId::Ellipsis)
@@ -283,9 +300,11 @@ public:
                 j += 2;
             }
             slots.push_back(slot);
+            skip_tombs(j);
             if (j >= p.children.size()) break;
             if (!is_punct(peek(p, j), PunctuatorId::Comma)) break;
             ++j;
+            skip_tombs(j);
         }
         if (slots.empty()) return {};
         // Disambiguation: `(Type)` with a single unnamed param is
@@ -354,10 +373,19 @@ public:
         for (std::size_t k = consume; k < p.children.size(); ++k) {
             if (p.children[k]) return {};
         }
-
+        // CB-208 — when the slot loop walked past a tombstoned tail
+        // (the result of `binary-op` consuming sub-tokens of the
+        // last param's default-arg expression), `consume - 1` may
+        // point at a tombstone. Walk back to the nearest live child
+        // for the ParamList's end-position. There's at least one
+        // live child — the front slot satisfies the rule's
+        // accepts_first_kind precondition.
+        std::size_t end_pos = consume;
+        while (end_pos > 0 && !p.children[end_pos - 1]) --end_pos;
+        if (end_pos == 0) return {};
         auto list = fresh(NodeKind::ParamList,
                           *p.children.front(),
-                          *p.children[consume - 1]);
+                          *p.children[end_pos - 1]);
         for (const ParamSlot& s : slots) {
             // Pre-folded ParamDecl (from `func-pointer-param`): pass
             // through unchanged — its children already match the

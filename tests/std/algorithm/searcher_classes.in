@@ -1,12 +1,13 @@
 // `std::default_searcher::operator()` — direct invocation (without
 // the `std::search` wrapper) returns {first, last} of the first
 // match, or {haystack-end, haystack-end} when the needle is absent.
-// boyer_moore_searcher / boyer_moore_horspool_searcher coverage is
-// pending construction-side picker work — their `operator()` bodies
-// now mirror the default_searcher body (a sibling fix to the
-// `Hash = void` default unblocks construction).
+// boyer_moore_searcher / boyer_moore_horspool_searcher use the same
+// naive body and are now also constructed directly here (CB-208
+// unblocked the 4-param ctor with `Hash = Hash()` / `BinaryPredicate
+// = BinaryPredicate()` trailing defaults).
 
 #include <algorithm>
+#include <functional>
 
 int main() {
     int hay[] = {1, 2, 3, 4, 5, 3, 4, 7};
@@ -53,6 +54,26 @@ int main() {
     // std::search dispatch via the searcher class.
     int* via_search = std::search(hb, he, ds);
     if (via_search != hay + 2) return 10;
+
+    // boyer_moore_searcher: same naive body, requires Hash spelled
+    // explicitly because the `Hash = void` default doesn't
+    // default-construct.
+    std::boyer_moore_searcher<int*, std::hash<int>> bm(nb, ne);
+    auto bmr = bm(hb, he);
+    if (bmr.first != hay + 2) return 11;
+    if (bmr.second != hay + 4) return 12;
+    int* bmr_via_search = std::search(hb, he, bm);
+    if (bmr_via_search != hay + 2) return 13;
+
+    std::boyer_moore_searcher<int*, std::hash<int>> bm_miss(mb, me);
+    auto bmr_miss = bm_miss(hb, he);
+    if (bmr_miss.first != he) return 14;
+
+    // boyer_moore_horspool_searcher: same shape.
+    std::boyer_moore_horspool_searcher<int*, std::hash<int>> bmh(nb, ne);
+    auto bmhr = bmh(hb, he);
+    if (bmhr.first != hay + 2) return 15;
+    if (bmhr.second != hay + 4) return 16;
 
     return 0;
 }

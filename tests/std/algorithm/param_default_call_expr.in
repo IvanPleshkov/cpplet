@@ -1,0 +1,48 @@
+// CB-208 regression: a non-literal default argument (call expression,
+// brace-init, multi-op arithmetic) in a non-trailing parameter
+// position used to silently drop the whole function declaration.
+// Trigger is the binary-op rule fusing the inner sub-expression
+// first, leaving tombstones in the param-list ParenGroup that the
+// outer `name = init` unfuse path then trips over.
+
+#include <algorithm>
+
+int get99() { return 99; }
+struct H { int v; H() : v(7) {} };
+
+int with_call(int a, int b = get99(), int c = 5) {
+    return a + b + c;
+}
+
+int with_arith(int a, int b = 1 + 1, int c = 5) {
+    return a + b + c;
+}
+
+int with_brace(int a, H h = H{}, int c = 5) {
+    return a + h.v + c;
+}
+
+int with_paren_construct(int a, H h = H(), int c = 5) {
+    return a + h.v + c;
+}
+
+int main() {
+    if (with_call(10) != 114) return 1;            // 10+99+5
+    if (with_call(10, 20) != 35) return 2;
+    if (with_call(10, 20, 30) != 60) return 3;
+
+    if (with_arith(10) != 17) return 4;            // 10+2+5
+    if (with_arith(10, 20) != 35) return 5;
+
+    if (with_brace(10) != 22) return 6;            // 10+7+5
+    if (with_paren_construct(10) != 22) return 7;
+
+    // Multiple call-expr defaults in a row.
+    auto multi = [](int a, int b = get99(), int c = get99(), int d = 0) {
+        return a + b + c + d;
+    };
+    if (multi(1) != 199) return 8;                 // 1+99+99+0
+    if (multi(1, 2) != 102) return 9;              // 1+2+99+0
+
+    return 0;
+}

@@ -22,9 +22,7 @@ original numbers so `.skip` files and commit-message links still
 resolve.
 
 **Currently open:** CB-206 (transform_view inner-template iterator
-`conditional_t<bool, …>` substitution), CB-208 (function /
-ctor parameter parser drops the declaration when a class-typed
-default-construction default arg is followed by another parameter).
+`conditional_t<bool, …>` substitution).
 
 **CB-207** *(`static_cast<T&&>(t)` synthetic AddrOf wrap leaked
 into value-operand positions, so transparent `<void>` functor
@@ -55,94 +53,57 @@ literals, lvalues, and across distinct vs identical operands.
 Unblocks every `<void>`-spec functor as a generic predicate
 (boyer_moore-shape searchers, transparent container lookups).
 
-**CB-208** *(parameter with non-literal default expression followed
-by another parameter breaks the whole declaration — function /
-ctor never gets collected on its class)*. Filed 2026-06-06.
-Refined diagnosis 2026-06-06: the underlying trigger is ANY
-default expression that fuses sub-tokens (a call, a brace-init,
-or a multi-op arithmetic chain — anything that turns into a
-BinaryOp / CallExpr with multiple child ops). The previously-
-filed class-typed variant `H h = H()` is one instance of the
-broader pattern. Equivalent simpler shape:
+**CB-208** *(parameter with a non-literal default-argument
+expression followed by another parameter dropped the whole
+declaration — function / ctor never got collected on its class)*.
+Filed 2026-06-06. **Resolved 2026-06-06**.
 
-```cpp
-int get99() { return 99; }
-int f(int a, int b = get99(), int c = 5) { … }  // ctor / decl silently dropped
-```
+Root cause: `binary-op` fires for the inner sub-expressions of
+the default (e.g. `get99()` → `CallExpr`, `1 + 1` → `BinaryOp(+,
+1, 1)`, `H()` → `CallExpr`), consuming and tombstoning the
+original tokens. The outer `name = init` then fuses to
+`BinaryOp(=, NameRef, InitExpr)` at the slot. When
+[`src/parser/rules/param_list.cpp`](../../src/parser/rules/param_list.cpp)'s
+unfuse path (lines 198-203) extracts the children and
+`insert()`s the init at `j+1`, the original `=` token's slot
+(now `j+2`) carries an inner-fuse tombstone. The post-slot
+comma check at line 287 used the 2-arg raw `peek(p, j)` which
+returns `null` on tombstones, so the slot loop broke early and
+the rule rejected the whole declaration because of the
+trailing live children.
 
-Root cause (parser trace): `binary-op` fires for the inner
-sub-expressions first (`get99()` → `CallExpr`, leaving the
-`get99 (` source positions as tombstones at the param-list's
-slot index for the init expression). When the outer
-`b = CallExpr` fuse runs next, it produces `BinaryOp(=, b,
-CallExpr)` at the slot where `b` was — but the unfuse path in
-`param-list` (line 198-203 of
-[`src/parser/rules/param_list.cpp`](../../src/parser/rules/param_list.cpp))
-extracts both children and `insert()`s the init at `j+1`,
-leaving a TOMBSTONE at the original `=` position (now `j+2` in
-the raw children vector). The post-slot comma check at line 287
-calls `is_punct(peek(p, j), Comma)` with `peek` in its 2-arg
-RAW form — which reads the tombstone, sees `null`, and breaks
-the slot loop. The trailing-children check then rejects the
-whole declaration.
+Fix in
+[`src/parser/rules/param_list.cpp`](../../src/parser/rules/param_list.cpp)
+(two pieces, both small):
 
-Naive fix (call `peek` in 3-arg alive-aware form, or advance
-`j` past tombstones before the comma check) breaks ~690 std
-tests and segfaults across the unit suite — the rule's slot
-indices are interpreted as raw positions by the post-loop
-`ParamList` construction and the slot/consume math relies on
-them matching the original layout. A safe fix needs the slot
-loop to track BOTH raw and alive indices separately (slot
-stores raw, comma-walk advances alive), or to compact
-tombstones at the start of the rule with the driver's blessing.
-This was diagnosed during the CB-fixing pass — the partial fix
-attempt is reverted, and the underlying parser pipeline change
-is left as a follow-up.
+- A `skip_tombs(jj)` helper advances `jj` past null slots. Use
+  it ONLY on the comma-check walk — slot indices (`slot.type` /
+  `slot.name` / `slot.init`) stay raw so the post-loop
+  ParamList build reads the correct positions. Adding the skip
+  at the slot-start was the wrong move (broke ~690 tests in
+  the first attempt): the slot.type RAW index is fed to
+  `fresh(NodeKind::ParamDecl, *p.children[s.type], …)` and
+  advancing past the live type slot pointed at the wrong node.
+- After the loop, `*p.children[consume - 1]` is the
+  ParamList's end-position argument to `fresh`. When the loop
+  consumed a tombstoned tail (which is exactly the new state
+  after the skip_tombs lets the loop walk further), `consume -
+  1` indexes a null slot and segfaults on dereference. Walk
+  `end_pos` back to the nearest live child before the `fresh`
+  call.
 
-Minimal repro (class-typed form, original shape):
+Regression test:
+[`tests/std/algorithm/param_default_call_expr.in`](../../tests/std/algorithm/param_default_call_expr.in)
+covers all the trigger shapes — non-trailing call expression
+defaults (`int b = get99()`), arithmetic-chain defaults (`int b
+= 1 + 1`), brace-init defaults (`H h = H{}`), paren-construct
+defaults (`H h = H()`), plus the multi-default-in-a-row shape.
 
-```cpp
-struct H { H() = default; };
-class W {
-public:
-    W(int a, int b, H h = H(), int x = 99) {}  // ctor silently dropped
-    int get() const { return 7; }
-};
-int main() { W w(1, 2); return w.get(); }  // "unsupported expression kind"
-```
-
-The IR dump shows `(Class W ... (Methods get ~W))` — the user-
-declared ctor is absent from the methods list, so `W w(1, 2)`
-falls through every ctor-pick branch and lands on the
-"unsupported expression kind" placeholder. Symptom is the same
-shape regardless of whether the default uses `H()` /
-`H{}` / `H(arg)`, whether the parameter is named or unnamed, and
-whether the surrounding declaration is a member ctor or a free
-function. Variants that DO work:
-
-- The same class-typed default at the END of the param list
-  (`W(int a, int b, int x = 99, H h = H())` works — `h` is last).
-- Plain int defaults all the way (`int h = 5, int x = 99` works).
-- A 3-param ctor with the H-default in the middle
-  (`W(int, H h = H(), int x = 99)` works).
-
-So the trigger is specifically: a parameter whose default is a
-class-typed value-init / functional-cast / brace-init expression,
-followed by another `,`-separated parameter, in a 4+ param list.
-Likely a [`src/parser/rules/param_list.cpp`](../../src/parser/rules/param_list.cpp)
-ambiguity-resolution issue — the `H()` default may parse as a
-parameter-of-function-type declaration, causing the rule to give
-up on the whole decl. Same family as CB-201 / CB-203 (parameter
-disambiguation), worth attacking via that rule's existing tactical
-backtrack.
-
-Blocks: `boyer_moore_searcher` / `boyer_moore_horspool_searcher`
-construction (4-param ctor with `Hash = Hash(), BinaryPredicate
-pred = BinaryPredicate()` defaults). The `operator()` bodies are
-implemented and waiting on construction. Workaround at the user
-side: spell the ctor with the class-typed default as the LAST
-parameter, or use `int` rather than class types for trailing
-defaults.
+Unblocks: `boyer_moore_searcher` /
+`boyer_moore_horspool_searcher` construction (4-param ctor with
+`Hash = Hash(), BinaryPredicate pred = BinaryPredicate()`
+defaults). The `operator()` bodies were already implemented
+during the previous `<algorithm>` pass and waited on this fix.
 
 **CB-207** *(`static_cast<T&&>(t)` in transparent-functor body
 lowers as `AddrOf(t)`, so the subsequent built-in `==` / `<` /
