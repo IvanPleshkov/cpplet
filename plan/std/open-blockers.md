@@ -21,7 +21,83 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** CB-202(c) only.
+**Currently open:** (none — CB-202(c) and CB-205 resolved
+2026-06-05).
+
+**CB-205** *(`auto` inside a class with an inner-iterator having
+`operator*` plus callable-class fields called as `pred_(x)` lose
+implicit `this`)*. Filed and **resolved 2026-06-05** across four
+pieces — root cause turned out to be a stack of three independent
+bugs that all surfaced when filter_view's `begin()` body was
+exercised end-to-end:
+
+- [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp) —
+  `spell_strip` (the receiver-class spelling used by
+  `MemberAccess` → `infer_type` to find the registered instance):
+  spell the TOP-LEVEL head BARE (leaf-only) but spell argument
+  paths FULLY (with namespace prefix). Matches the form
+  `InstanceRegistry::by_name` stores under (`fv<std::vector<int>,
+  IsEven>`) so receiver-class lookup for a cross-namespace
+  TemplateId arg actually hits. A qualified-path retry was also
+  added for QualifiedName-headed bases.
+- [`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp) —
+  `resolve_class_decl` for a bare `NameRef` previously walked the
+  scope chain first and only consulted `name.resolved_decl` as a
+  last-resort fallback. Inside a class whose name shadows a
+  same-name local typedef alias (e.g. `iterator` inside the inner
+  iterator class shadows the outer `using iterator = ...`), the
+  scope walk wins and never peels. Fix: keep the walk, but if the
+  pinned `resolved_decl` is itself a `UsingAliasDecl` /
+  `TypedefDecl`, prefer the pin — narrow gate keeps the original
+  walk-first behaviour for non-alias decls intact.
+- [`src/ir/lower_operators.cpp`](../../src/ir/lower_operators.cpp)
+  — `lower_unary_op` now compares the lowered operand's class to
+  the pinned operator's `owning_class` and falls back to the
+  free-operator path when they mismatch (with a cached operand
+  IR to avoid double-lowering side effects). Required for the
+  `*current_` dispatch when the pinned operator targeted the
+  wrong class.
+- [`src/ir/lower_call.cpp`](../../src/ir/lower_call.cpp) — new
+  callable-class FIELD branch in the post-target arm of
+  `lower_call_expr`. When the call resolves to some other class's
+  `operator()` and the callee `NameRef` matches a FIELD of the
+  enclosing class, synthesise `&((*this).field)` as the implicit
+  `this`. Fields aren't in `var_map_` so the existing recv-var
+  scope walk left the call with no `this`, and the IR emitted a
+  `Call(operator(), arg)` whose lone arg was bound to the
+  callee's `this` slot — silently producing wrong return values
+  (or crashes for stateful predicates). Surfaces in
+  `filter_view::begin()`'s `while (it != e && !pred_(*it)) ++it;`.
+
+Unblocks: `filter_view`, `transform_view`, `take_view` iteration
+once their bodies are written in the natural `auto`-deduce style.
+
+**CB-202(c)** *(open part of CB-202: drop_view iteration /
+chained ranges::begin + iterator arithmetic inside `std::ranges`
+classes)*. **Resolved 2026-06-05**. Root cause: `infer_type`'s
+`BinaryOp` branch did not peel using-alias / typedef chains on
+its operand types before classifying them, so when a CPO call
+expression's `auto`-return slot came back as the member alias
+(e.g. `vector<int>::iterator`) the lhs of `ranges::begin(v) + 2`
+failed the pointer check and the whole expression's inferred
+type fell back to `nullptr`. That left the surrounding `auto`
+unresolved (`auto it` typed `?` in IR), and `++it` / `*it` then
+null-dereffed at runtime.
+
+Fix in [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp):
+peel each operand through `unwrap_alias` after `infer_type`
+returns, before the pointer-arithmetic and rank ladders run. Same
+trick the existing MemberAccess branch uses on the receiver — now
+applied uniformly to BinaryOp operands so iterator-typed CPO
+results compose correctly. Unblocks `drop_view`-style begin()
+bodies and any other `auto fn() { return CPO(v) + n; }` shape.
+
+Partial mitigation from earlier sessions
+([`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp):
+`decltype(ranges::CPO(declval<T&>()))` → member alias) was the
+prerequisite that made `iterator_t<T>` resolve to a concrete
+pointer at variable-declaration sites; this session's fix closes
+the remaining `auto`-deduce gap.
 
 **CB-204** *(forwarding-ref deduction wraps the arg twice when
 the arg's type is a reference)*. **Resolved 2026-06-04**. A
@@ -77,24 +153,10 @@ nested-type return-type path. The full `filter_view` /
 on a different bug (cps-interp "FieldAccess parent is not a
 struct value"), to be separated under its own CB if pursued.
 
-**CB-202(c)** *(open part of CB-202: drop_view iteration /
-chained ranges::begin + iterator arithmetic inside `std::ranges`
-classes)*. Partial mitigation landed in
-[`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp):
-`decltype(ranges::CPO(declval<T&>()))` for the
-`begin`/`end`/`cbegin`/`cend`/`rbegin`/`rend`/`size`/`data`
-CPOs now resolves to `T`'s member alias (`iterator` /
-`size_type` / `pointer`). This unblocks
-`iterator_t<T>` / `sentinel_t<T>` resolution to a concrete
-pointer type at variable-declaration sites. Drop_view's
-iteration still null-derefs when the begin() body composes
-`ranges::begin(base_) + arith` — the auto-deduced local in
-the *caller* picks up the iterator with an opaque type that
-no `++` overload matches.
-
 **CB-202** *(in-namespace name-lookup family)*. Originally three
 symptoms with the same family of in-namespace name-lookup faults.
-(a) and (b) are now resolved; (c) remains.
+All three resolved (full CB-202(c) writeup is up at the top of
+this file alongside the CB-205 stack).
 
 **(a) Partial-qualifier CPO call uses uninitialised reference.**
 Resolved 2026-06-03. Inside a class whose enclosing namespace is

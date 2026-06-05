@@ -652,31 +652,56 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     } else {
         target = resolve_unary_op_target(n);
     }
+    // Lazy operand lowering (CB-205): when a class-operator target
+    // is pinned but its owning class doesn't actually match the
+    // operand's IR type, fall back to the built-in lowering path
+    // below. To avoid lowering the operand twice (which can re-emit
+    // any side-effect like a Materialize), lower once and reuse.
+    IrNodePtr operand_cached;
+    auto get_operand = [&]() -> IrNodePtr {
+        if (!operand_cached) operand_cached = lower_expr(*n.children[0]);
+        return std::move(operand_cached);
+    };
     if (target) {
         if (target->owning_class) {
-            // Member call: `this` is &operand.
-            IrNodePtr obj_ir = lower_expr(*n.children[0]);
-            obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
-            auto addr = make_node(IrKind::UnaryOp, n);
-            addr->un_op = UnOp::AddrOf;
-            addr->type = module_->types.pointer_to(
-                module_->types.struct_of(target->owning_class));
-            addr->children.push_back(std::move(obj_ir));
+            IrNodePtr obj_ir = get_operand();
+            Class* obj_cls = nullptr;
+            if (obj_ir && obj_ir->type) {
+                TypePtr pt = obj_ir->type;
+                if (pt->kind == TypeKind::Reference && pt->pointee) {
+                    pt = pt->pointee;
+                }
+                if (pt->kind == TypeKind::Struct) {
+                    obj_cls = pt->class_def;
+                }
+            }
+            if (obj_cls != target->owning_class) {
+                target = nullptr;
+                operand_cached = std::move(obj_ir);
+            } else {
+                obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
+                auto addr = make_node(IrKind::UnaryOp, n);
+                addr->un_op = UnOp::AddrOf;
+                addr->type = module_->types.pointer_to(
+                    module_->types.struct_of(target->owning_class));
+                addr->children.push_back(std::move(obj_ir));
+                auto call = make_node(IrKind::Call, n);
+                call->callee = target;
+                call->type = target->return_type;
+                call->children.push_back(std::move(addr));
+                // PostfixUnaryOp's dummy `int` param doesn't get
+                // emitted — the call site supplies just `this`.
+                return call;
+            }
+        }
+        if (target) {
+            // Free operator: pass operand as the first arg.
             auto call = make_node(IrKind::Call, n);
             call->callee = target;
             call->type = target->return_type;
-            call->children.push_back(std::move(addr));
-            // PostfixUnaryOp's dummy `int` param doesn't get
-            // emitted — the call site supplies just `this`.
+            call->children.push_back(to_rvalue(get_operand()));
             return call;
         }
-        // Free operator: pass operand as the first arg.
-        auto call = make_node(IrKind::Call, n);
-        call->callee = target;
-        call->type = target->return_type;
-        call->children.push_back(
-            to_rvalue(lower_expr(*n.children[0])));
-        return call;
     }
     UnOp op;
     if (!map_un_op(n.punct_id, n.kind == NodeKind::PostfixUnaryOp, op)) {
@@ -687,7 +712,7 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     const bool needs_lvalue = (op == UnOp::PreInc || op == UnOp::PreDec
                                 || op == UnOp::PostInc || op == UnOp::PostDec
                                 || op == UnOp::AddrOf);
-    IrNodePtr operand = lower_expr(*n.children[0]);
+    IrNodePtr operand = get_operand();
     // `&f` where `f` is a free function: lower_name_ref already
     // emitted a FuncAddr (function-to-pointer decay). The
     // FuncAddr IS the pointer — no real address-of needed.

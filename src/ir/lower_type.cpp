@@ -2087,13 +2087,36 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
     };
     if (name.kind == NodeKind::NameRef) {
         const std::string_view nm = name.text;
+        const Declaration* walk_hit = nullptr;
         for (const Scope* s = current_scope_ ? current_scope_ : &st_.root();
              s; s = s->parent) {
             const auto* hit = s->find_direct(nm);
             if (!hit) continue;
-            if (const Declaration* d = pick_best_class(*hit)) return d;
+            if (const Declaration* d = pick_best_class(*hit)) {
+                walk_hit = d;
+                break;
+            }
             // Non-type hit at this scope — keep walking upward.
         }
+        // CB-205: when the NameRef carries a pinned `resolved_decl`
+        // for a type alias / typedef, prefer it over the scope-
+        // chain walk's hit. The walk shadows the pinned Decl with
+        // any same-named class reachable from `current_scope_` —
+        // catastrophic when an `auto`-deduced local's type slot
+        // was pinned to (e.g.) `vector<int>::iterator` (a
+        // member-typedef of vector) but a nested `iterator` class
+        // lives in the enclosing class scope. Aliases are safe to
+        // trust because their target type is chased recursively
+        // below; for raw class hits the walk's result is still
+        // preferred so the forward-vs-body coalescing logic in
+        // `pick_best_class` keeps working.
+        if (name.resolved_decl
+            && name.resolved_decl->ast_node
+            && (name.resolved_decl->ast_node->kind == NodeKind::UsingAliasDecl
+                || name.resolved_decl->ast_node->kind == NodeKind::TypedefDecl)) {
+            return name.resolved_decl;
+        }
+        if (walk_hit) return walk_hit;
         // Scope-chain fallback when the name isn't reachable from
         // the current scope (e.g. `std::strong_ordering` NameRef
         // appearing as the deduced type of a local in `main`,

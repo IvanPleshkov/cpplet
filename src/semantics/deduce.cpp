@@ -888,6 +888,21 @@ NodePtr infer_type(const Node& expr,
                 NodePtr l = infer_type(*expr.children[0], st, scope);
                 NodePtr r = infer_type(*expr.children[1], st, scope);
                 if (!l || !r) return nullptr;
+                // Peel using-alias / typedef chains so the pointer-
+                // arithmetic and rank ladders below see the concrete
+                // type. CPO `auto`-return slots come back as the
+                // member alias (`vector<int>::iterator`) — without
+                // the peel `ranges::begin(v) + 2` fails to recognise
+                // the lhs as a pointer and the BinaryOp returns
+                // nullptr. CB-202(c).
+                if (const Node* lp = unwrap_alias(l.get());
+                    lp && lp != l.get()) {
+                    l = deep_copy(*lp);
+                }
+                if (const Node* rp = unwrap_alias(r.get());
+                    rp && rp != r.get()) {
+                    r = deep_copy(*rp);
+                }
                 // Pointer arithmetic — `p + i`, `p - i`, `p - q`:
                 //   ptr + int      → ptr
                 //   int + ptr      → ptr
@@ -1302,21 +1317,38 @@ NodePtr infer_type(const Node& expr,
             if ((!res.found_any() || res.is_ambiguous)
                 && base->kind == NodeKind::TemplateId) {
                 std::string stripped;
-                std::function<bool(const Node&)> spell_strip;
-                spell_strip = [&](const Node& m) -> bool {
+                // CB-203 / CB-205: spell with default-filled args
+                // stripped. The top-level TemplateId's head is emitted
+                // BARE (leaf only) so the result matches the
+                // `inst->name` form produced by instantiate.cpp's
+                // `spell_canonical` — which writes the primary's bare
+                // name followed by spell()'d args. Nested QualifiedName
+                // ARG paths are emitted in FULL so they line up with
+                // the canonical_name.cpp `spell` used at registration.
+                std::function<bool(const Node&, bool)> spell_strip;
+                spell_strip = [&](const Node& m, bool is_top_head) -> bool {
                     switch (m.kind) {
                         case NodeKind::NameRef:
                             stripped.append(m.text.data(), m.text.size());
                             return true;
                         case NodeKind::QualifiedName:
-                            if (m.children.empty()
-                                || !m.children.back()
-                                || m.children.back()->kind
-                                        != NodeKind::NameRef) {
-                                return false;
+                            if (is_top_head) {
+                                if (m.children.empty()
+                                    || !m.children.back()
+                                    || m.children.back()->kind
+                                            != NodeKind::NameRef) {
+                                    return false;
+                                }
+                                stripped.append(m.children.back()->text.data(),
+                                                m.children.back()->text.size());
+                                return true;
                             }
-                            stripped.append(m.children.back()->text.data(),
-                                            m.children.back()->text.size());
+                            for (std::size_t i = 0;
+                                 i < m.children.size(); ++i) {
+                                if (!m.children[i]) return false;
+                                if (!spell_strip(*m.children[i], false)) return false;
+                                if (i + 1 < m.children.size()) stripped += "::";
+                            }
                             return true;
                         case NodeKind::IntegerLit:
                             stripped += std::to_string(m.int_value);
@@ -1335,33 +1367,58 @@ NodePtr infer_type(const Node& expr,
                             }
                         case NodeKind::TemplateId: {
                             if (m.children.size() < 2) return false;
-                            if (!spell_strip(*m.children[0])) return false;
+                            if (!spell_strip(*m.children[0], is_top_head)) return false;
                             stripped += '<';
                             const Node& ma = *m.children[1];
                             if (ma.kind != NodeKind::TemplateArgList) return false;
                             bool need_comma = false;
-                            bool any_stripped = false;
                             for (std::size_t i = 0;
                                  i < ma.children.size(); ++i) {
                                 if (!ma.children[i]) return false;
                                 if (ma.children[i]->is_default_filled_arg) {
-                                    any_stripped = true;
                                     continue;
                                 }
                                 if (need_comma) stripped += ", ";
-                                if (!spell_strip(*ma.children[i])) return false;
+                                // Args use full-path even when the
+                                // top-level head was bare.
+                                if (!spell_strip(*ma.children[i], false)) return false;
                                 need_comma = true;
                             }
                             stripped += '>';
-                            (void)any_stripped;
                             return true;
                         }
                         default:
                             return false;
                     }
                 };
-                if (spell_strip(*base) && stripped != tid_canonical) {
+                if (spell_strip(*base, /*is_top_head=*/true)
+                    && stripped != tid_canonical) {
                     res = try_lookup({st.intern(stripped)});
+                    // Also try qpath when the base's head is a
+                    // QualifiedName, mirroring the regular post-
+                    // `unqualified` retry above. The instance class is
+                    // parked in its primary template's owning namespace
+                    // scope, not at the current call site's scope.
+                    if (!res.found_any()
+                        && !base->children.empty()
+                        && base->children[0]
+                        && base->children[0]->kind == NodeKind::QualifiedName) {
+                        const Node& qn = *base->children[0];
+                        std::vector<std::string_view> qpath;
+                        bool ok = true;
+                        for (std::size_t i = 0;
+                             i + 1 < qn.children.size(); ++i) {
+                            if (!qn.children[i]
+                                || qn.children[i]->kind != NodeKind::NameRef) {
+                                ok = false; break;
+                            }
+                            qpath.push_back(qn.children[i]->text);
+                        }
+                        if (ok) {
+                            qpath.push_back(st.intern(stripped));
+                            res = try_lookup(std::move(qpath));
+                        }
+                    }
                 }
                 // Second strip attempt: spell QualifiedName args with
                 // their full path (mirrors the CB-125 full-path
@@ -1640,10 +1697,22 @@ NodePtr infer_type(const Node& expr,
                     // repoint it to the same-named member in the
                     // INSTANCE'S class_scope so downstream
                     // `class_ast_to_ir_` finds the per-instance class.
+                    // CB-205: skip the repoint when the leaf maps to a
+                    // member-typedef / using-alias rather than a
+                    // nested CLASS — for an alias the resolved Decl
+                    // chases to the same underlying type either way,
+                    // while repointing it can collide with an
+                    // identically-named nested class in the
+                    // *caller's* enclosing scope (e.g. `iterator`
+                    // shadows when the call site lives inside a
+                    // class with its own nested `iterator`).
+                    auto leaf_is_class = [](const Declaration* d) {
+                        return d && d->ast_node
+                            && d->ast_node->kind == NodeKind::ClassDecl;
+                    };
                     if (ret && ret->kind == NodeKind::NameRef
                         && ret->resolved_decl
-                        && (ret->resolved_decl->kind == DeclKind::Type
-                            || ret->resolved_decl->kind == DeclKind::TypeAlias)
+                        && leaf_is_class(ret->resolved_decl)
                         && ret->resolved_decl->owning_scope
                         && ret->resolved_decl->owning_scope->kind
                                 == ScopeKind::Class
@@ -1672,10 +1741,16 @@ NodePtr infer_type(const Node& expr,
             if (!fd) fd = hit->front();
             if (const Node* t = type_slot_of(*fd)) {
                 NodePtr ret = deep_copy(*t);
+                // CB-205: same gate as the picked_fn path — only
+                // repoint when the original Decl is a nested CLASS,
+                // not an alias.
+                auto leaf_is_class_fd = [](const Declaration* d) {
+                    return d && d->ast_node
+                        && d->ast_node->kind == NodeKind::ClassDecl;
+                };
                 if (ret && ret->kind == NodeKind::NameRef
                     && ret->resolved_decl
-                    && (ret->resolved_decl->kind == DeclKind::Type
-                        || ret->resolved_decl->kind == DeclKind::TypeAlias)
+                    && leaf_is_class_fd(ret->resolved_decl)
                     && ret->resolved_decl->owning_scope
                     && ret->resolved_decl->owning_scope->kind
                             == ScopeKind::Class

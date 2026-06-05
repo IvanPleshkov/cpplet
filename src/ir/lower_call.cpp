@@ -1386,6 +1386,55 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     return cn;
                 }
             }
+            // Callable class FIELD called from a method body:
+            // `pred_(x)` where `pred_` is a field of the enclosing
+            // class whose type carries `operator()`. The semantic
+            // resolver pinned the call to the field's class
+            // `operator()`, but there's no Variable named `pred_`
+            // in scope — fields are not in `var_map_`. Synthesise
+            // `(*this).pred_` as the implicit `this` argument so
+            // the call reaches `operator()` on the field, not on
+            // the enclosing object. CB-205 — filter_view's
+            // `while (it != e && !pred_(*it)) ++it;`.
+            if (callee.kind == NodeKind::NameRef
+                && target && target->owning_class
+                && this_var_ && current_class_) {
+                std::uint32_t f_idx = 0;
+                TypePtr f_type = nullptr;
+                if (find_own_field(current_class_, callee.text,
+                                    f_idx, f_type)
+                    && f_type
+                    && f_type->kind == TypeKind::Struct
+                    && f_type->class_def == target->owning_class) {
+                    auto this_vr = make_node(IrKind::VarRef, n);
+                    this_vr->var_ref = this_var_;
+                    this_vr->type = this_var_->type;
+                    auto deref = make_node(IrKind::UnaryOp, n);
+                    deref->un_op = UnOp::Deref;
+                    deref->type = this_var_->type
+                                   && this_var_->type->kind
+                                        == TypeKind::Pointer
+                                      ? this_var_->type->pointee
+                                      : this_var_->type;
+                    deref->children.push_back(std::move(this_vr));
+                    auto fa = make_node(IrKind::FieldAccess, n);
+                    fa->class_ref = current_class_;
+                    fa->field_index = f_idx;
+                    fa->type = f_type;
+                    fa->children.push_back(std::move(deref));
+                    auto this_addr = make_node(IrKind::UnaryOp, n);
+                    this_addr->un_op = UnOp::AddrOf;
+                    this_addr->type =
+                        module_->types.pointer_to(f_type);
+                    this_addr->children.push_back(std::move(fa));
+                    auto out = make_node(IrKind::Call, n);
+                    out->callee = target;
+                    out->type = target->return_type;
+                    out->children.push_back(std::move(this_addr));
+                    lower_call_args(n, *out, /*this_arg=*/nullptr);
+                    return out;
+                }
+            }
             // Implicit-`this` call from inside another method body:
             // `m()` resolves to a method of the enclosing class
             // and there's no shadowing variable in scope. The
