@@ -1,0 +1,69 @@
+// `<numeric>` ExecutionPolicy overloads. cpplet has no parallel
+// backend; these are present so policy-arg call sites compile and
+// produce the sequential result. Only the unique-arity overloads
+// ship (`reduce` 5-arg, `transform_reduce` 7-arg two-range form,
+// `adjacent_difference` 5-arg, `exclusive_scan` 6-arg,
+// `inclusive_scan` 6-arg, `transform_exclusive_scan` 7-arg,
+// `transform_inclusive_scan` 7-arg) — same-arity overloads collide
+// with the picker today (CB-listed in <algorithm>).
+
+#include <numeric>
+#include <execution>
+#include <functional>
+
+int main() {
+    int src[5] = {1, 2, 3, 4, 5};
+
+    // reduce 5-arg (init + BinOp).
+    int r = std::reduce(std::execution::seq, src, src + 5, 0, std::plus<int>{});
+    if (r != 15) return 1;
+
+    // transform_reduce 7-arg two-range (init, reduce_op, transform_op).
+    int b[5] = {10, 20, 30, 40, 50};
+    int tr = std::transform_reduce(std::execution::seq, src, src + 5, b, 0,
+                                    std::plus<int>{}, std::multiplies<int>{});
+    if (tr != 550) return 2;  // 1*10+2*20+3*30+4*40+5*50 = 10+40+90+160+250 = 550
+
+    // adjacent_difference 5-arg.
+    int diffs[5];
+    int* dend = std::adjacent_difference(std::execution::par, src, src + 5, diffs, std::minus<int>{});
+    if (dend != diffs + 5) return 3;
+    if (diffs[0] != 1) return 4;  // first element preserved
+    if (diffs[1] != 1) return 5;  // 2-1
+    if (diffs[4] != 1) return 6;  // 5-4
+
+    // exclusive_scan 6-arg.
+    int sc[5];
+    int* se = std::exclusive_scan(std::execution::seq, src, src + 5, sc, 100, std::plus<int>{});
+    if (se != sc + 5) return 7;
+    if (sc[0] != 100) return 8;
+    if (sc[1] != 101) return 9;
+    if (sc[4] != 110) return 10;  // 100+1+2+3+4 = 110
+
+    // inclusive_scan 6-arg (BinOp, init).
+    int sc2[5];
+    int* se2 = std::inclusive_scan(std::execution::seq, src, src + 5, sc2,
+                                    std::plus<int>{}, 100);
+    if (se2 != sc2 + 5) return 11;
+    if (sc2[0] != 101) return 12;
+    if (sc2[4] != 115) return 13;
+
+    // transform_inclusive_scan 7-arg (BinOp, UnaryOp, init).
+    auto times2 = [](int x) { return x * 2; };
+    int sc3[5];
+    int* se3 = std::transform_inclusive_scan(std::execution::seq, src, src + 5, sc3,
+                                              std::plus<int>{}, times2, 0);
+    if (se3 != sc3 + 5) return 14;
+    if (sc3[0] != 2) return 15;
+    if (sc3[4] != 30) return 16;  // 2+4+6+8+10 = 30
+
+    // transform_exclusive_scan 7-arg.
+    int sc4[5];
+    int* se4 = std::transform_exclusive_scan(std::execution::seq, src, src + 5, sc4, 0,
+                                              std::plus<int>{}, times2);
+    if (se4 != sc4 + 5) return 17;
+    if (sc4[0] != 0) return 18;
+    if (sc4[4] != 20) return 19;  // 0+2+4+6+8 = 20
+
+    return 0;
+}

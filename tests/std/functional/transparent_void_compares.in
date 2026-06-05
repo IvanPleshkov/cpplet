@@ -1,0 +1,68 @@
+// `std::*<void>` transparent functors using
+// `static_cast<T&&>(t) op static_cast<U&&>(u)`-style bodies
+// (equal_to / less / greater / less_equal / greater_equal /
+// plus / minus / multiplies / divides). Regression test for
+// CB-207: the forwarding-cast result was previously encoded as
+// the address of the reference variable's slot, so every
+// comparison degenerated to a parameter-slot-address compare
+// (`eq(3, 3)` returned false) and every arithmetic op tripped
+// "cannot add two pointers".
+
+#include <functional>
+
+int main() {
+    std::equal_to<void> eq;
+    if (!eq(3, 3)) return 1;
+    if (eq(3, 4)) return 2;
+
+    std::not_equal_to<void> neq;
+    if (neq(5, 5)) return 3;
+    if (!neq(5, 7)) return 4;
+
+    std::less<void> lt;
+    if (!lt(2, 3)) return 5;
+    if (lt(3, 3)) return 6;
+    if (lt(4, 3)) return 7;
+
+    std::greater<void> gt;
+    if (!gt(7, 2)) return 8;
+    if (gt(2, 7)) return 9;
+
+    std::less_equal<void> le;
+    if (!le(3, 3)) return 10;
+    if (!le(2, 5)) return 11;
+    if (le(5, 2)) return 12;
+
+    std::greater_equal<void> ge;
+    if (!ge(5, 5)) return 13;
+    if (!ge(8, 1)) return 14;
+    if (ge(1, 8)) return 15;
+
+    std::plus<void> pl;
+    if (pl(2, 3) != 5) return 16;
+    if (pl(10, -7) != 3) return 17;
+
+    std::minus<void> mn;
+    if (mn(10, 4) != 6) return 18;
+
+    std::multiplies<void> ml;
+    if (ml(6, 7) != 42) return 19;
+
+    std::divides<void> dv;
+    if (dv(20, 4) != 5) return 20;
+
+    // Compose into a binary_search-style predicate-shape: the
+    // pred receives lvalues by reference, applies the cast inside,
+    // and compares values. The fact that `equal_to<void>` works
+    // here is what unblocks generic `<void>` use in boyer_moore-
+    // style searchers and the C++17 transparent associative
+    // container lookups.
+    int a = 5, b = 5;
+    if (!eq(a, b)) return 21;
+    int c = 10;
+    if (eq(a, c)) return 22;
+    if (!lt(a, c)) return 23;
+    if (!gt(c, a)) return 24;
+
+    return 0;
+}

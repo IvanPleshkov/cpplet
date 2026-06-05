@@ -1,0 +1,39 @@
+// `std::ranges::iota` CPO returning `out_value_result<O, T>` per
+// [alg.iota]/2. Distinct from the void-returning `std::iota` in
+// the same header.
+
+#include <numeric>
+
+int main() {
+    // Basic: fill a 4-element range starting at 100.
+    int a[4] = {0};
+    auto r = std::ranges::iota(a, a + 4, 100);
+    if (r.out != a + 4) return 1;
+    if (r.value != 104) return 2;  // final value (one past the last written)
+    if (a[0] != 100) return 3;
+    if (a[1] != 101) return 4;
+    if (a[2] != 102) return 5;
+    if (a[3] != 103) return 6;
+
+    // Empty range: out == first, value unchanged.
+    int b[1] = {77};
+    auto r2 = std::ranges::iota(b, b, 42);
+    if (r2.out != b) return 7;
+    if (r2.value != 42) return 8;
+    if (b[0] != 77) return 9;
+
+    // Non-zero start, larger range.
+    int c[6] = {0};
+    auto r3 = std::ranges::iota(c, c + 6, -3);
+    if (r3.out != c + 6) return 10;
+    if (r3.value != 3) return 11;  // -3 + 6 = 3
+    if (c[0] != -3) return 12;
+    if (c[5] != 2) return 13;
+
+    // Verify the result type is the iota_result alias of out_value_result.
+    std::ranges::iota_result<int*, int> r4 = std::ranges::iota(a, a + 4, 7);
+    if (r4.out != a + 4) return 14;
+    if (r4.value != 11) return 15;
+
+    return 0;
+}

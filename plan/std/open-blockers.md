@@ -22,7 +22,196 @@ original numbers so `.skip` files and commit-message links still
 resolve.
 
 **Currently open:** CB-206 (transform_view inner-template iterator
-`conditional_t<bool, …>` substitution).
+`conditional_t<bool, …>` substitution), CB-208 (function /
+ctor parameter parser drops the declaration when a class-typed
+default-construction default arg is followed by another parameter).
+
+**CB-207** *(`static_cast<T&&>(t)` synthetic AddrOf wrap leaked
+into value-operand positions, so transparent `<void>` functor
+bodies compared parameter-slot addresses)*. **Resolved 2026-06-06**
+across two pieces:
+
+- [`src/ir/lower_expr.cpp`](../../src/ir/lower_expr.cpp) — the
+  reference-target cast branch now marks the synthetic AddrOf
+  node produced by `bind_ref` with `int_value = 1`, distinguishing
+  it from user-written `&x` (which leaves the flag at the default
+  0). The marker lets downstream value-context consumers peel
+  only the synthetic wrap.
+- [`src/ir/lower_operators.cpp`](../../src/ir/lower_operators.cpp)
+  — `lower_binary_op` peels the marked AddrOf before
+  `to_rvalue`, so the surrounding `==` / `<` / `+` / … reads
+  through the underlying reference lvalue and gets the
+  referent's value. Reference-binding sites (move ctor
+  forwarding, `__builtin_addressof(static_cast<T&>(u))`,
+  reference-typed param init) ignore the marker and consume the
+  AddrOf as-is. Mirrors the same shape Spaceship has had since
+  CB-96.
+
+Regression test:
+[`tests/std/functional/transparent_void_compares.in`](../../tests/std/functional/transparent_void_compares.in)
+covers equal_to / not_equal_to / less / greater / less_equal /
+greater_equal / plus / minus / multiplies / divides on
+literals, lvalues, and across distinct vs identical operands.
+Unblocks every `<void>`-spec functor as a generic predicate
+(boyer_moore-shape searchers, transparent container lookups).
+
+**CB-208** *(parameter with non-literal default expression followed
+by another parameter breaks the whole declaration — function /
+ctor never gets collected on its class)*. Filed 2026-06-06.
+Refined diagnosis 2026-06-06: the underlying trigger is ANY
+default expression that fuses sub-tokens (a call, a brace-init,
+or a multi-op arithmetic chain — anything that turns into a
+BinaryOp / CallExpr with multiple child ops). The previously-
+filed class-typed variant `H h = H()` is one instance of the
+broader pattern. Equivalent simpler shape:
+
+```cpp
+int get99() { return 99; }
+int f(int a, int b = get99(), int c = 5) { … }  // ctor / decl silently dropped
+```
+
+Root cause (parser trace): `binary-op` fires for the inner
+sub-expressions first (`get99()` → `CallExpr`, leaving the
+`get99 (` source positions as tombstones at the param-list's
+slot index for the init expression). When the outer
+`b = CallExpr` fuse runs next, it produces `BinaryOp(=, b,
+CallExpr)` at the slot where `b` was — but the unfuse path in
+`param-list` (line 198-203 of
+[`src/parser/rules/param_list.cpp`](../../src/parser/rules/param_list.cpp))
+extracts both children and `insert()`s the init at `j+1`,
+leaving a TOMBSTONE at the original `=` position (now `j+2` in
+the raw children vector). The post-slot comma check at line 287
+calls `is_punct(peek(p, j), Comma)` with `peek` in its 2-arg
+RAW form — which reads the tombstone, sees `null`, and breaks
+the slot loop. The trailing-children check then rejects the
+whole declaration.
+
+Naive fix (call `peek` in 3-arg alive-aware form, or advance
+`j` past tombstones before the comma check) breaks ~690 std
+tests and segfaults across the unit suite — the rule's slot
+indices are interpreted as raw positions by the post-loop
+`ParamList` construction and the slot/consume math relies on
+them matching the original layout. A safe fix needs the slot
+loop to track BOTH raw and alive indices separately (slot
+stores raw, comma-walk advances alive), or to compact
+tombstones at the start of the rule with the driver's blessing.
+This was diagnosed during the CB-fixing pass — the partial fix
+attempt is reverted, and the underlying parser pipeline change
+is left as a follow-up.
+
+Minimal repro (class-typed form, original shape):
+
+```cpp
+struct H { H() = default; };
+class W {
+public:
+    W(int a, int b, H h = H(), int x = 99) {}  // ctor silently dropped
+    int get() const { return 7; }
+};
+int main() { W w(1, 2); return w.get(); }  // "unsupported expression kind"
+```
+
+The IR dump shows `(Class W ... (Methods get ~W))` — the user-
+declared ctor is absent from the methods list, so `W w(1, 2)`
+falls through every ctor-pick branch and lands on the
+"unsupported expression kind" placeholder. Symptom is the same
+shape regardless of whether the default uses `H()` /
+`H{}` / `H(arg)`, whether the parameter is named or unnamed, and
+whether the surrounding declaration is a member ctor or a free
+function. Variants that DO work:
+
+- The same class-typed default at the END of the param list
+  (`W(int a, int b, int x = 99, H h = H())` works — `h` is last).
+- Plain int defaults all the way (`int h = 5, int x = 99` works).
+- A 3-param ctor with the H-default in the middle
+  (`W(int, H h = H(), int x = 99)` works).
+
+So the trigger is specifically: a parameter whose default is a
+class-typed value-init / functional-cast / brace-init expression,
+followed by another `,`-separated parameter, in a 4+ param list.
+Likely a [`src/parser/rules/param_list.cpp`](../../src/parser/rules/param_list.cpp)
+ambiguity-resolution issue — the `H()` default may parse as a
+parameter-of-function-type declaration, causing the rule to give
+up on the whole decl. Same family as CB-201 / CB-203 (parameter
+disambiguation), worth attacking via that rule's existing tactical
+backtrack.
+
+Blocks: `boyer_moore_searcher` / `boyer_moore_horspool_searcher`
+construction (4-param ctor with `Hash = Hash(), BinaryPredicate
+pred = BinaryPredicate()` defaults). The `operator()` bodies are
+implemented and waiting on construction. Workaround at the user
+side: spell the ctor with the class-typed default as the LAST
+parameter, or use `int` rather than class types for trailing
+defaults.
+
+**CB-207** *(`static_cast<T&&>(t)` in transparent-functor body
+lowers as `AddrOf(t)`, so the subsequent built-in `==` / `<` /
+`+` compares or operates on REFERENCE addresses instead of
+dereferenced values)*. Filed 2026-06-06. Affects every `<void>`
+transparent specialisation in
+[`std/functional`](../../std/functional): `equal_to<void>`,
+`not_equal_to<void>`, `less<void>`, `greater<void>`,
+`less_equal<void>`, `greater_equal<void>`, `plus<void>`,
+`minus<void>`, … — every body spelled as
+`static_cast<T&&>(t) op static_cast<U&&>(u)`.
+
+Minimal repro:
+
+```cpp
+#include <functional>
+int main() {
+    std::equal_to<void> eq;
+    return eq(3, 3) ? 10 : 20;  // expect 10, got 20
+}
+```
+
+IR for the instantiated body shows the forwarding-cast operand
+encoded as `(UnaryOp AddrOf (VarRef t))` rather than an
+LValueToRValue of the dereferenced reference:
+
+```
+(Function equal_to<void>::operator()<int, int>
+  (Param t (Reference (Int 32 signed)))
+  (Param u (Reference (Int 32 signed)))
+  (Body (Block (Return (Convert (BinaryOp Eq
+    (UnaryOp AddrOf (VarRef t))
+    (UnaryOp AddrOf (VarRef u))))))))
+```
+
+So `eq(3, 3)` compares the addresses of t's and u's parameter
+slots (always distinct) rather than their values — returns
+`false` for any input pair. `plus<void>` reaches "cannot add two
+pointers" at runtime for the same reason; `less<void>` returns
+the wrong ordering.
+
+The trigger is the `static_cast<T&&>(...)` lowering when T deduces
+to a reference type (so `T&& = int& && = int&` after reference
+collapsing). The standard says the cast produces an lvalue / xvalue
+expression referring to the same object as `t`, so the subsequent
+built-in operator should see int-valued operands; cpplet's IR
+treats the casted Reference operand as if it were the underlying
+`Value*` pointer payload. Likely in
+[`src/ir/lower_expr.cpp`](../../src/ir/lower_expr.cpp)'s
+NamedCast / CastExpr branch when the target type is `ReferenceType`
+of an existing reference variable — needs an LValueToRValue
+emission instead of (or before) the AddrOf encoding.
+
+Workaround: drop the `static_cast<T&&>(…)` and rely on plain
+`t op u` — the operands already are forwarded references with
+correct value category. Mirror tactic the resolver passes already
+take elsewhere. Until the cast lowering is fixed, the
+`<void>`-spec bodies should be respelled this way so they actually
+return the value-compare result the standard requires.
+
+Blocks: any `<void>`-spec functor used as a predicate / binary
+op (sort with `less<>`, partition with `less_equal<>`,
+boyer_moore searchers using `equal_to<>`'s pred path, transform
+with `plus<>`, …). Concretely surfaced while implementing
+boyer_moore's operator() — `pred_(*a, *b)` via `equal_to<void>`
+never matched and the search returned `{last, last}` for every
+input.
+
+
 
 **CB-206** *(`conditional_t<bool, …>` parent pointer doesn't reduce
 when used as a field type in an inner class template instance)*.
@@ -38,12 +227,62 @@ type" placeholder. Same-shape views that avoid the inner template
 parameterisation (filter_view, take_view, drop_view, reverse_view)
 all work end-to-end after the CB-205 / CB-202(c) stack.
 
+Refined diagnosis 2026-06-06: the trigger isn't strictly
+`conditional_t<bool, …>`. It's the broader pattern of an INNER
+class template that uses a non-type template parameter to drive
+its own type aliases, instantiated as a CONCRETE specialization
+(`Iter<1>`) from inside an outer-class-template instance. Reduced
+repro that's independent of `conditional` / `transform_view`:
+
+```cpp
+template<int N, class T, class F> struct pick { using type = T; };
+template<class T, class F> struct pick<0, T, F> { using type = F; };
+template<int N, class T, class F> using pick_t = typename pick<N, T, F>::type;
+
+template<class V>
+struct Wrap {
+    V outer;
+    template<int N>
+    struct Iter {
+        using Picked = pick_t<N, V, V>;
+        Picked val;
+    };
+    using iterator = Iter<1>;
+};
+
+int main() {
+    Wrap<int>::iterator it;          // ← "member-access on non-class type"
+    return 0;
+}
+```
+
+IR dump shows the inner-template instance is collected as
+`Wrap::Iter<1>` (with the OUTER `Wrap::` prefix, not the
+`Wrap<int>::` instance form). The outer template arg `V = int`
+isn't threaded into the inner template's instantiation context,
+so the inner `using Picked = pick_t<N, V, V>` substitutes `N = 1`
+but leaves `V` dependent — and the alias `iterator = Iter<1>`
+at the outer-instance level chases to the primary's nested
+class, not to the instance's nested class. Downstream
+`Wrap<int>::iterator it;` declares a variable of the unresolved
+alias, and any member access on `it` lands on the
+"member-access on non-class type" placeholder.
+
+The transform_view symptom is one instance of this broader bug.
+Same-shape views that avoid the inner-template parameterisation
+(filter_view, take_view, drop_view, reverse_view) all work
+end-to-end after the CB-205 / CB-202(c) stack.
+
 Workaround: spell `transform_view::iterator` as a non-templated
 inner class with `V` directly (sacrificing const-iterability — the
-`const_iterator` overloads of `begin()` / `end()` won't compile),
-or wait for partial-specialization-friendly substitution of
-`conditional_t<non-type, T, U>` when the non-type arg is a
-substituted-bool template parameter.
+`const_iterator` overloads of `begin()` / `end()` won't compile).
+Real fix lives in the instance pipeline — outer-instance template
+mapping needs to flow into nested-template substitution when the
+nested template is instantiated as a concrete specialization, so
+that `Wrap<int>::Iter<1>` substitutes both `V = int` and `N = 1`
+into the inner-template body. Likely a one-piece change in
+[`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)'s
+nested-template-instance build path.
 
 Blocks: `transform_view` iteration tests, `tests/std/ranges/
 transform_view.in` (if added). Note: `transform_view` construction,
@@ -58,13 +297,6 @@ auto-deduced to a nested ClassDecl)*. Filed and **resolved
 stack of independent bugs that all surfaced when filter_view's
 `begin()` body, `iterator::operator++`, and the surrounding
 `while (it != e) { … ++it; }` loop were exercised end-to-end:
-
-**CB-205** *(`auto` inside a class with an inner-iterator having
-`operator*` plus callable-class fields called as `pred_(x)` lose
-implicit `this`)*. Filed and **resolved 2026-06-05** across four
-pieces — root cause turned out to be a stack of three independent
-bugs that all surfaced when filter_view's `begin()` body was
-exercised end-to-end:
 
 - [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp) —
   `spell_strip` (the receiver-class spelling used by

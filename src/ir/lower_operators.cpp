@@ -603,8 +603,29 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     }
     auto out = make_node(IrKind::BinaryOp, n);
     out->bin_op = op;
-    out->children.push_back(to_rvalue(lower_expr(*n.children[0])));
-    out->children.push_back(to_rvalue(lower_expr(*n.children[1])));
+    // Peel `static_cast<T&&>(t)` synthetic AddrOf wrap when used in
+    // a value-operand position. The cast lowering marks its AddrOf
+    // with `int_value = 1` (see lower_expr.cpp's NamedCast /
+    // CastExpr branch). User-written `&x` produces an unmarked
+    // AddrOf and is left alone — its address-of-referent semantics
+    // are correct as-is. Without this peel every `<void>`-
+    // transparent functor's `static_cast<T&&>(t) op
+    // static_cast<U&&>(u)` body collapses to a parameter-slot
+    // address compare / pointer add. CB-207. Mirrors the same
+    // strategy applied to Spaceship above.
+    auto peel_cast_addrof = [](IrNodePtr e) -> IrNodePtr {
+        if (e && e->kind == IrKind::UnaryOp
+            && e->un_op == UnOp::AddrOf
+            && e->int_value == 1
+            && e->children.size() == 1 && e->children[0]) {
+            return std::move(e->children[0]);
+        }
+        return e;
+    };
+    auto lhs_lo = peel_cast_addrof(lower_expr(*n.children[0]));
+    auto rhs_lo = peel_cast_addrof(lower_expr(*n.children[1]));
+    out->children.push_back(to_rvalue(std::move(lhs_lo)));
+    out->children.push_back(to_rvalue(std::move(rhs_lo)));
     const TypePtr lt = out->children[0] ? out->children[0]->type : nullptr;
     const TypePtr rt = out->children[1] ? out->children[1]->type : nullptr;
     const bool l_ptr = lt && lt->kind == TypeKind::Pointer;

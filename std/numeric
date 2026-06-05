@@ -5,6 +5,7 @@
 #include "iterator"
 #include "functional"
 #include "type_traits"
+#include "execution"
 
 namespace std {
 
@@ -261,34 +262,86 @@ template<class T> constexpr T* midpoint(T* a, T* b) {
     return a + (b - a) / 2;
 }
 
-// https://en.cppreference.com/w/cpp/algorithm/reduce (ExecutionPolicy overloads)
-// Commented out — see the parallel-execution comment block in
-// std/algorithm for context. Same reasons: stub bodies, no parallel
-// backend, and the requires-clause-with-variable-template predicate
-// doesn't drop these as candidates at cpplet's constraint evaluator
-// yet. Restore by uncommenting once those land.
+// https://en.cppreference.com/w/cpp/algorithm/reduce (and friends) —
+// ExecutionPolicy overloads. cpplet has no parallel backend; bodies
+// forward to the sequential overload and ignore the policy. The
+// `requires is_execution_policy_v<ExPo>` constraint keeps these out
+// of the sequential-call candidate set, mirroring the pattern
+// already used by <algorithm>'s policy overloads. Departure from
+// the standard signature: `ExPo` is taken by value instead of
+// `ExPo&&` so the predicate doesn't have to fold `remove_reference_t`
+// at constraint-eval time (same workaround the sibling header
+// applies).
 //
-// template<class ExPo, class FwdIt> auto reduce(ExPo&&, FwdIt, FwdIt) { throw 0; }
-// template<class ExPo, class FwdIt, class T> T reduce(ExPo&&, FwdIt, FwdIt, T) { throw 0; }
-// template<class ExPo, class FwdIt, class T, class BinOp> T reduce(ExPo&&, FwdIt, FwdIt, T, BinOp) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class T> T transform_reduce(ExPo&&, FwdIt1, FwdIt1, FwdIt2, T) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class T, class BinOp1, class BinOp2> T transform_reduce(ExPo&&, FwdIt1, FwdIt1, FwdIt2, T, BinOp1, BinOp2) { throw 0; }
-// template<class ExPo, class FwdIt, class T, class BinOp, class UnaryOp> T transform_reduce(ExPo&&, FwdIt, FwdIt, T, BinOp, UnaryOp) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 adjacent_difference(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class BinOp> FwdIt2 adjacent_difference(ExPo&&, FwdIt1, FwdIt1, FwdIt2, BinOp) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class T> FwdIt2 exclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, T) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class T, class BinOp> FwdIt2 exclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, T, BinOp) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2> FwdIt2 inclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class BinOp> FwdIt2 inclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, BinOp) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class BinOp, class T> FwdIt2 inclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, BinOp, T) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class T, class UnaryOp, class BinOp> FwdIt2 transform_exclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, T, BinOp, UnaryOp) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class BinOp, class UnaryOp> FwdIt2 transform_inclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, BinOp, UnaryOp) { throw 0; }
-// template<class ExPo, class FwdIt1, class FwdIt2, class BinOp, class UnaryOp, class T> FwdIt2 transform_inclusive_scan(ExPo&&, FwdIt1, FwdIt1, FwdIt2, BinOp, UnaryOp, T) { throw 0; }
+// Only the ExPo overloads whose arity is UNIQUE among the same-name
+// sequential overloads are shipped here. Same-arity ExPo overloads
+// (e.g. 6-arg `transform_reduce(ExPo, FwdIt, FwdIt, T, BinOp,
+// UnaryOp)` colliding with the sequential 6-arg two-range form)
+// trip the picker — the `is_execution_policy_v<int*>` predicate
+// doesn't drop the ExPo candidate during overload resolution today,
+// so a non-policy call silently routes through the policy body and
+// forwards the wrong arguments. The sibling <algorithm> header
+// applies the same omission rule with its own `// transform omitted`
+// and `// equal omitted` notes. Restore the dropped overloads when
+// constraint folding drops ExPo candidates reliably during picker
+// partial-ordering.
+template<class ExPo, class FwdIt, class T, class BinOp>
+    requires is_execution_policy_v<ExPo>
+T reduce(ExPo, FwdIt f, FwdIt l, T init, BinOp op) { return reduce(f, l, init, op); }
+template<class ExPo, class FwdIt1, class FwdIt2, class T, class BinOp1, class BinOp2>
+    requires is_execution_policy_v<ExPo>
+T transform_reduce(ExPo, FwdIt1 f1, FwdIt1 l1, FwdIt2 f2, T init, BinOp1 reduce_op, BinOp2 transform_op) {
+    return transform_reduce(f1, l1, f2, init, reduce_op, transform_op);
+}
+template<class ExPo, class FwdIt1, class FwdIt2, class BinOp>
+    requires is_execution_policy_v<ExPo>
+FwdIt2 adjacent_difference(ExPo, FwdIt1 f, FwdIt1 l, FwdIt2 d, BinOp op) {
+    return adjacent_difference(f, l, d, op);
+}
+template<class ExPo, class FwdIt1, class FwdIt2, class T, class BinOp>
+    requires is_execution_policy_v<ExPo>
+FwdIt2 exclusive_scan(ExPo, FwdIt1 f, FwdIt1 l, FwdIt2 d, T init, BinOp op) {
+    return exclusive_scan(f, l, d, init, op);
+}
+template<class ExPo, class FwdIt1, class FwdIt2, class BinOp, class T>
+    requires is_execution_policy_v<ExPo>
+FwdIt2 inclusive_scan(ExPo, FwdIt1 f, FwdIt1 l, FwdIt2 d, BinOp op, T init) {
+    return inclusive_scan(f, l, d, op, init);
+}
+template<class ExPo, class FwdIt1, class FwdIt2, class T, class UnaryOp, class BinOp>
+    requires is_execution_policy_v<ExPo>
+FwdIt2 transform_exclusive_scan(ExPo, FwdIt1 f, FwdIt1 l, FwdIt2 d, T init, BinOp bop, UnaryOp uop) {
+    return transform_exclusive_scan(f, l, d, init, bop, uop);
+}
+template<class ExPo, class FwdIt1, class FwdIt2, class BinOp, class UnaryOp, class T>
+    requires is_execution_policy_v<ExPo>
+FwdIt2 transform_inclusive_scan(ExPo, FwdIt1 f, FwdIt1 l, FwdIt2 d, BinOp bop, UnaryOp uop, T init) {
+    return transform_inclusive_scan(f, l, d, bop, uop, init);
+}
 
+// https://en.cppreference.com/w/cpp/algorithm/ranges/iota
+// `ranges::iota` is a CPO returning the iter-plus-final-value pair
+// (`out_value_result<O, T>` per [alg.iota]/2), unlike `std::iota`
+// which returns void. The previous cpplet stub was a void-returning
+// lambda; this is the proper aggregate-returning form.
+template<class O, class T> struct out_value_result { O out; T value; };
 namespace ranges {
-inline constexpr auto iota = [](auto first, auto last, auto value) {
-    while (first != last) { *first = value; ++first; ++value; }
+template<class I, class T> using iota_result = out_value_result<I, T>;
+struct __iota_fn {
+    template<class O, class S, class T>
+    constexpr out_value_result<O, T> operator()(O first, S last, T value) const {
+        while (first != last) {
+            *first = value;
+            ++first;
+            ++value;
+        }
+        out_value_result<O, T> r;
+        r.out = first;
+        r.value = value;
+        return r;
+    }
 };
+inline constexpr __iota_fn iota{};
 }
 
 #ifdef CPPLET26

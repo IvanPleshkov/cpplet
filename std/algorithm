@@ -2847,12 +2847,11 @@ inline constexpr __fold_left_with_iter_fn fold_left_with_iter{};
 inline constexpr __fold_left_first_with_iter_fn fold_left_first_with_iter{};
 
 // additional missing niebloids
-struct __iota_fn {
-    template<class It, class S, class T>
-    constexpr void operator()(It first, S last, T value) const {
-        while (first != last) { *first = value; ++first; ++value; }
-    }
-};
+// `ranges::iota` lives in <numeric> per [alg.iota]; the proper CPO
+// (returning `out_value_result<O, T>`) is defined there. cpplet
+// used to ship a void-returning placeholder here too, but that
+// collides with the canonical one whenever a TU includes both
+// <numeric> and <algorithm>.
 struct __swap_ranges_fn {
     template<class It1, class S1, class It2, class S2>
     constexpr It2 operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
@@ -2877,7 +2876,6 @@ struct __construct_at_fn {
         return std::construct_at(p, static_cast<A&&>(args)...);
     }
 };
-inline constexpr __iota_fn iota{};
 inline constexpr __swap_ranges_fn swap_ranges{};
 inline constexpr __lexicographical_compare_three_way_fn lexicographical_compare_three_way{};
 inline constexpr __partial_sort_copy_fn partial_sort_copy{};

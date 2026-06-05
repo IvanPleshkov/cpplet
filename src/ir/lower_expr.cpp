@@ -159,14 +159,26 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // honest `Value*` payload (AddrOf of the lvalue) —
             // the move ctor's reference param needs this to
             // mean "share storage with the source", not "copy
-            // the source's value".
+            // the source's value". Mark the AddrOf node with
+            // `int_value = 1` so downstream value-context
+            // consumers (lower_binary_op's arithmetic /
+            // comparison path) can recognise it as a synthetic
+            // cast wrapping and peel the AddrOf back to the
+            // underlying lvalue, recovering the referent's value.
+            // Distinguishes from the user-written `&x` form
+            // (which leaves int_value at its default 0). CB-207.
             if (target_type
                 && target_type->kind == TypeKind::Reference) {
                 IrNodePtr operand_lv = lower_expr(*n.children[1]);
                 if (!operand_lv) {
                     return placeholder(n, "cast: operand didn't lower");
                 }
-                return bind_ref(std::move(operand_lv), target_type, n);
+                IrNodePtr ref = bind_ref(std::move(operand_lv), target_type, n);
+                if (ref && ref->kind == IrKind::UnaryOp
+                    && ref->un_op == UnOp::AddrOf) {
+                    ref->int_value = 1;
+                }
+                return ref;
             }
             IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]));
             if (!inner) return placeholder(n, "cast: operand didn't lower");
