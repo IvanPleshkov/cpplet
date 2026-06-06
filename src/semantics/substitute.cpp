@@ -295,6 +295,25 @@ NodePtr walk(const Node& subtree,
             if (subtree.is_dependent || pack_mapping.count(subtree.text)) {
                 return deep_copy(*it->second);
             }
+            // CB-211: rerouted-friend bodies. A friend declared
+            // inside a class template body is moved to the
+            // enclosing namespace by `scope_builder`, so name
+            // lookup from inside the friend's body walks the
+            // namespace scope and misses the class's template
+            // params — `D` doesn't get flagged `is_dependent`.
+            // Substitution would then leave the enclosing
+            // template's `D` references intact in the instance.
+            // Fire only when the NameRef has NO `resolved_decl`
+            // pin AND it appears in a type-shape parent
+            // (`Reference`, `Pointer`, `QualifiedType`, etc.) —
+            // a genuine semantic use that gets caught by ordinary
+            // name lookup would always have a pin by this point;
+            // a bare argument-name with no pin (e.g. the `r` /
+            // `c` ParamDecl name slots) sits in a Param-name
+            // shape, not a type-shape, so the gate skips it.
+            if (!subtree.resolved_decl && parent_is_type_shape) {
+                return deep_copy(*it->second);
+            }
         }
         // Injected class name: when the NameRef's `resolved_decl`
         // points at a class-template's primary Declaration that's

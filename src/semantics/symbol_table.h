@@ -70,6 +70,19 @@ public:
     const std::vector<Declaration*>& specializations_of(
         const Declaration* primary) const;
 
+    // CB-211: instances of a class template, indexed by primary
+    // Declaration. Separate from `specializations_of` because
+    // user-written partial / explicit specs and implicit
+    // instantiator instances serve different roles in the
+    // resolver — only ADL (hidden-friend walk) needs the latter,
+    // and the partial-spec picker would mis-match against an
+    // instance's spelling. `register_instance` dedupes per
+    // (primary, instance) pair; `instances_of` returns empty if
+    // none.
+    void register_instance(Declaration* primary, Declaration* instance);
+    const std::vector<Declaration*>& instances_of(
+        const Declaration* primary) const;
+
     // Bind / look up the primary template Declaration that owns a
     // given TemplateDecl AST node. Used by the instantiator to
     // locate the primary Declaration when given only the AST (e.g.
@@ -138,6 +151,12 @@ private:
     // (which IS in the scope by_name map) reach them.
     std::unordered_map<const Declaration*, std::vector<Declaration*>>
         specializations_;
+    // CB-211: implicit instantiator instances of class templates,
+    // indexed by primary Declaration. Kept SEPARATE from
+    // `specializations_` so the partial-spec picker keeps seeing
+    // only user-written declarations.
+    std::unordered_map<const Declaration*, std::vector<Declaration*>>
+        instances_;
     // Reverse map: TemplateDecl AST node → primary Declaration.
     // Populated by `register_template_decl`. Used by the instantiator
     // to recover the primary Declaration from an AST pointer.

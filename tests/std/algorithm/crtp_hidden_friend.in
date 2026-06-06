@@ -1,0 +1,59 @@
+// CB-211: CRTP-injected hidden friend `operator|` must be
+// discoverable via ADL from a derived class.
+//
+// Three things had to land together for this to work:
+//   1. Class-template-shaped bases (`Derived : Base<Derived>`)
+//      must populate `Declaration::bases` and `Class::bases`.
+//      Before the fix, `bases` got a null slot for TemplateId
+//      base specs, so neither inherited methods nor
+//      hidden-friend ADL reached the CRTP base at all.
+//   2. The friend body had to substitute the class template's
+//      params on the instance. The friend lives in the
+//      namespace (rerouted by `scope_builder` for ADL
+//      invisibility), so its body's `D` references didn't get
+//      flagged `is_dependent` and substitute skipped them.
+//      Gated relaxation in `substitute.cpp` covers
+//      unresolved-name uses in type-shape positions.
+//   3. ADL has to walk the BASE's implicit instances'
+//      `hidden_friends`, not just the primary's. The primary's
+//      `operator|(R&&, const D&)` (with `D` still the class
+//      template param) doesn't deduce against a concrete arg;
+//      the instance's substituted `operator|(R&&, const
+//      Derived&)` does. When both are present, the picker
+//      ties — `adl.cpp` skips the primary's contribution when
+//      any instance has substituted friends.
+
+template<class D>
+struct closure_base {
+    template<class R>
+    friend constexpr auto operator|(R r, const D& c) {
+        return c(r);
+    }
+};
+
+struct AddOne : closure_base<AddOne> {
+    int operator()(int x) const { return x + 1; }
+};
+
+struct TimesTwo : closure_base<TimesTwo> {
+    int operator()(int x) const { return x * 2; }
+};
+
+int main() {
+    AddOne add;
+    TimesTwo times;
+
+    if ((42 | add) != 43) return 1;
+    if ((10 | times) != 20) return 2;
+
+    // Use the same operator on different closure types in one
+    // expression — exercises adl picking the right substituted
+    // friend per closure rather than tying on the primary.
+    int x = 7;
+    int via_add = x | add;
+    int via_times = x | times;
+    if (via_add != 8) return 3;
+    if (via_times != 14) return 4;
+
+    return 0;
+}

@@ -449,6 +449,28 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
                     if (part->kind != NodeKind::NameRef) { path.clear(); break; }
                     path.push_back(part->text);
                 }
+            } else if (name.kind == NodeKind::TemplateId
+                       && !name.children.empty()
+                       && name.children[0]) {
+                // CB-211: CRTP base `Derived : Base<Args>` — record
+                // the primary template's Declaration as the base
+                // for ADL / hidden-friend reachability. The IR-side
+                // `resolve_class_decl` upgrades this to the
+                // instantiated Class via the registry at lowering
+                // time. The TemplateId head can be a bare NameRef
+                // (`Base<…>`) or a QualifiedName (`ns::Base<…>`).
+                const Node& head = *name.children[0];
+                if (head.kind == NodeKind::NameRef) {
+                    path.push_back(head.text);
+                } else if (head.kind == NodeKind::QualifiedName) {
+                    for (const auto& part : head.children) {
+                        if (part->kind != NodeKind::NameRef) {
+                            path.clear();
+                            break;
+                        }
+                        path.push_back(part->text);
+                    }
+                }
             } else {
                 return;
             }

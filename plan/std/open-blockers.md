@@ -21,15 +21,91 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** none. CB-209 (the remaining transform_view
-symptom — `iterator_t<conditional_t<…>>` inside an outer-instance
-class scope) was resolved 2026-06-06; see the CB-209 entry below.
+**Currently open:** none. CB-209 (transform_view's
+`iterator_t<conditional_t<…>>` inside an outer-instance class
+scope) was resolved 2026-06-06; see the CB-209 entry below.
 CB-210 (callable-object dispatch on a foreign-namespace
-auto-deduced closure) was resolved 2026-06-06 — see the CB-210
-entry below for the fix and the new
-[`tests/std/algorithm/callable_via_auto_from_fn_return.in`](../../tests/std/algorithm/callable_via_auto_from_fn_return.in)
-regression. The `conditional_t<true, T, F>` reduction was a
-sibling of CB-206 and is fixed too — see the CB-206 note below.
+auto-deduced closure) resolved 2026-06-06 — see CB-210 entry +
+[`tests/std/algorithm/callable_via_auto_from_fn_return.in`](../../tests/std/algorithm/callable_via_auto_from_fn_return.in).
+CB-211 (CRTP-injected hidden friend `operator|` not discoverable
+via ADL) resolved 2026-06-07 — see CB-211 entry +
+[`tests/std/algorithm/crtp_hidden_friend.in`](../../tests/std/algorithm/crtp_hidden_friend.in).
+The `conditional_t<true, T, F>` reduction was a sibling of
+CB-206 and is fixed too — see the CB-206 note below.
+
+**CB-211** *(CRTP-injected hidden friend `operator|` declared
+inside a class template was unreachable via ADL on a derived
+class — `Derived : Base<Derived>`; the friend never got
+substituted with `D = Derived` AND the base inheritance link
+itself was broken for TemplateId-shaped bases)*. Filed
+2026-06-06. **Resolved 2026-06-07** across five pieces:
+
+- [`src/semantics/scope_builder.cpp`](../../src/semantics/scope_builder.cpp)
+  — base-spec resolution now handles
+  `BaseSpec(TemplateId(Head, Args))`. Without this,
+  `Derived : Base<Derived>` left `Declaration::bases` with a
+  null slot; both inherited method lookup and hidden-friend
+  ADL reachability went dead at the CRTP boundary.
+- [`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp) —
+  `resolve_class_decl` lowers a `TemplateId` base by calling
+  `lower_type` on it, pulling the resulting `class_def->
+  ast_back` back to the instance's Declaration via the
+  class scope's `owning_decl`. This is what
+  `flatten_class_methods` reads to thread inherited methods
+  through the IR-side `Class::bases`.
+- [`src/semantics/substitute.cpp`](../../src/semantics/substitute.cpp)
+  — rerouted-friend bodies don't see the class template's
+  params via ordinary name lookup (the friend Declaration
+  was moved to the enclosing namespace by scope_builder's
+  ADL-invisibility logic), so `mark_dependent_names` never
+  flags `D` references as `is_dependent`. Added a narrow
+  fallback: when a NameRef has NO `resolved_decl` AND its
+  text matches a mapping key AND it sits in a type-shape
+  parent (`Reference`/`Pointer`/`QualifiedType`/`TemplateArgList`,
+  the same gate the existing injected-class-name path uses),
+  substitute as a template-param use. Skips bare ParamDecl
+  name slots and other non-type contexts so non-CRTP
+  templates keep their pre-CB-211 behaviour.
+- [`src/semantics/symbol_table.{h,cpp}`](../../src/semantics/symbol_table.h)
+  + [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)
+  — added a side table `instances_of(primary)` (separate from
+  `specializations_of`, which only carries USER-WRITTEN
+  partial/explicit specs). `instantiate_one` registers each
+  implicit instance after pinning `specialization_of`.
+  Without the split, the partial-spec picker would treat
+  implicit instances as competing user-written specs and
+  mis-match against them (`inplace_vector`'s `operator==`
+  ambiguity, `numeric_limits<size_t>`'s `size_t` typedef
+  override, etc.).
+- [`src/semantics/adl.cpp`](../../src/semantics/adl.cpp) — ADL
+  now walks `instances_of(d)`'s `hidden_friends` and PREFERS
+  them over the primary's when any instance has substituted
+  friends (the primary's `(const D&, const D&)`-style
+  signature collides with the instance's
+  `(const Cls<int>&, const Cls<int>&)` substituted form, and
+  the picker's tie-break wins the wrong one half the time).
+  Falls back to the primary's `hidden_friends` when no
+  instance contributes — preserves the pre-CB-211 path for
+  non-template classes and class templates with no
+  friend-bearing instances.
+
+Regression:
+[`tests/std/algorithm/crtp_hidden_friend.in`](../../tests/std/algorithm/crtp_hidden_friend.in)
+— CRTP base injects `template<R> friend auto operator|(R, const
+D&);`. Two derived classes (`AddOne`, `TimesTwo`); ADL on
+`(int, AddOne)` picks the `AddOne`-bound substituted friend;
+ADL on `(int, TimesTwo)` picks the `TimesTwo`-bound one. Both
+return the closure's `operator()` result with correct
+arithmetic.
+
+Partial follow-on: pipe-syntax `v | views::transform(lambda)`
+still doesn't work end-to-end. The friend's `R` template
+param is instantiated against `decltype(declval<R>() | ...)`
+contexts (from the type-alias forms in std/ranges), producing
+`operator|<declval<R>, __reverse_fn&>` whose `R` is a
+non-deducible spelling; later `vector<int> | views::reverse`
+sites don't get a fresh substitution. Investigating
+separately — out of scope for the CRTP-base fix.
 
 **CB-210** *(callable-object dispatch went inert when a variable's
 type was deduced by `auto` from a function return whose return type

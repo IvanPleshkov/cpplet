@@ -2513,8 +2513,18 @@ Instance* materialize_one(const Node& template_decl,
         // spec itself and `template_of(substitute(^^Tmpl,…)) ==
         // ^^Tmpl` fails at runtime. Resolved through the same
         // `template_ast_to_primary_` map the spec-matcher above uses.
-        inst->decl->specialization_of =
+        Declaration* primary_dd =
             st.primary_for_template_decl(&template_decl);
+        inst->decl->specialization_of = primary_dd;
+        // CB-211: register the instance in a side table keyed by
+        // primary. Used by ADL to walk hidden-friend declarations
+        // whose param types depend on the class template's params
+        // (the CRTP-injected `operator|` pattern). The partial-
+        // spec picker keeps consulting only `specializations_of`,
+        // which doesn't include implicit instances.
+        if (primary_dd) {
+            st.register_instance(primary_dd, inst->decl);
+        }
     }
 
     // Expose the instance under the bare template name too so an

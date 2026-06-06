@@ -2346,6 +2346,22 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
         }
         return nullptr;
     }
+    // CB-211: CRTP base shape `Derived : Base<Args>` — resolve the
+    // TemplateId-shaped base by lowering it as a type, then walking
+    // back from the resulting class to its Declaration via the
+    // class scope's `owning_decl`. Without this branch the base
+    // returned null and `Class::bases` lost the inheritance link,
+    // so member calls (`d.hello()`) failed `find_method` and ADL
+    // couldn't reach hidden friends on the base.
+    if (name.kind == NodeKind::TemplateId) {
+        TypePtr ty = lower_type(name);
+        if (ty && ty->kind == TypeKind::Struct
+            && ty->class_def && ty->class_def->ast_back) {
+            const Scope* sc = st_.scope_for(ty->class_def->ast_back);
+            if (sc && sc->owning_decl) return sc->owning_decl;
+        }
+        return nullptr;
+    }
     std::vector<std::string_view> path;
     if (name.kind == NodeKind::QualifiedName) {
         for (const auto& c : name.children) {

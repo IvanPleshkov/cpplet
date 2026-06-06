@@ -94,6 +94,24 @@ const std::vector<Declaration*>& SymbolTable::specializations_of(
     return it->second;
 }
 
+void SymbolTable::register_instance(Declaration* primary,
+                                    Declaration* instance) {
+    if (!primary || !instance) return;
+    auto& v = instances_[primary];
+    for (Declaration* e : v) {
+        if (e == instance) return;
+    }
+    v.push_back(instance);
+}
+
+const std::vector<Declaration*>& SymbolTable::instances_of(
+    const Declaration* primary) const {
+    static const std::vector<Declaration*> empty;
+    auto it = instances_.find(primary);
+    if (it == instances_.end()) return empty;
+    return it->second;
+}
+
 void SymbolTable::bind_template_decl(const Node* template_decl_ast,
                                       Declaration* primary) {
     template_ast_to_primary_[template_decl_ast] = primary;

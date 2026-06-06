@@ -173,22 +173,55 @@ void collect_from_type(const Node& t,
             collect_from_type(*d->ast_node->children[1], st, call_scope,
                                 out, out_classes, seen_decls);
         }
-        // Hidden-friend ADL — record the class itself as an
-        // associated entity so `adl_lookup_functions` can walk its
-        // `hidden_friends` list.
-        if (!d->hidden_friends.empty()) {
+        // CB-211: when `d` is a class TEMPLATE primary AND it has
+        // implicit instances with hidden_friends, contribute the
+        // INSTANCES' substituted friend signatures and skip the
+        // primary's dependent ones. The picker can't deduce a
+        // CLASS template param from a function-call arg, so the
+        // primary's `operator==(const Cls&, const Cls&)` (with
+        // `Cls` still referring to the primary's injected-class
+        // name) would either fail deduction silently OR tie with
+        // the instance's substituted overload and the picker's
+        // arbitrary tie-break wins. Falls back to the primary's
+        // own hidden_friends when no instance has any (matches
+        // the pre-CB-211 behaviour for non-template classes).
+        bool any_instance_friends = false;
+        for (Declaration* inst : st.instances_of(d)) {
+            if (!inst) continue;
+            if (!seen_decls.insert(inst).second) continue;
+            if (!inst->hidden_friends.empty()) {
+                add_class_unique(inst);
+                any_instance_friends = true;
+            }
+        }
+        if (!any_instance_friends && !d->hidden_friends.empty()) {
             add_class_unique(d);
         }
         // Base-class propagation.
+        auto contribute_base = [&](Declaration* b) {
+            // CB-211: prefer the base's instance friends over the
+            // primary's dependent ones when both exist, same
+            // rationale as the top-level walk above.
+            bool any_inst_friends = false;
+            for (Declaration* inst : st.instances_of(b)) {
+                if (!inst) continue;
+                if (!seen_decls.insert(inst).second) continue;
+                if (!inst->hidden_friends.empty()) {
+                    add_class_unique(inst);
+                    any_inst_friends = true;
+                }
+            }
+            if (!any_inst_friends && !b->hidden_friends.empty()) {
+                add_class_unique(b);
+            }
+        };
         for (Declaration* base : d->bases) {
             if (!base) continue;
             if (!seen_decls.insert(base).second) continue;
             if (base->owning_scope) {
                 add_unique(enclosing_namespace(base->owning_scope), out);
             }
-            if (!base->hidden_friends.empty()) {
-                add_class_unique(base);
-            }
+            contribute_base(base);
             // Indirect bases: BFS-walk via the same path. Push them
             // through a synthetic "name" path is unnecessary — we
             // already have the Declaration; just keep walking.
@@ -200,9 +233,7 @@ void collect_from_type(const Node& t,
                 if (b2->owning_scope) {
                     add_unique(enclosing_namespace(b2->owning_scope), out);
                 }
-                if (!b2->hidden_friends.empty()) {
-                    add_class_unique(b2);
-                }
+                contribute_base(b2);
                 for (Declaration* bb : b2->bases) queue.push_back(bb);
             }
         }
