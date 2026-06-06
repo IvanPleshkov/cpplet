@@ -1,0 +1,51 @@
+// CB-209: nested-class-template iterator with
+// `using Base = conditional_t<Const, const V, V>;` then
+// `iterator_t<Base> current_;` — the recursive alias chase for
+// `iterator_t<vector<int>>` → `decltype(begin(declval<vector<int>&>()))`
+// → member-alias `iterator` on `vector<int>` → `pointer` → `T*`
+// previously failed because the inner `lower_type` call ran with
+// `current_scope_` still pointing at the OUTER class's instance
+// scope. The class-scope alias eligibility gate then saw the
+// PRIMARY's pinned `resolved_decl` for `pointer` (target depends on
+// `T`), declared it ineligible, and the chase returned null —
+// producing `(Field current_ ?)` placeholder. Fixed by re-anchoring
+// `current_scope_` to the enclosing substituted-instance scope
+// before recursing into the alias body.
+
+#include <vector>
+#include <ranges>
+
+namespace user {
+
+template<class V>
+struct TView {
+    template<bool Const>
+    struct iter {
+        using Base = std::conditional_t<Const, const V, V>;
+        std::ranges::iterator_t<Base> p;
+    };
+    using iter_f = iter<false>;
+    using iter_t = iter<true>;
+};
+
+}
+
+int main() {
+    user::TView<std::vector<int>>::iter_f f;
+    user::TView<std::vector<int>>::iter_t c;
+
+    std::vector<int> v;
+    v.push_back(7);
+    v.push_back(8);
+    v.push_back(9);
+
+    f.p = &v[1];
+    if (*f.p != 8) return 1;
+    ++f.p;
+    if (*f.p != 9) return 2;
+
+    c.p = &v[0];
+    if (*c.p != 7) return 3;
+
+    return 0;
+}

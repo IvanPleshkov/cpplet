@@ -1,0 +1,52 @@
+// CB-210: callable-object dispatch on a variable whose type was
+// deduced by `auto` from a function-call return value. The
+// resolver's callable-object dispatch in `resolve_callee` builds
+// a `tpath` from the type-slot's TemplateId head and re-runs
+// `lookup` from the variable's owning scope. When the deduced
+// type lives in a foreign namespace (here `helper`), the bare
+// `__Closure` lookup from `main`'s body scope misses, so the
+// callable-object dispatch went inert and the templated
+// `operator()` never got instantiated — `cl(v)` then dropped
+// through `lower_call`'s callable-object path with no
+// `operator()` Function in the receiver class's method list.
+//
+// Fix short-circuits the lookup by reading `resolved_decl` off
+// the type-slot's head NameRef (already pinned by the resolver
+// during prior passes), which gives the right class
+// Declaration regardless of the call-site's namespace.
+
+#include <vector>
+
+namespace helper {
+
+template<class D>
+struct __Closure {
+    D x;
+    constexpr __Closure(D c) : x(c) {}
+    template<class V>
+    constexpr int operator()(const V& v) const {
+        return static_cast<int>(v.size()) + x;
+    }
+};
+
+template<class D>
+constexpr __Closure<D> make(D c) { return __Closure<D>(c); }
+
+}
+
+int main() {
+    std::vector<int> v;
+    v.push_back(1);
+    v.push_back(2);
+    v.push_back(3);
+
+    auto cl = helper::make(7);     // deduced __Closure<int>
+    int got = cl(v);
+    if (got != 10) return 1;       // 3 + 7
+
+    auto cl2 = helper::make(100);
+    int got2 = cl2(v);
+    if (got2 != 103) return 2;     // 3 + 100
+
+    return 0;
+}

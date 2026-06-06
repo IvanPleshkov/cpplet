@@ -2879,6 +2879,46 @@ void resolve_callee(SymbolTable& st,
             // `mark_dependent_names`, but lookup wants the path
             // re-walked through scope so that explicit / partial
             // specs in the namespace surface too.
+            // Short-circuit: if the type slot already carries a
+            // `resolved_decl` pin on its name component, use that
+            // declaration directly. Without this, an `auto cl =
+            // make_clz(1);` whose deduced type is a bare
+            // `TemplateId(NameRef __ClosureN, …)` in another
+            // namespace can't be relocated by ordinary lookup from
+            // the call site's scope chain (the call lives in `main`,
+            // the type in `std::ranges`, with no using-directive
+            // connecting them) — the callable-object dispatch went
+            // inert and the templated `operator()` never got
+            // instantiated. The explicit-construct shape
+            // (`std::ranges::Cls<int> cl{1};`) sidesteps this because
+            // the type slot is already a `QualifiedName` carrying
+            // the path. CB-210.
+            const Declaration* pinned_type = nullptr;
+            {
+                const Node* head_for_pin = nullptr;
+                if (t->kind == NodeKind::NameRef) {
+                    head_for_pin = t;
+                } else if (t->kind == NodeKind::TemplateId
+                           && !t->children.empty()
+                           && t->children[0]) {
+                    head_for_pin = t->children[0].get();
+                    if (head_for_pin->kind == NodeKind::QualifiedName
+                        && !head_for_pin->children.empty()
+                        && head_for_pin->children.back()) {
+                        head_for_pin = head_for_pin->children.back().get();
+                    }
+                } else if (t->kind == NodeKind::QualifiedName
+                           && !t->children.empty()
+                           && t->children.back()) {
+                    head_for_pin = t->children.back().get();
+                }
+                if (head_for_pin
+                    && head_for_pin->resolved_decl
+                    && head_for_pin->resolved_decl->kind == DeclKind::Type
+                    && head_for_pin->resolved_decl->introduced_scope) {
+                    pinned_type = head_for_pin->resolved_decl;
+                }
+            }
             std::vector<std::string_view> tpath;
             if (t->kind == NodeKind::NameRef) {
                 tpath.push_back(t->text);
@@ -2901,7 +2941,7 @@ void resolve_callee(SymbolTable& st,
                     }
                 }
             }
-            if (tpath.empty()) continue;
+            if (tpath.empty() && !pinned_type) continue;
             LookupRequest tr;
             tr.path = tpath;
             // Use the variable's own owning scope as the lookup base
@@ -2913,7 +2953,12 @@ void resolve_callee(SymbolTable& st,
             // the templated `operator()` un-instantiated. CB-102.
             tr.from_scope = (d->owning_scope ? d->owning_scope : scope);
             tr.kind = LookupKind::Ordinary;
-            LookupResult tres = lookup(st, tr);
+            LookupResult tres = pinned_type ? LookupResult{}
+                                            : lookup(st, tr);
+            if (pinned_type) {
+                tres.candidates.push_back(
+                    const_cast<Declaration*>(pinned_type));
+            }
             // Class-template name lookups can surface both the primary
             // template Declaration and one or more specialisations
             // (`std::less` + `std::less<void>` etc.) — they share the

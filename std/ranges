@@ -2304,10 +2304,14 @@ public:
     // Pipe: R | closure  =>  closure(R)
     template<class R>
         requires (range<R>)
-    friend constexpr auto operator|(R&& r, const D& closure) { throw 0; }
+    friend constexpr auto operator|(R&& r, const D& closure) {
+        return closure(static_cast<R&&>(r));
+    }
     template<class R>
         requires (range<R>)
-    friend constexpr auto operator|(R&& r, D&& closure) { throw 0; }
+    friend constexpr auto operator|(R&& r, D&& closure) {
+        return static_cast<D&&>(closure)(static_cast<R&&>(r));
+    }
 
     // Composition: closure1 | closure2  =>  new closure that applies closure1 then closure2
     template<class E>

@@ -1,0 +1,48 @@
+// CB-206 follow-on: `conditional_t<true, T, F>` reduction inside a
+// nested class template. The primary-template-body fallback in
+// lower_type previously bailed when ANY partial spec existed for
+// the primary AND the requested args carried ref/cv qualifiers —
+// that "identity-stub gate" was meant to protect decay-style
+// traits but incorrectly fired for `conditional<true, const X, X>`
+// (no partial spec matches B=true, so the primary IS the canonical
+// pick per C++ rules). Narrowed `primary_has_partial_specs` to
+// "matching partial spec" and removed the now-redundant gate.
+
+#include <type_traits>
+
+struct A { int v = 11; };
+struct B { int v = 99; };
+
+template<class V>
+struct Wrap {
+    template<bool Const>
+    struct Iter {
+        // false branch: type = F = V → A
+        using Picked = std::conditional_t<Const, const V, V>;
+        Picked val;
+    };
+    using iter_f = Iter<false>;
+    using iter_t = Iter<true>;     // true branch: type = T = const V
+};
+
+template<class V, bool B>
+struct Probe {
+    using Sel = std::conditional_t<B, A, V>;
+    Sel x;
+};
+
+int main() {
+    Wrap<A>::iter_f f;
+    if (f.val.v != 11) return 1;
+
+    Wrap<A>::iter_t t;             // const A — still readable
+    if (t.val.v != 11) return 2;
+
+    Probe<B, true> pa;              // Sel = A
+    if (pa.x.v != 11) return 3;
+
+    Probe<B, false> pb;             // Sel = V = B
+    if (pb.x.v != 99) return 4;
+
+    return 0;
+}

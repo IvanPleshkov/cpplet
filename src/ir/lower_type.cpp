@@ -472,18 +472,29 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                                     continue;
                                                 }
                                                 const Node& ad = *d->ast_node;
+                                                // CB-209: re-anchor
+                                                // current_scope_ so the
+                                                // next class-scope alias
+                                                // chase (e.g.
+                                                // vector<int>::iterator
+                                                // → pointer → T*) finds
+                                                // the substituted
+                                                // instance's aliases
+                                                // instead of falling
+                                                // back to the primary's
+                                                // dependent resolved_decl.
+                                                Scope* saved = current_scope_;
+                                                current_scope_ = sc;
+                                                TypePtr r;
                                                 if (ad.kind == NodeKind::UsingAliasDecl
                                                     && ad.children.size() >= 2) {
-                                                    if (TypePtr r = lower_type(*ad.children[1])) {
-                                                        return r;
-                                                    }
+                                                    r = lower_type(*ad.children[1]);
+                                                } else if (ad.kind == NodeKind::TypedefDecl
+                                                           && ad.children.size() >= 2) {
+                                                    r = lower_type(*ad.children[0]);
                                                 }
-                                                if (ad.kind == NodeKind::TypedefDecl
-                                                    && ad.children.size() >= 2) {
-                                                    if (TypePtr r = lower_type(*ad.children[0])) {
-                                                        return r;
-                                                    }
-                                                }
+                                                current_scope_ = saved;
+                                                if (r) return r;
                                             }
                                         }
                                     }
@@ -535,14 +546,21 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                     continue;
                                 }
                                 const Node& ad = *dd->ast_node;
+                                // CB-209: re-anchor current_scope_
+                                // before recursing — same reason as the
+                                // CB-202(c) path above.
+                                Scope* saved = current_scope_;
+                                current_scope_ = inst_scope;
+                                TypePtr r;
                                 if (ad.kind == NodeKind::UsingAliasDecl
                                     && ad.children.size() >= 2) {
-                                    return lower_type(*ad.children[1]);
+                                    r = lower_type(*ad.children[1]);
+                                } else if (ad.kind == NodeKind::TypedefDecl
+                                           && ad.children.size() >= 2) {
+                                    r = lower_type(*ad.children[0]);
                                 }
-                                if (ad.kind == NodeKind::TypedefDecl
-                                    && ad.children.size() >= 2) {
-                                    return lower_type(*ad.children[0]);
-                                }
+                                current_scope_ = saved;
+                                if (r) return r;
                             }
                         }
                     }
@@ -704,7 +722,8 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                         const Declaration* primary =
                             tid.children[0]->resolved_decl;
                         // Skip when the primary has partial
-                        // specialisations: matching the right
+                        // specialisations AND one of them matches
+                        // the requested args: matching the right
                         // partial spec for the given TemplateId
                         // args is the picker's job, and walking
                         // only the primary body would yield the
@@ -713,23 +732,64 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                         // through the primary's `using type = T;`
                         // and return `int&` instead of letting
                         // the `<T&>` partial spec strip the ref).
-                        bool primary_has_partial_specs = false;
-                        if (primary) {
-                            LookupRequest psreq;
-                            psreq.path = {tid.children[0]->text};
-                            psreq.from_scope = current_scope_
-                                ? current_scope_ : &st_.root();
-                            psreq.kind = LookupKind::Ordinary;
-                            LookupResult psres = lookup(st_, psreq);
-                            for (const Declaration* dd : psres.candidates) {
-                                if (!dd) continue;
-                                if (dd->is_specialization
-                                    || dd->specialization_of) {
-                                    primary_has_partial_specs = true;
-                                    break;
+                        // CB-206 follow-on: when NO partial spec
+                        // matches, the primary IS the selected
+                        // template per C++ rules — fall through to
+                        // the primary-body walk so `conditional<true,
+                        // const X, X>::type` reaches the primary's
+                        // `using type = T;` (the `<false, T, F>`
+                        // partial spec doesn't match `B = true`,
+                        // so the primary's body is the canonical
+                        // path).
+                        bool primary_has_matching_spec = false;
+                        if (primary
+                            && !st_.specializations_of(primary).empty()
+                            && tid.children.size() >= 2
+                            && tid.children[1]
+                            && tid.children[1]->kind
+                                    == NodeKind::TemplateArgList) {
+                            std::vector<const Node*> probe_args;
+                            for (const auto& c
+                                    : tid.children[1]->children) {
+                                probe_args.push_back(c.get());
+                            }
+                            SpecMatch probe_sm = select_specialization(
+                                st_, *primary, probe_args);
+                            if (probe_sm.spec) {
+                                primary_has_matching_spec = true;
+                            } else if (probe_args.size() > 1) {
+                                // Mirror the truncated-arity retry
+                                // from the partial-spec picker above
+                                // — a `T*` partial spec on a
+                                // primary with trailing defaults
+                                // still counts as matching even
+                                // when probe_args includes the
+                                // default-filled tail.
+                                std::size_t min_arity = SIZE_MAX;
+                                for (Declaration* sp
+                                        : st_.specializations_of(primary)) {
+                                    if (!sp || !sp->specialization_args) continue;
+                                    const std::size_t sz =
+                                        sp->specialization_args->children.size();
+                                    if (sz > 0 && sz < min_arity) {
+                                        min_arity = sz;
+                                    }
+                                }
+                                if (min_arity != SIZE_MAX
+                                    && min_arity < probe_args.size()) {
+                                    std::vector<const Node*> trunc(
+                                        probe_args.begin(),
+                                        probe_args.begin() + min_arity);
+                                    probe_sm = select_specialization(
+                                        st_, *primary, trunc);
+                                    if (probe_sm.spec) {
+                                        primary_has_matching_spec = true;
+                                    }
                                 }
                             }
                         }
+                        const bool primary_has_partial_specs =
+                            primary_has_matching_spec;
                         if (primary && primary->ast_node
                             && primary->ast_node->kind
                                     == NodeKind::ClassDecl
@@ -813,21 +873,31 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                 if (body) {
                                     for (const auto& m : body->children) {
                                         if (!m) continue;
+                                        // CB-206 follow-on: the
+                                        // previous identity-stub
+                                        // gate (refusing to substitute
+                                        // `using type = T;` when
+                                        // the arg has ref/cv) was a
+                                        // workaround that broke
+                                        // `conditional<true, const X,
+                                        // X>::type`. With the
+                                        // outer `primary_has_matching_spec`
+                                        // check, we only reach this
+                                        // branch when no partial spec
+                                        // matched, so the primary's
+                                        // `using type = T;` IS the
+                                        // canonical C++ answer
+                                        // (verbatim T, including cv
+                                        // qualifiers) — decay-style
+                                        // traits handle their ref/cv
+                                        // cases in partial specs, so
+                                        // those don't reach here.
                                         if (m->kind == NodeKind::UsingAliasDecl
                                             && m->children.size() >= 2
                                             && m->children[0]
                                             && m->children[0]->kind
                                                     == NodeKind::NameRef
                                             && m->children[0]->text == leaf) {
-                                            if (is_identity_stub(*m->children[1])) {
-                                                auto it = mapping.find(
-                                                    m->children[1]->text);
-                                                if (it != mapping.end()
-                                                    && it->second
-                                                    && arg_has_ref_or_cv(*it->second)) {
-                                                    break;
-                                                }
-                                            }
                                             SubstitutionResult sr =
                                                 substitute(*m->children[1], mapping);
                                             if (sr.ok && sr.tree) {
@@ -843,15 +913,6 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                             && m->children[1]->kind
                                                     == NodeKind::NameRef
                                             && m->children[1]->text == leaf) {
-                                            if (is_identity_stub(*m->children[0])) {
-                                                auto it = mapping.find(
-                                                    m->children[0]->text);
-                                                if (it != mapping.end()
-                                                    && it->second
-                                                    && arg_has_ref_or_cv(*it->second)) {
-                                                    break;
-                                                }
-                                            }
                                             SubstitutionResult sr =
                                                 substitute(*m->children[0], mapping);
                                             if (sr.ok && sr.tree) {
@@ -1376,6 +1437,40 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // the bare canonical didn't already match — common
             // class lookups stay on the early-return fast path.
             if (spell_ok) {
+                // CB-209: prefer the canonical joined with the
+                // current scope's owning class. Disambiguates when
+                // multiple outer instances share an inner member
+                // (e.g. `vector<int>` and
+                // `vector<int, allocator<int>>` both carry an
+                // `iter<false>`) — the bare suffix-match below would
+                // fall through as ambiguous.
+                if (current_scope_) {
+                    for (Scope* sc_walk = current_scope_;
+                         sc_walk; sc_walk = sc_walk->parent) {
+                        if (sc_walk->kind != ScopeKind::Class
+                            || !sc_walk->ast_node) {
+                            continue;
+                        }
+                        const Class* owner = nullptr;
+                        for (const auto& cls : module_->classes) {
+                            if (cls && cls->ast_back == sc_walk->ast_node) {
+                                owner = cls.get();
+                                break;
+                            }
+                        }
+                        if (!owner) continue;
+                        std::string joined;
+                        joined.reserve(owner->name.size() + 2 + canonical.size());
+                        joined.append(owner->name);
+                        joined.append("::");
+                        joined.append(canonical);
+                        for (const auto& cls : module_->classes) {
+                            if (cls && cls->name == joined) {
+                                return a.struct_of(cls.get());
+                            }
+                        }
+                    }
+                }
                 const Class* suffix_hit = nullptr;
                 bool suffix_ambig = false;
                 std::string sep_canonical = "::" + canonical;

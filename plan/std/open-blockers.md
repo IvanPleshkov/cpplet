@@ -21,9 +21,47 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** (none — the only remaining transform_view
-symptom now reduces to a sibling `conditional_t<bool, T, F>`
-alias-reduction issue, see the CB-206 note below).
+**Currently open:** none. CB-209 (the remaining transform_view
+symptom — `iterator_t<conditional_t<…>>` inside an outer-instance
+class scope) was resolved 2026-06-06; see the CB-209 entry below.
+CB-210 (callable-object dispatch on a foreign-namespace
+auto-deduced closure) was resolved 2026-06-06 — see the CB-210
+entry below for the fix and the new
+[`tests/std/algorithm/callable_via_auto_from_fn_return.in`](../../tests/std/algorithm/callable_via_auto_from_fn_return.in)
+regression. The `conditional_t<true, T, F>` reduction was a
+sibling of CB-206 and is fixed too — see the CB-206 note below.
+
+**CB-210** *(callable-object dispatch went inert when a variable's
+type was deduced by `auto` from a function return whose return type
+is a class template defined in a foreign namespace — the templated
+`operator()` never got instantiated and `cl(v)` lowered to a
+placeholder)*. Filed 2026-06-06. **Resolved 2026-06-06** in
+[`src/semantics/overload.cpp`](../../src/semantics/overload.cpp).
+
+The callable-object branch of `resolve_callee` built a `tpath`
+from the variable's type-slot TemplateId head and re-ran
+`lookup` with `from_scope = d->owning_scope`. When the deduced
+type was a bare `TemplateId(NameRef ClosureCls, args)` whose
+`ClosureCls` lives in another namespace, lookup from the call
+site's scope missed and the branch quietly fell through —
+leaving the call's `resolved_decl` pinned to the receiver
+Variable itself, not to its `operator()`. The downstream
+`lower_call` then walked the receiver class's method list,
+found no `operator()` (still un-instantiated for the requested
+arg pack), and emitted `(Placeholder "call callee shape not
+yet lowered")`. The explicit-construct shape
+(`ns::Cls<int> cl{1};`) sidestepped this because the type slot
+was a `QualifiedName` carrying the path, so the `tpath` walk
+crossed the namespace boundary cleanly.
+
+The fix short-circuits the re-lookup by reading
+`resolved_decl` off the type-slot's head NameRef (or the
+QualifiedName's leaf NameRef) — the resolver pins it during
+prior passes, so it carries the right class Declaration
+regardless of the call site's namespace. The original
+`tpath`-based lookup still runs when the head carries no pin
+(preserves the pre-CB-210 path for unqualified bare names in
+the same scope).
 
 **CB-207** *(`static_cast<T&&>(t)` synthetic AddrOf wrap leaked
 into value-operand positions, so transparent `<void>` functor
@@ -175,11 +213,62 @@ input.
 
 
 
+**CB-209** *(`iterator_t<conditional_t<bool, …>>` inside an
+outer-class-template instance scope — the substituted iterator
+body's `Base` alias chase rejected in `lower_type` because the
+recursive call ran with `current_scope_` still anchored at the
+INNER caller's scope, so the alias chain
+`iterator → pointer → T*` never reached the substituted
+instance's class-scope aliases)*. Filed 2026-06-06.
+**Resolved 2026-06-06** in
+[`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp) across
+three pieces:
+
+- The CB-202(c) `decltype(ranges::CPO(declval<T&>()))` path
+  re-anchors `current_scope_` to the enclosing
+  substituted-instance class scope before recursing into a
+  member-alias body. Without the swap the chain
+  `vector<int>::iterator → pointer → T*` lost track of the
+  enclosing vector<int> by the time it dereferenced the next
+  member alias, fell back to the PRIMARY's pinned
+  `resolved_decl` for `pointer` (target `T*` is dependent),
+  and `alias_scope_eligible` declared it ineligible — null
+  result, `(Field current_ ?)`.
+- The QualifiedName `Cls<args>::leaf` path (`iter_f`,
+  `iter_t` lookups at the user site) applies the same
+  scope-swap so further class-scope aliases the body
+  references resolve against the substituted-instance scope,
+  not the original caller's.
+- The TemplateId lookup adds a "prefer-current-scope" pass
+  that joins `current_scope_`'s owning-class name with the
+  canonical (e.g. `TView<vector<int>>::iter<false>` for
+  bare `iter<false>`). Resolves the suffix-match ambiguity
+  when multiple outer instances exist (here both
+  `TView<vector<int>>` and `TView<vector<int, allocator<int>>>`
+  carry an `iter<false>`); the bare suffix-match used to fall
+  through as ambiguous.
+
+Regression:
+[`tests/std/ranges/transform_view_iterator_t.in`](../../tests/std/ranges/transform_view_iterator_t.in)
+— exercises `user::TView<std::vector<int>>::iter_f`/`iter_t`
+where each `iter<Const>` carries `iterator_t<conditional_t<…>>`
+and the `p` field is read/written/incremented end-to-end.
+Direct-ctor construction of
+`std::ranges::transform_view` now also lowers cleanly
+(`(Field current_ (Pointer (Int 32 signed)))`); the pipe-syntax
+form `v | views::transform(...)` still hits the closure-object
+stubs (`__transform_fn::operator()(F)` and
+`range_adaptor_closure::operator|` are `throw 0;` placeholders)
+— that's view-pipeline machinery, separately tracked under
+the std/ranges TODO surface, not a compiler blocker.
+
 **CB-206** *(an inner class template instantiated as a concrete
 specialization from inside an outer-class-template instance
 binds with the OUTER template's params still dependent — broken
 instance carries `?`-typed fields)*. Filed 2026-06-05.
-**Resolved 2026-06-06** across three pieces:
+**Resolved 2026-06-06** across three pieces, plus a sibling
+follow-on 2026-06-06 that fixed `conditional_t<true, T, F>`
+reduction (see the bottom of this entry):
 
 - [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)
   — `scan_for_requests` now takes an optional `local_templates`
@@ -234,15 +323,41 @@ Unblocks: the iterator_impl-instance build for
 class iterator_impl` — the substituted
 `transform_view<vector<int>, F>::iterator_impl<false>`
 instance now correctly types `parent_` as `Pointer(Struct
-transform_view<vector<int>, F>)`. The TRANSFORM_VIEW-
-specific iteration still trips because `current_`'s type
-`iterator_t<conditional_t<Const, const V, V>>` carries an
-unreduced `conditional_t<false, …>` alias-template node at
-IR-lower time — that's a sibling alias-template-reduction
-issue (CB-29 territory), not part of this nested-instance
-substitution bug. Filter_view / take_view / drop_view /
-reverse_view already worked end-to-end after CB-205 /
-CB-202(c).
+transform_view<vector<int>, F>)`. Filter_view / take_view /
+drop_view / reverse_view already worked end-to-end after CB-205
+/ CB-202(c).
+
+**Follow-on (2026-06-06): `conditional_t<true, T, F>`
+reduction.** The primary-template-body fallback in
+`lower_type`'s QualifiedName branch (line ~699+) was over-broad:
+the `primary_has_partial_specs` gate skipped the body walk
+whenever ANY partial spec existed on the primary, even when none
+matched the requested args. For `conditional<true, const X, X>`
+the `<false, T, F>` partial spec doesn't match B=true, so the
+primary IS the canonical pick per C++ rules and should drive the
+fallback. Two pieces:
+
+- [`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp) —
+  `primary_has_partial_specs` renamed and re-cast as
+  `primary_has_matching_spec`. Calls
+  `select_specialization` (with the existing truncated-arity
+  retry) and only sets the flag when a partial spec actually
+  matches the requested args. No partial match → fall through to
+  the primary body walk.
+- [`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp) —
+  removed the identity-stub gate inside the primary-body walk
+  that bailed when the body was `using type = T;` and the arg
+  was ref/cv qualified. The gate was a workaround predating the
+  matching-spec narrowing; with the narrower outer guard, the
+  inner gate's "decay-style fallback" concern doesn't apply
+  (decay traits handle their ref/cv cases in partial specs, so
+  those don't reach this branch).
+
+Regression test:
+[`tests/std/algorithm/conditional_t_true_branch.in`](../../tests/std/algorithm/conditional_t_true_branch.in)
+exercises `conditional_t<true, const V, V>` inside a nested
+template, plus `conditional_t<true, A, V>` /
+`conditional_t<false, A, V>` at outer-template level.
 
 **CB-205** *(`auto` inside a class with an inner-iterator having
 `operator*` plus callable-class fields called as `pred_(x)` lose
