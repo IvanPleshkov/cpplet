@@ -21,7 +21,14 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** none. CB-209 (transform_view's
+**Currently open:** CB-212 (substituted operator|'s
+return-type alias-template TIDs don't reduce; pipe-syntax
+produces a duplicate `ref_view<remove_cvref_t<vector<int>>>`
+instance whose methods can't dispatch through the matching
+CPO instances and runtime `size()` recurses). Filed
+2026-06-07; see entry below.
+
+CB-209 (transform_view's
 `iterator_t<conditional_t<…>>` inside an outer-instance class
 scope) was resolved 2026-06-06; see the CB-209 entry below.
 CB-210 (callable-object dispatch on a foreign-namespace
@@ -32,6 +39,123 @@ via ADL) resolved 2026-06-07 — see CB-211 entry +
 [`tests/std/algorithm/crtp_hidden_friend.in`](../../tests/std/algorithm/crtp_hidden_friend.in).
 The `conditional_t<true, T, F>` reduction was a sibling of
 CB-206 and is fixed too — see the CB-206 note below.
+
+**CB-212** *(alias-template TemplateIds in a friend operator|'s
+return type don't reduce post-substitute; pipe form produces
+a duplicate `ref_view<remove_cvref_t<vector<int>>>` instance
+keyed differently from the user-written
+`ref_view<vector<int>>`, and the duplicate's `size()` /
+`begin()` recurse infinitely at runtime)*. Filed 2026-06-07.
+
+After CB-211 wired up the CRTP-friend pipe path, `v |
+views::all` resolves to `operator|<vector<int>&>` whose body
+returns `ref_view<remove_cvref_t<vector<int>>>(r)`. The
+substitute pass replaces R but leaves
+`remove_cvref_t<vector<int>>` as a literal alias-template
+TID. The resulting instance lands in
+`module_->classes` under the unreduced name. Its `size()`
+method body's call to `__size_fn{}(*r_)` doesn't find the
+substituted-for-vector overload (no
+`__size_fn::operator()<vector<int>&>` exists for it — the
+existing `__size_fn::operator()<R&>` was materialised in a
+different chain where R was tied to the reduced-form
+ref_view), and the runtime call falls back to the primary's
+recursive `(this->operator()(t))` body.
+
+Minimal repro:
+
+```cpp
+#include <ranges>
+#include <vector>
+int main() {
+    std::vector<int> v;
+    v.push_back(1);
+    auto av = v | std::ranges::views::all;
+    return av.size() - 1;       // SIGKILL — infinite recurse in size()
+}
+```
+
+The IR class for `av` is `ref_view<remove_cvref_t<std::
+vector<int, allocator<int>>>>` (unreduced); the explicit-
+construct path produces `ref_view<std::vector<int, allocator
+<int>>>` (reduced), which works end-to-end. Direct
+construction `std::ranges::ref_view<std::vector<int>> rv(v);
+rv.size()` is the working baseline.
+
+Investigated across 2026-06-07. Three attempts so far:
+
+1. **Body-wide post-substitute expansion** (1st attempt).
+   Walked the substituted body of every instance and replaced
+   each alias-template TID in place. Broke 8 std + 4 unit
+   tests in the `decay_t<T>` / `remove_reference_t<T>` paths
+   (`std::move`, `make_pair`, `move_assign`,
+   `tree_interp/std_move_dispatch`, …). Those paths rely on
+   the alias TID staying intact for the picker's
+   `try_alias_template_expand` conversion-rank heuristic;
+   pre-expanding rewrites the candidate signature out from
+   under the picker.
+
+2. **spell_canonical arg-position reduction** (2nd attempt).
+   Added a `spell_arg_reduce_top` helper used by
+   `spell_canonical`'s arg emission so the canonical name
+   spelled `decay_t<int>` as `int`. Combined with the
+   matching reduction in [`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp)'s
+   `spell_arg` so both registry-side and lookup-side keys
+   line up. The pipe path then produced `Local av (Struct
+   ref_view<std::vector<int, allocator<int>>>)` — typed
+   correctly. But `make_pair_basic` and friends segfaulted at
+   compile time inside `try_reduce_qname_member` →
+   `substitute` → `deep_copy` (EXC_BAD_ACCESS at addr 0x0),
+   ~6 frames deep through the substitute walker.
+
+3. **Same as (2) plus a `tree_is_fully_reduced` gate** (3rd
+   attempt) that committed the reduction only when no
+   `typename TID::member` remained AND the reduced tree was
+   itself spellable. Compile crash gone, but `make_pair`
+   now hit a runtime SIGSEGV (the registered
+   `pair<int, int>` instance from the reduced canonical had
+   a slightly different ctor body than the existing
+   `pair<decay_t<int>, decay_t<int>>` instance that other
+   call sites still used, fragmenting state).
+
+The underlying issue: alias-template reduction during
+canonical-name spelling requires ALL spelling sites (both
+registry-side and every consumer-side lookup) to agree, AND
+the reduced canonical's substituted body to match what
+unreduced-canonical sites would have produced. The
+ambient `try_reduce_qname_member` path also turned out to
+deref nulls when called from this fresh entry point;
+substitute leaves tombstones in some branches that the
+existing default-arg-fill callers happen to skip.
+
+Even if the canonical-name divergence were fixed, the
+runtime `ref_view::size()` body still infinite-loops:
+`__size_fn::operator()` PRIMARY's IR has body
+`(Call operator() (this) (t))` — `t.size()` got lowered to
+the recursive `this->operator()(t)` because `t` had type
+`Reference ?` at primary lowering time. That's a separate
+CPO-primary-body bug, independent of CB-212.
+
+Path forward: either (a) factor the canonical-name spelling
+into a single entry point that takes `SymbolTable&` and
+applies a SAFE alias-reduction (skipping when the qname
+member can't fully resolve), AND fix the substitute-with-
+tombstones crash so the helper can be called from non-
+default-arg paths; OR (b) catch the divergence at registry
+insertion — when `materialize_one` is about to add a new
+instance whose name differs only by alias-template
+expansion from an existing instance, dedupe by aliasing
+the existing Declaration. Either path also needs the
+separate CPO-primary-body lowering fix to actually exercise
+the resulting view at runtime.
+
+Workaround: spell the view type explicitly with the reduced
+form (`std::ranges::ref_view<std::vector<int>> rv(v);`)
+instead of going through the pipe. The CRTP-friend ADL
+chain itself works (CB-211 closed); only the resulting
+instance's canonical name diverges and the body's CPO
+dispatch (which is what would actually crash at runtime
+under the pipe path) is the second-shoe blocker.
 
 **CB-211** *(CRTP-injected hidden friend `operator|` declared
 inside a class template was unreachable via ADL on a derived
@@ -98,14 +222,60 @@ ADL on `(int, TimesTwo)` picks the `TimesTwo`-bound one. Both
 return the closure's `operator()` result with correct
 arithmetic.
 
-Partial follow-on: pipe-syntax `v | views::transform(lambda)`
-still doesn't work end-to-end. The friend's `R` template
-param is instantiated against `decltype(declval<R>() | ...)`
-contexts (from the type-alias forms in std/ranges), producing
-`operator|<declval<R>, __reverse_fn&>` whose `R` is a
-non-deducible spelling; later `vector<int> | views::reverse`
-sites don't get a fresh substitution. Investigating
-separately — out of scope for the CRTP-base fix.
+Follow-on landed 2026-06-07: pipe-syntax for the no-arg
+adaptors (`v | views::reverse`, `v | views::all`,
+`v | views::common`, …) and for explicit-construct closures
+(`v | __take_closure<int>{2}`) now resolves to the right
+view type. Three pieces in [std/ranges](../../std/ranges):
+
+- Forward declaration of `range_adaptor_closure` near the top
+  of the file so the CRTP-derived `__*_fn` types — which sit
+  hundreds of lines BEFORE the full definition — resolve
+  their base at scope-build time. Without the forward
+  declaration, `__all_fn::bases` got a null slot and
+  hidden-friend ADL went dead at the CRTP boundary; the
+  previous CB-211 fixes for `__filter_fn` / `__transform_fn`
+  appeared to work for the user-namespace minimal repros
+  because the closure type was defined BEFORE the derived
+  classes there.
+- Removal of the namespace-scope stub
+  `template<class R, class C> requires (range<R>) constexpr
+  auto operator|(R&&, C&&) { throw 0; }`. The stub was
+  meant as a fallback while the friend was unreachable; now
+  that the CRTP friend resolves, the stub silently won
+  pick_best (two template params vs the friend's one,
+  fewer constraints needed) and `throw 0`'d at runtime. The
+  hidden-friend pair on `range_adaptor_closure<D>` is the
+  source of truth.
+- Closure types for the 1-arg adaptors (`__filter_closure`,
+  `__transform_closure`, `__take_closure`,
+  `__take_while_closure`, `__drop_closure`,
+  `__drop_while_closure`) each derive from
+  `range_adaptor_closure<…>`. The corresponding
+  `__filter_fn::operator()(Pred)` / `__transform_fn::
+  operator()(F)` / `__take_fn::operator()(D)` / … unary
+  forms now return the closure instead of `throw 0`, so
+  `views::transform(lambda)` produces a real piping closure.
+
+Regression:
+[`tests/std/ranges/pipe_syntax.in`](../../tests/std/ranges/pipe_syntax.in)
+— asserts the binary pipe expression resolves to a concrete
+view type for `views::reverse`, `views::all`, `views::common`
+and explicit-closure construction. Static-asserts on
+`decltype(rv)` confirm the type isn't the `?`-typed
+placeholder that `BinaryOp BitOr` produces when `operator|`
+fails to dispatch.
+
+Remaining: runtime iteration over the resulting views
+(`rv.size()`, `rv.begin()`, deref) still hits backend
+placeholders for some shapes — separate work, not a
+compiler-resolution blocker. The full
+`v | views::transform(lambda)` chain also needs the
+templated `operator()` of the closure to instantiate for the
+specific call-site range type; the closure object itself
+resolves but its `operator()(R&&)` body's substituted call
+to `transform_view<…>(…)` doesn't lower for the
+function-parameter receiver shape.
 
 **CB-210** *(callable-object dispatch went inert when a variable's
 type was deduced by `auto` from a function return whose return type

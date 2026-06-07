@@ -2003,6 +2003,14 @@ basic_istream_view<Val, CharT, Traits> istream_view(basic_istream<CharT, Traits>
 
 #undef _STD_DEFINE_TRIVIAL_VIEW
 
+// CB-211: forward declaration so the CRTP-derived `__*_fn`
+// structs below can resolve their `range_adaptor_closure<…>`
+// base at scope-build time. The full definition lives further
+// down (after the `__*_fn` types and the view-alias namespace)
+// because it depends on `range<R>` which itself sits in the
+// concepts block above this point.
+template<class D> class range_adaptor_closure;
+
 namespace views {
 
 // https://en.cppreference.com/w/cpp/ranges/range_adaptor_closure
@@ -2022,7 +2030,9 @@ public:
 
 // https://en.cppreference.com/w/cpp/ranges/all_view
 struct __all_fn : range_adaptor_closure<__all_fn> {
-    template<class R> constexpr auto operator()(R&& r) const { throw 0; }
+    template<class R> constexpr auto operator()(R&& r) const {
+        return ref_view<remove_cvref_t<R>>(static_cast<R&&>(r));
+    }
 };
 inline constexpr __all_fn all{};
 
@@ -2032,58 +2042,121 @@ inline constexpr auto __all_legacy = [](auto&& r) { throw 0; };
 // Proper adaptor closure types for each view adaptor.
 // Each `<name>_fn` is callable with the parameters used to construct the view;
 // when partially applied, returns a closure that can be piped onto a range.
+// CB-211 follow-on: closure objects for partial-application
+// (pipe-syntax) of view adaptors that take an argument. Each
+// closure derives from `range_adaptor_closure<__closure_<name>>`
+// so its hidden-friend `operator|` (in the CRTP base) is
+// reachable through ADL on the closure object.
+
 // https://en.cppreference.com/w/cpp/ranges/filter_view
+template<class Pred>
+struct __filter_closure : range_adaptor_closure<__filter_closure<Pred>> {
+    Pred pred_;
+    constexpr explicit __filter_closure(Pred p) : pred_(static_cast<Pred&&>(p)) {}
+    template<class R> constexpr auto operator()(R&& r) const {
+        return filter_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred_);
+    }
+};
 struct __filter_fn {
     template<class Pred>
-    constexpr auto operator()(Pred pred) const { throw 0; }
+    constexpr auto operator()(Pred pred) const {
+        return __filter_closure<Pred>(static_cast<Pred&&>(pred));
+    }
     template<class R, class Pred>
     constexpr auto operator()(R&& r, Pred pred) const {
         return filter_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/transform_view
+template<class F>
+struct __transform_closure : range_adaptor_closure<__transform_closure<F>> {
+    F f_;
+    constexpr explicit __transform_closure(F f) : f_(static_cast<F&&>(f)) {}
+    template<class R> constexpr auto operator()(R&& r) const {
+        return transform_view<remove_cvref_t<R>, F>(static_cast<R&&>(r), f_);
+    }
+};
 struct __transform_fn {
     template<class F>
-    constexpr auto operator()(F f) const { throw 0; }
+    constexpr auto operator()(F f) const {
+        return __transform_closure<F>(static_cast<F&&>(f));
+    }
     template<class R, class F>
     constexpr auto operator()(R&& r, F f) const {
         return transform_view<remove_cvref_t<R>, F>(static_cast<R&&>(r), f);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/take_view
-// Partial-application (pipe-syntax) overloads return a stub so the
-// underlying view can still be constructed explicitly when needed;
-// the binary form takes a range and produces the view directly.
+template<class D>
+struct __take_closure : range_adaptor_closure<__take_closure<D>> {
+    D count_;
+    constexpr explicit __take_closure(D c) : count_(c) {}
+    template<class R> constexpr auto operator()(R&& r) const {
+        return take_view<remove_cvref_t<R>>(static_cast<R&&>(r), count_);
+    }
+};
 struct __take_fn {
     template<class D>
-    constexpr auto operator()(D count) const { throw 0; }
+    constexpr auto operator()(D count) const {
+        return __take_closure<D>(count);
+    }
     template<class R, class D>
     constexpr auto operator()(R&& r, D count) const {
         return take_view<remove_cvref_t<R>>(static_cast<R&&>(r), count);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/take_while_view
+template<class Pred>
+struct __take_while_closure : range_adaptor_closure<__take_while_closure<Pred>> {
+    Pred pred_;
+    constexpr explicit __take_while_closure(Pred p) : pred_(static_cast<Pred&&>(p)) {}
+    template<class R> constexpr auto operator()(R&& r) const {
+        return take_while_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred_);
+    }
+};
 struct __take_while_fn {
     template<class Pred>
-    constexpr auto operator()(Pred pred) const { throw 0; }
+    constexpr auto operator()(Pred pred) const {
+        return __take_while_closure<Pred>(static_cast<Pred&&>(pred));
+    }
     template<class R, class Pred>
     constexpr auto operator()(R&& r, Pred pred) const {
         return take_while_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/drop_view
+template<class D>
+struct __drop_closure : range_adaptor_closure<__drop_closure<D>> {
+    D count_;
+    constexpr explicit __drop_closure(D c) : count_(c) {}
+    template<class R> constexpr auto operator()(R&& r) const {
+        return drop_view<remove_cvref_t<R>>(static_cast<R&&>(r), count_);
+    }
+};
 struct __drop_fn {
     template<class D>
-    constexpr auto operator()(D count) const { throw 0; }
+    constexpr auto operator()(D count) const {
+        return __drop_closure<D>(count);
+    }
     template<class R, class D>
     constexpr auto operator()(R&& r, D count) const {
         return drop_view<remove_cvref_t<R>>(static_cast<R&&>(r), count);
     }
 };
 // https://en.cppreference.com/w/cpp/ranges/drop_while_view
+template<class Pred>
+struct __drop_while_closure : range_adaptor_closure<__drop_while_closure<Pred>> {
+    Pred pred_;
+    constexpr explicit __drop_while_closure(Pred p) : pred_(static_cast<Pred&&>(p)) {}
+    template<class R> constexpr auto operator()(R&& r) const {
+        return drop_while_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred_);
+    }
+};
 struct __drop_while_fn {
     template<class Pred>
-    constexpr auto operator()(Pred pred) const { throw 0; }
+    constexpr auto operator()(Pred pred) const {
+        return __drop_while_closure<Pred>(static_cast<Pred&&>(pred));
+    }
     template<class R, class Pred>
     constexpr auto operator()(R&& r, Pred pred) const {
         return drop_while_view<remove_cvref_t<R>, Pred>(static_cast<R&&>(r), pred);
@@ -2222,17 +2295,17 @@ inline constexpr __repeat_fn repeat{};
 // only the random-access case via direct iterator arithmetic.
 inline constexpr __counted_fn counted{};
 // https://en.cppreference.com/w/cpp/ranges/filter_view
-inline constexpr auto filter = [](auto&& pred) { throw 0; };
+inline constexpr __filter_fn filter{};
 // https://en.cppreference.com/w/cpp/ranges/transform_view
-inline constexpr auto transform = [](auto&& f) { throw 0; };
+inline constexpr __transform_fn transform{};
 // https://en.cppreference.com/w/cpp/ranges/take_view
-inline constexpr auto take = [](auto n) { throw 0; };
+inline constexpr __take_fn take{};
 // https://en.cppreference.com/w/cpp/ranges/take_while_view
-inline constexpr auto take_while = [](auto&& pred) { throw 0; };
+inline constexpr __take_while_fn take_while{};
 // https://en.cppreference.com/w/cpp/ranges/drop_view
-inline constexpr auto drop = [](auto n) { throw 0; };
+inline constexpr __drop_fn drop{};
 // https://en.cppreference.com/w/cpp/ranges/drop_while_view
-inline constexpr auto drop_while = [](auto&& pred) { throw 0; };
+inline constexpr __drop_while_fn drop_while{};
 // https://en.cppreference.com/w/cpp/ranges/join_view
 inline constexpr auto join = []() { throw 0; };
 // https://en.cppreference.com/w/cpp/ranges/join_with_view
@@ -2319,13 +2392,16 @@ public:
     friend constexpr auto operator|(const D& lhs, const E& rhs) { throw 0; }
 };
 
-// https://en.cppreference.com/w/cpp/ranges#Range_adaptors (pipe operator)
-template<class R, class C>
-    requires (range<R>)
-constexpr auto operator|(R&& r, C&& c) { throw 0; }
-
-template<class C1, class C2>
-constexpr auto operator|(C1&& c1, C2&& c2) { throw 0; }
+// https://en.cppreference.com/w/cpp/ranges#Range_adaptors (pipe
+// operator). The range-side pipe (`R | closure`) and closure
+// composition (`closure1 | closure2`) are provided as hidden
+// friends on `range_adaptor_closure<D>` above. The friend pair
+// is reachable via ADL on the closure type (each `__*_fn` is a
+// CRTP-derived closure, so its base is `range_adaptor_closure<
+// __*_fn>` and its instance carries the substituted friend
+// `operator|`). No namespace-scope stub overloads here — they
+// would silently win against the friend's substituted body and
+// `throw 0` instead of returning the view.
 
 // https://en.cppreference.com/w/cpp/ranges/to
 template<class R, class T>

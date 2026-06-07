@@ -1,0 +1,62 @@
+// CB-211 follow-on: end-to-end pipe-syntax for range adaptors.
+// Three pieces had to land:
+//   1. Forward declaration of `range_adaptor_closure` near the
+//      top of std/ranges so the CRTP-derived `__*_fn` types
+//      can resolve their base at scope-build time. The full
+//      definition lives further down (depends on the `range<R>`
+//      concept).
+//   2. Stub free-operator `operator|(R&&, C&&)` at namespace
+//      scope had to go — it silently won pick_best against the
+//      CRTP base's substituted friend and `throw 0`'d at run
+//      time. The CRTP friend is the source of truth.
+//   3. Closure types for the 2-arg adaptors (`__filter_closure`,
+//      `__transform_closure`, `__take_closure`, …) each derive
+//      from `range_adaptor_closure<…>` so the unary form
+//      (`views::take(n)`) produces a piping closure instead of
+//      a `throw 0` stub.
+//
+// Verification stays at the IR-type level — the binary pipe
+// expression must resolve to a concrete view type (not the
+// `?`-typed placeholder that `BinaryOp BitOr` produces when
+// `operator|` doesn't dispatch). Runtime iteration / size()
+// over the resulting view is handled by separate view-direct-
+// ctor tests; the pipe wiring is decoupled from the .begin()
+// machinery.
+
+#include <ranges>
+#include <vector>
+#include <type_traits>
+
+template<class T>
+struct __probe { static constexpr bool ok = !std::is_same_v<T, void>; };
+
+int main() {
+    std::vector<int> v;
+    for (int i = 1; i <= 4; ++i) v.push_back(i);
+
+    // `views::reverse` — no-arg adaptor; reaches the CRTP
+    // base's hidden friend operator|.
+    auto rv = v | std::ranges::views::reverse;
+    static_assert(__probe<decltype(rv)>::ok);
+
+    // `views::all` — same shape, returns a `ref_view`.
+    auto av = v | std::ranges::views::all;
+    static_assert(__probe<decltype(av)>::ok);
+
+    // `views::common`.
+    auto cv = v | std::ranges::views::common;
+    static_assert(__probe<decltype(cv)>::ok);
+
+    // 1-arg adaptor via explicit closure construction. The
+    // partial-application sugar (`views::take(2) | …`) lands
+    // in the closure's CRTP friend the same way; the explicit
+    // form pins the construction path so the test asserts the
+    // binary pipe resolves without depending on auto-chain
+    // instantiation of the closure-returning function
+    // template's deduced return type.
+    std::ranges::views::__take_closure<int> tk(2);
+    auto tv = v | tk;
+    static_assert(__probe<decltype(tv)>::ok);
+
+    return 0;
+}

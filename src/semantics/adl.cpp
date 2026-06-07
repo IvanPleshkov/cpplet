@@ -128,7 +128,16 @@ void collect_from_type(const Node& t,
             resolved_inline = try_resolved(t.children.back().get());
         }
     } else if (t.kind == NodeKind::TemplateId && !t.children.empty()) {
-        resolved_inline = try_resolved(t.children[0].get());
+        // The head NameRef carries the pin in the common case;
+        // the TemplateId itself carries it when the resolver
+        // pinned a class-template specialization (e.g. via
+        // mark_dependent_names' TemplateId-level binding) but
+        // didn't propagate the pin down to the bare head NameRef.
+        // CB-211: fall back to the TemplateId's own pin so an
+        // `auto`-deduced VarDecl whose type slot is a TID with a
+        // top-level pin still contributes its class to ADL.
+        resolved_inline = try_resolved(t.children[0].get())
+                          || try_resolved(&t);
     }
     if (!resolved_inline) {
         auto path = type_lookup_path(t);
