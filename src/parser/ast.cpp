@@ -191,6 +191,19 @@ NodePtr deep_copy(const Node& node) {
     out->resolved_decl = node.resolved_decl;
     out->children.reserve(node.children.size());
     for (const auto& c : node.children) {
+        // CB-212 / null-safety: some parser-recovery and
+        // tombstone-aware AST mutations leave nullptr slots in
+        // `children` (e.g. consumed-but-not-replaced spike-rule
+        // children, post-fuse param-list gaps). Existing walkers in
+        // semantics/ skip-on-null defensively; `deep_copy` must do
+        // the same. Without this guard, any path that calls
+        // `deep_copy` on a tree with tombstones (the
+        // alias-template reducer is one such fresh entry point)
+        // crashes with EXC_BAD_ACCESS at `*c`.
+        if (!c) {
+            out->children.push_back(nullptr);
+            continue;
+        }
         out->children.push_back(deep_copy(*c));
     }
     return out;

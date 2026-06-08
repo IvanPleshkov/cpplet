@@ -1,6 +1,7 @@
 #pragma once
 
 #include "parser/ast.h"
+#include "semantics/canonical_name.h"
 #include "semantics/substitute.h"
 
 #include <iosfwd>
@@ -117,6 +118,36 @@ private:
         by_template_decl_;
     const Node* root_ast_ = nullptr;
 };
+
+// CB-212: build a `canonical::PreSpellHook` that reduces alias-
+// template TemplateIds in template-arg positions. Use this hook
+// with `canonical::spell(node, out, hook)` to produce the same
+// canonical key as the instantiator's registration path
+// (`spell_canonical` in instantiate.cpp). Without the hook, two
+// paths spelling the same C++ type (e.g. user-side `vector<int>`
+// vs substituted-body `vector<decay_t<int&>>`) diverge in the
+// registry under different keys and downstream lookups miss.
+canonical::PreSpellHook alias_reduce_hook(SymbolTable& st);
+
+// CB-212: reduce an alias-template TemplateId
+// (`remove_cvref_t<vector<int>>`) to its underlying type by
+// substituting the alias body and chain-reducing typename-member
+// shapes. Returns null when:
+//   * `tid` doesn't head a template UsingAliasDecl,
+//   * the alias body isn't substitutable (build_mapping fails),
+//   * the qname-member reduction can't fully resolve (the
+//     underlying class instance isn't yet materialised),
+//   * the reduced tree still carries a non-canonical residue
+//     (`decay<int>::type`) that would key the registry under a
+//     third spelling distinct from BOTH the alias form and the
+//     underlying-class form.
+//
+// On null, callers fall back to the verbatim spelling so the
+// canonical key stays stable even when the alias body's
+// underlying instances haven't been materialised yet.
+//
+// Pure read of `st`; doesn't mutate `tid`.
+NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st);
 
 // True when `arg` is a template-argument node that `build_mapping`
 // synthesised in-place from a template parameter's DEFAULT (rather

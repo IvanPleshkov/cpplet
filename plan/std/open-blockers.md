@@ -21,12 +21,15 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** CB-212 (substituted operator|'s
-return-type alias-template TIDs don't reduce; pipe-syntax
-produces a duplicate `ref_view<remove_cvref_t<vector<int>>>`
-instance whose methods can't dispatch through the matching
-CPO instances and runtime `size()` recurses). Filed
-2026-06-07; see entry below.
+**Currently open:** CB-212. Two-day investigation 2026-06-07/08
+landed the foundational infrastructure (Phases 1 and 2 in the
+entry below) but the user-visible canonical-name fix (Phase 3)
+held back on a non-determinism in the underlying
+`try_reduce_qname_member` / `substitute` interaction.
+Golden test
+[`tests/std/ranges/pipe_size_then_iterate.in`](../../tests/std/ranges/pipe_size_then_iterate.in)
+captures the end-to-end target; currently `.skip`'d under CB-212
+and unblocks automatically once both Phase 3 and Phase 4 land.
 
 CB-209 (transform_view's
 `iterator_t<conditional_t<…>>` inside an outer-instance class
@@ -82,80 +85,117 @@ construct path produces `ref_view<std::vector<int, allocator
 construction `std::ranges::ref_view<std::vector<int>> rv(v);
 rv.size()` is the working baseline.
 
-Investigated across 2026-06-07. Three attempts so far:
+**Status as of 2026-06-08:** infrastructure landed (Phases 1
+and 2), user-visible fix (Phase 3) reverted as non-
+deterministic. Phase 4 (CPO-primary-body lowering) not yet
+attempted in earnest.
 
-1. **Body-wide post-substitute expansion** (1st attempt).
-   Walked the substituted body of every instance and replaced
-   each alias-template TID in place. Broke 8 std + 4 unit
-   tests in the `decay_t<T>` / `remove_reference_t<T>` paths
-   (`std::move`, `make_pair`, `move_assign`,
-   `tree_interp/std_move_dispatch`, …). Those paths rely on
-   the alias TID staying intact for the picker's
-   `try_alias_template_expand` conversion-rank heuristic;
-   pre-expanding rewrites the candidate signature out from
-   under the picker.
+**Phase 1 — null-safety in tree walkers.** Landed.
+[`src/parser/ast.cpp`](../../src/parser/ast.cpp) +
+[`src/semantics/substitute.cpp`](../../src/semantics/substitute.cpp)
+make `deep_copy` and `substitute`'s `walk` skip-on-null in the
+`children` loop. Both passes used to deref `*c` unconditionally;
+tombstone-aware AST mutations (parser recovery slots, post-fuse
+param-list gaps, mid-pipeline substituted trees) leave nullptr
+children that existing semantics walkers skip defensively but
+these two crashed on. Standalone improvement — no behavioural
+diff on the current test surface but unblocks any future
+caller of `deep_copy` / `substitute` from a fresh entry point.
 
-2. **spell_canonical arg-position reduction** (2nd attempt).
-   Added a `spell_arg_reduce_top` helper used by
-   `spell_canonical`'s arg emission so the canonical name
-   spelled `decay_t<int>` as `int`. Combined with the
-   matching reduction in [`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp)'s
-   `spell_arg` so both registry-side and lookup-side keys
-   line up. The pipe path then produced `Local av (Struct
-   ref_view<std::vector<int, allocator<int>>>)` — typed
-   correctly. But `make_pair_basic` and friends segfaulted at
-   compile time inside `try_reduce_qname_member` →
-   `substitute` → `deep_copy` (EXC_BAD_ACCESS at addr 0x0),
-   ~6 frames deep through the substitute walker.
+**Phase 2 — single ST-aware canonical-spelling entry point.**
+Landed.
+[`src/semantics/canonical_name.h`](../../src/semantics/canonical_name.h) +
+[`src/semantics/canonical_name.cpp`](../../src/semantics/canonical_name.cpp)
+add a `PreSpellHook` plumbing point. The new
+`canonical::spell(node, out, hook)` overload routes each
+template-arg through an optional hook before spelling; the
+hook may return a replacement tree (e.g. an alias-template
+reduction) and the canonicaliser spells the replacement
+THROUGH the same hook so nested arg positions keep reducing.
+The no-hook `spell` overload is unchanged.
+[`src/semantics/instantiate.h`](../../src/semantics/instantiate.h) +
+[`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)
+expose `try_reduce_alias_template_id` (the reducer) and
+`alias_reduce_hook` (a `PreSpellHook` factory over the
+SymbolTable). The reducer owns a private `deep_copy(tid)`
+before handing pointers to `substitute`'s mapping (so the
+chain-reduce recursion doesn't deref stale borrowed pointers
+when an inner frame's tree dies), and commits the reduction
+only when the result is "fully reduced" — no
+`typename TID::member` residue, no further alias TID head.
+Currently unused by the registration / lookup paths; held
+ready for the Phase 3 attempt below.
 
-3. **Same as (2) plus a `tree_is_fully_reduced` gate** (3rd
-   attempt) that committed the reduction only when no
-   `typename TID::member` remained AND the reduced tree was
-   itself spellable. Compile crash gone, but `make_pair`
-   now hit a runtime SIGSEGV (the registered
-   `pair<int, int>` instance from the reduced canonical had
-   a slightly different ctor body than the existing
-   `pair<decay_t<int>, decay_t<int>>` instance that other
-   call sites still used, fragmenting state).
+**Phase 3 — wire the hook into spell_canonical + lower_type.**
+**Reverted as non-deterministic.** Wiring `alias_reduce_hook`
+into both
+[`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)'s
+`spell_canonical` arg-emission AND
+[`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp)'s
+`Lowerer::spell_arg` makes the pipe path produce the right
+canonical (`ref_view<std::vector<int, allocator<int>>>`) on a
+clean run — but running `make_pair_basic` 20 times gave
+something like `0 0 134 0 0 0 0 0 0 0 0 0 0 134 134 0 0 0
+139 0` — a mix of OK + runtime SEGV / SIGABRT. Compile-side
+non-determinism: the reducer's intermediate Node returned from
+`try_reduce_qname_member` sometimes has `kind=8` (BuiltinType
+`int`, the correct result) and sometimes `kind=70` (WhileStmt
+— freed-memory garbage).
 
-The underlying issue: alias-template reduction during
-canonical-name spelling requires ALL spelling sites (both
-registry-side and every consumer-side lookup) to agree, AND
-the reduced canonical's substituted body to match what
-unreduced-canonical sites would have produced. The
-ambient `try_reduce_qname_member` path also turned out to
-deref nulls when called from this fresh entry point;
-substitute leaves tombstones in some branches that the
-existing default-arg-fill callers happen to skip.
+Tracing localised the source to `try_reduce_qname_member`'s
+internal `substitute` call. The mapping it hands to `substitute`
+points into the input qname tree (`sub.tree` in the reducer);
+`substitute`'s NameRef substitution path then `deep_copy`s the
+mapped value. The fact that the resulting Node kind is
+non-deterministic (sometimes `int`, sometimes garbage) suggests
+the mapping pointer is occasionally aliasing freed memory by
+the time `deep_copy` reads it. Candidate culprits:
 
-Even if the canonical-name divergence were fixed, the
-runtime `ref_view::size()` body still infinite-loops:
-`__size_fn::operator()` PRIMARY's IR has body
-`(Call operator() (this) (t))` — `t.size()` got lowered to
-the recursive `this->operator()(t)` because `t` had type
-`Reference ?` at primary lowering time. That's a separate
-CPO-primary-body bug, independent of CB-212.
+  * `build_mapping` const-casts `template_id.children[1]` and
+    appends substituted default-arg trees there — those nodes
+    are valid for the rest of the call chain BUT the file-
+    scope `default_filled_tids()` set retains their addresses
+    even after they're freed downstream, and stale entries can
+    survive across reducer calls.
+  * `reduce_typename_member_aliases` mutates the substituted
+    tree in place, replacing children with reductions; that
+    interacts with the mapping pointers in subtle ways during
+    `try_reduce_qname_member`'s own recursion.
 
-Path forward: either (a) factor the canonical-name spelling
-into a single entry point that takes `SymbolTable&` and
-applies a SAFE alias-reduction (skipping when the qname
-member can't fully resolve), AND fix the substitute-with-
-tombstones crash so the helper can be called from non-
-default-arg paths; OR (b) catch the divergence at registry
-insertion — when `materialize_one` is about to add a new
-instance whose name differs only by alias-template
-expansion from an existing instance, dedupe by aliasing
-the existing Declaration. Either path also needs the
-separate CPO-primary-body lowering fix to actually exercise
-the resulting view at runtime.
+The deep_copy-of-input + scope-cleaner-of-tid-owned guards I
+added catch SOME of the dangling-pointer leakage but not all —
+20 runs still produced a ~15-20% failure rate.
 
-Workaround: spell the view type explicitly with the reduced
-form (`std::ranges::ref_view<std::vector<int>> rv(v);`)
-instead of going through the pipe. The CRTP-friend ADL
-chain itself works (CB-211 closed); only the resulting
-instance's canonical name diverges and the body's CPO
-dispatch (which is what would actually crash at runtime
-under the pipe path) is the second-shoe blocker.
+The path forward needs either:
+
+  (a) replace `try_reduce_qname_member`'s mutate-then-read
+      sequence with a fully-functional walker that doesn't
+      depend on shared mutable state, OR
+  (b) cache the reducer's result by canonical-spelt input so
+      the SAME alias-TID always reduces identically across the
+      pipeline regardless of when the hook fires. The cache
+      key must be the structural canonical of the input
+      (textually-different but structurally-equal TIDs collapse
+      to one key); the value is a deep-owned NodePtr stored on
+      a long-lived map (SymbolTable lifetime).
+
+**Phase 4 — CPO-primary-body lowering.** Not yet attempted in
+the current investigation. `__size_fn::operator()` PRIMARY's
+IR has body `(Call operator() (this) (t))` — `t.size()` got
+lowered to the recursive `this->operator()(t)` because `t`
+had type `Reference ?` at primary-lowering time. Even with
+Phase 3 working, the runtime would infinite-loop on
+`view.size()` because the picker's callable-object dispatch
+on the templated operator() doesn't drive instantiation from
+the resolve-overloads walk over a lazily-materialised instance
+body. Separate sub-issue inside CB-212.
+
+Workaround: spell the view type explicitly
+(`std::ranges::ref_view<std::vector<int>> rv(v);`) instead of
+going through the pipe; or use the direct-ctor form of any
+view. The CRTP-friend ADL chain itself works (CB-211 closed);
+only the resulting pipe-path instance's canonical key diverges
+and the body's CPO dispatch infinite-loops at runtime.
 
 **CB-211** *(CRTP-injected hidden friend `operator|` declared
 inside a class template was unreachable via ADL on a derived

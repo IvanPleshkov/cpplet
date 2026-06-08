@@ -21,6 +21,12 @@
 #include <unordered_set>
 #include <utility>
 
+// CB-212: forward decl of the exported reducer. Defined further
+// below at file scope (after `build_mapping`). Re-declared at
+// file scope here so the spell helpers inside the anonymous
+// namespace can reach it via `::try_reduce_alias_template_id`.
+NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st);
+
 namespace {
 
 // Canonical-spelling wrapper. Delegates to the shared
@@ -35,6 +41,44 @@ namespace {
 // position filled while making the mismatch loud at the dump.
 void spell(const Node& n, std::string& out) {
     if (!canonical::spell(n, out)) {
+        out += "<expr>";
+    }
+}
+
+// CB-212: build a PreSpellHook over `st` that reduces alias-template
+// TIDs (`remove_cvref_t<vector<int>>` → `vector<int>`). The hook
+// captures `st` by reference; the caller's stack frame owns the
+// `std::function` while spelling happens. Spell uses returning a
+// null replacement as the "spell verbatim" signal, so the hook
+// safely no-ops on non-alias-template nodes — `try_reduce_alias_
+// template_id` already returns null for those.
+canonical::PreSpellHook make_alias_reduce_hook(SymbolTable& st) {
+    return ::alias_reduce_hook(st);
+}
+
+// CB-212: ST-aware variant of `spell` that routes through the alias-
+// reduction hook. Use this for canonical-name spelling whenever a
+// SymbolTable is available, so two-different-spellings-same-type
+// pairs (e.g. `ref_view<remove_cvref_t<vector<int>>>` from a
+// substituted pipe body and `ref_view<vector<int>>` from explicit
+// user code) collapse to the same registry key.
+//
+// The hook is applied to the TOP-LEVEL node first (the
+// `remove_cvref_t<vector<int>>` arg of `ref_view`) and then,
+// recursively, to every nested template-arg position. This is the
+// natural composition: the canonical key for `ref_view<X>` where
+// `X` is an alias-template should be the canonical key for
+// `ref_view<reduce(X)>`.
+void spell_with_st(const Node& n, std::string& out, SymbolTable& st) {
+    auto hook = make_alias_reduce_hook(st);
+    const std::size_t pre = out.size();
+    if (NodePtr reduced = hook(n)) {
+        if (canonical::spell(*reduced, out, hook) && out.size() > pre) {
+            return;
+        }
+        out.resize(pre);
+    }
+    if (!canonical::spell(n, out, hook)) {
         out += "<expr>";
     }
 }
@@ -1128,6 +1172,152 @@ NodePtr synth_template_id(const Node& template_decl,
 }
 
 }  // namespace
+
+// CB-212: a tree is "fully reduced" when it carries no
+// QualifiedName whose preceding sibling is a TemplateId (those
+// are unresolved `typename TID::member` qname-member shapes) AND
+// no NameRef/QualifiedName-headed TemplateId whose head NameRef
+// resolves to a template UsingAliasDecl (those are unreduced
+// alias-template TIDs). Partial reductions would leave the
+// registry keyed under a non-canonical spelling
+// (`decay<int>::type`) distinct from BOTH the alias form
+// (`decay_t<int>`) and the underlying class form (`int`),
+// fragmenting downstream class lookup.
+namespace {
+bool tree_is_fully_reduced(const Node& n) {
+    if (n.kind == NodeKind::QualifiedName) {
+        for (std::size_t i = 0; i + 1 < n.children.size(); ++i) {
+            if (n.children[i]
+                && n.children[i]->kind == NodeKind::TemplateId) {
+                return false;
+            }
+        }
+    }
+    if (n.kind == NodeKind::TemplateId
+        && !n.children.empty()
+        && n.children[0]) {
+        const Node& head = *n.children[0];
+        const Declaration* d = nullptr;
+        if (head.kind == NodeKind::NameRef) {
+            d = head.resolved_decl;
+        } else if (head.kind == NodeKind::QualifiedName
+                   && !head.children.empty()
+                   && head.children.back()) {
+            d = head.resolved_decl;
+            if (!d) d = head.children.back()->resolved_decl;
+        }
+        if (d && d->ast_node
+            && d->ast_node->kind == NodeKind::UsingAliasDecl
+            && d->template_decl_node) {
+            return false;
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c && !tree_is_fully_reduced(*c)) return false;
+    }
+    return true;
+}
+
+NodePtr try_reduce_alias_template_id_impl(const Node& tid,
+                                          SymbolTable& st,
+                                          int depth);
+
+NodePtr try_reduce_alias_template_id_impl(const Node& tid,
+                                          SymbolTable& st,
+                                          int depth) {
+    if (depth > 8) return nullptr;
+    if (tid.kind != NodeKind::TemplateId) return nullptr;
+    if (tid.children.size() < 2) return nullptr;
+    const Node& head = *tid.children[0];
+    const Declaration* d = nullptr;
+    if (head.kind == NodeKind::NameRef) {
+        d = head.resolved_decl;
+    } else if (head.kind == NodeKind::QualifiedName
+               && !head.children.empty()
+               && head.children.back()) {
+        d = head.resolved_decl;
+        if (!d) d = head.children.back()->resolved_decl;
+    }
+    if (!d || !d->ast_node) return nullptr;
+    if (d->ast_node->kind != NodeKind::UsingAliasDecl) return nullptr;
+    if (!d->template_decl_node) return nullptr;
+    const Node& tdecl = *d->template_decl_node;
+    if (tdecl.kind != NodeKind::TemplateDecl
+        || tdecl.children.size() < 2) return nullptr;
+    const Node& ad = *d->ast_node;
+    if (ad.children.size() < 2 || !ad.children[1]) return nullptr;
+    // CB-212: own a private deep_copy of the input so the
+    // mapping pointers we hand to `substitute` outlive any
+    // transient caller node. `build_mapping` registers the
+    // resulting TemplateId's address into the file-scope
+    // `default_filled_tids()` set; track those insertions and
+    // erase them on return so the global set never carries
+    // dangling pointers into freed memory (the
+    // `is_default_filled` lookup is otherwise non-
+    // deterministically wrong when a later allocation happens
+    // to reuse one of those freed addresses).
+    NodePtr tid_owned = deep_copy(tid);
+    if (!tid_owned) return nullptr;
+    const Node* tid_owned_raw = tid_owned.get();
+    SubstitutionMap mapping;
+    SubstitutionPackMap pack_map;
+    if (!build_mapping(tdecl, *tid_owned, mapping, pack_map, st)) {
+        // Clean up any defaults the partial build_mapping
+        // registered before bailing.
+        default_filled_tids().erase(tid_owned_raw);
+        for (const auto& c : tid_owned_raw->children) {
+            if (c) default_filled_tids().erase(c.get());
+        }
+        return nullptr;
+    }
+    // Erase ALL default_filled_tids entries pointing into the
+    // transient tid_owned subtree on scope exit. The set's
+    // consumers (`is_default_filled` / `template_arg_is_
+    // default_filled`) key on Node pointer; dangling entries
+    // from a freed deep_copy would cause false positives once
+    // the allocator reuses the address.
+    struct ScopeCleaner {
+        const Node* root;
+        ~ScopeCleaner() {
+            std::function<void(const Node&)> walk = [&](const Node& n) {
+                default_filled_tids().erase(&n);
+                for (const auto& c : n.children) {
+                    if (c) walk(*c);
+                }
+            };
+            walk(*root);
+        }
+    } cleaner{tid_owned_raw};
+    SubstitutionResult sub = substitute(*ad.children[1], mapping, pack_map);
+    if (!sub.ok || !sub.tree) return nullptr;
+    // Reduce qname-member shapes: the typical alias-template
+    // body is `typename Cls<T>::type` and the substituted result
+    // is `typename Cls<concrete>::type`, which
+    // `try_reduce_qname_member` resolves to the actual type via
+    // the matching spec / primary body.
+    if (sub.tree->kind == NodeKind::QualifiedName) {
+        if (NodePtr q = try_reduce_qname_member(*sub.tree, st)) {
+            sub.tree = std::move(q);
+        }
+    }
+    // Commit only on a FULLY reduced shape: a `decay<int>::type`
+    // residue would key the registry under a third spelling
+    // distinct from `decay_t<int>` and from the underlying class
+    // form.
+    if (!sub.tree || !tree_is_fully_reduced(*sub.tree)) return nullptr;
+    return std::move(sub.tree);
+}
+}  // namespace
+
+NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st) {
+    return try_reduce_alias_template_id_impl(tid, st, 0);
+}
+
+canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
+    return [&st](const Node& a) -> NodePtr {
+        return try_reduce_alias_template_id(a, st);
+    };
+}
 
 bool template_arg_is_default_filled(const Node& arg) {
     // Check both the pointer-set (live AST nodes the instantiator

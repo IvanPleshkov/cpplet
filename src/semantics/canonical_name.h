@@ -2,9 +2,30 @@
 
 #include "parser/ast.h"
 
+#include <functional>
 #include <string>
 
 namespace canonical {
+
+// CB-212: pre-spell hook. Applied to each TEMPLATE-ARG node (the
+// elements of a TemplateId's TemplateArgList) just before that arg
+// is spelled. If the hook returns a non-null replacement tree, the
+// canonicaliser spells the REPLACEMENT instead of the original
+// node. Lets the caller plug in alias-template reduction
+// (`remove_cvref_t<vector<int>>` → `vector<int>`) without
+// re-implementing the rest of the spelling logic — the same hook
+// drives both the instantiator's registration path
+// (`spell_canonical` in instantiate.cpp) and the IR-side lookup
+// path (`Lowerer::spell_arg` in lower_type.cpp), so a single
+// type-identity is preserved across the registry boundary.
+//
+// Returning the empty (default-constructed) function disables the
+// hook — equivalent to the no-arg `spell` overload.
+//
+// Lifetime: the returned NodePtr is owned by the spelling pass
+// (held in scratch storage) and freed when spelling returns. The
+// hook MUST NOT mutate the input `n`.
+using PreSpellHook = std::function<NodePtr(const Node& n)>;
 
 // Spell a template-arg / type-shape node into its canonical string
 // form for use as a template-instance identifier. Two semantically-
@@ -40,5 +61,13 @@ namespace canonical {
 //
 // Bounded depth-4 chase mirrors `lower_type`'s alias-chase loop.
 bool spell(const Node& n, std::string& out);
+
+// CB-212: same as `spell`, but applies `pre_arg` to each
+// TemplateId arg before spelling. Used by callers that want
+// alias-template reduction on the canonical key without
+// forfeiting the per-shape logic (BuiltinType modifiers,
+// FunctionType param spelling, etc.). When `pre_arg` is empty or
+// returns null for a given node, the arg is spelled verbatim.
+bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg);
 
 }  // namespace canonical

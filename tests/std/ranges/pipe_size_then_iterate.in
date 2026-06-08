@@ -1,0 +1,38 @@
+// CB-212 end-to-end target: a view materialised through the
+// pipe-syntax must expose the same `size()` / `begin()` /
+// `end()` behaviour as the direct-ctor form. The pipe path
+// produces an instance keyed under
+// `ref_view<remove_cvref_t<vector<int>>>` instead of
+// `ref_view<vector<int>>`; the divergence currently makes
+// the runtime fall off into the CPO primary's recursive
+// stub.
+//
+// Two layers still need work for this to pass:
+//   (a) canonical-name divergence — see CB-212 Phase 1/2
+//       infrastructure (landed) + Phase 3 wiring (held back
+//       on a non-determinism in the underlying
+//       `try_reduce_qname_member` / `substitute` interaction).
+//   (b) CPO-primary-body lowering — `__size_fn::operator()`
+//       PRIMARY's IR lowers `t.size()` as the recursive
+//       `this->operator()(t)` because `t` has `Reference ?`
+//       type at primary-lowering time.
+
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(1);
+    v.push_back(2);
+    v.push_back(3);
+
+    auto av = v | std::ranges::views::all;
+    if (av.size() != 3) return 1;
+
+    int sum = 0;
+    for (auto it = av.begin(); it != av.end(); ++it) {
+        sum += *it;
+    }
+    if (sum != 6) return 2;
+    return 0;
+}

@@ -454,6 +454,18 @@ NodePtr walk(const Node& subtree,
          || subtree.kind == NodeKind::FuncDef
          || subtree.kind == NodeKind::FuncDecl);
     for (std::size_t i = 0; i < subtree.children.size(); ++i) {
+        // CB-212 / null-safety: skip tombstones in the children
+        // vector. The parser-recovery path leaves nullptr slots in
+        // some AST nodes (consumed-but-not-replaced spike-rule
+        // children, etc.); existing walkers in other passes guard
+        // against null on the entry into the loop. Without this,
+        // any caller substituting a tree that has been through
+        // parse-recovery (or whose subtree was assembled by a
+        // mid-pipeline mutation) hits `*null` on the next line.
+        if (!subtree.children[i]) {
+            out->children.push_back(nullptr);
+            continue;
+        }
         const Node& c = *subtree.children[i];
         // PackExpansion children expand in place: replace one
         // PackExpansion slot with N substituted pattern copies.

@@ -100,7 +100,53 @@ bool spell_builtin_type(const Node& n, std::string& out) {
 
 }  // namespace
 
+namespace {
+bool spell_impl(const Node& n, std::string& out,
+                const PreSpellHook* pre_arg);
+}
+
 bool spell(const Node& n, std::string& out) {
+    return spell_impl(n, out, nullptr);
+}
+
+bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg) {
+    return spell_impl(n, out, pre_arg ? &pre_arg : nullptr);
+}
+
+namespace {
+bool spell_impl(const Node& n, std::string& out,
+                const PreSpellHook* pre_arg);
+
+// Spell a single template-arg, consulting `pre_arg` first.
+// Returning the reduced shape's spelling on a successful
+// reduction; otherwise spells the verbatim arg. The reduced shape
+// is recursively passed through the same hook so a chain of
+// alias-template reductions inside one arg (`vector<remove_
+// cvref_t<int>>` inside `ref_view<remove_cvref_t<…>>`) keeps
+// reducing.
+bool spell_arg_via_hook(const Node& a, std::string& out,
+                        const PreSpellHook* pre_arg) {
+    if (pre_arg) {
+        if (NodePtr reduced = (*pre_arg)(a)) {
+            // The hook returned a replacement. Spell the
+            // replacement THROUGH the same hook so nested arg
+            // positions keep reducing.
+            const std::size_t pre = out.size();
+            if (spell_impl(*reduced, out, pre_arg) && out.size() > pre) {
+                return true;
+            }
+            out.resize(pre);
+            // Reduction unspellable — fall through to verbatim
+            // spelling so the caller still gets a stable key.
+        }
+    }
+    return spell_impl(a, out, pre_arg);
+}
+}  // namespace
+
+namespace {
+bool spell_impl(const Node& n, std::string& out,
+                const PreSpellHook* pre_arg) {
     switch (n.kind) {
         case NodeKind::BuiltinType:
             return spell_builtin_type(n, out);
@@ -114,7 +160,7 @@ bool spell(const Node& n, std::string& out) {
             // by this helper, instead of leaking `<expr>` markers.
             if (const Node* tgt = peel_alias_target(n)) {
                 std::string scratch;
-                if (spell(*tgt, scratch)) {
+                if (spell_impl(*tgt, scratch, pre_arg)) {
                     out += scratch;
                     return true;
                 }
@@ -143,28 +189,34 @@ bool spell(const Node& n, std::string& out) {
                 && n.children.back()->kind == NodeKind::NameRef) {
                 if (const Node* tgt = peel_alias_target(*n.children.back())) {
                     std::string scratch;
-                    if (spell(*tgt, scratch)) {
+                    if (spell_impl(*tgt, scratch, pre_arg)) {
                         out += scratch;
                         return true;
                     }
                 }
             }
             for (std::size_t i = 0; i < n.children.size(); ++i) {
-                if (!n.children[i] || !spell(*n.children[i], out)) return false;
+                if (!n.children[i]
+                    || !spell_impl(*n.children[i], out, pre_arg)) return false;
                 if (i + 1 < n.children.size()) out += "::";
             }
             return true;
         }
         case NodeKind::TemplateId: {
             if (n.children.empty()
-                || !spell(*n.children[0], out)) return false;
+                || !spell_impl(*n.children[0], out, pre_arg)) return false;
             out += '<';
             if (n.children.size() >= 2) {
                 const Node& args = *n.children[1];
                 for (std::size_t i = 0; i < args.children.size(); ++i) {
                     if (i) out += ", ";
-                    if (!args.children[i]
-                        || !spell(*args.children[i], out)) return false;
+                    if (!args.children[i]) return false;
+                    // CB-212: arg positions route through the hook
+                    // so alias-template TIDs collapse to their
+                    // underlying type identity.
+                    if (!spell_arg_via_hook(*args.children[i], out, pre_arg)) {
+                        return false;
+                    }
                 }
             }
             out += '>';
@@ -172,12 +224,12 @@ bool spell(const Node& n, std::string& out) {
         }
         case NodeKind::PointerType:
             if (n.children.empty()) return false;
-            if (!spell(*n.children[0], out)) return false;
+            if (!spell_impl(*n.children[0], out, pre_arg)) return false;
             out += '*';
             return true;
         case NodeKind::ReferenceType:
             if (n.children.empty()) return false;
-            if (!spell(*n.children[0], out)) return false;
+            if (!spell_impl(*n.children[0], out, pre_arg)) return false;
             out += '&';
             return true;
         case NodeKind::ArrayType: {
@@ -188,10 +240,10 @@ bool spell(const Node& n, std::string& out) {
             // can't be keyed on the user's `unique_ptr<int[]>`.
             // CB-130.
             if (n.children.empty()) return false;
-            if (!spell(*n.children[0], out)) return false;
+            if (!spell_impl(*n.children[0], out, pre_arg)) return false;
             out += '[';
             if (n.children.size() >= 2 && n.children[1]) {
-                if (!spell(*n.children[1], out)) return false;
+                if (!spell_impl(*n.children[1], out, pre_arg)) return false;
             }
             out += ']';
             return true;
@@ -205,7 +257,7 @@ bool spell(const Node& n, std::string& out) {
             // keys against `Holder<int(int)*>` consistently).
             // CB-129.
             if (n.children.empty()) return false;
-            if (!spell(*n.children[0], out)) return false;
+            if (!spell_impl(*n.children[0], out, pre_arg)) return false;
             out += '(';
             if (n.children.size() >= 2 && n.children[1]
                 && n.children[1]->kind == NodeKind::ParamList) {
@@ -217,7 +269,7 @@ bool spell(const Node& n, std::string& out) {
                     if (pc->children.empty() || !pc->children[0]) continue;
                     if (!first) out += ", ";
                     first = false;
-                    if (!spell(*pc->children[0], out)) return false;
+                    if (!spell_impl(*pc->children[0], out, pre_arg)) return false;
                 }
             }
             out += ')';
@@ -243,7 +295,7 @@ bool spell(const Node& n, std::string& out) {
                      || dn.kind == NodeKind::FieldDecl)
                     && !dn.children.empty()
                     && dn.children[0]) {
-                    return spell(*dn.children[0], out);
+                    return spell_impl(*dn.children[0], out, pre_arg);
                 }
             }
             return false;
@@ -254,7 +306,7 @@ bool spell(const Node& n, std::string& out) {
             out += keyword_spelling(n.keyword_id);
             out += ' ';
             if (n.children.empty()) return false;
-            return spell(*n.children[0], out);
+            return spell_impl(*n.children[0], out, pre_arg);
         }
         case NodeKind::IntegerLit:
             out += std::to_string(n.int_value);
@@ -272,5 +324,6 @@ bool spell(const Node& n, std::string& out) {
             return false;
     }
 }
+}  // namespace
 
 }  // namespace canonical
