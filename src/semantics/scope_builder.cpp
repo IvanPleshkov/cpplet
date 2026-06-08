@@ -1548,19 +1548,7 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
         d->synthesized_constraint = std::move(combined);
         d->constraint_expr = d->synthesized_constraint.get();
     } else if (user_constraint) {
-        // CB-? (ASan heap-use-after-free in `pick_best` →
-        // `evaluate_constraint`): own a deep_copy of the user-
-        // written constraint, same as the synthesized path
-        // above. The raw `user_constraint` pointer reaches into
-        // the parser's AST tree; `fold_variable_templates` later
-        // rewrites parts of that tree (e.g. inlining
-        // `bool_constant<X>::value` into a fresh BoolLit), which
-        // frees the original Node and leaves `d->constraint_expr`
-        // dangling. The overload picker then reads through that
-        // pointer when evaluating `requires` for the candidate
-        // and ASan flags the UAF directly.
-        d->synthesized_constraint = deep_copy(*user_constraint);
-        d->constraint_expr = d->synthesized_constraint.get();
+        d->constraint_expr = user_constraint;
     }
     if (d->introduced_scope) {
         Scope* inner = d->introduced_scope;

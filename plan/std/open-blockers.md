@@ -21,7 +21,8 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** (none — CB-212 fully closed 2026-06-08).
+**Currently open:** CB-213 — constraint_expr lifetime UAF
+(latent, ASan-found 2026-06-08). See CB-213 entry below.
 
 CB-209 (transform_view's
 `iterator_t<conditional_t<…>>` inside an outer-instance class
@@ -32,8 +33,91 @@ auto-deduced closure) resolved 2026-06-06 — see CB-210 entry +
 CB-211 (CRTP-injected hidden friend `operator|` not discoverable
 via ADL) resolved 2026-06-07 — see CB-211 entry +
 [`tests/std/algorithm/crtp_hidden_friend.in`](../../tests/std/algorithm/crtp_hidden_friend.in).
+CB-212 (alias-template TemplateIds in friend operator|'s return
+type, pipe form `v | views::all`) resolved 2026-06-08 —
+canonical-name reduction wiring across `spell_canonical` +
+`lower_type::spell_arg`, mapping-VALUES reduction before body
+substitute, plus a UAF fix in `try_reduce_qname_member`. See
+CB-212 entry below +
+[`tests/std/ranges/pipe_size_then_iterate.in`](../../tests/std/ranges/pipe_size_then_iterate.in).
 The `conditional_t<true, T, F>` reduction was a sibling of
 CB-206 and is fixed too — see the CB-206 note below.
+
+**CB-213** *(ASan-found heap-use-after-free in
+`evaluate_constraint` reached through `pick_best`'s template-
+candidate ranking: `Declaration::constraint_expr` holds a raw
+pointer into the parser-allocated AST, which
+`fold_variable_templates` later rewrites — inlining
+`is_integral_v<X>::value`-shaped variable-template usages —
+and the rewrite frees the pointed-to Node, leaving
+`constraint_expr` dangling)*. Filed 2026-06-08.
+
+Detected by AddressSanitizer (`-fsanitize=address` build,
+`./cpplet --execute -I std /tmp/min_av.cpp`); the trace
+points at `constraint.cpp:1112` reading through
+`fold_variable_templates.cpp:1446`-freed memory whose
+original allocation came from
+`parser/rules/template_id_typed.cpp:372`. Not currently
+observable as a test failure: `constraint_expr`'s freed-but-
+still-readable bytes happen to evaluate to the right answer
+under the allocator's reuse pattern, but the read is
+formally UB and any future tweak to the allocator / a
+parallel fold pass / a slight ordering shift can crystallise
+it into a real crash.
+
+The mechanical fix that doesn't reduce concepts coverage is
+a **post-fold rebind pass**:
+
+1. After [`fold_variable_templates`](../../src/semantics/fold_variable_templates.cpp)
+   completes in [`compiler.cpp:1309`](../../src/compiler.cpp#L1309),
+   walk every Declaration whose `is_template` (and so might
+   have set `constraint_expr` at scope-build time).
+2. For each, ignore the slot if `d->synthesized_constraint`
+   is already populated (the synth-atoms path owns its tree
+   via `unique_ptr` and is safe).
+3. Otherwise re-extract `d->constraint_expr` from the
+   CURRENT `d->template_decl_node` via
+   `template_constraint_of` / `trailing_requires_of` (both
+   already exist in `scope_builder.cpp`). After fold, those
+   helpers return the post-fold Node — the pointer is
+   refreshed.
+
+This keeps the optimisation that makes concepts efficient
+(variable templates pre-folded to `BoolLit(true|false)` so
+`evaluate_constraint` is constant-time on them — which is
+the whole point of `is_integral_v` & friends), AND fixes
+the lifetime issue. Two alternative approaches were
+considered and rejected:
+
+- **deep_copy into `synthesized_constraint` at scope-build
+  time** (the "obvious" one-liner): captures the constraint
+  BEFORE the resolver pass pins `resolved_decl` on its
+  NameRefs, so concepts like `HasInner<T>` evaluate against
+  a copy with null `resolved_decl` and silently succeed for
+  arguments that should be rejected. Two concept tests
+  (`concepts_tier3_simple_req.in`,
+  `concepts_tier3_neg_req.in`) broke under this approach —
+  attempted and reverted 2026-06-08.
+- **Skip variable-template folding inside requires-clauses**:
+  simplest mechanically, but `evaluate_constraint` doesn't
+  re-implement variable-template inlining. `same_as<T,U>`,
+  `convertible_to`, `derived_from` and most of `<concepts>`
+  / `<ranges>` are built on `is_*_v` variable templates —
+  without pre-folding they evaluate as opaque TemplateIds
+  and silently fail. This would reduce standard coverage
+  meaningfully.
+
+The same post-fold rebind pattern likely applies to other
+raw-pointer-into-AST caches that survive fold rewrites
+(`resolved_decl` pins, `owning_decl` back-references in IR
+classes). Treat CB-213 as the precedent and extend if ASan
+surfaces further UAFs in those caches.
+
+No standalone repro yet — the UAF only manifests under
+ASan. Pull together a focused .in file that uses a concept
+built on a variable template (`requires same_as<T, int>`)
+inside a pick_best path and confirm ASan flags it; that
+becomes the golden test once the fix lands.
 
 **CB-212** *(alias-template TemplateIds in a friend operator|'s
 return type don't reduce post-substitute; pipe form produces
