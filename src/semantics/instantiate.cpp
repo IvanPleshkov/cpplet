@@ -1,6 +1,7 @@
 #include "semantics/instantiate.h"
 
 #include <cstdio>
+#include <cstdlib>
 
 #include "diagnostics/diagnostics.h"
 #include "semantics/canonical_name.h"
@@ -330,12 +331,24 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     // Pick spec (or fall back to primary).
     const Node* body_class = primary->ast_node;
     SubstitutionMap mapping;
+    // CB-212 / heap-use-after-free fix: `SpecMatch::spec_mapping`
+    // holds raw `const Node*`s into trees that `SpecMatch::
+    // mapping_storage` deep-owns. Move the storage out into a
+    // call-scoped lifetime — without this, `sm`'s destructor at
+    // the end of the if-block frees the storage and leaves
+    // `mapping`'s values dangling, which `substitute` below
+    // dereferences. ASan reports the use-after-free directly;
+    // the non-deterministic SEGVs in CB-212's Phase 3 wiring
+    // (rare ~15% failure rate, dependent on allocator reuse)
+    // trace back here.
+    std::vector<NodePtr> mapping_storage;
     if (!st.specializations_of(primary).empty()) {
         SpecMatch sm = select_specialization(st, *primary, requested_args);
         if (sm.spec && sm.spec->ast_node
             && sm.spec->ast_node->kind == NodeKind::ClassDecl) {
             body_class = sm.spec->ast_node;
             mapping = std::move(sm.spec_mapping);
+            mapping_storage = std::move(sm.mapping_storage);
         }
     }
     // No spec match → bind from primary's params.
@@ -1000,7 +1013,7 @@ bool spell_canonical(const Node& template_decl,
             ++param_index;
             if (it == mapping.end()) return false;
             if (!first) out += ", ";
-            spell(*it->second, out);
+            spell_with_st(*it->second, out, st);
             first = false;
             continue;
         }
@@ -1010,7 +1023,7 @@ bool spell_canonical(const Node& template_decl,
             if (pit == pack_mapping.end()) continue;
             for (const Node* elem : pit->second) {
                 if (!first) out += ", ";
-                spell(*elem, out);
+                spell_with_st(*elem, out, st);
                 first = false;
             }
             continue;
@@ -1019,7 +1032,7 @@ bool spell_canonical(const Node& template_decl,
             auto it = mapping.find(name_node->text);
             if (it == mapping.end()) return false;
             if (!first) out += ", ";
-            spell(*it->second, out);
+            spell_with_st(*it->second, out, st);
             first = false;
         } else {
             // Unnamed-default param: needs substitution. Bail to the
@@ -1298,6 +1311,21 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     if (sub.tree->kind == NodeKind::QualifiedName) {
         if (NodePtr q = try_reduce_qname_member(*sub.tree, st)) {
             sub.tree = std::move(q);
+        }
+    }
+    // CB-212: chain-reduce when the qname-reduce result is itself
+    // an alias-template TID (`remove_cvref_t<T>` → `typename
+    // remove_cvref<T>::type` → `using type = remove_cv_t<remove_
+    // reference_t<T>>` — another alias TID). Bounded by `depth`
+    // so a pathological self-reference can't loop. Now safe to
+    // recurse: the `try_reduce_qname_member` UAF fix
+    // (`mapping_storage` move into call scope) makes the
+    // underlying reduction deterministic.
+    if (sub.tree
+        && sub.tree->kind == NodeKind::TemplateId) {
+        if (NodePtr inner = try_reduce_alias_template_id_impl(
+                *sub.tree, st, depth + 1)) {
+            sub.tree = std::move(inner);
         }
     }
     // Commit only on a FULLY reduced shape: a `decay<int>::type`
@@ -2543,6 +2571,39 @@ Instance* materialize_one(const Node& template_decl,
             }
         }
     }
+    // CB-212 Phase 4: alias-template-reduce the mapping VALUES
+    // before substituting the body. Without this, when the
+    // call chain reaches this materialiser via a substituted
+    // outer body (`operator|<vector<int>&>(...)` whose body
+    // calls `ref_view<remove_cvref_t<R>>(...)` with
+    // R = vector<int>&), the input mapping carries
+    // `[R → remove_cvref_t<vector<int>&>]` — an alias-TID.
+    // Substituting the ref_view body with that mapping types
+    // `r_` as `remove_cvref_t<vector<int>&>&`, the body's
+    // `ranges::size(*r_)` then fails to instantiate
+    // `__size_fn::operator()<vector<int>&>` (the picker can't
+    // match a templated operator() against an alias-TID arg),
+    // and the runtime falls into the CPO primary's recursive
+    // stub. Phase 3's hook only canonicalised the registry KEY;
+    // body substitution needs the reduced VALUES too. Storage
+    // for the reduced trees lives in `mapping_reduced_storage`
+    // for the rest of this scope.
+    SubstitutionMap reduced_mapping;
+    std::vector<NodePtr> mapping_reduced_storage;
+    for (const auto& kv : effective_mapping) {
+        const Node* v = kv.second;
+        if (v && v->kind == NodeKind::TemplateId) {
+            if (NodePtr reduced = try_reduce_alias_template_id(*v, st)) {
+                mapping_reduced_storage.push_back(std::move(reduced));
+                reduced_mapping[kv.first] =
+                    mapping_reduced_storage.back().get();
+                continue;
+            }
+        }
+        reduced_mapping[kv.first] = v;
+    }
+    effective_mapping = std::move(reduced_mapping);
+
     SubstitutionResult sub_result =
         substitute(*local_body, effective_mapping, combined_pack,
                     injected);

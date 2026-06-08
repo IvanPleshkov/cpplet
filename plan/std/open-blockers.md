@@ -21,15 +21,7 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** CB-212. Two-day investigation 2026-06-07/08
-landed the foundational infrastructure (Phases 1 and 2 in the
-entry below) but the user-visible canonical-name fix (Phase 3)
-held back on a non-determinism in the underlying
-`try_reduce_qname_member` / `substitute` interaction.
-Golden test
-[`tests/std/ranges/pipe_size_then_iterate.in`](../../tests/std/ranges/pipe_size_then_iterate.in)
-captures the end-to-end target; currently `.skip`'d under CB-212
-and unblocks automatically once both Phase 3 and Phase 4 land.
+**Currently open:** (none — CB-212 fully closed 2026-06-08).
 
 CB-209 (transform_view's
 `iterator_t<conditional_t<…>>` inside an outer-instance class
@@ -127,75 +119,80 @@ Currently unused by the registration / lookup paths; held
 ready for the Phase 3 attempt below.
 
 **Phase 3 — wire the hook into spell_canonical + lower_type.**
-**Reverted as non-deterministic.** Wiring `alias_reduce_hook`
-into both
-[`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)'s
-`spell_canonical` arg-emission AND
-[`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp)'s
-`Lowerer::spell_arg` makes the pipe path produce the right
-canonical (`ref_view<std::vector<int, allocator<int>>>`) on a
-clean run — but running `make_pair_basic` 20 times gave
-something like `0 0 134 0 0 0 0 0 0 0 0 0 0 134 134 0 0 0
-139 0` — a mix of OK + runtime SEGV / SIGABRT. Compile-side
-non-determinism: the reducer's intermediate Node returned from
-`try_reduce_qname_member` sometimes has `kind=8` (BuiltinType
-`int`, the correct result) and sometimes `kind=70` (WhileStmt
-— freed-memory garbage).
+**Landed 2026-06-08.** Two changes:
 
-Tracing localised the source to `try_reduce_qname_member`'s
-internal `substitute` call. The mapping it hands to `substitute`
-points into the input qname tree (`sub.tree` in the reducer);
-`substitute`'s NameRef substitution path then `deep_copy`s the
-mapped value. The fact that the resulting Node kind is
-non-deterministic (sometimes `int`, sometimes garbage) suggests
-the mapping pointer is occasionally aliasing freed memory by
-the time `deep_copy` reads it. Candidate culprits:
+- Wiring `alias_reduce_hook` into
+  [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)'s
+  `spell_canonical` arg-emission AND
+  [`src/ir/lower_type.cpp`](../../src/ir/lower_type.cpp)'s
+  `Lowerer::spell_arg` so both the registration-side and the
+  lookup-side canonical agree on the alias-reduced form. The
+  reducer also chain-reduces (`remove_cvref_t<T>` →
+  `typename remove_cvref<T>::type` → `remove_cv_t<remove_
+  reference_t<T>>` — another alias TID).
+- A heap-use-after-free fix in
+  [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)'s
+  `try_reduce_qname_member`. `SpecMatch::spec_mapping` holds
+  raw `const Node*`s into trees that
+  `SpecMatch::mapping_storage` deep-owns; the previous code
+  `std::move`'d `spec_mapping` out of `sm` but let
+  `mapping_storage` die at end-of-block, leaving the mapping
+  pointers dangling. AddressSanitizer pinpointed it directly:
+  `heap-use-after-free` in `deep_copy(Node const&)` at
+  `ast.cpp:164`, freed by `SpecMatch::~SpecMatch()` at
+  `specialize.h:19`. The fix is one line — move
+  `mapping_storage` into a call-scoped local alongside the
+  mapping move, so storage lifetime tracks usage.
 
-  * `build_mapping` const-casts `template_id.children[1]` and
-    appends substituted default-arg trees there — those nodes
-    are valid for the rest of the call chain BUT the file-
-    scope `default_filled_tids()` set retains their addresses
-    even after they're freed downstream, and stale entries can
-    survive across reducer calls.
-  * `reduce_typename_member_aliases` mutates the substituted
-    tree in place, replacing children with reductions; that
-    interacts with the mapping pointers in subtle ways during
-    `try_reduce_qname_member`'s own recursion.
+This UAF was the root of the non-determinism that the initial
+Phase 3 wiring attempt hit: 20 prior runs of `make_pair_basic`
+gave a `0 0 134 0 0 0 0 0 0 0 0 0 0 134 134 0 0 0 139 0` mix
+of OK + SEGV / SIGABRT depending on allocator reuse. Post-fix,
+30 runs return `0` deterministically.
 
-The deep_copy-of-input + scope-cleaner-of-tid-owned guards I
-added catch SOME of the dangling-pointer leakage but not all —
-20 runs still produced a ~15-20% failure rate.
+The lesson: when investigating non-deterministic compiler
+behaviour, AddressSanitizer is the first stop — not deeper
+tracing or hand-audits of mutable state. ASan localised the
+exact line that took two days of investigation in
+[`src/semantics/instantiate.cpp:341`](../../src/semantics/instantiate.cpp#L341)
+from a single failing run.
 
-The path forward needs either:
+**Phase 4 — reduce mapping VALUES before substitute.**
+**Landed 2026-06-08.** Phase 3 made the registration KEY
+agree across paths, but the substitute-input MAPPING still
+carried alias-template TIDs: when
+`operator|<vector<int>&>`'s body's call
+`ref_view<remove_cvref_t<R>>(r)` was materialised with
+R = vector<int>&, the resulting `materialize_one` saw
+`[R → remove_cvref_t<vector<int>&>]`. Substituting the
+ref_view body with that mapping typed
+`r_` as `remove_cvref_t<vector<int>&>&` and the body's
+`ranges::size(*r_)` then failed to instantiate
+`__size_fn::operator()<vector<int>&>` — the picker can't
+match a templated `operator()` against an alias-TID arg,
+so it gave up silently and the runtime hit the CPO primary's
+recursive stub.
 
-  (a) replace `try_reduce_qname_member`'s mutate-then-read
-      sequence with a fully-functional walker that doesn't
-      depend on shared mutable state, OR
-  (b) cache the reducer's result by canonical-spelt input so
-      the SAME alias-TID always reduces identically across the
-      pipeline regardless of when the hook fires. The cache
-      key must be the structural canonical of the input
-      (textually-different but structurally-equal TIDs collapse
-      to one key); the value is a deep-owned NodePtr stored on
-      a long-lived map (SymbolTable lifetime).
+The fix lives in
+[`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)
+just before the body-substitute call: walk
+`effective_mapping`, run each TemplateId-shaped value
+through `try_reduce_alias_template_id`, and substitute the
+reduced shape (storage for the owned reduced trees lives
+in a call-scoped `mapping_reduced_storage` vector). After
+this, `R` substitutes as `vector<int>&` everywhere in the
+body, the `ranges::size(*r_)` call resolves to
+`__size_fn::operator()<vector<int>&>`, and the picker
+materialises it. The `size()` IR Function gains its
+`(Returns (Int 64 unsigned))` clause and the runtime call
+goes through the CPO's substituted body instead of the
+primary's stub.
 
-**Phase 4 — CPO-primary-body lowering.** Not yet attempted in
-the current investigation. `__size_fn::operator()` PRIMARY's
-IR has body `(Call operator() (this) (t))` — `t.size()` got
-lowered to the recursive `this->operator()(t)` because `t`
-had type `Reference ?` at primary-lowering time. Even with
-Phase 3 working, the runtime would infinite-loop on
-`view.size()` because the picker's callable-object dispatch
-on the templated operator() doesn't drive instantiation from
-the resolve-overloads walk over a lazily-materialised instance
-body. Separate sub-issue inside CB-212.
-
-Workaround: spell the view type explicitly
-(`std::ranges::ref_view<std::vector<int>> rv(v);`) instead of
-going through the pipe; or use the direct-ctor form of any
-view. The CRTP-friend ADL chain itself works (CB-211 closed);
-only the resulting pipe-path instance's canonical key diverges
-and the body's CPO dispatch infinite-loops at runtime.
+End-to-end pipe form now works:
+`tests/std/ranges/pipe_size_then_iterate.in` is
+unskipped and green — `v | views::all` produces an `av`
+whose `.size()` returns 3 and whose `begin()/end()` iterate
+correctly through `1 + 2 + 3 = 6`.
 
 **CB-211** *(CRTP-injected hidden friend `operator|` declared
 inside a class template was unreachable via ADL on a derived

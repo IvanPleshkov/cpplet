@@ -2080,7 +2080,25 @@ bool Lowerer::spell_arg(const Node& a, std::string& out) {
     // head-stripping logic (the registry buckets instances under
     // the bare leaf name), so this wrapper is only used for ARG
     // positions reached from `canonicalize_template_id`.
-    return canonical::spell(a, out);
+    //
+    // CB-212: route through the same alias-template reduction
+    // hook the instantiator's `spell_canonical` uses so the
+    // lookup-side canonical (built here for `module_->classes`
+    // matches) agrees with the registration-side canonical.
+    // Without the hook, lookups for
+    // `pair<decay_t<int>, decay_t<int>>` spell verbatim, miss
+    // the registered `pair<int, int>`, and fall into the
+    // primary's body — observed as a SEGV on every test that
+    // uses `make_pair` with non-reference args.
+    auto hook = alias_reduce_hook(st_);
+    const std::size_t pre = out.size();
+    if (NodePtr reduced = hook(a)) {
+        if (canonical::spell(*reduced, out, hook) && out.size() > pre) {
+            return true;
+        }
+        out.resize(pre);
+    }
+    return canonical::spell(a, out, hook);
 }
 
 bool Lowerer::spell_arg_strip_filled(const Node& a, std::string& out) {
