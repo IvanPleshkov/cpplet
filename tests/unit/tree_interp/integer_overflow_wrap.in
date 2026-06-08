@@ -1,0 +1,25 @@
+// Integer arithmetic must wrap to the result type's width
+// (audit fix #1: interp_ops.cpp narrow_int). Returns 0 only when
+// every case matches C++ modular-integer semantics.
+int main() {
+    // signed int overflow wraps to 32-bit two's complement
+    int x = 100000, y = 100000;
+    int z = x * y;                          // 10^10 mod 2^32 = 1410065408
+    if (z != 1410065408) return 1;
+
+    // unsigned wraps mod 2^32
+    unsigned u = 4000000000u;
+    unsigned w = u + u;                     // 8e9 mod 2^32 = 3705032704
+    if (w != 3705032704u) return 2;
+
+    // 64-bit must NOT be truncated
+    long long big = 100000LL * 100000LL;    // 10^10 fits in 64-bit
+    if (big != 10000000000LL) return 3;
+
+    // char arithmetic promotes to int (no spurious 8-bit wrap)
+    char a = 100, b = 100;
+    int c = a + b;                          // 200, not -56
+    if (c != 200) return 4;
+
+    return 0;
+}

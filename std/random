@@ -30,12 +30,26 @@ public:
     template<class Sseq> explicit linear_congruential_engine(Sseq& q) : state_(default_seed) {}
     void seed(result_type s = default_seed) { state_ = (s == 0 && c == 0) ? default_seed : s; }
     template<class Sseq> void seed(Sseq&) { state_ = default_seed; }
+    // The transition is `state = (a*state + c) mod m`. Computed in a
+    // 64-bit intermediate so the `a*state` product cannot overflow when
+    // result_type is only 32 bits wide (e.g. uint_fast32_t == unsigned
+    // int) — a*state can reach ~2^46 for the standard minstd parameters.
+    // A naive `(a*state+c) % m` in result_type would wrap mod 2^32 first
+    // and corrupt the sequence; libstdc++ uses Schrage's algorithm for
+    // the same reason. The wide local is seeded by assignment (not a
+    // cast) so the product is genuinely evaluated in 64 bits.
     result_type operator()() {
-        state_ = (a * state_ + c) % m;
+        unsigned long long p = a;
+        p = p * state_ + c;
+        state_ = p % m;
         return state_;
     }
     void discard(unsigned long long n) {
-        for (unsigned long long i = 0; i < n; ++i) state_ = (a * state_ + c) % m;
+        for (unsigned long long i = 0; i < n; ++i) {
+            unsigned long long p = a;
+            p = p * state_ + c;
+            state_ = p % m;
+        }
     }
 private:
     result_type state_;
