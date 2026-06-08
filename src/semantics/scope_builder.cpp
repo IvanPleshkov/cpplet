@@ -2183,3 +2183,53 @@ void build_scopes(SymbolTable& st, const Node& root) {
 void register_declaration(SymbolTable& st, const Node& decl, Scope* parent) {
     visit(st, decl, parent);
 }
+
+void rebind_constraint_exprs(SymbolTable& st) {
+    // Mirror the constraint-extraction logic in `register_template_decl`
+    // above (lines ~1240 + 1530). We deliberately don't share code via a
+    // helper: the original is locally specialised for the first-time
+    // setup (it also folds in `synth_atoms` for type-constrained
+    // params), whereas here we just need to refresh an existing pointer
+    // that points into the SAME `template_decl_node`.
+    for (const std::unique_ptr<Declaration>& d_owned : st.all_decls()) {
+        Declaration* d = d_owned.get();
+        if (!d) continue;
+        // Already owned via deep_copy (the synth-atoms path) — fold
+        // can't reach inside `synthesized_constraint`, so no rebind
+        // needed. The pointer is already stable for the Declaration's
+        // lifetime.
+        if (d->synthesized_constraint) continue;
+        if (!d->constraint_expr) continue;
+        const Node* td_node = d->template_decl_node;
+        if (!td_node || td_node->kind != NodeKind::TemplateDecl) continue;
+        if (td_node->children.size() < 2) continue;
+        // Template-level requires: TemplateDecl([params, RequiresClause,
+        // wrapped]).
+        std::size_t wrapped_idx = 1;
+        const Node* refreshed = nullptr;
+        if (td_node->children.size() >= 3
+            && td_node->children[1]
+            && td_node->children[1]->kind == NodeKind::RequiresClause
+            && !td_node->children[1]->children.empty()) {
+            refreshed = td_node->children[1]->children[0].get();
+            wrapped_idx = 2;
+        }
+        if (!refreshed && td_node->children.size() > wrapped_idx
+            && td_node->children[wrapped_idx]) {
+            const Node* wrapped = td_node->children[wrapped_idx].get();
+            // Peel a `DeclModifierList` wrapper, same as the original
+            // setup does. Without this, a constexpr / virtual /
+            // explicit-decorated template-fn's trailing requires is
+            // missed.
+            if (wrapped && wrapped->kind == NodeKind::DeclModifierList
+                && !wrapped->children.empty()
+                && wrapped->children.back()) {
+                wrapped = wrapped->children.back().get();
+            }
+            if (wrapped) {
+                refreshed = trailing_requires_of(*wrapped);
+            }
+        }
+        if (refreshed) d->constraint_expr = refreshed;
+    }
+}

@@ -1,0 +1,35 @@
+// CB-213 regression. The overload picker's constraint evaluation
+// reads `Declaration::constraint_expr`, which is a raw pointer
+// into the parser-built AST. `fold_variable_templates` rewrites
+// `is_integral_v<T>`-shaped usages in place (collapsing them to
+// a `BoolLit(true|false)`), freeing the original TemplateId Node.
+// Without the post-fold `rebind_constraint_exprs` pass, the
+// picker reads through that freed pointer — ASan flags the
+// heap-use-after-free directly; the runtime read happens to
+// return the right bits today purely by allocator coincidence.
+//
+// The .in shape: a constrained function template whose
+// constraint uses `std::is_integral_v`, called with two arg
+// types (int — should match; double — should be rejected). The
+// rejected call routes the picker through the rebound
+// constraint_expr — a correct evaluator returns the same answer
+// either way, but ASan catches the UAF only when the pre-fold
+// pointer is left dangling.
+
+#include <type_traits>
+
+template<class T>
+    requires std::is_integral_v<T>
+T pick(T x) { return x; }
+
+template<class T>
+    requires (!std::is_integral_v<T>)
+T pick(T x) { return x + 1; }
+
+int main() {
+    int a = pick(7);          // integral picks first overload → 7
+    double b = pick(1.5);     // non-integral picks second → 2.5
+    if (a != 7) return 1;
+    if (b != 2.5) return 2;
+    return 0;
+}

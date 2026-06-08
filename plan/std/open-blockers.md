@@ -21,8 +21,7 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** CB-213 — constraint_expr lifetime UAF
-(latent, ASan-found 2026-06-08). See CB-213 entry below.
+**Currently open:** (none — CB-213 closed 2026-06-08).
 
 CB-209 (transform_view's
 `iterator_t<conditional_t<…>>` inside an outer-instance class
@@ -40,6 +39,13 @@ canonical-name reduction wiring across `spell_canonical` +
 substitute, plus a UAF fix in `try_reduce_qname_member`. See
 CB-212 entry below +
 [`tests/std/ranges/pipe_size_then_iterate.in`](../../tests/std/ranges/pipe_size_then_iterate.in).
+CB-213 (`Declaration::constraint_expr` dangling after
+`fold_variable_templates`, ASan-found UAF in
+`evaluate_constraint`) resolved 2026-06-08 — new
+`rebind_constraint_exprs(SymbolTable&)` pass runs after every
+`fold_variable_templates` call site to refresh raw pointers. See
+CB-213 entry below +
+[`tests/std/concepts/constraint_on_var_template.in`](../../tests/std/concepts/constraint_on_var_template.in).
 The `conditional_t<true, T, F>` reduction was a sibling of
 CB-206 and is fixed too — see the CB-206 note below.
 
@@ -65,22 +71,35 @@ formally UB and any future tweak to the allocator / a
 parallel fold pass / a slight ordering shift can crystallise
 it into a real crash.
 
-The mechanical fix that doesn't reduce concepts coverage is
-a **post-fold rebind pass**:
+**Resolved 2026-06-08** via the post-fold rebind pass:
 
-1. After [`fold_variable_templates`](../../src/semantics/fold_variable_templates.cpp)
-   completes in [`compiler.cpp:1309`](../../src/compiler.cpp#L1309),
-   walk every Declaration whose `is_template` (and so might
-   have set `constraint_expr` at scope-build time).
-2. For each, ignore the slot if `d->synthesized_constraint`
-   is already populated (the synth-atoms path owns its tree
-   via `unique_ptr` and is safe).
-3. Otherwise re-extract `d->constraint_expr` from the
-   CURRENT `d->template_decl_node` via
-   `template_constraint_of` / `trailing_requires_of` (both
-   already exist in `scope_builder.cpp`). After fold, those
-   helpers return the post-fold Node — the pointer is
-   refreshed.
+- New `rebind_constraint_exprs(SymbolTable&)` in
+  [`src/semantics/scope_builder.cpp`](../../src/semantics/scope_builder.cpp)
+  walks `st.all_decls()` and re-extracts each
+  Declaration's `constraint_expr` from the CURRENT
+  `template_decl_node` via the existing
+  `trailing_requires_of` helper. Skips slots where
+  `synthesized_constraint` is already populated — those
+  own their tree via `unique_ptr` and aren't reached by
+  fold rewrites.
+- Wired into all five `fold_variable_templates` call sites
+  in [`src/compiler.cpp`](../../src/compiler.cpp) — both
+  the dump-instantiations / dump-tree-ir code paths and
+  the execute pipeline get the rebind immediately after
+  the fold.
+- New `SymbolTable::all_decls()` accessor in
+  [`src/semantics/symbol_table.h`](../../src/semantics/symbol_table.h)
+  exposes the existing private `decls_` vector — the
+  rebind is the first consumer; future post-pass refreshers
+  (resolved_decl pins, owning_decl back-references) can
+  reuse the same accessor.
+
+Verification: with the rebind disabled, the new golden test
+[`tests/std/concepts/constraint_on_var_template.in`](../../tests/std/concepts/constraint_on_var_template.in)
+hits the same `heap-use-after-free` at `constraint.cpp:1112` ←
+`pick_best:2403` under ASan. With it enabled, all 747 std +
+973 unit tests pass and ASan finds no UAFs on the CB-212
+repro path (min_av.cpp + make_pair_basic + pipe_size_then_iterate).
 
 This keeps the optimisation that makes concepts efficient
 (variable templates pre-folded to `BoolLit(true|false)` so
@@ -112,12 +131,6 @@ raw-pointer-into-AST caches that survive fold rewrites
 (`resolved_decl` pins, `owning_decl` back-references in IR
 classes). Treat CB-213 as the precedent and extend if ASan
 surfaces further UAFs in those caches.
-
-No standalone repro yet — the UAF only manifests under
-ASan. Pull together a focused .in file that uses a concept
-built on a variable template (`requires same_as<T, int>`)
-inside a pick_best path and confirm ASan flags it; that
-becomes the golden test once the fix lands.
 
 **CB-212** *(alias-template TemplateIds in a friend operator|'s
 return type don't reduce post-substitute; pipe form produces

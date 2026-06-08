@@ -127,6 +127,16 @@ public:
     // `--dump-symbols` golden tests.
     void dump(std::ostream& out) const;
 
+    // All Declarations owned by this table. Stable across calls —
+    // new decls are appended via `make_decl` / `register_*` paths
+    // and the underlying vector never shrinks. Used by post-pass
+    // refreshers (CB-213 constraint_expr rebind after
+    // `fold_variable_templates`) that need to iterate every
+    // Declaration without going through the scope hierarchy.
+    const std::vector<std::unique_ptr<Declaration>>& all_decls() const {
+        return decls_;
+    }
+
 private:
     std::vector<std::unique_ptr<Scope>> scopes_;
     std::vector<std::unique_ptr<Declaration>> decls_;

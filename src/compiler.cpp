@@ -806,6 +806,9 @@ int Compiler::dump_instantiations() {
     // references created by the substitution — flow through the same
     // fold and instantiation passes that handle hand-written code.
     semantics::fold_variable_templates(*root, &st);
+    // CB-213: rebind `Declaration::constraint_expr` raw pointers
+    // that may now reference freed Nodes after fold rewrites.
+    rebind_constraint_exprs(st);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.
@@ -918,6 +921,9 @@ int Compiler::dump_instance_symbols() {
     // references created by the substitution — flow through the same
     // fold and instantiation passes that handle hand-written code.
     semantics::fold_variable_templates(*root, &st);
+    // CB-213: rebind `Declaration::constraint_expr` raw pointers
+    // that may now reference freed Nodes after fold rewrites.
+    rebind_constraint_exprs(st);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.
@@ -1030,6 +1036,8 @@ int Compiler::dump_tree_ir() {
     // intrinsic calls created by the substitution (`__is_class(T)`
     // in the var-template's body) get folded in the same pass.
     t("fold_variable_templates", [&] { semantics::fold_variable_templates(*root, &st); });
+    // CB-213 — see same call site in `execute()` for rationale.
+    t("rebind_constraint_exprs", [&] { rebind_constraint_exprs(st); });
     t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_,
                                                             &registry, &diagnostics_); });
     // C5 second pass — `template for (auto m : nonstatic_data_members_of(^^Cls))`
@@ -1087,6 +1095,9 @@ int Compiler::dump_tree_ir() {
     // Args&&... args)`. CB-197.
     t("fold_variable_templates#post-instantiate", [&] {
         semantics::fold_variable_templates(*root, &st);
+    });
+    t("rebind_constraint_exprs#post-instantiate", [&] {
+        rebind_constraint_exprs(st);
     });
     t("fold_intrinsics#post-instantiate", [&] {
         semantics::fold_intrinsics(*root, st, input_path_,
@@ -1307,6 +1318,9 @@ int Compiler::execute() {
     // references created by the substitution — flow through the same
     // fold and instantiation passes that handle hand-written code.
     semantics::fold_variable_templates(*root, &st);
+    // CB-213: rebind `Declaration::constraint_expr` raw pointers
+    // that may now reference freed Nodes after fold rewrites.
+    rebind_constraint_exprs(st);
     semantics::fold_intrinsics(*root, st, input_path_,
                                 &registry, &diagnostics_);
     // C5 second pass — see compiler.cpp:run() for rationale.

@@ -18,3 +18,21 @@ void build_scopes(SymbolTable& st, const Node& root);
 // tree without rerunning `build_scopes` on the whole AST.
 struct Scope;
 void register_declaration(SymbolTable& st, const Node& decl, Scope* parent);
+
+// CB-213: rebind each `Declaration::constraint_expr` to its
+// CURRENT location inside the `template_decl_node` AST. The
+// constraint is initially set at scope-build time as a raw pointer
+// into a parser-allocated Node; `fold_variable_templates` later
+// rewrites parts of that tree (`is_integral_v<X>` →
+// `BoolLit(true|false)`), freeing the pointed-to Node. This
+// post-pass walks every Declaration and re-extracts the constraint
+// from the current AST so the pointer stays valid.
+//
+// Skips Declarations whose `synthesized_constraint` is populated —
+// those already own their constraint tree via `unique_ptr` and
+// aren't affected by fold rewrites.
+//
+// Idempotent and cheap (~O(decls)). Call once after
+// `fold_variable_templates` in the compiler pipeline; safe to call
+// multiple times.
+void rebind_constraint_exprs(SymbolTable& st);
