@@ -26,6 +26,36 @@ std::int64_t to_int(const Value& v) {
     return 0;
 }
 
+// Wrap an integer arithmetic result to the width and signedness of its
+// result type, matching C++ modular integer semantics ([basic.fundamental]:
+// unsigned wraps mod 2^bits; signed overflow is UB but a 2's-complement wrap
+// is the universally-expected behaviour). The interpreter holds every integer
+// in a 64-bit payload, so without this an `int` (32-bit) multiply that exceeds
+// 2^31 silently kept its full 64-bit value instead of overflowing.
+//
+// Per the usual arithmetic conversions the result of an arithmetic operator is
+// never narrower than `int`, so a sub-int result type (which would only arise
+// from a missing integer promotion in lowering) is clamped to 32 bits rather
+// than truncated below it — this fixes the overflow-at-int/-unsigned/-wider
+// cases without regressing byte/short arithmetic.
+static std::int64_t narrow_int(std::int64_t raw, const Type* t) {
+    unsigned bits = 64;
+    bool sgn = true;
+    if (t && t->kind == TypeKind::Int) {
+        bits = t->int_.bits ? t->int_.bits : 64;
+        sgn = t->int_.sgn;
+    }
+    if (bits < 32) bits = 32;          // integer promotion floor
+    if (bits >= 64) return raw;        // nothing to mask
+    const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
+    std::uint64_t u = static_cast<std::uint64_t>(raw) & mask;
+    if (sgn) {
+        const std::uint64_t sign_bit = std::uint64_t{1} << (bits - 1);
+        if (u & sign_bit) u |= ~mask;  // sign-extend into the 64-bit payload
+    }
+    return static_cast<std::int64_t>(u);
+}
+
 Value apply_bin_op(BinOp op, const Value& l, const Value& r,
                    TypePtr result_type, const FailFn& fail) {
     // Function-pointer equality (`fp == nullptr` / `fp == gp`).
@@ -120,18 +150,18 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
     const std::uint64_t lu = static_cast<std::uint64_t>(li);
     const std::uint64_t ru = static_cast<std::uint64_t>(ri);
     switch (op) {
-        case BinOp::Add: out.payload = li + ri; return out;
-        case BinOp::Sub: out.payload = li - ri; return out;
-        case BinOp::Mul: out.payload = li * ri; return out;
+        case BinOp::Add: out.payload = narrow_int(li + ri, result_type); return out;
+        case BinOp::Sub: out.payload = narrow_int(li - ri, result_type); return out;
+        case BinOp::Mul: out.payload = narrow_int(li * ri, result_type); return out;
         case BinOp::Div:
             if (ri == 0) { fail("division by zero"); return out; }
-            out.payload = unsigned_cmp
-                ? static_cast<std::int64_t>(lu / ru) : (li / ri);
+            out.payload = narrow_int(unsigned_cmp
+                ? static_cast<std::int64_t>(lu / ru) : (li / ri), result_type);
             return out;
         case BinOp::Mod:
             if (ri == 0) { fail("modulo by zero"); return out; }
-            out.payload = unsigned_cmp
-                ? static_cast<std::int64_t>(lu % ru) : (li % ri);
+            out.payload = narrow_int(unsigned_cmp
+                ? static_cast<std::int64_t>(lu % ru) : (li % ri), result_type);
             return out;
         case BinOp::Lt: out.payload = unsigned_cmp ? (lu <  ru) : (li <  ri); return out;
         case BinOp::Le: out.payload = unsigned_cmp ? (lu <= ru) : (li <= ri); return out;
@@ -139,9 +169,9 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
         case BinOp::Ge: out.payload = unsigned_cmp ? (lu >= ru) : (li >= ri); return out;
         case BinOp::Eq: out.payload = (li == ri); return out;
         case BinOp::Ne: out.payload = (li != ri); return out;
-        case BinOp::BitAnd: out.payload = li & ri; return out;
-        case BinOp::BitOr:  out.payload = li | ri; return out;
-        case BinOp::BitXor: out.payload = li ^ ri; return out;
+        case BinOp::BitAnd: out.payload = narrow_int(li & ri, result_type); return out;
+        case BinOp::BitOr:  out.payload = narrow_int(li | ri, result_type); return out;
+        case BinOp::BitXor: out.payload = narrow_int(li ^ ri, result_type); return out;
         case BinOp::BitShl: {
             const Type* lhs_t = l.type ? l.type : result_type;
             const bool lhs_unsigned = lhs_t && lhs_t->kind == TypeKind::Int
