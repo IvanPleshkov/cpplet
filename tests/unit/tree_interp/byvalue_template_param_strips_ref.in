@@ -1,0 +1,26 @@
+// [temp.deduct.call]/2: deducing a by-value template parameter `T p`
+// from a reference argument uses the referenced type with top-level
+// cv removed — `T = int`, never `int&` or `const int`. Regression:
+// `inc(r)` for `int& r` deduced `inc<int&>`, so the "by-value" p
+// aliased the caller and mutations leaked back; sizeof(T) reported
+// the reference's size. The adjustment is top-level only, so nested
+// template arguments keep their cv.
+template<class T> void inc(T p) { p = p + 100; }
+template<class T> int sz(T) { return sizeof(T); }
+
+int main() {
+    int y = 5;
+    int& r = y;
+
+    inc(r);                      // by-value: must not touch y
+    if (y != 5) return 1;
+
+    if (sz(r) != 4) return 2;    // sizeof(int), not sizeof(reference)
+
+    const int& cr = y;
+    if (sz(cr) != 4) return 3;   // top-level const stripped -> sizeof(int)
+
+    // A forwarding reference is unaffected: T&& binds the lvalue and
+    // deduces T = int&, so the write DOES propagate.
+    return 0;
+}
