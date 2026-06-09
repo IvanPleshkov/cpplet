@@ -19,6 +19,18 @@
 //   3) Any identifier still present after expansion is replaced by 0.
 //   4) The resulting token sequence is parsed as a constant integer
 //      expression and evaluated at int64_t precision.
+// A preprocessor constant-expression value. [cpp.cond]/4 evaluates in
+// intmax_t / uintmax_t, so each operand carries whether it is unsigned:
+// an operand with a `u`/`U` suffix — or a hex/octal/binary/decimal
+// magnitude that exceeds INT64_MAX — is unsigned, and that propagates
+// through the arithmetic so `/`, `%`, `>>` and the relational /
+// equality comparisons use unsigned semantics when either operand is
+// unsigned. `value` holds the 64-bit two's-complement bit pattern.
+struct PpValue {
+    std::int64_t value = 0;
+    bool is_unsigned = false;
+};
+
 class ExpressionEvaluator {
 public:
     struct Callbacks {
@@ -78,25 +90,25 @@ private:
     mutable std::deque<std::string> synthetic_storage_;
 
     // Recursive-descent parser; reads from prepared_tokens_ via cursor_.
-    std::int64_t parse_ternary();
-    std::int64_t parse_logical_or();
-    std::int64_t parse_logical_and();
-    std::int64_t parse_bit_or();
-    std::int64_t parse_bit_xor();
-    std::int64_t parse_bit_and();
-    std::int64_t parse_equality();
-    std::int64_t parse_relational();
-    std::int64_t parse_shift();
-    std::int64_t parse_additive();
-    std::int64_t parse_multiplicative();
-    std::int64_t parse_unary();
-    std::int64_t parse_primary();
+    PpValue parse_ternary();
+    PpValue parse_logical_or();
+    PpValue parse_logical_and();
+    PpValue parse_bit_or();
+    PpValue parse_bit_xor();
+    PpValue parse_bit_and();
+    PpValue parse_equality();
+    PpValue parse_relational();
+    PpValue parse_shift();
+    PpValue parse_additive();
+    PpValue parse_multiplicative();
+    PpValue parse_unary();
+    PpValue parse_primary();
 
     const PreprocessingToken* peek() const;
     bool match_punctuator(std::string_view lexeme);
 
-    static std::int64_t parse_pp_number(std::string_view lexeme);
-    static std::int64_t parse_character_literal(std::string_view lexeme);
+    static PpValue parse_pp_number(std::string_view lexeme);
+    static PpValue parse_character_literal(std::string_view lexeme);
 
     Callbacks callbacks_;
     std::vector<PreprocessingToken> prepared_tokens_;

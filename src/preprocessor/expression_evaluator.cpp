@@ -19,7 +19,7 @@ std::int64_t ExpressionEvaluator::evaluate_int(
     prepared_tokens_ = replace_unknown_identifiers(after_expand);
     cursor_ = 0;
     if (prepared_tokens_.empty()) return 0;
-    return parse_ternary();
+    return parse_ternary().value;
 }
 
 std::vector<PreprocessingToken> ExpressionEvaluator::substitute_defined(
@@ -315,71 +315,79 @@ bool ExpressionEvaluator::match_punctuator(std::string_view lexeme) {
     return true;
 }
 
-std::int64_t ExpressionEvaluator::parse_ternary() {
-    const std::int64_t cond = parse_logical_or();
+PpValue ExpressionEvaluator::parse_ternary() {
+    const PpValue cond = parse_logical_or();
     if (match_punctuator("?")) {
-        const std::int64_t then_value = parse_ternary();
+        const PpValue then_value = parse_ternary();
         match_punctuator(":");
-        const std::int64_t else_value = parse_ternary();
-        return cond ? then_value : else_value;
+        const PpValue else_value = parse_ternary();
+        PpValue r = cond.value ? then_value : else_value;
+        // The result type is the common type of the two arms.
+        r.is_unsigned = then_value.is_unsigned || else_value.is_unsigned;
+        return r;
     }
     return cond;
 }
 
-std::int64_t ExpressionEvaluator::parse_logical_or() {
-    std::int64_t left = parse_logical_and();
+PpValue ExpressionEvaluator::parse_logical_or() {
+    PpValue left = parse_logical_and();
     while (match_punctuator("||")) {
-        const std::int64_t right = parse_logical_and();
-        left = (left || right) ? 1 : 0;
+        const PpValue right = parse_logical_and();
+        left = PpValue{(left.value || right.value) ? 1 : 0, false};
     }
     return left;
 }
 
-std::int64_t ExpressionEvaluator::parse_logical_and() {
-    std::int64_t left = parse_bit_or();
+PpValue ExpressionEvaluator::parse_logical_and() {
+    PpValue left = parse_bit_or();
     while (match_punctuator("&&")) {
-        const std::int64_t right = parse_bit_or();
-        left = (left && right) ? 1 : 0;
+        const PpValue right = parse_bit_or();
+        left = PpValue{(left.value && right.value) ? 1 : 0, false};
     }
     return left;
 }
 
-std::int64_t ExpressionEvaluator::parse_bit_or() {
-    std::int64_t left = parse_bit_xor();
+PpValue ExpressionEvaluator::parse_bit_or() {
+    PpValue left = parse_bit_xor();
     while (match_punctuator("|")) {
-        const std::int64_t right = parse_bit_xor();
-        left = left | right;
+        const PpValue right = parse_bit_xor();
+        left = PpValue{left.value | right.value,
+                       left.is_unsigned || right.is_unsigned};
     }
     return left;
 }
 
-std::int64_t ExpressionEvaluator::parse_bit_xor() {
-    std::int64_t left = parse_bit_and();
+PpValue ExpressionEvaluator::parse_bit_xor() {
+    PpValue left = parse_bit_and();
     while (match_punctuator("^")) {
-        const std::int64_t right = parse_bit_and();
-        left = left ^ right;
+        const PpValue right = parse_bit_and();
+        left = PpValue{left.value ^ right.value,
+                       left.is_unsigned || right.is_unsigned};
     }
     return left;
 }
 
-std::int64_t ExpressionEvaluator::parse_bit_and() {
-    std::int64_t left = parse_equality();
+PpValue ExpressionEvaluator::parse_bit_and() {
+    PpValue left = parse_equality();
     while (match_punctuator("&")) {
-        const std::int64_t right = parse_equality();
-        left = left & right;
+        const PpValue right = parse_equality();
+        left = PpValue{left.value & right.value,
+                       left.is_unsigned || right.is_unsigned};
     }
     return left;
 }
 
-std::int64_t ExpressionEvaluator::parse_equality() {
-    std::int64_t left = parse_relational();
+PpValue ExpressionEvaluator::parse_equality() {
+    PpValue left = parse_relational();
     while (true) {
+        // `==` / `!=` compare bit patterns — identical for signed and
+        // unsigned, so no sign-awareness needed here.
         if (match_punctuator("==")) {
-            const std::int64_t right = parse_relational();
-            left = (left == right) ? 1 : 0;
+            const PpValue right = parse_relational();
+            left = PpValue{(left.value == right.value) ? 1 : 0, false};
         } else if (match_punctuator("!=")) {
-            const std::int64_t right = parse_relational();
-            left = (left != right) ? 1 : 0;
+            const PpValue right = parse_relational();
+            left = PpValue{(left.value != right.value) ? 1 : 0, false};
         } else {
             break;
         }
@@ -387,37 +395,59 @@ std::int64_t ExpressionEvaluator::parse_equality() {
     return left;
 }
 
-std::int64_t ExpressionEvaluator::parse_relational() {
-    std::int64_t left = parse_shift();
+PpValue ExpressionEvaluator::parse_relational() {
+    PpValue left = parse_shift();
     while (true) {
-        if (match_punctuator("<=")) {
-            const std::int64_t right = parse_shift();
-            left = (left <= right) ? 1 : 0;
-        } else if (match_punctuator(">=")) {
-            const std::int64_t right = parse_shift();
-            left = (left >= right) ? 1 : 0;
-        } else if (match_punctuator("<")) {
-            const std::int64_t right = parse_shift();
-            left = (left < right) ? 1 : 0;
-        } else if (match_punctuator(">")) {
-            const std::int64_t right = parse_shift();
-            left = (left > right) ? 1 : 0;
+        bool le = false, ge = false, lt = false, gt = false;
+        if (match_punctuator("<="))      le = true;
+        else if (match_punctuator(">=")) ge = true;
+        else if (match_punctuator("<"))  lt = true;
+        else if (match_punctuator(">"))  gt = true;
+        else break;
+        const PpValue right = parse_shift();
+        // [cpp.cond]/4 + usual arithmetic conversions: if either operand
+        // is unsigned the comparison is done unsigned.
+        bool res;
+        if (left.is_unsigned || right.is_unsigned) {
+            const std::uint64_t a = static_cast<std::uint64_t>(left.value);
+            const std::uint64_t b = static_cast<std::uint64_t>(right.value);
+            res = le ? (a <= b) : ge ? (a >= b) : lt ? (a < b) : (a > b);
         } else {
-            break;
+            const std::int64_t a = left.value, b = right.value;
+            res = le ? (a <= b) : ge ? (a >= b) : lt ? (a < b) : (a > b);
         }
+        left = PpValue{res ? 1 : 0, false};
     }
     return left;
 }
 
-std::int64_t ExpressionEvaluator::parse_shift() {
-    std::int64_t left = parse_additive();
+PpValue ExpressionEvaluator::parse_shift() {
+    PpValue left = parse_additive();
     while (true) {
+        // [expr.shift]: the result type is that of the promoted LEFT
+        // operand, so the left operand's signedness alone decides
+        // arithmetic (signed) vs logical (unsigned) right-shift. Compute
+        // on uint64 to avoid signed-shift UB.
         if (match_punctuator("<<")) {
-            const std::int64_t right = parse_additive();
-            left = left << right;
+            const PpValue right = parse_additive();
+            const unsigned sh =
+                static_cast<unsigned>(right.value & 63);
+            left = PpValue{
+                static_cast<std::int64_t>(
+                    static_cast<std::uint64_t>(left.value) << sh),
+                left.is_unsigned};
         } else if (match_punctuator(">>")) {
-            const std::int64_t right = parse_additive();
-            left = left >> right;
+            const PpValue right = parse_additive();
+            const unsigned sh =
+                static_cast<unsigned>(right.value & 63);
+            std::int64_t v;
+            if (left.is_unsigned) {
+                v = static_cast<std::int64_t>(
+                    static_cast<std::uint64_t>(left.value) >> sh);  // logical
+            } else {
+                v = left.value >> sh;                               // arithmetic
+            }
+            left = PpValue{v, left.is_unsigned};
         } else {
             break;
         }
@@ -425,15 +455,23 @@ std::int64_t ExpressionEvaluator::parse_shift() {
     return left;
 }
 
-std::int64_t ExpressionEvaluator::parse_additive() {
-    std::int64_t left = parse_multiplicative();
+PpValue ExpressionEvaluator::parse_additive() {
+    PpValue left = parse_multiplicative();
     while (true) {
+        // +/- give the same bit pattern signed or unsigned; compute on
+        // uint64 for well-defined wraparound and propagate unsigned-ness.
         if (match_punctuator("+")) {
-            const std::int64_t right = parse_multiplicative();
-            left = left + right;
+            const PpValue right = parse_multiplicative();
+            left = PpValue{static_cast<std::int64_t>(
+                               static_cast<std::uint64_t>(left.value)
+                               + static_cast<std::uint64_t>(right.value)),
+                           left.is_unsigned || right.is_unsigned};
         } else if (match_punctuator("-")) {
-            const std::int64_t right = parse_multiplicative();
-            left = left - right;
+            const PpValue right = parse_multiplicative();
+            left = PpValue{static_cast<std::int64_t>(
+                               static_cast<std::uint64_t>(left.value)
+                               - static_cast<std::uint64_t>(right.value)),
+                           left.is_unsigned || right.is_unsigned};
         } else {
             break;
         }
@@ -441,18 +479,43 @@ std::int64_t ExpressionEvaluator::parse_additive() {
     return left;
 }
 
-std::int64_t ExpressionEvaluator::parse_multiplicative() {
-    std::int64_t left = parse_unary();
+PpValue ExpressionEvaluator::parse_multiplicative() {
+    PpValue left = parse_unary();
     while (true) {
         if (match_punctuator("*")) {
-            const std::int64_t right = parse_unary();
-            left = left * right;
+            const PpValue right = parse_unary();
+            left = PpValue{static_cast<std::int64_t>(
+                               static_cast<std::uint64_t>(left.value)
+                               * static_cast<std::uint64_t>(right.value)),
+                           left.is_unsigned || right.is_unsigned};
         } else if (match_punctuator("/")) {
-            const std::int64_t right = parse_unary();
-            left = (right == 0) ? 0 : (left / right);
+            const PpValue right = parse_unary();
+            const bool uns = left.is_unsigned || right.is_unsigned;
+            std::int64_t v;
+            if (right.value == 0) {
+                v = 0;
+            } else if (uns) {
+                v = static_cast<std::int64_t>(
+                    static_cast<std::uint64_t>(left.value)
+                    / static_cast<std::uint64_t>(right.value));
+            } else {
+                v = left.value / right.value;
+            }
+            left = PpValue{v, uns};
         } else if (match_punctuator("%")) {
-            const std::int64_t right = parse_unary();
-            left = (right == 0) ? 0 : (left % right);
+            const PpValue right = parse_unary();
+            const bool uns = left.is_unsigned || right.is_unsigned;
+            std::int64_t v;
+            if (right.value == 0) {
+                v = 0;
+            } else if (uns) {
+                v = static_cast<std::int64_t>(
+                    static_cast<std::uint64_t>(left.value)
+                    % static_cast<std::uint64_t>(right.value));
+            } else {
+                v = left.value % right.value;
+            }
+            left = PpValue{v, uns};
         } else {
             break;
         }
@@ -460,21 +523,33 @@ std::int64_t ExpressionEvaluator::parse_multiplicative() {
     return left;
 }
 
-std::int64_t ExpressionEvaluator::parse_unary() {
-    if (match_punctuator("!")) return parse_unary() ? 0 : 1;
-    if (match_punctuator("~")) return ~parse_unary();
-    if (match_punctuator("-")) return -parse_unary();
-    if (match_punctuator("+")) return +parse_unary();
+PpValue ExpressionEvaluator::parse_unary() {
+    if (match_punctuator("!")) {
+        return PpValue{parse_unary().value ? 0 : 1, false};
+    }
+    if (match_punctuator("~")) {
+        const PpValue v = parse_unary();
+        return PpValue{~v.value, v.is_unsigned};
+    }
+    if (match_punctuator("-")) {
+        const PpValue v = parse_unary();
+        return PpValue{static_cast<std::int64_t>(
+                           0 - static_cast<std::uint64_t>(v.value)),
+                       v.is_unsigned};
+    }
+    if (match_punctuator("+")) {
+        return parse_unary();
+    }
     return parse_primary();
 }
 
-std::int64_t ExpressionEvaluator::parse_primary() {
+PpValue ExpressionEvaluator::parse_primary() {
     const PreprocessingToken* tok = peek();
-    if (!tok) return 0;
+    if (!tok) return PpValue{0, false};
 
     if (tok->kind == PreprocessingTokenKind::Punctuator && tok->lexeme == "(") {
         ++cursor_;
-        const std::int64_t value = parse_ternary();
+        const PpValue value = parse_ternary();
         if (peek() && peek()->kind == PreprocessingTokenKind::Punctuator
             && peek()->lexeme == ")") {
             ++cursor_;
@@ -490,11 +565,11 @@ std::int64_t ExpressionEvaluator::parse_primary() {
         return parse_character_literal(tok->lexeme);
     }
     ++cursor_;
-    return 0;
+    return PpValue{0, false};
 }
 
-std::int64_t ExpressionEvaluator::parse_pp_number(std::string_view lexeme) {
-    std::int64_t value = 0;
+PpValue ExpressionEvaluator::parse_pp_number(std::string_view lexeme) {
+    std::uint64_t value = 0;
     std::size_t i = 0;
     int base = 10;
 
@@ -520,35 +595,47 @@ std::int64_t ExpressionEvaluator::parse_pp_number(std::string_view lexeme) {
         else if (c >= 'a' && c <= 'f') digit = 10 + (c - 'a');
         else if (c >= 'A' && c <= 'F') digit = 10 + (c - 'A');
         if (digit < 0 || digit >= base) break;  // suffix or end of digits
-        value = value * base + digit;
+        value = value * static_cast<std::uint64_t>(base)
+                + static_cast<std::uint64_t>(digit);
     }
-    return value;
+    // [cpp.cond]/4: a `u`/`U` suffix, OR a magnitude that doesn't fit in
+    // intmax_t (int64), makes the literal unsigned.
+    bool has_u = false;
+    for (std::size_t k = i; k < lexeme.size(); ++k) {
+        if (lexeme[k] == 'u' || lexeme[k] == 'U') has_u = true;
+    }
+    const bool is_unsigned =
+        has_u || value > static_cast<std::uint64_t>(INT64_MAX);
+    return PpValue{static_cast<std::int64_t>(value), is_unsigned};
 }
 
-std::int64_t ExpressionEvaluator::parse_character_literal(std::string_view lexeme) {
+PpValue ExpressionEvaluator::parse_character_literal(std::string_view lexeme) {
     std::size_t i = 0;
     while (i < lexeme.size() && lexeme[i] != '\'') ++i;
     if (i < lexeme.size()) ++i;
-    if (i >= lexeme.size()) return 0;
+    if (i >= lexeme.size()) return PpValue{0, false};
 
+    std::int64_t r;
     const char c = lexeme[i];
     if (c == '\\' && i + 1 < lexeme.size()) {
         const char next = lexeme[i + 1];
         switch (next) {
-            case 'n': return 10;
-            case 't': return 9;
-            case 'r': return 13;
-            case '\\': return 92;
-            case '\'': return 39;
-            case '"': return 34;
-            case '0': return 0;
-            case 'a': return 7;
-            case 'b': return 8;
-            case 'f': return 12;
-            case 'v': return 11;
-            case '?': return 63;
-            default:  return static_cast<unsigned char>(next);
+            case 'n': r = 10; break;
+            case 't': r = 9; break;
+            case 'r': r = 13; break;
+            case '\\': r = 92; break;
+            case '\'': r = 39; break;
+            case '"': r = 34; break;
+            case '0': r = 0; break;
+            case 'a': r = 7; break;
+            case 'b': r = 8; break;
+            case 'f': r = 12; break;
+            case 'v': r = 11; break;
+            case '?': r = 63; break;
+            default:  r = static_cast<unsigned char>(next); break;
         }
+    } else {
+        r = static_cast<unsigned char>(c);
     }
-    return static_cast<unsigned char>(c);
+    return PpValue{r, false};   // character literals have type int
 }
