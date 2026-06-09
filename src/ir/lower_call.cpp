@@ -520,6 +520,37 @@ IrNodePtr Lowerer::lower_delete_expr(const Node& n) {
 
 IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "call-expr missing parts");
+    // CB-214: `static_cast<D&&>(name)(args)` — the rvalue-D
+    // overload of `range_adaptor_closure`'s friend `operator|`
+    // produces this shape during substitution. The named-cast
+    // only adjusts value category; the entity being called is
+    // the inner NameRef. Lower this as `name(args)` so the
+    // existing callable-object dispatch on a class-typed
+    // Variable's `operator()` reaches it. Restricted to
+    // NameRef-wrapped casts so unrelated cast-of-prvalue shapes
+    // (`static_cast<F>(make_fn())(x)`) keep their existing
+    // prvalue-callable handling below. Copy the outer NamedCast's
+    // `resolved_decl` (the picker pinned operator() here) onto
+    // the synthesised NameRef so `resolve_call_target_free`'s
+    // `fn_ast_to_ir_` lookup hits the materialised method
+    // instead of the original closure ParamDecl.
+    if (n.children[0]
+        && n.children[0]->kind == NodeKind::NamedCast
+        && n.children[0]->children.size() >= 2
+        && n.children[0]->children[1]
+        && n.children[0]->children[1]->kind == NodeKind::NameRef) {
+        auto synth = std::make_unique<Node>();
+        synth->kind = NodeKind::CallExpr;
+        synth->start_loc = n.start_loc;
+        synth->end_loc = n.end_loc;
+        NodePtr synth_callee = deep_copy(*n.children[0]->children[1]);
+        if (n.children[0]->resolved_decl) {
+            synth_callee->resolved_decl = n.children[0]->resolved_decl;
+        }
+        synth->children.push_back(std::move(synth_callee));
+        synth->children.push_back(deep_copy(*n.children[1]));
+        return lower_call_expr(*synth);
+    }
     const Node& callee = *n.children[0];
 
     // C-style cast parsed as a call: `(T)(arg)` and `(T)(a - b)` etc.

@@ -21,7 +21,11 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** (none — CB-213 closed 2026-06-08).
+**Currently open:** CB-214 step 2 — lambda-callable on a
+class field inside iterator `operator*` body. See CB-214
+entry below; the pipe-form size path landed but full
+iteration through `v | views::transform(lambda)` still falls
+into a Placeholder on `*it`.
 
 CB-209 (transform_view's
 `iterator_t<conditional_t<…>>` inside an outer-instance class
@@ -132,6 +136,65 @@ raw-pointer-into-AST caches that survive fold rewrites
 classes). Treat CB-213 as the precedent and extend if ASan
 surfaces further UAFs in those caches.
 
+**CB-214** *(`v | views::transform(lambda)` pipe form: the
+friend `operator|`'s body produces a
+`static_cast<D&&>(closure)(static_cast<R&&>(r))` call shape
+during substitution; the NamedCast callee blocked both the
+semantic picker's callable-object dispatch and the IR
+lowerer's call-target resolution, so the closure's templated
+`operator()<R>` never instantiated for the call-site range
+type and pipe form left `auto tv` as a `?`-typed
+placeholder)*. Filed 2026-06-09. **Step 1 resolved
+2026-06-09**:
+
+- [`src/semantics/overload.cpp`](../../src/semantics/overload.cpp)
+  — `callee_path` peels `NamedCast(Type, NameRef)` callees so
+  the semantic picker reaches its callable-object dispatch
+  with the inner Variable. CB-135's outer-class-instance
+  search then finds the closure's class instance in the
+  registry and `materialise_pick_with_outer` materialises
+  the substituted `operator()<vector<int>>`.
+- [`src/ir/lower_call.cpp`](../../src/ir/lower_call.cpp) —
+  `lower_call_expr` peels the same shape at IR-lowering
+  time, copying the outer NamedCast's `resolved_decl` (the
+  picker's pinned operator() Function) onto the synthesised
+  NameRef callee so `resolve_call_target_free`'s
+  `fn_ast_to_ir_` lookup hits the materialised method
+  instead of the original closure ParamDecl. Restricted to
+  NameRef-wrapped casts so unrelated cast-of-prvalue shapes
+  (`static_cast<F>(make_fn())(x)`) keep their existing
+  prvalue-callable handling.
+
+Goldens covering step 1:
+- [`tests/std/ranges/transform_closure_operator_call.in`](../../tests/std/ranges/transform_closure_operator_call.in)
+  — direct closure invocation `closure(v)` materialises the
+  substituted `__transform_closure<F>::operator()<vector<int>>`
+  and constructs a well-typed `transform_view`.
+- [`tests/std/ranges/transform_pipe_size.in`](../../tests/std/ranges/transform_pipe_size.in)
+  — full pipe form `v | views::transform(lambda)` with
+  `tv.size()` exercising the friend-`operator|` →
+  callable-object dispatch path end-to-end up to the view
+  type's size CPO.
+
+**Step 2 open**: iteration through the resulting view (`*it`
+on `transform_view::iterator_impl<false>::operator*`'s body)
+still produces a Placeholder. The body is
+`return parent_->fun_(*current_);` — a callable-object
+dispatch where the callable is a class field (`fun_`)
+reached through a `MemberAccess` chain. `resolve_member_call`
+routes member-access callees to method lookup but doesn't
+fall through to treat a non-function class-typed field as a
+callable-object dispatch site; the picker therefore doesn't
+materialise `__lambda::operator()(int)` for the call site.
+This is mechanically the same pattern as the `closure(...)`
+step 1 fix but on the `MemberAccess`-callee branch instead of
+the bare-`NameRef` callee branch. A focused fix likely lives
+in `resolve_member_call` (peel through a Field's type to its
+class scope and dispatch on `operator()`) plus a matching
+IR-side dispatch for `(Call operator() (&Field) (...))`. Not
+yet attempted in earnest — the closure side took the session
+budget.
+
 **CB-212** *(alias-template TemplateIds in a friend operator|'s
 return type don't reduce post-substitute; pipe form produces
 a duplicate `ref_view<remove_cvref_t<vector<int>>>` instance
@@ -174,10 +237,10 @@ construct path produces `ref_view<std::vector<int, allocator
 construction `std::ranges::ref_view<std::vector<int>> rv(v);
 rv.size()` is the working baseline.
 
-**Status as of 2026-06-08:** infrastructure landed (Phases 1
-and 2), user-visible fix (Phase 3) reverted as non-
-deterministic. Phase 4 (CPO-primary-body lowering) not yet
-attempted in earnest.
+**Status as of 2026-06-08:** all four phases landed; CB-212
+fully closed. Phases 1-3 detail below; Phase 4 (mapping-VALUES
+reduction before substitute) followed the same day and is the
+last entry in this CB.
 
 **Phase 1 — null-safety in tree walkers.** Landed.
 [`src/parser/ast.cpp`](../../src/parser/ast.cpp) +
@@ -400,16 +463,14 @@ and explicit-closure construction. Static-asserts on
 placeholder that `BinaryOp BitOr` produces when `operator|`
 fails to dispatch.
 
-Remaining: runtime iteration over the resulting views
-(`rv.size()`, `rv.begin()`, deref) still hits backend
-placeholders for some shapes — separate work, not a
-compiler-resolution blocker. The full
-`v | views::transform(lambda)` chain also needs the
-templated `operator()` of the closure to instantiate for the
-specific call-site range type; the closure object itself
-resolves but its `operator()(R&&)` body's substituted call
-to `transform_view<…>(…)` doesn't lower for the
-function-parameter receiver shape.
+Remaining at the time of this entry was runtime iteration
+over the resulting views (`rv.size()`, `rv.begin()`, deref) —
+CB-212 closed the `views::all` path 2026-06-08
+([`tests/std/ranges/pipe_size_then_iterate.in`](../../tests/std/ranges/pipe_size_then_iterate.in)
+exercises full `size()` + iteration end-to-end). The
+`views::transform(lambda)` chain still needs the templated
+`operator()` of the closure to instantiate for the specific
+call-site range type — separate work, no CB filed yet.
 
 **CB-210** *(callable-object dispatch went inert when a variable's
 type was deduced by `auto` from a function return whose return type
@@ -935,18 +996,14 @@ survived into IR. Two parser/resolver fixes:
   normal way.
 
 **(c) `ranges::begin(base_) + arith` in a class in `std::ranges`
-yields a degenerate iterator.** Currently open. Returning the
-result of `ranges::begin(base_) + N` (directly or through an `auto`
-local) from a member function of a class in `std` / `std::ranges`
-produces an iterator value whose subsequent `++` / `*` hit the
-cps-interp's null-pointer-deref path. The exact same body works
-in any other namespace, and the same arithmetic on `base_.begin()
-+ N` (member call instead of CPO) also works. Likely the
-return-value materialisation when the rvalue comes from a CPO
-call composed with arithmetic loses a slot pointer. Workaround in
-`std/ranges`: drop_view iteration is currently CB-listed in the
-test (`take_drop_view.in` exercises size only). Repro:
-`/tmp/dv_iter28.cpp`.
+yields a degenerate iterator.** **Resolved 2026-06-05** — see
+the full CB-202(c) writeup higher up in this file. Was: returning
+the result of `ranges::begin(base_) + N` from a member function
+of a class in `std::ranges` produced an iterator value whose
+subsequent `++` / `*` hit cps-interp's null-pointer-deref. Root
+cause was `infer_type`'s `BinaryOp` branch not peeling using-
+alias chains on its operand types before classifying them. Fix
+in [`src/semantics/deduce.cpp`](../../src/semantics/deduce.cpp).
 
 **CB-201** *(default-filled args lose their mark across deep_copy)*
 **Resolved 2026-06-02** across three files:

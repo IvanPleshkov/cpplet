@@ -232,6 +232,18 @@ bool spell_tid_canonical(const Node& n, std::string& out) {
 }
 
 std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
+    // CB-214: `static_cast<T&&>(x)(args)` — a named-cast wrapping a
+    // variable/name. The cast adjusts value category for the callable-
+    // object semantics (forwards an xvalue) but the entity being
+    // called is the inner name. Peel the NamedCast so the callable-
+    // object dispatch downstream can find the variable's class type
+    // and its `operator()`. Source: `range_adaptor_closure`'s
+    // rvalue-D friend `operator|`'s body
+    // `static_cast<D&&>(closure)(static_cast<R&&>(r))`.
+    if (callee.kind == NodeKind::NamedCast
+        && callee.children.size() >= 2 && callee.children[1]) {
+        return callee_path(*callee.children[1], st);
+    }
     if (callee.kind == NodeKind::NameRef) {
         return {callee.text};
     }
