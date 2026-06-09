@@ -21,12 +21,15 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** none in this tracker — CB-214 steps 1
-and 2 closed. Full `v | views::transform(lambda)` runtime
-iteration still hits a "outer-class-args threading for
-nested class template instances" gap (CB-205 / CB-209
-family) — see Step 3 in the CB-214 entry; the followup
-deserves its own CB once isolated.
+**Currently open:** none in this tracker — CB-214 steps 1,
+2, and 3 all closed 2026-06-09. Full
+`v | views::transform(lambda)` end-to-end iteration's
+remaining gap is a runtime-side issue in cps-interp's
+handling of the iterator's `parent_` binding when
+`begin()`'s `iterator_impl(*this, …)` route binds the
+`Parent&` ctor param through a `(UnaryOp AddrOf (UnaryOp
+Deref (LValueToRValue this)))` indirection — separate
+from CB-214's substitution plumbing.
 
 CB-209 (transform_view's
 `iterator_t<conditional_t<…>>` inside an outer-instance class
@@ -198,37 +201,55 @@ The semantic + IR layers now lower
 cleanly: `(Call operator() (&FieldAccess fun_) (LValueToRValue *current_))`,
 pinning `__lambda::operator()(int)` as the target.
 
-**Step 3 open**: runtime iteration over the resulting view
-hits a deeper substitution gap not specific to CB-214 — the
-iterator constructor's `Parent& parent` param has type
-`Reference ?` at IR time because
-`using Parent = conditional_t<Const, const transform_view,
-transform_view>` doesn't substitute the OUTER class
-template's args when materialising `iterator_impl<false>`.
-Minimal repro:
+**Step 3 resolved 2026-06-09** across two coordinated
+pieces:
 
-```cpp
-template<class V, class F>
-struct Outer {
-    template<bool Const>
-    struct Inner {
-        using Parent = std::conditional_t<Const, const Outer, Outer>;
-        Parent* p_;
-        constexpr Inner(Parent& p) : p_(&p) {}
-    };
-};
-Outer<int, Lam>::Inner<false> in(o);  // ctor param `p` ends up `Reference ?`
-```
+- [`src/semantics/instantiate.cpp`](../../src/semantics/instantiate.cpp)
+  — `Request` gained an `outer_use_site` field that captures
+  the outer TID when the inner TID is reached through
+  `TemplateId(QualifiedName(OuterTID, NameRef Inner),
+  InnerArgs)`. The queue loop in `instantiate_all` resolves
+  `outer_use_site` to the materialised outer Instance and:
+  (a) swaps in that instance's LOCAL inner template (whose
+  body already has V, F substituted from the outer's prior
+  materialisation) in place of the global primary, so
+  references to the outer's injected class name (`Outer`,
+  `transform_view`) inside the inner's typedefs resolve to
+  the concrete instance; (b) passes the outer instance as
+  `outer_class_inst` to `materialize_one` so its existing
+  outer-args augment branch binds V, F into the inner's
+  `effective_mapping`.
+- [`src/ir/lower_collect.cpp`](../../src/ir/lower_collect.cpp)
+  — `collect_one_constructor` anchors `current_scope_` at
+  the owning class scope before lowering ctor param types,
+  mirroring what `flatten_class_fields` does for fields and
+  `collect_one_function` does for non-ctor methods. Without
+  this, a substituted ctor's `Parent& parent` (where
+  `Parent` is a class-scope `using`-alias) lowered with
+  whatever stale `current_scope_` the caller left set —
+  typically the outer namespace — from which the alias
+  isn't reachable, and emitted `(Reference ?)`.
 
-The `Outer<int, Lam>::Inner<false>` instance is materialised
-under bare `Outer::Inner<false>` (the primary template's
-ast_node) without the outer args bound — same family as
-CB-205 / CB-209 (nested class template inside an outer
-class template, auto / member-template-ctor of outer-
-templated class). The CB-214 step 2 fix is independent and
-correct; the runtime gap is a separate "outer-class-args
-threading for nested class template instances" task that
-should be filed under its own CB once isolated.
+Goldens:
+- [`tests/std/ranges/nested_tmpl_outer_args.in`](../../tests/std/ranges/nested_tmpl_outer_args.in)
+  — the minimal repro: a nested class template inside an
+  outer class template uses a `using Parent = Outer;`
+  typedef and its ctor takes `Parent&`. Pre-fix this lowered
+  the ctor param as `(Reference ?)` and the runtime
+  null-dereffed on the first field access through `p_`.
+
+The full `v | views::transform(lambda)` end-to-end iteration
+chain is unblocked semantically and at IR-collect time — the
+iterator class's fields and ctor param types now resolve
+correctly. A runtime gap remains specifically on
+`tv.begin(); *it;` — separate from Step 3's substitution
+plumbing — and likely lives in the cps-interp side around
+how the iterator's `parent_` Pointer gets bound when the
+ctor's reference param itself was bound through a
+`(UnaryOp AddrOf (UnaryOp Deref (LValueToRValue (VarRef
+this))))` indirection from `begin()`'s
+`return iterator_impl(*this, ...)`. Filed as a separate
+follow-up; not blocked on CB-214 step 3.
 
 **CB-212** *(alias-template TemplateIds in a friend operator|'s
 return type don't reduce post-substitute; pipe form produces

@@ -1,0 +1,54 @@
+// CB-214 step 3 golden — nested class template inside an
+// outer class template, with the inner using a typedef that
+// references the outer's injected class name. Before
+// CB-214 step 3, `Outer<int, Lam>::Inner<false>`
+// materialised under the bare `Outer::Inner<false>` (the
+// primary template's nested-template ast_node) without the
+// outer args (V=int, F=Lam) propagated into the inner's
+// substitution, leaving inner typedefs that referenced
+// `Outer` unresolved.
+//
+// Three pieces moved together:
+//   1. `instantiate.cpp` — Request gained an
+//      `outer_use_site` field; `scan_for_requests` extracts
+//      the outer TID from `TemplateId(QualifiedName(OuterTID,
+//      NameRef Inner), InnerArgs)` and stamps the queued
+//      inner Request with it. The queue loop then resolves
+//      `outer_use_site` to the materialised outer instance
+//      and (a) routes through that instance's LOCAL inner
+//      template (whose body already has V, F substituted via
+//      the outer's prior materialisation), and (b) passes
+//      `outer_class_inst` to `materialize_one` so its
+//      existing outer-args augment branch binds V, F into
+//      the inner's effective_mapping.
+//   2. `lower_collect.cpp` — `collect_one_constructor`
+//      anchors `current_scope_` at the owning class scope
+//      before lowering ctor param types, mirroring what
+//      `flatten_class_fields` already does for fields and
+//      `collect_one_function` does for free / non-ctor
+//      methods. Without this, a substituted ctor's `Parent&
+//      parent` (where `Parent` is a class-scope using-alias)
+//      lowered with stale `current_scope_` and emitted
+//      `(Reference ?)`.
+
+template<class V, class F>
+struct Outer {
+    V v_;
+    template<bool Const>
+    struct Inner {
+        using Parent = Outer;
+        Parent* p_;
+        constexpr Inner(Parent& p) : p_(&p) {}
+        V get() const { return p_->v_; }
+    };
+};
+
+struct Lam {};
+
+int main() {
+    Outer<int, Lam> o;
+    o.v_ = 42;
+    Outer<int, Lam>::Inner<false> in(o);
+    if (in.get() != 42) return 1;
+    return 0;
+}

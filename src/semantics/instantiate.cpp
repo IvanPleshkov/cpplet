@@ -661,6 +661,18 @@ struct Request {
     const Node* template_id;
     NodePtr owned_template_id;
     int depth;
+    // CB-214 step 3: when this TemplateId was reached through a
+    // `QualifiedName(OuterTID, InnerTID)` chain (`Outer<int,
+    // Lam>::Inner<false>`), record the outer TID's use site so
+    // the queue loop can find the materialised
+    // `Outer<int, Lam>` instance and pass it as
+    // `outer_class_inst` to `materialize_one`. Without this, the
+    // nested class template `Inner<false>` substitutes only its
+    // own params (`Const → false`) and leaves the outer params
+    // (`V`, `F`) dependent, producing `(Param p (Reference ?))`
+    // on the substituted ctor and breaking iteration through
+    // any view that wraps `iterator_impl<bool>`.
+    const Node* outer_use_site = nullptr;
 };
 
 void scan_for_requests(const Node& n,
@@ -779,7 +791,21 @@ void scan_for_requests(const Node& n,
             const bool cached_dep = has_dependent(*n.children[1]);
             const bool ok = !cached_dep || args_are_concrete(*n.children[1]);
             if (ok) {
-                queue.push_back(Request{it->second, &n, nullptr, depth});
+                // CB-214 step 3: extract outer use site when the
+                // TID is qualified by another TID (`Outer<int,
+                // Lam>::Inner<false>` parses as
+                // `TID(QN(TID, NameRef Inner), <false>)`).
+                const Node* outer_use_site = nullptr;
+                if (n.children.size() >= 1 && n.children[0]
+                    && n.children[0]->kind == NodeKind::QualifiedName
+                    && !n.children[0]->children.empty()
+                    && n.children[0]->children[0]
+                    && n.children[0]->children[0]->kind
+                        == NodeKind::TemplateId) {
+                    outer_use_site = n.children[0]->children[0].get();
+                }
+                queue.push_back(Request{it->second, &n, nullptr,
+                                         depth, outer_use_site});
             }
         } else if (alias_templates) {
             // Alias-template expansion. `bool_constant<false>` is
@@ -876,6 +902,14 @@ void scan_for_requests(const Node& n,
         }
         child_surrounding = &child_surrounding_storage;
     }
+    // CB-214 step 3: QualifiedName(OuterTID, InnerTID) — the nested
+    // class template `Inner` reached through `Outer<int, Lam>::
+    // Inner<false>`. The standard child walk queues both TIDs
+    // without context; we additionally walk the chain in pairs
+    // and, on the most recent pair-queue, look up Inner's
+    // request and stamp it with `outer_use_site = OuterTID` so
+    // the queue loop can find the materialised outer instance
+    // and propagate its args into the inner mapping.
     for (const auto& c : n.children) {
         scan_for_requests(*c, templates, depth, queue, st,
                            alias_templates, expanded_storage,
@@ -2949,10 +2983,73 @@ int instantiate_all(SymbolTable& st,
             continue;
         }
 
-        Instance* inst = materialize_one(*req.template_decl, mapping,
-                                          pack_mapping, st,
+        // CB-214 step 3: resolve `outer_use_site` to a registered
+        // outer class instance so `materialize_one` can thread
+        // the outer template's args (V, F) into the inner
+        // instance's substitution. Spell the outer use site as
+        // a canonical name and look it up in the registry; if
+        // the outer instance is materialised, prefer ITS LOCAL
+        // copy of the inner template (whose body already has
+        // V, F substituted from the outer materialisation) over
+        // the global primary. Without the local-template swap,
+        // the inner template's typedefs that reference the
+        // outer's injected class name (`using Parent =
+        // conditional_t<Const, const Outer, Outer>`) stay
+        // pinned at the unsubstituted primary's `Outer` and
+        // lower as `(Reference ?)`.
+        const Declaration* outer_class_inst = nullptr;
+        const Node* effective_template_decl = req.template_decl;
+        if (req.outer_use_site
+            && req.outer_use_site->kind == NodeKind::TemplateId) {
+            std::string outer_canon;
+            canonical::spell(*req.outer_use_site, outer_canon);
+            if (!outer_canon.empty()) {
+                if (const Instance* o = registry.find(outer_canon)) {
+                    if (o->decl && o->decl->is_specialization) {
+                        outer_class_inst = o->decl;
+                    }
+                    // Local-template swap: find the inner template
+                    // matching `nm` inside `o->tree`'s class body
+                    // and use its TemplateDecl instead of the
+                    // global primary's.
+                    if (o->tree) {
+                        const std::string_view nm =
+                            template_name_of(*req.template_id);
+                        std::unordered_map<std::string_view, const Node*>
+                            local_templates;
+                        collect_templates(*o->tree, local_templates);
+                        auto it = local_templates.find(nm);
+                        if (it != local_templates.end()) {
+                            effective_template_decl = it->second;
+                        }
+                    }
+                }
+            }
+        }
+        SubstitutionMap effective_mapping_seed;
+        SubstitutionPackMap effective_pack_seed;
+        if (effective_template_decl != req.template_decl) {
+            // Rebuild mapping against the local template (its
+            // params are the inner's only, V/F come via the
+            // outer-augment branch in materialize_one).
+            if (!build_mapping(*effective_template_decl,
+                                *req.template_id,
+                                effective_mapping_seed,
+                                effective_pack_seed, st)) {
+                effective_template_decl = req.template_decl;
+                effective_mapping_seed = std::move(mapping);
+                effective_pack_seed = std::move(pack_mapping);
+            }
+        } else {
+            effective_mapping_seed = std::move(mapping);
+            effective_pack_seed = std::move(pack_mapping);
+        }
+        Instance* inst = materialize_one(*effective_template_decl,
+                                          effective_mapping_seed,
+                                          effective_pack_seed, st,
                                           registry, diagnostics,
-                                          req.depth, max_depth);
+                                          req.depth, max_depth,
+                                          outer_class_inst);
         if (!inst) continue;
         ++created;
         if (inst->pruned) continue;

@@ -994,6 +994,25 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
     this_var->ast_back = &ctor_ast;
     fn->params.push_back(std::move(this_var));
 
+    // CB-214 step 3: anchor `current_scope_` at the owning
+    // class scope before lowering param types, the same way
+    // `collect_one_function` does (~line 861). Without this,
+    // a param shape like `Parent& parent` where `Parent` is
+    // a class-scope `using`-alias lowers with current_scope_
+    // pointing at whatever the caller left set — typically the
+    // outer namespace scope, from which the alias isn't
+    // reachable. Field lowering already anchors at the class
+    // (`flatten_class_fields` ~line 204); ctor params went
+    // through stale `current_scope_` and produced
+    // `(Reference ?)` for `Parent& parent` after CB-214 step 3
+    // wired the substituted body's typedef target to a
+    // concrete TID.
+    Scope* saved_ctor_scope = current_scope_;
+    if (owning && owning->ast_back) {
+        if (Scope* cs = st_.scope_for(owning->ast_back)) {
+            current_scope_ = cs;
+        }
+    }
     // Source params.
     for (const auto& pd : params_n.children) {
         if (!pd || pd->kind != NodeKind::ParamDecl) continue;
@@ -1008,6 +1027,7 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
         }
         fn->params.push_back(std::move(pv));
     }
+    current_scope_ = saved_ctor_scope;
 
     // Synthesize the `__most_derived` local — used by the
     // prologue's virtual-base-init guard. Only ctors of classes
