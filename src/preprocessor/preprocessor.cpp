@@ -1,6 +1,7 @@
 #include "preprocessor/preprocessor.h"
 
 #include "lexer/lexer.h"
+#include "lexer/preprocessing_token_lexer.h"
 #include "preprocessor/expression_evaluator.h"
 
 #include <algorithm>
@@ -1213,6 +1214,11 @@ PreprocessingToken Preprocessor::paste(const PreprocessingToken& left,
         token.kind = PreprocessingTokenKind::Identifier;
     } else if (first >= '0' && first <= '9') {
         token.kind = PreprocessingTokenKind::PreprocessingNumber;
+    } else if (spells_punctuator(stored)) {
+        // `+` ## `=` → `+=`, `>` ## `>` → `>>`, … — a paste whose
+        // combined spelling is a valid operator forms that single
+        // punctuator token ([cpp.concat]), not Invalid.
+        token.kind = PreprocessingTokenKind::Punctuator;
     } else {
         // Pasted result doesn't form a recognised primary token kind.
         token.kind = PreprocessingTokenKind::Invalid;

@@ -86,3 +86,9 @@ private:
     bool expecting_directive_name_ = false;
     bool in_header_name_context_ = false;
 };
+
+// True when `lexeme`, in its entirety, spells a valid C++ punctuator
+// token. Used by the preprocessor's `##` paste so a pasted operator
+// (`+` ## `=` → `+=`, `>` ## `>` → `>>`) is recognised as a Punctuator
+// rather than marked Invalid.
+bool spells_punctuator(std::string_view lexeme);
