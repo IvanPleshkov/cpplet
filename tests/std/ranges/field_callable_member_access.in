@@ -1,0 +1,43 @@
+// CB-214 step 2 golden — field-as-callable through a
+// MemberAccess callee. The pattern is
+// `parent_->fun_(*current_)` where `fun_` is a class-typed
+// field of `parent_` whose class has `operator()`. Source:
+// `transform_view::iterator_impl<false>::operator*`'s body.
+//
+// Before CB-214 step 2, `resolve_member_call` aborted with
+// "member not found" because the lookup returned a Variable
+// (the Field) rather than a Function. The picker therefore
+// didn't materialise `__lambda::operator()(int)` and IR
+// lowering emitted "member-call on non-class type"
+// Placeholders. Step 2 adds a field-as-callable branch:
+// peel the Field's type slot to its class scope and
+// surface `operator()` candidates to the picker.
+//
+// Standalone repro (not the transform_view shape — the
+// view's iterator constructor hits a separate outer-class-
+// args threading gap, tracked as CB-214 step 3): a simple
+// class with a callable-class field, accessed via a member
+// pointer chain.
+
+struct Doubler {
+    int operator()(int x) const { return x * 2; }
+};
+
+struct Holder {
+    Doubler d_;
+};
+
+struct Container {
+    Holder* h_;
+    int call_via_holder(int x) const { return h_->d_(x); }
+};
+
+int main() {
+    Doubler dbl;
+    Holder h{dbl};
+    Container c{&h};
+
+    if (c.call_via_holder(7) != 14) return 1;
+    if (c.call_via_holder(0) != 0) return 2;
+    return 0;
+}

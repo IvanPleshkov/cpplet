@@ -21,11 +21,12 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** CB-214 step 2 — lambda-callable on a
-class field inside iterator `operator*` body. See CB-214
-entry below; the pipe-form size path landed but full
-iteration through `v | views::transform(lambda)` still falls
-into a Placeholder on `*it`.
+**Currently open:** none in this tracker — CB-214 steps 1
+and 2 closed. Full `v | views::transform(lambda)` runtime
+iteration still hits a "outer-class-args threading for
+nested class template instances" gap (CB-205 / CB-209
+family) — see Step 3 in the CB-214 entry; the followup
+deserves its own CB once isolated.
 
 CB-209 (transform_view's
 `iterator_t<conditional_t<…>>` inside an outer-instance class
@@ -176,24 +177,58 @@ Goldens covering step 1:
   callable-object dispatch path end-to-end up to the view
   type's size CPO.
 
-**Step 2 open**: iteration through the resulting view (`*it`
-on `transform_view::iterator_impl<false>::operator*`'s body)
-still produces a Placeholder. The body is
-`return parent_->fun_(*current_);` — a callable-object
-dispatch where the callable is a class field (`fun_`)
-reached through a `MemberAccess` chain. `resolve_member_call`
-routes member-access callees to method lookup but doesn't
-fall through to treat a non-function class-typed field as a
-callable-object dispatch site; the picker therefore doesn't
-materialise `__lambda::operator()(int)` for the call site.
-This is mechanically the same pattern as the `closure(...)`
-step 1 fix but on the `MemberAccess`-callee branch instead of
-the bare-`NameRef` callee branch. A focused fix likely lives
-in `resolve_member_call` (peel through a Field's type to its
-class scope and dispatch on `operator()`) plus a matching
-IR-side dispatch for `(Call operator() (&Field) (...))`. Not
-yet attempted in earnest — the closure side took the session
-budget.
+**Step 2 resolved 2026-06-09**:
+
+- [`src/semantics/overload.cpp`](../../src/semantics/overload.cpp)
+  — `resolve_member_call` falls through to a field-as-callable
+  branch when the member-lookup found a `DeclKind::Variable`
+  (a Field) but no `DeclKind::Function`. Mirrors the bare-
+  `NameRef` callable-object dispatch in `resolve_callee`
+  (~line 2841): peel the Field's type slot to the class
+  TID/NameRef, look up its class scope, surface
+  `operator()` candidates, and run the picker. The IR layer
+  already had the matching MemberAccess-callee field branch
+  in `lower_call.cpp:2212-2251`; the semantic gap was the
+  only missing piece. Source shape:
+  `parent_->fun_(*current_)` in every range-adaptor view's
+  iterator dereference.
+
+The semantic + IR layers now lower
+`transform_view::iterator_impl<false>::operator*`'s body
+cleanly: `(Call operator() (&FieldAccess fun_) (LValueToRValue *current_))`,
+pinning `__lambda::operator()(int)` as the target.
+
+**Step 3 open**: runtime iteration over the resulting view
+hits a deeper substitution gap not specific to CB-214 — the
+iterator constructor's `Parent& parent` param has type
+`Reference ?` at IR time because
+`using Parent = conditional_t<Const, const transform_view,
+transform_view>` doesn't substitute the OUTER class
+template's args when materialising `iterator_impl<false>`.
+Minimal repro:
+
+```cpp
+template<class V, class F>
+struct Outer {
+    template<bool Const>
+    struct Inner {
+        using Parent = std::conditional_t<Const, const Outer, Outer>;
+        Parent* p_;
+        constexpr Inner(Parent& p) : p_(&p) {}
+    };
+};
+Outer<int, Lam>::Inner<false> in(o);  // ctor param `p` ends up `Reference ?`
+```
+
+The `Outer<int, Lam>::Inner<false>` instance is materialised
+under bare `Outer::Inner<false>` (the primary template's
+ast_node) without the outer args bound — same family as
+CB-205 / CB-209 (nested class template inside an outer
+class template, auto / member-template-ctor of outer-
+templated class). The CB-214 step 2 fix is independent and
+correct; the runtime gap is a separate "outer-class-args
+threading for nested class template instances" task that
+should be filed under its own CB once isolated.
 
 **CB-212** *(alias-template TemplateIds in a friend operator|'s
 return type don't reduce post-substitute; pipe form produces

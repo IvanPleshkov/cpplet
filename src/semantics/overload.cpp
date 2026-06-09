@@ -3583,7 +3583,110 @@ void resolve_member_call(SymbolTable& st,
         }
         member_fns.push_back(d);
     }
+    // CB-214 step 2: field-as-callable. `parent_->fun_(arg)` where
+    // `fun_` is a class-typed Field on the receiver (the lambda
+    // stored inside `transform_view`). When the lookup found a
+    // Variable (Field) but no Function, re-target the call through
+    // that Variable's class type's `operator()`. Mirrors the
+    // callable-object dispatch in `resolve_callee` (lines ~2841)
+    // but on the MemberAccess-callee path. Source: every range-
+    // adaptor view's iterator dereference shape.
+    bool went_field_callable_object = false;
+    if (member_fns.empty() && !is_dtor_call) {
+        for (const Declaration* d : *hit) {
+            if (d->kind != DeclKind::Variable) continue;
+            // Peel the Field's type slot to the class TID/NameRef.
+            const Node* t = nullptr;
+            if (d->synthesized_type) t = d->synthesized_type.get();
+            else if (d->ast_node
+                     && (d->ast_node->kind == NodeKind::FieldDecl
+                          || d->ast_node->kind == NodeKind::VarDecl)
+                     && !d->ast_node->children.empty()) {
+                t = d->ast_node->children[0].get();
+            }
+            while (t && (t->kind == NodeKind::ReferenceType
+                          || t->kind == NodeKind::QualifiedType)
+                   && !t->children.empty()) {
+                t = t->children[0].get();
+            }
+            if (!t) continue;
+            // Lookup path from the type slot.
+            std::vector<std::string_view> tpath;
+            const Node* head_for_pin = nullptr;
+            if (t->kind == NodeKind::NameRef) {
+                tpath.push_back(t->text);
+                head_for_pin = t;
+            } else if (t->kind == NodeKind::TemplateId
+                       && !t->children.empty() && t->children[0]) {
+                head_for_pin = t->children[0].get();
+                if (head_for_pin->kind == NodeKind::QualifiedName
+                    && !head_for_pin->children.empty()
+                    && head_for_pin->children.back()) {
+                    head_for_pin = head_for_pin->children.back().get();
+                }
+                if (head_for_pin->kind == NodeKind::NameRef) {
+                    tpath.push_back(head_for_pin->text);
+                }
+            } else if (t->kind == NodeKind::QualifiedName) {
+                for (const auto& c : t->children) {
+                    if (c && c->kind == NodeKind::NameRef) {
+                        tpath.push_back(c->text);
+                    }
+                }
+                if (!t->children.empty() && t->children.back()) {
+                    head_for_pin = t->children.back().get();
+                }
+            }
+            const Declaration* pinned_type = nullptr;
+            if (head_for_pin
+                && head_for_pin->resolved_decl
+                && head_for_pin->resolved_decl->kind == DeclKind::Type
+                && head_for_pin->resolved_decl->introduced_scope) {
+                pinned_type = head_for_pin->resolved_decl;
+            }
+            if (tpath.empty() && !pinned_type) continue;
+            LookupRequest tr;
+            tr.path = tpath;
+            tr.from_scope = (d->owning_scope ? d->owning_scope : scope);
+            tr.kind = LookupKind::Ordinary;
+            LookupResult tres = pinned_type ? LookupResult{}
+                                            : lookup(st, tr);
+            if (pinned_type) {
+                tres.candidates.push_back(
+                    const_cast<Declaration*>(pinned_type));
+            }
+            const Declaration* fcls = nullptr;
+            for (const Declaration* cand : tres.candidates) {
+                if (cand->kind == DeclKind::Type
+                    && cand->introduced_scope) {
+                    fcls = cand;
+                    break;
+                }
+            }
+            if (!fcls) continue;
+            const Scope* fcls_scope = fcls->introduced_scope;
+            if (fcls_scope->kind != ScopeKind::Class) {
+                for (Scope* child : fcls_scope->children) {
+                    if (child && child->kind == ScopeKind::Class) {
+                        fcls_scope = child;
+                        break;
+                    }
+                }
+            }
+            const auto* op_hit = fcls_scope->find_direct(
+                std::string_view("operator()"));
+            if (!op_hit) continue;
+            for (Declaration* op : *op_hit) {
+                if (op->kind == DeclKind::Function) member_fns.push_back(op);
+            }
+            if (!member_fns.empty()) {
+                went_field_callable_object = true;
+                break;
+            }
+        }
+    }
     if (member_fns.empty()) return;
+    (void)went_field_callable_object;
 
     std::vector<const Node*> args_v;
     if (args.kind == NodeKind::ArgList) {
