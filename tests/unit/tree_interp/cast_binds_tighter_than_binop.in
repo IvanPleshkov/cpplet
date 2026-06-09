@@ -1,0 +1,24 @@
+// A C-style cast's operand is a cast-expression, so the cast binds
+// tighter than any binary operator: `(T)x OP y` is `((T)x) OP y`,
+// NOT `(T)(x OP y)`. Regression for the parser precedence bug where
+// `(long)(unsigned)v - n` mis-parsed as `(long)((unsigned)v - n)`,
+// dropping the `(long)` Convert on the left operand and running the
+// subtraction in the (unsigned) operand type.
+int main() {
+    unsigned v = 5;
+
+    // ((long)(unsigned)v) - 10 == -5.  The mis-parse
+    // (long)((unsigned)(v - 10)) would give 4294967291.
+    long d = (long)(unsigned)v - 10;
+    if (d != -5) return 1;
+
+    // Cast still binds tighter than * and +: ((int)v)*4 + 1 == 21.
+    int e = (int)v * 4 + 1;
+    if (e != 21) return 2;
+
+    // Right-hand cast operand also stays scoped: 100 - (long)(unsigned)v == 95.
+    long r = 100 - (long)(unsigned)v;
+    if (r != 95) return 3;
+
+    return 0;
+}
