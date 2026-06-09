@@ -1,0 +1,23 @@
+// `E1 OP= E2` must evaluate E1 exactly once ([expr.ass]/7). The naive
+// `E1 = E1 OP E2` lowering re-ran E1, doubling its side effects — a
+// reference-returning call (or `a[i++]`) on the LHS fired twice.
+int calls = 0;
+int& bump(int* a) { ++calls; return a[0]; }
+
+int main() {
+    int a[1] = {5};
+    bump(a) += 10;              // LHS evaluated once
+    if (calls != 1) return 1;   // not 2
+    if (a[0] != 15) return 2;
+
+    // Ordinary compound-assigns still work end to end.
+    int x = 5;
+    x += 3; x *= 2; x -= 1;     // ((5+3)*2)-1 = 15
+    if (x != 15) return 3;
+
+    int b[3] = {1, 2, 3};
+    b[1] += 10;                 // 12
+    if (b[1] != 12) return 4;
+
+    return 0;
+}

@@ -464,22 +464,78 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         default: break;
     }
     if (is_compound) {
+        // `E1 OP= E2` evaluates E1 exactly once ([expr.ass]/7) — NOT the
+        // naive `E1 = E1 OP E2`, which re-runs E1 and so doubles any
+        // side effect in it (`f() += x` with `f` returning a reference,
+        // `a[i++] += x`, …). Lower E1 once to an lvalue, materialise its
+        // ADDRESS in a hidden pointer temp, then read-modify-write
+        // through `*__ca` so the lvalue computation happens a single time.
         auto lhs_lv = lower_expr(*n.children[0]);
-        auto lhs_rv = lower_expr(*n.children[0]);
         auto rhs    = to_rvalue(lower_expr(*n.children[1]));
-        if (!lhs_lv || !lhs_rv || !rhs) {
+        if (!lhs_lv || !lhs_lv->type || !rhs) {
             return placeholder(n, "compound-assign: child didn't lower");
         }
-        auto op = make_node(IrKind::BinaryOp, n);
-        op->bin_op = compound_op;
-        op->type = lhs_lv->type;
-        op->children.push_back(to_rvalue(std::move(lhs_rv)));
-        op->children.push_back(std::move(rhs));
-        auto assign = make_node(IrKind::Assign, n);
-        assign->type = lhs_lv->type;
-        assign->children.push_back(std::move(lhs_lv));
-        assign->children.push_back(std::move(op));
-        return assign;
+        const TypePtr elem_t = lhs_lv->type;
+
+        auto ptr_var_owned = std::make_unique<Variable>();
+        std::string tmp_nm = "__ca_";
+        tmp_nm.append(std::to_string(temp_counter_++));
+        ptr_var_owned->name = st_.intern(tmp_nm);
+        ptr_var_owned->type = module_->types.pointer_to(elem_t);
+        ptr_var_owned->start_loc = n.start_loc;
+        Variable* ptr_var = ptr_var_owned.get();
+        current_fn_->locals.push_back(std::move(ptr_var_owned));
+
+        auto ptr_ref = [&]() {
+            auto vr = make_node(IrKind::VarRef, n);
+            vr->var_ref = ptr_var;
+            vr->type = ptr_var->type;
+            return vr;
+        };
+        auto deref = [&]() {                 // `*__ca` — an lvalue of elem_t
+            auto d = make_node(IrKind::UnaryOp, n);
+            d->un_op = UnOp::Deref;
+            d->type = elem_t;
+            d->children.push_back(ptr_ref());
+            return d;
+        };
+
+        auto eb = make_node(IrKind::ExprBlock, n);
+        eb->type = elem_t;
+        // `T* __ca;`
+        {
+            auto vd = make_node(IrKind::VarDecl, n);
+            vd->var_ref = ptr_var;
+            eb->children.push_back(std::move(vd));
+        }
+        // `__ca = &E1;`  (E1 evaluated exactly once)
+        {
+            auto addr = make_node(IrKind::UnaryOp, n);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = ptr_var->type;
+            addr->children.push_back(std::move(lhs_lv));
+            auto set = make_node(IrKind::Assign, n);
+            set->type = ptr_var->type;
+            set->children.push_back(ptr_ref());
+            set->children.push_back(std::move(addr));
+            auto stmt = make_node(IrKind::ExprStmt, n);
+            stmt->children.push_back(std::move(set));
+            eb->children.push_back(std::move(stmt));
+        }
+        // `*__ca = (*__ca) OP rhs;`  (final expr — yields the new value)
+        {
+            auto op = make_node(IrKind::BinaryOp, n);
+            op->bin_op = compound_op;
+            op->type = elem_t;
+            op->children.push_back(to_rvalue(deref()));
+            op->children.push_back(std::move(rhs));
+            auto assign = make_node(IrKind::Assign, n);
+            assign->type = elem_t;
+            assign->children.push_back(deref());
+            assign->children.push_back(std::move(op));
+            eb->children.push_back(std::move(assign));
+        }
+        return eb;
     }
     // Built-in three-way comparison `<=>` on primitive operands.
     // The standard says `a <=> b` yields `std::strong_ordering`
