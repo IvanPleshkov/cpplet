@@ -635,6 +635,27 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
 
     for (std::size_t i = 1; i < req.path.size(); ++i) {
         const auto* hit = current->find_direct(req.path[i]);
+        // Qualified lookup into a class searches the base-class
+        // subobject lattice ([class.qual]/[class.member.lookup]):
+        // `Derived::name` finds members inherited from Base. The
+        // scope-step only consults the class's OWN scope via
+        // `find_direct`; on a miss, walk the (transitive) bases the
+        // same way the unqualified `walk_chain` path does. A name
+        // present in the derived's own scope hides the base's, so we
+        // only descend into bases when the own-scope lookup misses.
+        std::vector<Declaration*> base_hits;
+        if (!hit && current->kind == ScopeKind::Class
+            && current->owning_decl) {
+            std::unordered_set<const Declaration*> seen;
+            bool base_ambiguous = false;
+            collect_from_bases(current->owning_decl, req.path[i],
+                               base_hits, seen, base_ambiguous);
+            if (base_ambiguous) {
+                result.is_ambiguous = true;
+                return result;
+            }
+            if (!base_hits.empty()) hit = &base_hits;
+        }
         if (!hit) return {};
         if (i + 1 == req.path.size()) {
             for (const Declaration* d : *hit) result.candidates.push_back(d);
