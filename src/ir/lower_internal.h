@@ -951,22 +951,31 @@ private:
         return n;
     }
 
-    // Wrap `expr` in a `Convert` node when the target storage type
-    // (`target_t`) is a non-bool integral and the expression's
-    // payload is `Bool`. Mirrors [conv.prom]/6 — `bool` promotes to
-    // `int` with `false → 0`, `true → 1`. Without the wrap, the
-    // interp's `Assign` / `Return` would shove the bool payload into
-    // an int slot and subsequent reads would see 0 regardless of
-    // the source value (CB-37). Symmetric int → bool also runs
-    // through here so `bool b = 5;` lands as `true`.
+    // Wrap `expr` in a `Convert` node for an implicit conversion BETWEEN
+    // arithmetic categories (bool / integer / floating-point) when the
+    // expression's payload representation differs from the target slot's.
+    // The interp stores the payload verbatim, so without the Convert an
+    // implicit `int x = 7.9;` keeps a `double` payload in an int slot
+    // (which `to_int` flattens to 0), `double d = 3;` keeps an int, and
+    // `bool b = 5;` keeps an int (CB-37). Applied at the var-init,
+    // assignment and return conversion points.
+    //
+    // Same-category conversions (int->int width/sign, float->float) are
+    // left to the explicit-cast and store paths — the int64 / double
+    // payloads already round-trip there.
     IrNodePtr promote_integral_if_needed(TypePtr target_t, IrNodePtr expr, const Node& src) {
         if (!expr || !target_t || !expr->type) return expr;
-        const bool target_is_bool = target_t->kind == TypeKind::Bool;
-        const bool target_is_int = target_t->kind == TypeKind::Int;
-        const bool expr_is_bool = expr->type->kind == TypeKind::Bool;
-        const bool expr_is_int = expr->type->kind == TypeKind::Int;
-        if ((target_is_int && expr_is_bool)
-            || (target_is_bool && expr_is_int)) {
+        const bool target_is_bool  = target_t->kind == TypeKind::Bool;
+        const bool target_is_int   = target_t->kind == TypeKind::Int;
+        const bool target_is_float = target_t->kind == TypeKind::Float;
+        const bool expr_is_bool  = expr->type->kind == TypeKind::Bool;
+        const bool expr_is_int   = expr->type->kind == TypeKind::Int;
+        const bool expr_is_float = expr->type->kind == TypeKind::Float;
+        const bool cross =
+            (target_is_int   && (expr_is_bool || expr_is_float))
+            || (target_is_bool  && (expr_is_int  || expr_is_float))
+            || (target_is_float && (expr_is_int  || expr_is_bool));
+        if (cross) {
             auto cv = make_node(IrKind::Convert, src);
             cv->type = target_t;
             cv->children.push_back(std::move(expr));
