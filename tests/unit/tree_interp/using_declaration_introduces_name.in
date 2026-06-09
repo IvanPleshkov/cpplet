@@ -1,0 +1,21 @@
+// A using-declaration `using N::name;` introduces `name` into the
+// current scope as a synonym for the target ([namespace.udecl]), so a
+// later unqualified reference resolves to it. Regression: scope_builder
+// only handled `using namespace X;` and silently dropped the
+// using-declaration form, so the name never resolved.
+namespace N {
+    int f(int x) { return x + 1; }
+    int f(int a, int b) { return a + b; }   // whole overload set
+    struct S { int v; };
+}
+
+using N::f;
+using N::S;
+
+int main() {
+    if (f(10) != 11) return 1;     // first overload
+    if (f(2, 3) != 5) return 2;    // second overload, same name
+    S s{7};                        // type introduced by using-decl
+    if (s.v != 7) return 3;
+    return 0;
+}

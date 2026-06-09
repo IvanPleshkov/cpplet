@@ -419,7 +419,28 @@ struct TupleWalker {
         // children — we're replacing tfor in `parent` so the
         // original storage is about to be discarded anyway.
         NodePtr range_init = std::move(tfor.children[2]);
-        NodePtr range_vd = tfor_var_decl(tfor_auto_ref_type(tfor),
+        // Give the hidden alias a CONCRETE lvalue-reference type built
+        // from the already-inferred `src_type`, rather than a bare
+        // `auto&` that defers to a later `resolve_auto` pass. For the
+        // raw-array case the subscript `__tfor_range_K[i]` reads the
+        // alias Variable's type directly at lowering time; when the
+        // auto-resolution happened to be skipped the base came up
+        // type-less and the subscript lowered to a Placeholder
+        // ("subscript: base has no type"), giving a non-deterministic
+        // run-to-run failure. Stamping the type here makes it
+        // deterministic. The referent is `src_type` with a single
+        // outer reference peeled (so we don't double-wrap an already-
+        // reference range type).
+        const Node* alias_referent = src_type.get();
+        if (alias_referent->kind == NodeKind::ReferenceType
+            && !alias_referent->children.empty()
+            && alias_referent->children[0]) {
+            alias_referent = alias_referent->children[0].get();
+        }
+        NodePtr alias_type = tfor_make_node(NodeKind::ReferenceType, tfor);
+        alias_type->punct_id = PunctuatorId::Amp;
+        alias_type->children.push_back(deep_copy(*alias_referent));
+        NodePtr range_vd = tfor_var_decl(std::move(alias_type),
                                           range_name,
                                           std::move(range_init), tfor);
         // Register the hidden __range Variable.

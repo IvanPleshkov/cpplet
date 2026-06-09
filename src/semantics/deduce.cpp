@@ -2507,6 +2507,33 @@ bool deduce_pattern(const Node& pattern,
 
 }  // namespace
 
+// [temp.deduct.call]/2 argument-type adjustment, applied ONCE at the
+// top level of each function parameter / argument pair before
+// structural deduction. When the parameter P is NOT a reference type:
+// if the argument A is a reference type, the referenced type is used,
+// and then A's top-level cv-qualifiers are ignored. So a by-value
+// parameter `T p` called with an `int&` / `const int&` lvalue deduces
+// `T = int`, not `int&` (which would silently turn the by-value param
+// into a reference aliasing the caller's object, and report the wrong
+// sizeof(T)). The adjustment is top-level only — nested template
+// arguments such as `reference_wrapper<const int>` keep their cv, so
+// `cref(reference_wrapper<const int>)` still deduces `T = const int`.
+// Reference parameters are returned unchanged; their deduce_pattern
+// branch performs the reference-collapsing / cv handling.
+static NodePtr adjust_arg_for_param(NodePtr inferred,
+                                    bool param_is_reference) {
+    if (param_is_reference || !inferred) return inferred;
+    if (inferred->kind == NodeKind::ReferenceType
+        && !inferred->children.empty() && inferred->children[0]) {
+        inferred = deep_copy(*inferred->children[0]);
+    }
+    if (inferred && inferred->kind == NodeKind::QualifiedType
+        && !inferred->children.empty() && inferred->children[0]) {
+        inferred = deep_copy(*inferred->children[0]);
+    }
+    return inferred;
+}
+
 bool deduce_template_args(const Node& template_decl,
                            const Node& call_args,
                            SymbolTable& st,
@@ -2654,6 +2681,9 @@ bool deduce_template_args(const Node& template_decl,
 
         NodePtr inferred = infer_type(*call_args.children[i], st, scope);
         if (!inferred) return false;
+        inferred = adjust_arg_for_param(
+            std::move(inferred),
+            param_type.kind == NodeKind::ReferenceType);
         const bool arg_is_lvalue =
             is_lvalue_arg(*call_args.children[i]);
         if (!deduce_pattern(param_type, *inferred, type_param_names,
@@ -2678,6 +2708,9 @@ bool deduce_template_args(const Node& template_decl,
             NodePtr inferred =
                 infer_type(*call_args.children[tail_arg_base + k], st, scope);
             if (!inferred) return false;
+            inferred = adjust_arg_for_param(
+                std::move(inferred),
+                param_type.kind == NodeKind::ReferenceType);
             if (!deduce_pattern(param_type, *inferred, type_param_names,
                                  out_mapping, owned_storage,
                                  /*arg_is_lvalue=*/false,
@@ -2726,6 +2759,7 @@ bool deduce_template_args(const Node& template_decl,
         for (std::size_t i = head_count; i < pack_end; ++i) {
             NodePtr inferred = infer_type(*call_args.children[i], st, scope);
             if (!inferred) return false;
+            inferred = adjust_arg_for_param(std::move(inferred), pack_via_ref);
             owned_storage.push_back(std::move(inferred));
             pack_list.push_back(owned_storage.back().get());
         }
