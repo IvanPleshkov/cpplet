@@ -1,0 +1,23 @@
+// The comma operator in a value position evaluates each operand left to
+// right for its side effects and yields the last ([expr.comma]). The IR
+// dispatcher had no CommaExpr case (only the for-iter clause handled
+// it), so `(a, b)` became a Placeholder and failed at runtime.
+int side = 0;
+int f() { side += 10;  return 1; }
+int g() { side += 100; return 2; }
+
+int main() {
+    int x = (f(), g());        // both called in order; value is g() == 2
+    if (side != 110) return 1;
+    if (x != 2) return 2;
+
+    int a = 0;
+    int b = (a = 3, a + 4);    // a assigned first, then read; b == 7
+    if (a != 3) return 3;
+    if (b != 7) return 4;
+
+    int y = (1, 2, 3, 4);      // value is the last operand
+    if (y != 4) return 5;
+
+    return 0;
+}
