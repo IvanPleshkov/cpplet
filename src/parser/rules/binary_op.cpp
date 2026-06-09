@@ -5,6 +5,27 @@ using namespace rules;
 
 namespace {
 
+// A parenthesised spec built only from BuiltinType / QualifiedType /
+// PointerType / ArrayType — no NameRef anywhere, so it is
+// unambiguously a *type* and the `(spec) expr` form is a C-style
+// cast rather than a parenthesised value. Mirrors the canonical copy
+// in cast_builtin.cpp (kept local to avoid pulling the predicate into
+// the shared rule_helpers header).
+bool is_pure_builtin_type_spec(const Node& n) {
+    if (n.kind == NodeKind::BuiltinType) return true;
+    if (n.kind == NodeKind::QualifiedType
+        || n.kind == NodeKind::PointerType
+        || n.kind == NodeKind::ArrayType) {
+        for (const auto& c : n.children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::IntegerLit) continue;  // array size
+            if (!is_pure_builtin_type_spec(*c)) return false;
+        }
+        return true;
+    }
+    return false;
+}
+
 // `Expr <op> Expr` → BinaryOp. Single generic rule for every binary
 // punctuator; precedence is honoured by deferring when the next
 // sibling is a binary op of strictly higher precedence.
@@ -24,6 +45,32 @@ public:
         const int my_prec = op_precedence(o->punct_id);
         if (my_prec == 0) return {};
         if (!r || !is_expr_kind(r->kind)) return {};
+        // C-style cast binds tighter than every binary operator:
+        // when our LEFT operand is immediately preceded by a pending
+        // cast — a ParenGroup holding a single pure built-in type
+        // spec that cast-builtin hasn't folded yet — defer so
+        // `(T)x OP y` parses as `((T)x) OP y`, not `(T)(x OP y)`.
+        //
+        // The inner operand of a nested / compound cast (`(long)
+        // (unsigned)a - 1`) folds first, leaving `ParenGroup{long},
+        // CastExpr(unsigned,a), -, 1`; without this guard binary-op
+        // claims `CastExpr - 1` before cast-builtin folds the outer
+        // `(long)`, mis-scoping the cast over the whole subtraction.
+        // That dropped the `(long)` Convert on the left operand and
+        // left the subtraction running in the operand's (here
+        // unsigned) type — corrupting e.g. chrono's `year_month`
+        // difference. Restricted to pure-built-in type specs (no
+        // NameRef), so a parenthesised value like `(a) - b` is
+        // unaffected.
+        if (i > 0) {
+            const Node* prev_cast = peek(p, i, -1);
+            if (prev_cast && prev_cast->kind == NodeKind::ParenGroup
+                && prev_cast->children.size() == 1
+                && prev_cast->children[0]
+                && is_pure_builtin_type_spec(*prev_cast->children[0])) {
+                return {};
+            }
+        }
         // `using Name = …` — defer to using-alias so RHS isn't
         // captured as a binary `=` chain when the RHS is an Expr-
         // kind that's actually a type-alias target (e.g.
