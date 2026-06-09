@@ -1889,16 +1889,12 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             return;
         }
         case NodeKind::UsingDirective: {
-            // `using namespace X;` — populate the current scope's
-            // `using_directives` so unqualified lookups can union X's
-            // direct names with the scope's own. The other UsingDirective
-            // flavours (`using foo::bar;`, `using enum E;`) introduce
-            // a single name into the current scope and are handled in
-            // a separate slice; here we only act on the namespace form.
-            if (node.keyword_id != KeywordId::Namespace) return;
+            // The parser emits a single UsingDirective node for both
+            // `using namespace X;` (keyword_id == Namespace) and the
+            // using-*declaration* `using X::name;`. Both resolve their
+            // target via ordinary lookup of the qualified path; they
+            // differ only in what they do with the result.
             if (node.children.empty() || !node.children[0]) return;
-            // Resolve the target via ordinary lookup. Target may be a
-            // QualifiedName (`std::ranges`); look up the whole path.
             std::vector<std::string_view> path;
             const Node& tgt = *node.children[0];
             if (tgt.kind == NodeKind::NameRef) {
@@ -1911,26 +1907,51 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             } else {
                 return;
             }
+            const std::string_view local_name = path.back();
             LookupRequest req;
-            req.path = std::move(path);
+            req.path = path;
             req.from_scope = current;
             req.kind = LookupKind::Ordinary;
             LookupResult res = lookup(st, req);
             if (!res.found_any() || res.is_ambiguous) return;
-            for (const Declaration* d : res.candidates) {
-                if (d->kind == DeclKind::Namespace && d->introduced_scope) {
-                    // Dedup — re-opening `using namespace std;` in the
-                    // same scope shouldn't accumulate copies.
-                    bool dup = false;
-                    for (Scope* s : current->using_directives) {
-                        if (s == d->introduced_scope) { dup = true; break; }
+
+            if (node.keyword_id == KeywordId::Namespace) {
+                // `using namespace X;` — union X's direct names into
+                // unqualified lookup via `using_directives`.
+                for (const Declaration* d : res.candidates) {
+                    if (d->kind == DeclKind::Namespace
+                        && d->introduced_scope) {
+                        // Dedup — re-opening `using namespace std;` in
+                        // the same scope shouldn't accumulate copies.
+                        bool dup = false;
+                        for (Scope* s : current->using_directives) {
+                            if (s == d->introduced_scope) { dup = true; break; }
+                        }
+                        if (!dup) {
+                            current->using_directives.push_back(
+                                d->introduced_scope);
+                        }
+                        break;
                     }
-                    if (!dup) {
-                        current->using_directives.push_back(
-                            d->introduced_scope);
-                    }
-                    break;
                 }
+                return;
+            }
+
+            // using-declaration `using X::name;` ([namespace.udecl]):
+            // introduce `name` into the current scope as a synonym for
+            // the target's declaration(s), so a later unqualified
+            // reference resolves to the same entity / overload set. We
+            // re-register the existing Declaration pointers under the
+            // local name (they remain owned by the symbol table; the
+            // const_cast only drops the read-only view the lookup
+            // returns). `using enum E;` is a separate flavour and is
+            // not handled here.
+            auto& slot = current->by_name[local_name];
+            for (const Declaration* d : res.candidates) {
+                Declaration* dd = const_cast<Declaration*>(d);
+                bool dup = false;
+                for (Declaration* e : slot) { if (e == dd) { dup = true; break; } }
+                if (!dup) slot.push_back(dd);
             }
             return;
         }
