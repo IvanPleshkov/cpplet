@@ -169,6 +169,7 @@ struct ClassFlavour {
     bool scoped_enum = false;     // `enum class` / `enum struct`
     bool is_final = false;         // for `__is_final`
     const Node* class_body = nullptr;  // ClassBody AST node, for member walks
+    const Declaration* decl = nullptr; // the class Declaration, for base walks
 };
 
 ClassFlavour classify(const Node& arg_type,
@@ -201,6 +202,7 @@ ClassFlavour classify(const Node& arg_type,
     if (!d->ast_node) return cf;
 
     const Node& decl_ast = *d->ast_node;
+    cf.decl = d;
     if (decl_ast.kind == NodeKind::ClassDecl) {
         if (decl_ast.keyword_id == KeywordId::Union) {
             cf.kind = ClassFlavour::Union;
@@ -221,26 +223,6 @@ ClassFlavour classify(const Node& arg_type,
                           || decl_ast.keyword_id == KeywordId::Struct);
     }
     return cf;
-}
-
-// True when the class body declares any pure-virtual member function
-// (`virtual void f() = 0;`). The parser captures `= 0` on FuncDecl
-// via `Node::is_pure_virtual`. We inspect the FuncDecl directly,
-// peeling a wrapping DeclModifierList if present.
-bool has_pure_virtual_member(const Node& class_body) {
-    for (const auto& c : class_body.children) {
-        if (!c) continue;
-        const Node* probe = c.get();
-        if (probe->kind == NodeKind::DeclModifierList
-            && !probe->children.empty()) {
-            probe = probe->children.back().get();
-            if (!probe) continue;
-        }
-        if (probe->kind == NodeKind::FuncDecl && probe->is_pure_virtual) {
-            return true;
-        }
-    }
-    return false;
 }
 
 // True when the class body contains any `virtual`-marked member
@@ -324,6 +306,18 @@ std::size_t count_own_fields(const Node& class_body) {
         const Node* probe = c.get();
         if (probe->kind == NodeKind::DeclModifierList
             && !probe->children.empty()) {
+            // A `static` data member is not a non-static data member —
+            // it doesn't count for emptiness / layout ([meta.unary.prop]).
+            // `static int x;` parses as DeclModifierList(static, VarDecl).
+            bool is_static = false;
+            for (const auto& m : probe->children) {
+                if (m && m->kind == NodeKind::TokenKw
+                    && m->keyword_id == KeywordId::Static) {
+                    is_static = true;
+                    break;
+                }
+            }
+            if (is_static) continue;
             probe = probe->children.back().get();
         }
         if (!probe) continue;
@@ -334,6 +328,103 @@ std::size_t count_own_fields(const Node& class_body) {
         }
     }
     return n;
+}
+
+// The ClassBody AST node of a class Declaration, or null.
+const Node* class_body_of(const Declaration* d) {
+    if (!d || d->kind != DeclKind::Type || !d->ast_node) return nullptr;
+    if (d->ast_node->kind != NodeKind::ClassDecl) return nullptr;
+    for (const auto& c : d->ast_node->children) {
+        if (c && c->kind == NodeKind::ClassBody) return c.get();
+    }
+    return nullptr;
+}
+
+// Lift a body-only member-property predicate to the whole class
+// hierarchy: true if `pred` holds for the class's own body or for any
+// transitive base. Several [meta.unary.prop] traits (polymorphic,
+// trivial, empty) are defined over the class AND its bases, but the
+// underlying helpers only scan one ClassBody.
+bool any_in_hierarchy(const Declaration* d, bool (*pred)(const Node&)) {
+    if (!d) return false;
+    if (const Node* body = class_body_of(d)) {
+        if (pred(*body)) return true;
+    }
+    for (const Declaration* base : d->bases) {
+        if (any_in_hierarchy(base, pred)) return true;
+    }
+    return false;
+}
+
+// A virtual member function / destructor gives the class a vptr (so it
+// is not trivial, trivially-copyable or standard-layout), and a user-
+// declared ctor/dtor also breaks triviality.
+bool body_blocks_trivial(const Node& body) {
+    return !looks_trivial(body)
+        || has_virtual_member(body)
+        || has_virtual_destructor(body);
+}
+
+// A non-static data member or a virtual function makes a class non-
+// empty ([meta.unary.prop]); applied across the hierarchy this also
+// rejects a non-empty (data-carrying) base.
+bool body_makes_nonempty(const Node& body) {
+    return count_own_fields(body) > 0 || has_virtual_member(body);
+}
+
+// Collect member-function names from a class body that are either pure-
+// virtual (`pure==true`) or non-pure declarations/definitions
+// (`pure==false`, i.e. potential overriders). FuncDecl/FuncDef name is
+// children[1] (a NameRef); a wrapping DeclModifierList is peeled.
+void gather_func_names(const Node& body, bool pure,
+                       std::vector<std::string_view>& out) {
+    for (const auto& c : body.children) {
+        if (!c) continue;
+        const Node* probe = c.get();
+        if (probe->kind == NodeKind::DeclModifierList
+            && !probe->children.empty()) {
+            probe = probe->children.back().get();
+        }
+        if (!probe) continue;
+        if (probe->kind != NodeKind::FuncDecl
+            && probe->kind != NodeKind::FuncDef) continue;
+        if (probe->is_pure_virtual != pure) continue;
+        if (probe->children.size() < 2 || !probe->children[1]) continue;
+        const Node* nm = probe->children[1].get();
+        if (nm->kind == NodeKind::NameRef) out.push_back(nm->text);
+    }
+}
+
+void gather_abstract_sets(const Declaration* d,
+                          std::vector<std::string_view>& pure,
+                          std::vector<std::string_view>& overriders) {
+    if (!d) return;
+    if (const Node* body = class_body_of(d)) {
+        gather_func_names(*body, /*pure=*/true, pure);
+        gather_func_names(*body, /*pure=*/false, overriders);
+    }
+    for (const Declaration* base : d->bases) {
+        gather_abstract_sets(base, pure, overriders);
+    }
+}
+
+// A class is abstract if some pure-virtual function — declared here or
+// inherited — is not overridden by a non-pure declaration anywhere in
+// the hierarchy ([class.abstract]). Override detection is name-based;
+// cpplet's traits don't model full signatures, which is adequate for
+// the common one-override-per-name case (and strictly better than the
+// previous own-body-only scan that missed inherited pure-virtuals).
+bool hierarchy_is_abstract(const Declaration* d) {
+    std::vector<std::string_view> pure, overriders;
+    gather_abstract_sets(d, pure, overriders);
+    for (std::string_view p : pure) {
+        bool overridden = false;
+        for (std::string_view o : overriders) {
+            if (o == p) { overridden = true; break; }
+        }
+        if (!overridden) return true;
+    }
+    return false;
 }
 
 // Build an IntegerLit node carrying `value` with source location of
@@ -2381,7 +2472,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             return make_bool_lit(false, call);
         }
         if (!cf.class_body) return make_bool_lit(false, call);
-        return make_bool_lit(has_virtual_member(*cf.class_body), call);
+        // Polymorphic if the class OR any base declares a virtual member.
+        return make_bool_lit(
+            any_in_hierarchy(cf.decl, has_virtual_member), call);
     }
     if (name == "__is_abstract") {
         ClassFlavour cf = classify_arg0();
@@ -2389,7 +2482,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             return make_bool_lit(false, call);
         }
         if (!cf.class_body) return make_bool_lit(false, call);
-        return make_bool_lit(has_pure_virtual_member(*cf.class_body), call);
+        // Abstract if a pure-virtual (own or inherited-and-unoverridden)
+        // remains.
+        return make_bool_lit(hierarchy_is_abstract(cf.decl), call);
     }
     if (name == "__is_empty") {
         ClassFlavour cf = classify_arg0();
@@ -2397,9 +2492,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             return make_bool_lit(false, call);
         }
         if (!cf.class_body) return make_bool_lit(true, call);
-        const bool no_fields = count_own_fields(*cf.class_body) == 0;
-        const bool no_virtual = !has_virtual_member(*cf.class_body);
-        return make_bool_lit(no_fields && no_virtual, call);
+        // Empty: no non-static data members and no virtual functions in
+        // the class or any (non-empty) base ([meta.unary.prop]).
+        return make_bool_lit(
+            !any_in_hierarchy(cf.decl, body_makes_nonempty), call);
     }
     if (name == "__is_aggregate") {
         ClassFlavour cf = classify_arg0();
@@ -2432,7 +2528,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             return make_bool_lit(false, call);
         }
         if (!cf.class_body) return make_bool_lit(true, call);
-        return make_bool_lit(looks_trivial(*cf.class_body), call);
+        // Trivially-X is broken by a user ctor/dtor OR a virtual member
+        // (vptr) anywhere in the class or its bases.
+        return make_bool_lit(
+            !any_in_hierarchy(cf.decl, body_blocks_trivial), call);
     }
     if (name == "__has_virtual_destructor") {
         ClassFlavour cf = classify_arg0();

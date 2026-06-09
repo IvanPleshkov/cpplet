@@ -1,0 +1,51 @@
+// [meta.unary.prop] class-property traits must account for base
+// classes and static members, not just the class's own body. Audit
+// fixes in src/semantics/intrinsics.cpp:
+//   - __is_polymorphic / __is_abstract / __is_trivial* now walk bases
+//   - __is_empty ignores static data members and walks bases
+//   - is_trivial* return false for classes with a vptr (virtual fn)
+#include <type_traits>
+
+struct EmptyStatic { static int x; void f(); };   // only static data -> empty
+struct Empty {};
+struct EmptyDerived : Empty {};                    // empty base -> empty
+struct DerivedWithField : Empty { int y; };        // own field -> not empty
+
+struct Base { virtual void f(); };
+struct Derived : Base {};                          // polymorphic via base
+struct Poly { virtual void h(); };                 // vptr -> not trivial
+
+struct AbsBase { virtual void g() = 0; };
+struct AbsDerived : AbsBase {};                    // inherits pure -> abstract
+struct Concrete : AbsBase { void g() override {} };// overrides -> not abstract
+
+struct Trivial { int a; double b; };               // genuine POD
+
+int main() {
+    // __is_empty: static members and empty bases don't break emptiness.
+    static_assert(std::is_empty_v<EmptyStatic>);
+    static_assert(std::is_empty_v<Empty>);
+    static_assert(std::is_empty_v<EmptyDerived>);
+    static_assert(!std::is_empty_v<DerivedWithField>);
+
+    // __is_polymorphic: base-introduced virtuals count.
+    static_assert(std::is_polymorphic_v<Base>);
+    static_assert(std::is_polymorphic_v<Derived>);
+    static_assert(!std::is_polymorphic_v<Trivial>);
+
+    // __is_abstract: inherited-and-unoverridden pure-virtual is abstract.
+    static_assert(std::is_abstract_v<AbsBase>);
+    static_assert(std::is_abstract_v<AbsDerived>);
+    static_assert(!std::is_abstract_v<Concrete>);
+
+    // trivially-X is false once a vptr is present (own or inherited).
+    static_assert(std::is_trivial_v<Trivial>);
+    static_assert(std::is_trivially_copyable_v<Trivial>);
+    static_assert(std::is_standard_layout_v<Trivial>);
+    static_assert(!std::is_trivial_v<Poly>);
+    static_assert(!std::is_trivially_copyable_v<Poly>);
+    static_assert(!std::is_standard_layout_v<Poly>);
+    static_assert(!std::is_trivially_copyable_v<Derived>);  // inherited vptr
+
+    return 0;
+}

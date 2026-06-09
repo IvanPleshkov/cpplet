@@ -1,0 +1,32 @@
+// Two name-lookup fixes:
+//   1. Qualified lookup into a class searches base classes
+//      ([class.qual]/[class.member.lookup]) — `Derived::name` finds
+//      members inherited (transitively) from a base. The qualified
+//      scope-step in lookup() only consulted the class's own scope.
+//   2. ADL includes the enclosing non-inline namespace of a type
+//      declared in an inline namespace ([basic.lookup.argdep]) — a
+//      free function in `N` is found for an argument of type `N::V1::S`
+//      where `V1` is inline.
+
+struct Base {
+    static int val() { return 33; }
+    enum { K = 7 };
+};
+struct Mid : Base {};
+struct Derived : Mid {};                 // 2-level inheritance
+
+namespace N {
+    inline namespace V1 { struct S {}; }
+    int f(S) { return 5; }               // lives in N, not the inline V1
+}
+
+int main() {
+    // Qualified static method + enumerator reached through two bases.
+    if (Derived::val() + Derived::K != 40) return 1;   // 33 + 7
+
+    // ADL walks up from the inline namespace V1 to N to find f.
+    N::S s;
+    if (f(s) != 5) return 2;
+
+    return 0;
+}

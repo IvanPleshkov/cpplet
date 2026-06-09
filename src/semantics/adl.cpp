@@ -59,6 +59,25 @@ void add_unique(Scope* s, std::vector<Scope*>& out) {
     out.push_back(s);
 }
 
+// Add the associated namespaces of a type whose declaration lives in
+// scope `from`: the innermost enclosing namespace, and — when that
+// namespace is an INLINE namespace — its enclosing namespaces too,
+// transitively up to and including the first non-inline one. Per
+// [basic.lookup.argdep], a member of an inline namespace also has the
+// innermost enclosing non-inline namespace among its associated
+// namespaces; `find_direct` folds inline children DOWN into a parent
+// but never looks UP, so without this a free function in `N` is unseen
+// by ADL for a type declared in `N::V1` (inline). The bundled std uses
+// inline namespaces (chrono, complex, ranges, the `literals`).
+void add_associated_namespaces(Scope* from, std::vector<Scope*>& out) {
+    Scope* ns = enclosing_namespace(from);
+    while (ns) {
+        add_unique(ns, out);
+        if (!ns->is_inline_namespace) break;
+        ns = enclosing_namespace(ns->parent);
+    }
+}
+
 // Recurse into a type-shape node, adding associated namespaces of
 // each "leaf" class / template type we find. Wrappers (pointer,
 // reference, cv-qualified, array) are transparent.
@@ -162,7 +181,7 @@ void collect_from_type(const Node& t,
         if (d->kind != DeclKind::Type && d->kind != DeclKind::TypeAlias) continue;
         if (!seen_decls.insert(d).second) continue;
         if (d->owning_scope) {
-            add_unique(enclosing_namespace(d->owning_scope), out);
+            add_associated_namespaces(d->owning_scope, out);
         }
         // Non-template `using` aliases — recurse into the alias's
         // target so the target's own associated entities (the
