@@ -1,0 +1,29 @@
+// Implicit conversions BETWEEN arithmetic categories (float <-> int,
+// bool <-> int/float) at var-init / assignment / return must emit a
+// Convert. Without it the interp kept the source payload in the
+// destination slot (a double in an int slot reads as 0), so
+// `int x = 7.9;` yielded 0.
+double rd() { return 3; }    // int -> double on return
+int    ri() { return 9.7; }  // double -> int on return  (9)
+
+int main() {
+    int b = 9;
+    b = 7.9;                 // assignment double -> int  (7)
+    if (b != 7) return 1;
+
+    int c = 9.7;             // init double -> int  (9)
+    if (c != 9) return 2;
+
+    double a = 5;            // init int -> double  (5.0)
+    if (a != 5.0) return 3;
+
+    if (ri() != 9) return 4;
+    if (rd() != 3.0) return 5;
+
+    bool t = 2.5;            // float -> bool  (true)
+    if (!t) return 6;
+    bool f = 0.0;            // float -> bool  (false)
+    if (f) return 7;
+
+    return 0;
+}

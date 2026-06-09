@@ -1843,7 +1843,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
 int rank_args_vec(const Declaration& cand,
                    const std::vector<const Node*>& args,
                    SymbolTable& st,
-                   const Scope* scope) {
+                   const Scope* scope,
+                   std::vector<int>* out_ranks = nullptr) {
     int total = 0;
     // Param types are spelled in the candidate's owning_scope. That's
     // the right scope to resolve them through for the cross-scope
@@ -1874,6 +1875,7 @@ int rank_args_vec(const Declaration& cand,
         int r = conversion_rank(*inferred, *param_type, st, scope, param_scope,
                                   /*allow_udc=*/true, lv);
         if (r == kRankIncompat) return kRankIncompat;
+        if (out_ranks) out_ranks->push_back(r);
         total += r;
     }
     return total;
@@ -1927,7 +1929,8 @@ int rank_template_candidate(const Declaration& cand,
                              const Node* explicit_template_args,
                              SubstitutionMap& out_mapping,
                              SubstitutionPackMap& out_pack_mapping,
-                             std::vector<NodePtr>& out_storage) {
+                             std::vector<NodePtr>& out_storage,
+                             std::vector<int>* out_ranks = nullptr) {
     if (!cand.template_decl_node) return kRankIncompat;
     const Node& template_decl = *cand.template_decl_node;
     if (template_decl.kind != NodeKind::TemplateDecl) return kRankIncompat;
@@ -2231,6 +2234,7 @@ int rank_template_candidate(const Declaration& cand,
     for (std::size_t i = 0; i < ranked_count; ++i) {
         int r = rank_pos(i, i);
         if (r == kRankIncompat) return kRankIncompat;
+        if (out_ranks) out_ranks->push_back(r);
         total += r;
     }
     if (tail_count > 0) {
@@ -2238,6 +2242,7 @@ int rank_template_candidate(const Declaration& cand,
         for (std::size_t k = 0; k < tail_count; ++k) {
             int r = rank_pos(pack_idx + 1 + k, tail_arg_base + k);
             if (r == kRankIncompat) return kRankIncompat;
+            if (out_ranks) out_ranks->push_back(r);
             total += r;
         }
     }
@@ -2336,7 +2341,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     // in `functions`, so we keep parallel structure here.
     struct Candidate {
         const Declaration* decl;
-        int rank;
+        int rank;                  // sum of per-argument conversion ranks
+        std::vector<int> ranks;    // per-argument conversion ranks
         bool is_template;
         // Template-specific bits — populated only when is_template.
         SubstitutionMap mapping;
@@ -2412,29 +2418,85 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             SubstitutionMap mapping;
             SubstitutionPackMap pack_mapping;
             std::vector<NodePtr> storage;
+            std::vector<int> ranks;
             int r = rank_template_candidate(*d, args, st, scope,
                                              explicit_template_args,
-                                             mapping, pack_mapping, storage);
+                                             mapping, pack_mapping, storage,
+                                             &ranks);
             if (r == kRankIncompat) continue;
             Candidate c;
             c.decl = d;
             c.rank = r;
+            c.ranks = std::move(ranks);
             c.is_template = true;
             c.mapping = std::move(mapping);
             c.pack_mapping = std::move(pack_mapping);
             c.storage = std::move(storage);
             survivors.push_back(std::move(c));
         } else {
-            int r = rank_args_vec(*d, args, st, scope);
+            std::vector<int> ranks;
+            int r = rank_args_vec(*d, args, st, scope, &ranks);
             if (r == kRankIncompat) continue;
             Candidate c;
             c.decl = d;
             c.rank = r;
+            c.ranks = std::move(ranks);
             c.is_template = false;
             survivors.push_back(std::move(c));
         }
     }
     if (survivors.empty()) return none;
+
+    // [over.match.best]: the selected function must be a *better
+    // function* than every other viable candidate — its implicit
+    // conversion sequence not worse in any argument and strictly
+    // better in at least one. The scalar sum-of-ranks below can pick a
+    // candidate that is much better in one argument but worse in
+    // another (a lower total) even though neither candidate dominates
+    // the other and the call is, per the standard, ambiguous.
+    //
+    // Guard against that without disturbing the unambiguous path:
+    // compute the survivors that are NOT conversion-dominated by any
+    // other (the maximal set). If two of those have differing
+    // per-argument conversion vectors, neither is a better function
+    // than the other and there is no unique best — the call is
+    // ambiguous. (Equal vectors are left to the template / spec
+    // tie-breakers below; a unique dominator collapses the maximal set
+    // to one and is selected normally.)
+    {
+        auto conv_dominates = [](const Candidate& A, const Candidate& B) {
+            if (A.ranks.size() != B.ranks.size() || A.ranks.empty()) {
+                return false;
+            }
+            bool strictly_better = false;
+            for (std::size_t i = 0; i < A.ranks.size(); ++i) {
+                if (A.ranks[i] > B.ranks[i]) return false;        // worse here
+                if (A.ranks[i] < B.ranks[i]) strictly_better = true;
+            }
+            return strictly_better;
+        };
+        std::vector<std::size_t> maximal;
+        for (std::size_t i = 0; i < survivors.size(); ++i) {
+            bool dominated = false;
+            for (std::size_t j = 0; j < survivors.size(); ++j) {
+                if (i != j && conv_dominates(survivors[j], survivors[i])) {
+                    dominated = true;
+                    break;
+                }
+            }
+            if (!dominated) maximal.push_back(i);
+        }
+        for (std::size_t a = 0; a + 1 < maximal.size(); ++a) {
+            for (std::size_t b = a + 1; b < maximal.size(); ++b) {
+                const std::vector<int>& ra = survivors[maximal[a]].ranks;
+                const std::vector<int>& rb = survivors[maximal[b]].ranks;
+                if (!ra.empty() && ra.size() == rb.size() && ra != rb) {
+                    return none;   // genuinely ambiguous ([over.match.best])
+                }
+            }
+        }
+    }
+
     int best = survivors.front().rank;
     for (const Candidate& c : survivors) if (c.rank < best) best = c.rank;
 
