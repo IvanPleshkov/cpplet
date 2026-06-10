@@ -25,12 +25,13 @@ resolve.
 unresolved" on shared `std::get<I>` instances across multiple
 `template for` blocks over the same tuple-like type — filed
 2026-06-09; address-value-dependent, ASan-clean, distinct from
-the CB-212 UAF). Plus **CB-216..CB-222** (filed 2026-06-10 from
-the `std::tuple` / variadic effort): type_identity_t comparison
-dispatch, `get<I>` with a dependent index, recursive-is_same
-NTTP through a ternary branch, dependent-typedef pack expansion,
-fold expressions, pack-into-recursive-member ctor / reference
-element storage, and `tuple_element`/`tuple_size` member reads.
+the CB-212 UAF). Plus **CB-216, CB-218..CB-223** (filed
+2026-06-10 from the `std::tuple` / variadic effort):
+type_identity_t comparison dispatch, recursive-is_same NTTP
+through a ternary branch, dependent-typedef pack expansion, fold
+expressions, pack-into-recursive-member ctor / reference element
+storage, `tuple_element`/`tuple_size` member reads, and (CB-223)
+deduction from two class-template-pack parameters.
 
 **Resolved 2026-06-10** (same `std::tuple` effort): the ternary-
 with-class-typed-branches parser bug (`cond ? T{} : T{}`, fixed
@@ -38,12 +39,15 @@ in `brace_construct_expr.cpp` — unblocked `std::minmax`);
 recursive NTTP-arithmetic instance collapse + the template-id-
 with-arithmetic-arg parser cluster (`a + X<I-1>::m`,
 `X<I-1>::f()` — fixed across `substitute.cpp`/`canonical_name.cpp`
-and `binary_op.cpp`/`func_call.cpp`/`qualified_name.cpp`); and
+and `binary_op.cpp`/`func_call.cpp`/`qualified_name.cpp`);
 `const T&...` parameter-pack deduction/expansion (`deduce.cpp`/
-`instantiate.cpp`). These landed the `std::tuple` core
-(construction, `get<I>`, structured bindings, `make_tuple`); the
-CB-216..222 list is what keeps the remaining tuple members
-(`operator==`, `get<T>`, `tie`, …) stubbed.
+`instantiate.cpp`); and **CB-217** — deducing a class-template
+pack through a `const X<Types...>&` parameter (`deduce.cpp`:
+thread `pack_mapping` through the QualifiedType branch; unblocks
+`get<I>` on const tuples). These landed the `std::tuple` core
+(construction, `get<I>` incl. const, structured bindings,
+`make_tuple`); CB-223 is the main remaining blocker for tuple
+`operator==` / `<=>`.
 
 CB-214 steps 1,
 2, and 3 all closed 2026-06-09. Full
@@ -108,22 +112,45 @@ hack added.
 
 ---
 
-**CB-217** *(`get<I>(t)` / explicit-NTTP function-template call
-with a DEPENDENT index argument is not resolved)*. Filed
-2026-06-10. `std::get<I>(t)` resolves only for a literal `I`;
-when `I` is a template parameter of the enclosing scope it
-Placeholders:
+**CB-217** *(`get<I>(t)` on a const tuple — really: deducing a
+class-template PACK through a `const X<Types...>&` parameter)* —
+**RESOLVED 2026-06-10**. The filed symptom was `std::get<I>(t)`
+Placeholdering for a dependent `I`; the root was narrower and
+not about the index at all. Deducing a parameter pack from a
+`const X<Types...>&` function parameter against a const argument
+failed outright (no instance produced) — `deduce_pattern`'s
+QualifiedType (cv) branch dropped `pack_mapping` in its three
+recursive calls, so a `const` wrapper reaching the
+`X<Types...>` vs `X<concrete…>` variadic-head match left
+`pack_mapping == nullptr` and the match bailed. Non-pack
+`const X<T>&` and non-const `X<Types...>&` both worked; only
+const + pack broke, and `get<I>(const tuple&)` /
+`operator==`-style readers all route through it. Fixed in
+[`deduce.cpp`](../../src/semantics/deduce.cpp) (thread
+`pack_mapping` through the QualifiedType branch). Test
+[`tests/unit/tree_interp/const_class_template_pack_deduce.in`](../../tests/unit/tree_interp/const_class_template_pack_deduce.in).
+
+---
+
+**CB-223** *(deducing packs from TWO class-template-pack
+parameters fails)*. Filed 2026-06-10. A function whose parameter
+list has two parameters each carrying a class-template parameter
+pack does not deduce — the call instantiates nothing:
 
 ```cpp
 #include <tuple>
-template<unsigned I> int pick(const std::tuple<int,int,int>& t) { return std::get<I>(t); }
-int main() { std::tuple<int,int,int> t(7,8,9); return pick<1>(t)==8 ? 0 : 1; }
-// cps-interp: expression kind not yet supported: Placeholder
+template<class... T> int sz(const std::tuple<T...>&, const std::tuple<T...>&) { return sizeof...(T); }
+int main() { std::tuple<int,int> a(1,2), b(1,2); return sz(a,b)==2 ? 0 : 1; }
+// cps-interp: statement kind not yet supported: Placeholder
 ```
 
-Blocks `std::tuple` `operator==` / `<=>` / `apply` and any
-generic recursive tuple algorithm (each needs `get<I>` with the
-recursion-driven index).
+Independent of CB-217: fails for the non-const form
+(`tuple<T...>&, tuple<T...>&`) and even for two SEPARATE packs
+(`const tuple<T...>&, const tuple<U...>&`). A single
+class-template-pack parameter deduces fine (CB-217). This is the
+remaining blocker for `std::tuple` `operator==` / `<=>` (both
+take two `tuple<…>` operands); the element-wise comparison over
+the storage chain is otherwise ready.
 
 ---
 

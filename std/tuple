@@ -171,11 +171,13 @@ template<class T, class... Types> constexpr T&& get(tuple<Types...>&& t) noexcep
 template<class T, class... Types> constexpr const T&& get(const tuple<Types...>&& t) noexcept { throw 0; }
 
 // https://en.cppreference.com/w/cpp/utility/tuple/operator_cmp
-// Blocked: `operator==(const tuple<Types...>&, const tuple<Types...>&)`
-// deduces `Types...` as EMPTY for a directly-constructed tuple operand
-// (make_tuple-built operands deduce correctly) — a separate deduction
-// residue from CB-217. Element-wise comparison via the storage chain is
-// ready (see git history) but unusable until that lifts.
+// Blocked (CB-223): a function with TWO parameters that each carry a
+// class-template parameter pack — `operator==(const tuple<Types1...>&,
+// const tuple<Types2...>&)` — fails to deduce the packs (the call
+// instantiates nothing). Distinct from the single-parameter CB-217 case
+// (now fixed). The element-wise comparison over the storage chain is
+// ready (see git history) but unusable until the two-pack-parameter
+// deduction lands.
 template<class... Types1, class... Types2>
 constexpr bool operator==(const tuple<Types1...>&, const tuple<Types2...>&) { throw 0; }
 template<class... Types1, class... Types2>
