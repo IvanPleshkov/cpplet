@@ -47,3 +47,33 @@ participates as a normal value parameter at call time — the operand's
 non-deduced context for ordinary function templates
 (`eq<long>(5, 5)` deduces from arg 1 and converts arg 2), so the gap is
 specific to the operator (`<=>` / `==`) dispatch path.
+
+---
+
+## Ternary operator with class-typed branches is not lowered
+
+**Where:** IR lowering — `lower_var_decl`'s class-init path (and the
+value/argument positions); surfaced via `std::minmax(a, b)`
+(`b < a ? pair{b,a} : pair{a,b}`) and any `cond ? Class{…} : Class{…}`.
+
+**Minimal repro:**
+```cpp
+struct P { int a, b; };
+int main() { bool c = true; P p = c ? P{1,2} : P{3,4}; return p.a; }
+// cpplet: cps-interp: statement kind not yet supported: Placeholder
+```
+`--dump-tree-ir` shows the `P p = <ternary>` initialiser lowered to a
+run of `Placeholder "unsupported statement kind"` rather than a Ternary
+— the class-init path doesn't route a ternary initialiser. A ternary of
+`int` lowers fine; an `if/else` assigning a struct works; only the
+ternary-with-class-typed-branches fails. `f(c ? P{5,6} : P{7,8})`
+(argument position) fails the same way.
+
+**Impact:** blocks `std::minmax(a,b)`, and is a very common shape in
+both std (`cond ? T{…} : T{…}`) and user code. High value.
+
+**Likely fix:** in `lower_var_decl` (and the class-rvalue path), when the
+initialiser is a `TernaryExpr` whose arms are class prvalues, lower it
+through the normal TernaryExpr path (which builds an `IrKind::Ternary`)
+and construct the variable from the resulting class rvalue — plus
+ensure the cps-interp `Ternary` evaluator handles struct-valued arms.
