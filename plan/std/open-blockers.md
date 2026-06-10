@@ -178,23 +178,40 @@ Unblocks `std::tuple<int,int> a(1,2), b(1,2); a == b`.
 
 ---
 
-**CB-218** *(recursive `is_same`-driven NTTP through a ternary
-branch is not instantiated)*. Filed 2026-06-10. A single-level
-arithmetic NTTP works (CB-205-era fix); a ternary whose FALSE
-branch is a recursive `::value` does not instantiate:
+**CB-218** *(recursive metafunction whose member value uses a
+ternary + a parameter pack)*. Filed 2026-06-10; **parser layer
+resolved 2026-06-10**, one layer remaining. Reduced to two
+distinct bugs:
 
-```cpp
-#include <type_traits>
-#include <cstddef>
-template<class U, std::size_t I, class... Ts> struct iof;
-template<class U, std::size_t I, class H, class... T>
-struct iof<U,I,H,T...> { static constexpr std::size_t value = std::is_same_v<U,H> ? I : iof<U,I+1,T...>::value; };
-template<class U, std::size_t I> struct iof<U,I> { static constexpr std::size_t value = I; };
-int main() { return iof<double,0,int,double,char>::value==1 ? 0 : 1; }
-// cps-interp: expression kind not yet supported: Placeholder
-```
+1. **Parser (resolved).** The `:` of a ternary in a class-member
+   initializer (`static constexpr int v = c ? x : y;`) was eaten by
+   the bit-field rule (`Type Name : Width`), stranding the `?` and
+   parsing `x : y` as a bit-field. Fixed in
+   [`bit_field_decl.cpp`](../../src/parser/rules/bit_field_decl.cpp)
+   (bail when a matching `?` sits to the left). Fixed-arity
+   recursive metafunctions through a ternary now work
+   (`walk<I,Stop>::value = (I==Stop) ? I : walk<I+1,Stop>::value`).
+   Test
+   [`tests/unit/tree_interp/ternary_in_class_member_init.in`](../../tests/unit/tree_interp/ternary_in_class_member_init.in).
 
-Blocks `std::get<T>` (by-type) and any `index_of`-style trait.
+2. **Still open — a parameter pack referenced in a static
+   constexpr member VALUE.** Reading `X<…, T…>::value` where the
+   value uses the pack does not resolve — even the non-recursive,
+   non-ternary form:
+   ```cpp
+   template<int I, class... T> struct cnt;
+   template<int I, class H, class... T> struct cnt<I,H,T...> { static constexpr int value = sizeof...(T); };
+   template<int I> struct cnt<I> { static constexpr int value = -1; };
+   int main() { return cnt<0,int,int,int>::value == 2 ? 0 : 1; }
+   // cps-interp: Placeholder "unsupported expression kind"
+   ```
+   The variadic instance isn't materialised, so the read folds the
+   SPEC's initializer via `lower_expr.cpp::eval_int_constexpr` —
+   which binds scalar NTTPs (`value = I+5` works) but neither expands
+   `sizeof...(T)` nor a recursive `X<I+1, T…>::value` against the
+   instance's pack args. The static-FUNCTION form (`::f()` returning
+   the same expression) works (its body is substituted+lowered). This
+   is what still blocks `std::get<T>` / `index_of`.
 
 ---
 
