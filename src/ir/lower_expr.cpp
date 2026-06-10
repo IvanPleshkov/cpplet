@@ -1164,6 +1164,30 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             out->type = module_->types.bool_t();
             return out;
         }
+        case NodeKind::CommaExpr: {
+            // `a, b, c` — evaluate each operand left-to-right for its
+            // side effects, the value of the whole expression being the
+            // last ([expr.comma]). Lower to an ExprBlock: every operand
+            // but the last is an ExprStmt; the last is the yielded
+            // value. (The for-statement iter-clause has its own
+            // CommaExpr path; this covers every other value position.)
+            if (n.children.empty()) {
+                return placeholder(n, "empty comma expression");
+            }
+            const std::size_t last = n.children.size() - 1;
+            auto eb = make_node(IrKind::ExprBlock, n);
+            for (std::size_t i = 0; i < last; ++i) {
+                if (!n.children[i]) continue;
+                auto stmt = make_node(IrKind::ExprStmt, n);
+                stmt->children.push_back(
+                    to_rvalue(lower_expr(*n.children[i])));
+                eb->children.push_back(std::move(stmt));
+            }
+            auto value = lower_expr(*n.children[last]);
+            if (value) eb->type = value->type;
+            eb->children.push_back(std::move(value));
+            return eb;
+        }
         default:
             return placeholder(n, "unsupported expression kind");
     }

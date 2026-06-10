@@ -1,0 +1,15 @@
+// Phase-2 line splicing must not touch a raw string's content
+// ([lex.phases]): a backslash immediately followed by a newline inside
+// R"(...)" is part of the string value, not a splice. The splicer used
+// to delete both bytes, corrupting the string.
+int main() {
+    const char* s = R"(a\
+b)";
+    // Content is the 4 bytes: 'a', '\\', '\n', 'b'.
+    if (s[0] != 'a')  return 1;
+    if (s[1] != 0x5c) return 2;   // backslash preserved
+    if (s[2] != 0x0a) return 3;   // newline preserved
+    if (s[3] != 'b')  return 4;
+    if (s[4] != 0)    return 5;
+    return 0;
+}

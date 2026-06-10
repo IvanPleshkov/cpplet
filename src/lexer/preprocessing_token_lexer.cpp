@@ -64,6 +64,14 @@ constexpr std::string_view canonicalise_punctuator(std::string_view raw) {
 
 }  // namespace
 
+bool spells_punctuator(std::string_view lexeme) {
+    if (lexeme.empty()) return false;
+    for (std::string_view p : kPunctuators) {
+        if (p == lexeme) return true;
+    }
+    return false;
+}
+
 PreprocessingTokenLexer::PreprocessingTokenLexer(std::string_view source,
                                                  Diagnostics& diagnostics,
                                                  std::string_view file_path,

@@ -1,0 +1,20 @@
+// `a ## b` forms a single token when the concatenation spells a valid
+// token ([cpp.concat]) — including operators. The paste used to mark
+// any non-identifier / non-number result Invalid, so a pasted operator
+// became a Placeholder and broke compilation.
+#define CAT(a, b) a##b
+
+int main() {
+    int x = 5;
+    x CAT(+, =) 3;          // x += 3  -> 8
+    if (x != 8) return 1;
+
+    int y = 8;
+    y CAT(>, >=) 1;         // y >>= 1 -> 4
+    if (y != 4) return 2;
+
+    int z = 3 CAT(<, <) 2;  // 3 << 2  -> 12
+    if (z != 12) return 3;
+
+    return 0;
+}
