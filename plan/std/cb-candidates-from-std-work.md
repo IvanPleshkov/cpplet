@@ -67,38 +67,45 @@ now works.
 
 ---
 
-## Recursive NTTP-arithmetic instantiation collapses (blocks std::tuple)
+## Recursive NTTP-arithmetic instantiation — PARTLY RESOLVED + 2 parser blockers
 
-**Where:** canonical-name spelling / instantiation — audit #9,
-`src/semantics/canonical_name.cpp:323` (`spell_impl` has no BinaryOp /
-UnaryOp case, so a dependent arithmetic NTTP arg spells as the literal
-text `<expr>` and all recursive instances collapse to one key).
+**Value recursion: RESOLVED.** `X<I-1>` recursing to a base spec (the
+audit-#9 shape) no longer collapses. A dependent arithmetic NTTP arg is
+now folded post-substitution: in
+[`substitute.cpp`](../../src/semantics/substitute.cpp) (so
+`scan_for_requests` materialises `X<3>`, `X<2>`, …) and in
+[`canonical_name.cpp`](../../src/semantics/canonical_name.cpp)'s
+`spell_impl` (so the keys are distinct, not `<expr>`). `Sum<I-1>::v`,
+`Pow2<N-1>::v`, etc. work; instances `X<3>/X<2>/X<1>/X<0>` are created.
+Test: `tests/unit/tree_interp/recursive_nttp_arithmetic.in`.
 
-**Minimal repro:**
-```cpp
-template<int I> struct Sum { static constexpr int v = I + Sum<I-1>::v; };
-template<> struct Sum<0> { static constexpr int v = 0; };
-int main() { return Sum<4>::v == 10 ? 0 : 1; }
-// cpplet: cps-interp: expression kind not yet supported: Placeholder
-```
-A SINGLE-level arithmetic NTTP works (`template<int N> struct Wrap {
-static constexpr int v = Box<N+1>::val; };` → `Wrap<4>::v == 5` passes);
-only the RECURSIVE form (`Sum<I-1>` chaining down to a base spec) fails —
-each level's `I-1` is a dependent expression that the canonicaliser
-spells as `<expr>` rather than folding `4-1 → 3` after substitution, so
-`Sum<3>` / `Sum<2>` / … alias to one instance.
+**Still blocking `std::tuple` — two PARSER disambiguation bugs with an
+arithmetic template-id argument** (the audit's template-id-vs-comparison
+cluster):
 
-**Impact (std):** `std::tuple` is fully `throw 0;`-stubbed and CANNOT be
-implemented conformantly until this lifts — `get<I>(tuple)` and the
-recursive tuple storage/index machinery rely on exactly this
-`X<I-1>`-recurses-to-`X<0>` shape. Also blocks
-`std::integer_sequence`-style helpers and any
-hand-rolled recursive-index template. Confirmed the variadic pieces
-themselves work (recursive variadic struct members, pack expansion in
-mem-init lists, pack-into-base ctor all pass) — the ONLY missing piece
-is recursive NTTP arithmetic.
+1. **`a OP X<I-1>::m` mis-parses `<` as less-than.** A binary operator
+   before the template name lets `a + X` fold first (`+` binds tighter
+   than `<`), so `X` is consumed and `<I-1>` becomes a comparison:
+   ```cpp
+   template<int I> struct Sum { static constexpr int v = I + Sum<I-1>::v; };  // mis-parses
+   template<int I> struct Sum { static constexpr int v = Sum<I-1>::v + I; };  // OK (leading)
+   template<int I> struct Sum { static constexpr int v = I + Sum<(I-1)>::v; };// OK (parens)
+   ```
+   `--dump-instantiations` shows the body as `(I + Sum<…>) < (I-1) > ::v`.
+   The `>` is immediately followed by `::` — an unambiguous template-id
+   signal binary-op could use to defer.
 
-**Likely fix:** in `canonical_name.cpp`'s `spell_impl`, after
-substitution, fold a `BinaryOp` / `UnaryOp` whose operands are
-`IntegerLit`s to the resulting literal before spelling (so `Sum<4-1>`
-canonicalises as `Sum<3>`). High value — unblocks std::tuple.
+2. **`X<I-1>::f()` strands the `::` (static member-function call on a
+   DEPENDENT arithmetic template-id).** `X<I-1>::f()` parses as
+   `TemplateId(X<I-1>) :: CallExpr(f, …)` with a stray `::` — the
+   func-call `f()` folds before qualified-name combines `X<I-1>::f`, so
+   the callee resolves to the PRIMARY's `f` (dependent → Placeholder),
+   not the instance's. `X<2>::f()` with a CONCRETE arg parses fine; only
+   the dependent `X<I-1>` form fails. This is exactly what
+   `std::tuple`'s `get<I>` body (`getter<I-1, T...>::get(t.tail)`) needs
+   — its instances now materialise correctly (the value fix above), but
+   the recursive static-member CALL never dispatches.
+
+Both are in the parser's `binary-op` / `template-id-typed` /
+`qualified-name` / `func-call` ordering. `std::tuple` stays blocked
+until they're fixed.
