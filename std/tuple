@@ -171,15 +171,29 @@ template<class T, class... Types> constexpr T&& get(tuple<Types...>&& t) noexcep
 template<class T, class... Types> constexpr const T&& get(const tuple<Types...>&& t) noexcept { throw 0; }
 
 // https://en.cppreference.com/w/cpp/utility/tuple/operator_cmp
-// Blocked (CB-223): a function with TWO parameters that each carry a
-// class-template parameter pack — `operator==(const tuple<Types1...>&,
-// const tuple<Types2...>&)` — fails to deduce the packs (the call
-// instantiates nothing). Distinct from the single-parameter CB-217 case
-// (now fixed). The element-wise comparison over the storage chain is
-// ready (see git history) but unusable until the two-pack-parameter
-// deduction lands.
-template<class... Types1, class... Types2>
-constexpr bool operator==(const tuple<Types1...>&, const tuple<Types2...>&) { throw 0; }
+// Element-wise equality walks the storage chain directly rather than
+// through `get<I>` (a value index currently mis-resolves to the by-type
+// `get<T>` overload). The helper takes a concrete `storage<…>`, so this
+// covers same-type tuple comparison; a heterogeneous `tuple<A…> ==
+// tuple<B…>` with A… ≠ B… is not yet supported.
+namespace __tuple_detail {
+template<class... Ts> struct eq;
+template<> struct eq<> {
+    static constexpr bool run(const storage<>&, const storage<>&) { return true; }
+};
+template<class Head, class... Tail> struct eq<Head, Tail...> {
+    static constexpr bool run(const storage<Head, Tail...>& a,
+                              const storage<Head, Tail...>& b) {
+        return bool(a.head_ == b.head_) && eq<Tail...>::run(a.tail_, b.tail_);
+    }
+};
+}  // namespace __tuple_detail
+
+template<class... Types>
+constexpr bool operator==(const tuple<Types...>& a, const tuple<Types...>& b) {
+    return __tuple_detail::eq<Types...>::run(a.__elems_, b.__elems_);
+}
+// <=> still stubbed (needs a three-way fold over the elements).
 template<class... Types1, class... Types2>
 constexpr auto operator<=>(const tuple<Types1...>&, const tuple<Types2...>&) { throw 0; }
 
