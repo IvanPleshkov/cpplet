@@ -168,6 +168,29 @@ public:
                         break;
                 }
             }
+            // The ternary else-branch — `cond ? T{a} : U{b}` — is an
+            // expression position, but `:` is excluded above because it
+            // also introduces enum-bases / labels / access-specifiers /
+            // ctor-init-lists / base-clauses. Disambiguate by a matching
+            // `?` to the left at this level (before any statement
+            // boundary): only a ternary pairs `?` with `:`. Without this
+            // `c ? P{1,2} : P{3,4}` parses the else as a bare `P` and
+            // strands `{3,4}` as a Block.
+            if (!ok_prev && is_punct(prev, PunctuatorId::Colon)) {
+                for (std::size_t back = 2; ; ++back) {
+                    const Node* x = peek(p, i, -static_cast<long>(back));
+                    if (!x) break;
+                    if (is_punct(x, PunctuatorId::Question)) {
+                        ok_prev = true;
+                        break;
+                    }
+                    if (is_punct(x, PunctuatorId::Semicolon)
+                        || is_punct(x, PunctuatorId::LeftBrace)
+                        || is_punct(x, PunctuatorId::Colon)) {
+                        break;
+                    }
+                }
+            }
             if (!ok_prev) return {};
         }
 

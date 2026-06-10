@@ -271,6 +271,16 @@ basic_string_view(It, End) -> basic_string_view<typename iterator_traits<It>::va
 template<class R>
 basic_string_view(R&&) -> basic_string_view<typename iterator_traits<decltype(declval<R>().begin())>::value_type>;
 
+// [string.view.comparison] puts `type_identity_t<basic_string_view>`
+// (a non-deduced context) on the SECOND operand so a string_view also
+// compares against anything convertible to one (`sv == "literal"`,
+// `sv == std::string`). cpplet cannot dispatch comparison operators
+// with a `type_identity_t<T>` parameter: with it, the same-type forms
+// (`sv == sv`, `sv <=> sv`) hit a Placeholder, so we keep both
+// parameters deduced for now. Consequence: mixed-operand comparisons
+// (`sv == "literal"`) don't resolve. Tracked as a compiler blocker
+// (see plan/std/cb-candidates-from-std-work.md) — NOT worked around
+// here with bespoke const-CharT* overloads.
 template<class CharT, class Traits>
 constexpr bool operator==(basic_string_view<CharT, Traits> a, basic_string_view<CharT, Traits> b) noexcept {
     if (a.size() != b.size()) return false;

@@ -1,0 +1,20 @@
+// [utility.intcmp]: cmp_* compare the true mathematical values across
+// signedness, free of usual-arithmetic-conversion surprises. The std
+// header implemented them as naive `t < u` etc., so `cmp_less(-1, 1u)`
+// wrongly returned false.
+#include <utility>
+
+int main() {
+    if (!std::cmp_less(-1, 1u)) return 1;          // -1 < 1
+    if (std::cmp_less(1u, -1)) return 2;
+    if (!std::cmp_greater(1u, -1)) return 3;
+    if (std::cmp_equal(-1, 4294967295u)) return 4; // not equal despite same bits
+    if (!std::cmp_not_equal(-1, 4294967295u)) return 5;
+    if (!std::cmp_less(2, 3)) return 6;            // plain signed
+    if (!std::cmp_less_equal(3, 3)) return 7;
+    if (!std::cmp_greater_equal(-1, -2)) return 8;
+    if (!std::in_range<unsigned char>(200)) return 9;
+    if (std::in_range<unsigned char>(-1)) return 10;
+    if (std::in_range<int>(5000000000u)) return 11;
+    return 0;
+}
