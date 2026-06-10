@@ -53,6 +53,10 @@ void SymbolTable::bind_node_scope(const Node* ast_node, Scope* scope) {
     node_to_scope_[ast_node] = scope;
 }
 
+void SymbolTable::unbind_node_scope(const Node* ast_node) {
+    node_to_scope_.erase(ast_node);
+}
+
 Node* SymbolTable::adopt_synth_node(NodePtr node) {
     Node* raw = node.get();
     synth_nodes_.push_back(std::move(node));

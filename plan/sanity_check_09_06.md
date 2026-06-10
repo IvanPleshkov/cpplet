@@ -362,15 +362,67 @@ ptmalloc / libc++'s default allocator не воспроизводят.
 Все они: pointer hash → iteration order varies → ok. Но если код
 ИТЕРИРУЕТ и принимает решения на основе порядка — варьируется.
 
-### Probe 3 (рекомендованный следующий шаг)
+### Probe 3 (выполнено 2026-06-09): **CB-215 FIXED** ✅
 
-**Прямой тест гипотезы default_filled_tids stale pointers:**
-заменить set на `unordered_map<const Node*, NodePtr>` (или
-weak-ownership variant) — set держит strong reference на Node, и
-указатели гарантировано валидны. Если flake исчезнет — нашли.
+Первая попытка — отключить `default_filled_tids()` set полностью
+(всегда возвращать `false`) — **не помогла** (6/3000, vs baseline
+0.3-0.6%). Hypothesis опровергнута: stale pointers в этом конкретном
+set'е не были источником.
 
-Альтернативно: сбросить `default_filled_tids()` после каждой инстанциации
-verbose, посмотреть rate.
+Вторая попытка — distributed counter probe в compiler.cpp по passes —
+показала что **3/4 get-callees resolved**, ONE never visited
+walk()'ом в resolve_overloads, ИЛИ все 4 resolved но NameRef
+`__tfor_range_2` становится Placeholder.
+
+Третья попытка — tree dump probe — нашёл что **VarDecl
+`__tfor_range_2`** имеет non-null `st.scope_for(&n)` — указывающий
+на scope, в котором Decl НЕ зарегистрирован. То есть:
+
+**Root cause (ПОДТВЕРЖДЕНО):** stale entries в
+`SymbolTable::node_to_scope_` (`std::unordered_map<const Node*, Scope*>`).
+Apple's libmalloc агрессивно переиспользует свежеосвобождённые
+адреса. Newly-allocated Node (VarDecl `__tfor_range_2` в
+[`expand_template_for.cpp`](../src/semantics/expand_template_for.cpp))
+может получить address X, у которого УЖЕ есть entry в
+`node_to_scope_` от давно freed Node (бывшего Block с
+bind_node_scope binding).
+
+**Симптомная цепочка:**
+1. `expand_template_for_tuple_like` создаёт VarDecl Node.
+2. Apple's libmalloc возвращает address X, где X имеет stale
+   `node_to_scope_` entry → Scope* S (ОТ ЧУЖОГО bind'а).
+3. `lower_stmt(VarDecl)` вызывает `scope_for(&n)` → возвращает stale S
+   (не nullptr!) → `current_scope_ = S` (НЕПРАВИЛЬНЫЙ scope).
+4. `lower_var_decl` делает `current_scope_->find_direct(name)` →
+   nullptr (имя зарегистрировано в outer_scope, не в S).
+5. `var_map_[d] = v_ptr` НЕ выполняется.
+6. NameRef в use site разрешается на правильный Decl, но `var_map_`
+   miss → Placeholder.
+7. cps-interp паникует "expression kind not yet supported: Placeholder".
+
+**Fix** (34 lines):
+- [src/semantics/symbol_table.h](../src/semantics/symbol_table.h) /
+  .cpp: добавил `unbind_node_scope(const Node*)` метод.
+- [src/semantics/expand_template_for.cpp](../src/semantics/expand_template_for.cpp):
+  после построения всего outer Block subtree, scrub stale
+  `node_to_scope_` entries рекурсивным walk'ом — для каждого Node,
+  кроме intentionally-bound (outer Block + iter Blocks), вызвать
+  unbind_node_scope.
+
+**Verification:**
+- `cb215_repro.cpp`: **0/5000** (baseline 0.3-0.6%)
+- `tests/unit/tree_interp/template_for_tuple.in`: **0/2000**
+- Full test suite: **751 std + 986 unit, 0 failed**
+
+**Generalisable concern:** этот bug pattern может затрагивать ДРУГИЕ
+passes, которые создают новые Node'ы и затем вызывают `lower_stmt`
+на них без scrubbing. Любой call site с `bind_node_scope` уязвим.
+Рекомендуется audit:
+- `synth_nodes_` (если кто-то делает `bind_node_scope` на synth)
+- `instantiate.cpp`'s instance trees (хотя deep_copy уже работает по
+  значению, новые Nodes имеют address reuse risk)
+- `desugar_*` passes
+- `evaluate_if_constexpr` (rewrites in place)
 
 ### Probe 4 (исследование scope)
 
