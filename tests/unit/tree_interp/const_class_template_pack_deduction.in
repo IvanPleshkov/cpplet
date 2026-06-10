@@ -1,0 +1,48 @@
+// Deducing a class-template parameter pack `T...` through a parameter
+// type carrying cv / reference wrappers, and across MORE THAN ONE
+// parameter that share the same pack.
+//
+// CB-217: `const X<T...>&` dropped the pack because deduce_pattern's
+//   QualifiedType branch didn't thread `pack_mapping` through (so the
+//   const wrapper made the pack deduction see a null map and bail).
+// CB-223: a second parameter using the SAME pack re-accumulated onto the
+//   first binding (`T...` doubled to int,int,int,int) instead of
+//   consistency-checking — the call then instantiated nothing.
+template<class... Ts> struct box;
+template<> struct box<> { int n = 0; };
+template<class First, class... Rest> struct box<First, Rest...> {
+    First head{};
+    box<Rest...> tail{};
+};
+
+// single const pack parameter (CB-217)
+template<class... T> int count_one(const box<T...>& b) { return sizeof...(T); }
+
+// two parameters sharing the pack (CB-223), const + non-const
+template<class... T> int count_two(const box<T...>& a, const box<T...>& b) {
+    return sizeof...(T);
+}
+template<class... T> int count_two_nc(box<T...>& a, box<T...>& b) {
+    return sizeof...(T);
+}
+
+// mismatched packs must NOT silently match — falls back to this overload
+template<class A, class B> int count_two(const A&, const B&) { return -1; }
+
+int main() {
+    box<int, int, int> b3;
+    const box<int, int, int>& cb3 = b3;
+    if (count_one(cb3) != 3) return 1;
+
+    box<int, int> x, y;
+    const box<int, int>& cx = x;
+    const box<int, int>& cy = y;
+    if (count_two(cx, cy) != 2) return 2;          // CB-223 const
+    if (count_two_nc(x, y) != 2) return 3;         // CB-223 non-const
+
+    box<int, int, int> z;
+    const box<int, int, int>& cz = z;
+    if (count_two(cx, cz) != -1) return 4;         // mismatch → other overload
+
+    return 0;
+}
