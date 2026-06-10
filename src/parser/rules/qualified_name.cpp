@@ -51,6 +51,35 @@ public:
         // close and downstream uses (using-alias, typename-prefix)
         // failed to recognise a type slot.
         if (!rhs) return {};
+        // `head :: f(args)` where func-call already folded the member
+        // call before qualified-name could combine `head::f`. This
+        // happens when `head` is a late-folding template-id with a
+        // dependent arithmetic arg (`getter<I-1, T...>::get(t.tail)`,
+        // `Sum<I-1>::f()`): the `f(args)` lands as a CallExpr while the
+        // `::` is still stranded. Rebuild as
+        // `CallExpr(QualifiedName(head…, f), args)` so the call carries
+        // its qualification instead of resolving to an unqualified `f`.
+        if (rhs->kind == NodeKind::CallExpr
+            && rhs->children.size() == 2
+            && rhs->children[0]
+            && (rhs->children[0]->kind == NodeKind::NameRef
+                || rhs->children[0]->kind == NodeKind::TemplateId)) {
+            const std::size_t rhs_idx = index_alive_offset(p, i, 2);
+            auto call_owned = std::move(p.children[rhs_idx]);
+            auto qname = fresh(NodeKind::QualifiedName, *lhs, *call_owned);
+            if (lhs->kind == NodeKind::QualifiedName) {
+                for (auto& part : p.children[i]->children) {
+                    qname->children.push_back(std::move(part));
+                }
+            } else {
+                qname->children.push_back(std::move(p.children[i]));
+            }
+            qname->children.push_back(std::move(call_owned->children[0]));
+            auto rep = fresh(NodeKind::CallExpr, *qname, *call_owned);
+            rep->children.push_back(std::move(qname));
+            rep->children.push_back(std::move(call_owned->children[1]));
+            return {rhs_idx + 1 - i, std::move(rep)};
+        }
         const bool rhs_is_name = rhs->kind == NodeKind::NameRef;
         const bool rhs_is_qname = rhs->kind == NodeKind::QualifiedName;
         const bool rhs_is_tid   = rhs->kind == NodeKind::TemplateId;

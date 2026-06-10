@@ -71,6 +71,61 @@ public:
                 return {};
             }
         }
+        // `a OP Name<…>::member` — when our RIGHT operand is a Name
+        // that heads a template-id whose closing `>` is followed by
+        // `::` (an unambiguous template-id-then-scope shape), defer so
+        // `template-id-typed` folds `Name<…>` BEFORE we combine
+        // `a OP Name`. Otherwise a tighter-binding operator
+        // (`a + Sum`) consumes the name and the `<…>` is mis-read as a
+        // comparison — `(a + Sum) < (I-1) > ::v`. The `>::` look-ahead
+        // is what makes this safe: a plain comparison `a + b < c` has
+        // no matching `>`, and `a < b > c` doesn't have `::` after `>`.
+        // Already-folded head followed directly by `::` — `a OP R::m`
+        // where `R` is a NameRef / QualifiedName / TemplateId. Defer so
+        // the qualified name (and any trailing call `R::f()`) forms
+        // before we combine `a OP R`. Needed once the `<…>` of a
+        // template-id head has folded: `1 + CountDown<I-1>::f()` becomes
+        // `1 + TemplateId :: f()`, and without this `1 + TemplateId`
+        // folds first, stranding the `::f()`.
+        if ((r->kind == NodeKind::NameRef
+             || r->kind == NodeKind::QualifiedName
+             || r->kind == NodeKind::TemplateId)
+            && is_punct(peek(p, i, 3), PunctuatorId::ScopeResolution)) {
+            return {};
+        }
+        if ((r->kind == NodeKind::NameRef
+             || r->kind == NodeKind::QualifiedName)
+            && is_punct(peek(p, i, 3), PunctuatorId::Less)) {
+            int depth = 0;
+            for (std::size_t k = index_alive_offset(p, i, 3);
+                 k < p.children.size(); ++k) {
+                const Node* x = peek(p, k);
+                if (!x) continue;
+                if (is_punct(x, PunctuatorId::Less)) {
+                    ++depth;
+                } else if (is_punct(x, PunctuatorId::Greater)) {
+                    if (--depth == 0) {
+                        const Node* after = nullptr;
+                        for (std::size_t m = k + 1;
+                             m < p.children.size(); ++m) {
+                            if ((after = peek(p, m))) break;
+                        }
+                        if (is_punct(after, PunctuatorId::ScopeResolution)) {
+                            return {};
+                        }
+                        break;
+                    }
+                } else if (is_punct(x, PunctuatorId::RightShift)) {
+                    // `>>` closes two levels — not our single `> ::`.
+                    depth -= 2;
+                    if (depth <= 0) break;
+                } else if (is_punct(x, PunctuatorId::Semicolon)
+                           || is_punct(x, PunctuatorId::LeftBrace)
+                           || is_punct(x, PunctuatorId::RightBrace)) {
+                    break;
+                }
+            }
+        }
         // `using Name = …` — defer to using-alias so RHS isn't
         // captured as a binary `=` chain when the RHS is an Expr-
         // kind that's actually a type-alias target (e.g.

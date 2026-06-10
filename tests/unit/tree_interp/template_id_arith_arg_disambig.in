@@ -1,0 +1,40 @@
+// Two parser disambiguations for a template-id whose argument is an
+// arithmetic expression — the shapes recursive-index metaprogramming
+// (std::tuple's get<I>, integer_sequence) is built from:
+//
+//   1) `a OP X<I-1>::member` — a binary operator before the template
+//      name must not let `<` be read as less-than. The `> ::` look-ahead
+//      marks it a template-id, so binary-op defers and template-id-typed
+//      folds `X<I-1>` first.
+//   2) `X<I-1>::f()` — the static-member CALL form. The `f()` must not
+//      fold before qualified-name combines `X<I-1>::f`, else the `::` is
+//      stranded and the call resolves to an unqualified `f`.
+
+// (1) arithmetic NTTP after a binary operator, value member:
+template<int I> struct Sum { static constexpr int v = I + Sum<I-1>::v; };
+template<> struct Sum<0> { static constexpr int v = 0; };
+
+// (2) arithmetic NTTP, recursive static-member-function call:
+template<int I> struct CountDown { static int f() { return 1 + CountDown<I-1>::f(); } };
+template<> struct CountDown<0> { static int f() { return 0; } };
+
+// combined: a recursive index get over a recursive variadic tuple.
+template<class... Ts> struct Tup;
+template<> struct Tup<> {};
+template<class H, class... T> struct Tup<H, T...> { H head; Tup<T...> tail; };
+template<int I, class H, class... T> struct getter {
+    static int get(Tup<H, T...>& t) { return getter<I-1, T...>::get(t.tail); }
+};
+template<class H, class... T> struct getter<0, H, T...> {
+    static int get(Tup<H, T...>& t) { return t.head; }
+};
+
+int main() {
+    if (Sum<5>::v != 15) return 1;           // 5+4+3+2+1
+    if (CountDown<6>::f() != 6) return 2;
+    Tup<int, int, int> t;
+    t.head = 10; t.tail.head = 20; t.tail.tail.head = 30;
+    if (getter<2, int, int, int>::get(t) != 30) return 3;
+    if (getter<0, int, int, int>::get(t) != 10) return 4;
+    return 0;
+}
