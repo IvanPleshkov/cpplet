@@ -35,6 +35,11 @@ public:
     // scope-stack walk fast (no AST search).
     void bind_node_scope(const Node* ast_node, Scope* scope);
     Scope* scope_for(const Node* ast_node) const;
+    // Erase any prior binding. Use right after allocating a Node to
+    // defend against Apple's libmalloc-style address reuse leaving
+    // stale `scope_for` entries from a freed Node at the same
+    // address. CB-215.
+    void unbind_node_scope(const Node* ast_node);
 
     // Intern a string into a per-table pool. Returns a `string_view`
     // backed by storage owned by the table — valid for the
