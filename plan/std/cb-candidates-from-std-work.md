@@ -67,45 +67,35 @@ now works.
 
 ---
 
-## Recursive NTTP-arithmetic instantiation — PARTLY RESOLVED + 2 parser blockers
+## Recursive NTTP-arithmetic + template-id disambiguation — RESOLVED
 
-**Value recursion: RESOLVED.** `X<I-1>` recursing to a base spec (the
-audit-#9 shape) no longer collapses. A dependent arithmetic NTTP arg is
-now folded post-substitution: in
+The whole `X<I-1>`-recurses-to-`X<0>` machinery (compile-time sums,
+`std::tuple`'s `get<I>`, `integer_sequence` helpers) now works. Three
+layers were fixed:
+
+**Instantiation (value recursion).** A dependent arithmetic NTTP arg is
+folded post-substitution in
 [`substitute.cpp`](../../src/semantics/substitute.cpp) (so
 `scan_for_requests` materialises `X<3>`, `X<2>`, …) and in
 [`canonical_name.cpp`](../../src/semantics/canonical_name.cpp)'s
-`spell_impl` (so the keys are distinct, not `<expr>`). `Sum<I-1>::v`,
-`Pow2<N-1>::v`, etc. work; instances `X<3>/X<2>/X<1>/X<0>` are created.
-Test: `tests/unit/tree_interp/recursive_nttp_arithmetic.in`.
+`spell_impl` (distinct keys, not `<expr>`). Test:
+`tests/unit/tree_interp/recursive_nttp_arithmetic.in`.
 
-**Still blocking `std::tuple` — two PARSER disambiguation bugs with an
-arithmetic template-id argument** (the audit's template-id-vs-comparison
-cluster):
+**Parser (template-id with an arithmetic arg folds LATE).** Fixed in
+`binary-op`, `func-call`, `qualified-name`:
+- `a OP X<I-1>::m` no longer mis-reads `<` as less-than (binary-op defers
+  on the `>::` template-id signal, and on a folded head directly before
+  `::`).
+- `X<I-1>::f(args)` no longer strands the `::` (func-call defers after
+  `::`; qualified-name folds an already-formed `head :: CallExpr(f,args)`
+  into `CallExpr(QualifiedName(head,f),args)` as an order-independent
+  backstop).
+Test: `tests/unit/tree_interp/template_id_arith_arg_disambig.in`.
 
-1. **`a OP X<I-1>::m` mis-parses `<` as less-than.** A binary operator
-   before the template name lets `a + X` fold first (`+` binds tighter
-   than `<`), so `X` is consumed and `<I-1>` becomes a comparison:
-   ```cpp
-   template<int I> struct Sum { static constexpr int v = I + Sum<I-1>::v; };  // mis-parses
-   template<int I> struct Sum { static constexpr int v = Sum<I-1>::v + I; };  // OK (leading)
-   template<int I> struct Sum { static constexpr int v = I + Sum<(I-1)>::v; };// OK (parens)
-   ```
-   `--dump-instantiations` shows the body as `(I + Sum<…>) < (I-1) > ::v`.
-   The `>` is immediately followed by `::` — an unambiguous template-id
-   signal binary-op could use to defer.
-
-2. **`X<I-1>::f()` strands the `::` (static member-function call on a
-   DEPENDENT arithmetic template-id).** `X<I-1>::f()` parses as
-   `TemplateId(X<I-1>) :: CallExpr(f, …)` with a stray `::` — the
-   func-call `f()` folds before qualified-name combines `X<I-1>::f`, so
-   the callee resolves to the PRIMARY's `f` (dependent → Placeholder),
-   not the instance's. `X<2>::f()` with a CONCRETE arg parses fine; only
-   the dependent `X<I-1>` form fails. This is exactly what
-   `std::tuple`'s `get<I>` body (`getter<I-1, T...>::get(t.tail)`) needs
-   — its instances now materialise correctly (the value fix above), but
-   the recursive static-member CALL never dispatches.
-
-Both are in the parser's `binary-op` / `template-id-typed` /
-`qualified-name` / `func-call` ordering. `std::tuple` stays blocked
-until they're fixed.
+**Net:** a minimal hand-rolled variadic tuple with a recursive
+`get<I>` (`tuple_get<I-1, T...>::get(t.tail)`) compiles and runs
+correctly. `std::tuple` is therefore now IMPLEMENTABLE compiler-side —
+the remaining work is a std-side task: `std/tuple` is still fully
+`throw 0;`-stubbed and needs a real implementation written (recursive
+storage + `get` / `tuple_size` / `tuple_element` / ctors / `make_tuple`
+/ `tie`). No compiler blocker remains for it.
