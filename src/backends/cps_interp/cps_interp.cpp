@@ -1,5 +1,7 @@
 #include "backends/cps_interp/cps_interp.h"
 
+#include "runtime/runtime_host.h"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -215,6 +217,11 @@ struct Shared {
     // repeated `tag<int>()` calls return the same address.
     std::unordered_map<const Variable*, std::unique_ptr<Value>> static_locals;
     std::unordered_set<const Variable*> static_inited;
+    // RuntimeHost lives on Shared (not per-Machine) because every
+    // thread in a Process shares one IO/FS view. nullptr means
+    // intrinsics fall back to direct host stdio or surface as
+    // Placeholder (filesystem ops).
+    RuntimeHost* runtime_host = nullptr;
 };
 
 class Scheduler;   // forward decl — Machine carries a back-pointer
@@ -740,17 +747,170 @@ private:
                     std::string buf;
                     for (std::int64_t k = 0; k < count; ++k)
                         buf.push_back(static_cast<char>(to_int(base[k]) & 0xFF));
-                    std::FILE* dest = (nm == "__cpplet_write_stderr")
-                                          ? stderr : stdout;
-                    std::fwrite(buf.data(), 1, buf.size(), dest);
-                    std::fflush(dest);
+                    if (auto* h = shared_->runtime_host) {
+                        if (nm == "__cpplet_write_stderr")
+                            h->write_stderr(buf.data(), (std::int64_t)buf.size());
+                        else
+                            h->write_stdout(buf.data(), (std::int64_t)buf.size());
+                    } else {
+                        // No host installed: fall back to direct host
+                        // streams so constexpr eval / unit-test paths
+                        // that don't wire a host still observe output.
+                        std::FILE* dest = (nm == "__cpplet_write_stderr")
+                                              ? stderr : stdout;
+                        std::fwrite(buf.data(), 1, buf.size(), dest);
+                        std::fflush(dest);
+                    }
                 }
             }
             out = Value{}; return true;
         }
         if (nm == "__cpplet_read_stdin_byte") {
             out = Value{};
-            out.payload = static_cast<std::int64_t>(std::fgetc(stdin));
+            int byte = shared_->runtime_host
+                ? shared_->runtime_host->read_stdin_byte()
+                : std::fgetc(stdin);
+            out.payload = static_cast<std::int64_t>(byte);
+            return true;
+        }
+        // Filesystem intrinsics — all bail when no host installed
+        // (constexpr / pre-execute paths shouldn't reach FS), surfacing
+        // as Placeholder via the outer dispatch returning false.
+        if (nm.size() > 12 && nm.substr(0, 12) == "__cpplet_fs_"
+            && shared_->runtime_host) {
+            return dispatch_fs_intrinsic(nm, args, out);
+        }
+        return false;
+    }
+
+    // Filesystem intrinsic dispatch. Helpers for argument decoding:
+    //   read_str  — (ptr, len) → std::string  for path-style args.
+    //   write_str — write `s` into (ptr, cap), returning actual length.
+    bool dispatch_fs_intrinsic(std::string_view nm,
+                               const std::vector<Value>& args,
+                               Value& out) {
+        auto read_str = [&](const Value& p, const Value& l) -> std::string {
+            if (!std::holds_alternative<Value*>(p.payload)) return {};
+            Value* base = std::get<Value*>(p.payload);
+            std::int64_t n = to_int(l);
+            if (!base || n <= 0) return {};
+            std::string s;
+            s.reserve(static_cast<std::size_t>(n));
+            for (std::int64_t k = 0; k < n; ++k)
+                s.push_back(static_cast<char>(to_int(base[k]) & 0xFF));
+            return s;
+        };
+        auto write_str = [&](const std::string& s,
+                              const Value& p, const Value& l) -> std::int64_t {
+            if (!std::holds_alternative<Value*>(p.payload))
+                return static_cast<std::int64_t>(s.size());
+            Value* base = std::get<Value*>(p.payload);
+            std::int64_t cap = to_int(l);
+            if (!base || cap <= 0)
+                return static_cast<std::int64_t>(s.size());
+            const std::int64_t to_copy =
+                static_cast<std::int64_t>(s.size()) < cap
+                    ? static_cast<std::int64_t>(s.size()) : cap;
+            for (std::int64_t k = 0; k < to_copy; ++k) {
+                Value cell; cell.payload = static_cast<std::int64_t>(s[k]);
+                base[k] = cell;
+            }
+            return static_cast<std::int64_t>(s.size());
+        };
+        auto* host = shared_->runtime_host;
+        out = Value{};
+        if (nm == "__cpplet_fs_exists" && args.size() >= 2) {
+            out.payload = host->fs_exists(read_str(args[0], args[1]))
+                              ? std::int64_t{1} : std::int64_t{0};
+            return true;
+        }
+        if (nm == "__cpplet_fs_file_type" && args.size() >= 2) {
+            out.payload = static_cast<std::int64_t>(
+                host->fs_file_type(read_str(args[0], args[1])));
+            return true;
+        }
+        if (nm == "__cpplet_fs_file_size" && args.size() >= 2) {
+            out.payload = host->fs_file_size(read_str(args[0], args[1]));
+            return true;
+        }
+        if (nm == "__cpplet_fs_last_write_time" && args.size() >= 2) {
+            out.payload =
+                host->fs_last_write_time(read_str(args[0], args[1]));
+            return true;
+        }
+        if (nm == "__cpplet_fs_create_directory" && args.size() >= 2) {
+            out.payload = host->fs_create_directory(read_str(args[0], args[1]))
+                              ? std::int64_t{1} : std::int64_t{0};
+            return true;
+        }
+        if (nm == "__cpplet_fs_create_directories" && args.size() >= 2) {
+            out.payload =
+                host->fs_create_directories(read_str(args[0], args[1]))
+                    ? std::int64_t{1} : std::int64_t{0};
+            return true;
+        }
+        if (nm == "__cpplet_fs_remove" && args.size() >= 2) {
+            out.payload = host->fs_remove(read_str(args[0], args[1]));
+            return true;
+        }
+        if (nm == "__cpplet_fs_remove_all" && args.size() >= 2) {
+            out.payload = host->fs_remove_all(read_str(args[0], args[1]));
+            return true;
+        }
+        if (nm == "__cpplet_fs_rename" && args.size() >= 4) {
+            out.payload =
+                host->fs_rename(read_str(args[0], args[1]),
+                                 read_str(args[2], args[3]))
+                    ? std::int64_t{1} : std::int64_t{0};
+            return true;
+        }
+        if (nm == "__cpplet_fs_copy_file" && args.size() >= 5) {
+            out.payload =
+                host->fs_copy_file(read_str(args[0], args[1]),
+                                    read_str(args[2], args[3]),
+                                    static_cast<int>(to_int(args[4])))
+                    ? std::int64_t{1} : std::int64_t{0};
+            return true;
+        }
+        if (nm == "__cpplet_fs_current_path_get" && args.size() >= 2) {
+            std::string buf(static_cast<std::size_t>(to_int(args[1])), '\0');
+            std::int64_t got =
+                host->fs_current_path_get(buf.data(),
+                                           static_cast<std::int64_t>(buf.size()));
+            if (got < 0) { out.payload = std::int64_t{-1}; return true; }
+            buf.resize(static_cast<std::size_t>(got < (std::int64_t)buf.size()
+                                                   ? got : buf.size()));
+            out.payload = write_str(buf, args[0], args[1]);
+            return true;
+        }
+        if (nm == "__cpplet_fs_current_path_set" && args.size() >= 2) {
+            out.payload =
+                host->fs_current_path_set(read_str(args[0], args[1]))
+                    ? std::int64_t{1} : std::int64_t{0};
+            return true;
+        }
+        if (nm == "__cpplet_fs_canonical" && args.size() >= 4) {
+            std::string in = read_str(args[0], args[1]);
+            std::string buf(static_cast<std::size_t>(to_int(args[3])), '\0');
+            std::int64_t got =
+                host->fs_canonical(in, buf.data(),
+                                    static_cast<std::int64_t>(buf.size()));
+            if (got < 0) { out.payload = std::int64_t{-1}; return true; }
+            buf.resize(static_cast<std::size_t>(got < (std::int64_t)buf.size()
+                                                   ? got : buf.size()));
+            out.payload = write_str(buf, args[2], args[3]);
+            return true;
+        }
+        if (nm == "__cpplet_fs_absolute" && args.size() >= 4) {
+            std::string in = read_str(args[0], args[1]);
+            std::string buf(static_cast<std::size_t>(to_int(args[3])), '\0');
+            std::int64_t got =
+                host->fs_absolute(in, buf.data(),
+                                   static_cast<std::int64_t>(buf.size()));
+            if (got < 0) { out.payload = std::int64_t{-1}; return true; }
+            buf.resize(static_cast<std::size_t>(got < (std::int64_t)buf.size()
+                                                   ? got : buf.size()));
+            out.payload = write_str(buf, args[2], args[3]);
             return true;
         }
         return false;
@@ -2085,8 +2245,11 @@ private:
 // `suspended_` flag; the scheduler picks up the next runnable thread.
 class Scheduler {
 public:
-    Scheduler(const Module* m, const SymbolTable* st)
-        : module_(m), symbols_(st), shared_(std::make_unique<Shared>()) {}
+    Scheduler(const Module* m, const SymbolTable* st,
+              RuntimeHost* host)
+        : module_(m), symbols_(st), shared_(std::make_unique<Shared>()) {
+        shared_->runtime_host = host;
+    }
 
     int spawn(const Function& fn, const std::vector<Value>& args) {
         auto t = std::make_unique<Thread>();
@@ -2187,7 +2350,7 @@ void CpsInterpBackend::compile_module(const Module& m) { module_ = &m; }
 
 Value CpsInterpBackend::evaluate(const Function& fn,
                                  const std::vector<Value>& args) {
-    Scheduler sched(module_, symbols_);
+    Scheduler sched(module_, symbols_, runtime_host_);
     sched.spawn(fn, args);     // main thread = tid 0
     sched.run();
     return sched.main_result();

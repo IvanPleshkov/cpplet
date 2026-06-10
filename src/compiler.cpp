@@ -1,5 +1,6 @@
 #include "compiler.h"
 
+#include "runtime/default_runtime_host.h"
 #include "file_system/virtual_file_system.h"
 #include "lexer/lexer.h"
 #include "parser/ast.h"
@@ -1396,6 +1397,10 @@ int Compiler::execute() {
     module->source_file_path = input_path_;
     ir::CpsInterpBackend backend;
     backend.set_symbol_table(&st);
+    // `__cpplet_*` IO / filesystem intrinsics route through the host;
+    // default impl talks to real stdio + `std::filesystem`.
+    DefaultRuntimeHost runtime_host;
+    backend.set_runtime_host(&runtime_host);
     backend.compile_module(*module);
 
     // Second wave: NTTP CallExpr fold (templates with computed args)

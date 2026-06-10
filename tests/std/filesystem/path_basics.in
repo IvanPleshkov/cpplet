@@ -1,0 +1,38 @@
+// `std::filesystem::path` Phase 0: pure-string manipulation that
+// doesn't touch the host filesystem. Covers ctors, joining, accessor
+// slicing (filename / parent_path / extension / stem),
+// is_absolute / is_relative, and equality.
+
+#include <filesystem>
+
+int main() {
+    std::filesystem::path p("/tmp/foo/bar.txt");
+    if (p.filename() != std::filesystem::path("bar.txt")) return 10;
+    if (p.parent_path() != std::filesystem::path("/tmp/foo")) return 11;
+    if (p.extension() != std::filesystem::path(".txt")) return 12;
+    if (p.stem() != std::filesystem::path("bar")) return 13;
+    if (!p.is_absolute()) return 14;
+    if (p.is_relative()) return 15;
+    if (p.empty()) return 16;
+
+    std::filesystem::path q = std::filesystem::path("/tmp") /
+                              std::filesystem::path("x");
+    if (q != std::filesystem::path("/tmp/x")) return 20;
+
+    // Leading-dot filenames (`.bashrc`) have empty extension.
+    std::filesystem::path dot(".bashrc");
+    if (!dot.extension().empty()) return 30;
+    if (dot.stem() != std::filesystem::path(".bashrc")) return 31;
+
+    // No-separator path: filename == whole path, parent is empty.
+    std::filesystem::path bare("just_a_name");
+    if (bare.filename() != std::filesystem::path("just_a_name")) return 40;
+    if (!bare.parent_path().empty()) return 41;
+    if (bare.is_absolute()) return 42;
+
+    // Default + assignment-style construction (no string ctor on purpose).
+    std::filesystem::path d;
+    if (!d.empty()) return 50;
+
+    return 0;
+}

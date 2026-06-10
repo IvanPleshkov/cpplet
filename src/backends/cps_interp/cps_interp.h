@@ -3,6 +3,7 @@
 #include "ir/ir.h"
 
 class SymbolTable;
+class RuntimeHost;
 
 namespace ir {
 
@@ -35,10 +36,15 @@ public:
     evaluate_to_string(const IrNode& expr) override;
 
     void set_symbol_table(const SymbolTable* st) { symbols_ = st; }
+    // Optional runtime bridge for `__cpplet_*` IO / filesystem
+    // intrinsics. When unset, stdio falls back to direct host
+    // streams and FS intrinsics surface as Placeholder.
+    void set_runtime_host(RuntimeHost* host) { runtime_host_ = host; }
 
 private:
     const Module* module_ = nullptr;
     const SymbolTable* symbols_ = nullptr;
+    RuntimeHost* runtime_host_ = nullptr;
 };
 
 }  // namespace ir

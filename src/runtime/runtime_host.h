@@ -1,0 +1,114 @@
+#pragma once
+
+#include <cstdint>
+#include <string_view>
+
+// Abstract host bridge for runtime (interpreted) programs. All
+// `__cpplet_*` intrinsics that need to reach OUT of the interpreter
+// — stdio, filesystem, environment — go through this interface.
+//
+// Why a single class and not several:
+//   * the intrinsics are few and stable; one virtual table keeps the
+//     wiring trivial (Backend holds one pointer, every intrinsic
+//     handler dispatches via it),
+//   * tests that need a hermetic interpreter (no host filesystem, no
+//     real stdout) implement one mock instead of N.
+//
+// Why NOT reuse `VirtualFileSystem`:
+//   * VFS is a COMPILE-time abstraction (source loader + #include
+//     resolver). Read-only, narrow surface. Mixing runtime FS ops
+//     into it would couple unrelated concerns,
+//   * the runtime FS layer needs write/mutation operations, directory
+//     iteration, status checks — none of which the compiler ever
+//     needs.
+//
+// Default implementation: `DefaultRuntimeHost` (host_runtime_host.h)
+// routes everything through `std::filesystem` + `std::FILE*` stdio.
+// Test implementations may swap in an in-memory layer.
+class RuntimeHost {
+public:
+    virtual ~RuntimeHost() = default;
+
+    // -----------------------------------------------------------------
+    // Standard streams.
+    // -----------------------------------------------------------------
+    // Write `len` bytes to stdout / stderr. No newline is added.
+    virtual void write_stdout(const char* data, std::int64_t len) = 0;
+    virtual void write_stderr(const char* data, std::int64_t len) = 0;
+    // Read a single byte from stdin. Returns -1 on EOF.
+    virtual int read_stdin_byte() = 0;
+
+    // -----------------------------------------------------------------
+    // Filesystem — status / inspection.
+    // -----------------------------------------------------------------
+    virtual bool fs_exists(std::string_view path) = 0;
+    // Returns the integer matching `std::filesystem::file_type`:
+    //   none=-1, not_found=0, regular=1, directory=2, symlink=3,
+    //   block=4, character=5, fifo=6, socket=7, unknown=8.
+    virtual int fs_file_type(std::string_view path) = 0;
+    // Returns the size in bytes, or -1 on error (not found / not a
+    // regular file / permission denied).
+    virtual std::int64_t fs_file_size(std::string_view path) = 0;
+    // Returns last write time as Unix seconds, or -1 on error.
+    virtual std::int64_t fs_last_write_time(std::string_view path) = 0;
+
+    // -----------------------------------------------------------------
+    // Filesystem — mutation.
+    // -----------------------------------------------------------------
+    // Create a single directory. Returns true if a new directory was
+    // created, false otherwise (including "already exists").
+    virtual bool fs_create_directory(std::string_view path) = 0;
+    // Create the directory and any missing parents. Returns true if
+    // at least one directory was created.
+    virtual bool fs_create_directories(std::string_view path) = 0;
+    // Remove a single file or empty directory. Returns 1 if removed,
+    // 0 if it did not exist, -1 on error.
+    virtual std::int64_t fs_remove(std::string_view path) = 0;
+    // Recursively remove `path`. Returns the number of entries
+    // removed, or -1 on error.
+    virtual std::int64_t fs_remove_all(std::string_view path) = 0;
+    virtual bool fs_rename(std::string_view from, std::string_view to) = 0;
+    // copy_file: `opts` is the bitmask matching
+    // `std::filesystem::copy_options` — only `none(0)`,
+    // `skip_existing(1)`, `overwrite_existing(2)`,
+    // `update_existing(4)` are honoured in the first cut.
+    virtual bool fs_copy_file(std::string_view from,
+                              std::string_view to,
+                              int opts) = 0;
+
+    // -----------------------------------------------------------------
+    // Filesystem — directory iteration.
+    // -----------------------------------------------------------------
+    // Opaque handle for an in-progress directory walk. Caller MUST
+    // pair every successful `fs_dir_open` with `fs_dir_close`. nullptr
+    // result = open failed.
+    virtual void* fs_dir_open(std::string_view path) = 0;
+    // Write the next entry's filename (NOT full path) into `buf[..cap]`,
+    // returning the number of bytes written. 0 = end-of-iteration.
+    // If the entry is longer than `cap`, the buffer is filled and the
+    // FULL untruncated length is returned (caller can detect & retry).
+    virtual std::int64_t fs_dir_next(void* handle,
+                                     char* buf, std::int64_t cap) = 0;
+    virtual void fs_dir_close(void* handle) = 0;
+
+    // -----------------------------------------------------------------
+    // Filesystem — working directory.
+    // -----------------------------------------------------------------
+    // Write the current working directory into `buf[..cap]`. Returns
+    // its actual length; if larger than `cap`, the buffer holds a
+    // truncated prefix and the caller can re-allocate.
+    virtual std::int64_t fs_current_path_get(char* buf,
+                                             std::int64_t cap) = 0;
+    virtual bool fs_current_path_set(std::string_view path) = 0;
+
+    // -----------------------------------------------------------------
+    // Filesystem — path resolution.
+    // -----------------------------------------------------------------
+    // canonical/absolute: write the resolved path into `buf[..cap]`,
+    // return its actual length. Returns -1 if the path cannot be
+    // resolved (canonical requires the file to exist).
+    virtual std::int64_t fs_canonical(std::string_view path,
+                                      char* buf, std::int64_t cap) = 0;
+    virtual std::int64_t fs_absolute(std::string_view path,
+                                     char* buf, std::int64_t cap) = 0;
+};

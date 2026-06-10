@@ -1,0 +1,23 @@
+// `std::filesystem` Phase 1: status / inspection backed by host
+// intrinsics (`__cpplet_fs_exists`, `__cpplet_fs_file_type`). Probes
+// `/tmp` (must exist as a directory on every POSIX test environment)
+// and a deeply-nested path that cannot exist.
+
+#include <filesystem>
+
+int main() {
+    if (!std::filesystem::exists(std::filesystem::path("/tmp"))) return 10;
+    if (!std::filesystem::is_directory(std::filesystem::path("/tmp"))) return 11;
+    if (std::filesystem::is_regular_file(std::filesystem::path("/tmp"))) return 12;
+
+    if (std::filesystem::exists(
+            std::filesystem::path("/this/should/not/exist/cb215_probe"))) {
+        return 20;
+    }
+    if (std::filesystem::is_directory(
+            std::filesystem::path("/this/should/not/exist/cb215_probe"))) {
+        return 21;
+    }
+
+    return 0;
+}
