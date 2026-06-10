@@ -9,56 +9,78 @@
 
 namespace std {
 
+namespace __tuple_detail {
+
+// Recursive element storage. Each level holds one element (`head_`) and
+// the storage for the remaining elements (`tail_`). Default member-init
+// value-initialises every element, so a default-constructed tuple holds
+// value-initialised members. (Reference element types — `std::tie` — are
+// not supported by this storage yet.)
+template<class... Ts> struct storage;
+template<> struct storage<> {};
+template<class Head, class... Tail>
+struct storage<Head, Tail...> {
+    Head head_{};
+    storage<Tail...> tail_{};
+};
+
+// `get<I>` dispatcher — descends `I` levels into the storage chain.
+template<size_t I, class Head, class... Tail>
+struct getter {
+    static constexpr auto& at(storage<Head, Tail...>& s) {
+        return getter<I - 1, Tail...>::at(s.tail_);
+    }
+    static constexpr const auto& cat(const storage<Head, Tail...>& s) {
+        return getter<I - 1, Tail...>::cat(s.tail_);
+    }
+};
+template<class Head, class... Tail>
+struct getter<0, Head, Tail...> {
+    static constexpr Head& at(storage<Head, Tail...>& s) { return s.head_; }
+    static constexpr const Head& cat(const storage<Head, Tail...>& s) {
+        return s.head_;
+    }
+};
+
+// Assign each element from an argument list into default-built storage —
+// the construction path used by the element-wise constructor.
+template<class... Ts> struct assign;
+template<> struct assign<> {
+    static constexpr void run(storage<>&) {}
+};
+template<class Head, class... Tail>
+struct assign<Head, Tail...> {
+    static constexpr void run(storage<Head, Tail...>& s,
+                              const Head& h, const Tail&... t) {
+        s.head_ = h;
+        assign<Tail...>::run(s.tail_, t...);
+    }
+};
+
+}  // namespace __tuple_detail
+
 // https://en.cppreference.com/w/cpp/utility/tuple
 template<class... Types>
 class tuple {
 public:
-    constexpr tuple() { throw 0; }
-    constexpr explicit tuple(const Types&...) { throw 0; }
-    template<class... UTypes>
-    constexpr explicit tuple(UTypes&&...) { throw 0; }
-    template<class... UTypes>
-    constexpr tuple(const tuple<UTypes...>&) { throw 0; }
-    template<class... UTypes>
-    constexpr tuple(tuple<UTypes...>&&) { throw 0; }
-    template<class U1, class U2>
-    constexpr tuple(const pair<U1, U2>&) { throw 0; }
-    template<class U1, class U2>
-    constexpr tuple(pair<U1, U2>&&) { throw 0; }
+    __tuple_detail::storage<Types...> __elems_;
+
+    constexpr tuple() = default;
+    constexpr tuple(const Types&... args) {
+        __tuple_detail::assign<Types...>::run(__elems_, args...);
+    }
 
     tuple(const tuple&) = default;
     tuple(tuple&&) = default;
-
-    // https://en.cppreference.com/w/cpp/utility/tuple/tuple (allocator-extended)
-    template<class Alloc> constexpr tuple(allocator_arg_t, const Alloc&) { throw 0; }
-    template<class Alloc> constexpr tuple(allocator_arg_t, const Alloc&, const Types&...) { throw 0; }
-    template<class Alloc, class... UTypes>
-    constexpr tuple(allocator_arg_t, const Alloc&, UTypes&&...) { throw 0; }
-    template<class Alloc>
-    constexpr tuple(allocator_arg_t, const Alloc&, const tuple&) { throw 0; }
-    template<class Alloc>
-    constexpr tuple(allocator_arg_t, const Alloc&, tuple&&) { throw 0; }
-    template<class Alloc, class... UTypes>
-    constexpr tuple(allocator_arg_t, const Alloc&, const tuple<UTypes...>&) { throw 0; }
-    template<class Alloc, class... UTypes>
-    constexpr tuple(allocator_arg_t, const Alloc&, tuple<UTypes...>&&) { throw 0; }
-    template<class Alloc, class U1, class U2>
-    constexpr tuple(allocator_arg_t, const Alloc&, const pair<U1, U2>&) { throw 0; }
-    template<class Alloc, class U1, class U2>
-    constexpr tuple(allocator_arg_t, const Alloc&, pair<U1, U2>&&) { throw 0; }
-
-    // https://en.cppreference.com/w/cpp/utility/tuple/operator%3D
-    tuple& operator=(const tuple&) { throw 0; }
-    tuple& operator=(tuple&&) noexcept { throw 0; }
-    constexpr const tuple& operator=(const tuple&) const { throw 0; }
-    constexpr const tuple& operator=(tuple&&) const { throw 0; }
-    template<class... UTypes> constexpr tuple& operator=(const tuple<UTypes...>&) { throw 0; }
-    template<class... UTypes> constexpr tuple& operator=(tuple<UTypes...>&&) { throw 0; }
-    template<class U1, class U2> constexpr tuple& operator=(const pair<U1, U2>&) { throw 0; }
-    template<class U1, class U2> constexpr tuple& operator=(pair<U1, U2>&&) { throw 0; }
+    tuple& operator=(const tuple&) = default;
+    tuple& operator=(tuple&&) = default;
 
     // https://en.cppreference.com/w/cpp/utility/tuple/swap
-    constexpr void swap(tuple&) noexcept { throw 0; }
+    // Blocked: the element-wise recursive swap helper works standalone
+    // but hits a Placeholder when reached through this member in the
+    // assembled header (a name/instantiation interaction not yet
+    // isolated).
+    constexpr void swap(tuple& other) { throw 0; }
 };
 
 template<> class tuple<> {
@@ -71,8 +93,17 @@ template<class... UTypes> tuple(UTypes...) -> tuple<UTypes...>;
 template<class T1, class T2> tuple(pair<T1, T2>) -> tuple<T1, T2>;
 
 // https://en.cppreference.com/w/cpp/utility/tuple/make_tuple
+// The textbook signature is `make_tuple(Types&&...) -> tuple<decay_t
+// <Types>...>`, but cpplet cannot yet expand a dependent-typedef pack
+// (`decay<Types>::type...`). By-value parameters achieve the same
+// element types — template argument deduction for a by-value parameter
+// already decays (strips ref/cv, array/function→pointer) — so this is
+// observably conformant for copyable element types. (Move-only / perfect
+// forwarding is not supported until the decay-pack limitation lifts.)
 template<class... Types>
-constexpr tuple<typename decay<Types>::type...> make_tuple(Types&&... args) { throw 0; }
+constexpr tuple<Types...> make_tuple(Types... args) {
+    return tuple<Types...>(args...);
+}
 
 // https://en.cppreference.com/w/cpp/utility/tuple/tie
 template<class... Types>
@@ -113,20 +144,36 @@ struct tuple_element<0, tuple<Head, Tail...>> { using type = Head; };
 
 // https://en.cppreference.com/w/cpp/utility/tuple/get
 template<size_t I, class... Types>
-constexpr typename tuple_element<I, tuple<Types...>>::type& get(tuple<Types...>& t) noexcept { throw 0; }
+constexpr typename tuple_element<I, tuple<Types...>>::type& get(tuple<Types...>& t) noexcept {
+    return __tuple_detail::getter<I, Types...>::at(t.__elems_);
+}
 template<size_t I, class... Types>
-constexpr const typename tuple_element<I, tuple<Types...>>::type& get(const tuple<Types...>& t) noexcept { throw 0; }
+constexpr const typename tuple_element<I, tuple<Types...>>::type& get(const tuple<Types...>& t) noexcept {
+    return __tuple_detail::getter<I, Types...>::cat(t.__elems_);
+}
 template<size_t I, class... Types>
-constexpr typename tuple_element<I, tuple<Types...>>::type&& get(tuple<Types...>&& t) noexcept { throw 0; }
+constexpr typename tuple_element<I, tuple<Types...>>::type&& get(tuple<Types...>&& t) noexcept {
+    return static_cast<typename tuple_element<I, tuple<Types...>>::type&&>(
+        __tuple_detail::getter<I, Types...>::at(t.__elems_));
+}
 template<size_t I, class... Types>
-constexpr const typename tuple_element<I, tuple<Types...>>::type&& get(const tuple<Types...>&& t) noexcept { throw 0; }
+constexpr const typename tuple_element<I, tuple<Types...>>::type&& get(const tuple<Types...>&& t) noexcept {
+    return static_cast<const typename tuple_element<I, tuple<Types...>>::type&&>(
+        __tuple_detail::getter<I, Types...>::cat(t.__elems_));
+}
 
+// get-by-type. Blocked: selecting the element index needs a recursive
+// `is_same`-driven NTTP (`cond ? I : next::value`), and cpplet cannot
+// yet instantiate a recursive template through a ternary branch.
 template<class T, class... Types> constexpr T& get(tuple<Types...>& t) noexcept { throw 0; }
 template<class T, class... Types> constexpr const T& get(const tuple<Types...>& t) noexcept { throw 0; }
 template<class T, class... Types> constexpr T&& get(tuple<Types...>&& t) noexcept { throw 0; }
 template<class T, class... Types> constexpr const T&& get(const tuple<Types...>&& t) noexcept { throw 0; }
 
 // https://en.cppreference.com/w/cpp/utility/tuple/operator_cmp
+// Blocked: an element-wise comparison needs `get<I>(t)` with a DEPENDENT
+// index `I` (driven by the enclosing recursion), which cpplet does not
+// yet resolve — `get<I>(t)` only works for a concrete literal `I`.
 template<class... Types1, class... Types2>
 constexpr bool operator==(const tuple<Types1...>&, const tuple<Types2...>&) { throw 0; }
 template<class... Types1, class... Types2>

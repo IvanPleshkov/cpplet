@@ -183,6 +183,38 @@ public:
                                    PunctuatorId::ScopeResolution)));
             if (dtor_ctx) return {};
         }
+        // `Type :: f(...)` — the callee `f` is the member half of a
+        // nested-name-specifier whose head hasn't folded into the
+        // QualifiedName yet. That happens when the head is a
+        // template-id with a dependent arithmetic arg (`G<I-1>::f()`):
+        // `G<I-1>` folds LATE, so func-call would claim the bare `f()`
+        // first and strand the `::`, dropping the qualification (the
+        // call then resolves to an unqualified `f` — the primary's, a
+        // Placeholder at runtime). Defer so `qualified-name` combines
+        // `Type::f` first; func-call fires on the resulting
+        // QualifiedName next pass. (For a concrete head like `G<2>` the
+        // QualifiedName usually forms before func-call even looks, so
+        // this only kicks in for the late-folding template-id case.)
+        if (i >= 2
+            && is_punct(peek(p, i, -1), PunctuatorId::ScopeResolution)) {
+            const Node* nns_head = peek(p, i, -2);
+            // Accept a folded head (NameRef / QualifiedName / TemplateId)
+            // OR a still-unfolded template-id closer (`>` / `>>`): when
+            // the head's `<…>` carries a dependent arithmetic arg it
+            // folds LATE, so at this point `G < I-1 >` is still raw and
+            // the slot before `::` is the closing `>`. Either way the
+            // `f` belongs to a qualified name, not an unqualified call.
+            // (A leading global `::f()` has a keyword / punctuator
+            // before the `::`, so it is left to func-call.)
+            if (nns_head
+                && (nns_head->kind == NodeKind::NameRef
+                    || nns_head->kind == NodeKind::QualifiedName
+                    || nns_head->kind == NodeKind::TemplateId
+                    || is_punct(nns_head, PunctuatorId::Greater)
+                    || is_punct(nns_head, PunctuatorId::RightShift))) {
+                return {};
+            }
+        }
         if (!tail) return {};
 
         bool is_call_tail = false;

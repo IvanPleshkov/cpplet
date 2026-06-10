@@ -1,0 +1,36 @@
+// A `const T&...` function-parameter pack must deduce and expand like
+// the `T&&...` / `T...` forms do. Two spots peeled only ONE reference
+// wrapper and then required a bare NameRef, but `const T&` is
+// `ReferenceType(QualifiedType const (T))` — the leftover QualifiedType
+// made deduction bail (no instance) and parameter-pack expansion leave
+// the pack unexpanded (`sizeof...` / `xs...` hit a Placeholder).
+
+template<class... T> constexpr int count(const T&... xs) { return sizeof...(xs); }
+
+int sum3(int a, int b, int c) { return a + b + c; }
+template<class... T> int forward_sum(const T&... xs) { return sum3(xs...); }
+
+// const-ref pack used to drive a recursive struct-method assignment —
+// the std::tuple construction shape.
+template<class... Ts> struct stg;
+template<> struct stg<> {};
+template<class H, class... T> struct stg<H, T...> { H head{}; stg<T...> tail{}; };
+template<class... Ts> struct asn;
+template<> struct asn<> { static void run(stg<>&) {} };
+template<class H, class... T> struct asn<H, T...> {
+    static void run(stg<H, T...>& s, H h, T... t) { s.head = h; asn<T...>::run(s.tail, t...); }
+};
+template<class... Types> struct holder {
+    stg<Types...> s_;
+    holder() {}
+    holder(const Types&... args) { asn<Types...>::run(s_, args...); }
+};
+
+int main() {
+    if (count(1, 2, 3) != 3) return 1;
+    if (count() != 0) return 2;
+    if (forward_sum(10, 20, 30) != 60) return 3;
+    holder<int, int> h(7, 9);
+    if (h.s_.head != 7 || h.s_.tail.head != 9) return 4;
+    return 0;
+}

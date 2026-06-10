@@ -25,7 +25,25 @@ resolve.
 unresolved" on shared `std::get<I>` instances across multiple
 `template for` blocks over the same tuple-like type — filed
 2026-06-09; address-value-dependent, ASan-clean, distinct from
-the CB-212 UAF).
+the CB-212 UAF). Plus **CB-216..CB-222** (filed 2026-06-10 from
+the `std::tuple` / variadic effort): type_identity_t comparison
+dispatch, `get<I>` with a dependent index, recursive-is_same
+NTTP through a ternary branch, dependent-typedef pack expansion,
+fold expressions, pack-into-recursive-member ctor / reference
+element storage, and `tuple_element`/`tuple_size` member reads.
+
+**Resolved 2026-06-10** (same `std::tuple` effort): the ternary-
+with-class-typed-branches parser bug (`cond ? T{} : T{}`, fixed
+in `brace_construct_expr.cpp` — unblocked `std::minmax`);
+recursive NTTP-arithmetic instance collapse + the template-id-
+with-arithmetic-arg parser cluster (`a + X<I-1>::m`,
+`X<I-1>::f()` — fixed across `substitute.cpp`/`canonical_name.cpp`
+and `binary_op.cpp`/`func_call.cpp`/`qualified_name.cpp`); and
+`const T&...` parameter-pack deduction/expansion (`deduce.cpp`/
+`instantiate.cpp`). These landed the `std::tuple` core
+(construction, `get<I>`, structured bindings, `make_tuple`); the
+CB-216..222 list is what keeps the remaining tuple members
+(`operator==`, `get<T>`, `tie`, …) stubbed.
 
 CB-214 steps 1,
 2, and 3 all closed 2026-06-09. Full
@@ -62,6 +80,142 @@ CB-213 entry below +
 [`tests/std/concepts/constraint_on_var_template.in`](../../tests/std/concepts/constraint_on_var_template.in).
 The `conditional_t<true, T, F>` reduction was a sibling of
 CB-206 and is fixed too — see the CB-206 note below.
+
+**CB-216** *(comparison operator with a `type_identity_t<T>`
+parameter is not dispatched)*. Filed 2026-06-10. Surfaced
+implementing conformant `std/string_view` comparisons
+([string.view.comparison] puts `type_identity_t<basic_string_view>`
+on the second operand for heterogeneous compares). A user
+`operator==` / `operator<=>` whose second parameter is
+`type_identity_t<T>` cannot be dispatched — even the same-type
+call Placeholders:
+
+```cpp
+#include <compare>
+#include <type_traits>
+struct W { int v; };
+constexpr std::strong_ordering operator<=>(W a, std::type_identity_t<W> b) { return a.v <=> b.v; }
+int main() { W a{1}, b{2}; return (a <=> b) < 0 ? 0 : 1; }
+// cps-interp: FieldAccess parent is not a struct value (templated: Placeholder)
+```
+
+`type_identity_t` works as a non-deduced context for ORDINARY
+function templates (`eq<long>(5,5)`), so the gap is specific to
+the operator dispatch / spaceship-lowering path. std status:
+`std/string_view`'s `==`/`<=>` keep both params deduced (so
+`sv==sv` works; `sv=="literal"` does not) — no `const CharT*`
+hack added.
+
+---
+
+**CB-217** *(`get<I>(t)` / explicit-NTTP function-template call
+with a DEPENDENT index argument is not resolved)*. Filed
+2026-06-10. `std::get<I>(t)` resolves only for a literal `I`;
+when `I` is a template parameter of the enclosing scope it
+Placeholders:
+
+```cpp
+#include <tuple>
+template<unsigned I> int pick(const std::tuple<int,int,int>& t) { return std::get<I>(t); }
+int main() { std::tuple<int,int,int> t(7,8,9); return pick<1>(t)==8 ? 0 : 1; }
+// cps-interp: expression kind not yet supported: Placeholder
+```
+
+Blocks `std::tuple` `operator==` / `<=>` / `apply` and any
+generic recursive tuple algorithm (each needs `get<I>` with the
+recursion-driven index).
+
+---
+
+**CB-218** *(recursive `is_same`-driven NTTP through a ternary
+branch is not instantiated)*. Filed 2026-06-10. A single-level
+arithmetic NTTP works (CB-205-era fix); a ternary whose FALSE
+branch is a recursive `::value` does not instantiate:
+
+```cpp
+#include <type_traits>
+#include <cstddef>
+template<class U, std::size_t I, class... Ts> struct iof;
+template<class U, std::size_t I, class H, class... T>
+struct iof<U,I,H,T...> { static constexpr std::size_t value = std::is_same_v<U,H> ? I : iof<U,I+1,T...>::value; };
+template<class U, std::size_t I> struct iof<U,I> { static constexpr std::size_t value = I; };
+int main() { return iof<double,0,int,double,char>::value==1 ? 0 : 1; }
+// cps-interp: expression kind not yet supported: Placeholder
+```
+
+Blocks `std::get<T>` (by-type) and any `index_of`-style trait.
+
+---
+
+**CB-219** *(dependent-typedef pack expansion `Trait<A>::type...`
+is not expanded)*. Filed 2026-06-10. A pack of dependent member
+typedefs cannot be expanded:
+
+```cpp
+#include <tuple>
+#include <type_traits>
+template<class... A> std::tuple<typename std::decay<A>::type...> mk(A&&... a) { return std::tuple<typename std::decay<A>::type...>(a...); }
+int main() { auto t = mk(1,2,3); return std::get<0>(t)==1 ? 0 : 1; }
+// cps-interp: expression kind not yet supported: Placeholder
+```
+
+Blocks the textbook `make_tuple(Types&&...) -> tuple<decay_t<
+Types>...>` (std/tuple uses a by-value-deduction form that is
+observably equivalent for copyable elements). Broad: any
+`tuple<remove_cvref_t<T>...>`-style transform.
+
+---
+
+**CB-220** *(fold expressions `(... op pack)` are not lowered)*.
+Filed 2026-06-10. A pack fold Placeholders even by-value:
+
+```cpp
+template<class... T> int sum(T... xs) { int s = 0; ((s += xs), ...); return s; }
+int main() { return sum(1,2,3)==6 ? 0 : 1; }
+// cps-interp: statement kind not yet supported: Placeholder
+```
+
+Recursion-via-overload (`sum(H,T...)` + base) is the working
+substitute; needed broadly across std.
+
+---
+
+**CB-221** *(pack forwarded into a recursive member's ctor /
+reference element storage)*. Filed 2026-06-10. `tail_(t...)` in a
+mem-init, constructing a recursive class member from a
+pack, substitutes correctly (`tail(t_0)`) but Placeholders in
+member-init LOWERING; and a default-member-init `H head_{}`
+cannot hold a reference. Together these block reference-element
+tuples — `std::tie`, `std::forward_as_tuple`. (std/tuple's
+value-element construction uses a default-storage +
+struct-method `assign<Types...>` path that sidesteps this.)
+
+```cpp
+template<class... Ts> struct s; template<> struct s<>{ constexpr s(){} };
+template<class H, class... T> struct s<H,T...> { H head; s<T...> tail; constexpr s(){} constexpr s(H h, T... t):head(h),tail(t...){} };
+int main() { s<int,int> v(1,2); return v.head==1 ? 0 : 1; }
+// cps-interp: Placeholder (member-init lowering)
+```
+
+---
+
+**CB-222** *(`tuple_element<I, tuple<…>>::type` and
+`tuple_size<tuple<…>>::value` reads Placeholder)*. Filed
+2026-06-10 (pre-existing). The class-template specialisations
+resolve for `std::array` (concrete `N`) but not for `std::tuple`
+(`sizeof...(Types)` value / the `I-1` recursive `tuple_element`
+chain) when their members are READ:
+
+```cpp
+#include <tuple>
+int main() { return std::tuple_size<std::tuple<int,int,int>>::value==3 ? 0 : 1; }
+// cps-interp: expression kind not yet supported: Placeholder
+```
+
+Structured bindings on a tuple still work (cpplet's built-in
+binding path doesn't route through these traits).
+
+---
 
 **CB-215** *(non-deterministic `Placeholder "call target
 unresolved"` when several `template for` blocks iterate the

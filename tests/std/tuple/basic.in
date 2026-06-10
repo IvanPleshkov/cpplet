@@ -1,0 +1,40 @@
+// std::tuple core: construction, get<I> (read / write / const),
+// structured bindings, make_tuple, copy. Implemented over recursive
+// element storage with a struct-method get<I> dispatcher.
+#include <tuple>
+#include <type_traits>
+
+int main() {
+    // element-wise construction + get<I>, mixed element types
+    std::tuple<int, double, char> t(1, 2.5, (char)65);
+    if (std::get<0>(t) != 1) return 1;
+    if (std::get<1>(t) != 2.5) return 2;
+    if (std::get<2>(t) != 65) return 3;
+
+    // get<I> as an lvalue
+    std::get<0>(t) = 7;
+    if (std::get<0>(t) != 7) return 4;
+
+    // const get<I>
+    const std::tuple<int, int> c(11, 22);
+    if (std::get<1>(c) != 22) return 5;
+
+    // structured bindings
+    std::tuple<int, int, int> u(10, 20, 30);
+    auto [a, b, d] = u;
+    if (a + b + d != 60) return 6;
+
+    // make_tuple (element types decayed via by-value deduction)
+    auto m = std::make_tuple(3, 4.5, 5);
+    if (std::get<0>(m) != 3 || std::get<1>(m) != 4.5 || std::get<2>(m) != 5) return 7;
+
+    // copy
+    auto m2 = m;
+    if (std::get<2>(m2) != 5) return 8;
+
+    // larger arity
+    std::tuple<int, int, int, int, int> big(1, 2, 3, 4, 5);
+    if (std::get<0>(big) + std::get<4>(big) != 6) return 9;
+
+    return 0;
+}
