@@ -25,13 +25,12 @@ resolve.
 unresolved" on shared `std::get<I>` instances across multiple
 `template for` blocks over the same tuple-like type — filed
 2026-06-09; address-value-dependent, ASan-clean, distinct from
-the CB-212 UAF). Plus **CB-216, CB-218..CB-222, CB-224** (filed
+the CB-212 UAF). Plus **CB-216, CB-218..CB-222** (filed
 2026-06-10 from the `std::tuple` / variadic effort):
 type_identity_t comparison dispatch, recursive-is_same NTTP
 through a ternary branch, dependent-typedef pack expansion, fold
 expressions, pack-into-recursive-member ctor / reference element
-storage, `tuple_element`/`tuple_size` member reads, and (CB-224)
-multi-declarator paren-init mis-parse.
+storage, and `tuple_element`/`tuple_size` member reads.
 
 **Resolved 2026-06-10** (same `std::tuple` effort): the ternary-
 with-class-typed-branches parser bug (`cond ? T{} : T{}`, fixed
@@ -47,9 +46,11 @@ thread `pack_mapping` through the QualifiedType branch; unblocks
 `get<I>` on const tuples); and **CB-223** — a second
 class-template-pack parameter re-accumulated the same pack instead
 of consistency-checking (`deduce.cpp`; unblocks tuple
-`operator==`). These landed the `std::tuple` core (construction,
-`get<I>` incl. const, structured bindings, `make_tuple`) plus
-same-type `operator==` / `!=`. tuple `<=>`, `get<T>`, `tie`, and
+`operator==`); and **CB-224** — multi-declarator paren-init
+`Type a(…), b(…)` mis-parse (`multi_decl.cpp` + `func_call.cpp`).
+These landed the `std::tuple` core (construction, `get<I>` incl.
+const, structured bindings, `make_tuple`) plus same-type
+`operator==` / `!=`. tuple `<=>`, `get<T>`, `tie`, and
 heterogeneous / empty-tuple `==` remain stubbed.
 
 CB-214 steps 1,
@@ -160,22 +161,20 @@ deduction.
 ---
 
 **CB-224** *(multi-declarator paren-init mis-parses the second
-declarator)*. Filed 2026-06-10. `Type a(args), b(args);` — two
-direct-paren-initialised objects in one declaration — mis-parses
-the declarator after the comma, so the second object never gets a
-usable value/type and later uses Placeholder:
-
-```cpp
-struct P { int x, y; P() {} P(int a, int b) : x(a), y(b) {} };
-int sum(const P& p, const P& q) { return p.x + q.y; }
-int main() { P a(1, 2), b(3, 4); return sum(a, b) == 5 ? 0 : 1; }
-// cps-interp: statement kind not yet supported: Placeholder
-```
-
-General (not std/tuple-specific). Separate statements
-(`P a(1,2); P b(3,4);`), brace-init (`P a{1,2}, b{3,4};`), and a
-single declarator all work — only the comma-chained paren form
-breaks. Surfaced via `std::tuple<int,int> a(1,2), b(1,2); a == b`.
+declarator)*. Filed 2026-06-10, **resolved 2026-06-10**. `Type
+a(args), b(args);` — the declarator after the comma was folded by
+func-call into a bare CallExpr before multi-decl could split the
+declaration (multi-decl's post-comma NameRef check then saw the
+CallExpr), so the second object never got a value. Fixed in
+[`multi_decl.cpp`](../../src/parser/rules/multi_decl.cpp) (accept a
+`ParenGroup{ArgList}` / `ParenExpr` direct-init as the leading
+declarator's initialiser) +
+[`func_call.cpp`](../../src/parser/rules/func_call.cpp) (defer a
+`Name(args)` inside a `Type a(…), b(…)` declarator chain —
+declaration-scope parents only, so call-arg lists / comma
+expressions are unaffected). Test
+[`tests/unit/tree_interp/multi_declarator_paren_init.in`](../../tests/unit/tree_interp/multi_declarator_paren_init.in).
+Unblocks `std::tuple<int,int> a(1,2), b(1,2); a == b`.
 
 ---
 
