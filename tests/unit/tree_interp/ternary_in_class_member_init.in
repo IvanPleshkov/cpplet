@@ -1,0 +1,37 @@
+// A ternary `cond ? A : B` in a class-member initializer: the `:` must
+// not be swallowed by the bit-field rule (`Type Name : Width`). It was —
+// `static constexpr int v = c ? x : y;` parsed `c`, a stranded `?`, and a
+// bit-field `x : y`, leaving `v` unresolved. The bit-field rule now bails
+// when a matching `?` sits to the left at this level. Drives recursive
+// `cond ? I : next<…>::value` metafunctions.
+struct Simple {
+    static constexpr int v = (1 == 1) ? 7 : 9;
+    static constexpr int w = (1 == 2) ? 7 : 9;
+};
+
+// fixed-arity recursive metafunction whose member value is a ternary
+template<int I, int Stop> struct walk {
+    static constexpr int value = (I == Stop) ? I : walk<I + 1, Stop>::value;
+};
+template<int Stop> struct walk<Stop, Stop> {
+    static constexpr int value = Stop;
+};
+
+// real bit-fields must keep working
+struct Bits {
+    unsigned a : 3;
+    unsigned   : 2;   // unnamed padding
+    unsigned b : 4;
+};
+
+int main() {
+    if (Simple::v != 7) return 1;
+    if (Simple::w != 9) return 2;
+    if (walk<0, 4>::value != 4) return 3;
+    if (walk<2, 5>::value != 5) return 4;
+
+    Bits f{};
+    f.a = 5; f.b = 11;
+    if (f.a != 5 || f.b != 11) return 5;
+    return 0;
+}
