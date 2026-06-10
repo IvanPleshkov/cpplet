@@ -99,3 +99,36 @@ the remaining work is a std-side task: `std/tuple` is still fully
 `throw 0;`-stubbed and needs a real implementation written (recursive
 storage + `get` / `tuple_size` / `tuple_element` / ctors / `make_tuple`
 / `tie`). No compiler blocker remains for it.
+
+---
+
+## std::tuple — core implemented; remaining pieces blocked by variadic gaps
+
+`std::tuple` now has a working core (recursive storage + struct-method
+`get<I>`): construction, `get<I>` read/write/const, structured bindings,
+`make_tuple`, copy. One compiler fix landed on the way — `const T&...`
+parameter-pack deduction/expansion (see commit). The remaining members
+stay `throw 0;` (each noted in the header), blocked by distinct variadic
+gaps — minimal repros:
+
+1. **`const T&...`-free reference element storage / recursive member-init
+   ctor** — blocks `tie`, `forward_as_tuple`. `stg<H,T...>(H h, T... t) :
+   head(h), tail(t...)` substitutes correctly (`tail(t_0)`) but
+   Placeholders in member-init LOWERING; and `H head_{}` can't hold a
+   reference.
+2. **`get<I>(t)` with a DEPENDENT index** — blocks `operator==` / `<=>`,
+   `apply`. `template<unsigned I> int pick(const tuple<int,int,int>& t){
+   return std::get<I>(t); }` → Placeholder; only a literal `I` resolves.
+3. **Recursive `is_same` NTTP through a ternary branch** — blocks
+   `get<T>`. `static constexpr size_t value = is_same_v<U,H> ? I :
+   next<I+1>::value;` → Placeholder (single-level works; the recursive
+   ternary branch doesn't instantiate).
+4. **Dependent-typedef pack expansion** — blocks the textbook
+   `make_tuple` (used a by-value workaround). `tuple<typename
+   decay<A>::type...>` / any `Trait<A>::type...` → Placeholder.
+5. **Fold expressions `(... op pack)`** — `((s += xs), ...)` → Placeholder
+   (even by-value). Needed broadly across std.
+6. **`tuple_element<I, tuple<...>>::type` / `tuple_size<tuple<...>>::value`
+   reads** — Placeholder (pre-existing; structured bindings work without
+   them via cpplet's built-in path). `tuple_size` of `array` works
+   (concrete N) but of `tuple` (`sizeof...`) does not.
