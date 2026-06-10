@@ -253,7 +253,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // `resolve_binary_op_target` chain on a miss so binding-
     // pass gaps don't regress working sites.
     Function* target = nullptr;
-    if (auto it = callsite_target_.find(&n); it != callsite_target_.end()) {
+    if (auto it = callsite_target_.find(NodeKey{&n}); it != callsite_target_.end()) {
         target = it->second;
     } else {
         target = resolve_binary_op_target(n);
@@ -723,7 +723,7 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     // side-table first; on miss fall back to live
     // `resolve_unary_op_target`.
     Function* target = nullptr;
-    if (auto it = callsite_target_.find(&n);
+    if (auto it = callsite_target_.find(NodeKey{&n});
         it != callsite_target_.end()) {
         target = it->second;
     } else {
@@ -1468,7 +1468,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
     // this for the resolved-decl shape; on miss fall through to
     // the live probe.
     Function* method = nullptr;
-    if (auto it = callsite_target_.find(&n);
+    if (auto it = callsite_target_.find(NodeKey{&n});
         it != callsite_target_.end()) {
         method = it->second;
     } else {

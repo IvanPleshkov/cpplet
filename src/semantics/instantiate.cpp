@@ -246,14 +246,19 @@ void collect_alias_templates(const Node& n,
 // THEIR own default-arg fill (vector<int>'s allocator default).
 // Node-pointer membership avoids that since deep_copy gives the
 // copy a fresh address. CB-120.
-std::unordered_set<const Node*>& default_filled_tids() {
-    static std::unordered_set<const Node*> s;
+// CB-215: NodeKeySet (composite ptr+serial) — the previous
+// `unordered_set<const Node*>` was vulnerable to Apple's libmalloc
+// address reuse. A TemplateId freed during one instantiation phase
+// left a stale entry; a fresh TemplateId at the same address tested
+// as "already default-filled" and skipped a legitimate mutation.
+NodeKeySet& default_filled_tids() {
+    static NodeKeySet s;
     return s;
 }
 
 void mark_default_filled(const Node& n) {
     if (n.kind == NodeKind::TemplateId) {
-        default_filled_tids().insert(&n);
+        default_filled_tids().insert(NodeKey{&n});
     }
     for (const auto& c : n.children) {
         if (c) mark_default_filled(*c);
@@ -261,7 +266,7 @@ void mark_default_filled(const Node& n) {
 }
 
 bool is_default_filled(const Node& n) {
-    return default_filled_tids().count(&n) > 0;
+    return default_filled_tids().count(NodeKey{&n}) > 0;
 }
 
 // Reduce `typename Cls<args>::member` shapes within a substituted
@@ -584,7 +589,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
             // consumers (the build_mapping skip-guard at lines 479/524)
             // only ever query the PARENT TemplateId, so adding leaf arg
             // nodes here is inert for them.
-            default_filled_tids().insert(sub.tree.get());
+            default_filled_tids().insert(NodeKey{sub.tree.get()});
             // CB-201 (a) — also set the Node-level flag so the mark
             // survives the deep_copy that substitute() performs when
             // it splices an outer-use-site TID into a substituted body.
@@ -604,7 +609,7 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
                     mut_args.children.back().get();
             }
         }
-        default_filled_tids().insert(&template_id);
+        default_filled_tids().insert(NodeKey{&template_id});
     } else if (pack_idx == SIZE_MAX && bound_head < params.children.size()
                && is_default_filled(template_id)) {
         // Re-visit: defaults were already filled and live in args.
@@ -1311,9 +1316,9 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     if (!build_mapping(tdecl, *tid_owned, mapping, pack_map, st)) {
         // Clean up any defaults the partial build_mapping
         // registered before bailing.
-        default_filled_tids().erase(tid_owned_raw);
+        default_filled_tids().erase(NodeKey{tid_owned_raw});
         for (const auto& c : tid_owned_raw->children) {
-            if (c) default_filled_tids().erase(c.get());
+            if (c) default_filled_tids().erase(NodeKey{c.get()});
         }
         return nullptr;
     }
@@ -1327,7 +1332,7 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
         const Node* root;
         ~ScopeCleaner() {
             std::function<void(const Node&)> walk = [&](const Node& n) {
-                default_filled_tids().erase(&n);
+                default_filled_tids().erase(NodeKey{&n});
                 for (const auto& c : n.children) {
                     if (c) walk(*c);
                 }

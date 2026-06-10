@@ -424,6 +424,48 @@ passes, которые создают новые Node'ы и затем вызы�
 - `desugar_*` passes
 - `evaluate_if_constexpr` (rewrites in place)
 
+### Long-term hardening 2026-06-10 — NodeKey composite key
+
+После targeted fix (a228a01) сделана общая защита от address reuse в
+**ВСЕХ** долгоживущих pointer-keyed Node-containers'ах:
+
+**Изменения:**
+1. **`Node::serial`** — monotonic uint64 ID, assigned at construction
+   через `node_next_serial()`. Не propagated через `deep_copy` (новый
+   Node получает свой serial).
+2. **`NodeKey {ptr, serial}`** + `NodeKeyHash` в
+   [`src/parser/ast.h`](../src/parser/ast.h) — composite key.
+   `find(NodeKey{p})` миссит stale entry от freed Node по тому же
+   адресу, потому что у нового Node свой serial.
+3. **`NodeKeyMap<T>`** / **`NodeKeySet`** typedefs — удобные shortcuts.
+4. **Migration** всех долгоживущих pointer-keyed containers:
+   - `SymbolTable::node_to_scope_` ✓
+   - `SymbolTable::template_ast_to_primary_` ✓
+   - `default_filled_tids()` static set ✓
+   - `Lowerer::fn_ast_to_ir_`, `class_ast_to_ir_`, `param_decl_map_`,
+     `callsite_target_`, `lower_type_cache_eligible_`,
+     `deleted_call_reported_`, `returns_to_temp_reported_` ✓
+
+**Function-local `seen` sets** в adl.cpp / overload.cpp /
+eval_int_constexpr НЕ мигрированы — их lifetime в пределах одного
+recursive walk'а, никаких AST mutations внутри.
+
+**Result:** targeted scrub_scopes() в expand_template_for убран
+(больше не нужен — composite key защищает автоматически).
+
+**Verification:**
+- `cb215_repro.cpp`: **0/10000** (vs baseline 0.3-0.6%)
+- `template_for_tuple.in`: **0/2000**
+- Full test suite: **751 std + 986 unit, 0 failed**
+
+**Coverage:** этот fix защищает не только template_for path, но и
+**весь** codebase от address-reuse-induced false-positive lookups в
+Node-keyed maps. Future passes, создающие новые Node'ы, не нуждаются
+в explicit scrubbing.
+
+**Net diff:** +153/-104 in 15 files. Largest contribution — typedef в
+`src/parser/ast.h` (+55) и bulk migration use sites через script.
+
 ### Probe 4 (исследование scope)
 
 Linux's glibc + libc++ build (без MALLOC_PERTURB) тоже clean.

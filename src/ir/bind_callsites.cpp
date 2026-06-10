@@ -40,7 +40,7 @@ void Lowerer::bind_callsites_in_body(const Node& root) {
         void visit(const Node& n) {
             if (n.kind == NodeKind::BinaryOp) {
                 if (Function* tgt = self.resolve_binary_op_target(n)) {
-                    self.callsite_target_[&n] = tgt;
+                    self.callsite_target_[NodeKey{&n}] = tgt;
                 }
             }
             if (n.kind == NodeKind::CallExpr
@@ -51,7 +51,7 @@ void Lowerer::bind_callsites_in_body(const Node& root) {
                     || callee.kind == NodeKind::TemplateId
                     || callee.kind == NodeKind::QualifiedName) {
                     if (Function* tgt = self.resolve_call_target_free(n, callee)) {
-                        self.callsite_target_[&n] = tgt;
+                        self.callsite_target_[NodeKey{&n}] = tgt;
                     }
                 } else if (callee.kind == NodeKind::MemberAccess
                            && callee.children.size() >= 2
@@ -59,19 +59,19 @@ void Lowerer::bind_callsites_in_body(const Node& root) {
                            && callee.children[1]->kind == NodeKind::NameRef) {
                     if (Function* tgt = self.resolve_member_call_target_pinned(
                             *callee.children[1])) {
-                        self.callsite_target_[&n] = tgt;
+                        self.callsite_target_[NodeKey{&n}] = tgt;
                     }
                 }
             }
             if (n.kind == NodeKind::UnaryOp
                 || n.kind == NodeKind::PostfixUnaryOp) {
                 if (Function* tgt = self.resolve_unary_op_target(n)) {
-                    self.callsite_target_[&n] = tgt;
+                    self.callsite_target_[NodeKey{&n}] = tgt;
                 }
             }
             if (n.kind == NodeKind::SubscriptExpr) {
                 if (Function* tgt = self.resolve_subscript_target(n)) {
-                    self.callsite_target_[&n] = tgt;
+                    self.callsite_target_[NodeKey{&n}] = tgt;
                 }
             }
             // Don't recurse into nested function bodies — they
@@ -370,7 +370,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
         }
     }
     if (n.resolved_decl && n.resolved_decl->ast_node) {
-        auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
+        auto it = fn_ast_to_ir_.find(NodeKey{n.resolved_decl->ast_node});
         if (it != fn_ast_to_ir_.end()) {
             target = it->second;
         }
@@ -616,7 +616,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
     if (!resolved && name_node) resolved = name_node->resolved_decl;
     Function* target = nullptr;
     if (resolved && resolved->ast_node) {
-        auto it = fn_ast_to_ir_.find(resolved->ast_node);
+        auto it = fn_ast_to_ir_.find(NodeKey{resolved->ast_node});
         if (it != fn_ast_to_ir_.end()) target = it->second;
     }
     // Fallback for synth call sites that don't pre-populate
@@ -680,7 +680,7 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
         if (res.found_any() && !res.is_ambiguous) {
             for (const Declaration* d : res.candidates) {
                 if (d && d->ast_node && arity_ok(d)) {
-                    auto it = fn_ast_to_ir_.find(d->ast_node);
+                    auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
                     if (it != fn_ast_to_ir_.end()) {
                         target = it->second;
                         break;
@@ -983,7 +983,7 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
         }
     }
     if (!target && n.resolved_decl && n.resolved_decl->ast_node) {
-        auto it = fn_ast_to_ir_.find(n.resolved_decl->ast_node);
+        auto it = fn_ast_to_ir_.find(NodeKey{n.resolved_decl->ast_node});
         if (it != fn_ast_to_ir_.end()) {
             target = it->second;
         } else if (n.resolved_decl->owning_scope
@@ -1047,7 +1047,7 @@ Function* Lowerer::resolve_member_call_target_pinned(const Node& method_ast) {
         || !method_ast.resolved_decl->ast_node) {
         return nullptr;
     }
-    auto it = fn_ast_to_ir_.find(method_ast.resolved_decl->ast_node);
+    auto it = fn_ast_to_ir_.find(NodeKey{method_ast.resolved_decl->ast_node});
     return (it != fn_ast_to_ir_.end()) ? it->second : nullptr;
 }
 
@@ -1069,7 +1069,7 @@ Function* Lowerer::resolve_subscript_target(const Node& n) {
         || n.resolved_decl->owning_scope->kind != ScopeKind::Class) {
         return nullptr;
     }
-    auto it = fn_ast_to_ir_.find(&fn_ast);
+    auto it = fn_ast_to_ir_.find(NodeKey{&fn_ast});
     return (it != fn_ast_to_ir_.end()) ? it->second : nullptr;
 }
 

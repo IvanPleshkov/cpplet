@@ -948,7 +948,7 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
         for (const auto& entry : reg_.entries()) {
             if (!entry || entry->pruned || !entry->tree) continue;
             if (entry->tree->kind != NodeKind::ClassDecl) continue;
-            if (class_ast_to_ir_.count(entry->tree.get())) continue;
+            if (class_ast_to_ir_.count(NodeKey{entry->tree.get()})) continue;
             collect_classes(*entry->tree);
             new_class_trees.push_back(entry->tree.get());
         }
@@ -997,7 +997,7 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
                 if (!entry || entry->pruned || !entry->tree) continue;
                 const NodeKind ek = entry->tree->kind;
                 if (ek != NodeKind::FuncDef && ek != NodeKind::FuncDecl) continue;
-                if (fn_ast_to_ir_.count(entry->tree.get())) continue;
+                if (fn_ast_to_ir_.count(NodeKey{entry->tree.get()})) continue;
                 Class* fn_owning = nullptr;
                 const bool fn_is_static_member =
                     entry->decl
@@ -1008,8 +1008,7 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
                     && entry->decl->owning_scope->kind == ScopeKind::Class
                     && entry->decl->owning_scope->owning_decl
                     && entry->decl->owning_scope->owning_decl->ast_node) {
-                    auto it = class_ast_to_ir_.find(
-                        entry->decl->owning_scope->owning_decl->ast_node);
+                    auto it = class_ast_to_ir_.find(NodeKey{entry->decl->owning_scope->owning_decl->ast_node});
                     if (it != class_ast_to_ir_.end()) {
                         fn_owning = it->second;
                     }
@@ -1038,7 +1037,7 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
         // The instance Function may not yet be in `fn_ast_to_ir_`
         // because the IR-collection pass ran before this on-demand
         // instantiation. Register it now as a method of `cls`.
-        auto it = fn_ast_to_ir_.find(inst_decl->ast_node);
+        auto it = fn_ast_to_ir_.find(NodeKey{inst_decl->ast_node});
         if (it == fn_ast_to_ir_.end()) {
             const Node& inst_ast = *inst_decl->ast_node;
             if (inst_ast.kind == NodeKind::CtorDef
@@ -1047,7 +1046,7 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
             } else {
                 collect_one_function(inst_ast, cls, {});
             }
-            it = fn_ast_to_ir_.find(inst_decl->ast_node);
+            it = fn_ast_to_ir_.find(NodeKey{inst_decl->ast_node});
         }
         if (it != fn_ast_to_ir_.end() && it->second
             && it->second->is_constructor
@@ -1320,8 +1319,8 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // `S(const S&) = delete("…")` is the matched overload) is
     // ill-formed; surface the user-supplied reason.
     if (ctor->ast_back && ctor->ast_back->is_deleted
-        && !deleted_call_reported_.count(&var_decl_ast)) {
-        deleted_call_reported_.insert(&var_decl_ast);
+        && !deleted_call_reported_.count(NodeKey{&var_decl_ast})) {
+        deleted_call_reported_.insert(NodeKey{&var_decl_ast});
         DiagnosticLocation loc;
         loc.line = var_decl_ast.start_loc.line;
         loc.column = var_decl_ast.start_loc.column;

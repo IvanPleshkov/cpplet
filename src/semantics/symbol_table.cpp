@@ -50,11 +50,11 @@ Declaration* SymbolTable::make_declaration(std::string_view name,
 }
 
 void SymbolTable::bind_node_scope(const Node* ast_node, Scope* scope) {
-    node_to_scope_[ast_node] = scope;
+    node_to_scope_[NodeKey{ast_node}] = scope;
 }
 
 void SymbolTable::unbind_node_scope(const Node* ast_node) {
-    node_to_scope_.erase(ast_node);
+    node_to_scope_.erase(NodeKey{ast_node});
 }
 
 Node* SymbolTable::adopt_synth_node(NodePtr node) {
@@ -64,7 +64,7 @@ Node* SymbolTable::adopt_synth_node(NodePtr node) {
 }
 
 Scope* SymbolTable::scope_for(const Node* ast_node) const {
-    auto it = node_to_scope_.find(ast_node);
+    auto it = node_to_scope_.find(NodeKey{ast_node});
     return it == node_to_scope_.end() ? nullptr : it->second;
 }
 
@@ -118,12 +118,12 @@ const std::vector<Declaration*>& SymbolTable::instances_of(
 
 void SymbolTable::bind_template_decl(const Node* template_decl_ast,
                                       Declaration* primary) {
-    template_ast_to_primary_[template_decl_ast] = primary;
+    template_ast_to_primary_[NodeKey{template_decl_ast}] = primary;
 }
 
 Declaration* SymbolTable::primary_for_template_decl(
     const Node* template_decl_ast) const {
-    auto it = template_ast_to_primary_.find(template_decl_ast);
+    auto it = template_ast_to_primary_.find(NodeKey{template_decl_ast});
     return it == template_ast_to_primary_.end() ? nullptr : it->second;
 }
 

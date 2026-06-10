@@ -494,31 +494,6 @@ struct TupleWalker {
             outer->children.push_back(std::move(iter_block));
         }
 
-        // CB-215: scrub stale `node_to_scope_` bindings for every
-        // newly-allocated Node in the freshly-built `outer` subtree.
-        // Apple's libmalloc reuses recently-freed addresses; if any
-        // of those reused slots had a prior `bind_node_scope` entry
-        // (from a Block / FuncDef / etc. that was earlier discarded),
-        // `lower_stmt` would push `current_scope_` to the stale scope
-        // and `lower_var_decl`'s `find_direct` would miss the local —
-        // leaving the IR Variable absent from `var_map_` and turning
-        // every NameRef into a Placeholder. Skip the two Nodes we
-        // intentionally bound (the outer Block and each iter Block).
-        std::function<void(Node&)> scrub_scopes = [&](Node& n) {
-            const bool is_intentional_bind =
-                (&n == outer.get())
-                || (n.kind == NodeKind::Block
-                    && st.scope_for(&n) != nullptr
-                    && st.scope_for(&n) != st.scope_for(outer.get()));
-            if (!is_intentional_bind) {
-                st.unbind_node_scope(&n);
-            }
-            for (const auto& c : n.children) {
-                if (c) scrub_scopes(*c);
-            }
-        };
-        scrub_scopes(*outer);
-
         parent.children[idx] = std::move(outer);
         return true;
     }

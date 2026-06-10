@@ -399,7 +399,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             if (!d || !d->ast_node) {
                 return placeholder(n, "lambda: closure decl missing");
             }
-            auto cls_it = class_ast_to_ir_.find(d->ast_node);
+            auto cls_it = class_ast_to_ir_.find(NodeKey{d->ast_node});
             if (cls_it == class_ast_to_ir_.end()) {
                 return placeholder(n, "lambda: closure IR not built");
             }
@@ -707,8 +707,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                                     // Confirm `this_cls` corresponds
                                     // to the class scope holding
                                     // this declaration.
-                                    auto cit = class_ast_to_ir_.find(
-                                        dd->owning_scope->ast_node);
+                                    auto cit = class_ast_to_ir_.find(NodeKey{dd->owning_scope->ast_node});
                                     if (cit == class_ast_to_ir_.end()
                                         || cit->second != this_cls) continue;
                                     // Find the field index by name.
@@ -1081,7 +1080,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             };
             if (const Declaration* d = n.resolved_decl) {
                 if (d->kind == DeclKind::Function && d->ast_node) {
-                    auto it = fn_ast_to_ir_.find(d->ast_node);
+                    auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
                     if (it != fn_ast_to_ir_.end()) {
                         return emit_funcaddr(it->second);
                     }
@@ -1674,7 +1673,7 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
         // call case back to a known-callee `Call` so the
         // common path doesn't go indirect.
         if (d->kind == DeclKind::Function && d->ast_node) {
-            auto it = fn_ast_to_ir_.find(d->ast_node);
+            auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
             if (it != fn_ast_to_ir_.end()) {
                 Function* target = it->second;
                 auto out = make_node(IrKind::FuncAddr, n);
@@ -1937,7 +1936,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     // `&std::foo` / `auto fp = std::foo;`. Same function-to-pointer
     // decay as the NameRef path, just reached through QualifiedName.
     if (d->kind == DeclKind::Function && d->ast_node) {
-        auto it = fn_ast_to_ir_.find(d->ast_node);
+        auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
         if (it != fn_ast_to_ir_.end()) {
             Function* target = it->second;
             auto out = make_node(IrKind::FuncAddr, n);

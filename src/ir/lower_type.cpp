@@ -74,7 +74,7 @@ void Lowerer::mark_lower_type_cache_eligible(const Node& n) {
         const Node* cur = stack.back();
         stack.pop_back();
         if (!cur) continue;
-        if (!lower_type_cache_eligible_.insert(cur).second) continue;
+        if (!lower_type_cache_eligible_.insert(NodeKey{cur}).second) continue;
         for (const auto& c : cur->children) {
             if (c) stack.push_back(c.get());
         }
@@ -109,7 +109,7 @@ TypePtr Lowerer::lower_type(const Node& t) {
     // being lowered as if it were a class type with overloaded
     // operator chains, breaking `output_iterator_template_body`).
     const bool cacheable =
-        lower_type_cache_eligible_.count(&t) > 0;
+        lower_type_cache_eligible_.count(NodeKey{&t}) > 0;
     LowerTypeCacheKey key{&t, current_scope_};
     if (cacheable) {
         auto it = lower_type_cache_.find(key);
@@ -1143,8 +1143,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                     if (!d2 || !d2->ast_node) {
                                         ok = false; break;
                                     }
-                                    auto it2 = class_ast_to_ir_.find(
-                                        d2->ast_node);
+                                    auto it2 = class_ast_to_ir_.find(NodeKey{d2->ast_node});
                                     if (it2 != class_ast_to_ir_.end()) {
                                         return a.struct_of(it2->second);
                                     }
@@ -1335,7 +1334,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             }
             const Declaration* d = resolve_class_decl(t);
             if (!d || !d->ast_node) return nullptr;
-            auto it = class_ast_to_ir_.find(d->ast_node);
+            auto it = class_ast_to_ir_.find(NodeKey{d->ast_node});
             if (it == class_ast_to_ir_.end()) return nullptr;
             return a.struct_of(it->second);
         }

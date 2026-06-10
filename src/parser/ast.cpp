@@ -6,6 +6,14 @@
 #include <ostream>
 #include <variant>
 
+// CB-215: monotonic per-process Node identity counter.
+// Compilation is single-threaded so a plain counter is sufficient. If
+// the compiler ever goes multi-threaded, swap to `std::atomic`.
+std::uint64_t node_next_serial() {
+    static std::uint64_t counter = 0;
+    return ++counter;
+}
+
 std::uint8_t ChildList::kind_byte(const Node* n) {
     if (!n) return 0xFF;
     const auto k = static_cast<std::size_t>(n->kind);

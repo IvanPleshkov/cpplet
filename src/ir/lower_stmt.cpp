@@ -459,7 +459,7 @@ IrNodePtr Lowerer::lower_catch_clause(const Node& n) {
             v->ast_back = &pd;
             Variable* v_ptr = v.get();
             out->var_ref = v_ptr;
-            param_decl_map_.emplace(&pd, v_ptr);
+            param_decl_map_.emplace(NodeKey{&pd}, v_ptr);
             current_fn_->locals.push_back(std::move(v));
             // Register in var_map_ so NameRefs inside the handler
             // body resolve to this Variable. The scope-builder
@@ -630,8 +630,8 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                     }
                 }
             }
-            if (reason && !returns_to_temp_reported_.count(&n)) {
-                returns_to_temp_reported_.insert(&n);
+            if (reason && !returns_to_temp_reported_.count(NodeKey{&n})) {
+                returns_to_temp_reported_.insert(NodeKey{&n});
                 DiagnosticLocation loc;
                 loc.line = n.start_loc.line;
                 loc.column = n.start_loc.column;

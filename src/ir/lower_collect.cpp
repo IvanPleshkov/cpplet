@@ -58,7 +58,7 @@ void Lowerer::collect_classes(const Node& n) {
             cls->name = name_n.text;
             cls->start_loc = n.start_loc;
             cls->ast_back = &n;
-            class_ast_to_ir_[&n] = cls.get();
+            class_ast_to_ir_[NodeKey{&n}] = cls.get();
             module_->classes.push_back(std::move(cls));
             // Recurse into the body to pick up nested classes.
             // Without this, `Outer::Inner` lookup at lower-type time
@@ -136,7 +136,7 @@ void Lowerer::resolve_one_base(Class& cls, const Node& base_spec) {
         cls.base_is_virtual.push_back(is_virtual);
         return;
     }
-    auto it = class_ast_to_ir_.find(d->ast_node);
+    auto it = class_ast_to_ir_.find(NodeKey{d->ast_node});
     cls.bases.push_back(it != class_ast_to_ir_.end() ? it->second : nullptr);
     cls.base_is_virtual.push_back(is_virtual);
 }
@@ -419,7 +419,7 @@ void Lowerer::collect_functions(const Node& n) {
             }
             return;
         case NodeKind::ClassDecl: {
-            auto it = class_ast_to_ir_.find(&n);
+            auto it = class_ast_to_ir_.find(NodeKey{&n});
             if (it == class_ast_to_ir_.end()) return;
             Class* cls = it->second;
             const Node* body = find_classbody(n);
@@ -570,7 +570,7 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         Class* target_class = nullptr;
         if (class_decl && class_decl->kind == DeclKind::Type
             && class_decl->ast_node) {
-            auto it = class_ast_to_ir_.find(class_decl->ast_node);
+            auto it = class_ast_to_ir_.find(NodeKey{class_decl->ast_node});
             if (it != class_ast_to_ir_.end()) {
                 target_class = it->second;
             }
@@ -591,7 +591,7 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                 target_fn = m;
             }
             if (target_fn) {
-                fn_ast_to_ir_.emplace(&fn_ast, target_fn);
+                fn_ast_to_ir_.emplace(NodeKey{&fn_ast}, target_fn);
                 pending_bodies_.push_back(
                     {target_fn, &fn_ast, target_class});
                 return;
@@ -660,7 +660,7 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                 if (cd->kind == DeclKind::Type
                     && !cd->is_template
                     && cd->ast_node) {
-                    auto it = class_ast_to_ir_.find(cd->ast_node);
+                    auto it = class_ast_to_ir_.find(NodeKey{cd->ast_node});
                     if (it != class_ast_to_ir_.end()) mclass = it->second;
                 }
             }
@@ -936,12 +936,12 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             v->type = lower_type(*pd.children[0]);
             v->start_loc = pd.start_loc;
             v->ast_back = &pd;
-            param_decl_map_.emplace(&pd, v.get());
+            param_decl_map_.emplace(NodeKey{&pd}, v.get());
             fn->params.push_back(std::move(v));
         }
     }
 
-    fn_ast_to_ir_.emplace(&fn_ast, fn.get());
+    fn_ast_to_ir_.emplace(NodeKey{&fn_ast}, fn.get());
     pending_bodies_.push_back({fn.get(), &fn_ast, owning});
     if (owning) owning->methods.push_back(fn.get());
     module_->functions.push_back(std::move(fn));
@@ -1044,7 +1044,7 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
         fn->locals.push_back(std::move(md));
     }
 
-    fn_ast_to_ir_.emplace(&ctor_ast, fn.get());
+    fn_ast_to_ir_.emplace(NodeKey{&ctor_ast}, fn.get());
     if (ctor_ast.kind == NodeKind::CtorDef) {
         pending_bodies_.push_back({fn.get(), &ctor_ast, owning});
     }
@@ -1083,7 +1083,7 @@ void Lowerer::collect_one_destructor(const Node& dtor_ast, Class* owning,
     this_var->ast_back = &dtor_ast;
     fn->params.push_back(std::move(this_var));
 
-    fn_ast_to_ir_.emplace(&dtor_ast, fn.get());
+    fn_ast_to_ir_.emplace(NodeKey{&dtor_ast}, fn.get());
     // Schedule body lowering when the source carried one.
     // `DtorDef` has the Block; `DtorDecl` is declaration-only.
     // For a `~T() = default;` (or a class without a user-written
@@ -1124,12 +1124,12 @@ void Lowerer::register_cpplet_intrinsic_stubs() {
             if (d->name.size() < 9
                 || d->name.substr(0, 9) != "__cpplet_") continue;
             if (!d->ast_node) continue;
-            if (fn_ast_to_ir_.count(d->ast_node)) continue;
+            if (fn_ast_to_ir_.count(NodeKey{d->ast_node})) continue;
             auto fn = std::make_unique<Function>();
             fn->name = d->name;
             fn->return_type = module_->types.void_t();
             fn->ast_back = d->ast_node;
-            fn_ast_to_ir_[d->ast_node] = fn.get();
+            fn_ast_to_ir_[NodeKey{d->ast_node}] = fn.get();
             module_->functions.push_back(std::move(fn));
         }
     }

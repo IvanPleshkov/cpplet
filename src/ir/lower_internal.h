@@ -107,8 +107,8 @@ public:
                 && inst->decl->owning_scope->kind == ScopeKind::Class
                 && inst->decl->owning_scope->owning_decl
                 && inst->decl->owning_scope->owning_decl->ast_node) {
-                auto it = class_ast_to_ir_.find(
-                    inst->decl->owning_scope->owning_decl->ast_node);
+                auto it = class_ast_to_ir_.find(NodeKey{
+                    inst->decl->owning_scope->owning_decl->ast_node});
                 if (it != class_ast_to_ir_.end()) {
                     inst_owning = it->second;
                 }
@@ -1228,9 +1228,13 @@ private:
     Variable* this_var_ = nullptr;
     Scope*    current_scope_ = nullptr;
 
-    std::unordered_map<const Node*, Variable*>  param_decl_map_;
-    std::unordered_map<const Node*, Function*>  fn_ast_to_ir_;
-    std::unordered_map<const Node*, Class*>     class_ast_to_ir_;
+    // CB-215: composite NodeKey (ptr + serial) — defense against
+    // Apple's libmalloc address reuse causing stale lookups across
+    // any AST mutation that may happen during lowering (e.g. lazy
+    // instantiation triggered by `resolve_overloads` chains).
+    NodeKeyMap<Variable*>  param_decl_map_;
+    NodeKeyMap<Function*>  fn_ast_to_ir_;
+    NodeKeyMap<Class*>     class_ast_to_ir_;
     std::unordered_map<const Declaration*, Variable*> var_map_;
     // Memoised `lower_type` results, keyed by (AST node,
     // current_scope_). The same alias body Node is reached from
@@ -1283,7 +1287,7 @@ private:
     // for the reallocated nodes. Silent type corruption (e.g.
     // an `int*` arg lowering as if it were a class type with
     // overloaded operators) is the symptom.
-    std::unordered_set<const Node*> lower_type_cache_eligible_;
+    NodeKeySet lower_type_cache_eligible_;
     // Occurs-check guard for `lower_type`: every entry-on-the-stack
     // (node, scope) pair is inserted before `lower_type_impl` runs
     // and erased on unwind. Re-entry returns null early and breaks
@@ -1308,14 +1312,14 @@ private:
     //   CallExpr   — free-function / static-resolved call via
     //                NameRef / QualifiedName / TemplateId callee
     //                (slice 2).
-    std::unordered_map<const Node*, Function*> callsite_target_;
+    NodeKeyMap<Function*> callsite_target_;
     // C8 / P2573 — dedupe "call to deleted function" diagnostic
     // across the (potentially multiple) lowering passes for the
     // same call-site CallExpr node.
-    std::unordered_set<const Node*> deleted_call_reported_;
+    NodeKeySet deleted_call_reported_;
     // C11 / P2748 — dedupe "return reference to temporary /
     // local" diagnostic per ReturnStmt across lowering passes.
-    std::unordered_set<const Node*> returns_to_temp_reported_;
+    NodeKeySet returns_to_temp_reported_;
     // Namespace-scope variables (`std::cout` etc.). Keyed by the
     // Declaration so qualified-name / name-ref lookups can find the
     // associated `GlobalVar` and emit `IrKind::GlobalRef`. The

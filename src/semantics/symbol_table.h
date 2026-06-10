@@ -146,7 +146,11 @@ private:
     std::vector<std::unique_ptr<Scope>> scopes_;
     std::vector<std::unique_ptr<Declaration>> decls_;
     Scope* root_ = nullptr;
-    std::unordered_map<const Node*, Scope*> node_to_scope_;
+    // CB-215: composite NodeKey (ptr + serial) — protects against
+    // Apple's libmalloc address reuse. A freed Node leaves a dangling
+    // entry; a new Node at the same address has a different serial,
+    // so `find` correctly misses the stale entry.
+    std::unordered_map<NodeKey, Scope*, NodeKeyHash> node_to_scope_;
     // Owns synthesised AST nodes registered through
     // `adopt_synth_node` — compiler-builtin declarations
     // (`__builtin_va_list`, etc.) that don't live in the parsed AST.
@@ -175,7 +179,8 @@ private:
     // Reverse map: TemplateDecl AST node → primary Declaration.
     // Populated by `register_template_decl`. Used by the instantiator
     // to recover the primary Declaration from an AST pointer.
-    std::unordered_map<const Node*, Declaration*> template_ast_to_primary_;
+    // CB-215: composite NodeKey — see node_to_scope_ above.
+    NodeKeyMap<Declaration*> template_ast_to_primary_;
 
     // C++26 reflection registry. id 0 is reserved for the "null"
     // reflection (used by sentinels like out-of-range

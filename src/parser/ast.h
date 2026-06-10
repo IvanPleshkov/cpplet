@@ -6,9 +6,12 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // Forward-declared so `Node` can carry a back-pointer to the semantic
@@ -705,10 +708,21 @@ private:
     std::unique_ptr<PositionsArray> positions_kw_;
 };
 
+// CB-215: monotonic serial assigned to each new Node at construction.
+// Used as the identity part of `NodeKey` so pointer-keyed maps survive
+// Apple's libmalloc-style address reuse (a freed Node leaves a
+// dangling map entry; a fresh Node at the same address gets a fresh
+// serial → composite key mismatches → no false-positive lookup).
+std::uint64_t node_next_serial();
+
 struct Node {
     NodeKind kind = NodeKind::Root;
     SourceLocation start_loc{};
     SourceLocation end_loc{};
+    // CB-215: per-Node identity, never reused (monotonic across process).
+    // Distinguishes the freed Node previously at this address from the
+    // new Node now at this address.
+    std::uint64_t serial = node_next_serial();
     ChildList children;
     // Per-kind payload. Each kind uses only a subset; others are zero/empty.
     KeywordId keyword_id = KeywordId::Invalid;   // TokenKw, BuiltinType
@@ -841,6 +855,47 @@ struct Node {
     //    overload resolution narrows to a winner.
     const Declaration* resolved_decl = nullptr;
 };
+
+// CB-215: composite key for `unordered_map<const Node*, T>` patterns.
+// Use NodeKey/NodeKeyHash for any pointer-keyed Node container whose
+// lifetime spans a phase where Nodes can be freed and addresses
+// recycled by the allocator. The (ptr, serial) pair distinguishes the
+// new Node at a recycled address from whatever Node was previously
+// there — `find(NodeKey{p, p->serial})` misses any stale entry from a
+// freed Node that shared the address, returning the correct "absent"
+// result instead of a false positive routed by hash on `p` alone.
+struct NodeKey {
+    const Node* ptr = nullptr;
+    std::uint64_t serial = 0;
+    NodeKey() = default;
+    explicit NodeKey(const Node* p)
+        : ptr(p), serial(p ? p->serial : 0) {}
+    NodeKey(const Node* p, std::uint64_t s) : ptr(p), serial(s) {}
+    bool operator==(const NodeKey& o) const {
+        return ptr == o.ptr && serial == o.serial;
+    }
+    bool operator!=(const NodeKey& o) const { return !(*this == o); }
+};
+
+struct NodeKeyHash {
+    std::size_t operator()(const NodeKey& k) const noexcept {
+        // Mix pointer (high entropy) with serial (low entropy but
+        // distinguishes recycled addresses). xor is fine — they're
+        // independent sources, collisions remain bounded by either.
+        return std::hash<const Node*>{}(k.ptr)
+             ^ (std::hash<std::uint64_t>{}(k.serial) << 1);
+    }
+};
+
+// CB-215: use these in place of `unordered_map<const Node*, T>` /
+// `unordered_set<const Node*>` for any container whose lifetime may
+// cross AST-mutation boundaries (instantiate, expand, fold, eval,
+// etc.). For purely function-local sets that live a single recursive
+// walk, plain `unordered_set<const Node*>` is fine — no Node deletion
+// can happen between insert and lookup.
+template <typename T>
+using NodeKeyMap = std::unordered_map<NodeKey, T, NodeKeyHash>;
+using NodeKeySet = std::unordered_set<NodeKey, NodeKeyHash>;
 
 // Wrap a lexer Token into a fresh Node. Punctuator/keyword IDs and literal
 // values are extracted from the token's payload variant.

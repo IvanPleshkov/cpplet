@@ -613,7 +613,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // function entity that's handled by the post-target
         // branches below).
         Function* target = nullptr;
-        if (auto it = callsite_target_.find(&n);
+        if (auto it = callsite_target_.find(NodeKey{&n});
             it != callsite_target_.end()) {
             target = it->second;
         } else {
@@ -627,8 +627,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // resolved_decl pin directly.
         if (target && target->ast_back) {
             const Node* fn_ast = target->ast_back;
-            if (fn_ast->is_deleted && !deleted_call_reported_.count(&n)) {
-                deleted_call_reported_.insert(&n);
+            if (fn_ast->is_deleted && !deleted_call_reported_.count(NodeKey{&n})) {
+                deleted_call_reported_.insert(NodeKey{&n});
                 DiagnosticLocation loc;
                 loc.line = callee.start_loc.line;
                 loc.column = callee.start_loc.column;
@@ -1838,7 +1838,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // path. On miss fall back to live lookup; the
         // find_method-on-receiver-class branch below still
         // needs lowering-time `cls` so it stays inline.
-        if (auto cs_it = callsite_target_.find(&n);
+        if (auto cs_it = callsite_target_.find(NodeKey{&n});
             cs_it != callsite_target_.end()) {
             method = cs_it->second;
         } else {
@@ -2260,8 +2260,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
 
         // C8 / P2573 — diagnose if the picked method is deleted.
         if (method->ast_back && method->ast_back->is_deleted
-            && !deleted_call_reported_.count(&n)) {
-            deleted_call_reported_.insert(&n);
+            && !deleted_call_reported_.count(NodeKey{&n})) {
+            deleted_call_reported_.insert(NodeKey{&n});
             DiagnosticLocation loc;
             loc.line = callee.start_loc.line;
             loc.column = callee.start_loc.column;
