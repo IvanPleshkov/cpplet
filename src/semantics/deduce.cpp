@@ -2739,13 +2739,22 @@ bool deduce_template_args(const Node& template_decl,
         // matters for proper preservation of value categories
         // (move vs. copy) but doesn't change which overload is
         // viable.
+        // Peel reference + cv wrappers to reach the pack's template
+        // name: `Args...` (bare NameRef), `Args&&...` / `Args&...`
+        // (ReferenceType), and `const Args&...` — which lands on a
+        // `QualifiedType const` INSIDE the reference, so a single
+        // ReferenceType peel leaves a QualifiedType, not a NameRef, and
+        // the `!= NameRef` check below would reject the whole call.
         const Node* pack_param_type = pd.children[0].get();
         bool pack_via_ref = false;
-        if (pack_param_type
-            && pack_param_type->kind == NodeKind::ReferenceType
-            && !pack_param_type->children.empty()) {
+        while (pack_param_type
+               && (pack_param_type->kind == NodeKind::ReferenceType
+                   || pack_param_type->kind == NodeKind::QualifiedType)
+               && !pack_param_type->children.empty()) {
+            if (pack_param_type->kind == NodeKind::ReferenceType) {
+                pack_via_ref = true;
+            }
             pack_param_type = pack_param_type->children[0].get();
-            pack_via_ref = true;
         }
         if (!pack_param_type
             || pack_param_type->kind != NodeKind::NameRef) return false;
