@@ -25,13 +25,13 @@ resolve.
 unresolved" on shared `std::get<I>` instances across multiple
 `template for` blocks over the same tuple-like type — filed
 2026-06-09; address-value-dependent, ASan-clean, distinct from
-the CB-212 UAF). Plus **CB-216, CB-218..CB-223** (filed
+the CB-212 UAF). Plus **CB-216, CB-218..CB-222, CB-224** (filed
 2026-06-10 from the `std::tuple` / variadic effort):
 type_identity_t comparison dispatch, recursive-is_same NTTP
 through a ternary branch, dependent-typedef pack expansion, fold
 expressions, pack-into-recursive-member ctor / reference element
-storage, `tuple_element`/`tuple_size` member reads, and (CB-223)
-deduction from two class-template-pack parameters.
+storage, `tuple_element`/`tuple_size` member reads, and (CB-224)
+multi-declarator paren-init mis-parse.
 
 **Resolved 2026-06-10** (same `std::tuple` effort): the ternary-
 with-class-typed-branches parser bug (`cond ? T{} : T{}`, fixed
@@ -44,10 +44,13 @@ and `binary_op.cpp`/`func_call.cpp`/`qualified_name.cpp`);
 `instantiate.cpp`); and **CB-217** — deducing a class-template
 pack through a `const X<Types...>&` parameter (`deduce.cpp`:
 thread `pack_mapping` through the QualifiedType branch; unblocks
-`get<I>` on const tuples). These landed the `std::tuple` core
-(construction, `get<I>` incl. const, structured bindings,
-`make_tuple`); CB-223 is the main remaining blocker for tuple
-`operator==` / `<=>`.
+`get<I>` on const tuples); and **CB-223** — a second
+class-template-pack parameter re-accumulated the same pack instead
+of consistency-checking (`deduce.cpp`; unblocks tuple
+`operator==`). These landed the `std::tuple` core (construction,
+`get<I>` incl. const, structured bindings, `make_tuple`) plus
+same-type `operator==` / `!=`. tuple `<=>`, `get<T>`, `tie`, and
+heterogeneous / empty-tuple `==` remain stubbed.
 
 CB-214 steps 1,
 2, and 3 all closed 2026-06-09. Full
@@ -132,25 +135,47 @@ const + pack broke, and `get<I>(const tuple&)` /
 
 ---
 
-**CB-223** *(deducing packs from TWO class-template-pack
-parameters fails)*. Filed 2026-06-10. A function whose parameter
-list has two parameters each carrying a class-template parameter
-pack does not deduce — the call instantiates nothing:
+**CB-223** *(deducing the SAME pack from two class-template-pack
+parameters re-accumulated instead of consistency-checking)*.
+Filed 2026-06-10, **resolved 2026-06-10**. A function with two
+parameters that share one pack — `f(const X<T...>&, const
+X<T...>&)` — deduced the wrong arity: the second parameter's
+TemplateId-vs-TemplateId pack match APPENDED onto the slot the
+first parameter had already filled (`int,int` → `int,int,int,
+int`), so the call instantiated nothing. Fixed in
+[`deduce.cpp`](../../src/semantics/deduce.cpp): when the pack
+slot is already bound from an earlier parameter, compare the new
+args against it with `types_equal` and reject on mismatch rather
+than re-accumulate (mirrors the bare-T already-bound check).
+Unblocks `std::tuple` `operator==`. Test
+[`tests/unit/tree_interp/const_class_template_pack_deduction.in`](../../tests/unit/tree_interp/const_class_template_pack_deduction.in).
+
+The originally-filed repro used `tuple<int,int> a(1,2), b(1,2)`
+(multi-declarator paren-init) and so ALSO tripped a SEPARATE,
+still-open parser bug — see CB-224. Two SEPARATE packs
+(`const X<T...>&, const X<U...>&`) always worked; the "separate
+packs fail" note in the original filing was that parser bug, not
+deduction.
+
+---
+
+**CB-224** *(multi-declarator paren-init mis-parses the second
+declarator)*. Filed 2026-06-10. `Type a(args), b(args);` — two
+direct-paren-initialised objects in one declaration — mis-parses
+the declarator after the comma, so the second object never gets a
+usable value/type and later uses Placeholder:
 
 ```cpp
-#include <tuple>
-template<class... T> int sz(const std::tuple<T...>&, const std::tuple<T...>&) { return sizeof...(T); }
-int main() { std::tuple<int,int> a(1,2), b(1,2); return sz(a,b)==2 ? 0 : 1; }
+struct P { int x, y; P() {} P(int a, int b) : x(a), y(b) {} };
+int sum(const P& p, const P& q) { return p.x + q.y; }
+int main() { P a(1, 2), b(3, 4); return sum(a, b) == 5 ? 0 : 1; }
 // cps-interp: statement kind not yet supported: Placeholder
 ```
 
-Independent of CB-217: fails for the non-const form
-(`tuple<T...>&, tuple<T...>&`) and even for two SEPARATE packs
-(`const tuple<T...>&, const tuple<U...>&`). A single
-class-template-pack parameter deduces fine (CB-217). This is the
-remaining blocker for `std::tuple` `operator==` / `<=>` (both
-take two `tuple<…>` operands); the element-wise comparison over
-the storage chain is otherwise ready.
+General (not std/tuple-specific). Separate statements
+(`P a(1,2); P b(3,4);`), brace-init (`P a{1,2}, b{3,4};`), and a
+single declarator all work — only the comma-chained paren form
+breaks. Surfaced via `std::tuple<int,int> a(1,2), b(1,2); a == b`.
 
 ---
 
