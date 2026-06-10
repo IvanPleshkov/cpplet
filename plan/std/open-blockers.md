@@ -21,7 +21,13 @@ from the archive (CB-97, CB-105, CB-145, CB-178, CB-183) keep their
 original numbers so `.skip` files and commit-message links still
 resolve.
 
-**Currently open:** none in this tracker — CB-214 steps 1,
+**Currently open:** CB-215 (non-deterministic "call target
+unresolved" on shared `std::get<I>` instances across multiple
+`template for` blocks over the same tuple-like type — filed
+2026-06-09; address-value-dependent, ASan-clean, distinct from
+the CB-212 UAF).
+
+CB-214 steps 1,
 2, and 3 all closed 2026-06-09. Full
 `v | views::transform(lambda)` end-to-end iteration's
 remaining gap is a runtime-side issue in cps-interp's
@@ -56,6 +62,162 @@ CB-213 entry below +
 [`tests/std/concepts/constraint_on_var_template.in`](../../tests/std/concepts/constraint_on_var_template.in).
 The `conditional_t<true, T, F>` reduction was a sibling of
 CB-206 and is fixed too — see the CB-206 note below.
+
+**CB-215** *(non-deterministic `Placeholder "call target
+unresolved"` when several `template for` blocks iterate the
+same tuple-like type: the shared `std::get<I>` function-
+template instance is occasionally not resolved at a later
+call site, so the per-iteration `<Type> x = get<I>(__range)`
+loses its initializer and the body's `x` then lowers to
+`Placeholder "ambiguous or unresolved name"`. Address-VALUE-
+dependent — not a UAF; distinct from the CB-212 lifetime
+bug)*. Filed 2026-06-09.
+
+**Symptom.** `tests/unit/tree_interp/template_for_tuple.in`
+fails ~5–6 % of runs with `cps-interp: expression kind not
+yet supported: Placeholder` (exit 1). Each test is a separate
+`cpplet` process, so "passes manually, fails in the parallel
+suite" is NOT a shared-resource race (there is none — `--
+execute` writes no `out.wasm`); it is a low-probability per-
+process flake that the ~1700-test suite simply samples often
+enough to surface. Minimal repro (≈2 % per run; deterministic-
+green when run alone):
+
+```cpp
+#include <utility>
+int main() {
+  { std::pair<int,int> p{10,20}; int total=0;
+    template for (auto x : p) { total += x; } if (total!=30) return 1; }
+  { std::pair<int,int> p{100,200}; int total=0;
+    template for (int x : p) { total += x; } if (total!=300) return 2; }
+  return 0;
+}
+// ./cpplet -I std --execute repro.cpp ; echo $?   # 0 ~98%, 1 ~2%
+```
+A single `template for` over a tuple-like is deterministic;
+the flake needs ≥2 blocks over the SAME type so they share
+the `get<0>/get<1>` instances.
+
+**Nature (why ASan is silent).** AddressSanitizer finds
+nothing across 60+ runs, AND under an ASan build the flake
+disappears entirely (80/80 pass) — the ASan allocator's
+address layout masks the trigger. `-ftrivial-auto-var-
+init=pattern` does not change the rate either (7/100), so it
+is not an uninitialized *stack* read. The outcome depends on
+absolute pointer VALUES (ordering / hashing / address-keyed
+choice somewhere in the picker→materialise chain), which is
+invisible to ASan. This is the opposite of CB-212/CB-213,
+which were genuine UAFs that ASan localised in one line — so
+the documented "ASan is the first stop" lesson does NOT close
+this one.
+
+**Exact chain** (failing run of the repro above, block 2 /
+2nd iteration over `pair<int,int>`):
+
+1. `int x = get<1, int, int>(__range)` lowers its initializer
+   to `Placeholder "call target unresolved"` —
+   [`src/ir/lower_call.cpp:1146`](../../src/ir/lower_call.cpp#L1146).
+   (Block 1's `get<0>/get<1>` and block 2's `get<0>` all
+   resolve fine on the same run; only this one misses.)
+2. The picker never pinned the callee: `callee.resolved_decl`
+   stayed null because `picked` came back null at
+   [`src/semantics/overload.cpp:3219`](../../src/semantics/overload.cpp#L3219).
+3. `materialise_pick` →
+   [`instantiate_on_demand`](../../src/semantics/instantiate.cpp#L3068)
+   → **`materialize_one` returned `nullptr` or `inst->pruned`**
+   for the shared `get<1, int, int>` instance
+   ([`src/semantics/instantiate.cpp:2054`](../../src/semantics/instantiate.cpp#L2054);
+   the null/prune exits are at 2085 / 2177 / 2628). The
+   registry is keyed by canonical-name STRING
+   (`InstanceRegistry::by_name_`), and the lookup itself is
+   deterministic, so the divergence is upstream — either
+   `spell_canonical` / the deduced `pick.template_mapping`
+   for this call site, or an address-dependent SFINAE prune.
+4. Downstream: the `VarDecl x` has no usable initializer, so
+   the body's `x` NameRef has no bound Variable and lowers to
+   `Placeholder "ambiguous or unresolved name"`
+   ([`src/ir/lower_expr.cpp:1697`](../../src/ir/lower_expr.cpp#L1697))
+   — the surface error.
+
+Only reproduces through the `execute()` pipeline;
+`--dump-instantiations` never shows the Placeholder across
+150 runs, so the trigger is sensitive to the execute-path
+pass ordering (`expand_template_for_tuple_like` →
+`instantiate_all` → `resolve_auto` → `resolve_overloads` →
+lower), not just the instance set.
+
+**Partial fix landed (peripheral, not the root).** An earlier
+manifestation of the SAME flake hit the RAW-ARRAY branch:
+the hidden range alias `auto& __tfor_range_K = arr` depended
+on a later, occasionally-skipped `resolve_auto` pass and the
+subscript `__tfor_range_K[i]` then came up with
+`Placeholder "subscript: base has no type"`.
+[`src/semantics/expand_template_for.cpp`](../../src/semantics/expand_template_for.cpp)
+now stamps the alias with a concrete lvalue-reference type
+built from the already-inferred `src_type`, removing that
+dependency. That closed the array sub-case; the tuple-like
+`get<I>` sub-case (this CB) remains.
+
+**Suspected root / where to look next.** The picker's deduced
+`pick.template_mapping` for an explicit-template-arg function
+template (`get<I>`) shared across several same-type call
+sites, OR `materialize_one`'s SFINAE-prune / `spell_canonical`
+path. Reproduce on a NORMAL (`-O2`) build only — the ASan and
+the `make_pair_basic`/`pipe_size_then_iterate` paths look
+clean. Likely fix: make whatever choice currently depends on
+pointer ordering key on a stable field (`creation_order` /
+source location), the same pattern already used to stabilise
+`print_scope`'s sort in `symbol_table.cpp:226`.
+
+**Investigation 2026-06-09 (probes via `CB215_TRACE` env
+var).** Confirmed:
+- Flake rate 0.3–0.6 % on `cb215_repro.cpp` (5–20 / 3000
+  runs); each cpplet process is fully independent so this
+  is per-invocation pointer-layout sensitivity, not a
+  shared-resource race.
+- ASan is silent across thousands of runs even with
+  `detect_container_overflow=0` — no UAF, no out-of-bounds.
+- `materialize_one` returns a valid instance Declaration on
+  the failing run (`mat OK inst=get<1, int, int> decl=0x…`),
+  picker's `pick_best` produces a non-empty `survivors=4`
+  including a rank-0 candidate, and `materialise_pick`
+  returns a non-null `picked` via the cache hit path. So
+  the failure is NOT in materialisation or registry lookup.
+- The IR-side Placeholder (`call target unresolved` at
+  `lower_call.cpp:1146`) fires on a CallExpr whose CALLEE
+  POINTER is DIFFERENT from any callee pointer
+  `resolve_callee` was ever invoked on (the picker pins
+  `resolved_decl` on the original AST node; the IR is
+  looking at a different node at the same source location).
+- All four iter VarDecls (one per template-for iteration ×
+  two blocks) reach `lower_var_decl` with matching
+  `d->ast_node == &n` and populate `var_map_` correctly,
+  so the iter Blocks themselves are present in the lowered
+  tree. The divergence is on the `get` CALLEE node only.
+
+This rules out an SFINAE prune or canonical-name divergence
+(both would surface inside `materialize_one`). The shape is
+"two AST nodes at the same source location; resolve_overloads
+pinned one, IR lowered the other". Likely a deep_copy
+somewhere between scope-build and IR lowering that produces
+a shadow tree, with the chain choosing between original /
+shadow by an address-keyed criterion. Candidate spots to
+audit next session:
+- `instantiate_all`'s `scan_for_requests` + queue-loop:
+  walks `entry->tree` for every materialised instance;
+  `template for`'s iter Block could be picked up if some
+  instance's body references it.
+- `synthesize_pack_capture_closures` and
+  `expand_structured_binding_packs`: both can replace
+  subtrees within main's body.
+- `evaluate_if_constexpr`: rewrites conditionally-disabled
+  branches in place; if the iter Block sits inside a
+  trivially-true `if constexpr` it could be re-emplaced.
+
+**Test handling:** `template_for_tuple.in` is left in the
+suite (it passes ~95 % and the behaviour it checks is
+correct); mark it `.skip` under CB-215 if the intermittent
+red becomes disruptive in CI.
 
 **CB-213** *(ASan-found heap-use-after-free in
 `evaluate_constraint` reached through `pick_best`'s template-
