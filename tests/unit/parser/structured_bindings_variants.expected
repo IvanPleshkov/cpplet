@@ -11374,108 +11374,255 @@
                   (ReferenceType
                     (NameRef U))
                   (NameRef x)))))))
-      (DeclModifierList
-        (TokenKw constexpr)
-        (FuncDef
-          (BuiltinType int)
-          (NameRef cmp_equal)
-          (ParamList
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef t))
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef u)))
-          (Block
-            (ReturnStmt
-              (BinaryOp ==
-                (NameRef t)
-                (NameRef u))))))
-      (DeclModifierList
-        (TokenKw constexpr)
-        (FuncDef
-          (BuiltinType int)
-          (NameRef cmp_not_equal)
-          (ParamList
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef t))
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef u)))
-          (Block
-            (ReturnStmt
-              (BinaryOp !=
-                (NameRef t)
-                (NameRef u))))))
-      (DeclModifierList
-        (TokenKw constexpr)
-        (FuncDef
-          (BuiltinType int)
-          (NameRef cmp_less)
-          (ParamList
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef t))
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef u)))
-          (Block
-            (ReturnStmt
-              (BinaryOp <
-                (NameRef t)
-                (NameRef u))))))
-      (DeclModifierList
-        (TokenKw constexpr)
-        (FuncDef
-          (BuiltinType int)
-          (NameRef cmp_greater)
-          (ParamList
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef t))
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef u)))
-          (Block
-            (ReturnStmt
-              (BinaryOp >
-                (NameRef t)
-                (NameRef u))))))
-      (DeclModifierList
-        (TokenKw constexpr)
-        (FuncDef
-          (BuiltinType int)
-          (NameRef cmp_less_equal)
-          (ParamList
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef t))
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef u)))
-          (Block
-            (ReturnStmt
-              (BinaryOp <=
-                (NameRef t)
-                (NameRef u))))))
-      (DeclModifierList
-        (TokenKw constexpr)
-        (FuncDef
-          (BuiltinType int)
-          (NameRef cmp_greater_equal)
-          (ParamList
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef t))
-            (ParamDecl
-              (BuiltinType auto)
-              (NameRef u)))
-          (Block
-            (ReturnStmt
-              (BinaryOp >=
-                (NameRef t)
-                (NameRef u))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (FuncDef
+            (BuiltinType bool)
+            (NameRef cmp_equal)
+            (ParamList
+              (ParamDecl
+                (NameRef T)
+                (NameRef t))
+              (ParamDecl
+                (NameRef U)
+                (NameRef u)))
+            (Block
+              (IfStmt
+                (BinaryOp ==
+                  (TemplateId
+                    (NameRef is_signed_v)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (TemplateId
+                    (NameRef is_signed_v)
+                    (TemplateArgList
+                      (NameRef U))))
+                (ReturnStmt
+                  (BinaryOp ==
+                    (NameRef t)
+                    (NameRef u)))
+                (IfStmt
+                  (TemplateId
+                    (NameRef is_signed_v)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (ReturnStmt
+                    (BinaryOp &&
+                      (BinaryOp >=
+                        (NameRef t)
+                        (IntegerLit 0))
+                      (BinaryOp ==
+                        (Ambiguous
+                          (CallExpr
+                            (TemplateId
+                              (NameRef make_unsigned_t)
+                              (TemplateArgList
+                                (NameRef T)))
+                            (ArgList
+                              (NameRef t)))
+                          (BinaryOp >
+                            (BinaryOp <
+                              (NameRef make_unsigned_t)
+                              (NameRef T))
+                            (ParenExpr
+                              (NameRef t))))
+                        (NameRef u))))
+                  (ReturnStmt
+                    (BinaryOp &&
+                      (BinaryOp >=
+                        (NameRef u)
+                        (IntegerLit 0))
+                      (BinaryOp ==
+                        (NameRef t)
+                        (Ambiguous
+                          (CallExpr
+                            (TemplateId
+                              (NameRef make_unsigned_t)
+                              (TemplateArgList
+                                (NameRef U)))
+                            (ArgList
+                              (NameRef u)))
+                          (BinaryOp >
+                            (BinaryOp <
+                              (NameRef make_unsigned_t)
+                              (NameRef U))
+                            (ParenExpr
+                              (NameRef u)))))))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (FuncDef
+            (BuiltinType bool)
+            (NameRef cmp_not_equal)
+            (ParamList
+              (ParamDecl
+                (NameRef T)
+                (NameRef t))
+              (ParamDecl
+                (NameRef U)
+                (NameRef u)))
+            (Block
+              (ReturnStmt
+                (UnaryOp !
+                  (CallExpr
+                    (NameRef cmp_equal)
+                    (ArgList
+                      (NameRef t)
+                      (NameRef u)))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (FuncDef
+            (BuiltinType bool)
+            (NameRef cmp_less)
+            (ParamList
+              (ParamDecl
+                (NameRef T)
+                (NameRef t))
+              (ParamDecl
+                (NameRef U)
+                (NameRef u)))
+            (Block
+              (IfStmt
+                (BinaryOp ==
+                  (TemplateId
+                    (NameRef is_signed_v)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (TemplateId
+                    (NameRef is_signed_v)
+                    (TemplateArgList
+                      (NameRef U))))
+                (ReturnStmt
+                  (BinaryOp <
+                    (NameRef t)
+                    (NameRef u)))
+                (IfStmt
+                  (TemplateId
+                    (NameRef is_signed_v)
+                    (TemplateArgList
+                      (NameRef T)))
+                  (ReturnStmt
+                    (BinaryOp ||
+                      (BinaryOp <
+                        (NameRef t)
+                        (IntegerLit 0))
+                      (BinaryOp <
+                        (CallExpr
+                          (TemplateId
+                            (NameRef make_unsigned_t)
+                            (TemplateArgList
+                              (NameRef T)))
+                          (ArgList
+                            (NameRef t)))
+                        (NameRef u))))
+                  (ReturnStmt
+                    (BinaryOp &&
+                      (BinaryOp >=
+                        (NameRef u)
+                        (IntegerLit 0))
+                      (BinaryOp <
+                        (NameRef t)
+                        (CallExpr
+                          (TemplateId
+                            (NameRef make_unsigned_t)
+                            (TemplateArgList
+                              (NameRef U)))
+                          (ArgList
+                            (NameRef u))))))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (FuncDef
+            (BuiltinType bool)
+            (NameRef cmp_greater)
+            (ParamList
+              (ParamDecl
+                (NameRef T)
+                (NameRef t))
+              (ParamDecl
+                (NameRef U)
+                (NameRef u)))
+            (Block
+              (ReturnStmt
+                (CallExpr
+                  (NameRef cmp_less)
+                  (ArgList
+                    (NameRef u)
+                    (NameRef t))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (FuncDef
+            (BuiltinType bool)
+            (NameRef cmp_less_equal)
+            (ParamList
+              (ParamDecl
+                (NameRef T)
+                (NameRef t))
+              (ParamDecl
+                (NameRef U)
+                (NameRef u)))
+            (Block
+              (ReturnStmt
+                (UnaryOp !
+                  (CallExpr
+                    (NameRef cmp_less)
+                    (ArgList
+                      (NameRef u)
+                      (NameRef t)))))))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateTypeParam class
+            (NameRef U)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (FuncDef
+            (BuiltinType bool)
+            (NameRef cmp_greater_equal)
+            (ParamList
+              (ParamDecl
+                (NameRef T)
+                (NameRef t))
+              (ParamDecl
+                (NameRef U)
+                (NameRef u)))
+            (Block
+              (ReturnStmt
+                (UnaryOp !
+                  (CallExpr
+                    (NameRef cmp_less)
+                    (ArgList
+                      (NameRef t)
+                      (NameRef u)))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class

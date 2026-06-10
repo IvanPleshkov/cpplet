@@ -97,12 +97,37 @@ constexpr auto&& forward_like(U&& x) noexcept {
 }
 
 // https://en.cppreference.com/w/cpp/utility/intcmp
-constexpr int cmp_equal(auto t, auto u) noexcept { return t == u; }
-constexpr int cmp_not_equal(auto t, auto u) noexcept { return t != u; }
-constexpr int cmp_less(auto t, auto u) noexcept { return t < u; }
-constexpr int cmp_greater(auto t, auto u) noexcept { return t > u; }
-constexpr int cmp_less_equal(auto t, auto u) noexcept { return t <= u; }
-constexpr int cmp_greater_equal(auto t, auto u) noexcept { return t >= u; }
+// [utility.intcmp]: compare the actual mathematical values, free of the
+// usual-arithmetic-conversion pitfall — `cmp_less(-1, 1u)` is true. A
+// negative signed value is never equal to / greater than any unsigned;
+// otherwise the operands are brought to a common interpretation via
+// make_unsigned_t before comparing.
+template<class T, class U>
+constexpr bool cmp_equal(T t, U u) noexcept {
+    if constexpr (is_signed_v<T> == is_signed_v<U>)
+        return t == u;
+    else if constexpr (is_signed_v<T>)
+        return t >= 0 && make_unsigned_t<T>(t) == u;
+    else
+        return u >= 0 && t == make_unsigned_t<U>(u);
+}
+template<class T, class U>
+constexpr bool cmp_not_equal(T t, U u) noexcept { return !cmp_equal(t, u); }
+template<class T, class U>
+constexpr bool cmp_less(T t, U u) noexcept {
+    if constexpr (is_signed_v<T> == is_signed_v<U>)
+        return t < u;
+    else if constexpr (is_signed_v<T>)
+        return t < 0 || make_unsigned_t<T>(t) < u;
+    else
+        return u >= 0 && t < make_unsigned_t<U>(u);
+}
+template<class T, class U>
+constexpr bool cmp_greater(T t, U u) noexcept { return cmp_less(u, t); }
+template<class T, class U>
+constexpr bool cmp_less_equal(T t, U u) noexcept { return !cmp_less(u, t); }
+template<class T, class U>
+constexpr bool cmp_greater_equal(T t, U u) noexcept { return !cmp_less(t, u); }
 // https://en.cppreference.com/w/cpp/utility/in_range
 // Returns true if `t` is representable in `R`. Uses cmp_* family
 // to bridge signedness correctly.
