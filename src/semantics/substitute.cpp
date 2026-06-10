@@ -488,6 +488,32 @@ NodePtr walk(const Node& subtree,
                                       child_parent_is_type_shape, ok));
     }
 
+    // Fold constant arithmetic NTTP arguments after substitution. A
+    // dependent arg like `Box<I - 1>` becomes `Box<4 - 1>` once `I` is
+    // bound; fold it to `Box<3>` so the instance is REQUESTED and keyed
+    // under its real value. Without this a recursive `X<I-1>` chain
+    // (`std::tuple`'s get<I>, `integer_sequence` helpers, `Sum<I-1>`)
+    // never materialises its intermediate instances — `scan_for_requests`
+    // and the canonical-name keying both see an unfolded `I-1` /
+    // `<expr>` and collapse them.
+    if (out->kind == NodeKind::TemplateId
+        && out->children.size() >= 2
+        && out->children[1]
+        && out->children[1]->kind == NodeKind::TemplateArgList) {
+        for (auto& arg : out->children[1]->children) {
+            if (!arg) continue;
+            if (arg->kind != NodeKind::BinaryOp
+                && arg->kind != NodeKind::UnaryOp
+                && arg->kind != NodeKind::ParenExpr) {
+                continue;
+            }
+            if (NodePtr folded = semantics::try_fold_constant(*arg);
+                folded && folded->kind == NodeKind::IntegerLit) {
+                arg = std::move(folded);
+            }
+        }
+    }
+
     // Reference collapsing per [dcl.ref]/6: substituting a reference
     // type into a reference pattern (forwarding-ref deduction's
     // canonical path) yields `T& &` / `T& &&` / `T&& &` / `T&& &&`.

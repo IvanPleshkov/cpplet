@@ -1,0 +1,22 @@
+// A recursive class template whose argument is an arithmetic NTTP
+// expression — `X<I-1>` chaining down to a base specialisation. After
+// substitution `X<I-1>` becomes `X<4-1>`; it must fold to `X<3>` so each
+// recursion level materialises a DISTINCT instance (otherwise they
+// collapse under one canonical key and the recursion never resolves).
+// (`std::tuple`'s get<I>, integer_sequence helpers, compile-time sums
+// all rely on this.)
+template<int I> struct Sum { static constexpr int v = Sum<I-1>::v + I; };
+template<> struct Sum<0> { static constexpr int v = 0; };
+
+template<int I> struct Count { static constexpr int v = Count<(I - 1)>::v + 1; };
+template<> struct Count<0> { static constexpr int v = 0; };
+
+template<int N> struct Pow2 { static constexpr int v = Pow2<N-1>::v * 2; };
+template<> struct Pow2<0> { static constexpr int v = 1; };
+
+int main() {
+    if (Sum<4>::v != 10) return 1;     // 4+3+2+1
+    if (Count<5>::v != 5) return 2;
+    if (Pow2<6>::v != 64) return 3;
+    return 0;
+}

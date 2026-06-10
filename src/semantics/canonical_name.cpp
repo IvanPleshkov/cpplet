@@ -145,6 +145,75 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
 }  // namespace
 
 namespace {
+
+// Fold a constant integer-valued NTTP expression (IntegerLit / BoolLit
+// leaves combined by the usual arithmetic / bitwise / logical / relational
+// operators) to its value. After substitution a dependent arithmetic NTTP
+// arg like `I - 1` becomes `4 - 1`; without folding it here the canonical
+// name spells the operator tree as a failure ("<expr>") and every
+// recursive instance (`Sum<I-1>` → `Sum<3>`, `Sum<2>`, …) collapses to one
+// key. Returns false for anything not a pure integer constant (e.g. an
+// unsubstituted NameRef) — the caller then falls back to its prior
+// behaviour.
+bool eval_const_nttp(const Node& n, std::int64_t& out) {
+    switch (n.kind) {
+        case NodeKind::IntegerLit:
+            out = n.int_value;
+            return true;
+        case NodeKind::BoolLit:
+            out = (n.keyword_id == KeywordId::True || n.int_value != 0) ? 1 : 0;
+            return true;
+        case NodeKind::ParenExpr:
+            if (n.children.size() != 1 || !n.children[0]) return false;
+            return eval_const_nttp(*n.children[0], out);
+        case NodeKind::UnaryOp: {
+            if (n.children.size() != 1 || !n.children[0]) return false;
+            std::int64_t v;
+            if (!eval_const_nttp(*n.children[0], v)) return false;
+            switch (n.punct_id) {
+                case PunctuatorId::Minus:      out = -v;  return true;
+                case PunctuatorId::Plus:       out =  v;  return true;
+                case PunctuatorId::Tilde:      out = ~v;  return true;
+                case PunctuatorId::LogicalNot: out = !v;  return true;
+                default: return false;
+            }
+        }
+        case NodeKind::BinaryOp: {
+            if (n.children.size() != 2 || !n.children[0] || !n.children[1]) {
+                return false;
+            }
+            std::int64_t a, b;
+            if (!eval_const_nttp(*n.children[0], a)
+                || !eval_const_nttp(*n.children[1], b)) return false;
+            switch (n.punct_id) {
+                case PunctuatorId::Plus:         out = a + b;  return true;
+                case PunctuatorId::Minus:        out = a - b;  return true;
+                case PunctuatorId::Star:         out = a * b;  return true;
+                case PunctuatorId::Slash:        if (b == 0) return false;
+                                                 out = a / b;  return true;
+                case PunctuatorId::Percent:      if (b == 0) return false;
+                                                 out = a % b;  return true;
+                case PunctuatorId::LeftShift:    out = a << b; return true;
+                case PunctuatorId::RightShift:   out = a >> b; return true;
+                case PunctuatorId::Amp:          out = a & b;  return true;
+                case PunctuatorId::Pipe:         out = a | b;  return true;
+                case PunctuatorId::Caret:        out = a ^ b;  return true;
+                case PunctuatorId::Less:         out = a < b;  return true;
+                case PunctuatorId::Greater:      out = a > b;  return true;
+                case PunctuatorId::LessEqual:    out = a <= b; return true;
+                case PunctuatorId::GreaterEqual: out = a >= b; return true;
+                case PunctuatorId::Equal:        out = a == b; return true;
+                case PunctuatorId::NotEqual:     out = a != b; return true;
+                case PunctuatorId::LogicalAnd:   out = a && b; return true;
+                case PunctuatorId::LogicalOr:    out = a || b; return true;
+                default: return false;
+            }
+        }
+        default:
+            return false;
+    }
+}
+
 bool spell_impl(const Node& n, std::string& out,
                 const PreSpellHook* pre_arg) {
     switch (n.kind) {
@@ -320,6 +389,20 @@ bool spell_impl(const Node& n, std::string& out,
             out += (n.keyword_id == KeywordId::True
                     || n.int_value != 0) ? "true" : "false";
             return true;
+        case NodeKind::UnaryOp:
+        case NodeKind::BinaryOp:
+        case NodeKind::ParenExpr: {
+            // A constant arithmetic NTTP arg (post-substitution `I - 1`
+            // → `4 - 1`). Fold to its value so recursive instances get
+            // distinct canonical keys (`Sum<3>`, `Sum<2>`, …) instead of
+            // collapsing under a shared `<expr>`.
+            std::int64_t v;
+            if (eval_const_nttp(n, v)) {
+                out += std::to_string(v);
+                return true;
+            }
+            return false;
+        }
         default:
             return false;
     }
