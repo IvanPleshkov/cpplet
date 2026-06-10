@@ -2172,7 +2172,7 @@ bool deduce_pattern(const Node& pattern,
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage,
                                    /*arg_is_lvalue=*/false, strict_partial_spec,
-                                   under_reference);
+                                   under_reference, pack_mapping);
         }
         // [basic.type.qualifier]/2: cv on an array applies to the
         // element type, not the array itself. So `Array(QualifiedConst
@@ -2202,7 +2202,7 @@ bool deduce_pattern(const Node& pattern,
                                    *owned_storage.back(),
                                    type_param_names, mapping, owned_storage,
                                    /*arg_is_lvalue=*/false, strict_partial_spec,
-                                   under_reference);
+                                   under_reference, pack_mapping);
         }
         // Partial-spec mode: a `const T` / `volatile T` pattern
         // requires the arg to be top-level qualified the same way.
@@ -2212,7 +2212,7 @@ bool deduce_pattern(const Node& pattern,
         return deduce_pattern(*pattern.children[0], arg,
                                type_param_names, mapping, owned_storage,
                                /*arg_is_lvalue=*/false, strict_partial_spec,
-                               under_reference);
+                               under_reference, pack_mapping);
     }
 
     // `Ret(Args)` / pointer-to-function shape — `T(U)` patterns

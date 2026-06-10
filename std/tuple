@@ -171,9 +171,11 @@ template<class T, class... Types> constexpr T&& get(tuple<Types...>&& t) noexcep
 template<class T, class... Types> constexpr const T&& get(const tuple<Types...>&& t) noexcept { throw 0; }
 
 // https://en.cppreference.com/w/cpp/utility/tuple/operator_cmp
-// Blocked: an element-wise comparison needs `get<I>(t)` with a DEPENDENT
-// index `I` (driven by the enclosing recursion), which cpplet does not
-// yet resolve — `get<I>(t)` only works for a concrete literal `I`.
+// Blocked: `operator==(const tuple<Types...>&, const tuple<Types...>&)`
+// deduces `Types...` as EMPTY for a directly-constructed tuple operand
+// (make_tuple-built operands deduce correctly) — a separate deduction
+// residue from CB-217. Element-wise comparison via the storage chain is
+// ready (see git history) but unusable until that lifts.
 template<class... Types1, class... Types2>
 constexpr bool operator==(const tuple<Types1...>&, const tuple<Types2...>&) { throw 0; }
 template<class... Types1, class... Types2>

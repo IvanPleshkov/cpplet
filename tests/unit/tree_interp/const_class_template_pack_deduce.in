@@ -1,0 +1,35 @@
+// CB-217: deducing a class-template parameter PACK from a `const
+// X<Types...>&` function parameter against a const argument failed
+// (no instance produced). deduce_pattern's QualifiedType (cv) branch
+// dropped `pack_mapping` in its recursive calls — so the const wrapper
+// reaching the `X<Types...>` vs `X<int,…>` pack match left
+// `pack_mapping == nullptr` and the match bailed. Non-pack
+// `const X<T>&` and non-const `X<Types...>&` both worked; only the
+// const + pack combination broke. This drives `std::get<I>(const
+// tuple&)` with a dependent index, among much else.
+
+template<class... Ts> struct box;
+template<class First, class... Rest> struct box<First, Rest...> { First v{}; };
+template<> struct box<> {};
+
+template<class... Types> constexpr int arity(const box<Types...>&) { return sizeof...(Types); }
+template<class First, class... Rest> constexpr First first_of(const box<First, Rest...>& b) { return b.v; }
+
+#include <tuple>
+template<unsigned I> int pick(const std::tuple<int, int, int>& t) { return std::get<I>(t); }
+
+int main() {
+    box<int, int, int> b; b.v = 42;
+    const box<int, int, int>& cb = b;
+    if (arity(cb) != 3) return 1;             // pack deduced through const&
+    if (first_of(cb) != 42) return 2;
+
+    std::tuple<int, int, int> t(7, 8, 9);
+    if (pick<0>(t) != 7) return 3;            // get<I>(const tuple&), dependent I
+    if (pick<1>(t) != 8) return 4;
+    if (pick<2>(t) != 9) return 5;
+
+    const std::tuple<int, double> ct(1, 2.5);
+    if (std::get<1>(ct) != 2.5) return 6;     // get<I> on a const tuple, literal I
+    return 0;
+}
