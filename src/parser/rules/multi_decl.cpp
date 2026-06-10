@@ -24,7 +24,7 @@ public:
     std::string_view name() const override { return "multi-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
-    bool accepts_third_kind(NodeKind k) const override { return k == NodeKind::TokenPunct || k == NodeKind::InitList; }
+    bool accepts_third_kind(NodeKind k) const override { return k == NodeKind::TokenPunct || k == NodeKind::InitList || k == NodeKind::ParenGroup || k == NodeKind::ParenExpr; }
     bool accepts_third_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Comma || pid == PunctuatorId::Assign; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody || k == NodeKind::Block || k == NodeKind::ParenGroup || k == NodeKind::Root || k == NodeKind::NamespaceBody; }
     std::size_t lookforward() const override { return 6; }
@@ -66,6 +66,24 @@ public:
             init_idx = index_alive_offset(p, i, 3);
             comma_idx = index_alive_offset(p, i, 4);
         } else if (third->kind == NodeKind::InitList) {
+            const Node* c = peek(p, i, 3);
+            if (!is_punct(c, PunctuatorId::Comma)) return {};
+            init_idx = index_alive_offset(p, i, 2);
+            comma_idx = index_alive_offset(p, i, 3);
+        } else if ((third->kind == NodeKind::ParenGroup
+                    && third->children.size() == 1
+                    && third->children[0]
+                    && third->children[0]->kind == NodeKind::ArgList)
+                   || third->kind == NodeKind::ParenExpr) {
+            // Direct-init `Type Name(a, b) , …` (multi-arg ParenGroup
+            // {ArgList}) or `Type Name(a) , …` (single-arg ParenExpr).
+            // Same shapes `var-decl` treats as direct-init; the
+            // `ArgList` / `ParenExpr` payload is unambiguously a value
+            // list (a func declarator would carry a ParamList instead),
+            // so this is `Type a(…), b(…)`, not `Type f(…), g(…)`.
+            // Splitting here also wins the race against `func-call`,
+            // which would otherwise fold the post-comma `b(…)` into a
+            // bare CallExpr and strand the declaration.
             const Node* c = peek(p, i, 3);
             if (!is_punct(c, PunctuatorId::Comma)) return {};
             init_idx = index_alive_offset(p, i, 2);
