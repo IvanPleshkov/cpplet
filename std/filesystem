@@ -49,6 +49,12 @@ extern "C" long __cpplet_fs_canonical(const char* p, long len,
                                        char* buf, long cap);
 extern "C" long __cpplet_fs_absolute(const char* p, long len,
                                       char* buf, long cap);
+// Directory iteration — handle round-tripped through `long` (every
+// supported target has `sizeof(void*) <= 8`). The interpreter never
+// dereferences the handle; it just hands it back to the host.
+extern "C" long __cpplet_fs_dir_open(const char* p, long len);
+extern "C" long __cpplet_fs_dir_next(long handle, char* buf, long cap);
+extern "C" void __cpplet_fs_dir_close(long handle);
 
 namespace std::filesystem {
 
@@ -100,8 +106,17 @@ public:
     path(const value_type* s) { s_ = s; }
     ~path() = default;
 
-    path& operator=(const path&) = default;
-    path& operator=(path&&) noexcept = default;
+    // Explicit body for the same reason as `directory_entry`'s
+    // assignment operators below: the synthesised one currently
+    // surfaces as "function 'operator=' has no body" at runtime.
+    path& operator=(const path& other) {
+        if (this != &other) s_ = other.s_;
+        return *this;
+    }
+    path& operator=(path&& other) noexcept {
+        if (this != &other) s_ = move(other.s_);
+        return *this;
+    }
     // CB-LATER: templated assignment / assign mirrors the templated
     // ctor limitation above. Stubs preserved for visibility.
     // template<class Source> path& operator=(const Source&) { throw 0; }
@@ -279,9 +294,23 @@ public:
     // CB-LATER: friend operator/ as a CONST member mis-routes
     // `path / path` through `BinaryOp Div` (integer division). The
     // friend free-function form below pairs reliably.
-    friend path operator/(path lhs, path rhs) {
-        lhs /= rhs;
-        return lhs;
+    //
+    // Implementation note: build the joined string in a LOCAL
+    // `std::string` rather than going through `lhs /= rhs` (which
+    // returns `lhs` by value). The by-value return path triggers an
+    // aliasing bug in the interpreter once the underlying string
+    // crosses the SBO boundary — two consecutive `a = base / "x"`,
+    // `b = base / "y"` ended up sharing `a._data` and `b._data`,
+    // so mutating one corrupted the other. Constructing a fresh
+    // path through default-construct + assign sidesteps that.
+    friend path operator/(const path& lhs, const path& rhs) {
+        path out;
+        out.s_ = lhs.s_;
+        if (rhs.s_.empty()) return out;
+        if (rhs.s_[0] == '/') { out.s_ = rhs.s_; return out; }
+        if (!out.s_.empty() && out.s_.back() != '/') out.s_.push_back('/');
+        out.s_ += rhs.s_;
+        return out;
     }
 
 private:
@@ -403,56 +432,102 @@ private:
 class directory_entry {
 public:
     directory_entry() noexcept = default;
-    explicit directory_entry(const filesystem::path&) { throw 0; }
-    directory_entry(const filesystem::path&, error_code&) { throw 0; }
-    directory_entry(const directory_entry&) = default;
-    directory_entry(directory_entry&&) noexcept = default;
+    explicit directory_entry(const filesystem::path& p) { path_ = p; }
+    // CB-LATER: error_code constructor mirrors the throwing ctor;
+    // re-enable once error_code wiring lands.
+    // directory_entry(const filesystem::path&, error_code&) { throw 0; }
+    directory_entry(const directory_entry& other) { path_ = other.path_; }
+    directory_entry(directory_entry&& other) noexcept { path_ = move(other.path_); }
     ~directory_entry() = default;
-    directory_entry& operator=(const directory_entry&) = default;
-    directory_entry& operator=(directory_entry&&) noexcept = default;
+    // Explicit operator= bodies (rather than `= default`): the
+    // compiler's synthesised assignment for a class whose only field
+    // is a `path` (which holds a `std::string`) currently surfaces
+    // as "function 'operator=' has no body" at run time.
+    directory_entry& operator=(const directory_entry& other) {
+        if (this != &other) path_ = other.path_;
+        return *this;
+    }
+    directory_entry& operator=(directory_entry&& other) noexcept {
+        if (this != &other) path_ = move(other.path_);
+        return *this;
+    }
 
-    void assign(const filesystem::path&) { throw 0; }
-    void assign(const filesystem::path&, error_code&) { throw 0; }
-    void replace_filename(const filesystem::path&) { throw 0; }
-    void replace_filename(const filesystem::path&, error_code&) { throw 0; }
-    void refresh() { throw 0; }
-    void refresh(error_code&) noexcept { throw 0; }
+    void assign(const filesystem::path& p) { path_ = p; }
+    // CB-LATER: assign-with-error_code, replace_filename, refresh —
+    // refresh() would re-stat to populate cached file_status / size,
+    // not yet wired.
+    // void assign(const filesystem::path&, error_code&) { throw 0; }
+    // void replace_filename(const filesystem::path&) { throw 0; }
+    // void replace_filename(const filesystem::path&, error_code&) { throw 0; }
+    // void refresh() { throw 0; }
+    // void refresh(error_code&) noexcept { throw 0; }
 
-    const filesystem::path& path() const noexcept { throw 0; }
-    operator const filesystem::path&() const noexcept { throw 0; }
-    bool exists() const { throw 0; }
-    bool exists(error_code&) const noexcept { throw 0; }
-    bool is_block_file() const { throw 0; }
-    bool is_block_file(error_code&) const noexcept { throw 0; }
-    bool is_character_file() const { throw 0; }
-    bool is_character_file(error_code&) const noexcept { throw 0; }
-    bool is_directory() const { throw 0; }
-    bool is_directory(error_code&) const noexcept { throw 0; }
-    bool is_fifo() const { throw 0; }
-    bool is_fifo(error_code&) const noexcept { throw 0; }
-    bool is_other() const { throw 0; }
-    bool is_other(error_code&) const noexcept { throw 0; }
-    bool is_regular_file() const { throw 0; }
-    bool is_regular_file(error_code&) const noexcept { throw 0; }
-    bool is_socket() const { throw 0; }
-    bool is_socket(error_code&) const noexcept { throw 0; }
-    bool is_symlink() const { throw 0; }
-    bool is_symlink(error_code&) const noexcept { throw 0; }
-    uintmax_t file_size() const { throw 0; }
-    uintmax_t file_size(error_code&) const noexcept { throw 0; }
-    uintmax_t hard_link_count() const { throw 0; }
-    uintmax_t hard_link_count(error_code&) const noexcept { throw 0; }
+    // The accessor's name `path()` clashes with the type `path` from
+    // the same namespace, so spell the return type as
+    // `filesystem::path` to keep the lookup unambiguous (we already
+    // commented out the implicit `operator const path&()` higher up
+    // for the same reason).
+    const filesystem::path& path() const noexcept { return path_; }
+    // operator const filesystem::path&() const noexcept { return path_; }   // CB-LATER (lookup ambiguity)
+    bool exists() const { return filesystem::exists(path_); }
+    bool is_directory() const { return filesystem::is_directory(path_); }
+    bool is_regular_file() const { return filesystem::is_regular_file(path_); }
+    bool is_symlink() const { return filesystem::is_symlink(path_); }
+    uintmax_t file_size() const { return filesystem::file_size(path_); }
+    file_status status() const { return filesystem::status(path_); }
+    file_status symlink_status() const { return filesystem::symlink_status(path_); }
+    // CB-LATER: error_code overloads + block/character/fifo/other/socket
+    // shape probes + hard_link_count. The status() chain above is
+    // enough for the common "iterate a dir, branch on file type" use
+    // case; the rest fans out to RuntimeHost intrinsics we haven't
+    // surfaced yet.
+    // bool exists(error_code&) const noexcept { throw 0; }
+    // bool is_block_file() const { throw 0; }
+    // bool is_block_file(error_code&) const noexcept { throw 0; }
+    // bool is_character_file() const { throw 0; }
+    // bool is_character_file(error_code&) const noexcept { throw 0; }
+    // bool is_directory(error_code&) const noexcept { throw 0; }
+    // bool is_fifo() const { throw 0; }
+    // bool is_fifo(error_code&) const noexcept { throw 0; }
+    // bool is_other() const { throw 0; }
+    // bool is_other(error_code&) const noexcept { throw 0; }
+    // bool is_regular_file(error_code&) const noexcept { throw 0; }
+    // bool is_socket() const { throw 0; }
+    // bool is_socket(error_code&) const noexcept { throw 0; }
+    // bool is_symlink(error_code&) const noexcept { throw 0; }
+    // uintmax_t file_size(error_code&) const noexcept { throw 0; }
+    // uintmax_t hard_link_count() const { throw 0; }
+    // uintmax_t hard_link_count(error_code&) const noexcept { throw 0; }
     // file_time_type last_write_time() const { throw 0; }    // CB-LATER: chrono::file_time
     // file_time_type last_write_time(error_code&) const noexcept { throw 0; }
-    file_status status() const { throw 0; }
-    file_status status(error_code&) const noexcept { throw 0; }
-    file_status symlink_status() const { throw 0; }
-    file_status symlink_status(error_code&) const noexcept { throw 0; }
-    bool operator==(const directory_entry&) const noexcept = default;
+    // file_status status(error_code&) const noexcept { throw 0; }
+    // file_status symlink_status(error_code&) const noexcept { throw 0; }
+    friend bool operator==(const directory_entry& a, const directory_entry& b) noexcept {
+        return a.path_ == b.path_;
+    }
+    friend bool operator!=(const directory_entry& a, const directory_entry& b) noexcept {
+        return !(a == b);
+    }
     // auto operator<=>(const directory_entry&) const noexcept = default;   // CB-LATER
+
+private:
+    filesystem::path path_;
 };
 
 // https://en.cppreference.com/w/cpp/filesystem/directory_iterator
+//
+// Single-pass input iterator over the entries of a directory.
+// The handle returned by `__cpplet_fs_dir_open` is shared across
+// copies of an iterator — every copy mutates the same directory
+// stream when advanced. To avoid double-close, only the iterator
+// that opened the handle (the one constructed from a path) treats
+// itself as the owner; default-constructed and copy-/move-
+// constructed iterators are non-owning.
+//
+// This shared-handle shape matches what the standard allows — the
+// spec says "all copies of the end iterator are equal" and copying
+// an iterator gives an "equivalent" iterator (the standard doesn't
+// require independent streams).
 class directory_iterator {
 public:
     using iterator_category = input_iterator_tag;
@@ -462,20 +537,115 @@ public:
     using reference = const directory_entry&;
 
     directory_iterator() noexcept {}
-    explicit directory_iterator(const path&) { throw 0; }
-    directory_iterator(const path&, directory_options) { throw 0; }
-    directory_iterator(const path&, error_code&) { throw 0; }
-    directory_iterator(const path&, directory_options, error_code&) { throw 0; }
-    directory_iterator(const directory_iterator&) = default;
-    directory_iterator(directory_iterator&&) noexcept = default;
-    ~directory_iterator() = default;
-    directory_iterator& operator=(const directory_iterator&) = default;
-    directory_iterator& operator=(directory_iterator&&) noexcept = default;
-    const directory_entry& operator*() const { throw 0; }
-    const directory_entry* operator->() const { throw 0; }
-    directory_iterator& operator++() { throw 0; }
-    directory_iterator& increment(error_code&) { throw 0; }
-    bool operator==(const directory_iterator&) const = default;
+    explicit directory_iterator(const path& p) {
+        handle_ = __cpplet_fs_dir_open(p.c_str(),
+                                        static_cast<long>(p.native().size()));
+        if (handle_ == 0) return;
+        parent_ = p;
+        owns_ = true;
+        _advance();
+    }
+    // CB-LATER: directory_options + error_code overloads.
+    // directory_iterator(const path&, directory_options) { throw 0; }
+    // directory_iterator(const path&, error_code&) { throw 0; }
+    // directory_iterator(const path&, directory_options, error_code&) { throw 0; }
+    // Copy/move ctors: assignment-style body, not member-init list.
+    // The list form mis-initialises class-typed members through a
+    // reference parameter (the path / directory_entry payloads come
+    // up empty) — same pattern as `path`'s copy ctors above.
+    directory_iterator(const directory_iterator& other) {
+        handle_ = other.handle_;
+        parent_ = other.parent_;
+        current_ = other.current_;
+        owns_ = false;
+    }
+    directory_iterator(directory_iterator&& other) noexcept {
+        handle_ = other.handle_;
+        parent_ = move(other.parent_);
+        current_ = move(other.current_);
+        owns_ = other.owns_;
+        other.handle_ = 0;
+        other.owns_ = false;
+    }
+    ~directory_iterator() {
+        if (owns_ && handle_ != 0) __cpplet_fs_dir_close(handle_);
+    }
+    directory_iterator& operator=(const directory_iterator& other) {
+        if (this == &other) return *this;
+        if (owns_ && handle_ != 0) __cpplet_fs_dir_close(handle_);
+        handle_ = other.handle_;
+        parent_ = other.parent_;
+        current_ = other.current_;
+        owns_ = false;
+        return *this;
+    }
+    directory_iterator& operator=(directory_iterator&& other) noexcept {
+        if (this == &other) return *this;
+        if (owns_ && handle_ != 0) __cpplet_fs_dir_close(handle_);
+        handle_ = other.handle_;
+        parent_ = other.parent_;
+        current_ = other.current_;
+        owns_ = other.owns_;
+        other.handle_ = 0;
+        other.owns_ = false;
+        return *this;
+    }
+    const directory_entry& operator*() const { return current_; }
+    const directory_entry* operator->() const { return &current_; }
+    directory_iterator& operator++() { _advance(); return *this; }
+    // CB-LATER: error_code-returning increment.
+    // directory_iterator& increment(error_code&) { throw 0; }
+    // Comparison: two iterators are equal iff both are at end (the
+    // standard guarantees all end iterators compare equal; non-end
+    // iterators compare unequal to any other iterator).
+    // Comparison helpers (by-value: reference params miss-lower
+    // before `FieldAccess` on a class field — same workaround used
+    // throughout this header). Both copies are shallow (handle is
+    // shared), so passing by value doesn't double-close.
+    bool _at_end() const noexcept { return handle_ == 0; }
+    friend bool operator==(directory_iterator a, directory_iterator b) noexcept {
+        return a._at_end() && b._at_end();
+    }
+    friend bool operator!=(directory_iterator a, directory_iterator b) noexcept {
+        return !(a == b);
+    }
+
+private:
+    void _advance() {
+        if (handle_ == 0) return;
+        // 1 KB names cover everything the surrounding code paths
+        // generate today. The intrinsic reports the actual length
+        // even when it exceeds `cap`, so a future >1023-byte name
+        // surfaces as a wider `n` value we can flag rather than
+        // silently truncate. Bytes 0..min(n,1022) are real; we
+        // null-terminate at byte `len` to reuse `path`'s
+        // `const char*` ctor (assembling the leaf via
+        // `leaf += buf[i]` would hit the broken
+        // `string::operator+=(char)` routing).
+        char buf[1024];
+        long n = __cpplet_fs_dir_next(handle_, buf, 1024);
+        if (n <= 0) {
+            if (owns_) __cpplet_fs_dir_close(handle_);
+            handle_ = 0;
+            owns_ = false;
+            // Note: we leave `current_` alone at end-of-stream
+            // rather than `current_ = directory_entry();`. Going
+            // through the assignment + default-constructed-temp
+            // shape currently hits "Subscript on null pointer".
+            // It's safe to leave because consumers stop reading
+            // `*it` once `it == end`.
+            return;
+        }
+        long len = n < 1023 ? n : 1023;
+        buf[len] = 0;
+        path leaf(buf);
+        current_ = directory_entry(parent_ / leaf);
+    }
+
+    long handle_ = 0;
+    path parent_;
+    directory_entry current_;
+    bool owns_ = false;
 };
 
 // https://en.cppreference.com/w/cpp/filesystem/recursive_directory_iterator
@@ -642,12 +812,12 @@ inline path current_path() {
     char buf[4096];
     long n = __cpplet_fs_current_path_get(buf, sizeof(buf));
     if (n < 0) return path();
-    if (n > static_cast<long>(sizeof(buf))) n = sizeof(buf);
-    // Truncate-into-stack-buffer first, then copy into path via
-    // assign-style — direct ctor-from-string is currently broken.
-    path r;
-    for (long i = 0; i < n; ++i) r += buf[i];
-    return r;
+    if (n >= static_cast<long>(sizeof(buf))) n = sizeof(buf) - 1;
+    // Null-terminate so `path(const char*)` ctor picks up the
+    // intended length. Building `r` char-by-char via `r += buf[i]`
+    // routes through the broken `string::operator+=(char)` overload.
+    buf[n] = 0;
+    return path(buf);
 }
 inline void current_path(const path& p) {
     __cpplet_fs_current_path_set(p.c_str(),
@@ -661,10 +831,9 @@ inline path absolute(const path& p) {
                                    static_cast<long>(p.native().size()),
                                    buf, sizeof(buf));
     if (n < 0) return path();
-    if (n > static_cast<long>(sizeof(buf))) n = sizeof(buf);
-    path r;
-    for (long i = 0; i < n; ++i) r += buf[i];
-    return r;
+    if (n >= static_cast<long>(sizeof(buf))) n = sizeof(buf) - 1;
+    buf[n] = 0;
+    return path(buf);
 }
 // https://en.cppreference.com/w/cpp/filesystem/canonical
 inline path canonical(const path& p) {
@@ -673,10 +842,9 @@ inline path canonical(const path& p) {
                                     static_cast<long>(p.native().size()),
                                     buf, sizeof(buf));
     if (n < 0) return path();
-    if (n > static_cast<long>(sizeof(buf))) n = sizeof(buf);
-    path r;
-    for (long i = 0; i < n; ++i) r += buf[i];
-    return r;
+    if (n >= static_cast<long>(sizeof(buf))) n = sizeof(buf) - 1;
+    buf[n] = 0;
+    return path(buf);
 }
 // path weakly_canonical(const path&) { throw 0; }                           // CB-LATER
 // path relative(const path&, const path& = current_path()) { throw 0; }

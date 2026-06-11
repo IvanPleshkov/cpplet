@@ -1,0 +1,65 @@
+// `std::filesystem` Phase 2: mutation operations end-to-end. Drives
+// the `__cpplet_fs_create_directory(ies)`, `__cpplet_fs_rename`,
+// `__cpplet_fs_remove(_all)` intrinsics + their `DefaultRuntimeHost`
+// implementations. Hermetic: uses a fixed `/tmp/cpplet_fs_test_phase2`
+// workspace and cleans it up on both entry (prior-run artefacts) and
+// exit. The cleanup-on-entry makes the test idempotent across reruns
+// of a single test (the harness already isolates tests from each
+// other, so we don't need a per-pid suffix).
+
+#include <filesystem>
+
+int main() {
+    std::filesystem::path base("/tmp/cpplet_fs_test_phase2");
+
+    // ----- Prior-run cleanup ------------------------------------
+    // remove_all is a no-op (returns 0) when the path doesn't exist,
+    // so this is safe to run even on a clean tree.
+    std::filesystem::remove_all(base);
+    if (std::filesystem::exists(base)) return 1;
+
+    // ----- create_directory + status ----------------------------
+    if (!std::filesystem::create_directory(base)) return 10;
+    if (!std::filesystem::exists(base)) return 11;
+    if (!std::filesystem::is_directory(base)) return 12;
+    if (std::filesystem::is_regular_file(base)) return 13;
+
+    // ----- nested create + sub-dir status -----------------------
+    std::filesystem::path sub_a = base / std::filesystem::path("sub_a");
+    if (!std::filesystem::create_directory(sub_a)) return 20;
+    if (!std::filesystem::is_directory(sub_a)) return 21;
+
+    // Re-creating the same directory should return false (the
+    // standard's "no new directory was created" path).
+    if (std::filesystem::create_directory(sub_a)) return 22;
+    // ...but the directory still exists.
+    if (!std::filesystem::is_directory(sub_a)) return 23;
+
+    // ----- rename -----------------------------------------------
+    std::filesystem::path sub_b = base / std::filesystem::path("sub_b");
+    std::filesystem::rename(sub_a, sub_b);
+    if (std::filesystem::exists(sub_a)) return 30;
+    if (!std::filesystem::is_directory(sub_b)) return 31;
+
+    // ----- remove (single-entry) --------------------------------
+    if (!std::filesystem::remove(sub_b)) return 40;
+    if (std::filesystem::exists(sub_b)) return 41;
+    // remove of a non-existent path returns false.
+    if (std::filesystem::remove(sub_b)) return 42;
+
+    // ----- create_directories (recursive) -----------------------
+    std::filesystem::path deep = base / std::filesystem::path("a/b/c");
+    if (!std::filesystem::create_directories(deep)) return 50;
+    if (!std::filesystem::is_directory(deep)) return 51;
+    // Parents created too.
+    if (!std::filesystem::is_directory(base / std::filesystem::path("a"))) return 52;
+    if (!std::filesystem::is_directory(base / std::filesystem::path("a/b"))) return 53;
+
+    // ----- remove_all (recursive teardown) ----------------------
+    auto removed = std::filesystem::remove_all(base);
+    // We created base + a + a/b + a/b/c → at minimum 4 entries.
+    if (removed < 4) return 60;
+    if (std::filesystem::exists(base)) return 61;
+
+    return 0;
+}

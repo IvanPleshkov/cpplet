@@ -913,6 +913,36 @@ private:
             out.payload = write_str(buf, args[2], args[3]);
             return true;
         }
+        // Directory iteration. The host returns an opaque `void*`
+        // handle that we round-trip through `int64` (every supported
+        // platform has `sizeof(void*) <= 8`). The interpreter never
+        // dereferences the handle — `fs_dir_next` / `fs_dir_close`
+        // hand it straight back to the host, which interprets it.
+        if (nm == "__cpplet_fs_dir_open" && args.size() >= 2) {
+            void* h = host->fs_dir_open(read_str(args[0], args[1]));
+            out.payload = static_cast<std::int64_t>(
+                reinterpret_cast<std::uintptr_t>(h));
+            return true;
+        }
+        if (nm == "__cpplet_fs_dir_next" && args.size() >= 3) {
+            void* h = reinterpret_cast<void*>(
+                static_cast<std::uintptr_t>(to_int(args[0])));
+            std::int64_t cap = to_int(args[2]);
+            std::string buf(static_cast<std::size_t>(cap > 0 ? cap : 0), '\0');
+            std::int64_t got = host->fs_dir_next(h, buf.data(), cap);
+            // got==0 → end of iteration. got<0 isn't part of the
+            // contract; treat negative defensively as 0.
+            if (got <= 0) { out.payload = std::int64_t{0}; return true; }
+            buf.resize(static_cast<std::size_t>(got < cap ? got : cap));
+            out.payload = write_str(buf, args[1], args[2]);
+            return true;
+        }
+        if (nm == "__cpplet_fs_dir_close" && args.size() >= 1) {
+            void* h = reinterpret_cast<void*>(
+                static_cast<std::uintptr_t>(to_int(args[0])));
+            host->fs_dir_close(h);
+            return true;
+        }
         return false;
     }
 

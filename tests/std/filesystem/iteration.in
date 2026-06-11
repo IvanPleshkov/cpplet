@@ -1,0 +1,72 @@
+// `std::filesystem` Phase 3: `directory_iterator` + `directory_entry`
+// end-to-end. Drives the `__cpplet_fs_dir_open / _next / _close`
+// intrinsics. Hermetic: builds a known tree under
+// `/tmp/cpplet_fs_test_phase3`, iterates it, asserts on counts and
+// names, then tears it down.
+//
+// Notes for the reader on test-side workarounds (not Phase-3 specific):
+//   * the iteration loop uses explicit reference temporaries
+//     (`const directory_entry& e = *it; const path& p = e.path();`)
+//     instead of `it->path()` / `(*it).path()` because chained
+//     member-access through an iterator currently lowers to a
+//     "member-call on non-class type" Placeholder. Filed alongside
+//     the broader path/string ergonomics CB-LATERs in the header.
+
+#include <filesystem>
+
+int main() {
+    std::filesystem::path base("/tmp/cpplet_fs_test_phase3");
+
+    // Build a known tree: base/{a, b, c}.
+    std::filesystem::remove_all(base);
+    if (!std::filesystem::create_directory(base)) return 1;
+    if (!std::filesystem::create_directory(
+            base / std::filesystem::path("a"))) return 2;
+    if (!std::filesystem::create_directory(
+            base / std::filesystem::path("b"))) return 3;
+    if (!std::filesystem::create_directory(
+            base / std::filesystem::path("c"))) return 4;
+
+    // Iterate. We don't assume a specific order (directory listing
+    // order is filesystem-defined), only that all three names
+    // appear exactly once and the iterator terminates.
+    std::filesystem::directory_iterator it(base);
+    std::filesystem::directory_iterator end;
+
+    int seen_a = 0, seen_b = 0, seen_c = 0, total = 0, other = 0;
+    while (it != end) {
+        ++total;
+        const std::filesystem::directory_entry& e = *it;
+        const std::filesystem::path& p = e.path();
+        // Filename of the current entry.
+        std::filesystem::path leaf = p.filename();
+        if (leaf == std::filesystem::path("a")) ++seen_a;
+        else if (leaf == std::filesystem::path("b")) ++seen_b;
+        else if (leaf == std::filesystem::path("c")) ++seen_c;
+        else ++other;
+        // Each leaf is a directory.
+        if (!e.is_directory()) return 20;
+        if (e.is_regular_file()) return 21;
+        ++it;
+    }
+
+    // Cleanup before the assertions so a failing case still leaves
+    // a clean tree.
+    std::filesystem::remove_all(base);
+
+    if (total != 3)  return 30;
+    if (seen_a != 1) return 31;
+    if (seen_b != 1) return 32;
+    if (seen_c != 1) return 33;
+    if (other != 0)  return 34;
+
+    // Empty-directory iteration: a fresh empty dir gives an
+    // iterator equal to end.
+    if (!std::filesystem::create_directory(base)) return 40;
+    std::filesystem::directory_iterator empty_it(base);
+    std::filesystem::directory_iterator empty_end;
+    if (empty_it != empty_end) return 41;
+    std::filesystem::remove_all(base);
+
+    return 0;
+}
