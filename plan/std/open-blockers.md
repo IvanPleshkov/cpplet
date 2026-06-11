@@ -25,12 +25,12 @@ resolve.
 unresolved" on shared `std::get<I>` instances across multiple
 `template for` blocks over the same tuple-like type — filed
 2026-06-09; address-value-dependent, ASan-clean, distinct from
-the CB-212 UAF). Plus **CB-216..CB-222** (filed 2026-06-10 from
-the `std::tuple` / variadic effort): type_identity_t comparison
-dispatch, `get<I>` with a dependent index, recursive-is_same
-NTTP through a ternary branch, dependent-typedef pack expansion,
-fold expressions, pack-into-recursive-member ctor / reference
-element storage, and `tuple_element`/`tuple_size` member reads.
+the CB-212 UAF). Plus **CB-216, CB-218..CB-222** (filed
+2026-06-10 from the `std::tuple` / variadic effort):
+type_identity_t comparison dispatch, recursive-is_same NTTP
+through a ternary branch, dependent-typedef pack expansion, fold
+expressions, pack-into-recursive-member ctor / reference element
+storage, and `tuple_element`/`tuple_size` member reads.
 
 **Resolved 2026-06-10** (same `std::tuple` effort): the ternary-
 with-class-typed-branches parser bug (`cond ? T{} : T{}`, fixed
@@ -38,12 +38,20 @@ in `brace_construct_expr.cpp` — unblocked `std::minmax`);
 recursive NTTP-arithmetic instance collapse + the template-id-
 with-arithmetic-arg parser cluster (`a + X<I-1>::m`,
 `X<I-1>::f()` — fixed across `substitute.cpp`/`canonical_name.cpp`
-and `binary_op.cpp`/`func_call.cpp`/`qualified_name.cpp`); and
+and `binary_op.cpp`/`func_call.cpp`/`qualified_name.cpp`);
 `const T&...` parameter-pack deduction/expansion (`deduce.cpp`/
-`instantiate.cpp`). These landed the `std::tuple` core
-(construction, `get<I>`, structured bindings, `make_tuple`); the
-CB-216..222 list is what keeps the remaining tuple members
-(`operator==`, `get<T>`, `tie`, …) stubbed.
+`instantiate.cpp`); and **CB-217** — deducing a class-template
+pack through a `const X<Types...>&` parameter (`deduce.cpp`:
+thread `pack_mapping` through the QualifiedType branch; unblocks
+`get<I>` on const tuples); and **CB-223** — a second
+class-template-pack parameter re-accumulated the same pack instead
+of consistency-checking (`deduce.cpp`; unblocks tuple
+`operator==`); and **CB-224** — multi-declarator paren-init
+`Type a(…), b(…)` mis-parse (`multi_decl.cpp` + `func_call.cpp`).
+These landed the `std::tuple` core (construction, `get<I>` incl.
+const, structured bindings, `make_tuple`) plus same-type
+`operator==` / `!=`. tuple `<=>`, `get<T>`, `tie`, and
+heterogeneous / empty-tuple `==` remain stubbed.
 
 CB-214 steps 1,
 2, and 3 all closed 2026-06-09. Full
@@ -108,42 +116,102 @@ hack added.
 
 ---
 
-**CB-217** *(`get<I>(t)` / explicit-NTTP function-template call
-with a DEPENDENT index argument is not resolved)*. Filed
-2026-06-10. `std::get<I>(t)` resolves only for a literal `I`;
-when `I` is a template parameter of the enclosing scope it
-Placeholders:
-
-```cpp
-#include <tuple>
-template<unsigned I> int pick(const std::tuple<int,int,int>& t) { return std::get<I>(t); }
-int main() { std::tuple<int,int,int> t(7,8,9); return pick<1>(t)==8 ? 0 : 1; }
-// cps-interp: expression kind not yet supported: Placeholder
-```
-
-Blocks `std::tuple` `operator==` / `<=>` / `apply` and any
-generic recursive tuple algorithm (each needs `get<I>` with the
-recursion-driven index).
+**CB-217** *(`get<I>(t)` on a const tuple — really: deducing a
+class-template PACK through a `const X<Types...>&` parameter)* —
+**RESOLVED 2026-06-10**. The filed symptom was `std::get<I>(t)`
+Placeholdering for a dependent `I`; the root was narrower and
+not about the index at all. Deducing a parameter pack from a
+`const X<Types...>&` function parameter against a const argument
+failed outright (no instance produced) — `deduce_pattern`'s
+QualifiedType (cv) branch dropped `pack_mapping` in its three
+recursive calls, so a `const` wrapper reaching the
+`X<Types...>` vs `X<concrete…>` variadic-head match left
+`pack_mapping == nullptr` and the match bailed. Non-pack
+`const X<T>&` and non-const `X<Types...>&` both worked; only
+const + pack broke, and `get<I>(const tuple&)` /
+`operator==`-style readers all route through it. Fixed in
+[`deduce.cpp`](../../src/semantics/deduce.cpp) (thread
+`pack_mapping` through the QualifiedType branch). Test
+[`tests/unit/tree_interp/const_class_template_pack_deduce.in`](../../tests/unit/tree_interp/const_class_template_pack_deduce.in).
 
 ---
 
-**CB-218** *(recursive `is_same`-driven NTTP through a ternary
-branch is not instantiated)*. Filed 2026-06-10. A single-level
-arithmetic NTTP works (CB-205-era fix); a ternary whose FALSE
-branch is a recursive `::value` does not instantiate:
+**CB-223** *(deducing the SAME pack from two class-template-pack
+parameters re-accumulated instead of consistency-checking)*.
+Filed 2026-06-10, **resolved 2026-06-10**. A function with two
+parameters that share one pack — `f(const X<T...>&, const
+X<T...>&)` — deduced the wrong arity: the second parameter's
+TemplateId-vs-TemplateId pack match APPENDED onto the slot the
+first parameter had already filled (`int,int` → `int,int,int,
+int`), so the call instantiated nothing. Fixed in
+[`deduce.cpp`](../../src/semantics/deduce.cpp): when the pack
+slot is already bound from an earlier parameter, compare the new
+args against it with `types_equal` and reject on mismatch rather
+than re-accumulate (mirrors the bare-T already-bound check).
+Unblocks `std::tuple` `operator==`. Test
+[`tests/unit/tree_interp/const_class_template_pack_deduction.in`](../../tests/unit/tree_interp/const_class_template_pack_deduction.in).
 
-```cpp
-#include <type_traits>
-#include <cstddef>
-template<class U, std::size_t I, class... Ts> struct iof;
-template<class U, std::size_t I, class H, class... T>
-struct iof<U,I,H,T...> { static constexpr std::size_t value = std::is_same_v<U,H> ? I : iof<U,I+1,T...>::value; };
-template<class U, std::size_t I> struct iof<U,I> { static constexpr std::size_t value = I; };
-int main() { return iof<double,0,int,double,char>::value==1 ? 0 : 1; }
-// cps-interp: expression kind not yet supported: Placeholder
-```
+The originally-filed repro used `tuple<int,int> a(1,2), b(1,2)`
+(multi-declarator paren-init) and so ALSO tripped a SEPARATE,
+still-open parser bug — see CB-224. Two SEPARATE packs
+(`const X<T...>&, const X<U...>&`) always worked; the "separate
+packs fail" note in the original filing was that parser bug, not
+deduction.
 
-Blocks `std::get<T>` (by-type) and any `index_of`-style trait.
+---
+
+**CB-224** *(multi-declarator paren-init mis-parses the second
+declarator)*. Filed 2026-06-10, **resolved 2026-06-10**. `Type
+a(args), b(args);` — the declarator after the comma was folded by
+func-call into a bare CallExpr before multi-decl could split the
+declaration (multi-decl's post-comma NameRef check then saw the
+CallExpr), so the second object never got a value. Fixed in
+[`multi_decl.cpp`](../../src/parser/rules/multi_decl.cpp) (accept a
+`ParenGroup{ArgList}` / `ParenExpr` direct-init as the leading
+declarator's initialiser) +
+[`func_call.cpp`](../../src/parser/rules/func_call.cpp) (defer a
+`Name(args)` inside a `Type a(…), b(…)` declarator chain —
+declaration-scope parents only, so call-arg lists / comma
+expressions are unaffected). Test
+[`tests/unit/tree_interp/multi_declarator_paren_init.in`](../../tests/unit/tree_interp/multi_declarator_paren_init.in).
+Unblocks `std::tuple<int,int> a(1,2), b(1,2); a == b`.
+
+---
+
+**CB-218** *(recursive metafunction whose member value uses a
+ternary + a parameter pack)*. Filed 2026-06-10; **parser layer
+resolved 2026-06-10**, one layer remaining. Reduced to two
+distinct bugs:
+
+1. **Parser (resolved).** The `:` of a ternary in a class-member
+   initializer (`static constexpr int v = c ? x : y;`) was eaten by
+   the bit-field rule (`Type Name : Width`), stranding the `?` and
+   parsing `x : y` as a bit-field. Fixed in
+   [`bit_field_decl.cpp`](../../src/parser/rules/bit_field_decl.cpp)
+   (bail when a matching `?` sits to the left). Fixed-arity
+   recursive metafunctions through a ternary now work
+   (`walk<I,Stop>::value = (I==Stop) ? I : walk<I+1,Stop>::value`).
+   Test
+   [`tests/unit/tree_interp/ternary_in_class_member_init.in`](../../tests/unit/tree_interp/ternary_in_class_member_init.in).
+
+2. **Still open — a parameter pack referenced in a static
+   constexpr member VALUE.** Reading `X<…, T…>::value` where the
+   value uses the pack does not resolve — even the non-recursive,
+   non-ternary form:
+   ```cpp
+   template<int I, class... T> struct cnt;
+   template<int I, class H, class... T> struct cnt<I,H,T...> { static constexpr int value = sizeof...(T); };
+   template<int I> struct cnt<I> { static constexpr int value = -1; };
+   int main() { return cnt<0,int,int,int>::value == 2 ? 0 : 1; }
+   // cps-interp: Placeholder "unsupported expression kind"
+   ```
+   The variadic instance isn't materialised, so the read folds the
+   SPEC's initializer via `lower_expr.cpp::eval_int_constexpr` —
+   which binds scalar NTTPs (`value = I+5` works) but neither expands
+   `sizeof...(T)` nor a recursive `X<I+1, T…>::value` against the
+   instance's pack args. The static-FUNCTION form (`::f()` returning
+   the same expression) works (its body is substituted+lowered). This
+   is what still blocks `std::get<T>` / `index_of`.
 
 ---
 

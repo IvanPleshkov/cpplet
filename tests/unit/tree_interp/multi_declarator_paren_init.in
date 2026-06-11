@@ -1,0 +1,41 @@
+// Multi-declarator with direct paren-init: `Type a(args), b(args);`.
+// The declarator after the comma mis-parsed — func-call folded `b(args)`
+// into a bare CallExpr before multi-decl could split the declaration
+// (its post-comma NameRef check then saw the CallExpr, not `b`), so the
+// second object never got a value. Two fixes: multi-decl now accepts a
+// ParenGroup{ArgList} / ParenExpr direct-init as the first declarator's
+// initialiser, and func-call defers a `Name(args)` that sits in a
+// `Type a(…), b(…)` declarator chain.
+struct P {
+    int x, y;
+    P() {}
+    P(int a, int b) : x(a), y(b) {}
+};
+
+int main() {
+    // two declarators, multi-arg
+    P a(1, 2), b(3, 4);
+    if (a.x != 1 || a.y != 2 || b.x != 3 || b.y != 4) return 1;
+
+    // three declarators
+    P c(5, 6), d(7, 8), e(9, 10);
+    if (c.x + d.x + e.x != 21) return 2;
+
+    // builtin, single-arg (ParenExpr) chain
+    int p(1), q(2), r(3);
+    if (p + q + r != 6) return 3;
+
+    // mixed paren / brace declarators
+    P f(1, 2), g{3, 4};
+    if (f.x + g.y != 5) return 4;
+    P h{1, 2}, k(3, 4);
+    if (h.x + k.y != 5) return 5;
+
+    // must NOT disturb a real call-argument list or comma expression
+    auto add = [](int u, int v) { return u + v; };
+    if (add(p, q) != 3) return 6;
+    int z = (p, q, r);
+    if (z != 3) return 7;
+
+    return 0;
+}

@@ -215,6 +215,46 @@ public:
                 return {};
             }
         }
+        // Multi-declarator direct-init: `Type a(…), b(…), c(…);` — the
+        // post-comma `b(…)` / `c(…)` are declarators, not calls. func-call
+        // would otherwise fold each into a bare CallExpr, stranding the
+        // comma so `multi-decl` (which needs a NameRef after the comma)
+        // never splits the declaration. Walk back over the
+        // `, Name (init)` groups; if the chain bottoms out at a type, it
+        // is a declaration. Restricted to declaration-scope parents so a
+        // genuine `f(a(1), b(2))` argument list (parent ParenGroup /
+        // ArgList) is unaffected.
+        if (i >= 4
+            && is_punct(peek(p, i, -1), PunctuatorId::Comma)
+            && (p.kind == NodeKind::Block
+                || p.kind == NodeKind::Root
+                || p.kind == NodeKind::NamespaceBody
+                || p.kind == NodeKind::ClassBody)) {
+            bool decl_chain = false;
+            long off = 2;
+            for (;;) {
+                const Node* prev_init = peek(p, i, -off);
+                if (!prev_init
+                    || (prev_init->kind != NodeKind::ParenGroup
+                        && prev_init->kind != NodeKind::ParenExpr
+                        && prev_init->kind != NodeKind::InitList)) {
+                    break;
+                }
+                const Node* prev_name = peek(p, i, -(off + 1));
+                if (!prev_name || prev_name->kind != NodeKind::NameRef) break;
+                const Node* before = peek(p, i, -(off + 2));
+                if (before && is_type_kind(before->kind)) {
+                    decl_chain = true;
+                    break;
+                }
+                if (before && is_punct(before, PunctuatorId::Comma)) {
+                    off += 3;   // another `, Name (init)` group to the left
+                    continue;
+                }
+                break;
+            }
+            if (decl_chain) return {};
+        }
         if (!tail) return {};
 
         bool is_call_tail = false;

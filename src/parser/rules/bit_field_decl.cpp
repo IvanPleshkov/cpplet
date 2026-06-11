@@ -29,6 +29,26 @@ public:
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
 
+        // The `:` of a ternary `cond ? A : B` inside a member
+        // initializer (`static constexpr int v = c ? x : y;`) is NOT a
+        // bit-field colon. Detect it by a matching `?` to the left at
+        // this level (before any statement boundary) and bail so the
+        // ternary parses normally — otherwise `c ? x : y` mis-parses as
+        // `c`, a stranded `?`, and a bit-field `x : y`. Drives recursive
+        // `is_same`-NTTP helpers (`get<T>` / index_of), whose member
+        // value is exactly `cond ? I : next<…>::value`.
+        for (std::size_t back = 1; ; ++back) {
+            const Node* x = peek(p, i, -static_cast<long>(back));
+            if (!x) break;
+            if (is_punct(x, PunctuatorId::Question)) return {};
+            if (is_punct(x, PunctuatorId::Semicolon)
+                || is_punct(x, PunctuatorId::LeftBrace)
+                || is_punct(x, PunctuatorId::RightBrace)
+                || is_punct(x, PunctuatorId::Colon)) {
+                break;
+            }
+        }
+
         // Unnamed bit-field: `Type : Width ;` (padding bits, or the
         // `:0` zero-width alignment marker). No NameRef between Type
         // and the `:`.

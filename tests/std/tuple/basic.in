@@ -36,5 +36,15 @@ int main() {
     std::tuple<int, int, int, int, int> big(1, 2, 3, 4, 5);
     if (std::get<0>(big) + std::get<4>(big) != 6) return 9;
 
+    // operator== / != (element-wise). CB-217 + CB-223 unblock the
+    // const, two-pack-parameter deduction these need.
+    std::tuple<int, double, int> e1{1, 2.5, 3};
+    std::tuple<int, double, int> e2{1, 2.5, 3};
+    std::tuple<int, double, int> e3{1, 2.5, 4};
+    if (!(e1 == e2)) return 10;
+    if (e1 == e3) return 11;
+    if (!(e1 != e3)) return 12;
+    if (e1 != e2) return 13;
+
     return 0;
 }

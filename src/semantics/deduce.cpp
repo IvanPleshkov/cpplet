@@ -2172,7 +2172,7 @@ bool deduce_pattern(const Node& pattern,
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage,
                                    /*arg_is_lvalue=*/false, strict_partial_spec,
-                                   under_reference);
+                                   under_reference, pack_mapping);
         }
         // [basic.type.qualifier]/2: cv on an array applies to the
         // element type, not the array itself. So `Array(QualifiedConst
@@ -2202,7 +2202,7 @@ bool deduce_pattern(const Node& pattern,
                                    *owned_storage.back(),
                                    type_param_names, mapping, owned_storage,
                                    /*arg_is_lvalue=*/false, strict_partial_spec,
-                                   under_reference);
+                                   under_reference, pack_mapping);
         }
         // Partial-spec mode: a `const T` / `volatile T` pattern
         // requires the arg to be top-level qualified the same way.
@@ -2212,7 +2212,7 @@ bool deduce_pattern(const Node& pattern,
         return deduce_pattern(*pattern.children[0], arg,
                                type_param_names, mapping, owned_storage,
                                /*arg_is_lvalue=*/false, strict_partial_spec,
-                               under_reference);
+                               under_reference, pack_mapping);
     }
 
     // `Ret(Args)` / pointer-to-function shape — `T(U)` patterns
@@ -2376,6 +2376,24 @@ bool deduce_pattern(const Node& pattern,
             const std::string_view pack_name =
                 p_args.children[pn - 1]->children[0]->text;
             auto& slot = (*pack_mapping)[pack_name];
+            // CB-223: when the SAME pack appears in more than one
+            // parameter type (`f(const X<T...>&, const Y<T...>&)`), the
+            // first parameter already filled `slot`. A second match must
+            // CONSISTENCY-CHECK against that binding, not append onto it
+            // (appending doubled `T...` to `int,int,int,int` and the
+            // call instantiated nothing). Mirrors the bare-T param's
+            // already-bound check.
+            const std::size_t new_count = an - (pn - 1);
+            if (!slot.empty()) {
+                if (slot.size() != new_count) return false;
+                for (std::size_t k = pn - 1, j = 0; k < an; ++k, ++j) {
+                    if (!a_args.children[k] || !slot[j]) return false;
+                    if (!types_equal(*slot[j], *a_args.children[k])) {
+                        return false;
+                    }
+                }
+                return true;
+            }
             for (std::size_t k = pn - 1; k < an; ++k) {
                 if (!a_args.children[k]) return false;
                 owned_storage.push_back(deep_copy(*a_args.children[k]));
