@@ -1,0 +1,37 @@
+// A parameter pack referenced in a static constexpr member VALUE of a
+// partial specialisation must expand when read via `X<…, T...>::value`.
+// The trait-value fold (try_inline_class_member) dropped the spec's pack
+// binding (pack_map left empty), so a spec body's `sizeof...(T)` /
+// recursive `next<I+1, T...>::value` never expanded and the read
+// Placeholdered. CB-218 layer 2: the fold now carries
+// spec_match.spec_pack_mapping. (Self-contained — no std headers.)
+template<class A, class B> struct is_same { static constexpr bool value = false; };
+template<class A> struct is_same<A, A> { static constexpr bool value = true; };
+
+// non-recursive: sizeof...(T) in a spec member value
+template<int I, class... T> struct sz;
+template<int I, class H, class... T> struct sz<I, H, T...> {
+    static constexpr int value = I * 100 + (int)sizeof...(T);
+};
+template<int I> struct sz<I> { static constexpr int value = -1; };
+
+// recursive is_same-driven index search through a ternary branch
+template<class U, int I, class... Ts> struct index_of;
+template<class U, int I, class H, class... T>
+struct index_of<U, I, H, T...> {
+    static constexpr int value =
+        is_same<U, H>::value ? I : index_of<U, I + 1, T...>::value;
+};
+template<class U, int I> struct index_of<U, I> {
+    static constexpr int value = I;
+};
+
+int main() {
+    if (sz<3, int, int, char>::value != 302) return 1;   // 300 + 2
+    if (sz<0, int>::value != 0) return 2;                // 0 + 0
+
+    if (index_of<int,    0, char, double, int>::value != 2) return 3;
+    if (index_of<char,   0, char, double, int>::value != 0) return 4;
+    if (index_of<double, 0, char, double, int>::value != 1) return 5;
+    return 0;
+}

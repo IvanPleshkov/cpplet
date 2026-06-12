@@ -162,9 +162,25 @@ constexpr const typename tuple_element<I, tuple<Types...>>::type&& get(const tup
         __tuple_detail::getter<I, Types...>::cat(t.__elems_));
 }
 
-// get-by-type. Blocked: selecting the element index needs a recursive
-// `is_same`-driven NTTP (`cond ? I : next::value`), and cpplet cannot
-// yet instantiate a recursive template through a ternary branch.
+// get-by-type. The unique index of `U` within `Types...` IS now
+// computable — `index_of<U, 0, Types...>::value` (a recursive
+// `is_same`-driven NTTP) folds correctly since the CB-218 spec-pack
+// fix. But forwarding it as `get<index_of<…>::value>(t)` still fails:
+// passing a member-value as an EXPLICIT non-type template argument to a
+// function template that ALSO deduces a pack from its argument is a
+// separate, open blocker. So get<T> stays stubbed for now.
+namespace __tuple_detail {
+template<class U, size_t I, class... Ts> struct index_of;
+template<class U, size_t I, class Head, class... Tail>
+struct index_of<U, I, Head, Tail...> {
+    static constexpr size_t value =
+        is_same_v<U, Head> ? I : index_of<U, I + 1, Tail...>::value;
+};
+template<class U, size_t I> struct index_of<U, I> {
+    static constexpr size_t value = I;  // U not found → past-the-end
+};
+}  // namespace __tuple_detail
+
 template<class T, class... Types> constexpr T& get(tuple<Types...>& t) noexcept { throw 0; }
 template<class T, class... Types> constexpr const T& get(const tuple<Types...>& t) noexcept { throw 0; }
 template<class T, class... Types> constexpr T&& get(tuple<Types...>&& t) noexcept { throw 0; }
