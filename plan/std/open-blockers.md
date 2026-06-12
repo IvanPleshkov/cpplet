@@ -25,13 +25,13 @@ resolve.
 unresolved" on shared `std::get<I>` instances across multiple
 `template for` blocks over the same tuple-like type — filed
 2026-06-09; address-value-dependent, ASan-clean, distinct from
-the CB-212 UAF). Plus **CB-219..CB-222, CB-236, CB-237** (filed
-from the `std::tuple` / `<compare>` / variadic effort):
+the CB-212 UAF). Plus **CB-219..CB-222, CB-236** (filed from the
+`std::tuple` / `<compare>` / variadic effort):
 dependent-typedef pack expansion, fold expressions,
 pack-into-recursive-member ctor / reference element storage,
-`tuple_element`/`tuple_size` member reads, (CB-236) a member-value
-as an explicit NTTP arg to a pack-deducing function template, and
-(CB-237) the C++20 relational-`<=>` rewrite.
+`tuple_element`/`tuple_size` member reads, and (CB-236) a
+member-value as an explicit NTTP arg to a pack-deducing function
+template.
 
 **Resolved 2026-06-10** (same `std::tuple` effort): the ternary-
 with-class-typed-branches parser bug (`cond ? T{} : T{}`, fixed
@@ -61,8 +61,10 @@ values fold. `std::get<T>`'s `index_of` helper now works; get<T>
 itself stays stubbed on CB-236. Also **CB-216** — a user
 `operator<=>` returning a `strong/weak/partial_ordering` from a
 builtin `x <=> y` (`lower_return` now constructs the ordering struct
-from the int); unblocks `std::string_view` `==` / `<=>` (the
-relational `<` rewrite is the separate CB-237). tuple `<=>`,
+from the int); and **CB-237** — the C++20 relational rewrite
+`a < b` → `(a <=> b) < 0` (overload.cpp `try_relational_rewrite` +
+`lower_operators.cpp`). Together these COMPLETE `std::string_view`
+comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`). tuple `<=>`,
 `get<T>`, `tie`, and heterogeneous / empty-tuple `==` remain stubbed.
 
 CB-214 steps 1,
@@ -367,24 +369,18 @@ ordering class. User `operator<=>` (with or without
 ---
 
 **CB-237** *(C++20 relational rewrite `a < b` → `(a <=> b) < 0`
-not synthesised)*. Filed 2026-06-11. When a class has
-`operator<=>` but no explicit `operator<` / `>` / `<=` / `>=`,
-`a < b` should rewrite to `(a <=> b) < 0` ([over.match.oper]/3).
-cpplet does the `!=`→`==` rewrite (overload.cpp `try_ne_rewrite` +
-`is_rewritten_eq`) but NOT the relational→`<=>` one:
-
-```cpp
-#include <compare>
-struct W { int v; };
-constexpr std::strong_ordering operator<=>(W a, W b) { return a.v <=> b.v; }
-int main() { W a{1}, b{2}; return (a < b) ? 0 : 1; }   // Placeholder
-```
-
-Manual `(a<=>b) < 0` works; an explicit `operator<` works; only the
-auto-rewrite is missing. Harder than `!=`→`==`: the rewrite result is
-an ordering-class struct, so `< 0` is a SECOND operator call (the
-class's `operator<(ordering, int)` friend), not a plain IR `!`-wrap.
-Blocks class-`<=>` relationals, e.g. `string_view < string_view`.
+not synthesised)*. Filed 2026-06-11, **resolved 2026-06-11**. A
+class with `operator<=>` but no explicit relational operator now
+rewrites `a < b` (and `>`, `<=`, `>=`) per [over.match.oper]/3.
+[`overload.cpp`](../../src/semantics/overload.cpp) `try_relational_
+rewrite` (mirrors `try_ne_rewrite`) pins `operator<=>` and sets the
+new `Node::is_rewritten_spaceship`;
+[`lower_operators.cpp`](../../src/ir/lower_operators.cpp) lowers the
+spaceship call and emits `result.value <op> 0` (reading the ordering
+result's single `value` field — what the classes' own
+`operator<(_, int)` friends do), recovering the relational from the
+op's `punct_id`. Completes `std::string_view` comparisons. Test
+[`tests/std/compare/relational_spaceship_rewrite.in`](../../tests/std/compare/relational_spaceship_rewrite.in).
 
 ---
 
