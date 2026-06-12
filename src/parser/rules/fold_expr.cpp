@@ -46,7 +46,12 @@ public:
         auto is_op = [&](std::size_t idx, PunctuatorId& out) -> bool {
             const Node* x = at(idx);
             if (!x || x->kind != NodeKind::TokenPunct) return false;
-            if (op_precedence(x->punct_id) <= 0) return false;
+            // The comma is a valid fold operator ([expr.prim.fold]) but
+            // `op_precedence` returns 0 for it (it's parsed via the
+            // dedicated comma-expr rule, not binary-op). Accept it here
+            // explicitly so `(expr, ...)` / `(..., expr)` folds form.
+            if (op_precedence(x->punct_id) <= 0
+                && x->punct_id != PunctuatorId::Comma) return false;
             out = x->punct_id;
             return true;
         };

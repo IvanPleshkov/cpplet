@@ -1,0 +1,28 @@
+// A comma fold expression `(expr, ...)` / `(..., expr)`. The comma is a
+// valid fold operator ([expr.prim.fold]) but `op_precedence` returns 0
+// for it (parsed by the comma-expr rule, not binary-op), so the fold
+// rule never recognised it and the `, ...` tail stranded. fold-expr now
+// accepts the comma, and substitute expands a comma fold to CommaExpr
+// nodes (the lowerer models comma only via CommaExpr).
+template<class... T> int rsum(T... xs) { int s = 0; ((s += xs), ...); return s; }
+template<class... T> int lsum(T... xs) { int s = 0; (..., (s += xs)); return s; }
+
+// compound op with a complex RHS in the fold operand
+template<class... T> int weighted(T... xs) { int s = 0; ((s += xs * 2), ...); return s; }
+
+// side effect via a function call operand
+int g_acc = 0;
+void add(int x) { g_acc = g_acc * 10 + x; }   // left-to-right digit append
+template<class... T> void run(T... xs) { (add(xs), ...); }
+
+int main() {
+    if (rsum(1, 2, 3, 4) != 10) return 1;
+    if (lsum(1, 2, 3) != 6) return 2;
+    if (weighted(1, 2, 3) != 12) return 3;    // (1+2+3)*2
+    if (rsum() != 0) return 4;                // empty pack
+
+    g_acc = 0;
+    run(1, 2, 3);
+    if (g_acc != 123) return 5;               // left-to-right
+    return 0;
+}

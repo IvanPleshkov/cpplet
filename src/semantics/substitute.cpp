@@ -705,33 +705,34 @@ NodePtr walk(const Node& subtree,
                                   /*parent_is_type_shape=*/false, ok));
                     }
                     const PunctuatorId op = out->punct_id;
+                    // A comma fold expands to `CommaExpr` nodes, not
+                    // `BinaryOp` with a Comma punct — the lowerer models
+                    // the comma operator only via `CommaExpr`
+                    // (evaluate-left-for-effect, yield-right). CB-220.
+                    auto mk_fold = [&](NodePtr l, NodePtr r) -> NodePtr {
+                        auto bop = std::make_unique<Node>();
+                        bop->kind = (op == PunctuatorId::Comma)
+                            ? NodeKind::CommaExpr : NodeKind::BinaryOp;
+                        bop->punct_id = op;
+                        bop->start_loc = out->start_loc;
+                        bop->end_loc = out->end_loc;
+                        bop->children.push_back(std::move(l));
+                        bop->children.push_back(std::move(r));
+                        return bop;
+                    };
                     NodePtr acc;
                     if (init_side) acc = deep_copy(*init_side);
                     if (is_left) {
                         for (auto& e : expanded) {
                             if (!acc) { acc = std::move(e); continue; }
-                            auto bop = std::make_unique<Node>();
-                            bop->kind = NodeKind::BinaryOp;
-                            bop->punct_id = op;
-                            bop->start_loc = out->start_loc;
-                            bop->end_loc = out->end_loc;
-                            bop->children.push_back(std::move(acc));
-                            bop->children.push_back(std::move(e));
-                            acc = std::move(bop);
+                            acc = mk_fold(std::move(acc), std::move(e));
                         }
                     } else {
                         // Right fold — iterate elements in reverse.
                         for (auto it = expanded.rbegin();
                              it != expanded.rend(); ++it) {
                             if (!acc) { acc = std::move(*it); continue; }
-                            auto bop = std::make_unique<Node>();
-                            bop->kind = NodeKind::BinaryOp;
-                            bop->punct_id = op;
-                            bop->start_loc = out->start_loc;
-                            bop->end_loc = out->end_loc;
-                            bop->children.push_back(std::move(*it));
-                            bop->children.push_back(std::move(acc));
-                            acc = std::move(bop);
+                            acc = mk_fold(std::move(*it), std::move(acc));
                         }
                     }
                     if (acc) return acc;
