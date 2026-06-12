@@ -219,6 +219,30 @@ public:
                 slot.init = j + 1;
                 j += 2;
             } else if (t->kind == NodeKind::NameRef && !slot.is_pack) {
+                // CB-240 — a bare NameRef immediately followed by `=`
+                // in a single-"param" ParenGroup that is NOT a
+                // function-declarator (`!p.is_pack`) is overwhelmingly a
+                // parenthesised assignment `(var = expr)`, not an
+                // unnamed defaulted parameter `(Type = default)`. The
+                // CB-163 `has_default_eq` signal below treats the raw
+                // `=` as a param-list marker (true vs a call-arg list,
+                // which never holds a raw `=`) but mis-fires on the
+                // assignment. Defer so `binary-op` forms the assignment.
+                // Real unnamed-defaulted single params with a bare-name
+                // type are vanishingly rare and live in is_pack-marked
+                // declarator ParenGroups; multi-param lists (a comma)
+                // and defaults after a NAMED param are unaffected.
+                if (!p.is_pack
+                    && is_punct(peek(p, j), PunctuatorId::Assign)) {
+                    bool has_comma = false;
+                    for (const auto& c : p.children) {
+                        if (is_punct(c.get(), PunctuatorId::Comma)) {
+                            has_comma = true;
+                            break;
+                        }
+                    }
+                    if (!has_comma) return {};
+                }
                 // Bare NameRef as the "type" with no following name is
                 // indistinguishable from a single-identifier argument
                 // (`f(x)`). Stay out of that interpretation — let the

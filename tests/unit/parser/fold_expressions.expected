@@ -109,10 +109,9 @@
           (NameRef Args)
           (NameRef args)))
       (Block
-        (ParenGroup
-          (CastExpr
-            (BuiltinType void)
-            (NameRef args))
-          (TokenPunct ,)
-          (TokenPunct ...))
-        (TokenPunct ;)))))
+        (ExprStmt
+          (ParenExpr
+            (FoldExpr
+              (CastExpr
+                (BuiltinType void)
+                (NameRef args)))))))))

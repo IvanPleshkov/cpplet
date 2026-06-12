@@ -1,0 +1,33 @@
+// CB-240 — `(name = expr)` is a parenthesised assignment, not a
+// one-parameter param-list `ParamDecl(name[type], default[expr])`.
+// Also exercises a plain-`=` operand inside a comma fold, which is
+// what surfaced the bug (CB-220).
+
+template<class... T>
+int build(T... xs) {
+    int acc = 0;
+    ((acc = acc * 10 + xs), ...);   // plain `=` operand in a comma fold
+    return acc;
+}
+
+int main() {
+    int acc = 0, xs = 5;
+
+    // Parenthesised assignment as an expression.
+    int y = (acc = xs);
+    if (y != 5 || acc != 5) return 1;
+
+    // Assignment to a literal.
+    int z = (acc = 42);
+    if (z != 42 || acc != 42) return 2;
+
+    // Bare parenthesised assignment statement.
+    int w = 0;
+    (w = 7);
+    if (w != 7) return 3;
+
+    // Comma fold with plain-`=` operands.
+    if (build(1, 2, 3) != 123) return 4;
+
+    return 0;
+}

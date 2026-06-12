@@ -25,11 +25,11 @@ resolve.
 unresolved" on shared `std::get<I>` instances across multiple
 `template for` blocks over the same tuple-like type — filed
 2026-06-09; address-value-dependent, ASan-clean, distinct from
-the CB-212 UAF). Plus **CB-219..CB-222, CB-236** (filed from the
-`std::tuple` / `<compare>` / variadic effort):
-dependent-typedef pack expansion, fold expressions,
-pack-into-recursive-member ctor / reference element storage,
-`tuple_element`/`tuple_size` member reads, and (CB-236) a
+the CB-212 UAF). Plus **CB-219, CB-221, CB-222, CB-236**
+(filed from the `std::tuple` / `<compare>` / variadic effort): BARE
+dependent-member-typedef pack `Trait<A>::type...` (the `_t`-alias
+form works), pack-into-recursive-member ctor / reference element
+storage, `tuple_element`/`tuple_size` member reads, and (CB-236) a
 member-value as an explicit NTTP arg to a pack-deducing function
 template.
 
@@ -64,7 +64,14 @@ builtin `x <=> y` (`lower_return` now constructs the ordering struct
 from the int); and **CB-237** — the C++20 relational rewrite
 `a < b` → `(a <=> b) < 0` (overload.cpp `try_relational_rewrite` +
 `lower_operators.cpp`). Together these COMPLETE `std::string_view`
-comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`). tuple `<=>`,
+comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`). And **CB-220** — the
+comma fold expression `(expr, ...)` (`fold_expr.cpp` accepts the
+comma op; `substitute.cpp` expands it to `CommaExpr`). And **CB-240**
+— a parenthesised assignment `(name = expr)` mis-parsed as a one-param
+param-list: `param_list.cpp` treated the raw `=` (CB-163's call-arg-vs-
+param signal) as a param-list marker; now a bare-NameRef ParenGroup
+that is not a function-declarator (`!is_pack`), has the `=` directly
+after the name, and no comma defers to expression parsing. tuple `<=>`,
 `get<T>`, `tie`, and heterogeneous / empty-tuple `==` remain stubbed.
 
 CB-214 steps 1,
@@ -501,36 +508,65 @@ forward to `get<I>` is stuck).
 
 ---
 
-**CB-219** *(dependent-typedef pack expansion `Trait<A>::type...`
-is not expanded)*. Filed 2026-06-10. A pack of dependent member
-typedefs cannot be expanded:
+**CB-219** *(BARE dependent-member-typedef pack
+`typename Trait<A>::type...` is not reduced)*. Filed 2026-06-10,
+**narrowed 2026-06-11**. The ALIAS form works:
+`Box<std::decay_t<A>...>::n` (and any `_t`-alias pack) reduces and
+folds. Only the BARE qualified-name-member form fails:
 
 ```cpp
-#include <tuple>
-#include <type_traits>
-template<class... A> std::tuple<typename std::decay<A>::type...> mk(A&&... a) { return std::tuple<typename std::decay<A>::type...>(a...); }
-int main() { auto t = mk(1,2,3); return std::get<0>(t)==1 ? 0 : 1; }
-// cps-interp: expression kind not yet supported: Placeholder
+template<class... U> struct Box { static constexpr int n = sizeof...(U); };
+template<class... A> int f() { return Box<typename std::decay<A>::type...>::n; }
+int main() { return f<int,long,char>() == 3 ? 0 : 1; }   // Placeholder
 ```
 
-Blocks the textbook `make_tuple(Types&&...) -> tuple<decay_t<
-Types>...>` (std/tuple uses a by-value-deduction form that is
-observably equivalent for copyable elements). Broad: any
-`tuple<remove_cvref_t<T>...>`-style transform.
+After pack expansion each element is `typename decay<int>::type`
+(a QualifiedName), which needs `try_reduce_qname_member` (an
+`st`-aware instantiate-side reduction) — but substitute is a pure
+AST transform without `st`, and the reduction isn't applied to
+pack-expanded type args the way alias-template-ids are. Modern std
+uses `_t` aliases, so the practical impact is small; `make_tuple`
+(also entangled with a forwarding-ref-ctor issue) ships a
+by-value-deduction form.
 
 ---
 
-**CB-220** *(fold expressions `(... op pack)` are not lowered)*.
-Filed 2026-06-10. A pack fold Placeholders even by-value:
+**CB-220** *(comma fold expression `(expr, ...)`)* — **RESOLVED
+2026-06-11**. Arithmetic / logical folds already worked; the comma
+fold didn't because `op_precedence(Comma)` is 0 (comma is parsed by
+its own rule) so fold-expr's `is_op` rejected it. Fixed in
+[`fold_expr.cpp`](../../src/parser/rules/fold_expr.cpp) (accept the
+comma) + [`substitute.cpp`](../../src/semantics/substitute.cpp)
+(expand a comma fold to `CommaExpr`, not `BinaryOp(Comma)` — the
+lowerer models comma only via `CommaExpr`). Test
+[`tests/unit/tree_interp/comma_fold_expression.in`](../../tests/unit/tree_interp/comma_fold_expression.in).
+A comma-fold operand that is a plain `(name = expr)` was also fixed —
+see CB-240.
+
+---
+
+**CB-240** *(a parenthesised assignment `(name = expr)` mis-parses
+as a one-parameter param-list)* — **RESOLVED 2026-06-11**. `(x = y)`
+anywhere — not just in a fold — parsed as `ParamList(ParamDecl(type
+x, no name, default y))` instead of an assignment expression:
 
 ```cpp
-template<class... T> int sum(T... xs) { int s = 0; ((s += xs), ...); return s; }
-int main() { return sum(1,2,3)==6 ? 0 : 1; }
-// cps-interp: statement kind not yet supported: Placeholder
+int main() { int acc = 0, xs = 5; int y = (acc = xs); return y == 5 ? 0 : 1; }
+// before: cps-interp: statement kind not yet supported: Placeholder
 ```
 
-Recursion-via-overload (`sum(H,T...)` + base) is the working
-substitute; needed broadly across std.
+Root cause: [`param_list.cpp`](../../src/parser/rules/param_list.cpp)'s
+CB-163 `has_default_eq` logic treats a raw `=` as a param-list marker
+(true vs a call-arg list, which never holds a raw `=`) but the same
+`=` is the assignment operator of `(var = expr)`. Fix: for a bare
+NameRef "type" in a ParenGroup that is NOT a function-declarator
+(`!p.is_pack`), where the `=` directly follows the name (no param
+name) and there is no comma (single "param"), defer to expression
+parsing. Real unnamed-defaulted single params with a bare-name type
+live in `is_pack`-marked declarator ParenGroups (unaffected), as do
+multi-param lists and defaults after a NAMED param. Test
+[`tests/unit/tree_interp/paren_assignment_not_param_list.in`](../../tests/unit/tree_interp/paren_assignment_not_param_list.in).
+Surfaced via the comma fold `((acc = acc*10 + xs), ...)` (CB-220).
 
 ---
 
