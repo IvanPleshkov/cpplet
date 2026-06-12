@@ -272,6 +272,40 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 not_node->children.push_back(std::move(call));
                 return not_node;
             }
+            // C++20 [over.match.oper]/3 rewritten relational candidate:
+            // `a < b` with no viable `operator<` but a viable
+            // `operator<=>` lowers as `(a <=> b) <op> 0`. The resolver
+            // pinned the spaceship and set `is_rewritten_spaceship`;
+            // `call` is the ordering-class result. Read its single
+            // `value` field and compare against 0 with the original
+            // relational (the ordering classes' own `operator<(_, int)`
+            // friends do exactly `v.value < 0`).
+            if (n.is_rewritten_spaceship && call->type
+                && call->type->class_def
+                && !call->type->class_def->fields.empty()) {
+                Class* ord = call->type->class_def;
+                auto mat = materialize_if_class_prvalue(std::move(call), n);
+                auto fa = make_node(IrKind::FieldAccess, n);
+                fa->class_ref = ord;
+                fa->field_index = 0;
+                fa->type = ord->fields[0].type;
+                fa->children.push_back(std::move(mat));
+                auto cmp = make_node(IrKind::BinaryOp, n);
+                switch (n.punct_id) {
+                    case PunctuatorId::Less:    cmp->bin_op = BinOp::Lt; break;
+                    case PunctuatorId::Greater: cmp->bin_op = BinOp::Gt; break;
+                    case PunctuatorId::LessEqual:    cmp->bin_op = BinOp::Le; break;
+                    case PunctuatorId::GreaterEqual: cmp->bin_op = BinOp::Ge; break;
+                    default: cmp->bin_op = BinOp::Lt; break;
+                }
+                cmp->type = module_->types.bool_t();
+                cmp->children.push_back(to_rvalue(std::move(fa)));
+                auto zero = make_node(IrKind::IntConst, n);
+                zero->type = module_->types.int_t(32, true);
+                zero->int_value = 0;
+                cmp->children.push_back(std::move(zero));
+                return cmp;
+            }
             return call;
         }
     }

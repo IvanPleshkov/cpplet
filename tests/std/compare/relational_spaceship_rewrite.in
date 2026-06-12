@@ -1,0 +1,39 @@
+// C++20 [over.match.oper]/3 rewritten relational candidate: when a class
+// has `operator<=>` but no explicit `operator<` / `>` / `<=` / `>=`, a
+// relational `a < b` rewrites to `(a <=> b) < 0`. The resolver pins the
+// spaceship (is_rewritten_spaceship); the lowerer reads the ordering
+// result's `value` field and compares it against 0. CB-237.
+#include <compare>
+#include <string_view>
+
+struct W {
+    int v;
+    constexpr std::strong_ordering operator<=>(const W& o) const { return v <=> o.v; }
+    constexpr bool operator==(const W& o) const { return v == o.v; }
+};
+
+// free operator<=>
+struct F { int v; };
+constexpr std::strong_ordering operator<=>(F a, F b) { return a.v <=> b.v; }
+constexpr bool operator==(F a, F b) { return a.v == b.v; }
+
+int main() {
+    W a{1}, b{2}, c{1};
+    if (!(a < b))  return 1;
+    if (!(b > a))  return 2;
+    if (!(a <= c)) return 3;
+    if (!(a >= c)) return 4;
+    if (b < a)     return 5;
+    if (a > b)     return 6;
+
+    F f{3}, g{5};
+    if (!(f < g)) return 7;
+    if (g < f)    return 8;
+
+    // std::string_view relationals (rely on the rewrite from its <=>)
+    std::string_view s("abc"), t("abd");
+    if (!(s < t)) return 9;
+    if (!(t > s)) return 10;
+    if (s >= t)   return 11;
+    return 0;
+}

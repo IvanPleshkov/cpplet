@@ -542,6 +542,35 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
         } else {
             expr = lower_expr(operand);
         }
+        // `a <=> b` on arithmetic operands lowers to a plain int
+        // (-1 / 0 / 1) — cpplet doesn't model the ordering classes in
+        // the IR. That value reads fine against `< 0` / `== 0`, but a
+        // function declared to RETURN one of the ordering classes needs
+        // a real struct: returning the bare int makes the by-value
+        // return do a FieldAccess on a non-struct ("FieldAccess parent
+        // is not a struct value"). Construct the ordering struct from
+        // the int here. (User `operator<=>` whose body is `x <=> y`,
+        // CB-216.) Only fires for the three ordering classes and a
+        // scalar operand, so other struct returns are untouched.
+        if (ret_t && ret_t->kind == TypeKind::Struct && ret_t->class_def
+            && expr && expr->type
+            && (expr->type->kind == TypeKind::Int
+                || expr->type->kind == TypeKind::Bool)) {
+            std::string_view cn = ret_t->class_def->name;
+            auto ends_with = [&](std::string_view s) {
+                return cn.size() >= s.size()
+                    && cn.compare(cn.size() - s.size(), s.size(), s) == 0;
+            };
+            if (ends_with("strong_ordering")
+                || ends_with("weak_ordering")
+                || ends_with("partial_ordering")) {
+                auto ctor = make_node(IrKind::Construct, n);
+                ctor->class_ref = ret_t->class_def;
+                ctor->type = ret_t;
+                ctor->children.push_back(std::move(expr));
+                expr = std::move(ctor);
+            }
+        }
         if (ret_t && ret_t->kind == TypeKind::Reference) {
             // C11 / P2748 / C++26 — diagnose when the returned
             // expression is unambiguously a temporary or a local

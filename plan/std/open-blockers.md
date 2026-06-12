@@ -25,9 +25,9 @@ resolve.
 unresolved" on shared `std::get<I>` instances across multiple
 `template for` blocks over the same tuple-like type — filed
 2026-06-09; address-value-dependent, ASan-clean, distinct from
-the CB-212 UAF). Plus **CB-216, CB-219..CB-222, CB-236** (filed
-from the `std::tuple` / variadic effort): type_identity_t comparison
-dispatch, dependent-typedef pack expansion, fold expressions,
+the CB-212 UAF). Plus **CB-219..CB-222, CB-236** (filed from the
+`std::tuple` / `<compare>` / variadic effort):
+dependent-typedef pack expansion, fold expressions,
 pack-into-recursive-member ctor / reference element storage,
 `tuple_element`/`tuple_size` member reads, and (CB-236) a
 member-value as an explicit NTTP arg to a pack-deducing function
@@ -58,8 +58,14 @@ class-member parser bug AND the pack-in-constexpr-member-value fold
 (`fold_variable_templates.cpp` now carries `spec_match.
 spec_pack_mapping`); `sizeof...(T)` / recursive `index_of` member
 values fold. `std::get<T>`'s `index_of` helper now works; get<T>
-itself stays stubbed on CB-236. tuple `<=>`, `get<T>`, `tie`, and
-heterogeneous / empty-tuple `==` remain stubbed.
+itself stays stubbed on CB-236. Also **CB-216** — a user
+`operator<=>` returning a `strong/weak/partial_ordering` from a
+builtin `x <=> y` (`lower_return` now constructs the ordering struct
+from the int); and **CB-237** — the C++20 relational rewrite
+`a < b` → `(a <=> b) < 0` (overload.cpp `try_relational_rewrite` +
+`lower_operators.cpp`). Together these COMPLETE `std::string_view`
+comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`). tuple `<=>`,
+`get<T>`, `tie`, and heterogeneous / empty-tuple `==` remain stubbed.
 
 CB-214 steps 1,
 2, and 3 all closed 2026-06-09. Full
@@ -339,30 +345,40 @@ explicit `--i` instead and cites CB-232.
 
 ---
 
-**CB-216** *(comparison operator with a `type_identity_t<T>`
-parameter is not dispatched)*. Filed 2026-06-10. Surfaced
-implementing conformant `std/string_view` comparisons
-([string.view.comparison] puts `type_identity_t<basic_string_view>`
-on the second operand for heterogeneous compares). A user
-`operator==` / `operator<=>` whose second parameter is
-`type_identity_t<T>` cannot be dispatched — even the same-type
-call Placeholders:
+**CB-216** *(user `operator<=>` returning an ordering class
+crashes)*. Filed 2026-06-10 as a `type_identity_t<T>` dispatch
+problem; **root re-diagnosed and resolved 2026-06-11**. The
+`type_identity_t` framing was a red herring — `operator==` with a
+`type_identity_t` second operand already works, as do ordinary
+function templates. The real failure was the `operator<=>` body
+`return x <=> y;`: a builtin `<=>` on arithmetic operands lowers to
+a plain `-1/0/1` int (cpplet doesn't model the ordering classes in
+the IR), so returning it where the declared type is
+`strong/weak/partial_ordering` made the by-value return do a
+FieldAccess on a non-struct ("FieldAccess parent is not a struct
+value"). Fixed in
+[`lower_stmt.cpp`](../../src/ir/lower_stmt.cpp)`::lower_return` — a
+scalar return value is wrapped in an `IrKind::Construct` of the
+ordering class. User `operator<=>` (with or without
+`type_identity_t`) and direct `(a <=> b) < 0` now work; unblocks
+`std::string_view` `==` / `<=>`. Test
+[`tests/std/compare/user_spaceship_return.in`](../../tests/std/compare/user_spaceship_return.in).
 
-```cpp
-#include <compare>
-#include <type_traits>
-struct W { int v; };
-constexpr std::strong_ordering operator<=>(W a, std::type_identity_t<W> b) { return a.v <=> b.v; }
-int main() { W a{1}, b{2}; return (a <=> b) < 0 ? 0 : 1; }
-// cps-interp: FieldAccess parent is not a struct value (templated: Placeholder)
-```
+---
 
-`type_identity_t` works as a non-deduced context for ORDINARY
-function templates (`eq<long>(5,5)`), so the gap is specific to
-the operator dispatch / spaceship-lowering path. std status:
-`std/string_view`'s `==`/`<=>` keep both params deduced (so
-`sv==sv` works; `sv=="literal"` does not) — no `const CharT*`
-hack added.
+**CB-237** *(C++20 relational rewrite `a < b` → `(a <=> b) < 0`
+not synthesised)*. Filed 2026-06-11, **resolved 2026-06-11**. A
+class with `operator<=>` but no explicit relational operator now
+rewrites `a < b` (and `>`, `<=`, `>=`) per [over.match.oper]/3.
+[`overload.cpp`](../../src/semantics/overload.cpp) `try_relational_
+rewrite` (mirrors `try_ne_rewrite`) pins `operator<=>` and sets the
+new `Node::is_rewritten_spaceship`;
+[`lower_operators.cpp`](../../src/ir/lower_operators.cpp) lowers the
+spaceship call and emits `result.value <op> 0` (reading the ordering
+result's single `value` field — what the classes' own
+`operator<(_, int)` friends do), recovering the relational from the
+op's `punct_id`. Completes `std::string_view` comparisons. Test
+[`tests/std/compare/relational_spaceship_rewrite.in`](../../tests/std/compare/relational_spaceship_rewrite.in).
 
 ---
 

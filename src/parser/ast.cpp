@@ -189,6 +189,7 @@ NodePtr deep_copy(const Node& node) {
     out->deleted_reason = node.deleted_reason;
     out->is_destructor_name = node.is_destructor_name;
     out->is_rewritten_eq = node.is_rewritten_eq;
+    out->is_rewritten_spaceship = node.is_rewritten_spaceship;
     out->is_default_filled_arg = node.is_default_filled_arg;
     // C++ [temp.dep.candidate] / [temp.res]: non-dependent names in a
     // template are looked up at template definition time (phase-1) and
