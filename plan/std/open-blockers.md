@@ -25,14 +25,13 @@ resolve.
 unresolved" on shared `std::get<I>` instances across multiple
 `template for` blocks over the same tuple-like type — filed
 2026-06-09; address-value-dependent, ASan-clean, distinct from
-the CB-212 UAF). Plus **CB-219, CB-221, CB-222, CB-236, CB-238**
+the CB-212 UAF). Plus **CB-219, CB-221, CB-222, CB-236**
 (filed from the `std::tuple` / `<compare>` / variadic effort): BARE
 dependent-member-typedef pack `Trait<A>::type...` (the `_t`-alias
 form works), pack-into-recursive-member ctor / reference element
-storage, `tuple_element`/`tuple_size` member reads, (CB-236) a
+storage, `tuple_element`/`tuple_size` member reads, and (CB-236) a
 member-value as an explicit NTTP arg to a pack-deducing function
-template, and (CB-238) a parenthesised assignment `(name = expr)`
-mis-parsed as a one-param param-list.
+template.
 
 **Resolved 2026-06-10** (same `std::tuple` effort): the ternary-
 with-class-typed-branches parser bug (`cond ? T{} : T{}`, fixed
@@ -67,7 +66,12 @@ from the int); and **CB-237** — the C++20 relational rewrite
 `lower_operators.cpp`). Together these COMPLETE `std::string_view`
 comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`). And **CB-220** — the
 comma fold expression `(expr, ...)` (`fold_expr.cpp` accepts the
-comma op; `substitute.cpp` expands it to `CommaExpr`). tuple `<=>`,
+comma op; `substitute.cpp` expands it to `CommaExpr`). And **CB-240**
+— a parenthesised assignment `(name = expr)` mis-parsed as a one-param
+param-list: `param_list.cpp` treated the raw `=` (CB-163's call-arg-vs-
+param signal) as a param-list marker; now a bare-NameRef ParenGroup
+that is not a function-declarator (`!is_pack`), has the `=` directly
+after the name, and no comma defers to expression parsing. tuple `<=>`,
 `get<T>`, `tie`, and heterogeneous / empty-tuple `==` remain stubbed.
 
 CB-214 steps 1,
@@ -536,29 +540,33 @@ comma) + [`substitute.cpp`](../../src/semantics/substitute.cpp)
 (expand a comma fold to `CommaExpr`, not `BinaryOp(Comma)` — the
 lowerer models comma only via `CommaExpr`). Test
 [`tests/unit/tree_interp/comma_fold_expression.in`](../../tests/unit/tree_interp/comma_fold_expression.in).
-A comma-fold operand that is a plain `(name = expr)` still
-mis-parses — separate, pre-existing CB-238.
+A comma-fold operand that is a plain `(name = expr)` was also fixed —
+see CB-240.
 
 ---
 
-**CB-238** *(a parenthesised assignment `(name = expr)` mis-parses
-as a one-parameter param-list)*. Filed 2026-06-11. `(x = y)`
-anywhere — not just in a fold — parses as `ParamList(ParamDecl(type
+**CB-240** *(a parenthesised assignment `(name = expr)` mis-parses
+as a one-parameter param-list)* — **RESOLVED 2026-06-11**. `(x = y)`
+anywhere — not just in a fold — parsed as `ParamList(ParamDecl(type
 x, no name, default y))` instead of an assignment expression:
 
 ```cpp
 int main() { int acc = 0, xs = 5; int y = (acc = xs); return y == 5 ? 0 : 1; }
-// cps-interp: statement kind not yet supported: Placeholder
+// before: cps-interp: statement kind not yet supported: Placeholder
 ```
 
-`(acc = 5)` (name = literal) fails too; `(acc = xs, acc)` (comma
-forces expression parsing) works. param-list fires on any ParenGroup
-whose first child is type-shaped (a NameRef qualifies) and reads
-`NameRef = expr` as an unnamed defaulted parameter. The fix needs the
-ParenGroup's surrounding context (expression-introducer before the
-`(` ⇒ assignment, function-declarator ⇒ param) — delicate, risks
-real `(Type = default)` single-param lists. Surfaced via the comma
-fold `((acc = acc*10 + xs), ...)`.
+Root cause: [`param_list.cpp`](../../src/parser/rules/param_list.cpp)'s
+CB-163 `has_default_eq` logic treats a raw `=` as a param-list marker
+(true vs a call-arg list, which never holds a raw `=`) but the same
+`=` is the assignment operator of `(var = expr)`. Fix: for a bare
+NameRef "type" in a ParenGroup that is NOT a function-declarator
+(`!p.is_pack`), where the `=` directly follows the name (no param
+name) and there is no comma (single "param"), defer to expression
+parsing. Real unnamed-defaulted single params with a bare-name type
+live in `is_pack`-marked declarator ParenGroups (unaffected), as do
+multi-param lists and defaults after a NAMED param. Test
+[`tests/unit/tree_interp/paren_assignment_not_param_list.in`](../../tests/unit/tree_interp/paren_assignment_not_param_list.in).
+Surfaced via the comma fold `((acc = acc*10 + xs), ...)` (CB-220).
 
 ---
 
