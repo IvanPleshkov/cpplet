@@ -158,7 +158,7 @@ public:
 
     const value_type* c_str() const noexcept { return s_.c_str(); }
     const string_type& native() const noexcept { return s_; }
-    // operator string_type() const { return s_; }  // TEMP DISABLE
+    operator string_type() const { return s_; }
     // template<class CharT, class Traits = char_traits<CharT>, class Allocator = allocator<CharT>>
     // basic_string<CharT, Traits, Allocator> string(const Allocator& a = Allocator()) const { throw 0; }
     std::string string() const { return s_; }

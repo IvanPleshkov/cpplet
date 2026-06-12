@@ -97,23 +97,31 @@ CB-213 entry below +
 The `conditional_t<true, T, F>` reduction was a sibling of
 CB-206 and is fixed too — see the CB-206 note below.
 
-**CB-235** *(member-field access in the body of a derived class's
-constructor crashes "FieldAccess parent is not a struct value"
-when the derived class inherits from `basic_ostream` /
-`basic_istream` — i.e. any class with a virtual base of
-`basic_ios`)*. Filed 2026-06-11. Default-constructed instances
-work; the crash needs a non-default ctor body that touches a
-field.
+~~**CB-235**~~ *(constructor with a member-init list `: Base(args)`
+fails to fold into a `CtorDef` AST node when the base name is a
+`QualifiedName` or a `TemplateId` — the parser leaves the ctor
+head, `:`, qualified base, args ParenExpr, and Block as loose
+sibling children of the `ClassBody`, so no ctor body ever gets
+collected and the dtor reads garbage at runtime as
+"FieldAccess parent is not a struct value")*. Filed and resolved
+2026-06-11 in
+[`src/parser/rules/mem_init_list.cpp`](../../src/parser/rules/mem_init_list.cpp).
+Root cause: `mem-init-list`'s slot-name predicate accepted only
+`NameRef`, so `n::B(0)` / `Base<T>(0)` mem-inits failed the loop
+and the rule bailed without forming a `MemInitList` — which the
+downstream `ctor-def` rule needed to see in order to gather the
+ctor head + body. Fix: extend the predicate to also accept
+`QualifiedName` and `TemplateId` slot names (the surrounding
+ArgList extraction already handles either wrap shape via the
+`ParenGroup` / `ParenExpr` branches).
 
 ```cpp
-#include <ostream>
+namespace n { struct B { B(int) {} }; }
 struct M { int x_; };
 template<class T>
-class C : public std::basic_ostream<T, std::char_traits<T>> {
+class C : public n::B {
 public:
-    C(int v) : std::basic_ostream<T, std::char_traits<T>>(nullptr) {
-        m_.x_ = v;    // crashes
-    }
+    C(int v) : n::B(0) { m_.x_ = v; }     // exit=0 after fix
 private:
     M m_;
 };
@@ -121,24 +129,14 @@ int main() {
     C<char> c(42);
     return 0;
 }
-// cps-interp: FieldAccess parent is not a struct value
 ```
 
-Default-only ctors of the same shape work, as do non-`basic_ostream`
-bases. The breakage is specific to the virtual-base layout `<ios>`
-sets up for the streaming hierarchy — see the `__ostream` note at
-the top of `std/iostream` for why cpplet ships a non-conformant
-`__ostream` struct to make `cout` work at all.
-
-std status: `std/fstream`'s `basic_filebuf` / `basic_ifstream` /
-`basic_ofstream` / `basic_fstream` declarations keep the standard
-signatures and inheritance; bodies that need to touch member
-fields after construction (`open(path)` ctor, `read`/`write`
-methods) stay `throw 0;` until CB-235 lifts. Test goldens for
-Phase 4 file I/O can't be added until then; the runtime
-intrinsics + RuntimeHost wiring are in place so the C++ side
-will switch on without further changes once the compiler-side
-fix lands.
+Unblocks `std::basic_ifstream` / `basic_ofstream` /
+`basic_fstream` bodies — Phase 4 file I/O is now live. Golden:
+[`tests/std/filesystem/fstream.in`](../../tests/std/filesystem/fstream.in)
+exercises `is_open`, `write`, `read`, `tellp`/`tellg`, `seekg`,
+`get`, `put`, and `app` / `trunc` mode bits end-to-end through
+the `__cpplet_fs_file_*` intrinsics.
 
 ---
 

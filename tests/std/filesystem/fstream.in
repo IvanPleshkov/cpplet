@@ -1,0 +1,94 @@
+// `std::fstream` Phase 4: file I/O via `basic_ofstream` +
+// `basic_ifstream` (host-backed by `__cpplet_fs_file_*`). Covers
+// open / write / close / open / read / close cycles, mode flag
+// composition (out|trunc, in), `tellp` / `tellg` / `seekp` /
+// `seekg`, and `is_open`. The formatted streaming operators
+// (`operator<<` / `operator>>`) are CB-LATER; the test uses the
+// direct byte-level `read` / `write` methods.
+
+#include <fstream>
+#include <filesystem>
+
+int main() {
+    std::filesystem::path p("/tmp/cpplet_fstream_phase4.txt");
+    std::filesystem::remove(p);
+    if (std::filesystem::exists(p)) return 1;
+
+    // ----- write ------------------------------------------------
+    {
+        std::ofstream out(p);
+        if (!out.is_open()) return 10;
+        long n = out.write("hello world", 11);
+        if (n != 11) return 11;
+        if (out.tellp() != 11) return 12;
+        out.put('!');
+        if (out.tellp() != 12) return 13;
+        out.close();
+    }
+
+    // ----- file landed on disk with expected size --------------
+    if (!std::filesystem::is_regular_file(p)) return 20;
+    if (std::filesystem::file_size(p) != 12) return 21;
+
+    // ----- read whole file ------------------------------------
+    {
+        std::ifstream in(p);
+        if (!in.is_open()) return 30;
+        char buf[32];
+        long n = in.read(buf, 32);
+        if (n != 12) return 31;
+        if (buf[0]  != 'h') return 32;
+        if (buf[4]  != 'o') return 33;
+        if (buf[6]  != 'w') return 34;
+        if (buf[10] != 'd') return 35;
+        if (buf[11] != '!') return 36;
+        in.close();
+    }
+
+    // ----- read with seekg --------------------------------------
+    {
+        std::ifstream in(p);
+        if (!in.is_open()) return 40;
+        // Skip past "hello " (6 bytes).
+        in.seekg(6);
+        if (in.tellg() != 6) return 41;
+        char buf[8];
+        long n = in.read(buf, 6);
+        if (n != 6) return 42;
+        if (buf[0] != 'w') return 43;
+        if (buf[4] != 'd') return 44;
+        if (buf[5] != '!') return 45;
+        in.close();
+    }
+
+    // ----- single-byte get --------------------------------------
+    {
+        std::ifstream in(p);
+        if (!in.is_open()) return 50;
+        int c0 = in.get();
+        if (c0 != 'h') return 51;
+        int c1 = in.get();
+        if (c1 != 'e') return 52;
+        in.close();
+    }
+
+    // ----- append mode appends ----------------------------------
+    {
+        std::ofstream out(p, std::ios_base::out | std::ios_base::app);
+        if (!out.is_open()) return 60;
+        out.write("!", 1);
+        out.close();
+    }
+    if (std::filesystem::file_size(p) != 13) return 61;
+
+    // ----- truncate mode wipes ----------------------------------
+    {
+        std::ofstream out(p, std::ios_base::out | std::ios_base::trunc);
+        if (!out.is_open()) return 70;
+        out.close();
+    }
+    if (std::filesystem::file_size(p) != 0) return 71;
+
+    std::filesystem::remove(p);
+    return 0;
+}

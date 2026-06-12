@@ -92,12 +92,25 @@ public:
             return n && (n->kind == NodeKind::ParenGroup
                          || n->kind == NodeKind::ParenExpr);
         };
+        // Init slot name can be any of:
+        //   * NameRef                — `m_(args)` or `B(args)` for
+        //     an unqualified base
+        //   * QualifiedName          — `n::B(args)` for a namespaced
+        //     base (CB-235)
+        //   * TemplateId             — `B<T>(args)` for a templated
+        //     base name
+        //   * QualifiedName wrapping a TemplateId — `n::B<T>(args)`
+        auto is_init_slot_name = [](const Node* n) {
+            return n && (n->kind == NodeKind::NameRef
+                          || n->kind == NodeKind::QualifiedName
+                          || n->kind == NodeKind::TemplateId);
+        };
         while (j != static_cast<std::size_t>(-1)) {
             const Node* name = p.children[j].get();
             const std::size_t args_idx = index_alive_offset(p, j, 1);
             if (args_idx == static_cast<std::size_t>(-1)) break;
             const Node* args = p.children[args_idx].get();
-            if (!name || name->kind != NodeKind::NameRef) break;
+            if (!is_init_slot_name(name)) break;
             if (!is_args_wrapper(args)) break;
             slots.push_back({j, args_idx});
             j = index_alive_offset(p, args_idx, 1);
