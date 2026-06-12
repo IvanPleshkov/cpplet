@@ -1,0 +1,33 @@
+// A user `operator<=>` whose body is a builtin `x <=> y` (which cpplet
+// lowers to a plain -1/0/1 int) must still RETURN a real ordering-class
+// struct. Returning the bare int made the by-value return do a
+// FieldAccess on a non-struct ("FieldAccess parent is not a struct
+// value"). lower_return now constructs the ordering struct from the int
+// when the return type is strong/weak/partial_ordering. CB-216.
+#include <compare>
+#include <type_traits>
+
+struct W { int v; };
+constexpr std::strong_ordering operator<=>(W a, W b) { return a.v <=> b.v; }
+
+// type_identity_t on the second operand (the heterogeneous-compare form)
+struct X { int v; };
+constexpr std::strong_ordering operator<=>(X a, std::type_identity_t<X> b) {
+    return a.v <=> b.v;
+}
+
+std::weak_ordering wk(int a, int b) { return a <=> b; }
+
+int main() {
+    W a{1}, b{2}, c{1};
+    if (!((a <=> b) < 0)) return 1;
+    if (!((b <=> a) > 0)) return 2;
+    if (!((a <=> c) == 0)) return 3;
+
+    X x{3}, y{5};
+    if (!((x <=> y) < 0)) return 4;
+
+    if (!(wk(1, 2) < 0)) return 5;
+    if (!(wk(2, 2) == 0)) return 6;
+    return 0;
+}
