@@ -93,6 +93,33 @@ public:
                           || p.kind == NodeKind::ClassBody)) {
                 const Node* prev2 = peek(p, i, -2);
                 if (prev2 && is_type_kind(prev2->kind)) ok = true;
+                // Mem-init brace-init shape: `: e_{42}` inside a
+                // class-body ctor head, or `, e_{42}` mid-list. Two
+                // disambiguations needed:
+                //   * `enum class id : int { ... }` puts a Block
+                //     after a `: NameRef` too — there the Block is
+                //     the enum body, not an InitList. Filter on
+                //     "the slot before the `:` is a `ParenGroup`"
+                //     (the ctor head's params). Enum sits behind
+                //     `enum class Name`, so its `:` is preceded by
+                //     the underlying type's `NameRef`, NOT a
+                //     ParenGroup.
+                //   * The comma branch is mid-list: prev was the
+                //     previous mem-init slot's args ParenGroup /
+                //     ParenExpr / InitList. Accept any of those.
+                // CB-227 follow-on.
+                if (!ok && p.kind == NodeKind::ClassBody && i >= 3) {
+                    const Node* prev3 = peek(p, i, -3);
+                    const bool ctor_head_before_colon =
+                        is_punct(prev2, PunctuatorId::Colon)
+                        && prev3 && (prev3->kind == NodeKind::ParenGroup
+                                      || prev3->kind == NodeKind::ParenExpr);
+                    const bool mid_list_after_comma =
+                        is_punct(prev2, PunctuatorId::Comma);
+                    if (ctor_head_before_colon || mid_list_after_comma) {
+                        ok = true;
+                    }
+                }
             }
         }
         if (!ok) return {};

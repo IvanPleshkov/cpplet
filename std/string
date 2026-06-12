@@ -448,16 +448,9 @@ public:
     constexpr const CharT& back() const { return _data[_size - 1]; }
     constexpr CharT& back() { return _data[_size - 1]; }
 
-    // Picker can't disambiguate among `+=(const basic_string&)` /
-    // `+=(const CharT*)` / `+=(CharT)` / `+=(initializer_list<CharT>)`
-    // even with disjoint param types — call sites get routed to the
-    // basic_string overload regardless of arg type, and the conversion
-    // path corrupts. Until the picker grows char-vs-pointer-vs-class
-    // disambiguation for member operators with implicit conversions,
-    // keep the most-frequently-used `(const basic_string&)` overload
-    // and route the others through named `append`/`push_back`. New CB
-    // filed for the picker gap.
     constexpr basic_string& operator+=(const basic_string& s) { return append(s); }
+    constexpr basic_string& operator+=(const CharT* s) { return append(s); }
+    constexpr basic_string& operator+=(CharT c) { push_back(c); return *this; }
 
     // append overloads. The InputIt+InputIt template form and the
     // initializer_list form are dropped — picker treats them as

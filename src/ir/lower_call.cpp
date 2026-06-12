@@ -1794,6 +1794,37 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         IrNodePtr obj_ir = lower_expr(obj_ast);
         if (!obj_ir) return placeholder(n, "member-call obj didn't lower");
         if (callee.punct_id == PunctuatorId::Arrow) {
+            // [expr.ref]/2: when `obj->m()` has class-typed `obj` with
+            // a user-defined `operator->`, rewrite as
+            // `(obj.operator->())->m()` and recurse until the result
+            // is a pointer / reference. Mirrors the same chase in
+            // `lower_member_access` (CB-123) — both arrow shapes
+            // (`.->field` and `.->method()`) need the chase or the
+            // call path bottoms out with "member-call on non-class
+            // type" once an iterator's `operator->` returns the
+            // raw pointee. CB-227.
+            while (obj_ir && obj_ir->type) {
+                TypePtr t = obj_ir->type;
+                if (t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+                if (t->kind != TypeKind::Struct || !t->class_def) break;
+                Class* arrow_cls = t->class_def;
+                bool arrow_ambig = false;
+                Function* op_arrow = find_method(arrow_cls, "operator->",
+                                                  arrow_ambig,
+                                                  /*receiver_is_const=*/true, 0);
+                if (!op_arrow || arrow_ambig) break;
+                obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
+                auto this_addr = make_node(IrKind::UnaryOp, n);
+                this_addr->un_op = UnOp::AddrOf;
+                this_addr->type = module_->types.pointer_to(
+                    module_->types.struct_of(arrow_cls));
+                this_addr->children.push_back(std::move(obj_ir));
+                auto call = make_node(IrKind::Call, n);
+                call->callee = op_arrow;
+                call->type = op_arrow->return_type;
+                call->children.push_back(std::move(this_addr));
+                obj_ir = std::move(call);
+            }
             auto deref = make_node(IrKind::UnaryOp, callee);
             deref->un_op = UnOp::Deref;
             if (obj_ir->type

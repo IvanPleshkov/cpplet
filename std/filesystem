@@ -118,18 +118,15 @@ public:
     // template<class Source> path& assign(const Source&) { throw 0; }
     // template<class InputIt> path& assign(InputIt, InputIt) { throw 0; }
 
-    // operator/= : standard signature `(const path&)`. Two body
-    // workarounds in here, cited inline:
-    //   * `'/'` literal rather than `preferred_separator` —
-    //     accessing the static constexpr member from inside other
-    //     methods of `path` Placeholders. See **CB-231**.
-    //   * `s_.push_back('/')` rather than `s_ += '/'` — the
-    //     `string::operator+=(char)` overload mis-lowers on
-    //     heap-backed strings. See **CB-225**.
+    // operator/= : standard signature `(const path&)`. The body
+    // spells the path separator inline as `'/'` rather than as
+    // `preferred_separator` because accessing the `static
+    // constexpr` member from inside other methods of `path`
+    // Placeholders. See **CB-231**.
     path& operator/=(const path& rhs) {
         if (rhs.s_.empty()) return *this;
         if (rhs.s_[0] == '/') { s_ = rhs.s_; return *this; }
-        if (!s_.empty() && s_.back() != '/') s_.push_back('/');
+        if (!s_.empty() && s_.back() != '/') s_ += '/';
         s_ += rhs.s_;
         return *this;
     }
@@ -291,7 +288,7 @@ public:
         out.s_ = lhs.s_;
         if (rhs.s_.empty()) return out;
         if (rhs.s_[0] == '/') { out.s_ = rhs.s_; return out; }
-        if (!out.s_.empty() && out.s_.back() != '/') out.s_.push_back('/');
+        if (!out.s_.empty() && out.s_.back() != '/') out.s_ += '/';
         out.s_ += rhs.s_;
         return out;
     }

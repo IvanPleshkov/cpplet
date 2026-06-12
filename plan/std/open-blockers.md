@@ -146,31 +146,28 @@ the `__cpplet_fs_file_*` intrinsics.
 
 ---
 
-**CB-225** *(`std::string::operator+=(char)` crashes
+~~**CB-225**~~ *(`std::string::operator+=(char)` crashes
 "FieldAccess parent is not a struct value" once the source
 string crosses the SBO boundary into heap storage)*. Filed
-2026-06-11. Surfaced implementing conformant
-`std/filesystem::path::operator+=(value_type)` and its
-internal `s_ += '/'` separator append. SBO-resident strings
-take the in-place mutation path and don't trip; everything
-≥ ~22 chars (heap-allocated) does. `push_back(c)` works as
-an equivalent — but the path's `+=` operator is the spec
-shape, so std bodies stay broken until this lifts.
-
-```cpp
-#include <string>
-int main() {
-    std::string s("/tmp/abcdefghijklm");   // 18 chars — heap
-    s += '/';                              // crashes
-    return 0;
-}
-// cps-interp: FieldAccess parent is not a struct value
-```
-
-std status: `std/filesystem`'s `path::operator+=(value_type)`
-keeps the standard signature. Callers inside the header that
-need the same effect already route through `s_.push_back(c)`
-explicitly with a CB-225 reference comment.
+and resolved 2026-06-11 in
+[`std/string`](../../std/string). Misdiagnosed at filing time
+as a heap-vs-SBO interpreter bug; the actual root cause was
+**std-side**: the `basic_string` header had only the
+`(const basic_string&)` overload of `operator+=` exposed (the
+`(const CharT*)` / `(CharT)` overloads had been
+intentionally dropped earlier on suspicion of a picker gap).
+With no `+=(CharT)` overload available the picker accepted
+`s += '/'` against the basic_string overload by materialising
+`'/'` as `IntConst 47` and addressing it — `&47` then reached
+`append`'s body where the FieldAccess on `s._data` blew up
+because the materialised int isn't a struct. Re-introduced
+both the `(const CharT*)` and `(CharT)` overloads; the picker
+now correctly disambiguates among the three at every call
+site we exercise. Unblocked +2 std goldens that the dropped
+overloads had been masking. Goldens: `tests/std/string/*`
+(existing), plus the path test in
+[`tests/std/filesystem/path_basics.in`](../../tests/std/filesystem/path_basics.in)
+that already exercises `path += value_type` via `operator/=`.
 
 ---
 
@@ -209,32 +206,35 @@ default-construct + `=` instead of returning a mutated copy of
 
 ---
 
-**CB-227** *(`it->method()` chained member-access through a
+~~**CB-227**~~ *(`it->method()` chained member-access through a
 user-defined iterator lowers to `Placeholder "member-call on
-non-class type"`)*. Filed 2026-06-11. The arrow-then-call
-pattern is the canonical iterator shape (`it->path()`,
-`it->second`, etc.); without it, every iterator-using std
-algorithm needs a temp ref.
-
-```cpp
-struct E { int v_;  int v() const { return v_; } };
-struct I {
-    E e_;
-    I() : e_{42} {}
-    const E* operator->() const { return &e_; }
-};
-int main() {
-    I i;
-    return i->v();    // expected 42
-}
-// cps-interp: expression kind not yet supported: Placeholder
-```
-
-`(*i).v()` works for the same shape, so the gap is specifically
-the `->` → method-call lowering of a user-defined `operator->`.
-std status: `tests/std/filesystem/iteration.in` uses explicit
-ref temps (`const directory_entry& e = *it;`) and cites this
-CB. Standard iterator surface stays in place.
+non-class type"`)*. Filed and resolved 2026-06-11 in
+[`src/ir/lower_call.cpp`](../../src/ir/lower_call.cpp). The
+arrow-form member-CALL path raw-Deref'd the receiver instead of
+chasing `operator->` recursively until the result was a
+pointer / reference. The matching arrow-form member-FIELD path
+in `lower_member_access` (CB-123) already had the chase; the
+fix lifts the same loop into the member-call branch — when the
+receiver is class-typed with a `operator->`, materialize it,
+build `(this&).operator->()`, and recurse. Standard
+`[expr.ref]/2` semantics. Surfaced as a follow-on: the
+`I() : e_{42} {}` ctor in the repro had a brace-init mem-init
+that the parser didn't fold — extended
+[`init-list`](../../src/parser/rules/init_list.cpp) to fire on
+the ctor-head shape (`ParenGroup : Name { ... }`) and
+[`mem-init-list`](../../src/parser/rules/mem_init_list.cpp) to
+accept `InitList` as a slot-args wrapper. Tests:
+[`tests/std/filesystem/iteration.in`](../../tests/std/filesystem/iteration.in)
+keeps its explicit ref-temp shape (not required any more but
+left for documentation of the pre-fix idiom); the canonical
+`it->path()` form now works directly. Aggregate-init for
+class-typed fields whose ctor's mem-init uses brace-init is
+still a separate IR-side gap — the brace-init case parses and
+forms a MemInit, but `lower_bodies`' field-init pass doesn't
+emit aggregate-init when `field_cls` has no matching ctor.
+Tracked separately if it surfaces in std code; the ctor in the
+canonical CB-227 repro stays working via either paren-init or
+body assignment.
 
 ---
 

@@ -88,9 +88,13 @@ public:
         struct InitSlot { std::size_t name, args; };
         std::vector<InitSlot> slots;
         std::size_t j = index_alive_offset(p, i, 1);
+        // `: e_(42)` / `: e_{42}` shapes both fold here. Brace-init
+        // (`e_{42}`) arrives as `InitList` once `init-list`'s ctor-
+        // mem-init clause runs.
         auto is_args_wrapper = [](const Node* n) {
             return n && (n->kind == NodeKind::ParenGroup
-                         || n->kind == NodeKind::ParenExpr);
+                         || n->kind == NodeKind::ParenExpr
+                         || n->kind == NodeKind::InitList);
         };
         // Init slot name can be any of:
         //   * NameRef                — `m_(args)` or `B(args)` for
@@ -127,6 +131,7 @@ public:
         for (const InitSlot& s : slots) {
             const Node& wrap = *p.children[s.args];
             if (wrap.kind == NodeKind::ParenExpr) continue;
+            if (wrap.kind == NodeKind::InitList) continue;
             if (wrap.children.empty()) continue;
             if (wrap.children.size() == 1
                 && wrap.children[0]->kind == NodeKind::ArgList) continue;
@@ -149,6 +154,12 @@ public:
             auto args_list = fresh(NodeKind::ArgList, wrap, wrap);
             if (wrap.kind == NodeKind::ParenExpr) {
                 args_list->children.push_back(std::move(wrap.children[0]));
+            } else if (wrap.kind == NodeKind::InitList) {
+                // Brace-init: each direct child is an Expr (commas
+                // were consumed during the InitList fold).
+                for (auto& a : wrap.children) {
+                    args_list->children.push_back(std::move(a));
+                }
             } else if (wrap.children.size() == 1
                        && wrap.children[0]->kind == NodeKind::ArgList) {
                 for (auto& a : wrap.children[0]->children) {
