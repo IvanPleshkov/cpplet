@@ -25,11 +25,11 @@ resolve.
 unresolved" on shared `std::get<I>` instances across multiple
 `template for` blocks over the same tuple-like type — filed
 2026-06-09; address-value-dependent, ASan-clean, distinct from
-the CB-212 UAF). Plus **CB-216, CB-219..CB-222, CB-225** (filed
+the CB-212 UAF). Plus **CB-216, CB-219..CB-222, CB-236** (filed
 from the `std::tuple` / variadic effort): type_identity_t comparison
 dispatch, dependent-typedef pack expansion, fold expressions,
 pack-into-recursive-member ctor / reference element storage,
-`tuple_element`/`tuple_size` member reads, and (CB-225) a
+`tuple_element`/`tuple_size` member reads, and (CB-236) a
 member-value as an explicit NTTP arg to a pack-deducing function
 template.
 
@@ -58,7 +58,7 @@ class-member parser bug AND the pack-in-constexpr-member-value fold
 (`fold_variable_templates.cpp` now carries `spec_match.
 spec_pack_mapping`); `sizeof...(T)` / recursive `index_of` member
 values fold. `std::get<T>`'s `index_of` helper now works; get<T>
-itself stays stubbed on CB-225. tuple `<=>`, `get<T>`, `tie`, and
+itself stays stubbed on CB-236. tuple `<=>`, `get<T>`, `tie`, and
 heterogeneous / empty-tuple `==` remain stubbed.
 
 CB-214 steps 1,
@@ -461,7 +461,7 @@ resolved 2026-06-11**. Was reduced to two distinct bugs:
    [`tests/unit/tree_interp/pack_in_constexpr_member_value.in`](../../tests/unit/tree_interp/pack_in_constexpr_member_value.in).
 
 `index_of` for `std::get<T>` now computes correctly, but get<T> is
-still stubbed by a SEPARATE blocker (filed as **CB-225**): forwarding
+still stubbed by a SEPARATE blocker (filed as **CB-236**): forwarding
 the computed index as `get<index_of<…>::value>(t)` — a member-value
 passed as an EXPLICIT non-type template argument to a function
 template that ALSO deduces a pack from its call argument — does not
@@ -469,7 +469,7 @@ resolve.
 
 ---
 
-**CB-225** *(member-value as an explicit NTTP arg to a function
+**CB-236** *(member-value as an explicit NTTP arg to a function
 template that also deduces a pack)*. Filed 2026-06-11. Surfaced
 finishing `std::get<T>` (`get<index_of<T,0,Types...>::value>(t)`).
 
