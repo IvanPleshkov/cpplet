@@ -7,10 +7,10 @@
 // Notes for the reader on test-side workarounds (not Phase-3 specific):
 //   * the iteration loop uses explicit reference temporaries
 //     (`const directory_entry& e = *it; const path& p = e.path();`)
-//     instead of `it->path()` / `(*it).path()` because chained
-//     member-access through an iterator currently lowers to a
-//     "member-call on non-class type" Placeholder. Filed alongside
-//     the broader path/string ergonomics CB-LATERs in the header.
+//     instead of `it->path()` / `(*it).path()` because `it->method()`
+//     lowers to a "member-call on non-class type" Placeholder — see
+//     **CB-227** in plan/std/open-blockers.md. Drop the workaround
+//     when CB-227 closes.
 
 #include <filesystem>
 

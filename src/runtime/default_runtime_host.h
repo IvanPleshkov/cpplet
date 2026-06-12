@@ -38,4 +38,13 @@ public:
                               char* buf, std::int64_t cap) override;
     std::int64_t fs_absolute(std::string_view path,
                              char* buf, std::int64_t cap) override;
+
+    void*        file_open(std::string_view path, int mode) override;
+    void         file_close(void* handle) override;
+    std::int64_t file_read(void* handle, char* buf, std::int64_t cap) override;
+    std::int64_t file_write(void* handle, const char* buf, std::int64_t len) override;
+    std::int64_t file_seek(void* handle, std::int64_t offset, int whence) override;
+    std::int64_t file_tell(void* handle) override;
+    int          file_eof(void* handle) override;
+    void         file_flush(void* handle) override;
 };

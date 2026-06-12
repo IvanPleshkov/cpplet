@@ -89,6 +89,250 @@ CB-213 entry below +
 The `conditional_t<true, T, F>` reduction was a sibling of
 CB-206 and is fixed too — see the CB-206 note below.
 
+**CB-235** *(member-field access in the body of a derived class's
+constructor crashes "FieldAccess parent is not a struct value"
+when the derived class inherits from `basic_ostream` /
+`basic_istream` — i.e. any class with a virtual base of
+`basic_ios`)*. Filed 2026-06-11. Default-constructed instances
+work; the crash needs a non-default ctor body that touches a
+field.
+
+```cpp
+#include <ostream>
+struct M { int x_; };
+template<class T>
+class C : public std::basic_ostream<T, std::char_traits<T>> {
+public:
+    C(int v) : std::basic_ostream<T, std::char_traits<T>>(nullptr) {
+        m_.x_ = v;    // crashes
+    }
+private:
+    M m_;
+};
+int main() {
+    C<char> c(42);
+    return 0;
+}
+// cps-interp: FieldAccess parent is not a struct value
+```
+
+Default-only ctors of the same shape work, as do non-`basic_ostream`
+bases. The breakage is specific to the virtual-base layout `<ios>`
+sets up for the streaming hierarchy — see the `__ostream` note at
+the top of `std/iostream` for why cpplet ships a non-conformant
+`__ostream` struct to make `cout` work at all.
+
+std status: `std/fstream`'s `basic_filebuf` / `basic_ifstream` /
+`basic_ofstream` / `basic_fstream` declarations keep the standard
+signatures and inheritance; bodies that need to touch member
+fields after construction (`open(path)` ctor, `read`/`write`
+methods) stay `throw 0;` until CB-235 lifts. Test goldens for
+Phase 4 file I/O can't be added until then; the runtime
+intrinsics + RuntimeHost wiring are in place so the C++ side
+will switch on without further changes once the compiler-side
+fix lands.
+
+---
+
+**CB-225** *(`std::string::operator+=(char)` crashes
+"FieldAccess parent is not a struct value" once the source
+string crosses the SBO boundary into heap storage)*. Filed
+2026-06-11. Surfaced implementing conformant
+`std/filesystem::path::operator+=(value_type)` and its
+internal `s_ += '/'` separator append. SBO-resident strings
+take the in-place mutation path and don't trip; everything
+≥ ~22 chars (heap-allocated) does. `push_back(c)` works as
+an equivalent — but the path's `+=` operator is the spec
+shape, so std bodies stay broken until this lifts.
+
+```cpp
+#include <string>
+int main() {
+    std::string s("/tmp/abcdefghijklm");   // 18 chars — heap
+    s += '/';                              // crashes
+    return 0;
+}
+// cps-interp: FieldAccess parent is not a struct value
+```
+
+std status: `std/filesystem`'s `path::operator+=(value_type)`
+keeps the standard signature. Callers inside the header that
+need the same effect already route through `s_.push_back(c)`
+explicitly with a CB-225 reference comment.
+
+---
+
+**CB-226** *(by-value return of a struct whose only field is a
+`std::string` aliases the caller's prior result's heap buffer
+once the SBO boundary is crossed)*. Filed 2026-06-11. Two
+consecutive calls each return their own struct by value; if
+the contained string is heap-allocated, both result variables
+end up sharing one `_data` pointer — mutating the second
+silently overwrites the first.
+
+```cpp
+#include <string>
+struct W { std::string s; };
+W join(W lhs, char tag) {           // by-value param
+    lhs.s.push_back(tag);
+    return lhs;
+}
+int main() {
+    W base; base.s = "/tmp/abcdefghijklm";
+    W a = join(base, 'A');         // expected: "/tmp/abcdefghijklm" + 'A'
+    W b = join(base, 'B');         // expected: same prefix + 'B'
+    return (a.s == b.s) ? 99 : 0;  // observes 99 — `a.s` was overwritten with `b.s`
+}
+// exit=99 (a and b share heap buffer)
+```
+
+Doesn't reproduce on SBO-sized strings or on raw `std::string`
+(no wrapping struct). Likely lives in the return-by-value /
+move-on-return path interaction with `std::string`'s heap
+buffer ownership. std status: `std/filesystem`'s
+`friend operator/` keeps the standard `(const path&, const path&)`
+shape but assembles the joined path in a fresh local via
+default-construct + `=` instead of returning a mutated copy of
+`lhs` — workaround inside the body, signature unchanged.
+
+---
+
+**CB-227** *(`it->method()` chained member-access through a
+user-defined iterator lowers to `Placeholder "member-call on
+non-class type"`)*. Filed 2026-06-11. The arrow-then-call
+pattern is the canonical iterator shape (`it->path()`,
+`it->second`, etc.); without it, every iterator-using std
+algorithm needs a temp ref.
+
+```cpp
+struct E { int v_;  int v() const { return v_; } };
+struct I {
+    E e_;
+    I() : e_{42} {}
+    const E* operator->() const { return &e_; }
+};
+int main() {
+    I i;
+    return i->v();    // expected 42
+}
+// cps-interp: expression kind not yet supported: Placeholder
+```
+
+`(*i).v()` works for the same shape, so the gap is specifically
+the `->` → method-call lowering of a user-defined `operator->`.
+std status: `tests/std/filesystem/iteration.in` uses explicit
+ref temps (`const directory_entry& e = *it;`) and cites this
+CB. Standard iterator surface stays in place.
+
+---
+
+**CB-229** *(`operator=(const T&) = default` on a class whose
+only field is a `std::string` surfaces as "function
+'operator=' has no body" at runtime)*. Filed 2026-06-11.
+The synthesised body never gets emitted; the call lands on a
+bodyless Function.
+
+```cpp
+#include <string>
+struct E {
+    std::string s;
+    E() = default;
+    E(const E&) = default;
+    E& operator=(const E&) = default;
+};
+int main() {
+    E a; a.s = "hello";
+    E b; b = a;            // crashes
+    return (int)b.s.size();
+}
+// cps-interp: function 'operator=' has no body
+```
+
+Likely the synth-defaulted-op pass doesn't fire for class-with-
+string-only-field shapes. Writing the body out by hand
+(`{ if (this != &other) s = other.s; return *this; }`) works.
+std status: `std/filesystem`'s `path::operator=` and
+`directory_entry::operator=` keep the standard signature and
+spell the body explicitly with a CB-229 reference; the
+`= default` shape is preserved as a commented-out marker.
+
+---
+
+**CB-230** *(static method called from a non-static member
+function receives the caller's `this` as an extra leading
+argument)*. Filed 2026-06-11. The IR for `add(2, 3)` from
+inside `S::call() const` lowers to `(Call add this 2 3)` —
+three args to a two-arg function — and the static body reads
+stack slots that aren't where it expects them.
+
+```cpp
+struct S {
+    static int add(int a, int b) { return a + b; }
+    int call() const { return add(2, 3); }
+};
+int main() {
+    S s;
+    return s.call() == 5 ? 0 : 99;   // observes 99
+}
+// exit=99 (qualified `S::add(2,3)` doesn't fix it either)
+```
+
+std status: `std/filesystem`'s `path::_path_rfind` reverse-
+search helper would naturally be a `static` member but lives
+at namespace scope until this lifts; CB-230 cited in the
+header comment.
+
+---
+
+**CB-231** *(reading a `static constexpr` member from inside
+the SAME class's other member functions fails:
+`Placeholder "unsupported expression kind"` — for both the
+unqualified shape `c == sep` and the qualified `c == S::sep`)*.
+Filed 2026-06-11.
+
+```cpp
+struct S {
+    static constexpr char sep = '/';
+    bool test(char c) const { return c == sep; }       // Placeholder
+    // bool test(char c) const { return c == S::sep; } // Placeholder
+};
+int main() {
+    S s;
+    return s.test('/') ? 0 : 99;
+}
+// cps-interp: expression kind not yet supported: Placeholder
+```
+
+Read from non-member code (`return S::sep == '/';`) works,
+so the gap is the in-class member-function lookup path. std
+status: `std/filesystem::path` spells the path separator
+inline as `'/'` inside its own methods and exposes the proper
+`static constexpr value_type preferred_separator` to
+external callers; CB-231 cited inline.
+
+---
+
+**CB-232** *(post-decrement in a `for`-loop condition
+`i-- > 0` lowers to `Placeholder "unsupported expression
+kind"`)*. Filed 2026-06-11.
+
+```cpp
+int main() {
+    int count = 0;
+    for (int i = 5; i-- > 0; ) ++count;
+    return count == 5 ? 0 : 99;
+}
+// cps-interp: expression kind not yet supported: Placeholder
+```
+
+Reverse-iteration is the canonical `[start, end)` walk in the
+`size_t`-indexed direction (so the loop body always sees the
+valid index — pre-decrement would underflow). std status:
+`std/filesystem`'s `_path_rfind` uses a `while` loop with
+explicit `--i` instead and cites CB-232.
+
+---
+
 **CB-216** *(comparison operator with a `type_identity_t<T>`
 parameter is not dispatched)*. Filed 2026-06-10. Surfaced
 implementing conformant `std/string_view` comparisons

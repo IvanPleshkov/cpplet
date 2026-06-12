@@ -196,3 +196,108 @@ std::int64_t DefaultRuntimeHost::fs_absolute(std::string_view path,
     if (ec) return -1;
     return copy_out(p.string(), buf, cap);
 }
+
+// File I/O. The host implementation uses `std::FILE*` rather than
+// `std::fstream` because the streaming layer's text/binary mode and
+// translation logic isn't observable through our intrinsics (which
+// pass raw byte buffers).
+namespace {
+// Mirror `std/ios`'s `ios_base::openmode` bit values verbatim.
+constexpr int kModeApp    = 0x01;
+constexpr int kModeAte    = 0x02;
+constexpr int kModeBinary = 0x04;
+constexpr int kModeIn     = 0x08;
+constexpr int kModeOut    = 0x10;
+constexpr int kModeTrunc  = 0x20;
+
+// Map `ios_base::openmode` bits to a `fopen` mode string.
+// [tab:filebuf.modes] from the standard.
+const char* fopen_mode(int mode) {
+    const bool in    = (mode & kModeIn) != 0;
+    const bool out   = (mode & kModeOut) != 0;
+    const bool app   = (mode & kModeApp) != 0;
+    const bool trunc = (mode & kModeTrunc) != 0;
+    const bool bin   = (mode & kModeBinary) != 0;
+    // Spec: app implies out; trunc implies out.
+    if (app) {
+        if (in)         return bin ? "a+b" : "a+";
+        return bin ? "ab" : "a";
+    }
+    if (in && out) {
+        if (trunc) return bin ? "w+b" : "w+";
+        return bin ? "r+b" : "r+";
+    }
+    if (out) {
+        // Bare out always truncates (matches [filebuf.members]).
+        return bin ? "wb" : "w";
+    }
+    if (in) {
+        return bin ? "rb" : "r";
+    }
+    return nullptr;  // neither in nor out — invalid
+}
+}  // namespace
+
+void* DefaultRuntimeHost::file_open(std::string_view path, int mode) {
+    const char* m = fopen_mode(mode);
+    if (!m) return nullptr;
+    std::string p(path);
+    std::FILE* fp = std::fopen(p.c_str(), m);
+    if (!fp) return nullptr;
+    if (mode & kModeAte) {
+        if (std::fseek(fp, 0, SEEK_END) != 0) {
+            std::fclose(fp);
+            return nullptr;
+        }
+    }
+    return static_cast<void*>(fp);
+}
+
+void DefaultRuntimeHost::file_close(void* handle) {
+    if (handle) std::fclose(static_cast<std::FILE*>(handle));
+}
+
+std::int64_t DefaultRuntimeHost::file_read(void* handle,
+                                            char* buf, std::int64_t cap) {
+    if (!handle || !buf || cap <= 0) return -1;
+    auto* fp = static_cast<std::FILE*>(handle);
+    std::size_t n = std::fread(buf, 1, static_cast<std::size_t>(cap), fp);
+    if (n == 0 && std::ferror(fp)) return -1;
+    return static_cast<std::int64_t>(n);
+}
+
+std::int64_t DefaultRuntimeHost::file_write(void* handle,
+                                             const char* buf,
+                                             std::int64_t len) {
+    if (!handle || !buf || len < 0) return -1;
+    auto* fp = static_cast<std::FILE*>(handle);
+    std::size_t n = std::fwrite(buf, 1, static_cast<std::size_t>(len), fp);
+    if (n != static_cast<std::size_t>(len)) return -1;
+    return static_cast<std::int64_t>(n);
+}
+
+std::int64_t DefaultRuntimeHost::file_seek(void* handle,
+                                            std::int64_t offset, int whence) {
+    if (!handle) return -1;
+    auto* fp = static_cast<std::FILE*>(handle);
+    int w = (whence == 1) ? SEEK_CUR
+          : (whence == 2) ? SEEK_END
+                          : SEEK_SET;
+    if (std::fseek(fp, static_cast<long>(offset), w) != 0) return -1;
+    return static_cast<std::int64_t>(std::ftell(fp));
+}
+
+std::int64_t DefaultRuntimeHost::file_tell(void* handle) {
+    if (!handle) return -1;
+    auto* fp = static_cast<std::FILE*>(handle);
+    return static_cast<std::int64_t>(std::ftell(fp));
+}
+
+int DefaultRuntimeHost::file_eof(void* handle) {
+    if (!handle) return 1;
+    return std::feof(static_cast<std::FILE*>(handle)) ? 1 : 0;
+}
+
+void DefaultRuntimeHost::file_flush(void* handle) {
+    if (handle) std::fflush(static_cast<std::FILE*>(handle));
+}

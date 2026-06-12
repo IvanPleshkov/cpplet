@@ -111,4 +111,37 @@ public:
                                       char* buf, std::int64_t cap) = 0;
     virtual std::int64_t fs_absolute(std::string_view path,
                                      char* buf, std::int64_t cap) = 0;
+
+    // -----------------------------------------------------------------
+    // File I/O. Backs `<fstream>` (`basic_ifstream` / `basic_ofstream`
+    // / `basic_fstream`). Mode flag values mirror `std/ios`'s
+    // `ios_base::openmode` so user code's `ios::in | ios::out` reaches
+    // the host as the raw bitmask:
+    //   0x01 = app
+    //   0x02 = ate
+    //   0x04 = binary
+    //   0x08 = in
+    //   0x10 = out
+    //   0x20 = trunc
+    // Returns a `void*` handle (non-null on success). Same round-trip
+    // through `long`/`int64` as the dir iteration intrinsics.
+    // -----------------------------------------------------------------
+    virtual void* file_open(std::string_view path, int mode) = 0;
+    virtual void  file_close(void* handle) = 0;
+    // Read up to `cap` bytes into `buf`. Returns bytes read (0 = EOF,
+    // -1 = error).
+    virtual std::int64_t file_read(void* handle,
+                                   char* buf, std::int64_t cap) = 0;
+    // Write `len` bytes from `buf`. Returns bytes written, -1 = error.
+    virtual std::int64_t file_write(void* handle,
+                                    const char* buf, std::int64_t len) = 0;
+    // Seek. `whence`: 0=begin, 1=current, 2=end. Returns new
+    // absolute position or -1 on error.
+    virtual std::int64_t file_seek(void* handle,
+                                   std::int64_t offset, int whence) = 0;
+    virtual std::int64_t file_tell(void* handle) = 0;
+    // 1 if at EOF, 0 otherwise. (`good`/`fail`/`bad` are implementable
+    // on top of `file_read`'s return value, so we don't expose them.)
+    virtual int file_eof(void* handle) = 0;
+    virtual void file_flush(void* handle) = 0;
 };

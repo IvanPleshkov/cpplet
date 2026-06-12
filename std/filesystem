@@ -58,16 +58,16 @@ extern "C" void __cpplet_fs_dir_close(long handle);
 
 namespace std::filesystem {
 
-// Reverse-search helper for the `path` slicing accessors. Lives at
-// namespace scope (not as a `static` inside `path`) because
-// `static` methods called from non-static methods are currently
-// miscompiled — the interpreter forwards `this` as an extra leading
-// argument.
+// Reverse-search helper for the `path` slicing accessors. Would
+// naturally live as a `static` member of `path`, but a `static`
+// method called from a non-static member receives the caller's
+// `this` as an extra leading arg — see **CB-230**. Namespace
+// scope sidesteps that until CB-230 lifts.
 inline size_t _path_rfind(const std::string& s, char ch) {
     size_t n = s.size();
     if (n == 0) return std::string::npos;
-    // Walk n-1 → 0 without post-decrement in the loop condition
-    // (currently surfaces as "unsupported expression kind" Placeholder).
+    // Walk n-1 → 0 without post-decrement in the loop condition —
+    // see **CB-232** (`i-- > 0` in `for`-cond lowers to Placeholder).
     size_t i = n;
     while (i > 0) {
         --i;
@@ -80,12 +80,7 @@ inline size_t _path_rfind(const std::string& s, char ch) {
 class path {
 public:
     using value_type = char;
-    // CB-LATER: standard spelling is
-    //   `using string_type = basic_string<value_type>;`
-    // The aliased lookup confuses the resolver — `back` / `empty`
-    // surface as "ambiguous" placeholders on the aliased type.
-    // Spell `std::string` directly until that lookup path is fixed.
-    using string_type = std::string;
+    using string_type = basic_string<value_type>;
     static constexpr value_type preferred_separator = '/';
 
     enum format { native_format, generic_format, auto_format };
@@ -123,22 +118,22 @@ public:
     // template<class Source> path& assign(const Source&) { throw 0; }
     // template<class InputIt> path& assign(InputIt, InputIt) { throw 0; }
 
-    // operator/= : pass rhs by VALUE (reference params mis-lower to
-    // "FieldAccess parent is not a struct value" when we touch
-    // `rhs.s_`) and use `push_back('/')` (the `s_ += '/'` overload
-    // mis-routes through `string::operator+=(char)`).
-    path& operator/=(path rhs) {
+    // operator/= : standard signature `(const path&)`. Two body
+    // workarounds in here, cited inline:
+    //   * `'/'` literal rather than `preferred_separator` —
+    //     accessing the static constexpr member from inside other
+    //     methods of `path` Placeholders. See **CB-231**.
+    //   * `s_.push_back('/')` rather than `s_ += '/'` — the
+    //     `string::operator+=(char)` overload mis-lowers on
+    //     heap-backed strings. See **CB-225**.
+    path& operator/=(const path& rhs) {
         if (rhs.s_.empty()) return *this;
         if (rhs.s_[0] == '/') { s_ = rhs.s_; return *this; }
         if (!s_.empty() && s_.back() != '/') s_.push_back('/');
         s_ += rhs.s_;
         return *this;
     }
-    // CB-LATER: const-ref variant retained as a comment so the
-    // standard signature stays discoverable. Re-enable once the
-    // reference-param FieldAccess lowering is fixed.
-    // path& operator/=(const path&) { throw 0; }
-    // template<class Source> path& operator/=(const Source&) { throw 0; }
+    // template<class Source> path& operator/=(const Source&) { throw 0; }   // CB-LATER
     // template<class Source> path& append(const Source&) { throw 0; }
     // template<class InputIt> path& append(InputIt, InputIt) { throw 0; }
 
@@ -163,12 +158,7 @@ public:
 
     const value_type* c_str() const noexcept { return s_.c_str(); }
     const string_type& native() const noexcept { return s_; }
-    // CB-LATER: `operator string_type() const` makes path-vs-string
-    // member lookup ambiguous (every `p.foo()` could route through
-    // the implicit conversion to `std::string::foo`). Disabled
-    // until the lookup path is fixed — callers can write
-    // `p.string()` explicitly.
-    // operator string_type() const { return s_; }
+    // operator string_type() const { return s_; }  // TEMP DISABLE
     // template<class CharT, class Traits = char_traits<CharT>, class Allocator = allocator<CharT>>
     // basic_string<CharT, Traits, Allocator> string(const Allocator& a = Allocator()) const { throw 0; }
     std::string string() const { return s_; }
@@ -291,18 +281,11 @@ public:
         return a.s_ < b.s_;
     }
     // friend strong_ordering operator<=>(const path&, const path&) noexcept { throw 0; }
-    // CB-LATER: friend operator/ as a CONST member mis-routes
-    // `path / path` through `BinaryOp Div` (integer division). The
-    // friend free-function form below pairs reliably.
-    //
-    // Implementation note: build the joined string in a LOCAL
-    // `std::string` rather than going through `lhs /= rhs` (which
-    // returns `lhs` by value). The by-value return path triggers an
-    // aliasing bug in the interpreter once the underlying string
-    // crosses the SBO boundary — two consecutive `a = base / "x"`,
-    // `b = base / "y"` ended up sharing `a._data` and `b._data`,
-    // so mutating one corrupted the other. Constructing a fresh
-    // path through default-construct + assign sidesteps that.
+    // operator/ : standard hidden friend with `(const path&, const
+    // path&)`. The natural body `lhs /= rhs` doesn't return through
+    // `path t = lhs; t /= rhs; return t;` because the return-by-
+    // value path aliases heap-backed strings — see **CB-226**.
+    // Assembling a fresh `out` from accessors keeps the spec sig.
     friend path operator/(const path& lhs, const path& rhs) {
         path out;
         out.s_ = lhs.s_;

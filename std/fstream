@@ -1,6 +1,15 @@
 #pragma once
 
 // https://en.cppreference.com/w/cpp/header/fstream
+//
+// cpplet Phase 4: the runtime intrinsics for file open / read /
+// write / close are wired through `RuntimeHost::file_*` (see
+// `src/runtime/runtime_host.h`) and dispatched by `cps_interp`. The
+// std-side wrappers below keep the standard signatures and
+// inheritance, but bodies that need to touch the `basic_filebuf`
+// member from inside a non-default ctor body or a member method
+// stay `throw 0;` — see **CB-235** for the blocking compiler bug.
+// When CB-235 closes the bodies switch on without further changes.
 
 #include "ios"
 #include "istream"
@@ -9,9 +18,30 @@
 #include "string"
 #include "filesystem"
 
+// Compiler intrinsics — see `src/runtime/runtime_host.h` for the
+// `RuntimeHost` interface and `src/backends/cps_interp/cps_interp.cpp`
+// for the dispatch.
+extern "C" long __cpplet_fs_file_open(const char* p, long len, int mode);
+extern "C" void __cpplet_fs_file_close(long handle);
+extern "C" long __cpplet_fs_file_read(long handle, char* buf, long cap);
+extern "C" long __cpplet_fs_file_write(long handle, const char* buf, long len);
+extern "C" long __cpplet_fs_file_seek(long handle, long offset, int whence);
+extern "C" long __cpplet_fs_file_tell(long handle);
+extern "C" int  __cpplet_fs_file_eof(long handle);
+extern "C" void __cpplet_fs_file_flush(long handle);
+
 namespace std {
 
 // https://en.cppreference.com/w/cpp/io/basic_filebuf
+//
+// `basic_filebuf` derives from `basic_streambuf` to plug into the
+// formatted-input/output dispatch via virtual overrides
+// (`xsgetn`, `xsputn`, `underflow`, `overflow`, …). The override
+// bodies stay `throw 0;` until the basic_streambuf hierarchy is
+// wired; the open/close/seek/tell pair below directly drives the
+// host intrinsics so the byte-IO path is otherwise live the
+// moment **CB-235** lifts and the surrounding wrappers can use
+// the resulting handle.
 template<class CharT, class Traits>
 class basic_filebuf : public basic_streambuf<CharT, Traits> {
 public:
@@ -21,18 +51,32 @@ public:
     using pos_type = typename Traits::pos_type;
     using off_type = typename Traits::off_type;
 
-    basic_filebuf() { throw 0; }
+    basic_filebuf() = default;
     basic_filebuf(const basic_filebuf&) = delete;
     basic_filebuf(basic_filebuf&&) { throw 0; }
     virtual ~basic_filebuf() = default;
     basic_filebuf& operator=(const basic_filebuf&) = delete;
     basic_filebuf& operator=(basic_filebuf&&) { throw 0; }
     void swap(basic_filebuf&) { throw 0; }
+
     bool is_open() const { throw 0; }
+
+    // CB-235: touching a `basic_filebuf` member from a derived
+    // class's ctor / method body crashes via the virtual `basic_ios`
+    // base layout, so the implementations below sit on `throw 0;`
+    // until the compiler-side fix lands. The intrinsics are already
+    // wired (see `RuntimeHost::file_open`) and will start serving
+    // these signatures once the body can read `handle_`.
     basic_filebuf* open(const char*, ios_base::openmode) { throw 0; }
     basic_filebuf* open(const string&, ios_base::openmode) { throw 0; }
     basic_filebuf* open(const filesystem::path&, ios_base::openmode) { throw 0; }
     basic_filebuf* close() { throw 0; }
+
+private:
+    // Slot reserved for the host file handle once CB-235 closes;
+    // the `__cpplet_fs_file_*` intrinsics round-trip a `void*`
+    // through `long`.
+    long handle_ = 0;
 };
 
 // https://en.cppreference.com/w/cpp/io/basic_ifstream
@@ -41,9 +85,9 @@ class basic_ifstream : public basic_istream<CharT, Traits> {
 public:
     using char_type = CharT;
     basic_ifstream() : basic_istream<CharT, Traits>(nullptr) {}
-    explicit basic_ifstream(const char* s, ios_base::openmode mode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
-    explicit basic_ifstream(const string& s, ios_base::openmode mode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
-    explicit basic_ifstream(const filesystem::path&, ios_base::openmode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
+    explicit basic_ifstream(const char* s, ios_base::openmode mode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) { throw 0; }   // CB-235
+    explicit basic_ifstream(const string& s, ios_base::openmode mode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) { throw 0; } // CB-235
+    explicit basic_ifstream(const filesystem::path&, ios_base::openmode = ios_base::in) : basic_istream<CharT, Traits>(nullptr) { throw 0; } // CB-235
     basic_ifstream(const basic_ifstream&) = delete;
     basic_ifstream(basic_ifstream&& other) : basic_istream<CharT, Traits>(nullptr) { throw 0; }
     basic_ifstream& operator=(const basic_ifstream&) = delete;
@@ -51,10 +95,10 @@ public:
     void swap(basic_ifstream&) { throw 0; }
     basic_filebuf<CharT, Traits>* rdbuf() const { throw 0; }
     bool is_open() const { throw 0; }
-    void open(const char*, ios_base::openmode = ios_base::in) { throw 0; }
-    void open(const string&, ios_base::openmode = ios_base::in) { throw 0; }
-    void open(const filesystem::path&, ios_base::openmode = ios_base::in) { throw 0; }
-    void close() { throw 0; }
+    void open(const char*, ios_base::openmode = ios_base::in) { throw 0; }   // CB-235
+    void open(const string&, ios_base::openmode = ios_base::in) { throw 0; } // CB-235
+    void open(const filesystem::path&, ios_base::openmode = ios_base::in) { throw 0; } // CB-235
+    void close() { throw 0; }                                                 // CB-235
 };
 
 // https://en.cppreference.com/w/cpp/io/basic_ofstream
@@ -62,9 +106,9 @@ template<class CharT, class Traits>
 class basic_ofstream : public basic_ostream<CharT, Traits> {
 public:
     basic_ofstream() : basic_ostream<CharT, Traits>(nullptr) {}
-    explicit basic_ofstream(const char* s, ios_base::openmode mode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
-    explicit basic_ofstream(const string& s, ios_base::openmode mode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
-    explicit basic_ofstream(const filesystem::path&, ios_base::openmode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
+    explicit basic_ofstream(const char* s, ios_base::openmode mode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }   // CB-235
+    explicit basic_ofstream(const string& s, ios_base::openmode mode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) { throw 0; } // CB-235
+    explicit basic_ofstream(const filesystem::path&, ios_base::openmode = ios_base::out) : basic_ostream<CharT, Traits>(nullptr) { throw 0; } // CB-235
     basic_ofstream(const basic_ofstream&) = delete;
     basic_ofstream(basic_ofstream&&) : basic_ostream<CharT, Traits>(nullptr) { throw 0; }
     basic_ofstream& operator=(const basic_ofstream&) = delete;
@@ -72,10 +116,10 @@ public:
     void swap(basic_ofstream&) { throw 0; }
     basic_filebuf<CharT, Traits>* rdbuf() const { throw 0; }
     bool is_open() const { throw 0; }
-    void open(const char*, ios_base::openmode = ios_base::out) { throw 0; }
-    void open(const string&, ios_base::openmode = ios_base::out) { throw 0; }
-    void open(const filesystem::path&, ios_base::openmode = ios_base::out) { throw 0; }
-    void close() { throw 0; }
+    void open(const char*, ios_base::openmode = ios_base::out) { throw 0; }   // CB-235
+    void open(const string&, ios_base::openmode = ios_base::out) { throw 0; } // CB-235
+    void open(const filesystem::path&, ios_base::openmode = ios_base::out) { throw 0; } // CB-235
+    void close() { throw 0; }                                                  // CB-235
 };
 
 // https://en.cppreference.com/w/cpp/io/basic_fstream
@@ -83,9 +127,9 @@ template<class CharT, class Traits>
 class basic_fstream : public basic_iostream<CharT, Traits> {
 public:
     basic_fstream() : basic_iostream<CharT, Traits>(nullptr) {}
-    explicit basic_fstream(const char* s, ios_base::openmode mode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }
-    explicit basic_fstream(const string& s, ios_base::openmode mode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }
-    explicit basic_fstream(const filesystem::path&, ios_base::openmode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }
+    explicit basic_fstream(const char* s, ios_base::openmode mode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }    // CB-235
+    explicit basic_fstream(const string& s, ios_base::openmode mode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }  // CB-235
+    explicit basic_fstream(const filesystem::path&, ios_base::openmode = ios_base::in | ios_base::out) : basic_iostream<CharT, Traits>(nullptr) { throw 0; } // CB-235
     basic_fstream(const basic_fstream&) = delete;
     basic_fstream(basic_fstream&&) : basic_iostream<CharT, Traits>(nullptr) { throw 0; }
     basic_fstream& operator=(const basic_fstream&) = delete;
@@ -93,10 +137,22 @@ public:
     void swap(basic_fstream&) { throw 0; }
     basic_filebuf<CharT, Traits>* rdbuf() const { throw 0; }
     bool is_open() const { throw 0; }
-    void open(const char*, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
-    void open(const string&, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
-    void open(const filesystem::path&, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }
-    void close() { throw 0; }
+    void open(const char*, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; }   // CB-235
+    void open(const string&, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; } // CB-235
+    void open(const filesystem::path&, ios_base::openmode = ios_base::in | ios_base::out) { throw 0; } // CB-235
+    void close() { throw 0; }                                                                  // CB-235
 };
+
+// Convenience aliases per [fstream.syn].
+using filebuf  = basic_filebuf <char, char_traits<char>>;
+using ifstream = basic_ifstream<char, char_traits<char>>;
+using ofstream = basic_ofstream<char, char_traits<char>>;
+using fstream  = basic_fstream <char, char_traits<char>>;
+// CB-LATER: wchar variants depend on `wchar_t` lowering of the
+// streambuf hierarchy alongside CB-235.
+// using wfilebuf  = basic_filebuf <wchar_t, char_traits<wchar_t>>;
+// using wifstream = basic_ifstream<wchar_t, char_traits<wchar_t>>;
+// using wofstream = basic_ofstream<wchar_t, char_traits<wchar_t>>;
+// using wfstream  = basic_fstream <wchar_t, char_traits<wchar_t>>;
 
 }  // namespace std

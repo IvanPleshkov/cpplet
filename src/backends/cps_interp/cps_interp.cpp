@@ -943,6 +943,65 @@ private:
             host->fs_dir_close(h);
             return true;
         }
+        // File I/O — `<fstream>` backing. Handles are `void*` from
+        // the host round-tripped through `long`/`int64_t`.
+        if (nm == "__cpplet_fs_file_open" && args.size() >= 3) {
+            void* h = host->file_open(read_str(args[0], args[1]),
+                                       static_cast<int>(to_int(args[2])));
+            out.payload = static_cast<std::int64_t>(
+                reinterpret_cast<std::uintptr_t>(h));
+            return true;
+        }
+        if (nm == "__cpplet_fs_file_close" && args.size() >= 1) {
+            void* h = reinterpret_cast<void*>(
+                static_cast<std::uintptr_t>(to_int(args[0])));
+            host->file_close(h);
+            return true;
+        }
+        if (nm == "__cpplet_fs_file_read" && args.size() >= 3) {
+            void* h = reinterpret_cast<void*>(
+                static_cast<std::uintptr_t>(to_int(args[0])));
+            std::int64_t cap = to_int(args[2]);
+            std::string buf(static_cast<std::size_t>(cap > 0 ? cap : 0), '\0');
+            std::int64_t got = host->file_read(h, buf.data(), cap);
+            if (got <= 0) { out.payload = got; return true; }
+            buf.resize(static_cast<std::size_t>(got < cap ? got : cap));
+            out.payload = write_str(buf, args[1], args[2]);
+            return true;
+        }
+        if (nm == "__cpplet_fs_file_write" && args.size() >= 3) {
+            void* h = reinterpret_cast<void*>(
+                static_cast<std::uintptr_t>(to_int(args[0])));
+            std::string buf = read_str(args[1], args[2]);
+            out.payload = host->file_write(h, buf.data(),
+                static_cast<std::int64_t>(buf.size()));
+            return true;
+        }
+        if (nm == "__cpplet_fs_file_seek" && args.size() >= 3) {
+            void* h = reinterpret_cast<void*>(
+                static_cast<std::uintptr_t>(to_int(args[0])));
+            out.payload = host->file_seek(h, to_int(args[1]),
+                                            static_cast<int>(to_int(args[2])));
+            return true;
+        }
+        if (nm == "__cpplet_fs_file_tell" && args.size() >= 1) {
+            void* h = reinterpret_cast<void*>(
+                static_cast<std::uintptr_t>(to_int(args[0])));
+            out.payload = host->file_tell(h);
+            return true;
+        }
+        if (nm == "__cpplet_fs_file_eof" && args.size() >= 1) {
+            void* h = reinterpret_cast<void*>(
+                static_cast<std::uintptr_t>(to_int(args[0])));
+            out.payload = static_cast<std::int64_t>(host->file_eof(h));
+            return true;
+        }
+        if (nm == "__cpplet_fs_file_flush" && args.size() >= 1) {
+            void* h = reinterpret_cast<void*>(
+                static_cast<std::uintptr_t>(to_int(args[0])));
+            host->file_flush(h);
+            return true;
+        }
         return false;
     }
 
