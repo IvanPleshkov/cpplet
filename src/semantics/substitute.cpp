@@ -371,6 +371,7 @@ NodePtr walk(const Node& subtree,
     out->is_pack = subtree.is_pack;
     out->is_destructor_name = subtree.is_destructor_name;
     out->is_rewritten_eq = subtree.is_rewritten_eq;
+    out->is_rewritten_spaceship = subtree.is_rewritten_spaceship;
     // Phase-1 binding for stable lookups — propagate `resolved_decl`
     // when the original binding is to a Type / Namespace / Concept /
     // TypeAlias / Enumerator declaration. Variables, functions, and

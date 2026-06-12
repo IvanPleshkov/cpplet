@@ -827,6 +827,13 @@ struct Node {
     // instantiations preserve the rewrite without re-running
     // resolve_operator on the substituted node.
     bool is_rewritten_eq = false;
+    // C++20 [over.match.oper]/3 rewritten relational candidate: `a < b`
+    // (and `>`, `<=`, `>=`) with no viable relational operator but a
+    // viable `operator<=>` resolves to that spaceship; the op's own
+    // `punct_id` keeps the original relational so the lowerer emits
+    // `(a <=> b) <punct_id> 0`. Travels through deep_copy / substitute
+    // like `is_rewritten_eq`.
+    bool is_rewritten_spaceship = false;
     // CB-201 (a): true when this Node is a TemplateArgList CHILD that the
     // instantiator appended as a default-arg fill (`vector<int>` →
     // `vector<int, allocator<int>>`'s newly-added `allocator<int>`). The

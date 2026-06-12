@@ -4401,8 +4401,54 @@ void resolve_operator(SymbolTable& st,
         return false;
     };
 
+    // C++20 [over.match.oper]/3 — rewritten relational candidate: a
+    // `<` / `>` / `<=` / `>=` with no viable relational operator but a
+    // viable `operator<=>` resolves to that spaceship; the IR lowerer
+    // emits `(a <=> b) <op> 0`. Mirrors `try_ne_rewrite`.
+    auto try_relational_rewrite = [&]() -> bool {
+        const PunctuatorId p = op_node.punct_id;
+        if (p != PunctuatorId::Less && p != PunctuatorId::Greater
+            && p != PunctuatorId::LessEqual
+            && p != PunctuatorId::GreaterEqual) return false;
+        if (args.size() != 2) return false;
+        if (!operand_is_class_typed(*args[0], st, scope)
+            && !operand_is_class_typed(*args[1], st, scope)) return false;
+        if (const Declaration* mem_cmp =
+                try_member_operator(st, args, scope, "operator<=>",
+                                      &registry, &diagnostics)) {
+            op_node.resolved_decl = mem_cmp;
+            op_node.is_rewritten_spaceship = true;
+            return true;
+        }
+        LookupRequest cmp_req;
+        cmp_req.path = {"operator<=>"};
+        cmp_req.from_scope = scope;
+        cmp_req.kind = LookupKind::Ordinary;
+        LookupResult cmp_res = lookup(st, cmp_req);
+        auto cmp_fns = filter_functions(cmp_res);
+        if (adl_allowed(cmp_res)) {
+            auto assoc = associated_entities(args, st, scope);
+            auto adl = adl_lookup_functions("operator<=>",
+                                             assoc.namespaces,
+                                             assoc.classes);
+            if (!adl.empty()) {
+                cmp_fns = dedupe_by_ast_node(cmp_fns, adl);
+                drop_forward_redeclarations(cmp_fns);
+            }
+        }
+        if (cmp_fns.empty()) return false;
+        PickResult cmp_pick = pick_best(cmp_fns, args, st, scope);
+        if (const Declaration* picked = materialise_pick(
+                cmp_pick, st, registry, diagnostics)) {
+            op_node.resolved_decl = picked;
+            op_node.is_rewritten_spaceship = true;
+            return true;
+        }
+        return false;
+    };
+
     if (functions.empty()) {
-        try_ne_rewrite();
+        if (!try_ne_rewrite()) try_relational_rewrite();
         return;
     }
     PickResult pick = pick_best(functions, args, st, scope);
@@ -4411,9 +4457,10 @@ void resolve_operator(SymbolTable& st,
         return;
     }
     // No viable user-defined operator from the picked set. Try the
-    // `!=` → `==` rewrite as a fallback so an unrelated template that
-    // ranked incompat doesn't suppress the synthesised eq path.
-    try_ne_rewrite();
+    // `!=` → `==` and relational → `<=>` rewrites as a fallback so an
+    // unrelated template that ranked incompat doesn't suppress the
+    // synthesised path.
+    if (!try_ne_rewrite()) try_relational_rewrite();
 }
 
 // `42_kg` / `"hi"_str` / `3.14_pi` resolution: the literal carries a
