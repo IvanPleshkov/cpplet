@@ -1,0 +1,46 @@
+// `std::filesystem::path::lexically_normal` /
+// `lexically_relative` / `lexically_proximate`. Pure-string
+// operations — no host filesystem touched. Covers:
+//   * trivial collapse of `.` and `..` segments
+//   * empty / "."-only / root-only paths
+//   * absolute vs relative root handling
+//   * `..` past root is a no-op (absolute) / stays in result (relative)
+//   * `lexically_relative` finds the common prefix and emits the
+//     `..` ladder + remainder
+
+#include <filesystem>
+
+using std::filesystem::path;
+
+int main() {
+    // ----- lexically_normal -------------------------------------
+    if (path("").lexically_normal() != path("")) return 1;
+    if (path("/").lexically_normal() != path("/")) return 2;
+    if (path("/a/b").lexically_normal() != path("/a/b")) return 3;
+    if (path("/a/./b").lexically_normal() != path("/a/b")) return 4;
+    if (path("/a/./b/../c/./d").lexically_normal() != path("/a/c/d")) return 5;
+    if (path("/a/..").lexically_normal() != path("/")) return 6;
+    if (path("/..").lexically_normal() != path("/")) return 7;
+    if (path("a/b/..").lexically_normal() != path("a")) return 8;
+    if (path("a/../b").lexically_normal() != path("b")) return 9;
+    if (path("../a").lexically_normal() != path("../a")) return 10;
+    if (path("a/b/../..").lexically_normal() != path(".")) return 11;
+    if (path("a//b").lexically_normal() != path("a/b")) return 12;
+
+    // ----- lexically_relative -----------------------------------
+    if (path("/a/b/c").lexically_relative(path("/a/b")) != path("c")) return 20;
+    if (path("/a/b").lexically_relative(path("/a/b")) != path(".")) return 21;
+    if (path("/a/b/c").lexically_relative(path("/a/x")) != path("../b/c")) return 22;
+    if (path("/a").lexically_relative(path("/a/b/c")) != path("../..")) return 23;
+    // Absolute-vs-relative mismatch → empty.
+    if (!path("/a/b").lexically_relative(path("a/b")).empty()) return 24;
+    // Same relative paths.
+    if (path("a/b/c").lexically_relative(path("a/b")) != path("c")) return 25;
+
+    // ----- lexically_proximate ----------------------------------
+    if (path("/a/b/c").lexically_proximate(path("/a/b")) != path("c")) return 30;
+    // Mismatch fallback: returns `*this`.
+    if (path("/a/b").lexically_proximate(path("x/y")) != path("/a/b")) return 31;
+
+    return 0;
+}

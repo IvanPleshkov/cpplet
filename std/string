@@ -260,6 +260,17 @@ private:
         _cap = new_cap;
     }
     void _ensure_cap(size_type n) {
+        // Force a 1-byte allocation when `_data` is still null (a
+        // basic_string whose default ctor didn't fully run — see
+        // the **CB-LATER** note on the delegating-ctor body in
+        // `basic_string()` above). Without this, callers like
+        // `operator=(const CharT*)` for the empty string hit
+        // `_data[0] = CharT()` on a null pointer.
+        if (!_data) {
+            _data = new CharT[1];
+            _data[0] = CharT();
+            _cap = 0;
+        }
         if (n <= _cap) return;
         size_type new_cap = _cap ? _cap : 1;
         while (new_cap < n) new_cap = new_cap * 2;
@@ -280,7 +291,18 @@ private:
     }
 
 public:
-    constexpr basic_string() noexcept(noexcept(Allocator())) : basic_string(Allocator()) {}
+    // CB-LATER: the standard delegating form
+    //   `basic_string() : basic_string(Allocator()) {}`
+    // currently surfaces a bodyless `(Block)` ctor — cpplet's
+    // collect/lower pass doesn't pick up a delegating mem-init
+    // that targets the SAME class. The bodyless ctor leaves
+    // `_data` null, so `s = "";` (which `_ensure_cap(0)` no-ops
+    // through) crashes "Subscript on null pointer" at the
+    // trailing `_data[0] = CharT()`. Inline the work directly.
+    constexpr basic_string() noexcept(noexcept(Allocator()))
+        : _data(nullptr), _size(0), _cap(0), _alloc() {
+        _init_empty();
+    }
     constexpr explicit basic_string(const Allocator& a) noexcept
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         _init_empty();

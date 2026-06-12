@@ -153,6 +153,65 @@ the `__cpplet_fs_file_*` intrinsics.
 
 ---
 
+**CB-239** *(class-scope `static constexpr int N = ...;` used as
+the bound of a sibling member-array zeroes out the array's
+declared length — every subsequent `arr[i]` reports "Subscript
+index out of range")*. Filed 2026-06-12.
+
+```cpp
+class T {
+    static constexpr int N = 64;
+    long arr[N] = {};   // interpreter treats as length-0
+public:
+    T() { arr[0] = 42; }  // crashes: Subscript index out of range
+};
+```
+
+Inlining the literal (`long arr[64] = {};` and `i < 64` at
+comparison sites) bypasses it cleanly. The bug is specifically
+about referencing a static constexpr class member as the array
+bound — file-scope `constexpr int N = 64;` works, and a plain
+literal works. std status: `std/filesystem`'s
+`recursive_directory_iterator` keeps its 64-deep handle stack
+but spells the literal `64` in both the array bound and the
+descent guard; the original `kMaxDepth` constant is commented
+out with a CB-239 marker so it can be restored once this lifts.
+Goldens:
+[`tests/std/filesystem/recursive.in`](../../tests/std/filesystem/recursive.in).
+
+---
+
+**CB-238** *(member-operator picker prefers a `(const T&)`
+overload reachable through a user-defined conversion to a
+`(CharT)` overload that's an exact match for the arg type — so
+`r += s[i]` (where `s[i]` returns `char&`) silently routes
+through `operator+=(const basic_string&)` and corrupts at
+runtime as "FieldAccess parent is not a struct value")*. Filed
+2026-06-11. Same shape pattern surfaced as a separate gap in
+`vector<std::string>::push_back("x")` — `(const T&)` and
+`(T&&)` both seen as viable for a `const char*` arg, leading
+to the same "non-virtual inheritance yields multiple
+subobjects" misleading-error wrap.
+
+```cpp
+#include <string>
+int main() {
+    std::string s("xy");
+    std::string r;
+    r += s[0];      // wrong overload chosen
+    return (int)r.size();  // expect 1
+}
+// cps-interp: FieldAccess parent is not a struct value
+```
+
+Workaround at every call site: bind the value to a named
+temporary first (`char c = s[0]; r += c;`) or cast
+(`r += (char)s[0];`). std status: `std/filesystem`'s
+`path::lexically_normal` and friends walk byte-by-byte via
+named temporaries to dodge this; flagged inline.
+
+---
+
 ~~**CB-225**~~ *(`std::string::operator+=(char)` crashes
 "FieldAccess parent is not a struct value" once the source
 string crosses the SBO boundary into heap storage)*. Filed

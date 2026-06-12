@@ -234,9 +234,173 @@ public:
     // deferred to a later phase.
     bool is_absolute() const { return !s_.empty() && s_[0] == '/'; }
     bool is_relative() const { return !is_absolute(); }
-    path lexically_normal() const { throw 0; }
-    path lexically_relative(const path&) const { throw 0; }
-    path lexically_proximate(const path&) const { throw 0; }
+    // [fs.path.gen]/1. Pure-string normalization. Collapses
+    // `.` / `..` / empty segments without ever calling the host.
+    // Walks `s_` forward once, accumulating into `result`. When a
+    // `..` segment fires, pops the trailing segment of `result`
+    // by scanning back to the previous `/`. Avoiding
+    // `vector<string>` because `vector::push_back(const T&)` /
+    // `(T&&)` currently disambiguate ambiguously for class-typed
+    // T — see **CB-238**.
+    path lexically_normal() const {
+        path r;
+        if (s_.empty()) return r;
+        const bool absolute = (s_[0] == '/');
+        string_type result;
+        if (absolute) result += '/';
+        size_t pos = 0;
+        while (pos <= s_.size()) {
+            size_t end = pos;
+            while (end < s_.size() && s_[end] != '/') ++end;
+            const size_t len = end - pos;
+            if (len == 0) {
+                pos = end + 1;
+                continue;
+            }
+            const bool is_dot    = (len == 1 && s_[pos] == '.');
+            const bool is_dotdot =
+                (len == 2 && s_[pos] == '.' && s_[pos + 1] == '.');
+            if (is_dot) {
+                // skip
+            } else if (is_dotdot) {
+                // Find the last `/` in `result` (the boundary in
+                // front of the trailing segment). For an absolute
+                // path the leading `/` at position 0 anchors the
+                // walk — `..` at root is a no-op.
+                // Use a while + `--i` shape — post-decrement in
+                // the for-loop condition currently Placeholders
+                // (see **CB-232**).
+                size_t last_slash = string_type::npos;
+                size_t i = result.size();
+                while (i > 0) {
+                    --i;
+                    if (result[i] == '/') { last_slash = i; break; }
+                }
+                if (last_slash == string_type::npos) {
+                    // No `/` separator yet. Two sub-cases:
+                    //   * `result` is empty (truly no segment) →
+                    //     this is a leading `..` in a relative
+                    //     path: keep it.
+                    //   * `result` holds exactly one segment (a
+                    //     bare name with no slash yet) → pop it
+                    //     UNLESS the segment is itself `..`, in
+                    //     which case stack another `..`.
+                    if (result.empty()) {
+                        result += "..";
+                    } else if (result == "..") {
+                        result += "/..";
+                    } else {
+                        result.clear();
+                    }
+                } else {
+                    // The segment after `last_slash` is the
+                    // trailing one. If it's another `..`, push
+                    // a fresh `..` (stack of leading ups). If
+                    // it's the empty string (`result` is just
+                    // `/`), no-op — `..` at root.
+                    const size_t tail_start = last_slash + 1;
+                    const size_t tail_len = result.size() - tail_start;
+                    bool tail_is_dotdot = (tail_len == 2
+                        && result[tail_start] == '.'
+                        && result[tail_start + 1] == '.');
+                    if (tail_len == 0) {
+                        // result ends in `/` — root for absolute.
+                        // No-op (collapse against root).
+                    } else if (tail_is_dotdot) {
+                        result += '/';
+                        result += "..";
+                    } else {
+                        // Pop the trailing segment.
+                        size_t cut = last_slash;
+                        if (absolute && cut == 0) cut = 1;  // keep root `/`
+                        // Erase positions [cut, result.size()).
+                        while (result.size() > cut) result.pop_back();
+                    }
+                }
+            } else {
+                if (!result.empty() && result.back() != '/') result += '/';
+                // Index through a named temp — the picker prefers
+                // `+=(const basic_string&)` over `+=(CharT)` for a
+                // bare `s_[i]` lvalue, see **CB-238**.
+                for (size_t i = 0; i < len; ++i) {
+                    char ch = s_[pos + i];
+                    result += ch;
+                }
+            }
+            pos = end + 1;
+        }
+        if (result.empty()) r.s_ = ".";
+        else r.s_ = result;
+        return r;
+    }
+
+    // [fs.path.gen]/4: lexically resolve `*this` against `base`.
+    // Both paths are first normalised, then walked
+    // segment-by-segment from the start to find the common prefix.
+    // The result is N `..` segments (where N is the number of
+    // remaining `base` segments) followed by the remainder of
+    // `*this`. Returns an empty path if `*this` cannot be made
+    // relative to `base` (root-directory mismatch — POSIX-only
+    // impl currently only checks absolute-vs-relative).
+    path lexically_relative(const path& base) const {
+        path empty_result;
+        path a = lexically_normal();
+        path b = base.lexically_normal();
+        if (a.is_absolute() != b.is_absolute()) return empty_result;
+        const bool absolute = a.is_absolute();
+        // Walk both, segment-by-segment.
+        size_t ai = absolute ? 1 : 0;
+        size_t bi = absolute ? 1 : 0;
+        while (ai < a.s_.size() && bi < b.s_.size()) {
+            size_t a_end = ai;
+            while (a_end < a.s_.size() && a.s_[a_end] != '/') ++a_end;
+            size_t b_end = bi;
+            while (b_end < b.s_.size() && b.s_[b_end] != '/') ++b_end;
+            const size_t a_len = a_end - ai;
+            const size_t b_len = b_end - bi;
+            if (a_len != b_len) break;
+            bool eq = true;
+            for (size_t k = 0; k < a_len; ++k) {
+                if (a.s_[ai + k] != b.s_[bi + k]) { eq = false; break; }
+            }
+            if (!eq) break;
+            ai = a_end + 1;
+            bi = b_end + 1;
+        }
+        // ai / bi now point past the common prefix. Count
+        // remaining segments in `b` for the `..` prefix.
+        size_t r_dotdot = 0;
+        size_t cursor = bi;
+        while (cursor < b.s_.size()) {
+            size_t e = cursor;
+            while (e < b.s_.size() && b.s_[e] != '/') ++e;
+            if (e > cursor) ++r_dotdot;
+            cursor = e + 1;
+        }
+        path r;
+        for (size_t i = 0; i < r_dotdot; ++i) {
+            if (!r.s_.empty()) r.s_ += '/';
+            r.s_ += "..";
+        }
+        // Trailing of `a` after the common prefix.
+        if (ai < a.s_.size()) {
+            if (!r.s_.empty()) r.s_ += '/';
+            for (size_t k = ai; k < a.s_.size(); ++k) {
+                char ch = a.s_[k];   // CB-238 named-temp dance
+                r.s_ += ch;
+            }
+        }
+        if (r.s_.empty()) r.s_ = ".";
+        return r;
+    }
+
+    // [fs.path.gen]/5: like `lexically_relative` but falls back to
+    // `*this` (rather than empty) when no relative form exists.
+    path lexically_proximate(const path& base) const {
+        path r = lexically_relative(base);
+        if (r.empty()) return *this;
+        return r;
+    }
 
     // https://en.cppreference.com/w/cpp/filesystem/path/iterator
     class iterator {
@@ -629,6 +793,15 @@ private:
 };
 
 // https://en.cppreference.com/w/cpp/filesystem/recursive_directory_iterator
+//
+// Pre-order depth-first walk over a directory tree. Maintains a
+// fixed-size stack of host directory handles + a `current_dir_`
+// path that tracks the walker's position. Cap on depth is 64 —
+// way past anything filesystems realistically nest.
+//
+// `directory_options` and the error_code overloads are deferred
+// until the underlying CB lifts. `operator->` follows the same
+// CB-227 chain that the plain iterator uses.
 class recursive_directory_iterator {
 public:
     using iterator_category = input_iterator_tag;
@@ -638,26 +811,176 @@ public:
     using reference = const directory_entry&;
 
     recursive_directory_iterator() noexcept {}
-    explicit recursive_directory_iterator(const path&) { throw 0; }
-    recursive_directory_iterator(const path&, directory_options) { throw 0; }
-    recursive_directory_iterator(const path&, directory_options, error_code&) { throw 0; }
-    recursive_directory_iterator(const path&, error_code&) { throw 0; }
-    recursive_directory_iterator(const recursive_directory_iterator&) = default;
-    recursive_directory_iterator(recursive_directory_iterator&&) noexcept = default;
-    ~recursive_directory_iterator() = default;
-    recursive_directory_iterator& operator=(const recursive_directory_iterator&) = default;
-    recursive_directory_iterator& operator=(recursive_directory_iterator&&) noexcept = default;
-    int depth() const { throw 0; }
-    bool recursion_pending() const { throw 0; }
-    directory_options options() const { throw 0; }
-    void pop() { throw 0; }
-    void pop(error_code&) { throw 0; }
-    void disable_recursion_pending() { throw 0; }
-    const directory_entry& operator*() const { throw 0; }
-    const directory_entry* operator->() const { throw 0; }
-    recursive_directory_iterator& operator++() { throw 0; }
-    recursive_directory_iterator& increment(error_code&) { throw 0; }
-    bool operator==(const recursive_directory_iterator&) const = default;
+    explicit recursive_directory_iterator(const path& p) {
+        handle_ = __cpplet_fs_dir_open(p.c_str(),
+                                        static_cast<long>(p.native().size()));
+        if (handle_ == 0) return;
+        current_dir_ = p;
+        owns_ = true;
+        recursion_pending_ = true;
+        _advance_or_pop();
+    }
+    // CB-LATER: directory_options + error_code overloads.
+    // recursive_directory_iterator(const path&, directory_options) { throw 0; }
+    // recursive_directory_iterator(const path&, directory_options, error_code&) { throw 0; }
+    // recursive_directory_iterator(const path&, error_code&) { throw 0; }
+    recursive_directory_iterator(const recursive_directory_iterator& other) {
+        // Shallow copy — handles are shared, only the originator
+        // is `owns_`. Same shape as `directory_iterator`'s copy.
+        handle_ = other.handle_;
+        current_dir_ = other.current_dir_;
+        current_ = other.current_;
+        depth_ = other.depth_;
+        recursion_pending_ = other.recursion_pending_;
+        for (int i = 0; i < depth_; ++i) stack_handles_[i] = other.stack_handles_[i];
+        owns_ = false;
+    }
+    recursive_directory_iterator(recursive_directory_iterator&& other) noexcept {
+        handle_ = other.handle_;
+        current_dir_ = move(other.current_dir_);
+        current_ = move(other.current_);
+        depth_ = other.depth_;
+        recursion_pending_ = other.recursion_pending_;
+        for (int i = 0; i < depth_; ++i) stack_handles_[i] = other.stack_handles_[i];
+        owns_ = other.owns_;
+        other.handle_ = 0;
+        other.depth_ = 0;
+        other.owns_ = false;
+    }
+    ~recursive_directory_iterator() {
+        if (owns_) {
+            if (handle_ != 0) __cpplet_fs_dir_close(handle_);
+            for (int i = 0; i < depth_; ++i) {
+                __cpplet_fs_dir_close(stack_handles_[i]);
+            }
+        }
+    }
+    recursive_directory_iterator& operator=(const recursive_directory_iterator& other) {
+        if (this == &other) return *this;
+        if (owns_) {
+            if (handle_ != 0) __cpplet_fs_dir_close(handle_);
+            for (int i = 0; i < depth_; ++i) __cpplet_fs_dir_close(stack_handles_[i]);
+        }
+        handle_ = other.handle_;
+        current_dir_ = other.current_dir_;
+        current_ = other.current_;
+        depth_ = other.depth_;
+        recursion_pending_ = other.recursion_pending_;
+        for (int i = 0; i < depth_; ++i) stack_handles_[i] = other.stack_handles_[i];
+        owns_ = false;
+        return *this;
+    }
+    recursive_directory_iterator& operator=(recursive_directory_iterator&& other) noexcept {
+        if (this == &other) return *this;
+        if (owns_) {
+            if (handle_ != 0) __cpplet_fs_dir_close(handle_);
+            for (int i = 0; i < depth_; ++i) __cpplet_fs_dir_close(stack_handles_[i]);
+        }
+        handle_ = other.handle_;
+        current_dir_ = move(other.current_dir_);
+        current_ = move(other.current_);
+        depth_ = other.depth_;
+        recursion_pending_ = other.recursion_pending_;
+        for (int i = 0; i < depth_; ++i) stack_handles_[i] = other.stack_handles_[i];
+        owns_ = other.owns_;
+        other.handle_ = 0;
+        other.depth_ = 0;
+        other.owns_ = false;
+        return *this;
+    }
+    int depth() const { return depth_; }
+    bool recursion_pending() const { return recursion_pending_; }
+    // CB-LATER: store + return real `directory_options`.
+    // directory_options options() const { throw 0; }
+    // Stop recursing into the current sub-tree — close the active
+    // handle and pop a frame off the stack.
+    void pop() {
+        if (handle_ != 0 && owns_) __cpplet_fs_dir_close(handle_);
+        if (depth_ == 0) {
+            handle_ = 0;
+            return;
+        }
+        --depth_;
+        handle_ = stack_handles_[depth_];
+        current_dir_ = current_dir_.parent_path();
+        recursion_pending_ = false;  // already-walked siblings
+        _advance_or_pop();
+    }
+    // CB-LATER: void pop(error_code&) { throw 0; }
+    void disable_recursion_pending() { recursion_pending_ = false; }
+    const directory_entry& operator*() const { return current_; }
+    const directory_entry* operator->() const { return &current_; }
+    recursive_directory_iterator& operator++() {
+        // Pre-order: if the cursor sits on a directory AND
+        // recursion is pending, descend into it before reading
+        // the next sibling.
+        if (recursion_pending_ && current_.is_directory()
+            && depth_ < 64) {  // CB-239: literal, not kMaxDepth
+            long sub = __cpplet_fs_dir_open(
+                current_.path().c_str(),
+                static_cast<long>(current_.path().native().size()));
+            if (sub != 0) {
+                stack_handles_[depth_] = handle_;
+                ++depth_;
+                handle_ = sub;
+                current_dir_ = current_.path();
+                recursion_pending_ = true;
+                _advance_or_pop();
+                return *this;
+            }
+        }
+        recursion_pending_ = true;
+        _advance_or_pop();
+        return *this;
+    }
+    // CB-LATER: increment(error_code&) { throw 0; }
+    friend bool operator==(recursive_directory_iterator a,
+                            recursive_directory_iterator b) noexcept {
+        return a.handle_ == 0 && b.handle_ == 0;
+    }
+    friend bool operator!=(recursive_directory_iterator a,
+                            recursive_directory_iterator b) noexcept {
+        return !(a == b);
+    }
+
+private:
+    // CB-239 workaround: `static constexpr int kMaxDepth = 64;`
+    // used as the bound for `long stack_handles_[kMaxDepth]`
+    // makes the interpreter treat any subscript on the array as
+    // out-of-range. Inlining the literal in both the array bound
+    // and the comparison sites avoids it. Restore once CB-239
+    // lifts.
+    // static constexpr int kMaxDepth = 64;
+    // Read the next entry from the current handle. When the
+    // current handle is exhausted, pop the saved frame and
+    // recurse — stops once `handle_` is 0 (true end of walk).
+    void _advance_or_pop() {
+        while (handle_ != 0) {
+            char buf[1024];
+            long n = __cpplet_fs_dir_next(handle_, buf, 1024);
+            if (n > 0) {
+                long len = n < 1023 ? n : 1023;
+                buf[len] = 0;
+                path leaf(buf);
+                current_ = directory_entry(current_dir_ / leaf);
+                return;
+            }
+            // Exhausted the current directory — close + pop.
+            if (owns_) __cpplet_fs_dir_close(handle_);
+            if (depth_ == 0) { handle_ = 0; return; }
+            --depth_;
+            handle_ = stack_handles_[depth_];
+            current_dir_ = current_dir_.parent_path();
+        }
+    }
+
+    long handle_ = 0;
+    path current_dir_;  // directory whose handle is `handle_`
+    directory_entry current_;
+    int depth_ = 0;
+    bool owns_ = false;
+    bool recursion_pending_ = false;
+    long stack_handles_[64] = {};  // CB-239: literal, not kMaxDepth
 };
 
 inline directory_iterator begin(directory_iterator iter) noexcept { return iter; }

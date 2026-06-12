@@ -1,0 +1,119 @@
+// `std::filesystem::recursive_directory_iterator` end-to-end.
+// Builds a known nested tree and asserts the walker visits every
+// leaf exactly once, in pre-order, with the right `depth()` reading
+// at each step. Drives the same `__cpplet_fs_dir_*` intrinsics as
+// `iteration.in` but exercises the depth stack + descend / pop
+// logic in `recursive_directory_iterator::operator++` /
+// `_advance_or_pop`.
+//
+// Tree layout (depth in parens):
+//   base/                    (0)
+//     a/                     (0)
+//       a1                   (1) — empty file
+//       sub/                 (1)
+//         deep               (2) — empty file
+//     b/                     (0)
+//     c                      (0) — empty file
+//
+// Notes for the reader on test-side workarounds:
+//   * the loop uses `const directory_entry& e = *it` + `e.path()`
+//     instead of `it->path()` — same CB-227 workaround pattern as
+//     `iteration.in`.
+//   * `disable_recursion_pending()` is exercised on a separate run.
+
+#include <filesystem>
+#include <fstream>
+
+using std::filesystem::path;
+using std::filesystem::recursive_directory_iterator;
+using std::filesystem::directory_entry;
+
+// Create a zero-byte file. We don't write content because
+// `ofstream << "x"` currently surfaces "unsupported pointer
+// binary op" on this build — not needed for what this test
+// covers (the walker doesn't read file contents).
+static void touch(const path& p) {
+    std::ofstream f(p.c_str());
+    (void)f;
+}
+
+int main() {
+    path base("/tmp/cpplet_fs_test_recursive");
+    std::filesystem::remove_all(base);
+
+    if (!std::filesystem::create_directories(base / path("a/sub"))) return 1;
+    if (!std::filesystem::create_directory(base / path("b"))) return 2;
+    touch(base / path("a/a1"));
+    touch(base / path("a/sub/deep"));
+    touch(base / path("c"));
+
+    // Walk and count.
+    recursive_directory_iterator it(base);
+    recursive_directory_iterator end;
+    int seen_a = 0, seen_b = 0, seen_c = 0;
+    int seen_a1 = 0, seen_sub = 0, seen_deep = 0;
+    int other = 0, total = 0;
+    int max_depth_seen = -1;
+    while (it != end) {
+        ++total;
+        const directory_entry& e = *it;
+        const path& p = e.path();
+        path leaf = p.filename();
+        int d = it.depth();
+        if (d > max_depth_seen) max_depth_seen = d;
+        if (leaf == path("a") && d == 0) ++seen_a;
+        else if (leaf == path("b") && d == 0) ++seen_b;
+        else if (leaf == path("c") && d == 0) ++seen_c;
+        else if (leaf == path("a1") && d == 1) ++seen_a1;
+        else if (leaf == path("sub") && d == 1) ++seen_sub;
+        else if (leaf == path("deep") && d == 2) ++seen_deep;
+        else ++other;
+        ++it;
+    }
+    if (total != 6) return 10;
+    if (seen_a != 1) return 11;
+    if (seen_b != 1) return 12;
+    if (seen_c != 1) return 13;
+    if (seen_a1 != 1) return 14;
+    if (seen_sub != 1) return 15;
+    if (seen_deep != 1) return 16;
+    if (other != 0) return 17;
+    if (max_depth_seen != 2) return 18;
+
+    // disable_recursion_pending(): after the cursor lands on a
+    // directory, call disable_recursion_pending() to prevent
+    // descent. The next ++ should move to the sibling, not the
+    // child.
+    {
+        recursive_directory_iterator it2(base);
+        recursive_directory_iterator end2;
+        int total2 = 0;
+        while (it2 != end2) {
+            const directory_entry& e = *it2;
+            const path& p = e.path();
+            // Disable descent for every directory we hit, so we
+            // never go below depth 0.
+            if (e.is_directory()) it2.disable_recursion_pending();
+            (void)p;
+            ++total2;
+            if (it2.depth() != 0) return 20;
+            ++it2;
+        }
+        if (total2 != 3) return 21;  // a, b, c
+    }
+
+    // Empty-tree case: an empty directory gives an iterator equal
+    // to end straight away.
+    {
+        path empty_base("/tmp/cpplet_fs_test_recursive_empty");
+        std::filesystem::remove_all(empty_base);
+        if (!std::filesystem::create_directory(empty_base)) return 30;
+        recursive_directory_iterator it3(empty_base);
+        recursive_directory_iterator end3;
+        if (it3 != end3) return 31;
+        std::filesystem::remove_all(empty_base);
+    }
+
+    std::filesystem::remove_all(base);
+    return 0;
+}
