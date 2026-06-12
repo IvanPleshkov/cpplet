@@ -864,8 +864,20 @@ NodePtr try_inline_class_member(
     // partial-spec mapping when one was chosen.
     SubstitutionMap mapping;
     SubstitutionPackMap pack_map;
-    if (body_tdecl != primary_tdecl && !spec_match.spec_mapping.empty()) {
+    if (body_tdecl != primary_tdecl
+        && (!spec_match.spec_mapping.empty()
+            || !spec_match.spec_pack_mapping.empty())) {
+        // Partial spec chosen: use its OWN deduced bindings, scalar AND
+        // pack. CB-218: the pack binding was dropped here (pack_map left
+        // empty), so a spec body referencing the pack — `static
+        // constexpr int value = sizeof...(T);` or a recursive
+        // `next<I+1, T...>::value` (the get<T>/index_of shape) — never
+        // expanded `T...` and the `::value` read Placeholdered. (A
+        // primary rebuild would also be wrong: the primary's trailing
+        // pack absorbs ALL tail args, giving the wrong arity for the
+        // spec body's pack.)
         mapping = std::move(spec_match.spec_mapping);
+        pack_map = std::move(spec_match.spec_pack_mapping);
     } else if (!build_mapping(*primary_tdecl, head, mapping, &pack_map)) {
         return nullptr;
     }

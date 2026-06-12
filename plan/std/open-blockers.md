@@ -25,12 +25,13 @@ resolve.
 unresolved" on shared `std::get<I>` instances across multiple
 `template for` blocks over the same tuple-like type — filed
 2026-06-09; address-value-dependent, ASan-clean, distinct from
-the CB-212 UAF). Plus **CB-216, CB-218..CB-222** (filed
-2026-06-10 from the `std::tuple` / variadic effort):
-type_identity_t comparison dispatch, recursive-is_same NTTP
-through a ternary branch, dependent-typedef pack expansion, fold
-expressions, pack-into-recursive-member ctor / reference element
-storage, and `tuple_element`/`tuple_size` member reads.
+the CB-212 UAF). Plus **CB-216, CB-219..CB-222, CB-225** (filed
+from the `std::tuple` / variadic effort): type_identity_t comparison
+dispatch, dependent-typedef pack expansion, fold expressions,
+pack-into-recursive-member ctor / reference element storage,
+`tuple_element`/`tuple_size` member reads, and (CB-225) a
+member-value as an explicit NTTP arg to a pack-deducing function
+template.
 
 **Resolved 2026-06-10** (same `std::tuple` effort): the ternary-
 with-class-typed-branches parser bug (`cond ? T{} : T{}`, fixed
@@ -50,7 +51,14 @@ of consistency-checking (`deduce.cpp`; unblocks tuple
 `Type a(…), b(…)` mis-parse (`multi_decl.cpp` + `func_call.cpp`).
 These landed the `std::tuple` core (construction, `get<I>` incl.
 const, structured bindings, `make_tuple`) plus same-type
-`operator==` / `!=`. tuple `<=>`, `get<T>`, `tie`, and
+`operator==` / `!=`.
+
+**Resolved 2026-06-11:** **CB-218** both layers — the ternary-`:`-in-
+class-member parser bug AND the pack-in-constexpr-member-value fold
+(`fold_variable_templates.cpp` now carries `spec_match.
+spec_pack_mapping`); `sizeof...(T)` / recursive `index_of` member
+values fold. `std::get<T>`'s `index_of` helper now works; get<T>
+itself stays stubbed on CB-225. tuple `<=>`, `get<T>`, `tie`, and
 heterogeneous / empty-tuple `==` remain stubbed.
 
 CB-214 steps 1,
@@ -423,9 +431,8 @@ Unblocks `std::tuple<int,int> a(1,2), b(1,2); a == b`.
 ---
 
 **CB-218** *(recursive metafunction whose member value uses a
-ternary + a parameter pack)*. Filed 2026-06-10; **parser layer
-resolved 2026-06-10**, one layer remaining. Reduced to two
-distinct bugs:
+ternary + a parameter pack)*. Filed 2026-06-10; **both layers
+resolved 2026-06-11**. Was reduced to two distinct bugs:
 
 1. **Parser (resolved).** The `:` of a ternary in a class-member
    initializer (`static constexpr int v = c ? x : y;`) was eaten by
@@ -438,24 +445,45 @@ distinct bugs:
    Test
    [`tests/unit/tree_interp/ternary_in_class_member_init.in`](../../tests/unit/tree_interp/ternary_in_class_member_init.in).
 
-2. **Still open — a parameter pack referenced in a static
-   constexpr member VALUE.** Reading `X<…, T…>::value` where the
-   value uses the pack does not resolve — even the non-recursive,
-   non-ternary form:
-   ```cpp
-   template<int I, class... T> struct cnt;
-   template<int I, class H, class... T> struct cnt<I,H,T...> { static constexpr int value = sizeof...(T); };
-   template<int I> struct cnt<I> { static constexpr int value = -1; };
-   int main() { return cnt<0,int,int,int>::value == 2 ? 0 : 1; }
-   // cps-interp: Placeholder "unsupported expression kind"
-   ```
-   The variadic instance isn't materialised, so the read folds the
-   SPEC's initializer via `lower_expr.cpp::eval_int_constexpr` —
-   which binds scalar NTTPs (`value = I+5` works) but neither expands
-   `sizeof...(T)` nor a recursive `X<I+1, T…>::value` against the
-   instance's pack args. The static-FUNCTION form (`::f()` returning
-   the same expression) works (its body is substituted+lowered). This
-   is what still blocks `std::get<T>` / `index_of`.
+2. **Pack in a static constexpr member VALUE (resolved).** Reading
+   `X<…, T…>::value` on a PARTIAL spec whose member value uses the
+   pack (`value = sizeof...(T)`, or recursive `next<I+1,
+   T…>::value`) didn't expand the pack. The read folds the spec's
+   member init through the trait-value fold
+   `fold_variable_templates.cpp::try_inline_class_member`, which took
+   the spec's scalar bindings (`spec_match.spec_mapping`) but left
+   `pack_map` EMPTY — so `substitute` never expanded the spec body's
+   pack. Fixed by carrying `spec_match.spec_pack_mapping` (which
+   `select_specialization` already populates with the spec's own
+   pack, not the primary's wrong-arity tail). `sizeof...(T)` and the
+   recursive `index_of<U,0,Ts...>::value` (is_same through a ternary
+   branch) now fold. Test
+   [`tests/unit/tree_interp/pack_in_constexpr_member_value.in`](../../tests/unit/tree_interp/pack_in_constexpr_member_value.in).
+
+`index_of` for `std::get<T>` now computes correctly, but get<T> is
+still stubbed by a SEPARATE blocker (filed as **CB-225**): forwarding
+the computed index as `get<index_of<…>::value>(t)` — a member-value
+passed as an EXPLICIT non-type template argument to a function
+template that ALSO deduces a pack from its call argument — does not
+resolve.
+
+---
+
+**CB-225** *(member-value as an explicit NTTP arg to a function
+template that also deduces a pack)*. Filed 2026-06-11. Surfaced
+finishing `std::get<T>` (`get<index_of<T,0,Types...>::value>(t)`).
+
+```cpp
+template<unsigned long I, class... Types> auto& byidx(tup<Types...>& t) { return /*…*/; }
+// byidx<iof<int,0,int,double,char>::value>(t)  → Placeholder
+```
+
+`g<iof<…>::value>()` (no argument, so no pack deduction) folds fine,
+and the member value computes correctly on its own; only the
+combination — an explicit non-type arg that is a `X<…>::value`
+member-read TOGETHER with a pack deduced from the call argument —
+fails. Blocks `std::get<T>` (the `index_of` helper now works; only the
+forward to `get<I>` is stuck).
 
 ---
 
