@@ -1,0 +1,113 @@
+# cpplet — agent guide
+
+Self-hosting C++ compiler (~80K lines of C++17 in src/, own std/ headers).
+Reality check: the only backend is a CPS **interpreter** (`--execute`);
+WASM codegen does not exist yet (README overpromises). Work queue lives in
+**GitHub issues** (`gh issue list`); labels: `area:*`, `severity:*`, `size:*`.
+`CB-NNN` references in code comments map to issues #1–226 (the old tracker
+was migrated; `plan/` paths in comments are dead).
+
+## Build & test
+
+```
+make -j8                 # full build, ~24s clean, incremental via -MMD
+tests/run-one.sh <name>  # ONE test by name/path; --bless regenerates golden;
+                         # --cmd prints the underlying cpplet command;
+                         # TIMEOUT=N (default 20s), exit 124 on hang
+tests/run-unit.sh        # 997 unit goldens   (~fast)
+tests/run-std.sh         # 762 std tests      (~40 core-min! avoid full runs)
+```
+
+Prefer `run-one.sh` / a single directory over full suites. The std suite is
+expensive because every test re-lexes and re-instantiates std/ headers.
+Test protocol: `<name>.in` + optional `.expected` (absent ≡ assert empty
+output) + `.exit` (absent ≡ 0) + `.args` (extra CLI args, one per line).
+std tests are assert-chains (`if (!cond) return N;`) — exit code N tells you
+which assert failed; read the numbered comment in the .in file.
+
+## CLI flags (main.cpp; usage string is incomplete — this list is the truth)
+
+`--execute` · `-I <dir>` · `-o` (inert — no codegen) ·
+`--dump-pp-tokens` `--dump-preprocessed-tokens` `--dump-escape-resolved-tokens`
+`--dump-concatenated-tokens` `--dump-tokens` `--dump-ast` `--dump-symbols`
+`--dump-resolved-ast` `--dump-instantiations` `--dump-instance-symbols`
+`--dump-tree-ir` · `--max-instantiation-depth=N` · `-std=c++23|c++26` ·
+`-fcontracts=ignore|observe|enforce|quick_enforce`
+
+Undocumented trace env vars: `CPPLET_PHASE_TIMING=1` (per-phase timing,
+compiler.cpp), `CPPLET_DBG_CHAIN=1` (resolve-chain debug, compiler.cpp),
+`CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
+pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing).
+Side effect: every compile writes `<input>.trace` next to the input file.
+
+## Pipeline map (phase → code → dump flag)
+
+| Phase | Code | Inspect with |
+|---|---|---|
+| lex phases 1–7 | src/lexer/, src/preprocessor/ | the 5 token dump flags |
+| parse (rule-rewriting fixpoint) | src/parser/ (driver.cpp, skeleton.cpp, rules/*.cpp — 1 file per grammar rule, priority = registration order in spike_rules.cpp) | --dump-ast |
+| scopes/lookup | src/semantics/scope_builder.cpp, lookup.cpp | --dump-symbols |
+| resolve/overloads/templates | overload.cpp, deduce.cpp, instantiate.cpp, constraint.cpp, apply_ctad.cpp, fold_variable_templates.cpp | --dump-resolved-ast, --dump-instantiations |
+| coroutines/lambdas desugar | lower_coroutines.cpp, lower_lambdas.cpp, bind_capture_types.cpp | (resolved-ast) |
+| AST → Tree IR | src/ir/ (Lowerer class spread over 9 files; lower_internal.h documents phase order A/B/C in `lower()`) | --dump-tree-ir |
+| run | src/backends/cps_interp/ | --execute |
+
+The ~40-pass driver sequence lives in **src/compiler.cpp, copy-pasted 6×**
+(one per dump mode + execute). Until refactored: any pass change must be
+applied to all six, or dumps diverge from --execute (already happened once).
+
+## Debugging protocol (instead of debug prints)
+
+1. Minimize the repro first (delegate to a subagent; target <30 lines, no
+   std/ includes if possible).
+2. Bisect by phase: run the dump flags in pipeline order on the repro; the
+   first dump that looks wrong names the module. Only then read source.
+3. Diagnostics are unreliable: the parser emits none (syntax errors exit 0
+   silently — check --dump-ast for unfolded tokens), the interpreter throws
+   bare `line:col` runtime_errors. Absence of an error message means nothing.
+
+## Landmines (violating these breaks distant code silently)
+
+- **Canonical template names are string-matched across files.** Spellings in
+  instantiate.cpp (`spell`/`spell_with_st`), overload.cpp
+  (`spell_tid_canonical`), resolver.cpp (`spell_canonical`), lookup.cpp and
+  lower_type.cpp must agree byte-for-byte, and registry keys must go through
+  `alias_reduce_hook`. Never "fix" a spelling in one place.
+- **Node copying exists in 4 places with hand-maintained field lists**:
+  ast.cpp `deep_copy`, substitute.cpp `walk` inline copy +
+  `clone_with_namesubst`, expand_template_for.cpp. Adding a Node field means
+  updating all of them (they have already drifted — see issues).
+- **Node flags are overloaded per kind**: `is_pack` = variadic (params) /
+  by-ref (captures) / array-form (delete) / placement (new); `int_value` on
+  IR `New` encodes mode 0–5; `punct_id` doubles as capture-default marker.
+  Check the consumer before reusing a flag.
+- `substitute()` fires only on NameRefs pre-marked `is_dependent`;
+  instantiation **mutates the input AST** (appends default args in place);
+  `lookup.cpp` returns a pointer into a `thread_local` vector (invalid after
+  the next lookup on the same thread).
+- std/ house rules: when a declaration can't compile yet, keep the signature
+  as a `throw 0;` stub or a prose comment — **do not delete** it.
+
+## Token economy
+
+Files >2000 lines — never read whole, use Grep/offsets, or send a subagent:
+overload.cpp 5085 · instantiate.cpp 3227 · deduce.cpp 2992 · intrinsics.cpp
+2884 · lower_call.cpp 2664 · cps_interp.cpp 2495 · lower_type.cpp 2406 ·
+scope_builder.cpp 2256 · lower_stmt.cpp 2242.
+Module header docs (.h) are frequently **stale or wrong** (overload.h,
+constraint.h, apply_ctad.h, lower_coroutines.h) — trust code and
+docs/audit-2026-07-06.md over headers.
+
+Delegate to cheap models: issue triage (`/issue-scan`), repro minimization,
+golden regeneration, doc-vs-code sync, suite runs + failure triage.
+Reserve the expensive model for semantic fixes and cross-phase reasoning.
+
+## House rules
+
+- **Never run `git commit`** — describe the diff; the user commits.
+- Correctness before optimization; verify with a real `--execute` run, not
+  just dumps.
+- After a fix: `tests/run-one.sh <repro>` + the affected tests/unit/<kind>
+  directory; full std suite only when std/ headers changed.
+- New goldens: create via `run-one.sh --bless`, then eyeball the diff —
+  never bless a golden you haven't read (blessed-garbage risk is real).

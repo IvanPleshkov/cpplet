@@ -22,3 +22,7 @@ cpplet-stage2
 # scratch builds. Updated only when the user signals the upstream
 # compiler is ready. Never tracked.
 /.work-std/
+
+# Claude Code local state (agents/skills ARE committed)
+.claude/settings.local.json
+.claude/worktrees/

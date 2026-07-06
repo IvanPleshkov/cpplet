@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+#
+# Run a SINGLE cpplet test with a timeout; optionally bless its golden.
+#
+#   tests/run-one.sh <test>            run one test, print PASS/FAIL + diff
+#   tests/run-one.sh <test> --bless    overwrite .expected/.exit from actual
+#   tests/run-one.sh <test> --cmd      print the underlying cpplet command
+#
+# <test> is a path to a .in file (tests/unit/... or tests/std/...), or a
+# bare name — the script then searches tests/ for a unique "*<test>*.in"
+# match and errors listing candidates if the match is ambiguous.
+#
+# Timeout: 20s per test by default; override with TIMEOUT=N (seconds).
+# A timed-out test FAILs with exit 124.
+#
+# Semantics mirror run-unit.sh / run-std.sh exactly:
+#   unit dump kinds  — diff <name>.expected vs dump output (stdout+stderr)
+#   unit tree_interp — --execute; .expected (absent = assert empty) + .exit
+#   std tests        — --execute -I std; same golden protocol
+#
+set -u
+
+REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+CPPLET="${CPPLET:-${REPO_ROOT}/cpplet}"
+cd "${REPO_ROOT}"
+TIMEOUT="${TIMEOUT:-20}"
+
+die() { echo "run-one: $*" >&2; exit 2; }
+
+[[ $# -ge 1 ]] || die "usage: tests/run-one.sh <test> [--bless|--cmd]"
+[[ -x "${CPPLET}" ]] || die "cpplet binary not found at ${CPPLET}; run \`make\` first."
+
+query="$1"; shift
+mode="run"
+for a in "$@"; do
+    case "$a" in
+        --bless) mode="bless" ;;
+        --cmd)   mode="cmd" ;;
+        *) die "unknown option $a" ;;
+    esac
+done
+
+# ---- resolve the test file ------------------------------------------------
+input=""
+if [[ -f "${query}" ]]; then
+    input="${query}"
+elif [[ -f "${query}.in" ]]; then
+    input="${query}.in"
+else
+    matches=()
+    while IFS= read -r m; do matches+=("$m"); done \
+        < <(find tests/unit tests/std -mindepth 2 -maxdepth 2 -name "*${query}*.in" | sort)
+    if [[ ${#matches[@]} -eq 0 ]]; then
+        die "no test matching '${query}' under tests/unit or tests/std"
+    elif [[ ${#matches[@]} -gt 1 ]]; then
+        # An exact basename match wins over substring matches.
+        exact=()
+        for m in "${matches[@]}"; do
+            [[ "$(basename "${m}")" == "${query}.in" ]] && exact+=("$m")
+        done
+        if [[ ${#exact[@]} -eq 1 ]]; then
+            matches=("${exact[@]}")
+        else
+            echo "run-one: '${query}' is ambiguous:" >&2
+            printf '  %s\n' "${matches[@]}" >&2
+            exit 2
+        fi
+    fi
+    input="${matches[0]}"
+fi
+input="${input#./}"
+
+expected="${input%.in}.expected"
+exit_file="${input%.in}.exit"
+kind="$(basename "$(dirname "${input}")")"
+suite="$(basename "$(dirname "$(dirname "${input}")")")"   # unit | std
+
+# ---- build the cpplet command --------------------------------------------
+# Optional <name>.args: one token per line, # comments allowed.
+extra_args=()
+args_file="${input%.in}.args"
+if [[ -f "${args_file}" ]]; then
+    while IFS= read -r line; do
+        [[ -z "${line}" || "${line}" == \#* ]] && continue
+        extra_args+=("${line}")
+    done < "${args_file}"
+fi
+
+dump_flag=""
+case "${suite}/${kind}" in
+    std/*)                            ;;  # --execute -I std
+    unit/tree_interp)                 ;;  # --execute
+    unit/pp_lexer)                    dump_flag="--dump-pp-tokens" ;;
+    unit/preprocessor)                dump_flag="--dump-preprocessed-tokens" ;;
+    unit/literal_escape_resolver)     dump_flag="--dump-escape-resolved-tokens" ;;
+    unit/string_literal_concatenator) dump_flag="--dump-concatenated-tokens" ;;
+    unit/token_lexer)                 dump_flag="--dump-tokens" ;;
+    unit/parser)                      dump_flag="--dump-ast" ;;
+    unit/symbols)                     dump_flag="--dump-symbols" ;;
+    unit/resolved_ast)                dump_flag="--dump-resolved-ast" ;;
+    unit/instantiations)              dump_flag="--dump-instantiations" ;;
+    unit/instance_symbols)            dump_flag="--dump-instance-symbols" ;;
+    unit/tree_ir)                     dump_flag="--dump-tree-ir" ;;
+    *) die "unknown test kind '${suite}/${kind}' for ${input}" ;;
+esac
+
+cmd=("${CPPLET}")
+[[ ${#extra_args[@]} -gt 0 ]] && cmd+=("${extra_args[@]}")
+if [[ -n "${dump_flag}" ]]; then
+    cmd+=("${dump_flag}" "${input}")
+elif [[ "${suite}" == "std" ]]; then
+    cmd+=(--execute -I std "${input}")
+else
+    cmd+=(--execute "${input}")
+fi
+
+if [[ "${mode}" == "cmd" ]]; then
+    printf '%q ' "${cmd[@]}"; echo
+    exit 0
+fi
+
+# ---- run under a timeout (portable: perl alarm, present on macOS) ---------
+actual_file="$(mktemp)"
+trap 'rm -f "${actual_file}"' EXIT
+perl -e '
+    my $t = shift @ARGV;
+    my $pid = fork // exit 127;
+    if ($pid == 0) { setpgrp(0, 0); exec @ARGV; exit 127; }
+    $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; exit 124 };
+    alarm $t;
+    waitpid $pid, 0;
+    exit(($? & 127) ? 128 + ($? & 127) : ($? >> 8));
+' "${TIMEOUT}" "${cmd[@]}" > "${actual_file}" 2>&1
+actual_exit=$?
+
+if [[ ${actual_exit} -eq 124 ]]; then
+    echo "FAIL ${input} (TIMEOUT after ${TIMEOUT}s)"
+    exit 124
+fi
+
+# ---- bless -----------------------------------------------------------------
+if [[ "${mode}" == "bless" ]]; then
+    if [[ -n "${dump_flag}" ]]; then
+        cp "${actual_file}" "${expected}"
+        echo "blessed ${expected} ($(wc -l < "${expected}" | tr -d ' ') lines)"
+    else
+        # Behavioural test: golden = combined output (absent ≡ empty) + exit.
+        if [[ -s "${actual_file}" ]]; then
+            cp "${actual_file}" "${expected}"
+            echo "blessed ${expected}"
+        elif [[ -f "${expected}" ]]; then
+            rm "${expected}"
+            echo "removed ${expected} (output now empty)"
+        else
+            echo "output empty — no .expected needed"
+        fi
+        if [[ ${actual_exit} -ne 0 ]]; then
+            echo "${actual_exit}" > "${exit_file}"
+            echo "blessed ${exit_file} = ${actual_exit}"
+        elif [[ -f "${exit_file}" ]]; then
+            rm "${exit_file}"
+            echo "removed ${exit_file} (exit now 0)"
+        fi
+    fi
+    exit 0
+fi
+
+# ---- check -----------------------------------------------------------------
+fail=0
+if [[ -n "${dump_flag}" ]]; then
+    if [[ ! -f "${expected}" ]]; then
+        echo "SKIP ${input} (no .expected — run with --bless to create)"
+        exit 0
+    fi
+    if ! diff -u "${expected}" "${actual_file}"; then fail=1; fi
+    # Dump tests in run-unit.sh ignore the exit code; report it anyway.
+    [[ ${actual_exit} -ne 0 ]] && echo "  note: cpplet exited ${actual_exit}"
+else
+    expected_exit=0
+    [[ -f "${exit_file}" ]] && expected_exit="$(cat "${exit_file}")"
+    if [[ -f "${expected}" ]]; then
+        diff -u "${expected}" "${actual_file}" || fail=1
+    elif [[ -s "${actual_file}" ]]; then
+        echo "  unexpected output (expected empty):"
+        sed 's/^/    /' "${actual_file}"
+        fail=1
+    fi
+    if [[ "${actual_exit}" != "${expected_exit}" ]]; then
+        echo "  exit: expected ${expected_exit}, got ${actual_exit}"
+        fail=1
+    fi
+fi
+
+if [[ ${fail} -eq 0 ]]; then
+    echo "PASS ${input}"
+else
+    echo "FAIL ${input}"
+fi
+exit ${fail}
