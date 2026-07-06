@@ -26,3 +26,7 @@ cpplet-stage2
 # Claude Code local state (agents/skills ARE committed)
 .claude/settings.local.json
 .claude/worktrees/
+
+# clangd compilation database (machine-local paths; regen: make compdb)
+compile_commands.json
+.cache/

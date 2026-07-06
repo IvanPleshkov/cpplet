@@ -20,6 +20,9 @@ tests/run-std.sh         # 762 std tests      (~40 core-min! avoid full runs)
 
 Prefer `run-one.sh` / a single directory over full suites. The std suite is
 expensive because every test re-lexes and re-instantiates std/ headers.
+CI (GitHub Actions): unit suite on every push, std suite nightly.
+`make compdb` regenerates compile_commands.json for clangd/LSP navigation
+(prefer LSP go-to-def over Grep in the >2000-line files when available).
 Test protocol: `<name>.in` + optional `.expected` (absent ≡ assert empty
 output) + `.exit` (absent ≡ 0) + `.args` (extra CLI args, one per line).
 std tests are assert-chains (`if (!cond) return N;`) — exit code N tells you
@@ -37,8 +40,9 @@ which assert failed; read the numbered comment in the .in file.
 Undocumented trace env vars: `CPPLET_PHASE_TIMING=1` (per-phase timing,
 compiler.cpp), `CPPLET_DBG_CHAIN=1` (resolve-chain debug, compiler.cpp),
 `CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
-pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing).
-Side effect: every compile writes `<input>.trace` next to the input file.
+pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·
+`CPPLET_TRACE=1` (write `<input>.trace` parser step-trace next to the
+input; off by default).
 
 ## Pipeline map (phase → code → dump flag)
 
@@ -58,21 +62,25 @@ applied to all six, or dumps diverge from --execute (already happened once).
 
 ## Debugging protocol (instead of debug prints)
 
-1. Minimize the repro first (delegate to a subagent; target <30 lines, no
+1. Minimize the repro first (`/repro-minimize` skill; target <30 lines, no
    std/ includes if possible).
-2. Bisect by phase: run the dump flags in pipeline order on the repro; the
-   first dump that looks wrong names the module. Only then read source.
-3. Diagnostics are unreliable: the parser emits none (syntax errors exit 0
+2. Bisect by phase (`/phase-bisect` skill): run the dump flags in pipeline
+   order on the repro; the first dump that looks wrong names the module.
+3. Read that module's **docs/maps/*.md** (entry points, landmines, debug
+   recipe, hotspots with file:line) BEFORE opening any source file.
+4. Diagnostics are unreliable: the parser emits none (syntax errors exit 0
    silently — check --dump-ast for unfolded tokens), the interpreter throws
    bare `line:col` runtime_errors. Absence of an error message means nothing.
 
 ## Landmines (violating these breaks distant code silently)
 
-- **Canonical template names are string-matched across files.** Spellings in
-  instantiate.cpp (`spell`/`spell_with_st`), overload.cpp
-  (`spell_tid_canonical`), resolver.cpp (`spell_canonical`), lookup.cpp and
-  lower_type.cpp must agree byte-for-byte, and registry keys must go through
-  `alias_reduce_hook`. Never "fix" a spelling in one place.
+- **Canonical template names are string-matched across files.** A shared
+  engine exists (`canonical::spell`, canonical_name.cpp), used via wrappers
+  by instantiate.cpp, lookup.cpp and lower_type.cpp — but overload.cpp
+  (`spell_tid_canonical` + a local copy inside `try_member_operator`) and
+  resolver.cpp (`spell_canonical`) are still hand-rolled and must agree
+  byte-for-byte with it; registry keys must go through `alias_reduce_hook`.
+  Never "fix" a spelling in one place.
 - **Node copying exists in 4 places with hand-maintained field lists**:
   ast.cpp `deep_copy`, substitute.cpp `walk` inline copy +
   `clone_with_namesubst`, expand_template_for.cpp. Adding a Node field means
@@ -90,6 +98,9 @@ applied to all six, or dumps diverge from --execute (already happened once).
 
 ## Token economy
 
+**docs/maps/*.md** — per-subsystem maps (entry points, data structures,
+landmines, debug recipe, hotspots with verified file:line). Read the map
+first; open sources only at the file:line the map points to.
 Files >2000 lines — never read whole, use Grep/offsets, or send a subagent:
 overload.cpp 5085 · instantiate.cpp 3227 · deduce.cpp 2992 · intrinsics.cpp
 2884 · lower_call.cpp 2664 · cps_interp.cpp 2495 · lower_type.cpp 2406 ·
@@ -98,8 +109,10 @@ Module header docs (.h) are frequently **stale or wrong** (overload.h,
 constraint.h, apply_ctad.h, lower_coroutines.h) — trust code and
 docs/audit-2026-07-06.md over headers.
 
-Delegate to cheap models: issue triage (`/issue-scan`), repro minimization,
-golden regeneration, doc-vs-code sync, suite runs + failure triage.
+Delegate to cheap models: issue triage (`/issue-scan`), repro minimization
+(`/repro-minimize`), phase bisection (`/phase-bisect`), golden
+regeneration (`/golden-bless` — read every diff it returns), doc-vs-code
+sync (`/doc-sync`), suite runs + failure clustering (`/test-triage`).
 Reserve the expensive model for semantic fixes and cross-phase reasoning.
 
 ## House rules

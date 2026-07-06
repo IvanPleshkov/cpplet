@@ -11,7 +11,7 @@ SRCS := $(shell find $(SRC_DIR) -name '*.cpp')
 OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(SRCS))
 DEPS := $(OBJS:.o=.d)
 
-.PHONY: all clean test test-unit test-std
+.PHONY: all clean test test-unit test-std compdb
 
 all: $(TARGET)
 
@@ -37,3 +37,15 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp
 
 clean:
 	rm -rf $(BUILD_DIR) $(TARGET)
+
+# clangd/LSP compilation database. Regenerate after adding/removing a
+# source file; flags mirror the compile rule above.
+compdb:
+	@{ echo '['; sep=''; \
+	for f in $(SRCS); do \
+	  printf '%s\n  {"directory": "%s", "file": "%s", "command": "$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c %s"}' \
+	    "$$sep" "$$(pwd)" "$$f" "$$f"; \
+	  sep=','; \
+	done; \
+	printf '\n]\n'; } > compile_commands.json
+	@echo "compile_commands.json: $$(grep -c '"file"' compile_commands.json) entries"

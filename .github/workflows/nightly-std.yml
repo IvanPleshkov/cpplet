@@ -1,0 +1,20 @@
+name: nightly-std
+
+# The std suite re-lexes and re-instantiates std/ headers per test
+# (~40 core-minutes) — too expensive per push, so it runs nightly and
+# on demand (workflow_dispatch).
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  std:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -j"$(nproc)"
+      - name: std suite (762 tests)
+        run: tests/run-std.sh

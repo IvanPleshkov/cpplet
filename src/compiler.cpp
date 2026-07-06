@@ -118,12 +118,15 @@ void write_escaped(std::ostream& out, std::string_view s) {
 
 // RAII wrapper around the per-input `<path>.trace` sink. Each parse
 // run gets a fresh file (the trace is overwritten, not appended) so
-// the artefact reflects the most-recent invocation. `*.trace` is in
-// `.gitignore` — the file is local debugging exhaust, not source.
+// the artefact reflects the most-recent invocation. Opt-in via
+// CPPLET_TRACE=1: without it no file is written, so test/agent runs
+// don't litter `<input>.trace` next to every compiled source.
 struct StepTraceFile {
     std::FILE* f = nullptr;
     StepTraceFile() = default;
     explicit StepTraceFile(const std::string& input_path) {
+        const char* on = std::getenv("CPPLET_TRACE");
+        if (!on || !*on || *on == '0') return;
         const std::string p = input_path + ".trace";
         f = std::fopen(p.c_str(), "w");
     }

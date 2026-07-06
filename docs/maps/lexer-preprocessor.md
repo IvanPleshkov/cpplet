@@ -1,0 +1,48 @@
+# Lexer & preprocessor — module map (2026-07-06)
+
+## Entry points & flow
+- Driver `compiler.cpp` calls each phase's `run()` in sequence; the whole 7-call sequence is copy-pasted 6× (once per dump flag + `--execute`, per CLAUDE.md) — a pass change must be mirrored in all six or dumps diverge from `--execute`.
+- Phase 1 `SourceCharacterMapper::run` (source_character_mapper.cpp:6): bytes → normalized chars (CRLF/CR→LF, UCN decode).
+- Phase 2 `LineSplicer::run` (line_splicer.cpp:58): deletes backslash-newline; skips raw-string content via its own `raw_string_length_at` (line_splicer.cpp:10-52).
+- Phase 3 `PreprocessingTokenLexer::run` (preprocessing_token_lexer.cpp:552): dispatches `scan_identifier`/`scan_preprocessing_number`/`scan_string_or_character_literal` (raw-string branch 266-338)/`scan_header_name`/`try_scan_punctuator`; header-name recognition gated by `in_header_name_context_`/`expecting_directive_name_`, updated in `update_directive_state`.
+- Phase 4 `Preprocessor::run` (preprocessor.cpp:1695): loop over the include stack (`active_stack_`); `#` at line start → `process_directive` (632); identifier → `expand_at_to_preprocessed` (1683) → `expand_at_to_pp` (1290-1681, ~390 lines: predefined macros/`_Pragma`/dispatch/arg pre-expansion/paste/rescan).
+- Phase 5 `LiteralEscapeResolver::run` (literal_escape_resolver.cpp:129). Phase 6 `StringLiteralConcatenator::run` (string_literal_concatenator.cpp:156). Phase 7 `TokenLexer::run` (token_lexer.cpp:570): keyword table → alternative-token table → identifier (606).
+- `#if`/`#elif`/`#embed limit(...)` all route through `ExpressionEvaluator`, rebuilt from a `Callbacks` struct at preprocessor.cpp:331 (directives) and again at 1010 (`#embed`).
+
+## Key data structures
+- `PreprocessingToken` (lexer/preprocessing_token.h:19): `lexeme` is a `string_view` into the phase-2 spliced buffer — buffer must outlive the token.
+- `PreprocessedToken` (preprocessor/preprocessed_token.h:21): strict subset of pp-token kinds — no `Newline`/`HeaderName`/`#`/`##`.
+- `Preprocessor::Source` (preprocessor.h:71): one included file; `spliced_source` is `unique_ptr<string>` so growing `all_sources_` (append-only, preprocessor.h:183-188) never dangles lexeme `string_view`s; `active_stack_` is the live include stack.
+- `Preprocessor::MacroDefinition` (preprocessor.h:45): `param_uses_paste_or_stringify`/`va_args_uses_paste_or_stringify` flags suppress argument pre-expansion for params adjacent to `#`/`##`.
+- Hide set `disabled`: plain `unordered_set<string_view>`, constructed fresh at each top-level call site (preprocessor.cpp:339, 568, 875, 896, 1019, 1688) then threaded by reference through recursive `expand_at_to_pp` — one set per expansion call, not per-token.
+- `synthetic_lexeme_storage_` (preprocessor.h:201): `deque<string>` backing stringify/paste/`__LINE__`/`__FILE__` output so their lexeme `string_view`s stay valid.
+
+## Invariants & landmines
+- Object-like macro path never runs the `##` paste pass (preprocessor.cpp:1394-1404 substitutes body tokens and rescans directly); only the function-like path pastes (pass 2, 1647-1670). `#define GLUE a ## b` emits three tokens `a`, `##`, `b`, not `ab`.
+- Hide set is one `unordered_set` mutated across recursion (insert/erase at 1398/1673, checked at 1305), not a per-token hide set; argument pre-expansion instead uses an independent `fresh` set (1454, 1484). Consequence: rescanning doesn't consume across a replacement boundary — `#define g f` / `#define f(x) x`; `g(1)` leaves `f` unexpanded.
+- `to_preprocessed` (preprocessor.cpp:145-174) silently maps stray `HeaderName`/`Newline` pp-tokens to `PreprocessedTokenKind::Invalid` (169-171), no diagnostic — these kinds should never reach phase 4 output.
+- Raw-string delimiter detection is duplicated with different rules: `line_splicer.cpp:10-52` enforces the 16-char d-char-sequence cap and skips splicing only within that cap; `preprocessing_token_lexer.cpp:266-338` explicitly does not enforce the cap (comment at 275). A >16-char delimiter's content can get spliced (backslash-newline deleted) by phase 2 while phase 3 still accepts it as raw.
+- `expression_evaluator.cpp` division/modulo by zero silently yields 0, no diagnostic (495-496 div, 509-510 mod); `#if 1/0` is silently 0.
+- `parse_pp_number` (expression_evaluator.cpp:571-609) picks octal base from `lexeme[1] in '0'-'7'` (584-588); the digit loop (590-599) just breaks on the first digit ≥ base and the suffix scan (604-606) only checks for `u`/`U` — an invalid octal digit (`018`) is silently swallowed as an ignored suffix rather than diagnosed.
+- `literal_escape_resolver.cpp` greedy `\x` hex escape (296-310) has no range check: `append_le(result, value, width)` (309) truncates the decoded value to `width` bytes with no diagnostic (`\xFFF` in a narrow-char string truncates silently).
+- UTF-8/16/32 codec duplicated with different robustness: `literal_escape_resolver.cpp:17-114` rejects overlong UTF-8 and surrogate code points (e.g. 94); `string_literal_concatenator.cpp:31-136` `decode_one` performs no such rejection (e.g. 58-61 3-byte case).
+- `preprocessor.h:32-33` doc comment marks `_Pragma` "out of scope"; it is fully implemented and dispatched inline from `expand_at_to_pp:1348-1384` via `apply_pragma_op`.
+- `ExpressionEvaluator::Callbacks` (expression_evaluator.h:36, 5 fields) is reconstructed identically at preprocessor.cpp:331 and 1010 — a change to one callback (e.g. `has_embed`) must be mirrored in the other or `#embed limit()` and `#if`/`#elif` diverge.
+
+## Debug recipe
+- `--dump-pp-tokens` (compiler.cpp:167, via `tokenize_through_phase_3` at 53) = phase-3 output. Wrong here (before any macro logic) means the raw lexer misclassified something: check `Invalid` kind, missing `HeaderName` inside `#include`, wrong `at_line_start`/`has_leading_space`.
+- `--dump-preprocessed-tokens` (compiler.cpp:193) = phase-4 output (`Preprocessor::run`). Wrong with correct phase-3 output points at directive handling or `expand_at_to_pp`: look for un-pasted `##`/`#`, unexpanded identifiers (hide-set/rescan bug), wrong conditional-branch inclusion.
+- `--dump-escape-resolved-tokens` (compiler.cpp:232) = phase-5 output. Wrong with correct phase-4 output means an escape (`\x`, `\N{}`, UCN) decoded wrong — diff raw lexeme vs. decoded bytes.
+- `--dump-concatenated-tokens` (compiler.cpp:255) = phase-6 output. Wrong here means adjacent string literals failed to merge, or merged with the wrong encoding-prefix/element width.
+- `--dump-tokens` (compiler.cpp:515) = phase-7 output, final `Token` stream. Wrong with correct phase-6 output means keyword/punctuator table lookup or pp-number literal parsing is wrong (token_lexer.cpp:570, keyword_table at 352).
+- Every compile also writes `<input>.trace` next to the input (side effect, not opt-in). `CPPLET_DBG_CHAIN`/`CPPLET_PARSER_STATS` are parser-side, irrelevant here.
+
+## Hotspots
+- `Preprocessor::expand_at_to_pp` (preprocessor.cpp:1290-1681) — predefined-macro special cases, `_Pragma`, object/function-like dispatch, arg pre-expansion with per-arg fresh hide set, `__VA_ARGS__`/`__VA_OPT__` assembly, stringify, 2-pass paste, rescan, all in one ~390-line function.
+- `Preprocessor::parse_invocation_arguments` (preprocessor.cpp:1229) — must track nested `(`/`)` depth and comma-splitting; its `raw_args` output feeds both paste-adjacency checks and pre-expansion.
+- `Preprocessor::paste` (1193) + pass-2 loop (1647-1670) — left-associative `##` chaining, re-derives the pasted token's kind from its first character.
+- `Preprocessor::process_embed` (declared preprocessor.h:120, doc 111-119) — `limit()`/`prefix()`/`suffix()`/`if_empty()` each macro-expand their argument, and `limit()` additionally runs a full `ExpressionEvaluator`.
+- `ExpressionEvaluator::parse_pp_number` (expression_evaluator.cpp:571-609) — base detection, digit loop, and suffix scan interact non-obviously (see landmines).
+- `PreprocessingTokenLexer::scan_string_or_character_literal` raw-string branch (266-338) — delimiter scan with unenforced 16-char cap, ud-suffix reuse of a locally duplicated `consume_one_id_char` lambda (also at 373).
+- `line_splicer.cpp::raw_string_length_at` (10-52) — must stay byte-for-byte in sync with the phase-3 raw-string scan or corrupt content silently under line splicing.
+- `Preprocessor::to_preprocessed` (145-174) — sole pp-token→preprocessed-token kind narrowing point; silently drops `HeaderName`/`Newline` to `Invalid`.
