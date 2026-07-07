@@ -43,6 +43,7 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -579,419 +580,57 @@ int Compiler::dump_ast() {
     return diagnostics_.has_errors() ? 1 : 0;
 }
 
-int Compiler::dump_symbols() {
+// The five methods below and `execute()` are thin selectors over the ONE
+// canonical pipeline in `run_pipeline`. Each just names its stop point; all
+// pass-ordering lives in `run_pipeline` so dumps can never again drift from
+// `--execute` (issues #289/#445/#446). See docs/pipeline-inventory.md for
+// the per-mode segment map this unification is built from.
+int Compiler::dump_symbols()         { return run_pipeline(Stage::Symbols); }
+int Compiler::dump_resolved_ast()    { return run_pipeline(Stage::ResolvedAst); }
+int Compiler::dump_instantiations()  { return run_pipeline(Stage::Instantiations); }
+int Compiler::dump_instance_symbols(){ return run_pipeline(Stage::InstanceSymbols); }
+int Compiler::dump_tree_ir()         { return run_pipeline(Stage::TreeIr); }
+int Compiler::execute()              { return run_pipeline(Stage::Execute); }
+
+int Compiler::run_pipeline(Stage stop) {
+    // Phases 1-7. These owners (source buffer + intermediate token vectors)
+    // must outlive the whole pipeline: parser AST nodes hold `string_view`s
+    // into this storage, so it stays in function scope, exactly as the six
+    // former copies each kept it in method scope.
     auto source_file = file_system_.read(input_path_);
     if (!source_file) {
         std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
         return 1;
     }
-
     Preprocessor preprocessor(file_system_,
                               diagnostics_,
                               std::move(source_file->path),
                               std::move(source_file->contents),
                               cpp_standard_);
     const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
-
     LiteralEscapeResolver resolver(diagnostics_, input_path_);
     const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
-
     StringLiteralConcatenator concatenator(diagnostics_, input_path_);
     const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
-
     TokenLexer token_lexer(diagnostics_, input_path_);
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
-    StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
-    semantics::parser_rescue(*root);
-    SymbolTable st;
-    lower_lambdas(st, *root);
-    derive_comparison_ops(*root);
-    abbreviate_function_templates(st, *root);
-    semantics::fold_noexcept_operator(*root);
-    desugar_range_for_loops(st, *root);
-    // C5 / P1306 — expand `template for (T e : { … }) body` into a
-    // Block of N inner Blocks before scope-builder runs so the
-    // per-iteration local decls register normally and the
-    // substituted body sees its literal element value at fold time.
-    semantics::expand_template_for(*root);
-    synth_coroutine_frames(st, *root);
-    build_scopes(st, *root);
-    bind_capture_types(st, *root);
-    expand_structured_binding_packs(st, *root);
-    desugar_tuple_like_bindings(st, *root);
-    validate_designated_inits(st, diagnostics_, *root);
-    resolve_coroutine_promise_types(st, *root, diagnostics_);
-    st.dump(std::cout);
-    diagnostics_.emit_to(std::cerr);
-    return diagnostics_.has_errors() ? 1 : 0;
-}
-
-int Compiler::dump_resolved_ast() {
-    auto source_file = file_system_.read(input_path_);
-    if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
-        return 1;
-    }
-
-    Preprocessor preprocessor(file_system_,
-                              diagnostics_,
-                              std::move(source_file->path),
-                              std::move(source_file->contents),
-                              cpp_standard_);
-    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
-
-    LiteralEscapeResolver resolver(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
-
-    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
-
-    TokenLexer token_lexer(diagnostics_, input_path_);
-    const std::vector<Token> tokens = token_lexer.run(concatenated);
-
-    StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
-    semantics::parser_rescue(*root);
-    SymbolTable st;
-    lower_lambdas(st, *root);
-    derive_comparison_ops(*root);
-    abbreviate_function_templates(st, *root);
-    semantics::fold_noexcept_operator(*root);
-    desugar_range_for_loops(st, *root);
-    // C5 / P1306 — expand `template for (T e : { … }) body` into a
-    // Block of N inner Blocks before scope-builder runs so the
-    // per-iteration local decls register normally and the
-    // substituted body sees its literal element value at fold time.
-    semantics::expand_template_for(*root);
-    synth_coroutine_frames(st, *root);
-    build_scopes(st, *root);
-    bind_capture_types(st, *root);
-    expand_structured_binding_packs(st, *root);
-    desugar_tuple_like_bindings(st, *root);
-    validate_designated_inits(st, diagnostics_, *root);
-    resolve_ambiguous(st, *root);
-    mark_dependent_names(st, *root);
-    // `fold_reflection_operator` runs before `fold_intrinsics` so
-    // that `^^X` operand NameRefs (already resolved by
-    // `mark_dependent_names`) propagate to the wrapping
-    // `ReflectionExpr.resolved_decl` BEFORE the metafunction
-    // folder reads it. Order matters: `identifier_of(^^Foo)` is
-    // folded by `fold_intrinsics`, which needs the pinned
-    // Declaration on the inner ReflectionExpr.
-    semantics::fold_reflection_operator(*root, st);
-    semantics::fold_splicer(*root, st);
-    // Splicer rewrites can introduce new `QualifiedName(NameRef,
-    // …)` shapes from `[: ^^ns :]::member` and add bare NameRefs
-    // that previously sat behind a `SpliceExpr` shell. Re-run
-    // `mark_dependent_names` so those names get `resolved_decl`
-    // pinned. Idempotent on already-resolved NameRefs.
-    mark_dependent_names(st, *root);
-    // C++26 reflection Tier 13 — `define_aggregate` recognised
-    // pre-`fold_intrinsics`; if anything fired, re-run dependent-
-    // name resolution so references to synth'd members can bind.
-    if (semantics::complete_aggregates(st, *root)) {
-        mark_dependent_names(st, *root);
-    }
-    InstanceRegistry registry;
-    semantics::fold_intrinsics(*root, st, input_path_,
-                                &registry, &diagnostics_);
-    // On-demand instantiation from the picker may add entries to
-    // `registry`; we don't run the batch `instantiate_all` here
-    // because dump-resolved-ast historically left explicit
-    // TemplateIds raw. Tests that need full instantiation use
-    // --dump-instantiations.
-    resolve_auto_types_with_instances(st, *root, registry);
-    if (resolve_overloads(st, registry, diagnostics_, *root)) {
-        // Init-capture fields in hoisted closure classes can't resolve
-        // outer locals through their own scope chain. After the first
-        // overload-resolve pass has pinned the LambdaExpr's CaptureList
-        // init NameRefs in the original site, mirror those pins onto
-        // the closure-field's deep-copied init slot so the next
-        // `resolve_auto` can infer the field's type properly (covers
-        // `[v = std::move(obj)]` with class-typed `obj`).
-        sync_closure_init_resolutions(st, *root);
-        resolve_auto_types_with_instances(st, *root, registry);
-        // Auto-chain settling: each extra (resolve_overloads,
-        // resolve_auto_types) pair lets one more `auto = obj.method()`
-        // hop along the chain. Two extra cycles cover the common
-        // range-based-for shape:
-        //   1.  auto __range = expr;                    // cycle 1
-        //   2.  auto __it    = __range.begin();          // cycle 2
-        //   3.  operator!= dispatch on __it / __end      // cycle 3
-        // Short-circuit each step when the picker reports the chain
-        // has settled.
-        if (resolve_overloads(st, registry, diagnostics_, *root)) {
-            resolve_auto_types_with_instances(st, *root, registry);
-            if (resolve_overloads(st, registry, diagnostics_, *root)) {
-                resolve_auto_types_with_instances(st, *root, registry);
-            }
-        }
-    }
-    resolve_coroutine_promise_types(st, *root, diagnostics_);
-    lower_coroutines(st, *root, diagnostics_);
-    resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps
-    print_ast(*root, std::cout);
-    diagnostics_.emit_to(std::cerr);
-    return diagnostics_.has_errors() ? 1 : 0;
-}
-
-int Compiler::dump_instantiations() {
-    auto source_file = file_system_.read(input_path_);
-    if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
-        return 1;
-    }
-
-    Preprocessor preprocessor(file_system_,
-                              diagnostics_,
-                              std::move(source_file->path),
-                              std::move(source_file->contents),
-                              cpp_standard_);
-    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
-
-    LiteralEscapeResolver resolver(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
-
-    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
-
-    TokenLexer token_lexer(diagnostics_, input_path_);
-    const std::vector<Token> tokens = token_lexer.run(concatenated);
-
-    StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
-    semantics::parser_rescue(*root);
-    SymbolTable st;
-    lower_lambdas(st, *root);
-    derive_comparison_ops(*root);
-    abbreviate_function_templates(st, *root);
-    semantics::fold_noexcept_operator(*root);
-    desugar_range_for_loops(st, *root);
-    // C5 / P1306 — expand `template for (T e : { … }) body` into a
-    // Block of N inner Blocks before scope-builder runs so the
-    // per-iteration local decls register normally and the
-    // substituted body sees its literal element value at fold time.
-    semantics::expand_template_for(*root);
-    synth_coroutine_frames(st, *root);
-    build_scopes(st, *root);
-    bind_capture_types(st, *root);
-    expand_structured_binding_packs(st, *root);
-    desugar_tuple_like_bindings(st, *root);
-    validate_designated_inits(st, diagnostics_, *root);
-    resolve_ambiguous(st, *root);
-    mark_dependent_names(st, *root);
-    // `fold_reflection_operator` runs before `fold_intrinsics` so
-    // that `^^X` operand NameRefs (already resolved by
-    // `mark_dependent_names`) propagate to the wrapping
-    // `ReflectionExpr.resolved_decl` BEFORE the metafunction
-    // folder reads it. Order matters: `identifier_of(^^Foo)` is
-    // folded by `fold_intrinsics`, which needs the pinned
-    // Declaration on the inner ReflectionExpr.
-    semantics::fold_reflection_operator(*root, st);
-    semantics::fold_splicer(*root, st);
-    // Splicer rewrites can introduce new `QualifiedName(NameRef,
-    // …)` shapes from `[: ^^ns :]::member` and add bare NameRefs
-    // that previously sat behind a `SpliceExpr` shell. Re-run
-    // `mark_dependent_names` so those names get `resolved_decl`
-    // pinned. Idempotent on already-resolved NameRefs.
-    mark_dependent_names(st, *root);
-    // C++26 reflection Tier 13 — `define_aggregate` recognised
-    // pre-`fold_intrinsics`; if anything fired, re-run dependent-
-    // name resolution so references to synth'd members can bind.
-    if (semantics::complete_aggregates(st, *root)) {
-        mark_dependent_names(st, *root);
-    }
-    InstanceRegistry registry;
-    // Inline-expand variable templates (`is_class_v<T>` → `is_class<T>::value`,
-    // etc.) BEFORE `fold_intrinsics` so any intrinsic calls in the
-    // var-template body (`__is_class(T)`) — and the class-template
-    // references created by the substitution — flow through the same
-    // fold and instantiation passes that handle hand-written code.
-    semantics::fold_variable_templates(*root, &st);
-    // CB-213: rebind `Declaration::constraint_expr` raw pointers
-    // that may now reference freed Nodes after fold rewrites.
-    rebind_constraint_exprs(st);
-    semantics::fold_intrinsics(*root, st, input_path_,
-                                &registry, &diagnostics_);
-    // C5 second pass — see compiler.cpp:run() for rationale.
-    semantics::expand_template_for(*root);
-    semantics::expand_template_for_tuple_like(st, *root);
-    mark_dependent_names(st, *root);
-    semantics::apply_ctad(st, *root);
-    semantics::fold_intrinsics(*root, st, input_path_,
-                                &registry, &diagnostics_);
-    semantics::fold_template_arg_constants(*root);
-    instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
-    semantics::evaluate_if_constexpr(*root);
-    resolve_auto_types_with_instances(st, *root, registry);
-    if (resolve_overloads(st, registry, diagnostics_, *root)) {
-        sync_closure_init_resolutions(st, *root);
-        resolve_auto_types_with_instances(st, *root, registry);
-        // Auto-chain settling: each extra (resolve_overloads,
-        // resolve_auto_types) pair lets one more `auto = obj.method()`
-        // hop along the chain. Short-circuit each step when the
-        // picker reports the chain has settled.
-        if (resolve_overloads(st, registry, diagnostics_, *root)) {
-            resolve_auto_types_with_instances(st, *root, registry);
-            if (resolve_overloads(st, registry, diagnostics_, *root)) {
-                resolve_auto_types_with_instances(st, *root, registry);
-            }
-        }
-    }
-    resolve_coroutine_promise_types(st, *root, diagnostics_);
-    lower_coroutines(st, *root, diagnostics_);
-    resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps
-
-    print_ast(*root, std::cout);
-    std::cout << '\n';
-    print_instances(registry, std::cout);
-
-    diagnostics_.emit_to(std::cerr);
-    return diagnostics_.has_errors() ? 1 : 0;
-}
-
-int Compiler::dump_instance_symbols() {
-    auto source_file = file_system_.read(input_path_);
-    if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
-        return 1;
-    }
-
-    Preprocessor preprocessor(file_system_,
-                              diagnostics_,
-                              std::move(source_file->path),
-                              std::move(source_file->contents),
-                              cpp_standard_);
-    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
-
-    LiteralEscapeResolver resolver(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
-
-    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
-
-    TokenLexer token_lexer(diagnostics_, input_path_);
-    const std::vector<Token> tokens = token_lexer.run(concatenated);
-
-    StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
-    semantics::parser_rescue(*root);
-    SymbolTable st;
-    lower_lambdas(st, *root);
-    derive_comparison_ops(*root);
-    abbreviate_function_templates(st, *root);
-    semantics::fold_noexcept_operator(*root);
-    desugar_range_for_loops(st, *root);
-    // C5 / P1306 — expand `template for (T e : { … }) body` into a
-    // Block of N inner Blocks before scope-builder runs so the
-    // per-iteration local decls register normally and the
-    // substituted body sees its literal element value at fold time.
-    semantics::expand_template_for(*root);
-    synth_coroutine_frames(st, *root);
-    build_scopes(st, *root);
-    bind_capture_types(st, *root);
-    expand_structured_binding_packs(st, *root);
-    desugar_tuple_like_bindings(st, *root);
-    validate_designated_inits(st, diagnostics_, *root);
-    resolve_ambiguous(st, *root);
-    mark_dependent_names(st, *root);
-    // `fold_reflection_operator` runs before `fold_intrinsics` so
-    // that `^^X` operand NameRefs (already resolved by
-    // `mark_dependent_names`) propagate to the wrapping
-    // `ReflectionExpr.resolved_decl` BEFORE the metafunction
-    // folder reads it. Order matters: `identifier_of(^^Foo)` is
-    // folded by `fold_intrinsics`, which needs the pinned
-    // Declaration on the inner ReflectionExpr.
-    semantics::fold_reflection_operator(*root, st);
-    semantics::fold_splicer(*root, st);
-    // Splicer rewrites can introduce new `QualifiedName(NameRef,
-    // …)` shapes from `[: ^^ns :]::member` and add bare NameRefs
-    // that previously sat behind a `SpliceExpr` shell. Re-run
-    // `mark_dependent_names` so those names get `resolved_decl`
-    // pinned. Idempotent on already-resolved NameRefs.
-    mark_dependent_names(st, *root);
-    // C++26 reflection Tier 13 — `define_aggregate` recognised
-    // pre-`fold_intrinsics`; if anything fired, re-run dependent-
-    // name resolution so references to synth'd members can bind.
-    if (semantics::complete_aggregates(st, *root)) {
-        mark_dependent_names(st, *root);
-    }
-    InstanceRegistry registry;
-    // Inline-expand variable templates (`is_class_v<T>` → `is_class<T>::value`,
-    // etc.) BEFORE `fold_intrinsics` so any intrinsic calls in the
-    // var-template body (`__is_class(T)`) — and the class-template
-    // references created by the substitution — flow through the same
-    // fold and instantiation passes that handle hand-written code.
-    semantics::fold_variable_templates(*root, &st);
-    // CB-213: rebind `Declaration::constraint_expr` raw pointers
-    // that may now reference freed Nodes after fold rewrites.
-    rebind_constraint_exprs(st);
-    semantics::fold_intrinsics(*root, st, input_path_,
-                                &registry, &diagnostics_);
-    // C5 second pass — see compiler.cpp:run() for rationale.
-    semantics::expand_template_for(*root);
-    semantics::expand_template_for_tuple_like(st, *root);
-    mark_dependent_names(st, *root);
-    semantics::apply_ctad(st, *root);
-    semantics::fold_intrinsics(*root, st, input_path_,
-                                &registry, &diagnostics_);
-    semantics::fold_template_arg_constants(*root);
-    instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
-    semantics::evaluate_if_constexpr(*root);
-    resolve_auto_types_with_instances(st, *root, registry);
-    if (resolve_overloads(st, registry, diagnostics_, *root)) {
-        sync_closure_init_resolutions(st, *root);
-        resolve_auto_types_with_instances(st, *root, registry);
-        // Short-circuit each step when the picker reports the chain
-        // has settled.
-        if (resolve_overloads(st, registry, diagnostics_, *root)) {
-            resolve_auto_types_with_instances(st, *root, registry);
-            if (resolve_overloads(st, registry, diagnostics_, *root)) {
-                resolve_auto_types_with_instances(st, *root, registry);
-            }
-        }
-    }
-    resolve_coroutine_promise_types(st, *root, diagnostics_);
-    lower_coroutines(st, *root, diagnostics_);
-    resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps
-
-    st.dump(std::cout);
-    diagnostics_.emit_to(std::cerr);
-    return diagnostics_.has_errors() ? 1 : 0;
-}
-
-int Compiler::dump_tree_ir() {
-    auto source_file = file_system_.read(input_path_);
-    if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
-        return 1;
-    }
-
-    Preprocessor preprocessor(file_system_,
-                              diagnostics_,
-                              std::move(source_file->path),
-                              std::move(source_file->contents),
-                              cpp_standard_);
-    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
-
-    LiteralEscapeResolver resolver(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
-
-    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
-
-    TokenLexer token_lexer(diagnostics_, input_path_);
-    const std::vector<Token> tokens = token_lexer.run(concatenated);
-
-    // Optional per-phase timing, enabled by `CPPLET_PHASE_TIMING=1`.
-    // Lives directly in this entry point so the cost when disabled is
-    // a single env-var probe per phase; we measure by walking the
-    // pipeline rather than instrumenting every callee.
+    // Per-phase timing, opt-in via `CPPLET_PHASE_TIMING=1`. Now uniform
+    // across every mode (previously only dump_tree_ir/execute); when the
+    // env var is unset the cost is a single probe per pass.
     const bool dbg_timing = std::getenv("CPPLET_PHASE_TIMING") != nullptr;
+    // Chain diagnostics — the CB-200 round trace AND the cap-hit warnings —
+    // are opt-in via `CPPLET_DBG_CHAIN=1`. The cap warnings must NOT go to
+    // stderr by default: the golden protocol treats any combined
+    // stdout+stderr output as failure, and template-heavy std TUs routinely
+    // leave the 3-hop chain with residual progress (measured on baseline:
+    // tests/std/ranges/cpo_rbegin_rend hits hop 3 with progress=1 and still
+    // runs correctly — the CB-200 loop below is the real safety net), so a
+    // default-on warning would spuriously fail passing tests (#446).
+    const char* dbg_chain_env = std::getenv("CPPLET_DBG_CHAIN");
+    const bool dbg_chain = dbg_chain_env && *dbg_chain_env == '1';
     using Clock = std::chrono::steady_clock;
-    auto t = [&](const char* name, auto&& fn) {
+    auto timed = [&](const char* name, auto&& fn) {
         if (!dbg_timing) { fn(); return; }
         auto t0 = Clock::now();
         fn();
@@ -999,432 +638,280 @@ int Compiler::dump_tree_ir() {
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
         std::fprintf(stderr, "[phase] %-46s %5lld ms\n", name, (long long)ms);
     };
+    // `--dump-after=<pass>`: dump the AST right after the named pass and stop.
+    auto want_stop = [&](const char* name) {
+        return !dump_after_pass_.empty() && dump_after_pass_ == name;
+    };
 
     NodePtr root;
-    StepTraceFile step_trace(input_path_);
-    t("parse_tokens_spike", [&] { root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()}); });
     SymbolTable st;
-    t("parser_rescue", [&] { semantics::parser_rescue(*root); });
-    t("lower_lambdas", [&] { lower_lambdas(st, *root); });
-    t("derive_comparison_ops", [&] { derive_comparison_ops(*root); });
-    t("abbreviate_function_templates", [&] { abbreviate_function_templates(st, *root); });
-    t("fold_noexcept_operator", [&] { semantics::fold_noexcept_operator(*root); });
-    t("desugar_range_for_loops", [&] { desugar_range_for_loops(st, *root); });
-    t("expand_template_for", [&] { semantics::expand_template_for(*root); });
-    t("synth_coroutine_frames", [&] { synth_coroutine_frames(st, *root); });
-    t("build_scopes", [&] { build_scopes(st, *root); });
-    t("bind_capture_types", [&] { bind_capture_types(st, *root); });
-    t("desugar_tuple_like_bindings", [&] { desugar_tuple_like_bindings(st, *root); });
-    t("validate_designated_inits", [&] { validate_designated_inits(st, diagnostics_, *root); });
-    t("resolve_ambiguous", [&] { resolve_ambiguous(st, *root); });
-    t("mark_dependent_names", [&] { mark_dependent_names(st, *root); });
-    t("fold_reflection_operator", [&] { semantics::fold_reflection_operator(*root, st); });
-    t("fold_splicer", [&] { semantics::fold_splicer(*root, st); });
-    t("mark_dependent_names#splice", [&] { mark_dependent_names(st, *root); });
-    // C++26 reflection Tier 13 — `define_aggregate` is recognised
-    // here, before fold_intrinsics consumes its operands, because
-    // the call's effect (synthesising members onto a target class)
-    // shifts what later name-binding sees. If anything fired we
-    // re-run mark_dependent_names so references to the freshly
-    // synthesised members can resolve.
-    bool any_aggregates_completed = false;
-    t("complete_aggregates", [&] {
-        any_aggregates_completed = semantics::complete_aggregates(st, *root);
-    });
-    if (any_aggregates_completed) {
-        t("mark_dependent_names#aggregates", [&] { mark_dependent_names(st, *root); });
-    }
     InstanceRegistry registry;
-    // Inline-expand variable templates (`is_class_v<T>` →
-    // `is_class<T>::value`, etc.) BEFORE `fold_intrinsics` so any
-    // intrinsic calls created by the substitution (`__is_class(T)`
-    // in the var-template's body) get folded in the same pass.
-    t("fold_variable_templates", [&] { semantics::fold_variable_templates(*root, &st); });
-    // CB-213 — see same call site in `execute()` for rationale.
-    t("rebind_constraint_exprs", [&] { rebind_constraint_exprs(st); });
-    t("fold_intrinsics", [&] { semantics::fold_intrinsics(*root, st, input_path_,
-                                                            &registry, &diagnostics_); });
-    // C5 second pass — `template for (auto m : nonstatic_data_members_of(^^Cls))`
-    // shapes only become recognisable after `fold_intrinsics` turns
-    // `nonstatic_data_members_of(^^Cls)` into an `InitList` of synth
-    // reflections. Re-run expand_template_for; the unrolled bodies
-    // need name-binding re-applied (substituted literals carry their
-    // own resolved_decl, but newly-substituted CallExprs need
-    // mark_dependent_names + fold_intrinsics to reduce them).
-    t("expand_template_for#pass2", [&] { semantics::expand_template_for(*root); });
-    // C5 — tuple-like range form. Runs after instantiation +
-    // fold_intrinsics so range expressions have inferable types
-    // (e.g. an `auto` local declared via `std::make_tuple(…)` has
-    // its type pinned). Replaces each tuple-like TemplateForStmt
-    // with a synthesised Block of N iterations + manually-
-    // registered per-iter loop-var Declarations; the subsequent
-    // mark_dependent_names re-resolves the unrolled body's
-    // NameRefs uniformly.
-    t("expand_template_for_tuple_like", [&] {
-        semantics::expand_template_for_tuple_like(st, *root);
-    });
-    t("mark_dependent_names#tfor", [&] { mark_dependent_names(st, *root); });
-    t("apply_ctad", [&] { semantics::apply_ctad(st, *root); });
-    t("fold_intrinsics#tfor", [&] { semantics::fold_intrinsics(*root, st, input_path_,
-                                                                  &registry, &diagnostics_); });
-    t("fold_template_arg_constants", [&] { semantics::fold_template_arg_constants(*root); });
-    t("instantiate_all", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
-    // Re-fold intrinsics on the newly-materialised instance bodies.
-    // The pre-instantiate pass bails on dependent args; after
-    // substitution, calls like `__is_integral(T)` become
-    // `__is_integral(char)` and can fold. mark_dependent_names#post
-    // refreshes `is_dependent` flags for the substituted subtrees so
-    // the intrinsic bail-out doesn't trip on stale dependent marks.
-    // Cover both `root` (user TU) AND every instance body —
-    // `materialize_one` ran a single mark_dependent_names sweep on
-    // each new instance at materialisation time, before later
-    // instances in the queue existed. Names like
-    // `allocator_traits<allocator<int>>::allocate` inside
-    // `vector<int, allocator<int>>` only become resolvable once
-    // both instances are present, which is here.
-    t("mark_dependent_names#post-instantiate", [&] {
-        mark_dependent_names_with_instances(st, *root, registry);
-    });
-    // Re-fold variable templates on newly-materialised instance
-    // bodies. The pre-instantiate pass folds `Var<T>` references in
-    // the user TU, but when an instance is produced — e.g. the body
-    // of `make_any<int, int>` substituted from a primary template —
-    // the substituted body may now contain freshly-revealed
-    // `Var<int>` TemplateIds that the original fold never saw.
-    // Without this re-fold, `make_any<T>(args...) -> any(
-    // in_place_type<T>, ...)` leaves `in_place_type<int>` as a raw
-    // TemplateId inside the instance body; the picker then can't
-    // see the in_place_type_t<int> tag-typed first argument and
-    // fails overload resolution against `any(in_place_type_t<T>,
-    // Args&&... args)`. CB-197.
-    t("fold_variable_templates#post-instantiate", [&] {
-        semantics::fold_variable_templates(*root, &st);
-    });
-    t("rebind_constraint_exprs#post-instantiate", [&] {
-        rebind_constraint_exprs(st);
-    });
-    t("fold_intrinsics#post-instantiate", [&] {
-        semantics::fold_intrinsics(*root, st, input_path_,
-                                    &registry, &diagnostics_);
-    });
-    t("evaluate_if_constexpr", [&] { semantics::evaluate_if_constexpr(*root); });
-    t("resolve_auto_types#1", [&] { resolve_auto_types_with_instances(st, *root, registry); });
-    // resolve_overloads + resolve_auto chain: each (overloads, auto)
-    // pair makes one hop along the auto-deduction chain (e.g. `auto
-    // x = foo();` deduces x via foo's return type, but foo() itself
-    // may have been an overload that needed deduction). The picker
-    // signals "this pass made progress" via its bool return; once
-    // a pass produces no new resolutions and no new instances, the
-    // chain is settled — skipping the remaining iterations cuts
-    // hundreds of ms off heavy std-header translation units that
-    // typically settle after 1 pass.
-    bool ro_progress = true;
-    {
-        const char* labels[3] = {
-            "resolve_overloads", "resolve_overloads#chain",
-            "resolve_overloads#chain2"};
-        const char* auto_labels[3] = {
-            "resolve_auto_types#2", "resolve_auto_types#chain",
-            "resolve_auto_types#chain2"};
-        for (int i = 0; i < 3; ++i) {
-            t(labels[i], [&] {
-                ro_progress = resolve_overloads(st, registry,
-                                                  diagnostics_, *root);
-            });
-            t(auto_labels[i], [&] { resolve_auto_types_with_instances(st, *root, registry); });
-            if (!ro_progress) break;
-        }
-    }
-    // Second eager instantiation pass — see execute() for rationale.
-    // The C3 picker's on-demand path may have produced function
-    // instances whose substituted bodies mention non-dependent class
-    // templates (`LessTmpl<int> cmp;`). Re-running `instantiate_all`
-    // picks those up via the registry's unscanned-instance queue,
-    // and a follow-up `resolve_overloads` settles any new call
-    // sites that need the freshly-materialised class's methods.
-    // When this pass adds no new instances, the post-instantiate
-    // mark / fold / overload cascade has nothing to do — skip it
-    // (~250 ms savings on heavy std-header translation units).
-    // CB-200 transitive residual — iterate (instantiate, mark,
-    // fold, resolve_overloads, resolve_auto) until no new
-    // instances are added. The single-shot version missed the
-    // chain produced by a value-form template instance whose
-    // body needs ITS pointer-form materialised after the value
-    // form is itself materialised on demand by resolve_overloads.
-    // Cap at 8 rounds defensively — each round only fires when
-    // the previous one created something new, so a stable TU
-    // converges in 1–2 rounds.
-    int chain_round = 0;
-    int inst_created2 = 0;
-    do {
-        ++chain_round;
-        std::string label = "instantiate_all#chain";
-        if (chain_round > 1) label += std::to_string(chain_round);
-        inst_created2 = 0;
-        t(label.c_str(), [&] {
-            inst_created2 = instantiate_all(st, registry, diagnostics_,
-                                             *root, max_instantiation_depth_);
-        });
-        if (const char* dbg = std::getenv("CPPLET_DBG_CHAIN"))
-            if (dbg && *dbg == '1')
-                fprintf(stderr, "[DBG-CHAIN] round=%d inst_created=%d\n",
-                        chain_round, inst_created2);
-        if (inst_created2 <= 0) break;
-        std::string mark_label = "mark_dependent_names#chain";
-        std::string fold_label = "fold_intrinsics#chain";
-        std::string ro_label = "resolve_overloads#chain3";
-        std::string auto_label = "resolve_auto_types#chain3";
-        if (chain_round > 1) {
-            mark_label += std::to_string(chain_round);
-            fold_label += std::to_string(chain_round);
-            ro_label += std::to_string(chain_round);
-            auto_label += std::to_string(chain_round);
-        }
-        t(mark_label.c_str(), [&] {
-            mark_dependent_names_with_instances(st, *root, registry);
-        });
-        t(fold_label.c_str(), [&] {
-            semantics::fold_intrinsics(*root, st, input_path_,
-                                        &registry, &diagnostics_);
-        });
-        t(ro_label.c_str(), [&] {
-            resolve_overloads(st, registry, diagnostics_, *root);
-        });
-        t(auto_label.c_str(), [&] {
-            resolve_auto_types_with_instances(st, *root, registry);
-        });
-    } while (chain_round < 8);
-    t("resolve_coroutine_promise_types", [&] { resolve_coroutine_promise_types(st, *root, diagnostics_); });
-    t("lower_coroutines", [&] { lower_coroutines(st, *root, diagnostics_); });
-    t("resolve_auto_types#coro", [&] { resolve_auto_types_with_instances(st, *root, registry); });
-    // Final fold_intrinsics after the resolve chain — see execute()
-    // for rationale. Lazy instantiations triggered by overload
-    // resolution may still carry unfolded dependent intrinsic calls
-    // until we get one more pass.
-    t("mark_dependent_names#final", [&] { mark_dependent_names(st, *root); });
-    t("fold_intrinsics#final", [&] {
-        semantics::fold_intrinsics(*root, st, input_path_,
-                                    &registry, &diagnostics_);
-    });
-
-    std::unique_ptr<ir::Module> module;
-    t("lower_to_ir", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
-    // C2 / P2900 — TU-level contract semantic, read by the tree-interp's
-    // `ContractCheck` handler. 0=ignore 1=observe 2=enforce 3=quick_enforce.
-    module->contracts_semantic = static_cast<int>(contracts_semantic_);
-    module->source_file_path = input_path_;
-    ir::CpsInterpBackend backend;
-    // C++26 reflection — let the interpreter route runtime
-    // metafunction calls back through the SymbolTable's reflection
-    // registry. Non-reflection programs ignore the pointer.
-    backend.set_symbol_table(&st);
-    t("compile_module", [&] { backend.compile_module(*module); });
-
-    // Second wave: backend-aware NTTP fold (CallExpr in template
-    // args) AND consteval call enforcement (anywhere). Either may
-    // rewrite the AST; if so, re-instantiate + re-lower.
-    bool any_folded = false;
-    t("fold_template_arg_constants_with_backend", [&] {
-        any_folded = semantics::fold_template_arg_constants_with_backend(
-            *root, *module, backend, diagnostics_);
-    });
-    t("enforce_consteval_calls", [&] {
-        any_folded = semantics::enforce_consteval_calls(
-            *root, *module, backend, diagnostics_) || any_folded;
-    });
-    if (any_folded) {
-        t("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
-        t("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr(*root); });
-        t("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
-        t("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
-        t("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });
-        t("lower_to_ir#2", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
-        t("compile_module#2", [&] { backend.compile_module(*module); });
-    }
-
-    t("evaluate_static_asserts", [&] { ir::evaluate_static_asserts(*module, backend, diagnostics_); });
-    t("dump_module", [&] { ir::dump_module(std::cout, *module); });
-
-    diagnostics_.emit_to(std::cerr);
-    return diagnostics_.has_errors() ? 1 : 0;
-}
-
-int Compiler::execute() {
-    auto source_file = file_system_.read(input_path_);
-    if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
-        return 1;
-    }
-
-    Preprocessor preprocessor(file_system_,
-                              diagnostics_,
-                              std::move(source_file->path),
-                              std::move(source_file->contents),
-                              cpp_standard_);
-    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
-
-    LiteralEscapeResolver resolver(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
-
-    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
-
-    TokenLexer token_lexer(diagnostics_, input_path_);
-    const std::vector<Token> tokens = token_lexer.run(concatenated);
-
     StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
-    semantics::parser_rescue(*root);
-    SymbolTable st;
-    lower_lambdas(st, *root);
-    derive_comparison_ops(*root);
-    abbreviate_function_templates(st, *root);
-    semantics::fold_noexcept_operator(*root);
-    desugar_range_for_loops(st, *root);
-    // C5 / P1306 — expand `template for (T e : { … }) body` into a
-    // Block of N inner Blocks before scope-builder runs so the
-    // per-iteration local decls register normally and the
-    // substituted body sees its literal element value at fold time.
-    semantics::expand_template_for(*root);
-    synth_coroutine_frames(st, *root);
-    build_scopes(st, *root);
-    bind_capture_types(st, *root);
-    expand_structured_binding_packs(st, *root);
-    desugar_tuple_like_bindings(st, *root);
-    validate_designated_inits(st, diagnostics_, *root);
-    resolve_ambiguous(st, *root);
-    mark_dependent_names(st, *root);
-    // `fold_reflection_operator` runs before `fold_intrinsics` so
-    // that `^^X` operand NameRefs (already resolved by
-    // `mark_dependent_names`) propagate to the wrapping
-    // `ReflectionExpr.resolved_decl` BEFORE the metafunction
-    // folder reads it. Order matters: `identifier_of(^^Foo)` is
-    // folded by `fold_intrinsics`, which needs the pinned
-    // Declaration on the inner ReflectionExpr.
-    semantics::fold_reflection_operator(*root, st);
-    semantics::fold_splicer(*root, st);
-    // Splicer rewrites can introduce new `QualifiedName(NameRef,
-    // …)` shapes from `[: ^^ns :]::member` and add bare NameRefs
-    // that previously sat behind a `SpliceExpr` shell. Re-run
-    // `mark_dependent_names` so those names get `resolved_decl`
-    // pinned. Idempotent on already-resolved NameRefs.
-    mark_dependent_names(st, *root);
+
+    auto finish_ast_dump = [&]() {
+        print_ast(*root, std::cout);
+        diagnostics_.emit_to(std::cerr);
+        return diagnostics_.has_errors() ? 1 : 0;
+    };
+
+    // Run one pass under timing; if it is the `--dump-after` target, dump the
+    // AST and return from `run_pipeline` immediately.
+    #define STEP(NAME, ...) \
+        do { \
+            timed((NAME), [&] { __VA_ARGS__; }); \
+            if (want_stop((NAME))) return finish_ast_dump(); \
+        } while (0)
+
+    // ---- PRE: parse + pre-scope desugars + scope build ----------------------
+    STEP("parse_tokens_spike", root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()}));
+    STEP("parser_rescue", semantics::parser_rescue(*root));
+    STEP("lower_lambdas", lower_lambdas(st, *root));
+    STEP("derive_comparison_ops", derive_comparison_ops(*root));
+    STEP("abbreviate_function_templates", abbreviate_function_templates(st, *root));
+    STEP("fold_noexcept_operator", semantics::fold_noexcept_operator(*root));
+    STEP("desugar_range_for_loops", desugar_range_for_loops(st, *root));
+    // C5 / P1306 — expand `template for (T e : { … }) body` into a Block of
+    // N inner Blocks before scope-builder runs so the per-iteration local
+    // decls register normally and the substituted body sees its literal
+    // element value at fold time.
+    STEP("expand_template_for", semantics::expand_template_for(*root));
+    STEP("synth_coroutine_frames", synth_coroutine_frames(st, *root));
+    STEP("build_scopes", build_scopes(st, *root));
+    STEP("bind_capture_types", bind_capture_types(st, *root));
+    STEP("expand_structured_binding_packs", expand_structured_binding_packs(st, *root));
+    STEP("desugar_tuple_like_bindings", desugar_tuple_like_bindings(st, *root));
+    STEP("validate_designated_inits", validate_designated_inits(st, diagnostics_, *root));
+
+    // --dump-symbols: snapshot the symbol table after scope build. It runs an
+    // early `resolve_coroutine_promise_types` (the CORO head) so coroutine
+    // promise types show up, then dumps — it never runs the resolve /
+    // instantiate machinery. (Intentional early stop; see inventory.)
+    if (stop == Stage::Symbols) {
+        STEP("resolve_coroutine_promise_types", resolve_coroutine_promise_types(st, *root, diagnostics_));
+        st.dump(std::cout);
+        diagnostics_.emit_to(std::cerr);
+        return diagnostics_.has_errors() ? 1 : 0;
+    }
+
+    // ---- PRELUDE: ambiguity + dependent-name + reflection/splice folding ----
+    STEP("resolve_ambiguous", resolve_ambiguous(st, *root));
+    STEP("mark_dependent_names", mark_dependent_names(st, *root));
+    // `fold_reflection_operator` runs before `fold_intrinsics` so that `^^X`
+    // operand NameRefs (already resolved by `mark_dependent_names`) propagate
+    // to the wrapping `ReflectionExpr.resolved_decl` BEFORE the metafunction
+    // folder reads it (`identifier_of(^^Foo)` needs the pinned Declaration).
+    STEP("fold_reflection_operator", semantics::fold_reflection_operator(*root, st));
+    STEP("fold_splicer", semantics::fold_splicer(*root, st));
+    // Splicer rewrites can introduce new `QualifiedName(NameRef, …)` shapes
+    // and bare NameRefs that previously sat behind a `SpliceExpr` shell —
+    // re-mark so those names get `resolved_decl` pinned (idempotent).
+    STEP("mark_dependent_names#splice", mark_dependent_names(st, *root));
     // C++26 reflection Tier 13 — `define_aggregate` recognised
-    // pre-`fold_intrinsics`; if anything fired, re-run dependent-
-    // name resolution so references to synth'd members can bind.
-    if (semantics::complete_aggregates(st, *root)) {
-        mark_dependent_names(st, *root);
+    // pre-`fold_intrinsics`; if anything fired, re-run dependent-name
+    // resolution so references to synth'd members can bind.
+    {
+        bool any_completed = false;
+        STEP("complete_aggregates", any_completed = semantics::complete_aggregates(st, *root));
+        if (any_completed)
+            STEP("mark_dependent_names#aggregates", mark_dependent_names(st, *root));
     }
-    InstanceRegistry registry;
-    // Inline-expand variable templates (`is_class_v<T>` → `is_class<T>::value`,
-    // etc.) BEFORE `fold_intrinsics` so any intrinsic calls in the
-    // var-template body (`__is_class(T)`) — and the class-template
-    // references created by the substitution — flow through the same
-    // fold and instantiation passes that handle hand-written code.
-    semantics::fold_variable_templates(*root, &st);
-    // CB-213: rebind `Declaration::constraint_expr` raw pointers
-    // that may now reference freed Nodes after fold rewrites.
-    rebind_constraint_exprs(st);
-    semantics::fold_intrinsics(*root, st, input_path_,
-                                &registry, &diagnostics_);
-    // C5 second pass — see compiler.cpp:run() for rationale.
-    semantics::expand_template_for(*root);
-    semantics::expand_template_for_tuple_like(st, *root);
-    mark_dependent_names(st, *root);
-    semantics::apply_ctad(st, *root);
-    semantics::fold_intrinsics(*root, st, input_path_,
-                                &registry, &diagnostics_);
-    semantics::fold_template_arg_constants(*root);
-    instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
-    // Re-fold intrinsics on the instance bodies — pre-instantiate
-    // bails on dependent args; after substitution `__is_integral(T)`
-    // becomes `__is_integral(char)` and can collapse to a literal.
-    // `_with_instances` is essential here: instance bodies reference
-    // other instances by canonical name (e.g.
-    // `allocator_traits<allocator<int>>::allocate` inside
-    // `vector<int, allocator<int>>`'s ctor) and those names only
-    // resolve after every instance has landed in the registry.
-    mark_dependent_names_with_instances(st, *root, registry);
-    semantics::fold_intrinsics(*root, st, input_path_,
-                                &registry, &diagnostics_);
-    semantics::evaluate_if_constexpr(*root);
-    resolve_auto_types_with_instances(st, *root, registry);
-    if (resolve_overloads(st, registry, diagnostics_, *root)) {
-        sync_closure_init_resolutions(st, *root);
-        resolve_auto_types_with_instances(st, *root, registry);
-        // Short-circuit each step when the picker reports the chain
-        // has settled.
-        if (resolve_overloads(st, registry, diagnostics_, *root)) {
-            resolve_auto_types_with_instances(st, *root, registry);
-            if (resolve_overloads(st, registry, diagnostics_, *root)) {
-                resolve_auto_types_with_instances(st, *root, registry);
-            }
-        }
-    }
-    // CB-200 transitive residual — iterate (instantiate, mark,
-    // fold, resolve_overloads, resolve_auto) until no new
-    // instances are added AND no new callsites are resolved.
-    // Both `instantiate_all` (templates found by scanning) and
-    // `resolve_overloads` (templates picked by overload
-    // resolution) can add instances; either path can produce
-    // bodies whose inner callsites need a follow-up pass.
-    for (int chain_round_x = 0; chain_round_x < 8; ++chain_round_x) {
-        const std::size_t entries_before = registry.entries().size();
-        (void)instantiate_all(st, registry, diagnostics_, *root,
-                               max_instantiation_depth_);
-        mark_dependent_names_with_instances(st, *root, registry);
-        semantics::fold_intrinsics(*root, st, input_path_,
-                                    &registry, &diagnostics_);
-        bool ro_progress = resolve_overloads(st, registry, diagnostics_, *root);
-        resolve_auto_types_with_instances(st, *root, registry);
-        const std::size_t entries_after = registry.entries().size();
-        if (entries_after == entries_before && !ro_progress) break;
-    }
-    resolve_coroutine_promise_types(st, *root, diagnostics_);
-    lower_coroutines(st, *root, diagnostics_);
-    resolve_auto_types_with_instances(st, *root, registry);  // Resolves `auto` in coroutine temps
-    // Final fold_intrinsics after the resolve chain — overload
-    // resolution may have triggered lazy instantiations (user-defined
-    // function templates instantiated on demand by their call sites)
-    // whose bodies still contain `__is_integral(T)`-shaped intrinsic
-    // calls that bailed before substitution.
-    mark_dependent_names(st, *root);
-    semantics::fold_intrinsics(*root, st, input_path_,
-                                &registry, &diagnostics_);
 
-    auto module = ir::lower_to_ir(*root, st, diagnostics_, registry);
-    // C2 / P2900 — thread TU-level contract config into the module
-    // so the tree-interp's `ContractCheck` handler can pick the
-    // semantic + report the source file path on violations.
+    // ---- INST: variable-template + intrinsic fold, CTAD, instantiation ------
+    // --dump-resolved-ast intentionally runs a REDUCED instantiation phase:
+    // just `fold_intrinsics`, leaving explicit TemplateIds raw (tests that
+    // need full instantiation use --dump-instantiations). Every other mode
+    // runs the full block. The post-instantiate mark/fold only matters for
+    // lowering/execution, so the dump-only instantiation snapshots
+    // (--dump-instantiations / --dump-instance-symbols) skip it.
+    const bool reduced_inst  = (stop == Stage::ResolvedAst);
+    const bool full_pipeline = (stop >= Stage::TreeIr);
+    if (reduced_inst) {
+        STEP("fold_intrinsics", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
+    } else {
+        // Inline-expand variable templates (`is_class_v<T>` →
+        // `is_class<T>::value`) BEFORE `fold_intrinsics` so intrinsic calls
+        // in the var-template body (`__is_class(T)`) — and the class-template
+        // refs the substitution creates — flow through the same fold/inst
+        // passes as hand-written code.
+        STEP("fold_variable_templates", semantics::fold_variable_templates(*root, &st));
+        // CB-213: rebind `Declaration::constraint_expr` raw pointers that may
+        // now reference freed Nodes after fold rewrites.
+        STEP("rebind_constraint_exprs", rebind_constraint_exprs(st));
+        STEP("fold_intrinsics", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
+        // C5 second pass — `template for (auto m : nonstatic_data_members_of(
+        // ^^Cls))` shapes only become recognisable after `fold_intrinsics`
+        // turns the metafunction into an InitList of synth reflections.
+        STEP("expand_template_for#pass2", semantics::expand_template_for(*root));
+        STEP("expand_template_for_tuple_like", semantics::expand_template_for_tuple_like(st, *root));
+        STEP("mark_dependent_names#tfor", mark_dependent_names(st, *root));
+        STEP("apply_ctad", semantics::apply_ctad(st, *root));
+        STEP("fold_intrinsics#tfor", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
+        STEP("fold_template_arg_constants", semantics::fold_template_arg_constants(*root));
+        STEP("instantiate_all", instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_));
+        if (full_pipeline) {
+            // Re-fold intrinsics on the instance bodies — pre-instantiate
+            // bails on dependent args; after substitution `__is_integral(T)`
+            // becomes `__is_integral(char)` and folds. `_with_instances` is
+            // essential: instance bodies reference other instances by
+            // canonical name, resolvable only once every instance has landed.
+            STEP("mark_dependent_names#post-instantiate", mark_dependent_names_with_instances(st, *root, registry));
+            // Re-fold variable templates + rebind constraints on the newly
+            // materialised instance bodies (CB-197). Substituted bodies can
+            // reveal fresh `Var<int>` TemplateIds the pre-instantiate fold
+            // never saw; without this the picker can't see tag-typed args and
+            // fails overload resolution (e.g. coroutine promise member-calls
+            // left as Placeholders). These two passes were historically only
+            // in dump_tree_ir — see docs/pipeline-inventory.md divergence #6;
+            // they are load-bearing, so the unified pipeline runs them in both
+            // --dump-tree-ir and --execute.
+            STEP("fold_variable_templates#post-instantiate", semantics::fold_variable_templates(*root, &st));
+            STEP("rebind_constraint_exprs#post-instantiate", rebind_constraint_exprs(st));
+            STEP("fold_intrinsics#post-instantiate", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
+        }
+        STEP("evaluate_if_constexpr", semantics::evaluate_if_constexpr(*root));
+    }
+
+    // ---- CHAIN: auto deduction + overload resolution (3-hop cap) ------------
+    // Each (resolve_overloads, resolve_auto) pair makes one hop along the
+    // auto-deduction chain; the picker's bool return says whether it made
+    // progress. `sync_closure_init_resolutions` mirrors the first pass's
+    // capture-init pins onto hoisted closure fields. Cap at 3 hops.
+    STEP("resolve_auto_types#1", resolve_auto_types_with_instances(st, *root, registry));
+    {
+        const char* ro_labels[3]   = {"resolve_overloads", "resolve_overloads#chain", "resolve_overloads#chain2"};
+        const char* auto_labels[3] = {"resolve_auto_types#2", "resolve_auto_types#chain", "resolve_auto_types#chain2"};
+        bool progress = false;
+        int hop = 0;
+        for (; hop < 3; ++hop) {
+            STEP(ro_labels[hop], progress = resolve_overloads(st, registry, diagnostics_, *root));
+            if (!progress) break;
+            if (hop == 0)
+                STEP("sync_closure_init_resolutions", sync_closure_init_resolutions(st, *root));
+            STEP(auto_labels[hop], resolve_auto_types_with_instances(st, *root, registry));
+        }
+        if (hop == 3 && progress && dbg_chain)
+            std::fprintf(stderr,
+                         "cpplet: warning: overload-resolution chain hit its "
+                         "3-hop cap with residual progress (%s)\n",
+                         input_path_.c_str());
+    }
+
+    // ---- CB200: transitive residual instantiation loop (8-round cap) --------
+    // Full pipeline only. Iterate (instantiate, mark, fold, resolve_overloads,
+    // resolve_auto) until no new instances AND no new callsite resolutions.
+    if (full_pipeline) {
+        int chain_round = 0;
+        for (; chain_round < 8; ++chain_round) {
+            const std::size_t entries_before = registry.entries().size();
+            const std::string suffix = (chain_round > 0) ? std::to_string(chain_round + 1) : std::string();
+            int inst_created = 0;
+            timed(("instantiate_all#chain" + suffix).c_str(), [&] {
+                inst_created = instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
+            });
+            if (dbg_chain)
+                std::fprintf(stderr, "[DBG-CHAIN] round=%d inst_created=%d\n",
+                             chain_round + 1, inst_created);
+            timed(("mark_dependent_names#chain" + suffix).c_str(), [&] {
+                mark_dependent_names_with_instances(st, *root, registry);
+            });
+            timed(("fold_intrinsics#chain" + suffix).c_str(), [&] {
+                semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_);
+            });
+            bool ro_progress = false;
+            timed(("resolve_overloads#chain3" + suffix).c_str(), [&] {
+                ro_progress = resolve_overloads(st, registry, diagnostics_, *root);
+            });
+            timed(("resolve_auto_types#chain3" + suffix).c_str(), [&] {
+                resolve_auto_types_with_instances(st, *root, registry);
+            });
+            const std::size_t entries_after = registry.entries().size();
+            if (entries_after == entries_before && !ro_progress) break;
+        }
+        if (chain_round == 8 && dbg_chain)
+            std::fprintf(stderr,
+                         "cpplet: warning: CB-200 residual instantiation loop "
+                         "hit its 8-round cap without converging (%s)\n",
+                         input_path_.c_str());
+    }
+
+    // ---- CORO: coroutine promise resolution + lowering ----------------------
+    STEP("resolve_coroutine_promise_types", resolve_coroutine_promise_types(st, *root, diagnostics_));
+    STEP("lower_coroutines", lower_coroutines(st, *root, diagnostics_));
+    STEP("resolve_auto_types#coro", resolve_auto_types_with_instances(st, *root, registry));
+
+    // Modes that stop after CORO with their own AST / symbol output.
+    if (stop == Stage::ResolvedAst) {
+        print_ast(*root, std::cout);
+        diagnostics_.emit_to(std::cerr);
+        return diagnostics_.has_errors() ? 1 : 0;
+    }
+    if (stop == Stage::Instantiations) {
+        print_ast(*root, std::cout);
+        std::cout << '\n';
+        print_instances(registry, std::cout);
+        diagnostics_.emit_to(std::cerr);
+        return diagnostics_.has_errors() ? 1 : 0;
+    }
+    if (stop == Stage::InstanceSymbols) {
+        st.dump(std::cout);
+        diagnostics_.emit_to(std::cerr);
+        return diagnostics_.has_errors() ? 1 : 0;
+    }
+
+    // ---- FINAL: last mark/fold before lowering (tree_ir + execute) ----------
+    // Overload resolution may have triggered lazy instantiations whose bodies
+    // still carry `__is_integral(T)`-shaped calls that bailed pre-substitution.
+    STEP("mark_dependent_names#final", mark_dependent_names(st, *root));
+    STEP("fold_intrinsics#final", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
+
+    // ---- LOWER: AST → Tree IR → backend compile -----------------------------
+    std::unique_ptr<ir::Module> module;
+    timed("lower_to_ir", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
+    // C2 / P2900 — thread TU-level contract config into the module so the
+    // tree-interp's `ContractCheck` handler picks the semantic + reports the
+    // source path on violations.
     module->contracts_semantic = static_cast<int>(contracts_semantic_);
     module->source_file_path = input_path_;
     ir::CpsInterpBackend backend;
+    // C++26 reflection — let the interpreter route runtime metafunction calls
+    // back through the SymbolTable's reflection registry.
     backend.set_symbol_table(&st);
-    // `__cpplet_*` IO / filesystem intrinsics route through the host;
-    // default impl talks to real stdio + `std::filesystem`.
+    // `__cpplet_*` IO / filesystem intrinsics route through the host; only the
+    // executing run needs a live host (the dump path never evaluates).
     DefaultRuntimeHost runtime_host;
-    backend.set_runtime_host(&runtime_host);
-    backend.compile_module(*module);
+    if (stop == Stage::Execute)
+        backend.set_runtime_host(&runtime_host);
+    timed("compile_module", [&] { backend.compile_module(*module); });
 
-    // Second wave: NTTP CallExpr fold (templates with computed args)
-    // AND consteval enforcement (every consteval call must fold at
-    // compile time). Both rewrite the AST; if anything changed,
-    // re-instantiate + re-lower so the freshly canonicalisable
-    // specialisations + folded bodies land in the Module.
-    bool any_folded = semantics::fold_template_arg_constants_with_backend(
-        *root, *module, backend, diagnostics_);
-    any_folded = semantics::enforce_consteval_calls(
-        *root, *module, backend, diagnostics_) || any_folded;
+    // Second wave: backend-aware NTTP fold (CallExpr in template args) AND
+    // consteval enforcement (every consteval call must fold at compile time).
+    // Either may rewrite the AST; if so, re-instantiate + re-lower.
+    bool any_folded = false;
+    timed("fold_template_arg_constants_with_backend", [&] {
+        any_folded = semantics::fold_template_arg_constants_with_backend(*root, *module, backend, diagnostics_);
+    });
+    timed("enforce_consteval_calls", [&] {
+        any_folded = semantics::enforce_consteval_calls(*root, *module, backend, diagnostics_) || any_folded;
+    });
     if (any_folded) {
-        instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_);
-        semantics::evaluate_if_constexpr(*root);
-        resolve_auto_types_with_instances(st, *root, registry);
-        resolve_overloads(st, registry, diagnostics_, *root);
-        resolve_auto_types_with_instances(st, *root, registry);
-        module = ir::lower_to_ir(*root, st, diagnostics_, registry);
-        backend.compile_module(*module);
+        timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
+        timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr(*root); });
+        timed("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
+        timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
+        timed("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });
+        timed("lower_to_ir#2", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
+        timed("compile_module#2", [&] { backend.compile_module(*module); });
     }
 
+    // --dump-tree-ir: run compile-time static asserts, then print the module.
+    if (stop == Stage::TreeIr) {
+        timed("evaluate_static_asserts", [&] { ir::evaluate_static_asserts(*module, backend, diagnostics_); });
+        timed("dump_module", [&] { ir::dump_module(std::cout, *module); });
+        diagnostics_.emit_to(std::cerr);
+        return diagnostics_.has_errors() ? 1 : 0;
+    }
+
+    // ---- RUN (--execute) ----------------------------------------------------
     if (!module->entry) {
         std::fprintf(stderr, "cpplet: no main() entry point to execute\n");
         diagnostics_.emit_to(std::cerr);
@@ -1437,16 +924,10 @@ int Compiler::execute() {
         return 1;
     }
     try {
-        // ONE interpreter — `cps_interp` handles both compile-time
-        // constexpr (`evaluate_expr` / `evaluate_to_string` above) and
-        // runtime `--execute`. Source of truth (plan/concurrency.md, the
-        // unified-interpreter property).
+        // ONE interpreter — `cps_interp` handles both compile-time constexpr
+        // and runtime `--execute`. Phase 4 lowering only supports int-returning
+        // mains; the returned value is the process exit code (clamped 0-255).
         ir::Value result = backend.evaluate(*module->entry, {});
-        // Phase 4 lowering only supports int-returning mains. The
-        // returned value is used as the process exit code (clamped
-        // to 0-255). The program's own stdout is the only thing on
-        // stdout — exit code is signalled via `$?` so tests can
-        // assert stdout and exit independently.
         if (auto* i = std::get_if<std::int64_t>(&result.payload)) {
             diagnostics_.emit_to(std::cerr);
             return static_cast<int>(*i) & 0xff;
@@ -1455,9 +936,8 @@ int Compiler::execute() {
         return 0;
     } catch (const std::exception& e) {
         // Empty `what()` is the marker the tree-interp uses to say
-        // "terminating cleanly, the user-visible diagnostic was
-        // already printed" — see C2 / P2900 P9 (`__cpplet_terminate`).
-        // Skip the "cpplet:" line in that case.
+        // "terminating cleanly, the diagnostic was already printed" — skip the
+        // "cpplet:" line in that case (C2 / P2900 P9 `__cpplet_terminate`).
         const char* what = e.what();
         if (what && *what) {
             std::fprintf(stderr, "cpplet: %s\n", what);
@@ -1465,4 +945,6 @@ int Compiler::execute() {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
+
+    #undef STEP
 }

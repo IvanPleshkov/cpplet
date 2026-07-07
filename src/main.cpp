@@ -28,6 +28,7 @@ int main(int argc, char** argv) {
     int max_instantiation_depth = 1024;
     CppStandard cpp_standard = CppStandard::Cpp26;
     ContractsSemantic contracts_semantic = ContractsSemantic::Enforce;
+    std::string dump_after;
     std::vector<std::filesystem::path> include_paths;
 
     for (int i = 1; i < argc; ++i) {
@@ -60,6 +61,12 @@ int main(int argc, char** argv) {
             dump_instance_symbols = true;
         } else if (arg == "--dump-tree-ir") {
             dump_tree_ir = true;
+        } else if (arg.size() > 13 && arg.substr(0, 13) == "--dump-after=") {
+            // Debug aid: dump the AST right after the named pipeline pass and
+            // stop, in whatever mode is selected. Pass names are the STEP
+            // labels in Compiler::run_pipeline (e.g. build_scopes,
+            // instantiate_all, resolve_overloads).
+            dump_after = std::string(arg.substr(13));
         } else if (arg == "--execute") {
             execute = true;
         } else if (arg.size() > 26
@@ -107,9 +114,32 @@ int main(int argc, char** argv) {
     }
 
     if (input.empty()) {
-        std::fputs("usage: cpplet [--dump-pp-tokens | --dump-preprocessed-tokens]"
-                   " [-I <path>]... <input.cpp> [-o <output.wasm>]\n",
-                   stderr);
+        std::fputs(
+            "usage: cpplet [MODE] [options] <input.cpp>\n"
+            "\n"
+            "modes (pick one; default runs the incomplete phases-4-7 stub):\n"
+            "  --execute                     run the program through the CPS interpreter\n"
+            "  --dump-pp-tokens              phase 1-3 preprocessing tokens\n"
+            "  --dump-preprocessed-tokens    phase 4 preprocessed tokens\n"
+            "  --dump-escape-resolved-tokens phase 5 escape-resolved tokens\n"
+            "  --dump-concatenated-tokens    phase 6 concatenated tokens\n"
+            "  --dump-tokens                 phase 7 parser-facing tokens\n"
+            "  --dump-ast                    parsed AST\n"
+            "  --dump-symbols                symbol table after scope build\n"
+            "  --dump-resolved-ast           AST after name/overload resolution\n"
+            "  --dump-instantiations         AST + template instances\n"
+            "  --dump-instance-symbols       symbol table after instantiation\n"
+            "  --dump-tree-ir                lowered Tree IR module\n"
+            "\n"
+            "options:\n"
+            "  -I <dir>                      add an include search directory\n"
+            "  -o <file>                     output path (inert; no codegen yet)\n"
+            "  -std=c++23 | -std=c++26       select the language standard (default c++26)\n"
+            "  -fcontracts=<ignore|observe|enforce|quick_enforce>\n"
+            "                                TU-level contract semantic (default enforce)\n"
+            "  --max-instantiation-depth=N   template instantiation depth cap (default 1024)\n"
+            "  --dump-after=<pass>           dump the AST after the named pipeline pass and stop\n",
+            stderr);
         return 2;
     }
 
@@ -118,6 +148,7 @@ int main(int argc, char** argv) {
     compiler.set_max_instantiation_depth(max_instantiation_depth);
     compiler.set_cpp_standard(cpp_standard);
     compiler.set_contracts_semantic(contracts_semantic);
+    compiler.set_dump_after(std::move(dump_after));
     if (dump_pp_tokens) return compiler.dump_pp_tokens();
     if (dump_preprocessed_tokens) return compiler.dump_preprocessed_tokens();
     if (dump_escape_resolved_tokens) return compiler.dump_escape_resolved_tokens();

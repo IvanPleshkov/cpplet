@@ -34,11 +34,16 @@ which assert failed; read the numbered comment in the .in file.
 `--dump-pp-tokens` `--dump-preprocessed-tokens` `--dump-escape-resolved-tokens`
 `--dump-concatenated-tokens` `--dump-tokens` `--dump-ast` `--dump-symbols`
 `--dump-resolved-ast` `--dump-instantiations` `--dump-instance-symbols`
-`--dump-tree-ir` · `--max-instantiation-depth=N` · `-std=c++23|c++26` ·
+`--dump-tree-ir` · `--dump-after=<pass>` (dump the AST after a named
+run_pipeline pass — e.g. `build_scopes`, `instantiate_all` — in any mode,
+then stop) · `--max-instantiation-depth=N` · `-std=c++23|c++26` ·
 `-fcontracts=ignore|observe|enforce|quick_enforce`
 
 Undocumented trace env vars: `CPPLET_PHASE_TIMING=1` (per-phase timing,
-compiler.cpp), `CPPLET_DBG_CHAIN=1` (resolve-chain debug, compiler.cpp),
+compiler.cpp), `CPPLET_DBG_CHAIN=1` (resolve-chain debug: CB-200 round
+trace + one-line cap-hit warnings for the 3-hop resolve chain / 8-round
+CB-200 loop; silent by default because the golden protocol asserts on
+combined stdout+stderr, compiler.cpp),
 `CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
 pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·
 `CPPLET_TRACE=1` (write `<input>.trace` parser step-trace next to the
@@ -56,9 +61,16 @@ input; off by default).
 | AST → Tree IR | src/ir/ (Lowerer class spread over 9 files; lower_internal.h documents phase order A/B/C in `lower()`) | --dump-tree-ir |
 | run | src/backends/cps_interp/ | --execute |
 
-The ~40-pass driver sequence lives in **src/compiler.cpp, copy-pasted 6×**
-(one per dump mode + execute). Until refactored: any pass change must be
-applied to all six, or dumps diverge from --execute (already happened once).
+The ~40-pass driver sequence now lives in **ONE** place —
+`Compiler::run_pipeline(Stage stop)` in src/compiler.cpp (issues
+#289/#445/#446). The six former copies (dump_symbols / dump_resolved_ast /
+dump_instantiations / dump_instance_symbols / dump_tree_ir / execute) are now
+one-line selectors that just name a `Stage` stop point. Each pass is wrapped
+in a `STEP(name, expr)` macro that times it under `CPPLET_PHASE_TIMING`,
+honours `--dump-after=<name>`, and stops at the mode's stage. Add/remove/
+reorder a pass once, in `run_pipeline`; every mode stays in sync by
+construction. Per-mode segment map + the drift this fixed:
+docs/pipeline-inventory.md.
 
 ## Debugging protocol (instead of debug prints)
 

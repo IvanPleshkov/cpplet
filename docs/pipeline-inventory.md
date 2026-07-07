@@ -1,0 +1,125 @@
+# compiler.cpp pipeline inventory (pre-refactor evidence)
+
+Captured 2026-07-07 from `src/compiler.cpp` at commit 6ba76ea, before the
+`run_pipeline` unification (issues #289/#445/#446). This is the side-by-side
+of the six mode methods that each embedded a full copy of the ~40-pass
+pipeline. `execute()` is the canonical order; every other column is diffed
+against it.
+
+Legend: ✓ = pass present at the canonical position · ✗ = absent ·
+`(early)` = present but at a non-canonical (earlier) position.
+
+## Segments
+
+The pipeline factors into ordered segments. Each mode selects a subset.
+
+| Segment | Passes (in canonical `execute()` order) |
+|---|---|
+| **LEX** | read source · Preprocessor · LiteralEscapeResolver · StringLiteralConcatenator · TokenLexer |
+| **PRE** | parse_tokens_spike · parser_rescue · lower_lambdas · derive_comparison_ops · abbreviate_function_templates · fold_noexcept_operator · desugar_range_for_loops · expand_template_for · synth_coroutine_frames · build_scopes · bind_capture_types · **expand_structured_binding_packs** · desugar_tuple_like_bindings · validate_designated_inits |
+| **PRELUDE** | resolve_ambiguous · mark_dependent_names · fold_reflection_operator · fold_splicer · mark_dependent_names · (complete_aggregates → mark_dependent_names) |
+| **INST** | fold_variable_templates · rebind_constraint_exprs · fold_intrinsics · expand_template_for · expand_template_for_tuple_like · mark_dependent_names · apply_ctad · fold_intrinsics · fold_template_arg_constants · instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · evaluate_if_constexpr |
+| **CHAIN** | resolve_auto_types_with_instances · [resolve_overloads / sync_closure_init_resolutions / resolve_auto]×≤3 (3-hop cap) |
+| **CB200** | (instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · resolve_overloads · resolve_auto)×≤8 (8-round cap) |
+| **CORO** | resolve_coroutine_promise_types · lower_coroutines · resolve_auto_types_with_instances |
+| **FINAL** | mark_dependent_names · fold_intrinsics |
+| **LOWER** | lower_to_ir · compile_module · second-wave (fold_template_arg_constants_with_backend · enforce_consteval_calls · re-instantiate/lower/compile if folded) · evaluate_static_asserts |
+| **RUN** | backend.evaluate(main) |
+
+## Mode → segment selection
+
+| Mode | LEX | PRE | PRELUDE | INST | CHAIN | CB200 | CORO | FINAL | LOWER | output |
+|---|---|---|---|---|---|---|---|---|---|---|
+| dump_symbols       | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | `st.dump` |
+| dump_resolved_ast  | ✓ | ✓ | ✓ | **reduced** | ✓ | ✗ | ✓ | ✗ | ✗ | `print_ast` |
+| dump_instantiations| ✓ | ✓ | ✓ | **variant** | ✓ | ✗ | ✓ | ✗ | ✗ | `print_ast`+`print_instances` |
+| dump_instance_symbols | ✓ | ✓ | ✓ | **variant** | ✓ | ✗ | ✓ | ✗ | ✗ | `st.dump` |
+| dump_tree_ir       | ✓ | **-1** | ✓ | **+2** | **-sync** | ✓ | ✓ | ✓ | ✓ | `dump_module` |
+| execute            | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓+RUN | run program |
+
+## Divergences, classified
+
+### Intentional early-stops (preserve; goldens must stay byte-identical)
+
+1. **dump_symbols** stops after PRE and runs an extra
+   `resolve_coroutine_promise_types` (the CORO head) *early*, before dumping
+   the symbol table. It never runs PRELUDE/INST/CHAIN. — INTENTIONAL
+   (symbol-table snapshot after scope build). Encoded as a Symbols-stage
+   finalizer.
+
+2. **dump_resolved_ast** runs a *reduced* INST: only the single
+   `fold_intrinsics`, omitting the `fold_variable_templates` +
+   `rebind_constraint_exprs` before it and the entire
+   expand_template_for#2 … instantiate_all … evaluate_if_constexpr block
+   after it. It then runs CHAIN + CORO and prints. — INTENTIONAL, documented
+   at the in-source comment ("dump-resolved-ast historically left explicit
+   TemplateIds raw"). Encoded as `reduced_inst` for the ResolvedAst stage.
+
+3. **dump_instantiations / dump_instance_symbols** run INST but a *variant*:
+   after `instantiate_all` they go straight to `evaluate_if_constexpr`,
+   omitting the `mark_dependent_names_with_instances` + `fold_intrinsics`
+   that execute runs there. They also skip CB200 and FINAL entirely,
+   stopping after CORO. — Classified **INTENTIONAL? (verify)**: these are
+   dump-only snapshots whose goldens must not move; the post-instantiate
+   mark/fold and the residual loop only matter for lowering/execution, not
+   for showing the instantiated AST / instance symbols. Encoded by gating
+   CB200+FINAL behind `stop >= TreeIr` and gating the post-instantiate
+   mark/fold behind `stop >= TreeIr`. Verified: unit goldens stay
+   byte-identical (see report).
+
+### Accidental drift in dump_tree_ir (issue #445; fixing changes tree_ir goldens)
+
+4. **dump_tree_ir PRE is missing `expand_structured_binding_packs`** — present
+   in execute PRE. KNOWN DRIFT #1. Unification restores it → tree_ir goldens
+   may change.
+
+5. **dump_tree_ir CHAIN never calls `sync_closure_init_resolutions`** — it used
+   an equivalent 3-iteration `for` loop but dropped the `sync` call that
+   execute runs after the first successful `resolve_overloads`. KNOWN DRIFT #2.
+   Unification restores it → tree_ir goldens may change.
+
+6. **dump_tree_ir INST has two EXTRA post-instantiate passes** —
+   `fold_variable_templates` + `rebind_constraint_exprs` between
+   `mark_dependent_names_with_instances` and `fold_intrinsics` (labelled
+   `#post-instantiate`). execute does NOT have these. NEW DRIFT found beyond
+   the two known ones. Investigated per the gate rule: these passes are
+   **load-bearing, not redundant** — dropping them (aligning tree_ir down to
+   execute) regressed `coroutine_template_promise` from 1822 lines / 0
+   Placeholders to 183 lines / 6 `"member-call on non-class type"`
+   Placeholders (CB-197: substituted instance bodies reveal fresh `Var<T>`
+   TemplateIds that must be re-folded for the picker to resolve coroutine
+   promise member-calls). Classified **DRIFT → unify UP**: the two passes are
+   added to the canonical full pipeline so BOTH `--dump-tree-ir` and
+   `--execute` run them. This keeps tree_ir byte-identical to its old golden
+   and makes `--execute` strictly more resolved (it previously under-resolved
+   these calls silently). Verified: unit 997/0 and the vector/thread/algorithm
+   std smoke set 181/0 stay green.
+
+### Missing cap diagnostics (issue #446 groundwork; opt-in behavior)
+
+7. The 3-hop CHAIN cap and the 8-round CB200 cap both proceed silently into
+   lowering when hit without convergence. Unification adds a one-line warning
+   at each cap, **gated behind `CPPLET_DBG_CHAIN=1`** (the existing
+   chain-debug channel). It cannot be default-on: the golden protocol asserts
+   on combined stdout+stderr, and hitting the 3-hop cap with residual
+   progress is ROUTINE on template-heavy std TUs. Measured on the
+   pre-refactor baseline via instrumentation: on
+   tests/std/ranges/cpo_rbegin_rend baseline's three nested
+   resolve_overloads calls all return progress=1 — the baseline was already
+   silently capped there, and the program still runs correctly because the
+   CB200 loop downstream finishes the residual work (DBG-CHAIN shows it
+   creating 483+393 further instances). Default behavior is therefore
+   unchanged from baseline; the diagnostic is opt-in.
+
+## Notes
+
+- LEX is identical across all six (all use `Preprocessor` → resolver →
+  concatenator → `TokenLexer`). The five token-dump modes are shorter
+  prefixes of LEX; `dump_pp_tokens` alone uses a different phase-1–3 path
+  (`tokenize_through_phase_3`) and is not part of LEX.
+- `CPPLET_PHASE_TIMING` per-pass timing existed only in dump_tree_ir/execute;
+  after unification it wraps every pass in every mode.
+- `CPPLET_DBG_CHAIN` round tracing lived in dump_tree_ir's CB200 loop only;
+  preserved in the unified CB200.
+</content>
+</invoke>

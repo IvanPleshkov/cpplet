@@ -92,7 +92,34 @@ public:
     void set_contracts_semantic(ContractsSemantic s) { contracts_semantic_ = s; }
     ContractsSemantic contracts_semantic() const { return contracts_semantic_; }
 
+    // Debug aid, backs the CLI `--dump-after=<pass>` flag. When set to a
+    // pass name that `run_pipeline` runs, the pipeline prints the AST
+    // (via `print_ast`) immediately after that pass and stops — regardless
+    // of which mode invoked it. Empty (default) = run to the mode's own
+    // stop point.
+    void set_dump_after(std::string pass) { dump_after_pass_ = std::move(pass); }
+
 private:
+    // The named stop points of the ONE canonical pipeline (`run_pipeline`).
+    // Ordered by how far through the pipeline each mode runs — comparisons
+    // (`stop >= Stage::TreeIr`) gate the later segments. `execute()`'s pass
+    // sequence IS the canonical order; every other stage is a prefix/subset
+    // of it. See docs/pipeline-inventory.md.
+    enum class Stage {
+        Symbols,          // --dump-symbols
+        ResolvedAst,      // --dump-resolved-ast  (reduced instantiation)
+        Instantiations,   // --dump-instantiations
+        InstanceSymbols,  // --dump-instance-symbols
+        TreeIr,           // --dump-tree-ir
+        Execute,          // --execute
+    };
+
+    // The single copy of the ~40-pass driver. Runs the canonical pipeline
+    // up to `stop`, timing each pass under CPPLET_PHASE_TIMING and honouring
+    // `--dump-after`, then performs the mode-specific output (symbol dump /
+    // AST dump / IR dump / run). Replaces the six hand-maintained copies.
+    int run_pipeline(Stage stop);
+
     std::string input_path_;
     std::string output_path_;
     VirtualFileSystem& file_system_;
@@ -103,4 +130,5 @@ private:
     int max_instantiation_depth_ = 1024;
     CppStandard cpp_standard_ = CppStandard::Cpp26;
     ContractsSemantic contracts_semantic_ = ContractsSemantic::Enforce;
+    std::string dump_after_pass_;
 };
