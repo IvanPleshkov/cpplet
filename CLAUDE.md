@@ -129,7 +129,9 @@ Reserve the expensive model for semantic fixes and cross-phase reasoning.
 
 ## House rules
 
-- **Never run `git commit`** — describe the diff; the user commits.
+- Commit verified, logically complete fixes directly on main
+  (policy since 2026-08-05); never push without an explicit ask.
+  Don't commit broken or unverified state.
 - Correctness before optimization; verify with a real `--execute` run, not
   just dumps.
 - After a fix: `tests/run-one.sh <repro>` + the affected tests/unit/<kind>
