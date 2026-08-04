@@ -28,7 +28,7 @@ output) + `.exit` (absent ≡ 0) + `.args` (extra CLI args, one per line).
 std tests are assert-chains (`if (!cond) return N;`) — exit code N tells you
 which assert failed; read the numbered comment in the .in file.
 
-## CLI flags (main.cpp; usage string is incomplete — this list is the truth)
+## CLI flags (main.cpp)
 
 `--execute` · `-I <dir>` · `-o` (inert — no codegen) ·
 `--dump-pp-tokens` `--dump-preprocessed-tokens` `--dump-escape-resolved-tokens`

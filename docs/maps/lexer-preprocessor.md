@@ -1,7 +1,7 @@
 # Lexer & preprocessor — module map (2026-07-06)
 
 ## Entry points & flow
-- Driver `compiler.cpp` calls each phase's `run()` in sequence; the whole 7-call sequence is copy-pasted 6× (once per dump flag + `--execute`, per CLAUDE.md) — a pass change must be mirrored in all six or dumps diverge from `--execute`.
+- Driver `compiler.cpp` calls each phase's `run()` in sequence, once, inside the unified `run_pipeline(Stage)` (issues #289/#445; see docs/maps/driver-interp.md) — a pass change happens in one place for all modes.
 - Phase 1 `SourceCharacterMapper::run` (source_character_mapper.cpp:6): bytes → normalized chars (CRLF/CR→LF, UCN decode).
 - Phase 2 `LineSplicer::run` (line_splicer.cpp:58): deletes backslash-newline; skips raw-string content via its own `raw_string_length_at` (line_splicer.cpp:10-52).
 - Phase 3 `PreprocessingTokenLexer::run` (preprocessing_token_lexer.cpp:552): dispatches `scan_identifier`/`scan_preprocessing_number`/`scan_string_or_character_literal` (raw-string branch 266-338)/`scan_header_name`/`try_scan_punctuator`; header-name recognition gated by `in_header_name_context_`/`expecting_directive_name_`, updated in `update_directive_state`.
@@ -30,12 +30,12 @@
 - `ExpressionEvaluator::Callbacks` (expression_evaluator.h:36, 5 fields) is reconstructed identically at preprocessor.cpp:331 and 1010 — a change to one callback (e.g. `has_embed`) must be mirrored in the other or `#embed limit()` and `#if`/`#elif` diverge.
 
 ## Debug recipe
-- `--dump-pp-tokens` (compiler.cpp:167, via `tokenize_through_phase_3` at 53) = phase-3 output. Wrong here (before any macro logic) means the raw lexer misclassified something: check `Invalid` kind, missing `HeaderName` inside `#include`, wrong `at_line_start`/`has_leading_space`.
-- `--dump-preprocessed-tokens` (compiler.cpp:193) = phase-4 output (`Preprocessor::run`). Wrong with correct phase-3 output points at directive handling or `expand_at_to_pp`: look for un-pasted `##`/`#`, unexpanded identifiers (hide-set/rescan bug), wrong conditional-branch inclusion.
-- `--dump-escape-resolved-tokens` (compiler.cpp:232) = phase-5 output. Wrong with correct phase-4 output means an escape (`\x`, `\N{}`, UCN) decoded wrong — diff raw lexeme vs. decoded bytes.
-- `--dump-concatenated-tokens` (compiler.cpp:255) = phase-6 output. Wrong here means adjacent string literals failed to merge, or merged with the wrong encoding-prefix/element width.
-- `--dump-tokens` (compiler.cpp:515) = phase-7 output, final `Token` stream. Wrong with correct phase-6 output means keyword/punctuator table lookup or pp-number literal parsing is wrong (token_lexer.cpp:570, keyword_table at 352).
-- Every compile also writes `<input>.trace` next to the input (side effect, not opt-in). `CPPLET_DBG_CHAIN`/`CPPLET_PARSER_STATS` are parser-side, irrelevant here.
+- `--dump-pp-tokens` (compiler.cpp:171, via `tokenize_through_phase_3` at 54) = phase-3 output. Wrong here (before any macro logic) means the raw lexer misclassified something: check `Invalid` kind, missing `HeaderName` inside `#include`, wrong `at_line_start`/`has_leading_space`.
+- `--dump-preprocessed-tokens` (compiler.cpp:197) = phase-4 output (`Preprocessor::run`). Wrong with correct phase-3 output points at directive handling or `expand_at_to_pp`: look for un-pasted `##`/`#`, unexpanded identifiers (hide-set/rescan bug), wrong conditional-branch inclusion.
+- `--dump-escape-resolved-tokens` (compiler.cpp:236) = phase-5 output. Wrong with correct phase-4 output means an escape (`\x`, `\N{}`, UCN) decoded wrong — diff raw lexeme vs. decoded bytes.
+- `--dump-concatenated-tokens` (compiler.cpp:259) = phase-6 output. Wrong here means adjacent string literals failed to merge, or merged with the wrong encoding-prefix/element width.
+- `--dump-tokens` (compiler.cpp:519) = phase-7 output, final `Token` stream. Wrong with correct phase-6 output means keyword/punctuator table lookup or pp-number literal parsing is wrong (token_lexer.cpp:570, keyword_table at 352).
+- `<input>.trace` parser step-trace is opt-in via `CPPLET_TRACE=1` (no env var → no file). `CPPLET_DBG_CHAIN`/`CPPLET_PARSER_STATS` are parser-side, irrelevant here.
 
 ## Hotspots
 - `Preprocessor::expand_at_to_pp` (preprocessor.cpp:1290-1681) — predefined-macro special cases, `_Pragma`, object/function-like dispatch, arg pre-expansion with per-arg fresh hide set, `__VA_ARGS__`/`__VA_OPT__` assembly, stringify, 2-pass paste, rescan, all in one ~390-line function.
