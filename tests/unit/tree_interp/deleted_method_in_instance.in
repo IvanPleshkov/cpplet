@@ -1,0 +1,13 @@
+// issue #343: `= delete` on a member must survive template
+// instantiation (substitute.cpp walk() used to drop the flag,
+// making the instance's method silently callable).
+template <typename T>
+struct C {
+    void m() = delete;
+};
+
+int main() {
+    C<int> c;
+    c.m();
+    return 0;
+}

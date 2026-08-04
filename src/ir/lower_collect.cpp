@@ -41,8 +41,13 @@ void Lowerer::collect_classes(const Node& n) {
             }
             return;
         case NodeKind::NamespaceDecl:
-            if (n.children.size() >= 2 && n.children[1]) {
-                collect_classes(*n.children[1]);
+            // NamespaceDecl shape: (NameRef?, NamespaceBody) — an
+            // anonymous namespace has no name child, so scan by kind
+            // instead of assuming the body sits at children[1].
+            for (const auto& c : n.children) {
+                if (c && c->kind == NodeKind::NamespaceBody) {
+                    collect_classes(*c);
+                }
             }
             return;
         case NodeKind::DeclModifierList:
@@ -403,8 +408,12 @@ void Lowerer::collect_functions(const Node& n) {
             }
             return;
         case NodeKind::NamespaceDecl:
-            if (n.children.size() >= 2 && n.children[1]) {
-                collect_functions(*n.children[1]);
+            // Anonymous namespaces keep the body at children[0] —
+            // scan by kind (see collect_classes).
+            for (const auto& c : n.children) {
+                if (c && c->kind == NodeKind::NamespaceBody) {
+                    collect_functions(*c);
+                }
             }
             return;
         case NodeKind::DeclModifierList:
@@ -1679,9 +1688,14 @@ void Lowerer::collect_static_asserts(const Node& n, Scope* scope) {
             }
             return;
         case NodeKind::NamespaceDecl: {
-            if (n.children.size() < 2 || !n.children[1]) return;
+            // Body may sit at children[0] (anonymous namespace) —
+            // scan by kind.
             Scope* ns = st_.scope_for(&n);
-            collect_static_asserts(*n.children[1], ns ? ns : scope);
+            for (const auto& c : n.children) {
+                if (c && c->kind == NodeKind::NamespaceBody) {
+                    collect_static_asserts(*c, ns ? ns : scope);
+                }
+            }
             return;
         }
         case NodeKind::StaticAssertDecl: {

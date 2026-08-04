@@ -566,6 +566,25 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
 }
 
 void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
+    if (nd.children.empty()) return;
+    // Anonymous namespace — the parser emits (NamespaceDecl
+    // (NamespaceBody ...)) with NO name child, so the body is
+    // children[0]. [namespace.unnamed]/1: behaves as
+    // `inline namespace <unique> { ... }`, so reuse the
+    // inline-namespace fold: the body gets its own scope marked
+    // inline and the members become visible from the enclosing
+    // scope via find_direct's inline walk. No Declaration is
+    // created — nothing can refer to the namespace by name.
+    // (Internal linkage is irrelevant for the interpreter
+    // backend; issue #381.)
+    if (nd.children[0]->kind == NodeKind::NamespaceBody) {
+        Scope* body_scope = st.make_scope(ScopeKind::Namespace, parent, &nd);
+        body_scope->is_inline_namespace = true;
+        parent->has_inline_namespace_children = true;
+        st.bind_node_scope(&nd, body_scope);
+        visit_children(st, *nd.children[0], body_scope);
+        return;
+    }
     if (nd.children.size() < 2) return;
     const std::string_view nm = name_of(*nd.children[0], st);
     if (nm.empty()) return;

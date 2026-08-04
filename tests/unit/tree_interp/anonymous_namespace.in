@@ -1,0 +1,26 @@
+// issue #381: anonymous namespace members must be visible from the
+// enclosing scope ([namespace.unnamed]/1 — as-if inline namespace).
+// scope_builder used to drop the whole body (no name child ->
+// early return), and lower_collect assumed the body sits at
+// children[1].
+namespace {
+int counter = 0;
+int f() { return 42; }
+struct Helper {
+    int bump() { return ++counter; }
+};
+}
+
+namespace {
+int second() { return 10; }
+}
+
+int main() {
+    Helper h;
+    h.bump();
+    h.bump();
+    if (f() != 42) return 1;
+    if (counter != 2) return 2;
+    if (second() != 10) return 3;
+    return 0;
+}

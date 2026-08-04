@@ -1,6 +1,7 @@
 #include "semantics/resolver.h"
 
 #include "parser/ast.h"
+#include "semantics/canonical_name.h"
 #include "semantics/instantiate.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -10,123 +11,16 @@
 
 namespace {
 
-// Canonical name spelling used by the instantiator (`spell` in
-// instantiate.cpp). Resolver-side mini-copy so we can look up a
-// post-substitution `TemplateId` (e.g. `allocator_traits<allocator
-// <int>>`) under the same name the instantiator registered the
-// Declaration under. Kept narrow: only the leaf shapes that actually
-// appear inside class-typed template-arg lists. Anything outside
-// that vocabulary returns empty so the caller bails — better than
-// a partial spelling that mismatches the registry's.
+// Canonical name spelling for looking up a post-substitution
+// `TemplateId` (e.g. `allocator_traits<allocator<int>>`) under the
+// same name the instantiator registered the Declaration under.
+// Delegates to the shared `canonical::spell` engine so the
+// resolver's key agrees byte-for-byte with the registration path —
+// issue #405 retired the hand-rolled mini-copy that used to live
+// here (it had no alias-peel, so `numeric_limits<int64_t>` keyed as
+// `int64_t` while the registry keyed `long long`).
 bool spell_canonical(const Node& n, std::string& out) {
-    switch (n.kind) {
-        case NodeKind::NameRef:
-            out.append(n.text.data(), n.text.size());
-            return true;
-        case NodeKind::QualifiedName:
-            for (std::size_t i = 0; i < n.children.size(); ++i) {
-                if (i) out += "::";
-                if (!n.children[i]
-                    || !spell_canonical(*n.children[i], out)) return false;
-            }
-            return true;
-        case NodeKind::TemplateId: {
-            if (n.children.empty()
-                || !spell_canonical(*n.children[0], out)) return false;
-            out += '<';
-            if (n.children.size() >= 2) {
-                const Node& args = *n.children[1];
-                for (std::size_t i = 0; i < args.children.size(); ++i) {
-                    if (i) out += ", ";
-                    if (!args.children[i]
-                        || !spell_canonical(*args.children[i], out)) return false;
-                }
-            }
-            out += '>';
-            return true;
-        }
-        case NodeKind::BuiltinType: {
-            // Must match instantiate.cpp's `spell` so canonical names
-            // line up: `unsigned int` becomes `"unsigned int"`, not
-            // `"int"`. Dropping the modifier collapsed every signed/
-            // unsigned/long pair onto the same lookup key, making the
-            // resolver pick the first registered instance regardless
-            // of signedness — e.g. `numeric_limits<unsigned int>::digits`
-            // bound to `numeric_limits<int>`'s `digits = 31` instead
-            // of the unsigned spec's `32`.
-            auto kw_text = [](KeywordId k) -> std::string_view {
-                switch (k) {
-                    case KeywordId::Void:    return "void";
-                    case KeywordId::Bool:    return "bool";
-                    case KeywordId::Int:     return "int";
-                    case KeywordId::Char:    return "char";
-                    case KeywordId::Float:   return "float";
-                    case KeywordId::Double:  return "double";
-                    case KeywordId::Long:    return "long";
-                    case KeywordId::Short:   return "short";
-                    case KeywordId::Char8T:  return "char8_t";
-                    case KeywordId::Char16T: return "char16_t";
-                    case KeywordId::Char32T: return "char32_t";
-                    case KeywordId::WCharT:  return "wchar_t";
-                    default:                 return {};
-                }
-            };
-            const std::string_view base = kw_text(n.keyword_id);
-            if (base.empty()) return false;
-            const std::uint8_t m = n.type_modifiers;
-            if (m == 0) {
-                out.append(base.data(), base.size());
-                return true;
-            }
-            bool first = true;
-            auto emit = [&](std::string_view s) {
-                if (!first) out += ' ';
-                out.append(s.data(), s.size());
-                first = false;
-            };
-            if (m & kTypeModUnsigned) emit("unsigned");
-            else if (m & kTypeModSigned) emit("signed");
-            if (m & kTypeModShort) emit("short");
-            if (m & kTypeModLongLong) emit("long long");
-            else if (m & kTypeModLong) emit("long");
-            emit(base);
-            return true;
-        }
-        case NodeKind::PointerType:
-            if (n.children.empty()
-                || !spell_canonical(*n.children[0], out)) return false;
-            out += '*';
-            return true;
-        case NodeKind::ReferenceType:
-            if (n.children.empty()
-                || !spell_canonical(*n.children[0], out)) return false;
-            out += '&';
-            return true;
-        case NodeKind::QualifiedType: {
-            // CB-164 — `const T` / `volatile T` inside a template
-            // arg (e.g. `vector<W<const int*>>`). The instantiator's
-            // canonical spelling is `"const T"` (see
-            // `canonical_name.cpp`); mirror it here so the resolver's
-            // lookup key matches what the registry filed the class
-            // instance under. Without this, any const-qualified
-            // inner template arg made `spell_canonical` return false
-            // and `resolved_decl` stayed null on the QualifiedName
-            // callee.
-            out += keyword_spelling(n.keyword_id);
-            out += ' ';
-            if (n.children.empty()
-                || !spell_canonical(*n.children[0], out)) return false;
-            return true;
-        }
-        case NodeKind::IntegerLit:
-            out += std::to_string(n.int_value);
-            return true;
-        case NodeKind::BoolLit:
-            out += (n.keyword_id == KeywordId::True) ? "true" : "false";
-            return true;
-        default:
-            return false;
-    }
+    return canonical::spell(n, out);
 }
 
 // Extract the path (single name or qualified parts) from a leaf that may

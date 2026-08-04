@@ -194,6 +194,12 @@ NodePtr clone_with_namesubst(const Node& subtree,
     out->is_noexcept = subtree.is_noexcept;
     out->is_final = subtree.is_final;
     out->is_pure_virtual = subtree.is_pure_virtual;
+    out->is_deleted = subtree.is_deleted;
+    out->deleted_reason = subtree.deleted_reason;
+    out->is_destructor_name = subtree.is_destructor_name;
+    out->is_rewritten_eq = subtree.is_rewritten_eq;
+    out->is_rewritten_spaceship = subtree.is_rewritten_spaceship;
+    out->is_default_filled_arg = subtree.is_default_filled_arg;
     out->resolved_decl = subtree.resolved_decl;
     out->children.reserve(subtree.children.size());
     for (const auto& c : subtree.children) {
@@ -369,9 +375,21 @@ NodePtr walk(const Node& subtree,
     out->type_modifiers = subtree.type_modifiers;
     out->is_dependent = subtree.is_dependent;
     out->is_pack = subtree.is_pack;
+    out->ud_suffix = subtree.ud_suffix;
+    // Declaration markers must survive substitution: dropping them
+    // makes a `= delete` member callable in instances, disables
+    // noexcept terminate semantics, and hides `= default` operators
+    // from derive_comparison_ops (issue #343).
+    out->is_noexcept = subtree.is_noexcept;
+    out->is_final = subtree.is_final;
+    out->is_pure_virtual = subtree.is_pure_virtual;
+    out->is_defaulted = subtree.is_defaulted;
+    out->is_deleted = subtree.is_deleted;
+    out->deleted_reason = subtree.deleted_reason;
     out->is_destructor_name = subtree.is_destructor_name;
     out->is_rewritten_eq = subtree.is_rewritten_eq;
     out->is_rewritten_spaceship = subtree.is_rewritten_spaceship;
+    out->is_default_filled_arg = subtree.is_default_filled_arg;
     // Phase-1 binding for stable lookups — propagate `resolved_decl`
     // when the original binding is to a Type / Namespace / Concept /
     // TypeAlias / Enumerator declaration. Variables, functions, and

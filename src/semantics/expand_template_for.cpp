@@ -44,6 +44,12 @@ NodePtr deep_copy_with_substitution(const Node& subtree,
     out->is_noexcept = subtree.is_noexcept;
     out->is_final = subtree.is_final;
     out->is_pure_virtual = subtree.is_pure_virtual;
+    out->is_deleted = subtree.is_deleted;
+    out->deleted_reason = subtree.deleted_reason;
+    out->is_destructor_name = subtree.is_destructor_name;
+    out->is_rewritten_eq = subtree.is_rewritten_eq;
+    out->is_rewritten_spaceship = subtree.is_rewritten_spaceship;
+    out->is_default_filled_arg = subtree.is_default_filled_arg;
     out->resolved_decl = subtree.resolved_decl;
     out->children.reserve(subtree.children.size());
     for (const auto& c : subtree.children) {

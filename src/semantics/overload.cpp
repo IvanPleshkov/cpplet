@@ -14,7 +14,6 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
-#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -80,155 +79,13 @@ bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
 // Spell a TemplateId as one canonical path component, matching what
 // the instantiator registers as the instance's Declaration name. Used
 // to let the picker walk into instance scopes via the standard
-// `walk_chain` lookup rather than reaching into the registry. Mirrors
-// the shape the resolver uses in `spell_canonical` (resolver.cpp).
-// Returns false on a shape the speller can't represent.
+// `walk_chain` lookup rather than reaching into the registry.
+// Delegates to the shared `canonical::spell` engine so the picker's
+// lookup key agrees byte-for-byte with the registration path and the
+// other lookup paths (lookup.cpp, lower_type.cpp) — issue #405
+// retired the hand-rolled copy that used to live here.
 bool spell_tid_canonical(const Node& n, std::string& out) {
-    switch (n.kind) {
-        case NodeKind::NameRef:
-            // CB-110: peel namespace-scope `using X = BuiltinType;`
-            // aliases (canonical `int64_t = long long`) so a
-            // TemplateId arg spelling like `numeric_limits<int64_t>`
-            // collapses to the canonical instance key
-            // `numeric_limits<long long int>`. Restrict to:
-            //   (a) BuiltinType targets — the common stdint /
-            //       size_t-style alias to a concrete arithmetic
-            //       type. Other alias shapes (`iterator = T*` inside
-            //       a class template body, `result_type = T`, etc.)
-            //       are class-scope and need to keep their declared
-            //       name in canonical lookup (the substituted
-            //       instance's method/field keys use the alias name).
-            //   (b) namespace / global owning scope — leaves
-            //       class-scope aliases untouched.
-            if (n.resolved_decl && n.resolved_decl->ast_node
-                && n.resolved_decl->owning_scope
-                && (n.resolved_decl->owning_scope->kind
-                        == ScopeKind::Namespace
-                     || n.resolved_decl->owning_scope->kind
-                            == ScopeKind::Global)) {
-                const Node& ad = *n.resolved_decl->ast_node;
-                const Node* tgt = nullptr;
-                if (ad.kind == NodeKind::UsingAliasDecl
-                    && ad.children.size() >= 2) {
-                    tgt = ad.children[1].get();
-                } else if (ad.kind == NodeKind::TypedefDecl
-                           && ad.children.size() >= 2) {
-                    tgt = ad.children[0].get();
-                }
-                if (tgt && tgt->kind == NodeKind::BuiltinType) {
-                    return spell_tid_canonical(*tgt, out);
-                }
-            }
-            out.append(n.text.data(), n.text.size());
-            return true;
-        case NodeKind::QualifiedName:
-            for (std::size_t i = 0; i < n.children.size(); ++i) {
-                if (i) out += "::";
-                if (!n.children[i]
-                    || !spell_tid_canonical(*n.children[i], out)) return false;
-            }
-            return true;
-        case NodeKind::TemplateId: {
-            if (n.children.empty()
-                || !spell_tid_canonical(*n.children[0], out)) return false;
-            out += '<';
-            if (n.children.size() >= 2) {
-                const Node& args = *n.children[1];
-                for (std::size_t i = 0; i < args.children.size(); ++i) {
-                    if (i) out += ", ";
-                    if (!args.children[i]
-                        || !spell_tid_canonical(*args.children[i], out)) return false;
-                }
-            }
-            out += '>';
-            return true;
-        }
-        case NodeKind::BuiltinType: {
-            // Must match instantiate.cpp's `spell` and resolver.cpp's
-            // `spell_canonical` so canonical names line up across
-            // call-site lookup (this function), QualifiedName
-            // resolution, and instance registration. Dropping
-            // modifiers collapses every signed / unsigned / long
-            // pair onto the same lookup key — so
-            // `numeric_limits<long>::max()` (parsed as
-            // `BuiltinType(Int, kTypeModLong)`) used to spell as
-            // `"int"`, then lookup landed on `numeric_limits<int>`'s
-            // `max` and the call returned `INT_MAX`. CB-89.
-            auto kw_text = [](KeywordId k) -> std::string_view {
-                switch (k) {
-                    case KeywordId::Void:    return "void";
-                    case KeywordId::Bool:    return "bool";
-                    case KeywordId::Int:     return "int";
-                    case KeywordId::Char:    return "char";
-                    case KeywordId::Float:   return "float";
-                    case KeywordId::Double:  return "double";
-                    case KeywordId::Long:    return "long";
-                    case KeywordId::Short:   return "short";
-                    case KeywordId::Char8T:  return "char8_t";
-                    case KeywordId::Char16T: return "char16_t";
-                    case KeywordId::Char32T: return "char32_t";
-                    case KeywordId::WCharT:  return "wchar_t";
-                    default:                 return {};
-                }
-            };
-            const std::string_view base = kw_text(n.keyword_id);
-            if (base.empty()) return false;
-            const std::uint8_t m = n.type_modifiers;
-            if (m == 0) {
-                out.append(base.data(), base.size());
-                return true;
-            }
-            bool first = true;
-            auto emit = [&](std::string_view s) {
-                if (!first) out += ' ';
-                out.append(s.data(), s.size());
-                first = false;
-            };
-            if (m & kTypeModUnsigned) emit("unsigned");
-            else if (m & kTypeModSigned) emit("signed");
-            if (m & kTypeModShort) emit("short");
-            if (m & kTypeModLongLong) emit("long long");
-            else if (m & kTypeModLong) emit("long");
-            emit(base);
-            return true;
-        }
-        case NodeKind::PointerType:
-            if (n.children.empty()
-                || !spell_tid_canonical(*n.children[0], out)) return false;
-            out += '*';
-            return true;
-        case NodeKind::ReferenceType:
-            if (n.children.empty()
-                || !spell_tid_canonical(*n.children[0], out)) return false;
-            out += '&';
-            return true;
-        case NodeKind::QualifiedType: {
-            // `const T` / `volatile T` etc. — the keyword is the
-            // qualifier; the type proper is in children[0]. Must
-            // produce the same spelling that `canonical::spell` and
-            // the instantiator's `spell_canonical` produce so an
-            // instance registered as `W<const int>` lines up with
-            // the call-site lookup for `w.get()` on a const-int
-            // template arg. Without this case the recv-class
-            // canonical for `reference_wrapper<const T>` /
-            // `unique_ptr<const T[]>` collapses to `W<` and the
-            // class-instance lookup misses, falling back to the
-            // primary template — whose member methods carry
-            // dependent return types. CB-72.
-            if (n.children.empty()) return false;
-            switch (n.keyword_id) {
-                case KeywordId::Const:    out += "const "; break;
-                case KeywordId::Volatile: out += "volatile "; break;
-                default: return false;
-            }
-            return spell_tid_canonical(*n.children[0], out);
-        }
-        case NodeKind::IntegerLit:
-            out += std::to_string(n.int_value);
-            return true;
-        default:
-            return false;
-    }
+    return canonical::spell(n, out);
 }
 
 std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
@@ -4038,51 +3895,6 @@ const Declaration* try_member_operator(SymbolTable& st,
     // member-operator search returns null. Spelling the TemplateId
     // canonically (`outer<int>`) lets `walk_chain` step into the
     // registered instance and find `iter` inside it. CB-81.
-    std::function<bool(const Node&, std::string&)> spell_canon =
-        [&](const Node& n, std::string& out) -> bool {
-        if (n.kind == NodeKind::NameRef) {
-            out.append(n.text.data(), n.text.size());
-            return true;
-        }
-        if (n.kind == NodeKind::TemplateId
-            && !n.children.empty() && n.children[0]) {
-            if (!spell_canon(*n.children[0], out)) return false;
-            out += '<';
-            if (n.children.size() >= 2 && n.children[1]) {
-                const Node& args = *n.children[1];
-                for (std::size_t i = 0; i < args.children.size(); ++i) {
-                    if (i) out += ", ";
-                    if (!args.children[i]) return false;
-                    if (!spell_canon(*args.children[i], out)) {
-                        // Best-effort spell for BuiltinType /
-                        // IntegerLit args — mirrors the spelling
-                        // used by the instantiator's registration.
-                        const Node& a = *args.children[i];
-                        if (a.kind == NodeKind::BuiltinType) {
-                            switch (a.keyword_id) {
-                                case KeywordId::Void:   out += "void"; break;
-                                case KeywordId::Bool:   out += "bool"; break;
-                                case KeywordId::Int:    out += "int"; break;
-                                case KeywordId::Char:   out += "char"; break;
-                                case KeywordId::Float:  out += "float"; break;
-                                case KeywordId::Double: out += "double"; break;
-                                case KeywordId::Long:   out += "long"; break;
-                                case KeywordId::Short:  out += "short"; break;
-                                default: return false;
-                            }
-                        } else if (a.kind == NodeKind::IntegerLit) {
-                            out += std::to_string(a.int_value);
-                        } else {
-                            return false;
-                        }
-                    }
-                }
-            }
-            out += '>';
-            return true;
-        }
-        return false;
-    };
     std::vector<std::string_view> class_path;
     std::vector<std::string> owned_canonical;  // keep storage alive
     auto push_component = [&](const Node& n) -> bool {
@@ -4092,7 +3904,7 @@ const Declaration* try_member_operator(SymbolTable& st,
         }
         if (n.kind == NodeKind::TemplateId) {
             std::string canon;
-            if (!spell_canon(n, canon)) return false;
+            if (!spell_tid_canonical(n, canon)) return false;
             owned_canonical.push_back(std::move(canon));
             class_path.push_back(st.intern(owned_canonical.back()));
             return true;
