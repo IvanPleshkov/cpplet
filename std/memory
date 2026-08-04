@@ -1127,7 +1127,22 @@ private:
     void _release() noexcept {
         if (!ctrl_) return;
         --ctrl_->weak;
-        if (ctrl_->weak == 0) delete ctrl_;
+        if (ctrl_->weak == 0 && ctrl_->strong == 0) {
+            // Mirror shared_ptr::_release's teardown: a combined
+            // (make_shared) block must be deleted as __sp_block<T>
+            // so the deferred ~T finally runs and the whole
+            // allocation is freed — a plain `delete ctrl_` skipped
+            // ~T and freed only the prefix (issue #326). The
+            // strong==0 guard is belt-and-braces: the strong family
+            // collectively holds one weak ref, so weak can only hit
+            // 0 after the last shared_ptr released.
+            if (ctrl_->combined) {
+                __sp_block<T>* full = static_cast<__sp_block<T>*>(static_cast<void*>(ctrl_));
+                delete full;
+            } else {
+                delete ctrl_;
+            }
+        }
     }
     element_type* ptr_;
     __sp_ctrl* ctrl_;

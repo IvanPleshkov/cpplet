@@ -1,0 +1,37 @@
+// issue #326: the last weak_ptr outliving all shared_ptrs must tear
+// the control block down the same way shared_ptr::_release does.
+// Separate-alloc path only for now: the combined (make_shared) path
+// — the one where the old plain `delete ctrl_` skipped the deferred
+// ~T — cannot be asserted yet because return-by-value runs the
+// returned local's dtor despite elision (see the returned-local
+// double-destroy issue), which releases make_shared's result before
+// the caller ever sees it.
+#include <memory>
+
+int dtors = 0;
+struct Probe {
+    int v;
+    Probe() : v(0) {}
+    Probe(int x) : v(x) {}
+    ~Probe() { ++dtors; }
+};
+
+int main() {
+    {
+        std::weak_ptr<Probe> w;
+        {
+            std::shared_ptr<Probe> s(new Probe(9));
+            w = s;
+            if (w.use_count() != 1) return 1;
+            if (w.expired()) return 2;
+        }
+        // ~Probe runs at strong-zero; the weak_ptr keeps only the
+        // control block alive.
+        if (dtors != 1) return 3;
+        if (!w.expired()) return 4;
+        if (w.lock()) return 5;
+    }
+    // Weak death frees the control block; ~Probe must not run again.
+    if (dtors != 1) return 6;
+    return 0;
+}
