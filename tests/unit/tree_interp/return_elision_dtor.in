@@ -1,0 +1,69 @@
+// issue #460: return-by-value of a local elides the copy — the
+// returned local's dtor must NOT run (the value moves out; the one
+// conceptual object dies exactly once, as the caller's variable).
+int copies = 0;
+int dtors = 0;
+
+struct S {
+    int v;
+    S() : v(0) {}
+    S(const S& r) : v(r.v) { ++copies; }
+    ~S() { ++dtors; }
+};
+
+S mk() {
+    S r;
+    r.v = 5;
+    return r;
+}
+
+S mk_nested() {
+    {
+        S r;
+        r.v = 7;
+        return r;   // unwinds through two scopes
+    }
+}
+
+S pick(bool a) {
+    S x;
+    x.v = 1;
+    S y;
+    y.v = 2;
+    if (a) return x;   // y's dtor must still run
+    return y;          // x's dtor must still run
+}
+
+int main() {
+    {
+        S s = mk();
+        if (s.v != 5) return 1;
+    }
+    if (copies != 0) return 2;
+    if (dtors != 1) return 3;
+
+    copies = 0; dtors = 0;
+    {
+        S s = mk_nested();
+        if (s.v != 7) return 4;
+    }
+    if (copies != 0) return 5;
+    if (dtors != 1) return 6;
+
+    copies = 0; dtors = 0;
+    {
+        S s = pick(true);
+        if (s.v != 1) return 7;
+    }
+    // y destroyed in callee + s destroyed here = 2; x elided.
+    if (dtors != 2) return 8;
+
+    // Normal (non-return) scope exit still destroys.
+    copies = 0; dtors = 0;
+    {
+        S t;
+        t.v = 9;
+    }
+    if (dtors != 1) return 9;
+    return 0;
+}

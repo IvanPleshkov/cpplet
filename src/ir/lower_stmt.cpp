@@ -54,7 +54,47 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             out = std::move(wrap);
             break;
         }
-        case NodeKind::VarDecl:      out = lower_var_decl(n); break;
+        case NodeKind::VarDecl: {
+            // Full-expression temp destruction for decl statements
+            // (#460 follow-up): temps materialised while lowering
+            // the initializer (`shared_ptr<T> x(f());`) die at the
+            // end of THIS statement — unless the declared variable
+            // is reference-typed, where the standard extends the
+            // temp's lifetime to the reference's. The declared
+            // variable itself is re-registered with the enclosing
+            // frame so its dtor stays a block-exit cleanup.
+            if (block_locals_.empty()) { out = lower_var_decl(n); break; }
+            block_locals_.emplace_back();
+            out = lower_var_decl(n);
+            std::vector<Variable*> frame = std::move(block_locals_.back());
+            block_locals_.pop_back();
+            // Reference declarations (`const T& r = f();`) extend the
+            // materialized temp's lifetime to the reference's — keep
+            // their temps on the enclosing frame. Class-typed
+            // direct-init lowers to a synthesized Block{VarDecl;
+            // ExprStmt(ctor)} whose declared var is never a
+            // reference, so only the plain VarDecl shape needs the
+            // check.
+            const bool ref_decl = out && out->kind == IrKind::VarDecl
+                && out->var_ref && out->var_ref->type
+                && out->var_ref->type->kind == TypeKind::Reference;
+            std::vector<Variable*> temps;
+            for (Variable* v : frame) {
+                if (v && v->is_temp && !ref_decl) temps.push_back(v);
+                else block_locals_.back().push_back(v);
+            }
+            if (!temps.empty()) {
+                auto wrap = make_node(IrKind::Block, n);
+                wrap->children.push_back(std::move(out));
+                for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
+                    if (auto dtor = emit_local_dtor_call(*it, n)) {
+                        wrap->cleanup.push_back(std::move(dtor));
+                    }
+                }
+                out = std::move(wrap);
+            }
+            break;
+        }
         case NodeKind::DeclModifierList: {
             // In-body modified declaration — `static int x;`,
             // `constexpr int _42 = ...;`, etc. The wrapper is
@@ -673,6 +713,29 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             // the call result is used as an lvalue.
             out->children.push_back(bind_ref(std::move(expr), ret_t, n));
         } else {
+            // NRVO-style elision (#460): `return local;` of a class
+            // type hands the local's value out without a copy-ctor
+            // call, so the local's scope-exit dtor must NOT run on
+            // this unwind path — otherwise the one conceptual object
+            // is destroyed twice (once as the callee's local, once
+            // as the caller's variable) and RAII refcounts underflow.
+            // Stamp the Return with the returned Variable; the
+            // interpreter skips that var's cleanup entry while this
+            // Return unwinds. Only genuine block-locals qualify
+            // (params are not in block_locals_ and keep their
+            // semantics).
+            if (expr && expr->kind == IrKind::VarRef && expr->var_ref
+                && ret_t && ret_t->kind == TypeKind::Struct) {
+                for (const auto& frame : block_locals_) {
+                    for (Variable* v : frame) {
+                        if (v == expr->var_ref) {
+                            out->var_ref = expr->var_ref;
+                            break;
+                        }
+                    }
+                    if (out->var_ref) break;
+                }
+            }
             IrNodePtr rv = to_rvalue(std::move(expr));
             rv = promote_integral_if_needed(ret_t, std::move(rv), n);
             out->children.push_back(std::move(rv));
@@ -733,6 +796,9 @@ IrNodePtr Lowerer::wrap_return_with_post_checks(IrNodePtr ret_node,
         vr->type = result_local->type;
         ret_node->children.clear();
         ret_node->children.push_back(std::move(vr));
+        // The value was COPIED into __post_result, so the original
+        // local must still be destroyed — drop the NRVO stamp.
+        ret_node->var_ref = nullptr;
     }
 
     // Emit one ContractCheck per `post` clause.
@@ -804,11 +870,38 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
         && n.children[0]->kind == NodeKind::ThrowExpr) {
         return lower_throw(*n.children[0]);
     }
+    // Full-expression temp destruction (#460 follow-up): class-typed
+    // prvalues materialised inside a bare expression statement
+    // (assignment RHS, discarded call result, receiver of a method
+    // chain) die at the END OF THIS STATEMENT, not at block exit.
+    // Catch them in a private frame and emit their dtors on a wrap
+    // Block. Only ExprStmt gets this treatment: its value is
+    // discarded, so no reference can legitimately outlive the
+    // statement (VarDecl init keeps block-end lifetime to preserve
+    // `const T& r = f();` extension). Before the NRVO fix this
+    // over-long lifetime was masked by the returned local's spurious
+    // dtor; with elision in place an assignment from a by-value call
+    // (`p = make_shared<T>(...)`) visibly leaked one strong ref
+    // until block exit.
+    block_locals_.emplace_back();
     auto out = make_node(IrKind::ExprStmt, n);
     if (!n.children.empty() && n.children[0]) {
         out->children.push_back(lower_expr(*n.children[0]));
     }
-    return out;
+    auto& temps = block_locals_.back();
+    if (temps.empty()) {
+        block_locals_.pop_back();
+        return out;
+    }
+    auto wrap = make_node(IrKind::Block, n);
+    wrap->children.push_back(std::move(out));
+    for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
+        if (auto dtor = emit_local_dtor_call(*it, n)) {
+            wrap->cleanup.push_back(std::move(dtor));
+        }
+    }
+    block_locals_.pop_back();
+    return wrap;
 }
 
 IrNodePtr Lowerer::lower_throw(const Node& n) {
@@ -1226,7 +1319,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         && n.children.size() >= 3
         && n.children[2]
         && n.children[2]->kind == NodeKind::NameRef) {
-        TypePtr probe_t;
+        TypePtr probe_t = nullptr;
         if (const Declaration* d = n.children[2]->resolved_decl) {
             if (auto it = var_map_.find(d); it != var_map_.end()) {
                 probe_t = it->second->type;

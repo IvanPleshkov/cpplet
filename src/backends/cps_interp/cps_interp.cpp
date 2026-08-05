@@ -189,6 +189,7 @@ struct Ctrl {
     const Function* callee = nullptr;
     bool flag = false;              // KConvert: __builtin_bit_cast marker
     std::string_view label;         // KResumeUnwind: saved Goto label
+    Variable* nrvo = nullptr;       // KResumeUnwind: saved Return NRVO var
 };
 
 // Abnormal-completion signal carried while `mode_ == Unwinding`.
@@ -197,6 +198,10 @@ struct Unwind {
     Value value;
     std::string_view label;   // Goto target
     TypePtr thrown_type = nullptr;   // Throw: dynamic type of the thrown object
+    // NRVO (#460): the returned block-local whose scope-exit dtor is
+    // elided while this Return unwinds — its value IS the return
+    // value, so destroying it would kill the object being returned.
+    Variable* nrvo = nullptr;
 };
 
 // Process-level shared state (§3 partition). Every Machine — entry and
@@ -1084,26 +1089,38 @@ private:
         return nullptr;
     }
 
-    // Is the cleanup statement's primary VarRef target live in the current
-    // env? (A `return`/goto past a never-run VarDecl leaves it unbound.)
-    bool cleanup_live(const IrNode* c) {
+    // The cleanup statement's primary VarRef target (the destroyed
+    // local), found by descending the first-child chain.
+    static Variable* cleanup_target(const IrNode* c) {
         const IrNode* cur = c;
         while (cur && cur->kind != IrKind::VarRef && !cur->children.empty())
             cur = cur->children[0].get();
-        if (cur && cur->kind == IrKind::VarRef && cur->var_ref)
-            return envs_.back().vars.find(cur->var_ref) != envs_.back().vars.end();
+        if (cur && cur->kind == IrKind::VarRef) return cur->var_ref;
+        return nullptr;
+    }
+    // Is the cleanup statement's primary VarRef target live in the current
+    // env? (A `return`/goto past a never-run VarDecl leaves it unbound.)
+    bool cleanup_live(const IrNode* c) {
+        Variable* v = cleanup_target(c);
+        if (v) return envs_.back().vars.find(v) != envs_.back().vars.end();
         return true;
     }
-    bool scope_has_live_cleanup(const IrNode* block) {
+    // `skip` (#460): the NRVO-returned local — its dtor is elided on
+    // the Return unwind path because its value IS the return value.
+    bool scope_has_live_cleanup(const IrNode* block,
+                                const Variable* skip = nullptr) {
         for (const auto& c : block->cleanup)
-            if (c && cleanup_live(c.get())) return true;
+            if (c && cleanup_live(c.get())
+                && (!skip || cleanup_target(c.get()) != skip)) return true;
         return false;
     }
     // Push the block's cleanup dtor-statements so they run in destruction
     // order (the list is already in order; reverse-push for LIFO).
-    void push_scope_cleanup(const IrNode* block) {
+    void push_scope_cleanup(const IrNode* block,
+                            const Variable* skip = nullptr) {
         for (auto it = block->cleanup.rbegin(); it != block->cleanup.rend(); ++it)
-            if (*it && cleanup_live(it->get())) push(xs(it->get()));
+            if (*it && cleanup_live(it->get())
+                && (!skip || cleanup_target(it->get()) != skip)) push(xs(it->get()));
     }
 
     // --- Construct (class/array prvalue) ---
@@ -1679,7 +1696,11 @@ private:
                     break;
                 }
                 case Ctrl::KRet:
-                    uw_ = Unwind{Unwind::Return, reg_};
+                    // NRVO (#460): the Return IR node carries the
+                    // returned block-local (when the operand was that
+                    // bare local) — skip its dtor during this unwind.
+                    uw_ = Unwind{Unwind::Return, reg_, {}, nullptr,
+                                 c.node ? c.node->var_ref : nullptr};
                     unwinding_ = true;
                     break;
                 case Ctrl::KIfBranch:
@@ -1721,7 +1742,7 @@ private:
                 case Ctrl::KResumeUnwind:
                     // Cleanup finished mid-unwind — restore the signal.
                     uw_ = Unwind{static_cast<Unwind::Kind>(c.idx), c.held,
-                                 c.label, c.type};
+                                 c.label, c.type, c.nrvo};
                     unwinding_ = true;
                     break;
                 case Ctrl::KThrow:
@@ -1770,15 +1791,20 @@ private:
                 // Otherwise (Return/Break/Continue, or cross-block Goto): run
                 // RAII cleanup, then resume the unwind. A KResumeUnwind below
                 // the cleanup restores the signal (incl. the Goto label).
-                if (scope_has_live_cleanup(c.node)) {
-                    Ctrl resume = mk(Ctrl::KResumeUnwind);
-                    resume.idx = static_cast<std::size_t>(uw_.kind);
-                    resume.held = uw_.value;
-                    resume.label = uw_.label;
-                    resume.type = uw_.thrown_type;   // preserve a Throw's type
-                    unwinding_ = false;
-                    push(std::move(resume));
-                    push_scope_cleanup(c.node);
+                {
+                    const Variable* skip =
+                        (uw_.kind == Unwind::Return) ? uw_.nrvo : nullptr;
+                    if (scope_has_live_cleanup(c.node, skip)) {
+                        Ctrl resume = mk(Ctrl::KResumeUnwind);
+                        resume.idx = static_cast<std::size_t>(uw_.kind);
+                        resume.held = uw_.value;
+                        resume.label = uw_.label;
+                        resume.type = uw_.thrown_type;   // preserve a Throw's type
+                        resume.nrvo = uw_.nrvo;          // preserve NRVO skip (#460)
+                        unwinding_ = false;
+                        push(std::move(resume));
+                        push_scope_cleanup(c.node, skip);
+                    }
                 }
                 break;
             }
@@ -1961,10 +1987,13 @@ private:
                 break;
             case IrKind::Return:
                 if (!n.children.empty() && n.children[0]) {
-                    push(mk(Ctrl::KRet));
+                    // Node pointer travels with KRet so the NRVO
+                    // stamp (var_ref, #460) is visible at unwind.
+                    push(mk_node(Ctrl::KRet, &n));
                     push(ev(n.children[0].get()));
                 } else {
-                    uw_ = Unwind{Unwind::Return, scalar_default(nullptr)};
+                    uw_ = Unwind{Unwind::Return, scalar_default(nullptr),
+                                 {}, nullptr, nullptr};
                     unwinding_ = true;
                 }
                 break;

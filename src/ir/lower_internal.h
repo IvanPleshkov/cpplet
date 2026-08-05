@@ -1159,6 +1159,7 @@ private:
         var->type = underlying;
         var->start_loc = src.start_loc;
         var->ast_back = &src;
+        var->is_temp = true;
         Variable* var_ptr = var.get();
         current_fn_->locals.push_back(std::move(var));
 

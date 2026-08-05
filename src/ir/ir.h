@@ -381,6 +381,11 @@ struct Variable {
     TypePtr type = nullptr;
     SourceLocation start_loc{};
     const ::Node* ast_back = nullptr;
+    // Materialized full-expression temporary (`__tmp_N`, see
+    // make_materialize). Statement lowering separates these from
+    // declared locals so they can be destroyed at end-of-statement
+    // instead of block exit (#460 follow-up).
+    bool is_temp = false;
     // C10 / P2795 — `[[indeterminate]] T x;` opts out of the
     // erroneous-behavior-makes-it-defined default for uninitialized
     // locals. Tree-interp leaves the env slot absent when this is
