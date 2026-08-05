@@ -695,6 +695,11 @@ bool is_integral_promotion(const Node& arg, const Node& param) {
     if (param.keyword_id != KeywordId::Int) return false;
     if (param.type_modifiers & (kTypeModShort | kTypeModLong
                                 | kTypeModLongLong)) return false;
+    // [conv.prom]: the promotion target is plain (signed) `int` —
+    // `char -> unsigned int` is a CONVERSION, not a promotion.
+    // Without this, `f(int)` vs `f(unsigned)` on a char arg tied at
+    // promotion rank and source order picked the winner (#333).
+    if (param.type_modifiers & kTypeModUnsigned) return false;
     switch (arg.keyword_id) {
         case KeywordId::Bool: return true;
         case KeywordId::Char: return true;       // signed/unsigned char both promote
@@ -1713,6 +1718,33 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             }
             return kRankIncompat;
         }
+        // [conv.ptr]: object-pointer conversions are limited to
+        // cv-qualification adjustment, derived→base, and T*→void*.
+        // For BUILTIN pointees, a keyword/modifier mismatch is NOT
+        // convertible — `int*` must not rank viable for `long*` by
+        // recursing into an int→long numeric conversion (#335).
+        // Class pointees keep the recursion (derived→base ranks
+        // there); a void pointee falls through so T*→void* keeps
+        // whatever handling the recursion has.
+        {
+            auto strip_cv = [](const Node* x) {
+                while (x && x->kind == NodeKind::QualifiedType
+                       && !x->children.empty()) {
+                    x = x->children[0].get();
+                }
+                return x;
+            };
+            const Node* ab = strip_cv(a.children[0].get());
+            const Node* pb = strip_cv(p.children[0].get());
+            if (ab && pb
+                && ab->kind == NodeKind::BuiltinType
+                && pb->kind == NodeKind::BuiltinType
+                && pb->keyword_id != KeywordId::Void
+                && !(ab->keyword_id == pb->keyword_id
+                      && ab->type_modifiers == pb->type_modifiers)) {
+                return kRankIncompat;
+            }
+        }
         return conversion_rank(*a.children[0], *p.children[0],
                                 st, scope, param_scope, allow_udc);
     }
@@ -1838,6 +1870,33 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         }
         int inner = conversion_rank(arg_type, *p.children[0],
                                      st, scope, param_scope, allow_udc);
+        // An incompatible CONCRETE referent must reject the candidate
+        // — the sentinel is -1, so `inner + penalty` would otherwise
+        // turn it into a small, viable-looking rank and `f(int&)`
+        // would happily bind an unrelated class type (#327).
+        // DEPENDENT referents (a template's `R&&`/`const T&` ranked
+        // pre-substitution) keep the historical penalty-not-reject
+        // behavior: conversion_rank can't meaningfully compare them
+        // and the deduction/constraint machinery decides later —
+        // rejecting here broke the ranges transform-closure
+        // `operator()<R>(R&&)` path.
+        if (inner == kRankIncompat) {
+            auto strip_cvq = [](const Node* x) {
+                while (x && x->kind == NodeKind::QualifiedType
+                       && !x->children.empty()) {
+                    x = x->children[0].get();
+                }
+                return x;
+            };
+            const Node* pr = strip_cvq(p.children[0].get());
+            const bool concrete_pointee =
+                pr && (pr->kind == NodeKind::BuiltinType
+                        || (pr->kind == NodeKind::NameRef
+                            && !pr->is_dependent
+                            && pr->resolved_decl
+                            && pr->resolved_decl->kind == DeclKind::Type));
+            if (concrete_pointee) return kRankIncompat;
+        }
         // CB-11 tiebreaker: when the inner comparison fell back to
         // `kRankConversion` (the alias-template-TemplateId fallback
         // — the opaque-type case where we can't tell if `arg` and
@@ -4935,11 +4994,44 @@ bool probe_construct(const Node& target_type,
     // when explicitly deleted, which cpplet doesn't yet track). We
     // accept it before walking user-declared ctors so structs with
     // a user-written non-copy ctor still report constructible from
-    // their own type.
+    // their own type. Trivial/nothrow probes must NOT short-circuit
+    // past a user-declared copy/move ctor (#341): one exists → it
+    // decides; none → the implicit copy is trivial and noexcept.
     if (arg_types.size() == 1) {
         const Declaration* src_cls = probe_resolve_class_decl(
             *arg_types[0], st, scope);
-        if (src_cls == cls_decl) return true;
+        if (src_cls == cls_decl) {
+            if (!require_trivial && !require_nothrow) return true;
+            bool found_user_copy = false;
+            bool copy_ok = true;
+            if (ctors) {
+                for (Declaration* ctor : *ctors) {
+                    if (!ctor || !ctor->ast_node) continue;
+                    if (ctor->ast_node->kind != NodeKind::CtorDecl
+                        && ctor->ast_node->kind != NodeKind::CtorDef) {
+                        continue;
+                    }
+                    if (ctor_param_count(*ctor) != 1) continue;
+                    const Node* pt = ctor_param_type_at(*ctor, 0);
+                    const Node* dst = pt ? unwrap_type_for_probe(pt)
+                                         : nullptr;
+                    if (!dst
+                        || probe_resolve_class_decl(*dst, st, scope)
+                               != cls_decl) {
+                        continue;
+                    }
+                    found_user_copy = true;
+                    if (require_trivial && !ctor_looks_trivial(*ctor)) {
+                        copy_ok = false;
+                    }
+                    if (require_nothrow
+                        && !ctor->ast_node->is_noexcept) {
+                        copy_ok = false;
+                    }
+                }
+            }
+            return found_user_copy ? copy_ok : true;
+        }
     }
 
     // No user-written ctors → aggregate-init / default-init.
@@ -5038,10 +5130,46 @@ bool probe_assign(const Node& target_type,
     // Implicit copy-assign / move-assign: same-class source is
     // assignable unless explicitly deleted. cpplet doesn't model
     // the `= delete` case for operator= yet, so we report `true`
-    // monotonically.
+    // monotonically. Trivial/nothrow probes must NOT short-circuit
+    // past a user-declared same-class operator= (#341): one exists →
+    // it decides; none → the implicit assign is trivial and noexcept.
     {
         const Declaration* src_cls = probe_resolve_class_decl(*u, st, scope);
-        if (src_cls == cls_decl) return true;
+        if (src_cls == cls_decl) {
+            if (!require_trivial && !require_nothrow) return true;
+            bool found_user_assign = false;
+            bool assign_ok = true;
+            for (auto& [_, decls] : cls_scope->by_name) {
+                for (Declaration* op : decls) {
+                    if (!op || !op->ast_node) continue;
+                    if (op->kind != DeclKind::Function) continue;
+                    const Node& a = *op->ast_node;
+                    if (a.kind != NodeKind::FuncDef
+                        && a.kind != NodeKind::FuncDecl) continue;
+                    if (a.children.size() < 2) continue;
+                    const Node& name = *a.children[1];
+                    if (name.kind != NodeKind::OperatorName) continue;
+                    if (name.punct_id != PunctuatorId::Assign) continue;
+                    if (ctor_param_count(*op) != 1) continue;
+                    const Node* pt = ctor_param_type_at(*op, 0);
+                    const Node* dst = pt ? unwrap_type_for_probe(pt)
+                                         : nullptr;
+                    if (!dst
+                        || probe_resolve_class_decl(*dst, st, scope)
+                               != cls_decl) {
+                        continue;
+                    }
+                    found_user_assign = true;
+                    if (require_trivial && a.kind == NodeKind::FuncDef) {
+                        assign_ok = false;
+                    }
+                    if (require_nothrow && !a.is_noexcept) {
+                        assign_ok = false;
+                    }
+                }
+            }
+            return found_user_assign ? assign_ok : true;
+        }
     }
 
     // Find `operator=` overloads in class scope. Their NameRef name
@@ -5126,6 +5254,14 @@ bool resolve_overloads(SymbolTable& st,
         walk(st, registry, diagnostics, *entry->tree,
               tree_scope ? tree_scope : &st.root());
     }
+    // #330 wants `registry.entries().size() > pre_instances` OR'd
+    // into this signal (picker-created instances = progress). That
+    // contract is CORRECT per overload.h, but restoring it regresses
+    // ranges/transform_closure_operator_call: the extra CHAIN/CB-200
+    // re-runs it triggers re-resolve an already-pinned closure call
+    // into a Placeholder (a re-resolution idempotency bug somewhere
+    // downstream). Keep the historical count-only signal until that
+    // is fixed; see the 2026-08-05 note on #330.
     (void)pre_instances;
     return resolve_overloads_change_count > 0;
 }

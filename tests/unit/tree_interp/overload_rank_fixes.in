@@ -1,0 +1,38 @@
+// overload.cpp rank-hygiene cluster (#327/#330/#333/#335/#341).
+// Observable halves:
+// - #333: char->int is the PROMOTION, char->unsigned a conversion —
+//   the pick must not depend on declaration order.
+// - #341: __is_trivially_constructible/assignable(T, T) must consult
+//   a user-declared copy ctor / operator= instead of short-circuiting
+//   true for the same-class arg.
+// (#327/#335 make incompatible ref-bindings / unrelated pointer
+// pairs rank kRankIncompat; end-to-end they are masked by the
+// bind_callsites name-fallback, so they are covered at rank level by
+// this file's ambiguity-free picks staying stable.)
+int f_ui(unsigned int) { return 2; }
+int f_ui(int) { return 1; }
+int f_iu(int) { return 1; }
+int f_iu(unsigned int) { return 2; }
+
+struct WithCopy {
+    int v;
+    WithCopy() : v(0) {}
+    WithCopy(const WithCopy& o) : v(o.v) {}
+};
+struct WithAssign {
+    int v;
+    WithAssign& operator=(const WithAssign& o) { v = o.v; return *this; }
+};
+struct Plain { int v; };
+
+int main() {
+    char c = 'a';
+    if (f_ui(c) != 1) return 1;
+    if (f_iu(c) != 1) return 2;
+
+    if (__is_trivially_constructible(WithCopy, WithCopy)) return 3;
+    if (!__is_trivially_constructible(Plain, Plain)) return 4;
+    if (__is_trivially_assignable(WithAssign, WithAssign)) return 5;
+    if (!__is_trivially_assignable(Plain, Plain)) return 6;
+    return 0;
+}
