@@ -1,0 +1,26 @@
+// issues #383/#317 — `namespace al = a::b;` must create an alias
+// symbol resolving qualified names into the target namespace, and
+// must NOT leak the target's names into unqualified lookup (the old
+// fallthrough treated the alias as `using namespace a::b;`).
+namespace a { namespace b {
+int f() { return 42; }
+int g = 7;
+struct S { int v; S() : v(9) {} };
+} }
+
+namespace al = a::b;
+
+int pick() { return 1; }
+namespace c { int pick() { return 2; } }
+namespace cl = c;
+
+int main() {
+    if (al::f() != 42) return 1;
+    if (al::g != 7) return 2;
+    al::S s;
+    if (s.v != 9) return 3;
+    if (cl::pick() != 2) return 4;
+    // No using-directive leak: unqualified call still binds ::pick.
+    if (pick() != 1) return 5;
+    return 0;
+}

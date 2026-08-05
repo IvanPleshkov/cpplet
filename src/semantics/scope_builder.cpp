@@ -1934,6 +1934,32 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             LookupResult res = lookup(st, req);
             if (!res.found_any() || res.is_ambiguous) return;
 
+            if (node.keyword_id == KeywordId::Namespace
+                && !node.text.empty()) {
+                // Namespace alias `namespace al = a::b;` (#383/#317)
+                // — the parser reuses the UsingDirective shape with
+                // the alias name stamped in `text` (a plain
+                // `using namespace X;` leaves it empty). Register
+                // `al` as a Namespace Declaration whose
+                // introduced_scope IS the target's scope, so
+                // qualified lookup through `al::` walks the aliased
+                // namespace; nothing is merged into unqualified
+                // lookup (the old fallthrough behaved like a
+                // using-directive and leaked the target's names —
+                // std/ranges relied on that leak, see the explicit
+                // `using namespace views;` there).
+                for (const Declaration* d : res.candidates) {
+                    if (d->kind == DeclKind::Namespace
+                        && d->introduced_scope) {
+                        Declaration* alias = st.make_declaration(
+                            node.text, DeclKind::Namespace, current, &node);
+                        alias->location = node.start_loc;
+                        alias->introduced_scope = d->introduced_scope;
+                        break;
+                    }
+                }
+                return;
+            }
             if (node.keyword_id == KeywordId::Namespace) {
                 // `using namespace X;` — union X's direct names into
                 // unqualified lookup via `using_directives`.

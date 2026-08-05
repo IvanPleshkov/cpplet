@@ -2366,6 +2366,17 @@ template<class R> using values_t = decltype(declval<R>() | views::values);
 template<class R> using enumerate_t = decltype(declval<R>() | views::enumerate);
 }
 
+// The friend `operator|` bodies below resolve the closure's
+// `operator()` by UNQUALIFIED name from ranges scope; the templated
+// closure classes (`__take_closure<N>`, `__transform_closure<F>`)
+// live inside `views`. This used to work only by accident: the
+// `namespace views = ranges::views;` alias in namespace std was
+// mis-lowered as a using-directive and leaked views' names into
+// std. With the alias fixed (#383) the leak is gone, so import the
+// names into ranges explicitly — narrower than the old std-wide
+// leak.
+using namespace views;
+
 // https://en.cppreference.com/w/cpp/ranges/range_adaptor_closure
 // CRTP base class for range adaptor closure objects. Derived types
 // must implement `operator()(R&&)` for a single range argument.
