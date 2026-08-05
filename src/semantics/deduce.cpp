@@ -2117,14 +2117,29 @@ bool deduce_pattern(const Node& pattern,
             }
             return types_equal(*it->second, *bound);
         }
-        // Plain lvalue reference (or non-deducible-T `&&`): strip
-        // a leading `const` from the arg and recurse. Mark
-        // `under_reference` so any inner bare-T branch skips the
-        // array/function decay — the outer reference param
-        // prevents the decay per [temp.deduct.call]/2.
+        // Plain lvalue reference (or non-deducible-T `&&`) against a
+        // const arg. Two spec-mandated shapes ([temp.deduct.call]/3):
+        //   - `T&` with a BARE deducible referent: the arg's const is
+        //     part of the deduced type — `f(T&)` on `const int` gives
+        //     `T = const int` (issue #345; stripping here silently
+        //     dropped const-correctness on the bound reference).
+        //   - anything else (`const T&`, `T*&`, concrete referents):
+        //     strip the leading `const` and recurse — the pattern
+        //     side absorbs or rejects it in its own branch.
+        // Mark `under_reference` so any inner bare-T branch skips the
+        // array/function decay — the outer reference param prevents
+        // the decay per [temp.deduct.call]/2.
         if (arg.kind == NodeKind::QualifiedType
             && arg.keyword_id == KeywordId::Const
             && !arg.children.empty()) {
+            const Node* referent = pattern.children[0].get();
+            if (referent && referent->kind == NodeKind::NameRef
+                && type_param_names.count(referent->text)) {
+                return deduce_pattern(*referent, arg,
+                                       type_param_names, mapping, owned_storage,
+                                       arg_is_lvalue, strict_partial_spec,
+                                       /*under_reference=*/true, pack_mapping);
+            }
             return deduce_pattern(*pattern.children[0], *arg.children[0],
                                    type_param_names, mapping, owned_storage,
                                    arg_is_lvalue, strict_partial_spec,

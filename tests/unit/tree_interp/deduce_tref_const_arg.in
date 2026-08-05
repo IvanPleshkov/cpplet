@@ -1,0 +1,26 @@
+// issue #345 — [temp.deduct.call]/3: for P = `T&` and a const
+// argument, the const is part of the deduced type (`T = const int`),
+// it must not be stripped. `const T&` keeps absorbing the arg const.
+template<class T> int probe_ref(T& x) {
+    (void)x;
+    return __is_const(T) ? 1 : 0;
+}
+template<class T> int probe_cref(const T& x) {
+    (void)x;
+    return __is_const(T) ? 1 : 0;
+}
+template<class T> int probe_val(T x) {
+    (void)x;
+    return __is_const(T) ? 1 : 0;
+}
+
+int main() {
+    const int c = 5;
+    int m = 6;
+    if (probe_ref(c) != 1) return 1;   // T = const int
+    if (probe_ref(m) != 0) return 2;   // T = int
+    if (probe_cref(c) != 0) return 3;  // T = int (pattern absorbs const)
+    if (probe_cref(m) != 0) return 4;  // T = int
+    if (probe_val(c) != 0) return 5;   // by-value strips top-level cv
+    return 0;
+}
