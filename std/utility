@@ -267,10 +267,17 @@ constexpr const T&& get(const pair<U, V>&& p) noexcept {
 }
 
 // https://en.cppreference.com/w/cpp/utility/integer_sequence
-template<size_t... I> struct index_sequence {};
-template<size_t N> struct __make_index_sequence_impl;
 template<class T, T... I> struct integer_sequence { using value_type = T; static constexpr size_t size() noexcept { return sizeof...(I); } };
-template<size_t... I> using __index_sequence = index_sequence<I...>;
+// [utility.syn]: index_sequence<I...> IS integer_sequence<size_t,
+// I...>. It used to be a standalone struct, so a parameter written
+// `index_sequence<I...>` could never deduce from what
+// make_index_sequence<N> actually produces (an integer_sequence) —
+// the canonical pack-expansion idiom failed everywhere (#352).
+template<size_t... I> using index_sequence = integer_sequence<size_t, I...>;
+// Retired with the alias fix (kept per the std/ house rule):
+// template<size_t... I> struct index_sequence {};
+// template<size_t N> struct __make_index_sequence_impl;
+// template<size_t... I> using __index_sequence = index_sequence<I...>;
 template<class T, T N> using make_integer_sequence = __make_integer_seq<integer_sequence, T, N>;
 template<size_t N> using make_index_sequence = make_integer_sequence<size_t, N>;
 template<class... T> using index_sequence_for = make_index_sequence<sizeof...(T)>;

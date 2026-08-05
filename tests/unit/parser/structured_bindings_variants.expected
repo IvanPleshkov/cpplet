@@ -12908,21 +12908,6 @@
                       (NameRef second)))))))))
       (TemplateDecl
         (TemplateParamList
-          (TemplateNonTypeParam pack
-            (NameRef size_t)
-            (NameRef I)))
-        (ClassDecl struct
-          (NameRef index_sequence)
-          (ClassBody struct)))
-      (TemplateDecl
-        (TemplateParamList
-          (TemplateNonTypeParam
-            (NameRef size_t)
-            (NameRef N)))
-        (ClassDecl struct
-          (NameRef __make_index_sequence_impl)))
-      (TemplateDecl
-        (TemplateParamList
           (TemplateTypeParam class
             (NameRef T))
           (TemplateNonTypeParam pack
@@ -12951,10 +12936,11 @@
             (NameRef size_t)
             (NameRef I)))
         (UsingAliasDecl
-          (NameRef __index_sequence)
+          (NameRef index_sequence)
           (TemplateId
-            (NameRef index_sequence)
+            (NameRef integer_sequence)
             (TemplateArgList
+              (NameRef size_t)
               (PackExpansion
                 (NameRef I))))))
       (TemplateDecl

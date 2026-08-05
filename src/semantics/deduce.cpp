@@ -69,6 +69,100 @@ const Declaration* lookup_name_decl(const Node& name_ref,
 // the chain `using Foo = Bar; using Bar = Baz<int>;` until we reach
 // a non-alias type shape (TemplateId, BuiltinType, pointer/ref
 // wrappers, etc.). Returns the original node when nothing to peel.
+// Expand ONE level of an alias-template PATTERN for deduction:
+// `index_sequence<I...>` (= `integer_sequence<size_t, I...>`) becomes
+// the target subtree with the alias's own parameter names replaced by
+// the pattern's args, so real deduction (incl. NTTP packs) can run
+// against the arg instead of the wildcard-accept fallback (#352).
+// Non-pack alias params map 1:1 to pattern args; a trailing pack
+// param is supported only when exactly one pattern arg remains (the
+// common `Pack...` passthrough) — anything fancier returns null and
+// the caller keeps the wildcard behavior.
+NodePtr expand_alias_template_pattern(const Node& pattern,
+                                      const Declaration& alias_decl) {
+    if (pattern.kind != NodeKind::TemplateId
+        || pattern.children.size() < 2 || !pattern.children[1]) {
+        return nullptr;
+    }
+    const Node* ad = alias_decl.ast_node;
+    const Node* tdn = alias_decl.template_decl_node;
+    if (!ad || ad->kind != NodeKind::UsingAliasDecl
+        || ad->children.size() < 2 || !ad->children[1]
+        || !tdn || tdn->kind != NodeKind::TemplateDecl
+        || tdn->children.empty() || !tdn->children[0]
+        || tdn->children[0]->kind != NodeKind::TemplateParamList) {
+        return nullptr;
+    }
+    const Node& params = *tdn->children[0];
+    const Node& args = *pattern.children[1];
+    // name → replacement (whole pattern-arg node). Pack params map
+    // the PackExpansion arg wholesale.
+    std::unordered_map<std::string_view, const Node*> repl;
+    std::size_t ai = 0;
+    for (const auto& pp : params.children) {
+        if (!pp) continue;
+        const Node* name_node = nullptr;
+        if (pp->kind == NodeKind::TemplateTypeParam
+            && !pp->children.empty()) {
+            name_node = pp->children[0].get();
+        } else if (pp->kind == NodeKind::TemplateNonTypeParam
+                   && pp->children.size() >= 2) {
+            name_node = pp->children[1].get();
+        }
+        if (!name_node || name_node->kind != NodeKind::NameRef) {
+            return nullptr;
+        }
+        if (pp->is_pack) {
+            if (args.children.size() != ai + 1) return nullptr;
+            repl[name_node->text] = args.children[ai].get();
+            ++ai;
+            break;
+        }
+        if (ai >= args.children.size()) return nullptr;
+        repl[name_node->text] = args.children[ai].get();
+        ++ai;
+    }
+    if (repl.empty()) return nullptr;
+    // Copy the alias target replacing referenced param names. A
+    // `PackExpansion(NameRef P)` whose P maps to a PackExpansion arg
+    // is replaced WHOLE (no nested expansions).
+    std::function<NodePtr(const Node&)> copy_subst =
+        [&](const Node& n) -> NodePtr {
+        if (n.kind == NodeKind::NameRef) {
+            auto it = repl.find(n.text);
+            if (it != repl.end() && it->second) {
+                return deep_copy(*it->second);
+            }
+        }
+        if (n.kind == NodeKind::PackExpansion
+            && !n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::NameRef) {
+            auto it = repl.find(n.children[0]->text);
+            if (it != repl.end() && it->second
+                && it->second->kind == NodeKind::PackExpansion) {
+                return deep_copy(*it->second);
+            }
+        }
+        auto out = std::make_unique<Node>();
+        out->kind = n.kind;
+        out->start_loc = n.start_loc;
+        out->end_loc = n.end_loc;
+        out->keyword_id = n.keyword_id;
+        out->punct_id = n.punct_id;
+        out->text = n.text;
+        out->int_value = n.int_value;
+        out->type_modifiers = n.type_modifiers;
+        out->is_pack = n.is_pack;
+        out->resolved_decl = n.resolved_decl;
+        for (const auto& c : n.children) {
+            if (!c) { out->children.push_back(nullptr); continue; }
+            out->children.push_back(copy_subst(*c));
+        }
+        return out;
+    };
+    return copy_subst(*ad->children[1]);
+}
+
 // Bounded to a small step count to defend against malformed AST
 // cycles. Template-aliases (`template<T> using foo = bar<T>;`) are
 // expanded elsewhere via `scan_for_requests`; they're skipped here.
@@ -2346,7 +2440,33 @@ bool deduce_pattern(const Node& pattern,
         };
         const std::string_view p_name = leaf_name(*pattern.children[0]);
         const std::string_view a_name = leaf_name(*arg.children[0]);
-        if (p_name.empty() || p_name != a_name) return false;
+        if (p_name.empty() || p_name != a_name) {
+            // The pattern head may be an ALIAS template whose target
+            // names the arg's class (`index_sequence<I...>` =
+            // `integer_sequence<size_t, I...>` vs an
+            // `integer_sequence<...>` arg) — expand one level and
+            // retry before giving up (#352).
+            const Node& head = *pattern.children[0];
+            const Declaration* hd = head.resolved_decl;
+            if (!hd && head.kind == NodeKind::QualifiedName
+                && !head.children.empty() && head.children.back()) {
+                hd = head.children.back()->resolved_decl;
+            }
+            if (hd && hd->ast_node
+                && hd->ast_node->kind == NodeKind::UsingAliasDecl
+                && hd->template_decl_node) {
+                if (NodePtr expanded =
+                        expand_alias_template_pattern(pattern, *hd)) {
+                    const bool ok = deduce_pattern(
+                        *expanded, arg, type_param_names, mapping,
+                        owned_storage, arg_is_lvalue, strict_partial_spec,
+                        under_reference, pack_mapping);
+                    owned_storage.push_back(std::move(expanded));
+                    if (ok) return true;
+                }
+            }
+            return false;
+        }
         const Node& p_args = *pattern.children[1];
         const Node& a_args = *arg.children[1];
         if (p_args.kind != NodeKind::TemplateArgList
@@ -2462,6 +2582,21 @@ bool deduce_pattern(const Node& pattern,
         if (head_decl && head_decl->ast_node
             && head_decl->ast_node->kind == NodeKind::UsingAliasDecl
             && head_decl->template_decl_node) {
+            // Try a REAL one-level expansion first so deducible
+            // names inside the alias args (incl. NTTP packs —
+            // `index_sequence<I...>`) actually bind (#352). Falls
+            // back to the historical wildcard-accept when the alias
+            // shape is beyond the expander.
+            if (NodePtr expanded =
+                    expand_alias_template_pattern(pattern, *head_decl)) {
+                if (deduce_pattern(*expanded, arg, type_param_names,
+                                    mapping, owned_storage, arg_is_lvalue,
+                                    strict_partial_spec, under_reference,
+                                    pack_mapping)) {
+                    owned_storage.push_back(std::move(expanded));
+                    return true;
+                }
+            }
             return true;
         }
     }
@@ -2677,6 +2812,14 @@ bool deduce_template_args(const Node& template_decl,
             if (p->children.size() < 2) continue;
             if (p->children[1]->kind != NodeKind::NameRef) continue;
             deducible_nttp_names.insert(p->children[1]->text);
+            // An NTTP pack (`int... I`, index_sequence's
+            // `size_t... I`) binds through pack_mapping like a type
+            // pack; without registering it here the completeness
+            // check below demanded a SCALAR binding for `I` and
+            // every deduction over `seq<I...>` failed (#352 root).
+            if (p->is_pack) {
+                pack_template_names.insert(p->children[1]->text);
+            }
         }
     }
     // NTTPs participate in deduction the same way as type params for

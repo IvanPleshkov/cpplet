@@ -1,0 +1,23 @@
+// #352: index_sequence<I...> is an alias of integer_sequence<size_t,
+// I...>, so the canonical pack idiom — a function taking
+// index_sequence<I...> called with make_index_sequence<N>{} — must
+// deduce the pack. (Known residual, tracked separately: two
+// DIFFERENT-length sequences in one TU still collide on the first
+// materialised instance, so this test uses a single length.)
+#include <utility>
+
+int folded = -1;
+
+template<std::size_t... I>
+int sum_indices(std::index_sequence<I...>) { return (int)(0 + ... + I); }
+
+template<std::size_t... I>
+int count_indices(std::index_sequence<I...>) { return (int)sizeof...(I); }
+
+int main() {
+    std::make_index_sequence<4> s{};
+    if (count_indices(s) != 4) return 1;
+    if (sum_indices(s) != 6) return 2;
+    if (s.size() != 4) return 3;
+    return 0;
+}

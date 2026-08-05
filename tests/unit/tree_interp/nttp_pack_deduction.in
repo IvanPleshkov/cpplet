@@ -1,0 +1,20 @@
+// #352 root: NTTP packs (`int... I`) must deduce from class-template
+// args like type packs do — they bind through pack_mapping, and the
+// deduction completeness check must not demand a scalar binding.
+template<int... I> struct iseq {};
+template<class T, T... I> struct seq {};
+
+template<int... I> int cnt(iseq<I...>) { return (int)sizeof...(I); }
+template<unsigned long... I> int cnt2(seq<unsigned long, I...>) {
+    return (int)sizeof...(I);
+}
+
+int main() {
+    iseq<0, 1, 2> a;
+    if (cnt(a) != 3) return 1;
+    iseq<> e;
+    if (cnt(e) != 0) return 2;
+    seq<unsigned long, 4, 5> b;
+    if (cnt2(b) != 2) return 3;
+    return 0;
+}

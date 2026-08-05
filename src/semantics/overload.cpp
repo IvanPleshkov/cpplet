@@ -1321,12 +1321,81 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // candidate viable so the ref-binding penalty above can
         // drive `std::move`-style xvalue / lvalue overload
         // selection cleanly.
+        // After a SUCCESSFUL alias expansion, the recursion's
+        // kRankIncompat verdict is trustworthy when BOTH compared
+        // shapes are fully concrete (no dependent nodes, every
+        // NameRef resolved to a non-TemplateParam) — softening it
+        // to kRankConversion kept a previously materialised
+        // function-template instance viable for EVERY later call
+        // with different pack args, and the specialization
+        // tie-break then reused it (#352 pack-instance reuse). The
+        // softening remains for unresolvable shapes (`typename
+        // C<T>::type` bodies whose class instance isn't
+        // materialised).
+        // NOTE: deliberately ignores the cached `is_dependent` flag —
+        // substituted instance trees inherit it verbatim from the
+        // dependent primary (see instantiate.cpp's fully-concrete
+        // helper); concreteness is re-derived from live
+        // `resolved_decl` pins instead. TID HEADS are exempt from
+        // the resolution requirement (an intrinsic rewrite like
+        // __make_integer_seq creates fresh, never-re-pinned head
+        // NameRefs) — distinctness is judged on the ARG LISTS.
+        std::function<bool(const Node&)> concrete_shape =
+            [&](const Node& n) -> bool {
+            if (n.kind == NodeKind::NameRef) {
+                if (!n.resolved_decl) return false;
+                if (n.resolved_decl->kind == DeclKind::TemplateParam) {
+                    return false;
+                }
+            }
+            for (const auto& c : n.children) {
+                if (c && !concrete_shape(*c)) return false;
+            }
+            return true;
+        };
+        auto tid_leaf_text = [](const Node& t) -> std::string_view {
+            if (t.kind != NodeKind::TemplateId || t.children.empty()
+                || !t.children[0]) return {};
+            const Node* h = t.children[0].get();
+            if (h->kind == NodeKind::QualifiedName && !h->children.empty()
+                && h->children.back()) h = h->children.back().get();
+            return h->kind == NodeKind::NameRef ? h->text
+                                                : std::string_view{};
+        };
+        auto tid_args_concrete = [&](const Node& t) -> bool {
+            if (t.kind != NodeKind::TemplateId || t.children.size() < 2
+                || !t.children[1]) return false;
+            for (const auto& c : t.children[1]->children) {
+                if (c && !concrete_shape(*c)) return false;
+            }
+            return true;
+        };
+        // Same-head concrete template-ids with different (strip-
+        // filled) arg spellings are DISTINCT types ([temp.type]) —
+        // the incompat verdict is trustworthy, don't soften it.
+        auto distinct_concrete_tids = [&](const Node& x,
+                                          const Node& y) -> bool {
+            const std::string_view hx = tid_leaf_text(x);
+            if (hx.empty() || hx != tid_leaf_text(y)) return false;
+            if (!tid_args_concrete(x) || !tid_args_concrete(y)) {
+                return false;
+            }
+            std::string sx, sy;
+            if (!spell_tid_canonical_arg_strip_filled(x, sx)
+                || !spell_tid_canonical_arg_strip_filled(y, sy)) {
+                return false;
+            }
+            return sx != sy;
+        };
         if (NodePtr arg_expanded = try_alias_template_expand(arg_type)) {
             ++peel_depth;
             int r = conversion_rank(*arg_expanded, param_type, st, scope,
                                       param_scope, allow_udc, arg_is_lvalue);
             --peel_depth;
             if (r != kRankIncompat) return r;
+            if (distinct_concrete_tids(*arg_expanded, param_type)) {
+                return kRankIncompat;
+            }
             return kRankConversion;
         }
         if (NodePtr param_expanded = try_alias_template_expand(param_type)) {
@@ -1335,6 +1404,9 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                                       param_scope, allow_udc, arg_is_lvalue);
             --peel_depth;
             if (r != kRankIncompat) return r;
+            if (distinct_concrete_tids(arg_type, *param_expanded)) {
+                return kRankIncompat;
+            }
             return kRankConversion;
         }
     }

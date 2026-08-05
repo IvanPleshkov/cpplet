@@ -2818,6 +2818,13 @@ void walk(Node& node, SymbolTable& st,
                 name->kind = NodeKind::NameRef;
                 name->text = tmpl_name;
                 name->start_loc = child->start_loc;
+                // Carry the template-template arg's binding: the
+                // fresh head must stay resolvable from ANY scope
+                // (the rewrite runs post-resolver; an unpinned bare
+                // `integer_sequence` can't be looked up from the
+                // user's call-site scope, which broke exact
+                // TID-vs-TID ranking of the rewritten type — #352).
+                name->resolved_decl = args.children[0]->resolved_decl;
                 rep->children.push_back(std::move(name));
                 auto arg_list = std::make_unique<Node>();
                 arg_list->kind = NodeKind::TemplateArgList;
