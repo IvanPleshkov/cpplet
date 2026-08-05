@@ -347,8 +347,14 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         if (!count) return placeholder(n, "array new: count didn't lower");
         auto out = make_node(IrKind::New, n);
         out->type = module_->types.pointer_to(elem);
-        if (elem->kind == TypeKind::Struct) {
+        if (elem->kind == TypeKind::Struct && elem->class_def) {
             out->class_ref = elem->class_def;
+            // #426 — array-of-class: stash the default ctor so the
+            // interpreter runs it once per element after allocating
+            // the block (KNewArrayCtor). Null when the class has no
+            // user default ctor — plain default-init then.
+            out->callee = pick_constructor(elem->class_def,
+                                           std::size_t{0});
         }
         out->children.push_back(std::move(count));
         return out;
@@ -500,6 +506,18 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     }
                 }
             }
+        }
+    }
+    // #406 — `new T()` / bare `new T` with a user-declared default
+    // ctor: the empty-args form fell through to a bare mode-0 New
+    // and the ctor never ran (members stayed default-initialised).
+    // Zero-arg mode 3 is handled by start_new_ctor's no-arg path.
+    if (out->int_value == 0 && out->children.empty()
+        && pointee->kind == TypeKind::Struct && pointee->class_def) {
+        if (Function* dctor = pick_constructor(pointee->class_def,
+                                               std::size_t{0})) {
+            out->int_value = 3;   // class-with-ctor marker, zero args
+            out->callee = dctor;
         }
     }
     return out;

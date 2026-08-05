@@ -168,7 +168,8 @@ struct Ctrl {
         KIncDec, KAddrOf, KDeref, KAssignDest, KAssignStore, KTernary, KCallArg,
         KFieldBase, KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
         KConstructArg, KConstructFinish,
-        KNewAlloc, KNewCtorArg, KNewFinish, KNewPlace, KNewCopy, KDelete, KCallTarget,
+        KNewAlloc, KNewCtorArg, KNewFinish, KNewPlace, KNewCopy,
+        KNewArrayCtor, KDelete, KCallTarget,
         KVCallThis, KVCallArg, KCallPlace, KContract,
         // statement continuations
         KVarBind, KRet, KIfBranch, KLoopHead, KLoopCheck, KForStep,
@@ -1480,6 +1481,17 @@ private:
                         Value* base = alloc_block(nn.type->pointee,
                                                   static_cast<std::size_t>(cnt));
                         shared_->heap_array_count[base] = static_cast<std::size_t>(cnt);
+                        // #426 — array-of-class with a user default
+                        // ctor: run it per element (KNewArrayCtor
+                        // loop), then yield the base pointer.
+                        if (nn.callee && nn.callee->body && cnt > 0) {
+                            Ctrl k = mk(Ctrl::KNewArrayCtor); k.node = c.node;
+                            Value tv; tv.payload = base; k.held = tv;
+                            k.idx = 0;
+                            k.base_idx = static_cast<std::size_t>(cnt);
+                            push(std::move(k));
+                            break;
+                        }
                         reg_ = ptr_val(nn.type, base);
                     } else {            // new T(init)
                         Value* base = alloc_block(nn.type->pointee, 1);
@@ -1515,6 +1527,29 @@ private:
                 case Ctrl::KNewFinish:
                     reg_ = ptr_val(c.type, c.place.slot);
                     break;
+                case Ctrl::KNewArrayCtor: {
+                    // #426 — run the default ctor on element c.idx of
+                    // a `new T[n]` block; re-arm for the next element
+                    // until base_idx (= count) is reached, then yield
+                    // the base pointer.
+                    const IrNode& nn = *c.node;
+                    Value* base = nullptr;
+                    if (auto* p = std::get_if<Value*>(&c.held.payload)) {
+                        base = *p;
+                    }
+                    if (!base || c.idx >= c.base_idx) {
+                        reg_ = ptr_val(nn.type, base);
+                        break;
+                    }
+                    Ctrl next = mk(Ctrl::KNewArrayCtor);
+                    next.node = c.node; next.held = c.held;
+                    next.idx = c.idx + 1; next.base_idx = c.base_idx;
+                    push(std::move(next));
+                    std::vector<Value> args;
+                    args.push_back(ptr_val(nn.type, base + c.idx));
+                    enter_function(*nn.callee, args);
+                    break;
+                }
                 case Ctrl::KNewPlace: {
                     const IrNode& nn = *c.node;
                     auto* tgt = std::get_if<Value*>(&reg_.payload);

@@ -1,0 +1,33 @@
+// issues #406/#426 — `new T()`, bare `new T`, and `new T[n]` must run
+// the user-declared default constructor (empty-args forms used to
+// fall through to a bare allocation with default-initialised
+// members). delete[] keeps running the dtor per element.
+int ctor_runs = 0;
+int dtor_runs = 0;
+
+struct T {
+    int x;
+    T() : x(41) { ++ctor_runs; }
+    ~T() { ++dtor_runs; }
+};
+
+int main() {
+    T* a = (new T());
+    if (a->x != 41) return 1;
+    if (ctor_runs != 1) return 2;
+
+    T* b = new T;
+    if (b->x != 41) return 3;
+    if (ctor_runs != 2) return 4;
+
+    T* arr = new T[3];
+    if (ctor_runs != 5) return 5;
+    if (arr[0].x != 41 || arr[1].x != 41 || arr[2].x != 41) return 6;
+
+    delete a;
+    delete b;
+    if (dtor_runs != 2) return 7;
+    delete[] arr;
+    if (dtor_runs != 5) return 8;
+    return 0;
+}
