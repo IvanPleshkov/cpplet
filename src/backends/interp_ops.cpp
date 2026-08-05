@@ -183,7 +183,11 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
                 const std::uint64_t lum = static_cast<std::uint64_t>(li) & mask;
                 out.payload = static_cast<std::int64_t>((lum << ri) & mask);
             } else {
-                out.payload = li << ri;
+                // Signed shift wraps to the result width like the rest
+                // of the integer ops (C++20 two's-complement semantics;
+                // `1 << 31` on int is INT_MIN, not a 64-bit payload) —
+                // this was the last un-narrowed arithmetic op (#243).
+                out.payload = narrow_int(li << ri, result_type);
             }
             return out;
         }

@@ -1,0 +1,30 @@
+// issues #243/#244 — integer arithmetic wraps to the result type's
+// width (C++20 two's-complement): signed overflow wraps, unsigned
+// arithmetic is modular, and shifts narrow like every other op.
+int main() {
+    // #243: signed 32-bit multiply wraps.
+    int a = 100000, b = 100000;
+    int c = a * b;
+    if (c != 1410065408) return 1;
+
+    // #244: unsigned wraparound + subsequent unsigned division.
+    unsigned int z = 0, one = 1;
+    unsigned int big = z - one;
+    if (big / 2u != 2147483647u) return 2;
+
+    // Signed shift narrows to the result width (the last un-narrowed
+    // op): 1 << 31 is INT_MIN, 2 << 31 wraps to 0.
+    int u = 1, d = 2;
+    int x = u << 31;
+    if (x != -2147483647 - 1) return 3;
+    int y = d << 31;
+    if (y != 0) return 4;
+
+    // 64-bit ops unaffected.
+    long long wide = 1LL << 40;
+    if (wide != 1099511627776LL) return 5;
+    long long wa = a;
+    long long p = wa * b;
+    if (p != 10000000000LL) return 6;
+    return 0;
+}
