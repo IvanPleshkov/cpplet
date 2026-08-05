@@ -86,13 +86,16 @@ docs/pipeline-inventory.md.
 
 ## Landmines (violating these breaks distant code silently)
 
-- **Canonical template names are string-matched across files.** A shared
-  engine exists (`canonical::spell`, canonical_name.cpp), used via wrappers
-  by instantiate.cpp, lookup.cpp and lower_type.cpp — but overload.cpp
-  (`spell_tid_canonical` + a local copy inside `try_member_operator`) and
-  resolver.cpp (`spell_canonical`) are still hand-rolled and must agree
-  byte-for-byte with it; registry keys must go through `alias_reduce_hook`.
-  Never "fix" a spelling in one place.
+- **Canonical template names are string-matched across files, and there
+  are TWO spelling contracts.** The shared engine (`canonical::spell`,
+  canonical_name.cpp) spells TYPE IDENTITY (registry keys; peels any
+  non-dependent alias; used via wrappers by instantiate.cpp, lookup.cpp,
+  lower_type.cpp, resolver.cpp); overload.cpp's `spell_tid_canonical`
+  spells SCOPE-WALK PATH COMPONENTS and is hand-rolled BY DESIGN — it
+  must NOT peel class-scope aliases (instance member keys use the alias
+  name; delegating it to the engine regressed cb105, see a09d620).
+  Registry keys must go through `alias_reduce_hook`. Never "fix" a
+  spelling in one place.
 - **Node copying exists in 4 places with hand-maintained field lists**:
   ast.cpp `deep_copy`, substitute.cpp `walk` inline copy +
   `clone_with_namesubst`, expand_template_for.cpp. Adding a Node field means
