@@ -1,0 +1,39 @@
+template<class T1, class T2> struct pair { T1 first; T2 second; };
+template<class T = void> struct equal_to { bool operator()(const T&a,const T&b)const{return a==b;} };
+template<> struct equal_to<void> { template<class A,class B> bool operator()(const A&a,const B&b)const{return a==b;} };
+
+template<class ForwardIt, class BinaryPredicate = equal_to<>>
+class Searcher {
+    ForwardIt first_, last_;
+    BinaryPredicate pred_;
+public:
+    Searcher(ForwardIt f, ForwardIt l, BinaryPredicate p = BinaryPredicate()) : first_(f), last_(l), pred_(p) {}
+    template<class ForwardIt2>
+    pair<ForwardIt2, ForwardIt2> operator()(ForwardIt2 first, ForwardIt2 last) const {
+        ForwardIt2 it = first;
+        while (it != last) {
+            ForwardIt2 a = it;
+            ForwardIt b = first_;
+            while (b != last_ && a != last && *a == *b) { ++a; ++b; }
+            if (b == last_) { pair<ForwardIt2, ForwardIt2> r; r.first = it; r.second = a; return r; }
+            ++it;
+        }
+        pair<ForwardIt2, ForwardIt2> r; r.first = last; r.second = last; return r;
+    }
+};
+
+int main() {
+    int hay[] = {1,2,3,4,5,3,4,7};
+    int* hb = hay; int* he = hay + 8;
+    int needle[] = {3,4};
+    int* nb = needle; int* ne = needle + 2;
+    Searcher<int*> ds(nb, ne);
+    auto dr = ds(hb, he);
+    if (dr.first != hay + 2) return 1;
+    return 0;
+}
+// (issue #125 root cause, re-diagnosed 2026-08-05: the receiver's
+// class-template default arg `equal_to<>` — a template-id whose own
+// arg is also defaulted — made the CB-135 registry lookup miss, so
+// the materialised operator() lost its owning class instance and
+// the body's members stayed unresolved.)

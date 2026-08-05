@@ -45,6 +45,120 @@ bool spell_tid_canonical(const Node& n, std::string& out);
 // name records every arg the primary template's params would
 // fill, defaults included); only nested arg-position TIDs get
 // stripped. CB-135 follow-on.
+// Registry-key RETRY speller for CB-135 receiver lookups: spell a
+// TemplateId completing missing trailing args from the head
+// template's parameter defaults (`equal_to<>` → `equal_to<void>`),
+// recursively. The instantiator keys instances with default args
+// RESOLVED (build_mapping fills them before registration), so a
+// receiver whose declared type still carries the unfilled default
+// (`Searcher<int*, equal_to<>>`) misses the registry and the
+// materialised member template loses its owning class — the
+// searcher/#125 root cause. Only consulted after the primary
+// spelling missed.
+bool spell_tid_canonical_fill_defaults(const Node& n, std::string& out,
+                                       bool top = true,
+                                       bool resolved = false) {
+    if (n.kind == NodeKind::QualifiedName) {
+        // Mirror spell_tid_canonical_arg_strip_filled's component
+        // walk, but with the fill variant on each component.
+        for (std::size_t i = 0; i < n.children.size(); ++i) {
+            if (i) out += "::";
+            if (!n.children[i]
+                || !spell_tid_canonical_fill_defaults(*n.children[i], out,
+                                                      /*top=*/false,
+                                                      resolved)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (n.kind != NodeKind::TemplateId) {
+        return spell_tid_canonical(n, out);
+    }
+    if (n.children.empty() || !n.children[0]) return false;
+    // The receiver's own head is keyed bare (no `ns::` prefix);
+    // nested heads keep whatever spelling they have.
+    const Node* head_spell = n.children[0].get();
+    if (top && head_spell->kind == NodeKind::QualifiedName
+        && !head_spell->children.empty() && head_spell->children.back()) {
+        head_spell = head_spell->children.back().get();
+    }
+    if (!spell_tid_canonical(*head_spell, out)) return false;
+    out += '<';
+    // Registry key conventions (see strip_filled's CB-167 note): the
+    // instantiator keys the receiver instance with default args
+    // RESOLVED — an appended (default-filled) arg subtree is spelled
+    // AS IS, including everything appended inside it
+    // (`equal_to<>` + appended `void` → `equal_to<void>`), while
+    // USER-WRITTEN args keep the pre-mutation spelling — appended
+    // args inside them are stripped (`vector<int, allocator<int>>` →
+    // `vector<int>`, like strip_filled). `resolved` tracks which of
+    // the two subtree modes we're in; args physically absent are
+    // completed from the head template's parameter defaults.
+    std::size_t emitted = 0;
+    std::size_t physical = 0;
+    if (n.children.size() >= 2 && n.children[1]) {
+        for (const auto& a : n.children[1]->children) {
+            if (!a) continue;
+            const bool marked = template_arg_is_default_filled(*a);
+            if (!resolved && !top && marked) {
+                ++physical;
+                continue;
+            }
+            // `Tmpl<>` parses with an empty placeholder arg — spell
+            // into scratch and treat an empty spelling as "arg
+            // physically absent" so the defaults completion below
+            // kicks in.
+            std::string scratch;
+            if (!spell_tid_canonical_fill_defaults(*a, scratch,
+                                                   /*top=*/false,
+                                                   resolved || marked)) {
+                return false;
+            }
+            if (scratch.empty()) continue;
+            ++physical;
+            if (emitted++) out += ", ";
+            out += scratch;
+        }
+    }
+    const Node* leaf = n.children[0].get();
+    if (leaf->kind == NodeKind::QualifiedName && !leaf->children.empty()) {
+        leaf = leaf->children.back().get();
+    }
+    const Declaration* d =
+        (leaf && leaf->kind == NodeKind::NameRef) ? leaf->resolved_decl
+                                                  : nullptr;
+    if (d && d->template_decl_node
+        && d->template_decl_node->kind == NodeKind::TemplateDecl
+        && !d->template_decl_node->children.empty()
+        && d->template_decl_node->children[0]) {
+        const Node& params = *d->template_decl_node->children[0];
+        if (params.kind == NodeKind::TemplateParamList) {
+            for (std::size_t k = physical; k < params.children.size(); ++k) {
+                const Node* p = params.children[k].get();
+                if (!p) break;
+                const Node* defv = nullptr;
+                if (p->kind == NodeKind::TemplateTypeParam
+                    && p->children.size() >= 2) {
+                    defv = p->children[1].get();
+                } else if (p->kind == NodeKind::TemplateNonTypeParam
+                           && p->children.size() >= 3) {
+                    defv = p->children[2].get();
+                }
+                if (!defv) break;
+                if (emitted++) out += ", ";
+                if (!spell_tid_canonical_fill_defaults(*defv, out,
+                                                       /*top=*/false,
+                                                       /*resolved=*/true)) {
+                    return false;
+                }
+            }
+        }
+    }
+    out += '>';
+    return true;
+}
+
 bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
     if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
         && n.children[0] && n.children[1]
@@ -3220,6 +3334,16 @@ void resolve_callee(SymbolTable& st,
                 continue;
             }
             const Instance* spec = registry.find(outer_canon);
+            if (!spec) {
+                // Retry with trailing template-param defaults
+                // completed inside the args (`equal_to<>` →
+                // `equal_to<void>`) — see
+                // spell_tid_canonical_fill_defaults.
+                std::string filled;
+                if (spell_tid_canonical_fill_defaults(*rt, filled)) {
+                    spec = registry.find(filled);
+                }
+            }
             if (spec && spec->decl && spec->decl->is_specialization) {
                 cb135_outer_class_inst = spec->decl;
                 break;
@@ -3765,6 +3889,14 @@ void resolve_member_call(SymbolTable& st,
         const Instance* spec = nullptr;
         if (!outer_canon.empty()) {
             spec = registry.find(outer_canon);
+        }
+        if (!spec) {
+            // Same defaults-completed retry as the callable-object
+            // path (searcher/#125 root cause).
+            std::string filled;
+            if (spell_tid_canonical_fill_defaults(base, filled)) {
+                spec = registry.find(filled);
+            }
         }
         if (!spec && !base.children.empty() && base.children[0]
             && base.children[0]->kind == NodeKind::QualifiedName
