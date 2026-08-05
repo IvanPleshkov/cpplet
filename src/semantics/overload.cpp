@@ -80,12 +80,114 @@ bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
 // the instantiator registers as the instance's Declaration name. Used
 // to let the picker walk into instance scopes via the standard
 // `walk_chain` lookup rather than reaching into the registry.
-// Delegates to the shared `canonical::spell` engine so the picker's
-// lookup key agrees byte-for-byte with the registration path and the
-// other lookup paths (lookup.cpp, lower_type.cpp) — issue #405
-// retired the hand-rolled copy that used to live here.
+//
+// LANDMINE — this is deliberately NOT `canonical::spell` (#405): the
+// engine peels ANY non-dependent alias chain, which is right for
+// REGISTRY KEYS (type identity) but wrong for SCOPE-WALK PATH
+// COMPONENTS: an instance's member keys use the alias NAME
+// (`container<int>::const_iterator`), so peeling a class-scope alias
+// to `const int*` makes `walk_chain` miss the instance scope
+// entirely (regressed cb105_trait_chain_iterator_alias when this
+// was delegated to the engine). The CB-110 peel below is restricted
+// to namespace-scope builtin aliases for exactly that reason.
 bool spell_tid_canonical(const Node& n, std::string& out) {
-    return canonical::spell(n, out);
+    switch (n.kind) {
+        case NodeKind::NameRef:
+            // CB-110: peel namespace-scope `using X = BuiltinType;`
+            // aliases (canonical `int64_t = long long`) so a
+            // TemplateId arg spelling like `numeric_limits<int64_t>`
+            // collapses to the canonical instance key
+            // `numeric_limits<long long int>`. Restrict to:
+            //   (a) BuiltinType targets — the common stdint /
+            //       size_t-style alias to a concrete arithmetic
+            //       type. Other alias shapes (`iterator = T*` inside
+            //       a class template body, `result_type = T`, etc.)
+            //       are class-scope and need to keep their declared
+            //       name in canonical lookup (the substituted
+            //       instance's method/field keys use the alias name).
+            //   (b) namespace / global owning scope — leaves
+            //       class-scope aliases untouched.
+            if (n.resolved_decl && n.resolved_decl->ast_node
+                && n.resolved_decl->owning_scope
+                && (n.resolved_decl->owning_scope->kind
+                        == ScopeKind::Namespace
+                     || n.resolved_decl->owning_scope->kind
+                            == ScopeKind::Global)) {
+                const Node& ad = *n.resolved_decl->ast_node;
+                const Node* tgt = nullptr;
+                if (ad.kind == NodeKind::UsingAliasDecl
+                    && ad.children.size() >= 2) {
+                    tgt = ad.children[1].get();
+                } else if (ad.kind == NodeKind::TypedefDecl
+                           && ad.children.size() >= 2) {
+                    tgt = ad.children[0].get();
+                }
+                if (tgt && tgt->kind == NodeKind::BuiltinType) {
+                    return spell_tid_canonical(*tgt, out);
+                }
+            }
+            out.append(n.text.data(), n.text.size());
+            return true;
+        case NodeKind::QualifiedName:
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                if (i) out += "::";
+                if (!n.children[i]
+                    || !spell_tid_canonical(*n.children[i], out)) return false;
+            }
+            return true;
+        case NodeKind::TemplateId: {
+            if (n.children.empty()
+                || !spell_tid_canonical(*n.children[0], out)) return false;
+            out += '<';
+            if (n.children.size() >= 2) {
+                const Node& args = *n.children[1];
+                for (std::size_t i = 0; i < args.children.size(); ++i) {
+                    if (i) out += ", ";
+                    if (!args.children[i]
+                        || !spell_tid_canonical(*args.children[i], out)) return false;
+                }
+            }
+            out += '>';
+            return true;
+        }
+        case NodeKind::BuiltinType:
+            // Shared table (canonical_name.cpp) — full keyword set +
+            // modifier handling; matches the engine byte-for-byte on
+            // this shape. CB-89.
+            return canonical::spell(n, out);
+        case NodeKind::PointerType:
+            if (n.children.empty()
+                || !spell_tid_canonical(*n.children[0], out)) return false;
+            out += '*';
+            return true;
+        case NodeKind::ReferenceType:
+            if (n.children.empty()
+                || !spell_tid_canonical(*n.children[0], out)) return false;
+            out += '&';
+            return true;
+        case NodeKind::QualifiedType: {
+            // `const T` / `volatile T` — must match the engine's
+            // spelling so instance keys line up. CB-72.
+            if (n.children.empty()) return false;
+            switch (n.keyword_id) {
+                case KeywordId::Const:    out += "const "; break;
+                case KeywordId::Volatile: out += "volatile "; break;
+                default: return false;
+            }
+            return spell_tid_canonical(*n.children[0], out);
+        }
+        case NodeKind::IntegerLit:
+            out += std::to_string(n.int_value);
+            return true;
+        case NodeKind::BoolLit:
+            // Match the engine: fold-synthesized BoolLits may carry
+            // the value in int_value with keyword_id unset.
+            out += (n.keyword_id == KeywordId::True
+                    || n.int_value != 0) ? "true" : "false";
+            return true;
+        default:
+            return false;
+    }
 }
 
 std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
