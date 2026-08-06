@@ -1,0 +1,29 @@
+// #350: `local_days` is an alias (`local_time<days>`) but was used
+// as a template `local_days<days>` in ~10 sites (weekday /
+// year_month_day ctors and conversion operators) — double-applied
+// template args, ill-formed under a conforming compiler.
+//
+// Direction note: only days -> calendar is exercised; the forward
+// ymd -> sys_days/local_days conversion operators are a separate
+// pre-existing gap (year field-cast inside class context — see
+// ymd_from_sys_days.in header comment).
+#include <chrono>
+
+using namespace std::chrono;
+
+int main() {
+    // 20671 days after 1970-01-01 is 2026-08-06 (a Thursday).
+    local_days ld(days(20671));
+    year_month_day ymd(ld);
+    if ((int)ymd.year() != 2026) return 1;
+    if ((unsigned)ymd.month() != 8) return 2;
+    if ((unsigned)ymd.day() != 6) return 3;
+    // weekday from local_days (fixed site) — 20671 % 7 == 0, so same
+    // weekday as the epoch: Thursday, c_encoding 4.
+    weekday wd(ld);
+    if (wd.c_encoding() != 4) return 4;
+    // local_days and sys_days with the same serial name the same date.
+    year_month_day via_sys(sys_days(days(20671)));
+    if (!(ymd == via_sys)) return 5;
+    return 0;
+}

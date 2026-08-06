@@ -228,6 +228,17 @@ using years        = duration<int64_t, ratio<31556952>>;
 // ratio types) plus `ToDuration::period::num` / `den`. Avoids
 // `ratio_divide` since cpplet's `ratio_xxx<>::num` static-member
 // access trips CB-40 in the consumer.
+// #348: the conversion ratio must be REDUCED before use —
+// `Period::num * ToPeriod::den` unreduced overflows int64 (e.g.
+// nanoseconds->nanoseconds computes c * 1e9 / 1e9 and overflows past
+// ~9.2s). Plain-value gcd (not ratio_xxx<>::num — CB-40).
+constexpr long long __chrono_gcd(long long a, long long b) {
+    if (a < 0) a = 0 - a;
+    if (b < 0) b = 0 - b;
+    while (b != 0) { long long t = a % b; a = b; b = t; }
+    if (a == 0) return 1;
+    return a;
+}
 template<class ToDuration, class Rep, class Period>
 constexpr ToDuration duration_cast(const duration<Rep, Period>& d) {
     using ToRep = typename ToDuration::rep;
@@ -235,37 +246,67 @@ constexpr ToDuration duration_cast(const duration<Rep, Period>& d) {
     // ratio = Period::num * ToPeriod::den / (Period::den * ToPeriod::num)
     long long num = Period::num * ToPeriod::den;
     long long den = Period::den * ToPeriod::num;
+    long long g = __chrono_gcd(num, den);
+    num = num / g;
+    den = den / g;
     long long c = d.count();
     ToRep r = (c * num) / den;
     return ToDuration(r);
 }
-// `floor` rounds toward negative infinity.
+// `floor` rounds toward negative infinity. #348: computed on counts
+// in the scaled source domain — the previous `t > d` comparison ran
+// through the same-`Period`-only relational operators, which compare
+// RAW counts across periods (2000ms "> " 2s), knocking exact
+// conversions off by one (floor<milliseconds>(seconds(2)) == 1999ms).
 template<class ToDuration, class Rep, class Period>
 constexpr ToDuration floor(const duration<Rep, Period>& d) {
-    ToDuration t = duration_cast<ToDuration>(d);
-    if (t > d) return ToDuration(t.count() - 1);
-    return t;
+    using ToRep = typename ToDuration::rep;
+    using ToPeriod = typename ToDuration::period;
+    long long num = Period::num * ToPeriod::den;
+    long long den = Period::den * ToPeriod::num;
+    long long g = __chrono_gcd(num, den);
+    num = num / g;
+    den = den / g;
+    long long p = d.count() * num;
+    long long q = p / den;
+    if (p % den != 0 && p < 0) q = q - 1;
+    return ToDuration((ToRep)q);
 }
 // `ceil` rounds toward positive infinity.
 template<class ToDuration, class Rep, class Period>
 constexpr ToDuration ceil(const duration<Rep, Period>& d) {
-    ToDuration t = duration_cast<ToDuration>(d);
-    if (t < d) return ToDuration(t.count() + 1);
-    return t;
+    using ToRep = typename ToDuration::rep;
+    using ToPeriod = typename ToDuration::period;
+    long long num = Period::num * ToPeriod::den;
+    long long den = Period::den * ToPeriod::num;
+    long long g = __chrono_gcd(num, den);
+    num = num / g;
+    den = den / g;
+    long long p = d.count() * num;
+    long long q = p / den;
+    if (p % den != 0 && p > 0) q = q + 1;
+    return ToDuration((ToRep)q);
 }
-// `round` rounds half-to-even per [time.duration.alg]/5. cpplet
-// approximates with truncate-then-pick-closer.
+// `round` rounds to nearest, half to even, per [time.duration.alg]/5.
+// Distances are compared in the scaled source domain (`p` vs the two
+// candidates at q*den and (q+1)*den), never across periods.
 template<class ToDuration, class Rep, class Period>
 constexpr ToDuration round(const duration<Rep, Period>& d) {
-    ToDuration t0 = floor<ToDuration>(d);
-    ToDuration t1 = ToDuration(t0.count() + 1);
-    // Pick whichever is closer to `d`.
-    duration<Rep, Period> d0 = duration_cast<duration<Rep, Period>>(t0);
-    duration<Rep, Period> d1 = duration_cast<duration<Rep, Period>>(t1);
-    auto diff0 = d.count() - d0.count();
-    auto diff1 = d1.count() - d.count();
-    if (diff0 < diff1) return t0;
-    return t1;
+    using ToRep = typename ToDuration::rep;
+    using ToPeriod = typename ToDuration::period;
+    long long num = Period::num * ToPeriod::den;
+    long long den = Period::den * ToPeriod::num;
+    long long g = __chrono_gcd(num, den);
+    num = num / g;
+    den = den / g;
+    long long p = d.count() * num;
+    long long q = p / den;
+    if (p % den != 0 && p < 0) q = q - 1;   // floor
+    long long diff0 = p - q * den;
+    long long diff1 = (q + 1) * den - p;
+    if (diff1 < diff0) q = q + 1;
+    else if (diff0 == diff1 && q % 2 != 0) q = q + 1;  // half -> even
+    return ToDuration((ToRep)q);
 }
 template<class Rep, class Period>
 constexpr duration<Rep, Period> abs(duration<Rep, Period> d) {
@@ -558,7 +599,7 @@ public:
         int w = ((z + 4) % 7 + 7) % 7;
         wd_ = (unsigned char)w;
     }
-    constexpr weekday(const local_days<days>& ld) noexcept {
+    constexpr weekday(const local_days& ld) noexcept {
         int z = ld.time_since_epoch().count();
         int w = ((z + 4) % 7 + 7) % 7;
         wd_ = (unsigned char)w;
@@ -756,7 +797,7 @@ public:
         m_ = chrono::month(r.m);
         d_ = chrono::day(r.d);
     }
-    constexpr year_month_day(const local_days<days>& ld) noexcept {
+    constexpr year_month_day(const local_days& ld) noexcept {
         int z = ld.time_since_epoch().count();
         __civil_from_days r = __civil_from_days_fn(z);
         y_ = chrono::year(r.y);
@@ -773,12 +814,12 @@ public:
         int z = __days_from_civil(yi, mi, di);
         return sys_days(days(z));
     }
-    constexpr explicit operator local_days<days>() const noexcept {
+    constexpr explicit operator local_days() const noexcept {
         int yi = (int)year();
         unsigned mi = (unsigned)month();
         unsigned di = (unsigned)day();
         int z = __days_from_civil(yi, mi, di);
-        return local_days<days>(days(z));
+        return local_days(days(z));
     }
     // Per [time.cal.ymd.members]/4: y.ok() AND m.ok() AND
     // d in [1, days_in_month(y, m)] — Feb-29 in leap years.
@@ -830,12 +871,12 @@ public:
         int z = __days_from_civil(yi, mi, di);
         return sys_days(days(z));
     }
-    constexpr explicit operator local_days<days>() const noexcept {
+    constexpr explicit operator local_days() const noexcept {
         int yi = (int)year();
         unsigned mi = (unsigned)month();
         unsigned di = (unsigned)day();
         int z = __days_from_civil(yi, mi, di);
-        return local_days<days>(days(z));
+        return local_days(days(z));
     }
     constexpr bool ok() const noexcept { return y_.ok() && mdl_.ok(); }
     friend constexpr bool operator==(const year_month_day_last&, const year_month_day_last&) noexcept = default;
@@ -895,7 +936,7 @@ public:
         int z = __days_from_civil(yi, mi, (unsigned)day_of_month);
         return sys_days(days(z));
     }
-    constexpr explicit operator local_days<days>() const noexcept {
+    constexpr explicit operator local_days() const noexcept {
         int yi = (int)year();
         unsigned mi = (unsigned)month();
         int first = __days_from_civil(yi, mi, 1);
@@ -904,7 +945,7 @@ public:
         int diff = (wd_target - wd_first + 7) % 7;
         int day_of_month = 1 + diff + (((int)wdi_.index() - 1) * 7);
         int z = __days_from_civil(yi, mi, (unsigned)day_of_month);
-        return local_days<days>(days(z));
+        return local_days(days(z));
     }
     constexpr bool ok() const noexcept { return y_.ok() && m_.ok() && wdi_.ok(); }
     friend constexpr bool operator==(const year_month_weekday&, const year_month_weekday&) noexcept = default;
@@ -953,7 +994,7 @@ public:
         int z = __days_from_civil(yi, mi, day_of_month);
         return sys_days(days(z));
     }
-    constexpr explicit operator local_days<days>() const noexcept {
+    constexpr explicit operator local_days() const noexcept {
         int yi = (int)year();
         unsigned mi = (unsigned)month();
         unsigned last_day = __days_in_month_yr(y_, mi);
@@ -963,7 +1004,7 @@ public:
         int diff = (wd_last - wd_target + 7) % 7;
         unsigned day_of_month = last_day - (unsigned)diff;
         int z = __days_from_civil(yi, mi, day_of_month);
-        return local_days<days>(days(z));
+        return local_days(days(z));
     }
     constexpr bool ok() const noexcept { return y_.ok() && m_.ok() && wdl_.ok(); }
     friend constexpr bool operator==(const year_month_weekday_last&, const year_month_weekday_last&) noexcept = default;

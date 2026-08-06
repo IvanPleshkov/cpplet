@@ -1,0 +1,35 @@
+// #348: floor/ceil/round used cross-period `t > d` comparisons that
+// ran through the same-Period-only relational operators (raw-count
+// compare: 2000ms "> " 2s), so every EXACT up-scaling conversion was
+// knocked off by one (floor<milliseconds>(seconds(2)) == 1999ms).
+// Separately duration_cast computed c * num / den with an unreduced
+// ratio, overflowing int64 for nanosecond counts past ~9.2s.
+#include <chrono>
+
+using namespace std::chrono;
+
+int main() {
+    // 1-2: exact up-scaling must be exact.
+    if (floor<milliseconds>(seconds(2)).count() != 2000) return 1;
+    if (ceil<milliseconds>(seconds(2)).count() != 2000) return 2;
+    // 3-4: down-scaling floor truncates toward -inf.
+    if (floor<seconds>(milliseconds(2500)).count() != 2) return 3;
+    if (floor<seconds>(milliseconds(-2500)).count() != -3) return 4;
+    // 5-6: ceil rounds toward +inf.
+    if (ceil<seconds>(milliseconds(2500)).count() != 3) return 5;
+    if (ceil<seconds>(milliseconds(-2500)).count() != -2) return 6;
+    // 7-10: round to nearest, half to even.
+    if (round<seconds>(milliseconds(2400)).count() != 2) return 7;
+    if (round<seconds>(milliseconds(2600)).count() != 3) return 8;
+    if (round<seconds>(milliseconds(2500)).count() != 2) return 9;   // tie -> even 2
+    if (round<seconds>(milliseconds(3500)).count() != 4) return 10;  // tie -> even 4
+    // 11-12: same-ratio nanosecond cast must not overflow past 9.2s.
+    nanoseconds big(20000000000);  // 20s in ns
+    if (duration_cast<nanoseconds>(big).count() != 20000000000) return 11;
+    if (duration_cast<seconds>(big).count() != 20) return 12;
+    // 13: ns -> ms uses the reduced ratio (1 / 1e6).
+    if (duration_cast<milliseconds>(nanoseconds(1500000000)).count() != 1500) return 13;
+    // 14: seconds -> minutes floor for a negative inexact value.
+    if (floor<minutes>(seconds(-61)).count() != -2) return 14;
+    return 0;
+}
