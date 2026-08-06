@@ -57,6 +57,41 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             cv->children.push_back(std::move(place_ir));
             place_ir = std::move(cv);
         }
+        // The placement-pointer expression must be evaluated exactly
+        // once (#439). Several sub-shapes below need the pointer
+        // twice — once as the store target, once as the value of the
+        // new-expression — and used to get the second one by
+        // re-lowering `place_n`, so `::new (p++) T(v)` bumped `p`
+        // twice. Park the lowered pointer in a temp instead;
+        // `place_again()` hands out reads of that temp rather than
+        // re-running the user's expression.
+        Variable* place_tmp = nullptr;
+        {
+            IrNodePtr mat = make_materialize(std::move(place_ir), ptr_t, place_n);
+            if (mat && mat->kind == IrKind::Materialize) place_tmp = mat->var_ref;
+            place_ir = std::move(mat);
+        }
+        auto place_again = [&]() -> IrNodePtr {
+            if (place_tmp) {
+                auto vr = make_node(IrKind::VarRef, place_n);
+                vr->var_ref = place_tmp;
+                vr->type = ptr_t;
+                return vr;
+            }
+            // No enclosing function to hold the temp — fall back to
+            // re-lowering (double evaluation, but the alternative is
+            // no lowering at all).
+            IrNodePtr again = to_rvalue(lower_expr(place_n));
+            if (again && again->type
+                && again->type->kind == TypeKind::Pointer
+                && again->type != ptr_t) {
+                auto cv = make_node(IrKind::Convert, place_n);
+                cv->type = ptr_t;
+                cv->children.push_back(std::move(again));
+                again = std::move(cv);
+            }
+            return again;
+        };
         // Class with ctor: emit `New(int_value=4, callee=ctor,
         // children=[place_ptr, args...])`. eval_new sees the
         // placement marker and skips heap allocation — it reinits
@@ -152,16 +187,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     assign->type = pointee;
                     assign->children.push_back(std::move(deref));
                     assign->children.push_back(std::move(init_rv));
-                    IrNodePtr place_ret =
-                        to_rvalue(lower_expr(place_n));
-                    if (place_ret && place_ret->type
-                        && place_ret->type->kind == TypeKind::Pointer
-                        && place_ret->type != ptr_t) {
-                        auto cv = make_node(IrKind::Convert, place_n);
-                        cv->type = ptr_t;
-                        cv->children.push_back(std::move(place_ret));
-                        place_ret = std::move(cv);
-                    }
+                    IrNodePtr place_ret = place_again();
                     auto wrap = make_node(IrKind::ExprStmt, n);
                     wrap->children.push_back(std::move(assign));
                     auto eb = make_node(IrKind::ExprBlock, n);
@@ -262,15 +288,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 assign->type = pointee;
                 assign->children.push_back(std::move(deref));
                 assign->children.push_back(std::move(zero));
-                IrNodePtr place_ret = to_rvalue(lower_expr(place_n));
-                if (place_ret && place_ret->type
-                    && place_ret->type->kind == TypeKind::Pointer
-                    && place_ret->type != ptr_t) {
-                    auto cv = make_node(IrKind::Convert, place_n);
-                    cv->type = ptr_t;
-                    cv->children.push_back(std::move(place_ret));
-                    place_ret = std::move(cv);
-                }
+                IrNodePtr place_ret = place_again();
                 auto wrap = make_node(IrKind::ExprStmt, n);
                 wrap->children.push_back(std::move(assign));
                 auto eb = make_node(IrKind::ExprBlock, n);
@@ -303,20 +321,10 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // The value of the placement-new expression is the
             // pointer to the constructed object. The assign's
             // value is the assigned scalar, not the pointer; wrap
-            // in a sequence: do the assign, then return AddrOf
-            // (the address we already have via the original cast
-            // pointer expression). Re-lower the placement to get
-            // a fresh value for the result. Cheap — the user-
-            // supplied expression is normally a NameRef / cast.
-            IrNodePtr place_ret = to_rvalue(lower_expr(place_n));
-            if (place_ret && place_ret->type
-                && place_ret->type->kind == TypeKind::Pointer
-                && place_ret->type != ptr_t) {
-                auto cv = make_node(IrKind::Convert, place_n);
-                cv->type = ptr_t;
-                cv->children.push_back(std::move(place_ret));
-                place_ret = std::move(cv);
-            }
+            // in a sequence: do the assign, then yield a second
+            // read of the placement pointer (from the temp, so the
+            // user's expression still runs only once — #439).
+            IrNodePtr place_ret = place_again();
             // Sequence the side-effect (the assign) and yield
             // the pointer as the expression value. `ExprBlock`'s
             // contract is `(stmts..., final_expr)` returning the

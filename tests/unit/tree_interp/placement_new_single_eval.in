@@ -1,0 +1,90 @@
+// #439 — the placement-pointer expression of a placement-new must be
+// evaluated exactly ONCE, in every sub-shape of `lower_new_expr`.
+//
+// The lowerer used to re-lower `place_n` to produce the value of the
+// new-expression (the pointer), so any side effect in the placement
+// expression ran twice: `::new (p++) T(v)` bumped `p` by 2. The fix
+// parks the lowered pointer in a temp and reads it back for the
+// result. Sub-shapes covered here (all of them go through a distinct
+// branch in src/ir/lower_call.cpp::lower_new_expr):
+//   1  scalar with init          `int(7)`      → ExprBlock+Assign
+//   2  scalar value-init         `int()`       → ExprBlock+Assign(0)
+//   3  class with matching ctor  `Cell(3,4)`   → New(int_value=4)
+//   4  class implicit copy       `Plain(src)`  → ExprBlock+Assign
+//   5  class implicit default    `Plain()`     → New(callee=nullptr)
+// plus the real-world `p++` idiom at the end.
+//
+// Exit code = the numbered assert that failed; 0 means all shapes
+// evaluate the placement expression once AND still return a pointer
+// to the storage that was written.
+
+struct Cell {
+    int v;
+    int w;
+    Cell(int a, int b) : v(a), w(b) {}
+};
+
+struct Plain {
+    int v;
+};
+
+int evals = 0;
+char storage[64];
+
+// Side-effecting placement expression: counts its own evaluations.
+char* place(int off) {
+    evals = evals + 1;
+    return storage + off;
+}
+
+int main() {
+    // 1 — scalar with init.
+    evals = 0;
+    int* a = ::new ((void*)place(0)) int(7);
+    if (evals != 1) return 1;
+    if (*a != 7) return 2;
+    if (a != (int*)(storage + 0)) return 3;
+
+    // 2 — scalar value-init.
+    evals = 0;
+    int* b = ::new ((void*)place(8)) int();
+    if (evals != 1) return 4;
+    if (*b != 0) return 5;
+    if (b != (int*)(storage + 8)) return 6;
+
+    // 3 — class with a matching ctor.
+    evals = 0;
+    Cell* c = ::new ((void*)place(16)) Cell(3, 4);
+    if (evals != 1) return 7;
+    if (c->v != 3) return 8;
+    if (c->w != 4) return 9;
+
+    // 4 — class with no user ctor, single-arg implicit copy.
+    Plain src;
+    src.v = 17;
+    evals = 0;
+    Plain* d = ::new ((void*)place(32)) Plain(src);
+    if (evals != 1) return 10;
+    if (d->v != 17) return 11;
+    if ((void*)d != (void*)(storage + 32)) return 12;
+
+    // 5 — class with no user ctor, implicit default-init.
+    evals = 0;
+    Plain* e = ::new ((void*)place(40)) Plain();
+    if (evals != 1) return 13;
+    if (e->v != 0) return 14;
+
+    // 6 — the idiom the issue was filed against: `::new (p++) T(v)`
+    // must advance `p` by exactly one.
+    char* p = storage;
+    int* f = ::new ((void*)p++) int(42);
+    if (p != storage + 1) return 15;
+    if (*f != 42) return 16;
+
+    // 7 — same for the unqualified spelling and the value-init form.
+    char* q = storage + 48;
+    ::new (q++) int();
+    if (q != storage + 49) return 17;
+
+    return 0;
+}
