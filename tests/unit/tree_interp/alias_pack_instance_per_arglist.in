@@ -1,0 +1,28 @@
+// #462: when a function template takes an alias-of-pack parameter
+// (index_sequence idiom), each distinct pack arg-list must
+// materialise its OWN instance. The alias expander in conversion_rank
+// used to zip a pack alias-param scalar-wise, leaving the body's
+// `I...` unexpanded — the unspellable shape softened the incompat to
+// a conversion rank, kept the first materialised instance viable for
+// every later call, and the specialization tie-break then reused it.
+template<class T, T... I> struct integer_sequence {};
+template<unsigned long... I>
+using index_sequence = integer_sequence<unsigned long, I...>;
+
+template<unsigned long... I>
+int cnt(index_sequence<I...>) { return (int)sizeof...(I); }
+
+template<unsigned long... I>
+int sum(index_sequence<I...>) { return (int)(0 + ... + I); }
+
+int main() {
+    index_sequence<0, 1, 2, 3> a;
+    index_sequence<0, 1> b;
+    index_sequence<> e;
+    if (cnt(a) != 4) return 1;
+    if (cnt(b) != 2) return 2;   // used to reuse cnt<0,1,2,3> -> 4
+    if (cnt(e) != 0) return 3;
+    if (sum(b) != 1) return 4;   // reversed first-touch order
+    if (sum(a) != 6) return 5;
+    return 0;
+}

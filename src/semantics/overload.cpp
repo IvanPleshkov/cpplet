@@ -1287,9 +1287,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
             if (aparams.kind != NodeKind::TemplateParamList
                 || aargs.kind != NodeKind::TemplateArgList) return nullptr;
             SubstitutionMap mapping;
-            for (std::size_t k = 0;
-                 k < aparams.children.size()
-                    && k < aargs.children.size(); ++k) {
+            SubstitutionPackMap pack_mapping;
+            for (std::size_t k = 0; k < aparams.children.size(); ++k) {
                 const Node& p = *aparams.children[k];
                 const Node* nm_node = nullptr;
                 if (p.kind == NodeKind::TemplateTypeParam
@@ -1302,10 +1301,25 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                     nm_node = p.children[1].get();
                 }
                 if (!nm_node) continue;
+                // A pack alias-param (`size_t... I`) binds ALL
+                // remaining args as a pack — scalar zip would map
+                // only the first element and leave the body's
+                // `I...` unexpanded (unspellable shape, #462).
+                if (p.is_pack) {
+                    std::vector<const Node*>& elems =
+                        pack_mapping[nm_node->text];
+                    for (std::size_t j = k; j < aargs.children.size();
+                         ++j) {
+                        elems.push_back(aargs.children[j].get());
+                    }
+                    break;
+                }
+                if (k >= aargs.children.size()) break;
                 mapping[nm_node->text] = aargs.children[k].get();
             }
             (void)st;
-            SubstitutionResult sr = substitute(*ad.children[1], mapping);
+            SubstitutionResult sr =
+                substitute(*ad.children[1], mapping, pack_mapping);
             return (sr.ok && sr.tree) ? std::move(sr.tree) : nullptr;
         };
         // Alias-template TemplateId expansion: if either side is a

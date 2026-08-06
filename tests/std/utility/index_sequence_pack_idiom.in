@@ -1,9 +1,10 @@
 // #352: index_sequence<I...> is an alias of integer_sequence<size_t,
 // I...>, so the canonical pack idiom — a function taking
 // index_sequence<I...> called with make_index_sequence<N>{} — must
-// deduce the pack. (Known residual, tracked separately: two
-// DIFFERENT-length sequences in one TU still collide on the first
-// materialised instance, so this test uses a single length.)
+// deduce the pack. #462: two DIFFERENT-length sequences in one TU
+// must each materialise their own instance (the alias expander used
+// to leave I... unexpanded, softening the rank and letting the first
+// instance serve every later call).
 #include <utility>
 
 int folded = -1;
@@ -19,5 +20,10 @@ int main() {
     if (count_indices(s) != 4) return 1;
     if (sum_indices(s) != 6) return 2;
     if (s.size() != 4) return 3;
+    std::index_sequence_for<int, char> s2{};
+    if (count_indices(s2) != 2) return 4;
+    if (sum_indices(s2) != 1) return 5;
+    std::make_index_sequence<0> s0{};
+    if (count_indices(s0) != 0) return 6;
     return 0;
 }
