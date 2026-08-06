@@ -707,7 +707,13 @@ void register_lambda_expr(SymbolTable& st, const Node& le, Scope* parent) {
 // at the out-of-line VarDecl so downstream IR lowering reads the
 // initializer from here. The in-class side carried only the
 // `static const T name;` forward declaration with no init.
-void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent) {
+//
+// `mods` is the `DeclModifierList` wrapper the declaration was
+// reached through (null when there was none) — the out-of-line
+// path reads its keywords itself; see the flag-hoisting comment
+// below for why the generic hoist can't do it.
+void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
+                        const Node* mods = nullptr) {
     if (vd.children.size() < 2) return;
     const Node& name_slot = *vd.children[1];
     if (name_slot.kind == NodeKind::QualifiedName) {
@@ -740,19 +746,34 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent) {
         // to find the init; before this, the in-class ast_node was
         // a no-init `static const T name;` shape.
         in_class->ast_node = &vd;
-        // Mark the in-class Decl as `is_constexpr` / `is_inline` —
-        // the surrounding `DeclModifierList(inline, constexpr, …)`
-        // wrapper's flag-hoisting pass walks the OUT-OF-LINE parent
-        // scope's `by_name` looking for a Decl whose `ast_node` is
-        // the wrapped VarDecl, but our in-class Decl lives in the
-        // CLASS scope and isn't visible to that walk. Apply the
-        // common `inline constexpr T Cls::name{…};` flags directly
-        // — these are the standard semantics for an out-of-line
-        // static-member definition with `inline constexpr`. The
-        // less common forms (out-of-line non-constexpr definitions)
-        // remain a future enhancement.
-        in_class->is_constexpr = true;
-        in_class->is_inline = true;
+        // Hoist the DEFINITION's own `inline` / `constexpr`
+        // modifiers onto the in-class Decl. The generic
+        // `DeclModifierList` flag-hoisting pass (see that case in
+        // `visit`) walks the OUT-OF-LINE parent scope's `by_name`
+        // looking for a Decl whose `ast_node` is the wrapped
+        // VarDecl, but our in-class Decl lives in the CLASS scope
+        // and isn't visible to that walk — so read `mods` here
+        // instead. Only ever set flags, never clear them: the
+        // in-class side may already be `static constexpr`.
+        // Asserting them unconditionally (as this did before)
+        // made a plain `int C::x = 5;` definition constexpr, so
+        // every `C::x` read folded to a constant and the member
+        // became unassignable (#385). `constexpr` implies
+        // `inline` for a static data member ([dcl.constexpr]/1).
+        for (const Node* m = mods;
+             m && m->kind == NodeKind::DeclModifierList
+                && !m->children.empty();
+             m = m->children.back().get()) {
+            for (const auto& kw : m->children) {
+                if (!kw || kw->kind != NodeKind::TokenKw) continue;
+                if (kw->keyword_id == KeywordId::Constexpr) {
+                    in_class->is_constexpr = true;
+                    in_class->is_inline = true;
+                } else if (kw->keyword_id == KeywordId::Inline) {
+                    in_class->is_inline = true;
+                }
+            }
+        }
         // Walk the init for scope-introducing forms inside it.
         if (vd.children.size() >= 3) {
             visit(st, *vd.children[2], parent);
@@ -1770,7 +1791,17 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 // namespace / global scope instead.
                 visit_target = current->parent;
             }
-            visit(st, inner, visit_target);
+            if (inner.kind == NodeKind::VarDecl
+                || inner.kind == NodeKind::BitFieldDecl) {
+                // Same dispatch `visit` would do, but handing over
+                // this wrapper: an out-of-line static-member
+                // definition re-points a Decl in the CLASS scope,
+                // which the generic flag hoist further down can't
+                // see, so it hoists its own modifiers (#385).
+                register_var_decl(st, inner, visit_target, &node);
+            } else {
+                visit(st, inner, visit_target);
+            }
             if (reroute_friend) {
                 // Locate the class's own Declaration (in current's
                 // parent's by_name) and append the just-registered

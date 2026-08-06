@@ -1,0 +1,39 @@
+// #385 regression — an out-of-line static data member definition
+// takes the modifiers the source actually wrote.
+//
+// `register_var_decl`'s QualifiedName branch used to stamp
+// `is_constexpr = is_inline = true` onto the in-class Declaration
+// for EVERY out-of-line definition, because the generic
+// DeclModifierList flag hoist can't reach a Decl that lives in the
+// class scope. A plain `int C::x = 5;` therefore became constexpr,
+// every `C::x` read folded to an IntConst, and the first write
+// died with "cps-interp: lvalue kind not yet supported: IntConst".
+//
+// The wrapper is now handed to `register_var_decl`, which hoists
+// only the keywords that are there — so `C::x` stays a mutable
+// global while `inline constexpr int C::k` still folds (the
+// `static_assert` below is the guard for that half).
+
+struct C {
+    static int x;
+    static const int k;
+    static void bump() { x = x + 1; }
+};
+
+int C::x = 5;
+inline constexpr int C::k = 11;
+
+int main() {
+    if (C::x != 5) return 1;          // 1 — initializer reachable
+    C::x = 7;
+    if (C::x != 7) return 2;          // 2 — plain assignment sticks
+    C::x = C::x + C::k;
+    if (C::x != 18) return 3;         // 3 — read of both forms
+    int* p = &C::x;                   // needs a real storage cell
+    *p = 3;
+    if (C::x != 3) return 4;          // 4 — write through the address
+    C::bump();
+    if (C::x != 4) return 5;          // 5 — write from a member fn
+    static_assert(C::k == 11);        // constexpr half still folds
+    return 0;
+}
