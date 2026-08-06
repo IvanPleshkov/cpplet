@@ -1,0 +1,41 @@
+// A malformed integer literal in a `#if` expression used to be
+// silently truncated: `parse_pp_number` stopped the digit run at the
+// first digit too large for the base and dropped the rest as an
+// "unknown suffix", so `#if 018` read as octal `01` — a taken branch,
+// no diagnostic.
+//
+// The digit run is now followed by a real integer-suffix check
+// ([lex.icon]); anything else is reported. The already-accumulated
+// value is kept so the conditional still gets a verdict.
+#if 018
+int invalid_octal_digit;
+#endif
+#if 0b12
+int invalid_binary_digit;
+#endif
+// A leading `0` makes the literal octal even when the digit that
+// follows is 8 or 9: `09` diagnoses and reads as 0, so it is untaken.
+#if 09
+int leading_zero_nine;
+#endif
+// `#if` admits integer literals only, so a fractional part is
+// malformed too.
+#if 1.5
+int fractional;
+#endif
+// Well-formed literals stay silent, suffixes and digit separators
+// included.
+#if 0xFFu && 1'000ULL && 0b101 && 017 && 42z && 7L
+int well_formed;
+#endif
+// The untaken arm of a conditional is unevaluated, and a skipped
+// group is never evaluated at all — neither diagnoses.
+#if 1 ? 1 : 018
+int untaken_arm;
+#endif
+#if 0
+#if 019
+int never;
+#endif
+#endif
+int end;

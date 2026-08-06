@@ -118,7 +118,9 @@ private:
     // and the current operation is actually evaluated (see `parse_arm`).
     void report_error(std::string_view message) const;
 
-    static PpValue parse_pp_number(std::string_view lexeme);
+    // Non-static: a malformed literal (`018`, `1.5`) reports through
+    // `report_error`.
+    PpValue parse_pp_number(std::string_view lexeme) const;
     static PpValue parse_character_literal(std::string_view lexeme);
 
     Callbacks callbacks_;

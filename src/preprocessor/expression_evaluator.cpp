@@ -593,7 +593,41 @@ PpValue ExpressionEvaluator::parse_primary() {
     return PpValue{0, false};
 }
 
-PpValue ExpressionEvaluator::parse_pp_number(std::string_view lexeme) {
+// True when `s` is a well-formed integer-suffix ([lex.icon]): at most
+// one `u`/`U`, at most one length suffix (`l`, `L`, `ll`, `LL` — both
+// letters must match case — or the C++23 `z`/`Z`), in either order.
+// Anything else after the digit run makes the literal malformed.
+static bool is_integer_suffix(std::string_view s) {
+    bool seen_unsigned = false;
+    bool seen_length = false;
+    for (std::size_t k = 0; k < s.size();) {
+        const char c = s[k];
+        if ((c == 'u' || c == 'U') && !seen_unsigned) {
+            seen_unsigned = true;
+            ++k;
+        } else if ((c == 'l' || c == 'L') && !seen_length) {
+            seen_length = true;
+            k += (k + 1 < s.size() && s[k + 1] == c) ? 2 : 1;
+        } else if ((c == 'z' || c == 'Z') && !seen_length) {
+            seen_length = true;
+            ++k;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+static const char* base_name(int base) {
+    switch (base) {
+        case 2:  return "binary";
+        case 8:  return "octal";
+        case 16: return "hexadecimal";
+        default: return "decimal";
+    }
+}
+
+PpValue ExpressionEvaluator::parse_pp_number(std::string_view lexeme) const {
     std::uint64_t value = 0;
     std::size_t i = 0;
     int base = 10;
@@ -607,7 +641,11 @@ PpValue ExpressionEvaluator::parse_pp_number(std::string_view lexeme) {
         base = 2;
         i = 2;
     } else if (lexeme.size() >= 2 && lexeme[0] == '0'
-               && lexeme[1] >= '0' && lexeme[1] <= '7') {
+               && lexeme[1] >= '0' && lexeme[1] <= '9') {
+        // A leading `0` followed by ANY digit is an octal literal —
+        // including `08` / `09`, whose digits are invalid for base 8
+        // and get diagnosed below rather than silently re-read as
+        // decimal.
         base = 8;
         i = 1;
     }
@@ -622,6 +660,24 @@ PpValue ExpressionEvaluator::parse_pp_number(std::string_view lexeme) {
         if (digit < 0 || digit >= base) break;  // suffix or end of digits
         value = value * static_cast<std::uint64_t>(base)
                 + static_cast<std::uint64_t>(digit);
+    }
+    // Whatever follows the digit run has to be an integer-suffix. A
+    // digit that exceeds the base (`018`, `0b12`) is not a suffix, and
+    // neither is a fractional part (`1.5` — [cpp.cond]/1 admits only
+    // integer literals): both are malformed and must be diagnosed
+    // instead of dropped. The value already accumulated is kept so the
+    // conditional still gets a verdict, matching the div-by-zero path.
+    if (const std::string_view tail = lexeme.substr(i);
+        !is_integer_suffix(tail)) {
+        std::string message;
+        if (tail[0] >= '0' && tail[0] <= '9') {
+            message = std::string("invalid digit '") + tail[0]
+                    + "' in " + base_name(base) + " constant";
+        } else {
+            message = "invalid suffix '" + std::string(tail)
+                    + "' on integer constant";
+        }
+        report_error(message);
     }
     // [cpp.cond]/4: a `u`/`U` suffix, OR a magnitude that doesn't fit in
     // intmax_t (int64), makes the literal unsigned.

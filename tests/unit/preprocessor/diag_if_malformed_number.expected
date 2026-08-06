@@ -1,0 +1,23 @@
+Identifier "int" 11:1
+Identifier "invalid_octal_digit" 11:5
+Punctuator ";" 11:24
+Identifier "int" 14:1
+Identifier "invalid_binary_digit" 14:5
+Punctuator ";" 14:25
+Identifier "int" 24:1
+Identifier "fractional" 24:5
+Punctuator ";" 24:15
+Identifier "int" 29:1
+Identifier "well_formed" 29:5
+Punctuator ";" 29:16
+Identifier "int" 34:1
+Identifier "untaken_arm" 34:5
+Punctuator ";" 34:16
+Identifier "int" 41:1
+Identifier "end" 41:5
+Punctuator ";" 41:8
+EndOfFile "" 42:1
+tests/unit/preprocessor/diag_if_malformed_number.in:10:5: error: invalid digit '8' in octal constant
+tests/unit/preprocessor/diag_if_malformed_number.in:13:5: error: invalid digit '2' in binary constant
+tests/unit/preprocessor/diag_if_malformed_number.in:18:5: error: invalid digit '9' in octal constant
+tests/unit/preprocessor/diag_if_malformed_number.in:23:5: error: invalid suffix '.5' on integer constant
