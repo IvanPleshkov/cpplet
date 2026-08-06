@@ -41,16 +41,17 @@
       (IntegerLit 1)))
   (TokenPunct >)
   (TokenPunct ;)
-  (TemplateParamList)
-  (TokenKw constexpr)
-  (BuiltinType int)
-  (BinaryOp =
-    (TemplateId
-      (NameRef factorial)
-      (TemplateArgList
-        (IntegerLit 0)))
-    (IntegerLit 1))
-  (TokenPunct ;)
+  (TemplateDecl
+    (TemplateParamList)
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType int)
+        (TemplateId
+          (NameRef factorial)
+          (TemplateArgList
+            (IntegerLit 0)))
+        (IntegerLit 1))))
   (TemplateDecl
     (TemplateParamList
       (TemplateTypeParam typename
@@ -63,19 +64,20 @@
         (BuiltinType bool)
         (NameRef same_type)
         (BoolLit false))))
-  (TemplateParamList
-    (TemplateTypeParam typename
-      (NameRef T)))
-  (TokenKw constexpr)
-  (BuiltinType bool)
-  (BinaryOp =
-    (TemplateId
-      (NameRef same_type)
-      (TemplateArgList
-        (NameRef T)
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
         (NameRef T)))
-    (BoolLit true))
-  (TokenPunct ;)
+    (DeclModifierList
+      (TokenKw constexpr)
+      (VarDecl
+        (BuiltinType bool)
+        (TemplateId
+          (NameRef same_type)
+          (TemplateArgList
+            (NameRef T)
+            (NameRef T)))
+        (BoolLit true))))
   (FuncDef
     (BuiltinType int)
     (NameRef main)

@@ -12,13 +12,16 @@ public:
     std::string_view name() const override { return "var-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
     // Position +1 carries the declarator. Accept NameRef (the
-    // common case) and QualifiedName (out-of-class static-member
+    // common case), QualifiedName (out-of-class static-member
     // definition — `inline constexpr X X::less{-1};` at namespace
-    // scope; the QualifiedName variant is gated by parent-kind
-    // below to Root / NamespaceBody, where class-qualified
-    // declarators are legal).
+    // scope) and TemplateId (variable-template specialisation —
+    // `template<> constexpr bool is_ptr_v<T*> = true;`). The two
+    // non-NameRef variants are gated by parent-kind below to
+    // Root / NamespaceBody, where such declarators are legal.
     bool accepts_second_kind(NodeKind k) const override {
-        return k == NodeKind::NameRef || k == NodeKind::QualifiedName;
+        return k == NodeKind::NameRef
+            || k == NodeKind::QualifiedName
+            || k == NodeKind::TemplateId;
     }
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::Root
@@ -36,12 +39,15 @@ public:
         const Node* third = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
         if (!n) return {};
-        // Out-of-class declarator (`Type Cls::name`) only makes
-        // sense at namespace / file scope. ClassBody fields and
-        // function-body locals never carry one.
+        // Out-of-class (`Type Cls::name`) and specialisation
+        // (`Type name<args>`) declarators only make sense at
+        // namespace / file scope. ClassBody fields and function-body
+        // locals never carry one.
         const bool is_qualified_decl = (n->kind == NodeKind::QualifiedName);
-        if (n->kind != NodeKind::NameRef && !is_qualified_decl) return {};
-        if (is_qualified_decl
+        const bool is_spec_decl = (n->kind == NodeKind::TemplateId);
+        if (n->kind != NodeKind::NameRef && !is_qualified_decl
+            && !is_spec_decl) return {};
+        if ((is_qualified_decl || is_spec_decl)
             && p.kind != NodeKind::Root
             && p.kind != NodeKind::NamespaceBody) return {};
         if (!third) return {};

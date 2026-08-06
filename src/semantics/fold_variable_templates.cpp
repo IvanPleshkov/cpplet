@@ -2,6 +2,7 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/fold_constants.h"
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
@@ -1313,7 +1314,153 @@ NodePtr try_inline_value_alias_default_ctor(
 // Additionally, after the substitution we re-walk the replacement — so
 // chains like `is_class_v<T>` → `is_class<T>::value` → `__is_class(T)`
 // collapse to the intrinsic in one fold pass.
-void rewrite(Node& n, const TargetMaps& maps) {
+// Unwrap a var-template specialisation's registered ast_node down to
+// the VarDecl. `make_specialization` stores the TemplateDecl's
+// wrapped child, which for `template<...> constexpr T name<args> =
+// init;` is a DeclModifierList around the VarDecl; a modifier-less
+// spec stores the VarDecl directly.
+const Node* var_decl_from_spec_node(const Node& n) {
+    if (n.kind == NodeKind::VarDecl) return &n;
+    if (n.kind == NodeKind::TemplateDecl) return var_decl_from_template(n);
+    if (n.kind == NodeKind::DeclModifierList) {
+        for (std::size_t i = n.children.size(); i > 0; --i) {
+            const auto& c = n.children[i - 1];
+            if (c && c->kind == NodeKind::VarDecl) return c.get();
+        }
+    }
+    return nullptr;
+}
+
+// Path (1) of the rewrite loop: `name<args>` where `name` is a
+// registered variable template → the (spec-selected) initializer
+// with template parameters substituted. Returns null when the fold
+// doesn't apply (unknown name, dependent args with specs pending,
+// substitution failure).
+NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps) {
+    std::string_view nm = template_id_name(tid);
+    auto it = maps.var_templates.find(nm);
+    if (it == maps.var_templates.end()) return nullptr;
+    const Node* primary_tdecl = it->second;
+    if (tid.children.size() < 2 || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) {
+        return nullptr;
+    }
+    // Defer the fold when any requested arg is still dependent AND
+    // the template has specialisations (mirrors the value-alias
+    // fold): inlining the primary's init in that state would lock in
+    // the primary before the outer template's substitution swaps the
+    // arg for a concrete type that might match a spec.
+    Declaration* primary = maps.st
+        ? maps.st->primary_for_template_decl(primary_tdecl)
+        : nullptr;
+    const bool has_specs =
+        primary && !maps.st->specializations_of(primary).empty();
+    if (has_specs && any_dependent_name_ref(*tid.children[1])) {
+        return nullptr;
+    }
+    // Const-fold NTTP args (`fact<(4 - 1)>` → `fact<3>`) before
+    // matching and mapping. A recursive template's substituted init
+    // reuses itself with an arithmetic arg; without folding, the
+    // spec matcher compares expression spellings (never equal to the
+    // spec's literal pattern), the terminating spec is never picked,
+    // and the chain runs into the depth cap instead of bottoming
+    // out.
+    NodePtr folded_tid;
+    const Node* use_tid = &tid;
+    {
+        NodePtr copy = deep_copy(tid);
+        bool any_folded = false;
+        if (copy && copy->children.size() >= 2 && copy->children[1]) {
+            for (auto& a : copy->children[1]->children) {
+                if (!a) continue;
+                if (NodePtr lit = try_fold_constant(*a)) {
+                    a = std::move(lit);
+                    any_folded = true;
+                }
+            }
+        }
+        if (any_folded) {
+            folded_tid = std::move(copy);
+            use_tid = folded_tid.get();
+        }
+    }
+    // Specialisation dispatch (#365): pick the matching explicit /
+    // partial spec; fall back to the primary when none matches.
+    const Node* body_vd = nullptr;
+    SpecMatch spec_match;
+    bool used_spec = false;
+    if (has_specs) {
+        std::vector<const Node*> requested;
+        for (const auto& c : use_tid->children[1]->children) {
+            requested.push_back(c.get());
+        }
+        pad_requested_with_primary_defaults(requested, primary_tdecl);
+        spec_match = select_specialization(*maps.st, *primary, requested);
+        if (spec_match.spec && spec_match.spec->ast_node) {
+            body_vd = var_decl_from_spec_node(*spec_match.spec->ast_node);
+            used_spec = body_vd != nullptr;
+        }
+    }
+    if (!body_vd) body_vd = var_decl_from_template(*primary_tdecl);
+    if (!body_vd) return nullptr;
+    const Node* init = var_decl_init(*body_vd);
+    if (!init) return nullptr;
+    SubstitutionMap mapping;
+    SubstitutionPackMap pack_map;
+    if (used_spec) {
+        // The matcher already deduced the spec's own parameter
+        // bindings from its pattern — use those. (Explicit specs
+        // yield an empty mapping; their body is concrete.)
+        mapping = std::move(spec_match.spec_mapping);
+        pack_map = std::move(spec_match.spec_pack_mapping);
+    } else if (!build_mapping(*primary_tdecl, *use_tid, mapping, &pack_map)) {
+        return nullptr;
+    }
+    SubstitutionResult sub = substitute(*init, mapping, pack_map);
+    if (!sub.ok || !sub.tree) return nullptr;
+    NodePtr replacement = std::move(sub.tree);
+    // CB-197: for class-typed var templates initialised with an
+    // empty brace `template<...> Type name{};` (the canonical "tag"
+    // variable-template idiom — e.g. `std::in_place_type<T>`), the
+    // bare substituted `InitList()` strips type information and the
+    // call-site picker can no longer deduce against a `Tag<T>`
+    // parameter. Wrap the substituted init with the substituted
+    // declared type as a functional-cast `Type{...}` so the result
+    // carries the typed shape the picker expects.
+    if (replacement->kind == NodeKind::InitList
+        && body_vd->children.size() >= 1
+        && body_vd->children[0]) {
+        SubstitutionResult ty_sub =
+            substitute(*body_vd->children[0], mapping, pack_map);
+        if (ty_sub.ok && ty_sub.tree) {
+            auto wrap = std::make_unique<Node>();
+            wrap->kind = NodeKind::CallExpr;
+            wrap->start_loc = tid.start_loc;
+            wrap->end_loc = tid.end_loc;
+            ty_sub.tree->start_loc = tid.start_loc;
+            ty_sub.tree->end_loc = tid.end_loc;
+            wrap->children.push_back(std::move(ty_sub.tree));
+            wrap->children.push_back(std::move(replacement));
+            replacement = std::move(wrap);
+        }
+    }
+    replacement->start_loc = tid.start_loc;
+    replacement->end_loc = tid.end_loc;
+    return replacement;
+}
+
+// A recursive variable template (`fact<N> = N * fact<N-1>`) makes
+// the fold self-feeding: each inline can produce a fresh use of the
+// same template. Two guards keep that finite (#365): the per-slot
+// retry loop is capped (same-slot cycles like `loop<N> = loop<N>`),
+// and `inline_depth` counts chained slot-replacements down the
+// recursive `rewrite` descent (growing shapes like
+// `x<N> = x<N> + 0`). On cap hit the node is left unfolded — the
+// interpreter then reports it instead of the compiler hanging.
+constexpr int kMaxSlotRetries = 64;
+constexpr int kMaxInlineDepth = 64;
+
+void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0) {
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         // The body of a `UsingAliasDecl` is the alias's *definition* —
         // `type_aliases` stores it by pointer so use-site folds can
@@ -1378,91 +1525,43 @@ void rewrite(Node& n, const TargetMaps& maps) {
             }
             continue;
         }
+        // A VarDecl whose name slot is a TemplateId is a variable-
+        // template SPECIALISATION declarator (`bool is_ptr_v<T*>`,
+        // `int f<0>`) — the TemplateId is the declaration's pattern,
+        // not a use. Folding it would replace the node that the
+        // spec's registered `specialization_args` point into,
+        // silently breaking every later `select_specialization`
+        // call for that template. Skip the slot entirely.
+        if (n.kind == NodeKind::VarDecl && i == 1
+            && n.children[i]
+            && n.children[i]->kind == NodeKind::TemplateId) {
+            continue;
+        }
         // Re-attempt at this slot until no rule fires. Variable-
         // template inlining can produce a `QualifiedName(Cls<...>,
         // value)` shape that path (2) folds further; without the
         // loop the surrounding `continue` skipped the second
         // check, leaving `is_X_v<T>` expansions stuck at the
-        // intermediate `::value` shape.
+        // intermediate `::value` shape. The retry count is capped —
+        // a self-referential inline (`loop<N> = loop<N>`) otherwise
+        // spins this loop forever (#365).
         bool changed = true;
-        while (changed) {
+        bool slot_inlined = false;
+        int retries = 0;
+        while (changed && ++retries <= kMaxSlotRetries) {
             changed = false;
             Node* child = n.children[i].get();
             if (!child) break;
-            // 1) Variable-template inline expansion.
+            // 1) Variable-template inline expansion (with
+            // specialisation dispatch — see the helper).
             if (child->kind == NodeKind::TemplateId
-                && child->children.size() >= 2) {
-                std::string_view nm = template_id_name(*child);
-                auto it = maps.var_templates.find(nm);
-                if (it != maps.var_templates.end()) {
-                    const Node* vd = var_decl_from_template(*it->second);
-                    if (vd) {
-                        const Node* init = var_decl_init(*vd);
-                        if (init) {
-                            SubstitutionMap mapping;
-                            SubstitutionPackMap pack_map;
-                            if (build_mapping(*it->second, *child, mapping,
-                                               &pack_map)) {
-                                SubstitutionResult sub =
-                                    substitute(*init, mapping, pack_map);
-                                if (sub.ok && sub.tree) {
-                                    // CB-197: for class-typed var
-                                    // templates initialised with an
-                                    // empty brace `template<...> Type
-                                    // name{};` (the canonical "tag"
-                                    // variable-template idiom — e.g.
-                                    // `std::in_place_type<T>`), the
-                                    // bare substituted `InitList()`
-                                    // strips type information and the
-                                    // call-site picker can no longer
-                                    // deduce against a `Tag<T>`
-                                    // parameter. Wrap the substituted
-                                    // init with the substituted
-                                    // declared type as a functional-
-                                    // cast `Type{...}` so the result
-                                    // carries the typed shape the
-                                    // picker expects.
-                                    NodePtr replacement = std::move(sub.tree);
-                                    if (replacement
-                                        && replacement->kind
-                                            == NodeKind::InitList
-                                        && vd->children.size() >= 1
-                                        && vd->children[0]) {
-                                        SubstitutionResult ty_sub =
-                                            substitute(*vd->children[0],
-                                                       mapping, pack_map);
-                                        if (ty_sub.ok && ty_sub.tree) {
-                                            auto wrap = std::make_unique<Node>();
-                                            wrap->kind = NodeKind::CallExpr;
-                                            wrap->start_loc = child->start_loc;
-                                            wrap->end_loc = child->end_loc;
-                                            ty_sub.tree->start_loc =
-                                                child->start_loc;
-                                            ty_sub.tree->end_loc =
-                                                child->end_loc;
-                                            replacement->start_loc =
-                                                child->start_loc;
-                                            replacement->end_loc =
-                                                child->end_loc;
-                                            wrap->children.push_back(
-                                                std::move(ty_sub.tree));
-                                            wrap->children.push_back(
-                                                std::move(replacement));
-                                            replacement = std::move(wrap);
-                                        }
-                                    } else if (replacement) {
-                                        replacement->start_loc = child->start_loc;
-                                        replacement->end_loc = child->end_loc;
-                                    }
-                                    if (replacement) {
-                                        n.children[i] = std::move(replacement);
-                                        changed = true;
-                                        continue;
-                                    }
-                                }
-                            }
-                        }
-                    }
+                && child->children.size() >= 2
+                && inline_depth < kMaxInlineDepth) {
+                if (auto inlined = try_inline_var_template(*child, maps)) {
+                    n.children[i] = std::move(inlined);
+                    changed = true;
+                    slot_inlined = true;
+                    continue;
                 }
             }
             // 1b) Alias-template inline expansion: `Foo<args>` where
@@ -1522,7 +1621,10 @@ void rewrite(Node& n, const TargetMaps& maps) {
                 }
             }
         }
-        if (n.children[i]) rewrite(*n.children[i], maps);
+        if (n.children[i]) {
+            rewrite(*n.children[i], maps,
+                    slot_inlined ? inline_depth + 1 : inline_depth);
+        }
     }
 }
 

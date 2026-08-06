@@ -1,0 +1,24 @@
+// #365: variable-template specializations must parse (TemplateId
+// declarator), register against the primary, and be selected by the
+// fold — both partial (`is_ptr_v<T*>`) and explicit (`f<0>`).
+// Before the fix the spec declaration didn't parse at all and every
+// use folded through the primary.
+template<class T> constexpr bool is_ptr_v = false;
+template<class T> constexpr bool is_ptr_v<T*> = true;
+
+template<int N> constexpr int f = 7;
+template<> constexpr int f<0> = 1;
+
+int main() {
+    if (!is_ptr_v<int*>) return 1;   // partial spec
+    if (is_ptr_v<int>) return 2;     // primary
+    if (is_ptr_v<double>) return 3;  // primary, second concrete type
+    if (!is_ptr_v<char**>) return 4; // partial spec, nested pointer
+    if (f<0> != 1) return 5;         // explicit spec
+    if (f<1> != 7) return 6;         // primary
+    // Both in one expression. Parenthesised: a bare `f<0> + f<3>`
+    // still misparses as `(f<0) > (+f<3>)` — pre-existing
+    // template-id-vs-comparison ambiguity, #461 family.
+    if ((f<0>) + (f<3>) != 8) return 7;
+    return 0;
+}

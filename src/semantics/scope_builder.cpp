@@ -1112,7 +1112,8 @@ bool wrapped_template_id_head(const Node& wrapped,
     if (wrapped.kind == NodeKind::ClassDecl) {
         if (!wrapped.children.empty()) head = wrapped.children[0].get();
     } else if (wrapped.kind == NodeKind::FuncDef
-                || wrapped.kind == NodeKind::FuncDecl) {
+                || wrapped.kind == NodeKind::FuncDecl
+                || wrapped.kind == NodeKind::VarDecl) {
         if (wrapped.children.size() >= 2) head = wrapped.children[1].get();
     }
     if (!head || head->kind != NodeKind::TemplateId) return false;
@@ -1299,7 +1300,13 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     {
         const Node* spec_name = nullptr;
         const Node* spec_args = nullptr;
-        if (wrapped_template_id_head(wrapped, spec_name, spec_args)) {
+        // Head extraction reads `inner_decl`, not `wrapped`: a
+        // variable-template specialisation (`template<> constexpr
+        // bool is_ptr_v<T*> = true;`) parses with the VarDecl inside
+        // a DeclModifierList, and the TemplateId declarator sits on
+        // the inner VarDecl. For class / function specs the two are
+        // the same node.
+        if (wrapped_template_id_head(inner_decl, spec_name, spec_args)) {
             // Locate the primary by the spec's bare name. For a
             // function template with multiple primary overloads, this
             // picks the first one whose template-param count matches

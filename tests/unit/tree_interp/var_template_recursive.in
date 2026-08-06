@@ -1,0 +1,20 @@
+// #365: a recursive variable template used to hang the compiler
+// (no recursion guard, and the terminating explicit spec was never
+// selected). Now the fold const-folds the NTTP arg on each inline
+// step (`fact<(4 - 1)>` → `fact<3>`) so the chain bottoms out at
+// the explicit spec. Note: the arg is parenthesised — the bare
+// `fact<N - 1>` spelling still misparses as comparison operators
+// (separate parser-ambiguity gap, same family as #461).
+template<int N> constexpr int fact = fact<(N - 1)> * N;
+template<> constexpr int fact<0> = 1;
+
+template<int N> constexpr int fib = (fib<(N - 1)>) + (fib<(N - 2)>);
+template<> constexpr int fib<0> = 0;
+template<> constexpr int fib<1> = 1;
+
+int main() {
+    if (fact<0> != 1) return 1;
+    if (fact<4> != 24) return 2;
+    if (fib<7> != 13) return 3;   // two explicit specs, double recursion
+    return 0;
+}

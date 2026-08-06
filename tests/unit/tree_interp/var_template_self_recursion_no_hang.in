@@ -1,0 +1,11 @@
+// #365: a self-referential variable template (`loop<N> = loop<N>`)
+// used to spin the fold's per-slot retry loop forever and hang the
+// compiler. The retry/depth caps now leave the node unfolded, and
+// the interpreter reports it — a fast, visible failure instead of a
+// hang. (The harness TIMEOUT guards the regression: a hang exits
+// 124.)
+template<int N> constexpr int loop = loop<N>;
+
+int main() {
+    return loop<1>;
+}
