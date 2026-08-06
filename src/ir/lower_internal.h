@@ -179,6 +179,17 @@ public:
         // Static asserts last: their conditions may reference
         // functions / classes the earlier phases just populated.
         collect_static_asserts(root, &st_.root());
+        // Instantiated class/function templates live in the
+        // InstanceRegistry, not under root (same split as
+        // `collect_classes` above). Their member static_asserts are
+        // only meaningful post-substitution, so this is where a
+        // `static_assert(sizeof(T) > 0)` in a class template body
+        // actually gets checked.
+        for (const auto& inst : reg_.entries()) {
+            if (inst && !inst->pruned && inst->tree) {
+                collect_static_asserts(*inst->tree, &st_.root());
+            }
+        }
         for (const auto& f : module_->functions) {
             if (f && f->name == "main" && !f->owning_class) {
                 module_->entry = f.get();

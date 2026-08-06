@@ -1,0 +1,17 @@
+// A member static_assert inside a class template is dependent, so it
+// is only meaningful once substituted. The primary template body is
+// deliberately NOT checked; the instantiation is (#416). `S<int>` is
+// instantiated below and sizeof(int) is not > 100, so exactly one
+// diagnostic must surface — pointing at the template's source line.
+
+template <class T>
+struct S {
+    static_assert(sizeof(T) > 100, "T too small");
+    T v;
+};
+
+int main() {
+    S<int> s;
+    s.v = 0;
+    return s.v;
+}

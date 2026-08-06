@@ -1,0 +1,2 @@
+<unknown>:9:5: error: static_assert failed: outer member
+<unknown>:12:9: error: static_assert failed: inner member

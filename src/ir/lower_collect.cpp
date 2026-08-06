@@ -1698,6 +1698,31 @@ void Lowerer::collect_static_asserts(const Node& n, Scope* scope) {
             }
             return;
         }
+        case NodeKind::DeclModifierList:
+            // Recurse into the wrapped declaration — a class carrying
+            // modifiers still owns its members' static_asserts.
+            if (const Node* w = wrapped_decl(n)) {
+                collect_static_asserts(*w, scope);
+            }
+            return;
+        case NodeKind::ClassDecl: {
+            // Member static_asserts live in the ClassBody. Lookup runs
+            // in the class scope so a condition may name members
+            // (`sizeof(x)`), nested types, or static constants.
+            // Templates are NOT reached here: the primary template sits
+            // under a TemplateDecl, which falls through to `default` —
+            // its conditions are dependent and only meaningful once
+            // substituted. Instantiated bodies come in via the
+            // InstanceRegistry walk in `lower()`.
+            Scope* cs = st_.scope_for(&n);
+            for (const auto& c : n.children) {
+                if (!c || c->kind != NodeKind::ClassBody) continue;
+                for (const auto& bc : c->children) {
+                    if (bc) collect_static_asserts(*bc, cs ? cs : scope);
+                }
+            }
+            return;
+        }
         case NodeKind::StaticAssertDecl: {
             if (n.children.empty() || !n.children[0]) return;
             StaticAssert sa;

@@ -1,0 +1,40 @@
+// The satisfied side of #416: class-scope static_asserts that hold
+// must stay silent, and an unsatisfiable one in a class template that
+// is never instantiated must not fire (its condition is dependent —
+// only substituted bodies get checked).
+
+int square(int x) { return x * x; }
+
+struct Outer {
+    static_assert(1 + 2 == 3, "addition");
+    static_assert(square(5) == 25);
+
+    struct Inner {
+        static_assert(sizeof(int) >= 4, "int width");
+        int y;
+    };
+
+    int x;
+};
+
+// Never instantiated — the failing condition must not be evaluated.
+template <class T>
+struct NeverUsed {
+    static_assert(sizeof(T) > 1000, "would fail if checked");
+    T v;
+};
+
+// Instantiated with a type that satisfies the condition.
+template <class T>
+struct Used {
+    static_assert(sizeof(T) > 0, "non-empty");
+    T v;
+};
+
+int main() {
+    Outer::Inner i;
+    i.y = 0;
+    Used<int> u;
+    u.v = 0;
+    return i.y + u.v;
+}
