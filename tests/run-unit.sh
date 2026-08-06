@@ -44,28 +44,51 @@ read_extra_args() {
     done < "${args_file}"
 }
 
-run_dump_for() {
-    local kind="$1" input="$2"
-    read_extra_args "${input}"
-    case "${kind}" in
-        pp_lexer)                    "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-pp-tokens "${input}" 2>&1 ;;
-        preprocessor)                "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-preprocessed-tokens "${input}" 2>&1 ;;
-        literal_escape_resolver)     "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-escape-resolved-tokens "${input}" 2>&1 ;;
-        string_literal_concatenator) "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-concatenated-tokens "${input}" 2>&1 ;;
-        token_lexer)                 "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-tokens "${input}" 2>&1 ;;
-        parser)                      "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-ast "${input}" 2>&1 ;;
-        symbols)                     "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-symbols "${input}" 2>&1 ;;
-        resolved_ast)                "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-resolved-ast "${input}" 2>&1 ;;
-        instantiations)              "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-instantiations "${input}" 2>&1 ;;
-        instance_symbols)            "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-instance-symbols "${input}" 2>&1 ;;
-        tree_ir)                     "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --dump-tree-ir "${input}" 2>&1 ;;
-        *)                           echo "unknown test kind: ${kind}" >&2; return 2 ;;
+# Maps a test kind (the .in file's parent directory name) to the cpplet
+# dump flag that produces its golden. Prints the flag; returns 1 when the
+# kind has no mapping. `tree_interp` deliberately has none — it runs the
+# program via --execute instead of dumping. Single source of truth so a
+# new kind can't be half-registered.
+dump_flag_for() {
+    case "$1" in
+        pp_lexer)                    echo "--dump-pp-tokens" ;;
+        preprocessor)                echo "--dump-preprocessed-tokens" ;;
+        literal_escape_resolver)     echo "--dump-escape-resolved-tokens" ;;
+        string_literal_concatenator) echo "--dump-concatenated-tokens" ;;
+        token_lexer)                 echo "--dump-tokens" ;;
+        parser)                      echo "--dump-ast" ;;
+        symbols)                     echo "--dump-symbols" ;;
+        resolved_ast)                echo "--dump-resolved-ast" ;;
+        instantiations)              echo "--dump-instantiations" ;;
+        instance_symbols)            echo "--dump-instance-symbols" ;;
+        tree_ir)                     echo "--dump-tree-ir" ;;
+        *)                           return 1 ;;
     esac
+}
+
+run_dump_for() {
+    local kind="$1" input="$2" flag
+    if ! flag="$(dump_flag_for "${kind}")"; then
+        echo "unknown test kind: ${kind}" >&2
+        return 2
+    fi
+    read_extra_args "${input}"
+    "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} "${flag}" "${input}" 2>&1
 }
 
 check_dump() {
     local kind="$1" input="$2" rel="$3"
     local expected="${input%.in}.expected"
+    # An unrecognised parent directory is a harness bug, not a skip: the
+    # test would otherwise fall through to the "no .expected" SKIP below
+    # and silently assert nothing forever (#458).
+    if ! dump_flag_for "${kind}" > /dev/null; then
+        echo "FAIL ${rel}"
+        echo "  unknown test kind '${kind}': tests/unit/${kind}/ has no"
+        echo "  runner mapping — add one to dump_flag_for, or move the"
+        echo "  test to the kind directory that matches how it is run."
+        return 1
+    fi
     if [[ ! -f "${expected}" ]]; then
         echo "SKIP ${rel} (no .expected)"
         return 0
@@ -157,7 +180,8 @@ run_one() {
 
 # xargs invokes `bash -c '...'` per item; the worker helpers and the
 # few env-vars they reference cross the process boundary via `export`.
-export -f run_one check_dump check_tree_interp run_dump_for read_extra_args
+export -f run_one check_dump check_tree_interp run_dump_for dump_flag_for \
+          read_extra_args
 export CPPLET UNIT_DIR RESULTS_DIR
 
 find "${UNIT_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print0 \
@@ -172,14 +196,18 @@ fi
 
 passed=0
 failed=0
+skipped=0
 for f in "${RESULTS_DIR}"/*; do
     [[ -f "${f}" ]] || continue
     case "$(head -n 1 "${f}")" in
-        PASS\ *|SKIP\ *) passed=$((passed + 1)) ;;
-        FAIL\ *)         failed=$((failed + 1)) ;;
+        PASS\ *) passed=$((passed + 1)) ;;
+        SKIP\ *) skipped=$((skipped + 1)) ;;
+        FAIL\ *) failed=$((failed + 1)) ;;
     esac
 done
 
+# Skips are reported on their own line rather than folded into `passed`
+# — a test that asserts nothing should not read as a passing test (#458).
 echo
-echo "passed: ${passed}, failed: ${failed}"
+echo "passed: ${passed}, failed: ${failed}, skipped: ${skipped}"
 [[ ${failed} -eq 0 ]]

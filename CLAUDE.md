@@ -23,8 +23,12 @@ expensive because every test re-lexes and re-instantiates std/ headers.
 CI (GitHub Actions): unit suite on every push, std suite nightly.
 `make compdb` regenerates compile_commands.json for clangd/LSP navigation
 (prefer LSP go-to-def over Grep in the >2000-line files when available).
-Test protocol: `<name>.in` + optional `.expected` (absent ≡ assert empty
-output) + `.exit` (absent ≡ 0) + `.args` (extra CLI args, one per line).
+Test protocol: `<name>.in` + optional `.expected` + `.exit` (absent ≡ 0)
++ `.args` (extra CLI args, one per line). The absent-`.expected` rule
+differs by kind: behavioural tests (`tree_interp/`, std) treat it as
+"assert empty output", dump kinds SKIP (bless the golden to enable them).
+The kind is the parent directory name — a directory the runner doesn't
+map (`tests/unit/<kind>/`) is now a FAIL, not a silent skip.
 std tests are assert-chains (`if (!cond) return N;`) — exit code N tells you
 which assert failed; read the numbered comment in the .in file.
 
