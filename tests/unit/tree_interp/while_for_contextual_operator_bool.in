@@ -1,0 +1,58 @@
+// #430 regression — `while (obj)` and `for (; obj; …)` on a class
+// with `operator bool()` skipped the contextual conversion.
+// `lower_while` / `lower_for` pushed a bare
+// `to_rvalue(lower_expr(cond))`, so the interp's `to_bool` saw the
+// raw struct payload (always false) and the loop body never ran —
+// unlike `lower_if`, which already routed through
+// `contextual_to_bool` (CB-101, see cb101_explicit_operator_bool).
+//
+// Fix: route the while-condition and the for-condition through
+// `contextual_to_bool` too. A non-class condition lowers unchanged.
+// (`for (;;)` with an omitted condition is a separate, pre-existing
+// gap — it lowers to a Placeholder — so it is not exercised here.)
+
+struct Countdown {
+    int n;
+    constexpr explicit Countdown(int v) : n(v) {}
+    constexpr explicit operator bool() const { return n > 0; }
+};
+
+Countdown make(int v) { return Countdown(v); }
+
+int main() {
+    // 1 — while on a plain lvalue.
+    Countdown c(3);
+    int iters = 0;
+    while (c) { c.n = c.n - 1; iters = iters + 1; }
+    if (iters != 3) return 1;
+
+    // 2 — the loop must not run when the object is disengaged.
+    Countdown zero(0);
+    while (zero) return 2;
+
+    // 3 — for-condition, separate lowering path.
+    Countdown d(2);
+    int fiters = 0;
+    for (; d; d.n = d.n - 1) { fiters = fiters + 1; }
+    if (fiters != 2) return 3;
+
+    // 4 — for with an init-decl of the same class type.
+    int giters = 0;
+    for (Countdown e(4); e; e.n = e.n - 1) { giters = giters + 1; }
+    if (giters != 4) return 4;
+
+    // 5 — while over a class prvalue (call return): the condition is
+    // re-evaluated each iteration and must be materialized before
+    // `&cond` is taken.
+    int k = 3;
+    int hiters = 0;
+    while (make(k)) { k = k - 1; hiters = hiters + 1; }
+    if (hiters != 3) return 5;
+
+    // 6 — a non-class for-condition is untouched by the conversion.
+    int loops = 0;
+    for (int i = 0; i < 2; i = i + 1) { loops = loops + 1; }
+    if (loops != 2) return 6;
+
+    return 0;
+}
