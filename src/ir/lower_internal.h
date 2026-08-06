@@ -906,6 +906,9 @@ private:
     // which keeps existing call sites picking the same non-const
     // overload they did before this helper landed.
     bool ast_receiver_is_const(const Node& expr);
+    // Same probe for a member-operator node whose receiver is its
+    // first child (`a[i]`, `a + b`, `*a`, `a++`). Null-safe. #443.
+    bool operand_receiver_is_const(const Node& n);
     // Value category of a method-call receiver: true for an rvalue
     // (prvalue / xvalue), false for an lvalue. Drives ref-qualified
     // (`&` / `&&`) overload selection. CB-162.

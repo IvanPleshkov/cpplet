@@ -1158,6 +1158,17 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
     }
 }
 
+// Const-ness of the receiver of a member-operator node written
+// with the receiver as its FIRST child — `a[i]`, `a + b`, `*a`,
+// `a++`. Null-safe wrapper around `ast_receiver_is_const`.
+// The operator-dispatch sites used to hardcode `false` here, so
+// a const receiver picked the non-const half of a
+// `T f() / T f() const` overload pair (#443).
+bool Lowerer::operand_receiver_is_const(const Node& n) {
+    if (n.children.empty() || !n.children[0]) return false;
+    return ast_receiver_is_const(*n.children[0]);
+}
+
 bool Lowerer::ast_receiver_is_rvalue(const Node& expr) {
     switch (expr.kind) {
         case NodeKind::ParenExpr:
@@ -1585,7 +1596,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         bool ambig = false;
         if (Function* method =
                 find_method(probe->class_def, "operator[]", ambig,
-                             /*receiver_is_const=*/false)) {
+                             operand_receiver_is_const(n))) {
             base = materialize_if_class_prvalue(std::move(base), n);
             auto this_addr = make_node(IrKind::UnaryOp, n);
             this_addr->un_op = UnOp::AddrOf;

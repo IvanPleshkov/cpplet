@@ -752,7 +752,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     Function* method = find_method(cls,
                                                     std::string_view("operator()"),
                                                     ambiguous,
-                                                    /*receiver_is_const=*/false,
+                                                    ast_receiver_is_const(callee),
                                                     operator_arg_count);
                     if (method) {
                         auto var_ref = make_node(IrKind::VarRef, n);
@@ -808,7 +808,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     Function* method = find_method(cls,
                                                     std::string_view("operator()"),
                                                     ambiguous,
-                                                    /*receiver_is_const=*/false,
+                                                    ast_receiver_is_const(callee),
                                                     operator_arg_count);
                     if (method) {
                         TypePtr recv_type = recv_ir->type;
@@ -851,10 +851,15 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         operator_arg_count = static_cast<int>(
                             n.children[1]->children.size());
                     }
+                    // Receiver is `(*this).field`: const when the
+                    // enclosing method is const, or when the field
+                    // itself is declared const.
                     Function* method = find_method(field_cls,
                                                     "operator()",
                                                     ambig,
-                                                    /*receiver_is_const=*/false,
+                                                    (current_fn_
+                                                     && current_fn_->is_const_method)
+                                                        || ast_receiver_is_const(callee),
                                                     operator_arg_count);
                     if (method) {
                         // Build `(*this).field` as the lvalue.
@@ -2289,7 +2294,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     Function* op_call = find_method(fcls,
                                                      "operator()",
                                                      op_ambig,
-                                                     /*receiver_is_const=*/false,
+                                                     ast_receiver_is_const(callee),
                                                      op_arg_count);
                     if (op_call) {
                         TypePtr ft = fa->type;
@@ -2418,7 +2423,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             Function* method = find_method(cls,
                                             std::string_view("operator()"),
                                             ambiguous,
-                                            /*receiver_is_const=*/false,
+                                            ast_receiver_is_const(callee),
                                             op_arg_count);
             if (method) {
                 recv_ir = materialize_if_class_prvalue(std::move(recv_ir), n);
@@ -2459,7 +2464,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             Function* method = find_method(cls,
                                             std::string_view("operator()"),
                                             ambiguous,
-                                            /*receiver_is_const=*/false,
+                                            ast_receiver_is_const(callee),
                                             op_arg_count);
             if (method) {
                 recv_ir = materialize_if_class_prvalue(std::move(recv_ir), n);

@@ -1,0 +1,45 @@
+// #443 — member-operator dispatch used to hardcode
+// `receiver_is_const` per access form instead of deriving it from
+// the receiver expression. Every `find_method` call that resolves
+// `operator[]` / `operator()` / a unary `operator*` passed a
+// literal `false`, so `find_method`'s `pick_by_const` tie-break
+// saw a non-const receiver even for a `const` object and picked
+// the NON-const half of a `T f() / T f() const` overload pair.
+//
+// Observable as a silently wrong call: `const Box c; c[0]` ran the
+// `int& operator[](int)` body (returning the mutable member) rather
+// than the `const` overload.
+//
+// The receiver's const-ness now comes from `ast_receiver_is_const`
+// (via the null-safe `operand_receiver_is_const` wrapper for the
+// operator nodes that carry the receiver as their first child).
+// Non-const receivers are unaffected — they keep selecting the
+// non-const overload, and a class with only one candidate still
+// short-circuits on `hits.size() == 1`.
+
+struct Box {
+    int v;
+    int  operator[](int i) const { return 99; }
+    int& operator[](int i)       { return v; }
+    int  operator()() const      { return 98; }
+    int  operator()()            { return v; }
+    int  operator*() const       { return 97; }
+    int  operator*()             { return v; }
+};
+
+int main() {
+    const Box c{5};
+    Box m{5};
+
+    // const receiver -> the `const` overload
+    if (c[0] != 99) return 1;
+    if (c()  != 98) return 2;
+    if (*c   != 97) return 3;
+
+    // non-const receiver -> the non-const overload (unchanged)
+    if (m[0] != 5) return 4;
+    if (m()  != 5) return 5;
+    if (*m   != 5) return 6;
+
+    return 0;
+}

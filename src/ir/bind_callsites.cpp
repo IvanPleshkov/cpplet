@@ -316,7 +316,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 bool ambig = false;
                 if (!target)
                     target = find_method(recv_cls, op_name, ambig,
-                                          /*recv_is_const=*/false,
+                                          operand_receiver_is_const(n),
                                           /*call_arg_count=*/1);
                 // Lvalue-vs-rvalue tie-break for assignment-class
                 // operators that overload on `const T&` and
@@ -508,7 +508,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         int call_arg_count =
                             static_cast<int>(n.children.size()) - 1;
                         target = find_method(recv_cls, m_name, ambig,
-                                              /*recv_is_const=*/false,
+                                              operand_receiver_is_const(n),
                                               call_arg_count);
                         if (!target && ambig
                             && n.resolved_decl->ast_node) {
@@ -937,7 +937,7 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
                     if (recv_cls) {
                         bool ambig = false;
                         target = find_method(recv_cls, op_name, ambig,
-                                              /*recv_is_const=*/false,
+                                              operand_receiver_is_const(n),
                                               /*call_arg_count=*/0);
                     }
                 }
@@ -976,7 +976,7 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
             if (recv_cls) {
                 bool ambig = false;
                 Function* post = find_method(recv_cls, op_name, ambig,
-                                              /*recv_is_const=*/false,
+                                              operand_receiver_is_const(n),
                                               /*call_arg_count=*/1);
                 if (post) target = post;
             }
@@ -1022,7 +1022,7 @@ Function* Lowerer::resolve_unary_op_target(const Node& n) {
                         // synthetic — the IR call passes just
                         // `this`).
                         target = find_method(recv_cls, m_name, ambig,
-                                              /*recv_is_const=*/false,
+                                              operand_receiver_is_const(n),
                                               /*call_arg_count=*/0);
                     }
                 }
