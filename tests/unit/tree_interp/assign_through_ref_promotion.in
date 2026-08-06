@@ -1,0 +1,72 @@
+// Plain assignment through a REFERENCE-typed LHS must convert the RHS
+// to the referent's type, not skip the conversion. `lower_binary_op`'s
+// Assign branch fed `out->children[0]->type` straight into
+// `promote_integral_if_needed`; for `int& r = x; r = d;` that type is
+// `Reference(Int)`, which is neither Int, Bool nor Float, so the guard
+// found no cross-category conversion and emitted a bare `Assign`. The
+// interp then stored the RHS payload verbatim into the referent's slot
+// — a `double` payload landed in an `int` slot (`to_int` flattens it to
+// 0) and a Bool payload landed in a `double` slot. CB-37 recurring
+// through a reference (#438).
+//
+// Fix in [src/ir/lower_operators.cpp](src/ir/lower_operators.cpp):
+// peel leading `Reference` layers off the LHS type before calling
+// `promote_integral_if_needed`, so the Convert is emitted against the
+// referent type.
+
+int main() {
+    // double -> int through an int&: truncation, not a raw payload copy.
+    int x = 0;
+    int& r = x;
+    double d = 3.9;
+    r = d;
+    if (r != 3) return 1;
+    if (x != 3) return 2;
+
+    // Negative double truncates toward zero.
+    d = -2.5;
+    r = d;
+    if (x != -2) return 3;
+
+    // int -> double through a double&.
+    double e = 0.0;
+    double& rd = e;
+    int k = 7;
+    rd = k;
+    if (rd != 7.0) return 4;
+    if (e != 7.0) return 5;
+
+    // bool -> double through a double&.
+    bool b = true;
+    rd = b;
+    if (e != 1.0) return 6;
+    b = false;
+    rd = b;
+    if (e != 0.0) return 7;
+
+    // bool -> int through an int& (the original CB-37 shape).
+    b = true;
+    r = b;
+    if (x != 1) return 8;
+
+    // int -> bool through a bool&: any nonzero becomes true.
+    bool flag = false;
+    bool& rb = flag;
+    int n = 5;
+    rb = n;
+    if (!rb) return 9;
+    if (rb != true) return 10;
+    n = 0;
+    rb = n;
+    if (rb) return 11;
+
+    // Reference bound to a reference parameter still converts.
+    int base = 0;
+    int& r2 = base;
+    int& r3 = r2;
+    double dd = 9.75;
+    r3 = dd;
+    if (base != 9) return 12;
+
+    return 0;
+}

@@ -467,9 +467,20 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // ([conv.prom]/6). CB-37: without the wrap, `int x; bool
         // b = true; x = b;` would shove the Bool payload into
         // x's Int slot and `return x;` would read 0.
+        //
+        // A reference-typed LHS (`int& r = x; r = b;`) assigns to the
+        // REFERENT, so the conversion target is the referent type —
+        // peel the Reference first, otherwise the guard sees
+        // `Reference` (neither Int, Bool nor Float), skips the
+        // Convert, and CB-37 comes back through the reference (#438).
         if (out->children[0] && out->children[0]->type) {
+            TypePtr target_t = out->children[0]->type;
+            while (target_t && target_t->kind == TypeKind::Reference
+                   && target_t->pointee) {
+                target_t = target_t->pointee;
+            }
             rhs_rv = promote_integral_if_needed(
-                out->children[0]->type, std::move(rhs_rv), n);
+                std::move(target_t), std::move(rhs_rv), n);
         }
         out->children.push_back(std::move(rhs_rv));
         if (out->children[0]) out->type = out->children[0]->type;
