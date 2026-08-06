@@ -1,0 +1,61 @@
+// #338: unordered_map/unordered_multimap own raw buckets with a
+// deleting dtor but declared no copy/move — the synthesized shallow
+// copy shared the table (aliasing writes; double-free under a
+// conforming compiler). Exercises copy-ctor, copy-assign, move-ctor,
+// move-assign, and return-by-value for both containers.
+#include <unordered_map>
+#include <utility>
+
+std::unordered_map<int, int> make_map() {
+    std::unordered_map<int, int> m;
+    m[7] = 70;
+    m[8] = 80;
+    return m;
+}
+
+int main() {
+    // 1-5: copy ctor deep-copies.
+    std::unordered_map<int, int> a;
+    a[1] = 10;
+    a[2] = 20;
+    std::unordered_map<int, int> b = a;
+    b[1] = 99;                       // must not alias a[1]
+    if (a[1] != 10) return 1;
+    if (b[1] != 99) return 2;
+    b[3] = 30;
+    if (a.size() != 2) return 3;
+    if (b.size() != 3) return 4;
+    if (a.count(3) != 0) return 5;
+    // 6-8: copy assignment replaces contents, source untouched.
+    std::unordered_map<int, int> c;
+    c[5] = 50;
+    c = a;
+    if (c.size() != 2) return 6;
+    if (c[1] != 10) return 7;
+    c[2] = 21;
+    if (a[2] != 20) return 8;
+    // 9-11: move ctor steals, source left empty and destructible.
+    std::unordered_map<int, int> d = std::move(b);
+    if (d.size() != 3) return 9;
+    if (d[1] != 99) return 10;
+    if (b.size() != 0) return 11;
+    // 12-13: move assignment.
+    c = std::move(d);
+    if (c.size() != 3) return 12;
+    if (d.size() != 0) return 13;
+    // 14-15: return-by-value.
+    std::unordered_map<int, int> e = make_map();
+    if (e.size() != 2) return 14;
+    if (e[7] != 70) return 15;
+    // 16-18: multimap copy keeps duplicates and stays independent.
+    std::unordered_multimap<int, int> ma;
+    ma.emplace(1, 10);
+    ma.emplace(1, 11);
+    ma.emplace(2, 20);
+    std::unordered_multimap<int, int> mb = ma;
+    mb.emplace(3, 30);
+    if (ma.size() != 3) return 16;
+    if (mb.size() != 4) return 17;
+    if (mb.count(1) != 2) return 18;
+    return 0;
+}

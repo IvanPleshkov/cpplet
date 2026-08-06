@@ -161,6 +161,44 @@ public:
         : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
         while (first != last) { insert(*first); ++first; }
     }
+    // #338: buckets/nodes are owned through raw pointers with a
+    // deleting dtor — without user copy/move the synthesized shallow
+    // copy shares the table and double-frees on first copy.
+    unordered_set(const unordered_set& other)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
+        for (size_t bi = 0; bi < other._bcap; ++bi) {
+            for (const Node* n = other._buckets[bi].head; n != nullptr; n = n->next) {
+                insert(n->value);
+            }
+        }
+    }
+    // Init-list stays zero-filled (CB-116 family); the steal happens
+    // in the body.
+    unordered_set(unordered_set&& other)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
+        _buckets = other._buckets; _bcap = other._bcap; _size = other._size;
+        _max_load_pct = other._max_load_pct;
+        other._buckets = nullptr; other._bcap = 0; other._size = 0;
+    }
+    unordered_set& operator=(const unordered_set& other) {
+        if (this == &other) return *this;
+        clear();
+        for (size_t bi = 0; bi < other._bcap; ++bi) {
+            for (const Node* n = other._buckets[bi].head; n != nullptr; n = n->next) {
+                insert(n->value);
+            }
+        }
+        return *this;
+    }
+    unordered_set& operator=(unordered_set&& other) {
+        if (this == &other) return *this;
+        clear();
+        if (_buckets != nullptr) { delete[] _buckets; _buckets = nullptr; _bcap = 0; }
+        _buckets = other._buckets; _bcap = other._bcap; _size = other._size;
+        _max_load_pct = other._max_load_pct;
+        other._buckets = nullptr; other._bcap = 0; other._size = 0;
+        return *this;
+    }
     ~unordered_set() {
         if (_buckets) {
             for (size_t bi = 0; bi < _bcap; ++bi) {
@@ -413,6 +451,41 @@ public:
     }
 
     unordered_multiset() : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {}
+    // #338: same raw-owning shape as unordered_set — user copy/move
+    // required, the synthesized shallow copy double-frees.
+    unordered_multiset(const unordered_multiset& other)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
+        for (size_t bi = 0; bi < other._bcap; ++bi) {
+            for (const Node* n = other._buckets[bi].head; n != nullptr; n = n->next) {
+                insert(n->value);
+            }
+        }
+    }
+    unordered_multiset(unordered_multiset&& other)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
+        _buckets = other._buckets; _bcap = other._bcap; _size = other._size;
+        _max_load_pct = other._max_load_pct;
+        other._buckets = nullptr; other._bcap = 0; other._size = 0;
+    }
+    unordered_multiset& operator=(const unordered_multiset& other) {
+        if (this == &other) return *this;
+        clear();
+        for (size_t bi = 0; bi < other._bcap; ++bi) {
+            for (const Node* n = other._buckets[bi].head; n != nullptr; n = n->next) {
+                insert(n->value);
+            }
+        }
+        return *this;
+    }
+    unordered_multiset& operator=(unordered_multiset&& other) {
+        if (this == &other) return *this;
+        clear();
+        if (_buckets != nullptr) { delete[] _buckets; _buckets = nullptr; _bcap = 0; }
+        _buckets = other._buckets; _bcap = other._bcap; _size = other._size;
+        _max_load_pct = other._max_load_pct;
+        other._buckets = nullptr; other._bcap = 0; other._size = 0;
+        return *this;
+    }
     ~unordered_multiset() {
         if (_buckets) {
             for (size_t bi = 0; bi < _bcap; ++bi) {

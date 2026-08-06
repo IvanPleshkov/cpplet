@@ -1,0 +1,48 @@
+// #338: unordered_set/unordered_multiset own raw buckets with a
+// deleting dtor but declared no copy/move — the synthesized shallow
+// copy shared the table (aliasing inserts; double-free under a
+// conforming compiler). Exercises copy-ctor, copy-assign, move-ctor,
+// move-assign for both containers.
+#include <unordered_set>
+#include <utility>
+
+int main() {
+    // 1-4: copy ctor deep-copies.
+    std::unordered_set<int> a;
+    a.insert(1);
+    a.insert(2);
+    std::unordered_set<int> b = a;
+    b.insert(3);                      // must not appear in a
+    if (a.size() != 2) return 1;
+    if (b.size() != 3) return 2;
+    if (a.count(3) != 0) return 3;
+    if (b.count(1) != 1) return 4;
+    // 5-7: copy assignment replaces contents, source untouched.
+    std::unordered_set<int> c;
+    c.insert(5);
+    c = b;
+    if (c.size() != 3) return 5;
+    c.insert(6);
+    if (b.count(6) != 0) return 6;
+    if (b.size() != 3) return 7;
+    // 8-10: move ctor steals, source left empty and destructible.
+    std::unordered_set<int> d = std::move(c);
+    if (d.size() != 4) return 8;
+    if (d.count(6) != 1) return 9;
+    if (c.size() != 0) return 10;
+    // 11-12: move assignment.
+    b = std::move(d);
+    if (b.size() != 4) return 11;
+    if (d.size() != 0) return 12;
+    // 13-15: multiset copy keeps duplicates and stays independent.
+    std::unordered_multiset<int> ma;
+    ma.insert(1);
+    ma.insert(1);
+    ma.insert(2);
+    std::unordered_multiset<int> mb = ma;
+    mb.insert(2);
+    if (ma.size() != 3) return 13;
+    if (mb.size() != 4) return 14;
+    if (mb.count(1) != 2) return 15;
+    return 0;
+}

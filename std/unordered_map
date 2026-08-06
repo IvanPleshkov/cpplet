@@ -148,6 +148,46 @@ public:
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         while (first != last) { insert(*first); ++first; }
     }
+    // #338: buckets/nodes are owned through raw pointers with a
+    // deleting dtor — without user copy/move the synthesized shallow
+    // copy shares the table and double-frees on first copy.
+    unordered_map(const unordered_map& other)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        for (const Node* p = other._head; p != nullptr; p = p->tnext) {
+            insert_or_assign(p->key, p->value);
+        }
+    }
+    // Init-list stays zero-filled (CB-116 family); the steal happens
+    // in the body.
+    unordered_map(unordered_map&& other)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        _buckets = other._buckets; _bcap = other._bcap;
+        _size = other._size; _head = other._head; _tail = other._tail;
+        _max_load_pct = other._max_load_pct;
+        other._buckets = nullptr; other._bcap = 0; other._size = 0;
+        other._head = nullptr; other._tail = nullptr;
+    }
+    unordered_map& operator=(const unordered_map& other) {
+        if (this == &other) return *this;
+        clear();
+        for (const Node* p = other._head; p != nullptr; p = p->tnext) {
+            insert_or_assign(p->key, p->value);
+        }
+        return *this;
+    }
+    unordered_map& operator=(unordered_map&& other) {
+        if (this == &other) return *this;
+        clear();
+        if (_buckets != nullptr) { delete[] _buckets; _buckets = nullptr; _bcap = 0; }
+        _buckets = other._buckets; _bcap = other._bcap;
+        _size = other._size; _head = other._head; _tail = other._tail;
+        _max_load_pct = other._max_load_pct;
+        other._buckets = nullptr; other._bcap = 0; other._size = 0;
+        other._head = nullptr; other._tail = nullptr;
+        return *this;
+    }
     ~unordered_map() {
         Node* p = _head;
         while (p) { Node* nx = p->tnext; delete p; p = nx; }
@@ -422,6 +462,43 @@ public:
     unordered_multimap()
         : _buckets(nullptr), _bcap(0), _size(0), _hash(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {}
+    // #338: same raw-owning shape as unordered_map — user copy/move
+    // required, the synthesized shallow copy double-frees.
+    unordered_multimap(const unordered_multimap& other)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        for (const Node* p = other._head; p != nullptr; p = p->tnext) {
+            emplace(p->key, p->value);
+        }
+    }
+    unordered_multimap(unordered_multimap&& other)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        _buckets = other._buckets; _bcap = other._bcap;
+        _size = other._size; _head = other._head; _tail = other._tail;
+        _max_load_pct = other._max_load_pct;
+        other._buckets = nullptr; other._bcap = 0; other._size = 0;
+        other._head = nullptr; other._tail = nullptr;
+    }
+    unordered_multimap& operator=(const unordered_multimap& other) {
+        if (this == &other) return *this;
+        clear();
+        for (const Node* p = other._head; p != nullptr; p = p->tnext) {
+            emplace(p->key, p->value);
+        }
+        return *this;
+    }
+    unordered_multimap& operator=(unordered_multimap&& other) {
+        if (this == &other) return *this;
+        clear();
+        if (_buckets != nullptr) { delete[] _buckets; _buckets = nullptr; _bcap = 0; }
+        _buckets = other._buckets; _bcap = other._bcap;
+        _size = other._size; _head = other._head; _tail = other._tail;
+        _max_load_pct = other._max_load_pct;
+        other._buckets = nullptr; other._bcap = 0; other._size = 0;
+        other._head = nullptr; other._tail = nullptr;
+        return *this;
+    }
     ~unordered_multimap() {
         Node* p = _head;
         while (p) { Node* nx = p->tnext; delete p; p = nx; }
