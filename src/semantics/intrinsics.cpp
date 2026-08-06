@@ -2033,11 +2033,19 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     auto is_builtin_kw = [](const Node* t, KeywordId k) {
         return t && t->kind == NodeKind::BuiltinType && t->keyword_id == k;
     };
+    // The cv/reference traits match the argument's raw node shape, so
+    // an alias (`using CI = const int;`) has to be peeled first or the
+    // NameRef never looks like a QualifiedType/ReferenceType (#454).
+    // Only the alias is peeled — cv-qualifiers stay, they *are* what
+    // these traits report on.
+    const auto peeled_arg = [&peel_type_alias](const Node& a) {
+        return peel_type_alias(a.children[0].get());
+    };
     if (name == "__is_const") {
         // [meta.unary.cat] / [meta.unary.prop]: const at top level
         // (after stripping a leading reference per the standard's
         // `is_const<T&>` is false rule — top-level `const` only).
-        const Node* a0 = args.children[0].get();
+        const Node* a0 = peeled_arg(args);
         if (a0 && a0->kind == NodeKind::ReferenceType) {
             return make_bool_lit(false, call);
         }
@@ -2046,7 +2054,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return make_bool_lit(is_c, call);
     }
     if (name == "__is_volatile") {
-        const Node* a0 = args.children[0].get();
+        const Node* a0 = peeled_arg(args);
         if (a0 && a0->kind == NodeKind::ReferenceType) {
             return make_bool_lit(false, call);
         }
@@ -2060,19 +2068,19 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return make_bool_lit(is_p, call);
     }
     if (name == "__is_lvalue_reference") {
-        const Node* a0 = args.children[0].get();
+        const Node* a0 = peeled_arg(args);
         bool is_lref = a0 && a0->kind == NodeKind::ReferenceType
                         && a0->punct_id == PunctuatorId::Amp;
         return make_bool_lit(is_lref, call);
     }
     if (name == "__is_rvalue_reference") {
-        const Node* a0 = args.children[0].get();
+        const Node* a0 = peeled_arg(args);
         bool is_rref = a0 && a0->kind == NodeKind::ReferenceType
                         && a0->punct_id == PunctuatorId::LogicalAnd;
         return make_bool_lit(is_rref, call);
     }
     if (name == "__is_reference") {
-        const Node* a0 = args.children[0].get();
+        const Node* a0 = peeled_arg(args);
         bool is_ref = a0 && a0->kind == NodeKind::ReferenceType;
         return make_bool_lit(is_ref, call);
     }

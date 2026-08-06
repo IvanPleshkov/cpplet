@@ -1,0 +1,38 @@
+// The cv/reference trait family in
+// [`fold_intrinsics`](../src/semantics/intrinsics.cpp) matched the
+// argument's raw AST node shape, so a type alias hid the shape it was
+// looking for: `using CI = const int;` reaches `__is_const` as a
+// NameRef, never a `QualifiedType`, and the trait answered false (#454).
+// Every check below goes through an alias; the direct-spelling cases
+// already worked and are covered by intrinsic_full.in.
+
+using I   = int;
+using CI  = const int;
+using VI  = volatile int;
+using LR  = int&;
+using RR  = int&&;
+using CIR = const int&;
+using A   = CI;          // alias-of-alias: peeling must be transitive
+
+int main() {
+    // __is_const: top-level const only, references are never const.
+    if (!__is_const(CI))  return 1;
+    if ( __is_const(I))   return 2;
+    if ( __is_const(CIR)) return 3;
+    if (!__is_const(A))   return 4;
+
+    // __is_volatile: must not answer true for a const alias.
+    if (!__is_volatile(VI)) return 5;
+    if ( __is_volatile(CI)) return 6;
+
+    // Reference category through aliases.
+    if (!__is_lvalue_reference(LR)) return 7;
+    if ( __is_lvalue_reference(RR)) return 8;
+    if (!__is_rvalue_reference(RR)) return 9;
+    if ( __is_rvalue_reference(LR)) return 10;
+    if (!__is_reference(LR))        return 11;
+    if (!__is_reference(RR))        return 12;
+    if ( __is_reference(CI))        return 13;
+
+    return 0;
+}
