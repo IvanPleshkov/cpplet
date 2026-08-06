@@ -1,0 +1,28 @@
+{
+    "name": "cpplet",
+    "build": { "dockerfile": "Dockerfile" },
+    "remoteUser": "ubuntu",
+
+    // NET_ADMIN/NET_RAW are needed by init-firewall.sh (iptables/ipset).
+    "runArgs": ["--cap-add=NET_ADMIN", "--cap-add=NET_RAW"],
+
+    // Named volumes: `claude login` / `gh auth login` / shell history
+    // survive container rebuilds.
+    "mounts": [
+        "source=cpplet-claude-config,target=/home/ubuntu/.claude,type=volume",
+        "source=cpplet-gh-config,target=/home/ubuntu/.config/gh,type=volume",
+        "source=cpplet-bash-history,target=/commandhistory,type=volume"
+    ],
+
+    "postCreateCommand": "git config --global --add safe.directory ${containerWorkspaceFolder} && make compdb",
+    "postStartCommand": "sudo /usr/local/bin/init-firewall.sh",
+
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "anthropic.claude-code",
+                "llvm-vs-code-extensions.vscode-clangd"
+            ]
+        }
+    }
+}
