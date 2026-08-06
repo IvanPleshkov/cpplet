@@ -1941,6 +1941,49 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             LookupResult res = lookup(st, req);
             if (!res.found_any() || res.is_ambiguous) return;
 
+            if (node.keyword_id == KeywordId::Enum) {
+                // using-enum-declaration `using enum E;`
+                // ([enum.udecl], #384) — introduce every enumerator of
+                // `E` into the current scope under its own name. The
+                // parser reuses the UsingDirective shape with
+                // `keyword_id == Enum`; without this branch the node
+                // fell through to the using-*declaration* code below,
+                // which merely re-registered the enum TYPE under its
+                // own name and left the enumerators unreachable.
+                //
+                // Both flavours are covered by walking the EnumDecl's
+                // `Enumerator` children and re-registering the
+                // Declaration the EnumDecl case already made: for
+                // `enum class E` those live in `introduced_scope`,
+                // for a plain `enum E` in the enum's own owning scope.
+                for (const Declaration* d : res.candidates) {
+                    if (d->kind != DeclKind::Type || !d->ast_node) continue;
+                    if (d->ast_node->kind != NodeKind::EnumDecl) continue;
+                    Scope* src = d->introduced_scope ? d->introduced_scope
+                                                     : d->owning_scope;
+                    if (!src) continue;
+                    for (const auto& c : d->ast_node->children) {
+                        if (!c || c->kind != NodeKind::Enumerator) continue;
+                        if (c->children.empty()) continue;
+                        const std::string_view en = name_of(*c->children[0], st);
+                        if (en.empty()) continue;
+                        auto it = src->by_name.find(en);
+                        if (it == src->by_name.end()) continue;
+                        auto& dst = current->by_name[en];
+                        for (Declaration* e : it->second) {
+                            if (e->kind != DeclKind::Enumerator) continue;
+                            if (e->ast_node != c.get()) continue;
+                            bool dup = false;
+                            for (Declaration* q : dst) {
+                                if (q == e) { dup = true; break; }
+                            }
+                            if (!dup) dst.push_back(e);
+                        }
+                    }
+                    break;
+                }
+                return;
+            }
             if (node.keyword_id == KeywordId::Namespace
                 && !node.text.empty()) {
                 // Namespace alias `namespace al = a::b;` (#383/#317)
@@ -1997,7 +2040,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             // local name (they remain owned by the symbol table; the
             // const_cast only drops the read-only view the lookup
             // returns). `using enum E;` is a separate flavour and is
-            // not handled here.
+            // handled by the `keyword_id == Enum` branch above.
             auto& slot = current->by_name[local_name];
             for (const Declaration* d : res.candidates) {
                 Declaration* dd = const_cast<Declaration*>(d);

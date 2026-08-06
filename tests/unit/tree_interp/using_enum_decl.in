@@ -1,0 +1,55 @@
+// #384 regression — `using enum E;` had no dedicated case in
+// scope_builder: the node fell through into the
+// using-*declaration* branch, which merely re-registered the enum
+// TYPE under its own name. The enumerators were never injected,
+// so an unqualified `Green` stayed unresolved and lowered to a
+// Placeholder ("expression kind not yet supported"). The
+// block-scope spelling died even earlier — `UsingDirective` had
+// no statement lowering at all ("statement kind not yet
+// supported: Placeholder").
+//
+// Covers all three scopes the declaration is allowed in
+// (namespace / class / block), both enum flavours (scoped and
+// unscoped), and a qualified target (`using enum N::Color;`).
+
+namespace N { enum class Color { Red = 1, Green = 2, Blue = 4 }; }
+
+enum Plain { P0, P1, P2 };
+
+// Namespace scope.
+using enum N::Color;
+
+// Class scope — the enumerators become members of S.
+struct S {
+    using enum N::Color;
+    int f() { return (int)Green; }
+};
+
+// Block scope, unscoped enum.
+int g() {
+    using enum Plain;
+    return P2;
+}
+
+int main() {
+    // 1/2: namespace-scope injection.
+    if ((int)Blue != 4) return 1;
+    if ((int)Red != 1) return 2;
+    // 3/4: class-scope injection, reached through `this` and `S::`.
+    S s;
+    if (s.f() != 2) return 3;
+    if ((int)S::Blue != 4) return 4;
+    // 5: block-scope injection of an unscoped enum.
+    if (g() != 2) return 5;
+    // 6: the injected name denotes the same enumerator as the
+    // qualified spelling, not a fresh entity.
+    N::Color c = Green;
+    if (c != N::Color::Green) return 6;
+    // 7: block-scope `using enum` shadows nothing and still works
+    // when the same enum was already injected at namespace scope.
+    {
+        using enum N::Color;
+        if ((int)Green != 2) return 7;
+    }
+    return 0;
+}
