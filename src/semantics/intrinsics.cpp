@@ -270,31 +270,79 @@ bool has_virtual_destructor(const Node& class_body) {
     return false;
 }
 
-// Conservatively true: the class body declares no user-written
-// non-trivial constructors. Used to give a reasonable answer for the
-// "trivially-X" trait family without fully modelling triviality. cpplet
-// doesn't yet track user-ctor specifics; this returns the answer for
-// the common case (POD-like aggregates) and `false` once user-written
-// ctors / dtors appear.
-bool looks_trivial(const Node& class_body) {
+// Peel a wrapping DeclModifierList off a class-body member, so callers
+// see the `CtorDecl` inside `explicit S();` rather than the modifier list.
+const Node* peel_member(const Node* member) {
+    if (member && member->kind == NodeKind::DeclModifierList
+        && !member->children.empty()) {
+        return member->children.back().get();
+    }
+    return member;
+}
+
+bool is_ctor_node(const Node& n) {
+    return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
+}
+
+bool is_dtor_node(const Node& n) {
+    return n.kind == NodeKind::DtorDef || n.kind == NodeKind::DtorDecl;
+}
+
+// A ctor with an empty parameter list is the class's *default* ctor —
+// the one triviality is defined over. `(CtorDecl (NameRef S) (ParamList))`.
+bool is_default_ctor(const Node& ctor) {
+    for (const auto& c : ctor.children) {
+        if (c && c->kind == NodeKind::ParamList) return c->children.empty();
+    }
+    return true;  // no ParamList spelled at all
+}
+
+// True when the class body declares no constructor and no destructor at
+// all. This is the shape `__is_aggregate` screens on: since C++20
+// ([dcl.init.aggr], P1008R1) an aggregate must have no *user-declared*
+// constructors, so unlike triviality below, an `= default` ctor still
+// disqualifies. (The dtor half is over-strict — a user-declared dtor
+// does not stop a class from being an aggregate — but that is a separate
+// gap, left as-is here.)
+bool has_no_declared_ctor_or_dtor(const Node& class_body) {
     for (const auto& c : class_body.children) {
-        if (!c) continue;
-        const Node* probe = c.get();
-        if (probe->kind == NodeKind::DeclModifierList
-            && !probe->children.empty()) {
-            probe = probe->children.back().get();
-        }
+        const Node* probe = peel_member(c.get());
         if (!probe) continue;
-        if (probe->kind == NodeKind::CtorDef
-            || probe->kind == NodeKind::CtorDecl) {
-            return false;
-        }
-        if (probe->kind == NodeKind::DtorDef
-            || probe->kind == NodeKind::DtorDecl) {
-            return false;
-        }
+        if (is_ctor_node(*probe) || is_dtor_node(*probe)) return false;
     }
     return true;
+}
+
+// Conservatively true: the class body declares no ctor/dtor that would
+// break triviality. Used to give a reasonable answer for the
+// "trivially-X" trait family without fully modelling triviality.
+//
+// A ctor/dtor defaulted on its first declaration is *not* user-provided,
+// so it stays trivial ([class.default.ctor], [class.dtor]) — that is why
+// `is_defaulted` members are skipped rather than rejected. `= delete` is
+// a different story and still returns false: a class whose only default
+// ctor is deleted has no eligible non-deleted default ctor, and a deleted
+// destructor is not trivially destructible.
+//
+// Declaring any constructor suppresses the implicit default constructor,
+// so a class that only defaults its copy/move ctor is left with no default
+// ctor and is not trivial either.
+bool looks_trivial(const Node& class_body) {
+    bool saw_ctor = false;
+    bool saw_defaulted_default_ctor = false;
+    for (const auto& c : class_body.children) {
+        const Node* probe = peel_member(c.get());
+        if (!probe) continue;
+        const bool ctor = is_ctor_node(*probe);
+        if (!ctor && !is_dtor_node(*probe)) continue;
+        // User-provided or deleted: triviality is gone either way.
+        if (!probe->is_defaulted) return false;
+        if (ctor) {
+            saw_ctor = true;
+            if (is_default_ctor(*probe)) saw_defaulted_default_ctor = true;
+        }
+    }
+    return !saw_ctor || saw_defaulted_default_ctor;
 }
 
 // Count own non-static data-member declarations in the class body.
@@ -2512,9 +2560,12 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         if (!cf.class_body) return make_bool_lit(true, call);
         // Aggregate: no user-declared ctor + no virtual functions.
-        // (`final` / base-class rules deferred.)
+        // (`final` / base-class rules deferred.) Note this deliberately
+        // does *not* share `looks_trivial`'s `= default` tolerance:
+        // `struct S { S() = default; };` is trivial but, since C++20, not
+        // an aggregate.
         return make_bool_lit(
-            looks_trivial(*cf.class_body)
+            has_no_declared_ctor_or_dtor(*cf.class_body)
             && !has_virtual_member(*cf.class_body),
             call);
     }

@@ -1,0 +1,63 @@
+// `looks_trivial` in [`fold_intrinsics`](../src/semantics/intrinsics.cpp)
+// rejected a class for *any* CtorDef/CtorDecl/DtorDef/DtorDecl child,
+// without looking at `is_defaulted`. A ctor/dtor defaulted on its first
+// declaration is not user-provided and stays trivial, so
+// `struct S { S() = default; };` wrongly reported `__is_trivial` false
+// (#455 / #400). `= delete` still breaks triviality, and declaring only
+// a copy ctor leaves no default ctor at all.
+
+struct DefCtor       { int x; DefCtor() = default; };
+struct DefDtor       { int x; ~DefDtor() = default; };
+struct DefBoth       { DefBoth() = default; ~DefBoth() = default; };
+struct DefCopy       { DefCopy() = default; DefCopy(const DefCopy&) = default; };
+struct DelCtor       { DelCtor() = delete; };
+struct DelDtor       { ~DelDtor() = delete; };
+struct OnlyCopy      { OnlyCopy(const OnlyCopy&) = default; };
+struct UserCtor      { UserCtor() {} };
+struct UserDtor      { ~UserDtor() {} };
+struct Plain         { int a; };
+struct DefCtorVirt   { DefCtorVirt() = default; virtual void f(); };
+struct DerivedOfDef : DefCtor { int y; };
+struct DerivedOfUser : UserCtor { int y; };
+union DefUnion       { int i; DefUnion() = default; };
+
+int main() {
+    // `= default` on the first declaration keeps the class trivial.
+    if (!__is_trivial(DefCtor))                  return 1;
+    if (!__is_trivial(DefDtor))                  return 2;
+    if (!__is_trivial(DefBoth))                  return 3;
+    if (!__is_trivial(DefCopy))                  return 4;
+    if (!__is_trivially_copyable(DefCtor))       return 5;
+    if (!__is_trivially_destructible(DefDtor))   return 6;
+    if (!__is_standard_layout(DefBoth))          return 7;
+    if (!__is_trivial(DefUnion))                 return 8;
+
+    // `= delete` does not: the only default ctor is deleted, and a
+    // deleted destructor is not trivially destructible.
+    if (__is_trivial(DelCtor))                   return 9;
+    if (__is_trivial(DelDtor))                   return 10;
+    if (__is_trivially_destructible(DelDtor))    return 11;
+
+    // Declaring any ctor suppresses the implicit default ctor, so
+    // defaulting only the copy ctor leaves nothing trivial to default-
+    // construct.
+    if (__is_trivial(OnlyCopy))                  return 12;
+
+    // Unchanged: user-provided bodies and vptrs still block triviality,
+    // plain aggregates still pass, and the hierarchy scan still runs.
+    if (__is_trivial(UserCtor))                  return 13;
+    if (__is_trivial(UserDtor))                  return 14;
+    if (__is_trivial(DefCtorVirt))               return 15;
+    if (!__is_trivial(Plain))                    return 16;
+    if (!__is_trivial(DerivedOfDef))             return 17;
+    if (__is_trivial(DerivedOfUser))             return 18;
+
+    // Aggregate-ness is a *different* rule and must not have picked up
+    // the `= default` tolerance: since C++20 an aggregate may have no
+    // user-declared constructor, defaulted or not ([dcl.init.aggr]).
+    if (__is_aggregate(DefCtor))                 return 19;
+    if (__is_aggregate(DelCtor))                 return 20;
+    if (!__is_aggregate(Plain))                  return 21;
+
+    return 0;
+}
