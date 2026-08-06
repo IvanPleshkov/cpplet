@@ -58,6 +58,12 @@ public:
         // `__STDC_EMBED_FOUND__` (1), or `__STDC_EMBED_EMPTY__` (2).
         std::function<std::int64_t(std::string_view name, bool is_quoted_form)>
             has_embed;
+        // Reports an ill-formed constant expression (currently: division
+        // or modulo by zero, which [expr.const] forbids). The evaluator
+        // keeps going and substitutes 0 for the offending operation, so
+        // the caller still gets a verdict. Optional — an unset callback
+        // means the error is dropped.
+        std::function<void(std::string_view message)> report_error;
     };
 
     explicit ExpressionEvaluator(Callbacks callbacks);
@@ -106,6 +112,9 @@ private:
 
     const PreprocessingToken* peek() const;
     bool match_punctuator(std::string_view lexeme);
+
+    // Forwards to `callbacks_.report_error` when the caller supplied one.
+    void report_error(std::string_view message) const;
 
     static PpValue parse_pp_number(std::string_view lexeme);
     static PpValue parse_character_literal(std::string_view lexeme);

@@ -1,0 +1,10 @@
+Identifier "int" 19:1
+Identifier "recovered" 19:5
+Punctuator ";" 19:14
+Identifier "int" 28:1
+Identifier "end" 28:5
+Punctuator ";" 28:8
+EndOfFile "" 29:1
+tests/unit/preprocessor/diag_if_division_by_zero.in:10:5: error: division by zero in preprocessor expression
+tests/unit/preprocessor/diag_if_division_by_zero.in:13:5: error: modulo by zero in preprocessor expression
+tests/unit/preprocessor/diag_if_division_by_zero.in:18:5: error: division by zero in preprocessor expression

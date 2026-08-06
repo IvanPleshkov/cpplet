@@ -1,0 +1,28 @@
+// Division / modulo by zero in a `#if` expression is ill-formed
+// ([expr.const]) and needs a diagnostic. cpplet used to substitute
+// 0 for the offending operation and say nothing, so `#if 1/0`
+// silently behaved like `#if 0`.
+//
+// The evaluator now reports the error and still substitutes 0, so
+// the rest of the expression evaluates and the conditional gets a
+// verdict — one diagnostic per offending operation, located at the
+// first token of the directive's expression.
+#if 1 / 0
+int div_by_zero_taken;
+#endif
+#if 3 % 0
+int mod_by_zero_taken;
+#endif
+// Recovery: `7 / 0` yields 0, `0 + 5` is still non-zero, so this
+// branch IS taken.
+#if 7 / 0 + 5
+int recovered;
+#endif
+// A skipped group's directives are never evaluated — no diagnostic
+// from the nested `1 / 0` here.
+#if 0
+#if 1 / 0
+int never;
+#endif
+#endif
+int end;

@@ -208,7 +208,14 @@ void Preprocessor::process_ifdef(bool invert) {
 
 void Preprocessor::process_if() {
     bool local_taken = false;
-    if (outer_emitting()) {
+    // `currently_emitting()`, not `outer_emitting()`: no frame for THIS
+    // `#if` has been pushed yet, so every frame on the stack is an
+    // enclosing one. A `#if` nested in a skipped group must not have its
+    // expression evaluated at all ([cpp.cond]/6 — a skipped group's
+    // directives are processed only to keep track of nesting), otherwise
+    // an ill-formed expression in dead code (`#if 0` … `#if 1/0`) would
+    // report a diagnostic.
+    if (currently_emitting()) {
         local_taken = evaluate_directive_expression();
     } else {
         skip_to_end_of_directive();
@@ -316,6 +323,10 @@ bool Preprocessor::outer_emitting() const {
 
 bool Preprocessor::evaluate_directive_expression() {
     Source& s = top();
+    // Pinned before the expression tokens are consumed: by the time the
+    // evaluator runs, `s.position` sits on the line AFTER the directive,
+    // so `current_diag_location()` would name the wrong line.
+    const DiagnosticLocation expr_location = current_diag_location();
     std::vector<PreprocessingToken> expression_tokens;
     while (s.position < s.tokens.size()
            && s.tokens[s.position].kind != PreprocessingTokenKind::Newline
@@ -355,6 +366,10 @@ bool Preprocessor::evaluate_directive_expression() {
             if (!resolved) return 0;             // __STDC_EMBED_NOT_FOUND__
             if (resolved->contents.empty()) return 2;  // __STDC_EMBED_EMPTY__
             return 1;                            // __STDC_EMBED_FOUND__
+        };
+    callbacks.report_error =
+        [this, expr_location](std::string_view message) {
+            diagnostics_.error(expr_location, std::string(message));
         };
 
     ExpressionEvaluator evaluator(std::move(callbacks));
@@ -1033,6 +1048,11 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
                     if (!rv) return 0;
                     if (rv->contents.empty()) return 2;
                     return 1;
+                };
+            cb.report_error =
+                [this, loc = current_diag_location()](
+                    std::string_view message) {
+                    diagnostics_.error(loc, std::string(message));
                 };
             ExpressionEvaluator ev(std::move(cb));
             const std::int64_t v = ev.evaluate_int(inner);

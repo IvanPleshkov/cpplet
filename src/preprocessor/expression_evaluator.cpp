@@ -5,6 +5,10 @@
 ExpressionEvaluator::ExpressionEvaluator(Callbacks callbacks)
     : callbacks_(std::move(callbacks)) {}
 
+void ExpressionEvaluator::report_error(std::string_view message) const {
+    if (callbacks_.report_error) callbacks_.report_error(message);
+}
+
 bool ExpressionEvaluator::evaluate(const std::vector<PreprocessingToken>& expr_tokens) {
     return evaluate_int(expr_tokens) != 0;
 }
@@ -493,6 +497,7 @@ PpValue ExpressionEvaluator::parse_multiplicative() {
             const bool uns = left.is_unsigned || right.is_unsigned;
             std::int64_t v;
             if (right.value == 0) {
+                report_error("division by zero in preprocessor expression");
                 v = 0;
             } else if (uns) {
                 v = static_cast<std::int64_t>(
@@ -507,6 +512,7 @@ PpValue ExpressionEvaluator::parse_multiplicative() {
             const bool uns = left.is_unsigned || right.is_unsigned;
             std::int64_t v;
             if (right.value == 0) {
+                report_error("modulo by zero in preprocessor expression");
                 v = 0;
             } else if (uns) {
                 v = static_cast<std::int64_t>(
