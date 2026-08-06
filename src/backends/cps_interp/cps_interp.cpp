@@ -99,13 +99,43 @@ bool find_subobject_path(Class* cls, Class* target,
     out = std::move(hits.front());
     return true;
 }
-Function* dynamic_method_lookup(Class* cls, std::string_view name) {
-    if (!cls) return nullptr;
-    for (Function* m : cls->methods)
-        if (m && m->owning_class == cls && m->name == name) return m;
-    for (Function* m : cls->methods)
-        if (m && m->name == name) return m;
-    return nullptr;
+// Rank a candidate override against the statically-resolved
+// call target: 3 = same signature, 2 = same arity, 1 = name
+// only, 0 = not a candidate. `params[0]` is the implicit `this`
+// on both sides and is skipped by the signature compare — the
+// receiver class differs by construction. Param types are
+// TypeArena-canonical, so pointer equality is type equality.
+int override_match_rank(const Function* m, const Function* want) {
+    if (!m || m->name != want->name) return 0;
+    if (m->params.size() != want->params.size()) return 1;
+    for (std::size_t i = 1; i < m->params.size(); ++i) {
+        const Variable* a = m->params[i].get();
+        const Variable* b = want->params[i].get();
+        if (!a || !b || a->type != b->type) return 2;
+    }
+    return 3;
+}
+// Resolve the dynamic override for a virtual call whose vtable
+// slot didn't match the static target (`want`). Matching on the
+// bare name returned whichever same-named method came first in
+// `cls->methods`, so a class with several virtual overloads of
+// `f` silently called the wrong one — with a second base ahead
+// of `B` the slot check misses and `p->f(5)` landed in `f()`
+// (#449). Rank candidates by signature, then arity, and keep
+// the name-only match only as a last resort. At equal rank a
+// method owned by `cls` outranks an inherited one, and the
+// first candidate wins, preserving the old ordering.
+Function* dynamic_method_lookup(Class* cls, const Function* want) {
+    if (!cls || !want) return nullptr;
+    Function* best = nullptr;
+    int best_score = 0;
+    for (Function* m : cls->methods) {
+        const int rank = override_match_rank(m, want);
+        if (rank == 0) continue;
+        const int score = rank * 2 + (m->owning_class == cls ? 1 : 0);
+        if (score > best_score) { best_score = score; best = m; }
+    }
+    return best;
 }
 bool find_field_path(Class* cls, std::string_view name,
                      std::vector<std::size_t>& out) {
@@ -1650,7 +1680,7 @@ private:
                         && vn.callee && dyn->vtable[slot]->name == vn.callee->name)
                         actual = dyn->vtable[slot];
                     if (!actual && vn.callee)
-                        actual = dynamic_method_lookup(dyn, vn.callee->name);
+                        actual = dynamic_method_lookup(dyn, vn.callee);
                     if (!actual) boom("virtual-call: method not found");
                     if (!actual->body)
                         boom("pure virtual function called");

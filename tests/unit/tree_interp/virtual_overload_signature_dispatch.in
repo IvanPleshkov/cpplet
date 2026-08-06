@@ -1,0 +1,64 @@
+// #449 regression — virtual dispatch picked the wrong overload.
+//
+// `KVCallThis` first tries the static call's vtable slot on the
+// dynamic class, accepting it only when the slot's method name
+// matches. With a second base ahead of `B` in the derived class,
+// `B`'s slot index no longer names `B`'s method in `D`'s vtable,
+// so the check misses and the code fell back to
+// `dynamic_method_lookup`, which matched on the bare NAME: it
+// returned whichever same-named method came first in
+// `cls->methods`. For a class with several virtual `f`s that is
+// the arity-0 one, so `p->f(5)` ran `D::f()` and yielded 2
+// instead of 205.
+//
+// Fix: rank fallback candidates against the statically-resolved
+// target — same signature, then same arity, and only then the
+// bare name.
+
+struct A {
+    virtual int g() { return 1; }
+    virtual ~A() {}
+};
+
+struct B {
+    virtual int f() { return 1; }
+    virtual int f(int x) { return x + 100; }
+    virtual ~B() {}
+};
+
+// A sits ahead of B, so B's vtable slots shift in D.
+struct D : A, B {
+    int f() override { return 2; }
+    int f(int x) override { return x + 200; }
+};
+
+// Same arity, different parameter types — arity alone can't
+// separate these, the signature compare has to.
+struct P {
+    virtual int h(int x) { return x + 1; }
+    virtual int h(double x) { return (int)x + 2; }
+    virtual ~P() {}
+};
+
+struct Q : A, P {
+    int h(int x) override { return x + 10; }
+    int h(double x) override { return (int)x + 20; }
+};
+
+int main() {
+    D d;
+    B* p = &d;
+    if (p->f() != 2) return 1;      // 1: arity-0 override
+    if (p->f(5) != 205) return 2;   // 2: arity-1 override (the bug)
+
+    Q q;
+    P* r = &q;
+    if (r->h(7) != 17) return 3;    // 3: h(int) override
+    if (r->h(7.5) != 27) return 4;  // 4: h(double) override
+
+    // Single-base dispatch must stay correct too.
+    D d2;
+    B* s = &d2;
+    if (s->f(1) != 201) return 5;   // 5
+    return 0;
+}
