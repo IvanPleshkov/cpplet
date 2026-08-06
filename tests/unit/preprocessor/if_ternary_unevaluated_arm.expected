@@ -1,0 +1,17 @@
+Identifier "int" 15:1
+Identifier "untaken_else" 15:5
+Punctuator ";" 15:17
+Identifier "int" 20:1
+Identifier "untaken_then" 20:5
+Punctuator ";" 20:17
+Identifier "int" 26:1
+Identifier "untaken_nested" 26:5
+Punctuator ";" 26:19
+Identifier "int" 40:1
+Identifier "common_type" 40:5
+Punctuator ";" 40:16
+Identifier "int" 43:1
+Identifier "end" 43:5
+Punctuator ";" 43:8
+EndOfFile "" 44:1
+tests/unit/preprocessor/if_ternary_unevaluated_arm.in:32:5: error: division by zero in preprocessor expression

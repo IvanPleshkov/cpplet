@@ -6,7 +6,20 @@ ExpressionEvaluator::ExpressionEvaluator(Callbacks callbacks)
     : callbacks_(std::move(callbacks)) {}
 
 void ExpressionEvaluator::report_error(std::string_view message) const {
+    if (unevaluated_depth_ > 0) return;
     if (callbacks_.report_error) callbacks_.report_error(message);
+}
+
+// Parse one arm of a conditional expression. `unevaluated` marks the
+// arm the condition did NOT select: it is parsed (its tokens belong to
+// the expression) but every operation inside it is unevaluated, so no
+// diagnostic escapes. Nested conditionals stack, hence the depth
+// counter rather than a flag.
+PpValue ExpressionEvaluator::parse_arm(bool unevaluated) {
+    if (unevaluated) ++unevaluated_depth_;
+    const PpValue v = parse_ternary();
+    if (unevaluated) --unevaluated_depth_;
+    return v;
 }
 
 bool ExpressionEvaluator::evaluate(const std::vector<PreprocessingToken>& expr_tokens) {
@@ -322,9 +335,15 @@ bool ExpressionEvaluator::match_punctuator(std::string_view lexeme) {
 PpValue ExpressionEvaluator::parse_ternary() {
     const PpValue cond = parse_logical_or();
     if (match_punctuator("?")) {
-        const PpValue then_value = parse_ternary();
+        // Only the selected arm is evaluated ([expr.cond]/1), so the
+        // other one must not diagnose: `#if 1 ? 1 : 1/0` is well-formed.
+        // Both arms are still parsed — the tokens have to be consumed,
+        // and the result's signedness is the common type of the two —
+        // but the untaken one runs with diagnostics suppressed.
+        const bool then_taken = cond.value != 0;
+        const PpValue then_value = parse_arm(!then_taken);
         match_punctuator(":");
-        const PpValue else_value = parse_ternary();
+        const PpValue else_value = parse_arm(then_taken);
         PpValue r = cond.value ? then_value : else_value;
         // The result type is the common type of the two arms.
         r.is_unsigned = then_value.is_unsigned || else_value.is_unsigned;

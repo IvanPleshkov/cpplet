@@ -1,0 +1,43 @@
+// Only the arm a conditional expression selects is evaluated
+// ([expr.cond]/1), so the other arm must not diagnose. The
+// evaluator used to compute BOTH arms before selecting, which
+// became visible once `/` and `%` by zero started reporting: a
+// well-formed `#if 1 ? 1 : 1/0` produced a spurious
+// "division by zero" error (and a non-zero compiler exit).
+//
+// Both arms are still PARSED — their tokens belong to the
+// expression, and the result's signedness is the common type of
+// the two arms (see `common_type` below) — but the untaken one
+// runs with diagnostics suppressed.
+
+// 1) Untaken else-arm: no diagnostic, branch taken.
+#if 1 ? 1 : 1 / 0
+int untaken_else;
+#endif
+
+// 2) Untaken then-arm: no diagnostic, branch taken.
+#if 0 ? 1 / 0 : 1
+int untaken_then;
+#endif
+
+// 3) Suppression nests: a conditional inside an untaken arm stays
+//    unevaluated whichever way its own condition goes.
+#if 1 ? 1 : (0 ? 1 / 0 : 2 / 0)
+int untaken_nested;
+#endif
+
+// 4) The SELECTED arm still diagnoses — one error here, and the
+//    ill-formed operation still yields 0, so this branch is NOT
+//    taken.
+#if 1 ? 1 / 0 : 1
+int taken_arm_diagnoses;
+#endif
+
+// 5) Both arms are still parsed for their type: the untaken `-1`
+//    is unsigned-converted because the taken arm is `1u`, so the
+//    comparison against 0 is unsigned and this branch IS taken.
+#if (0 ? 1u : -1) > 0
+int common_type;
+#endif
+
+int end;

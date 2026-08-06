@@ -97,6 +97,7 @@ private:
 
     // Recursive-descent parser; reads from prepared_tokens_ via cursor_.
     PpValue parse_ternary();
+    PpValue parse_arm(bool unevaluated);
     PpValue parse_logical_or();
     PpValue parse_logical_and();
     PpValue parse_bit_or();
@@ -113,7 +114,8 @@ private:
     const PreprocessingToken* peek() const;
     bool match_punctuator(std::string_view lexeme);
 
-    // Forwards to `callbacks_.report_error` when the caller supplied one.
+    // Forwards to `callbacks_.report_error` when the caller supplied one
+    // and the current operation is actually evaluated (see `parse_arm`).
     void report_error(std::string_view message) const;
 
     static PpValue parse_pp_number(std::string_view lexeme);
@@ -122,4 +124,8 @@ private:
     Callbacks callbacks_;
     std::vector<PreprocessingToken> prepared_tokens_;
     std::size_t cursor_ = 0;
+    // Non-zero while parsing the untaken arm of a conditional
+    // expression — those operands are unevaluated, so they diagnose
+    // nothing.
+    int unevaluated_depth_ = 0;
 };
