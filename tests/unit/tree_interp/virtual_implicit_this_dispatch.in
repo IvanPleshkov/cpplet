@@ -1,0 +1,136 @@
+// #463 — a virtual called through the implicit (or explicit) `this`
+// inside a BASE method body must dispatch on the dynamic type.
+//
+// Two defects fed the same symptom: (1) the implicit-`this` call path
+// in lower_call.cpp emitted a plain Call for a virtual target, and
+// (2) `d.g()` narrowed `this` to the base subobject, whose value type
+// IS the base class, so the interpreter's dynamic lookup could never
+// see the derived class. Reaching the same object through a base
+// pointer always worked — that path never narrows.
+
+struct B {
+    virtual int f() { return 1; }
+    int g() { return f(); }          // implicit this->f()
+    int gx() { return this->f(); }   // explicit
+    int nv() { return 100; }
+    int gnv() { return nv(); }       // non-virtual implicit this
+    virtual ~B() {}
+};
+struct D : B {
+    int f() override { return 2; }
+};
+
+struct FB {
+    int x;
+    FB() : x(10) {}
+    virtual int f() { return x; }
+    int g() { return x + f(); }      // base field + virtual, one body
+    virtual ~FB() {}
+};
+struct FD : FB {
+    int y;
+    FD() : y(5) {}
+    int f() override { return x + y; }
+};
+
+template<class T> struct TB {
+    virtual int f() { return 1; }
+    int g() { return f(); }
+    virtual ~TB() {}
+};
+struct TD : TB<int> {
+    int f() override { return 4; }
+};
+
+struct M : B {
+    int f() override { return 7; }
+};
+struct E : M {
+    int f() override { return 8; }
+};
+
+// Non-polymorphic inheritance keeps the base-subobject narrowing.
+struct NB {
+    int x;
+    NB() : x(3) {}
+    int g() { return x; }
+};
+struct ND : NB {};
+
+// A derived class shadowing a base field: the base method reads ITS
+// OWN `x`, whichever way the object is reached (the runtime field
+// remap resolves the index inside the static class's subobject
+// instead of looking the name up from the runtime class). SD::f
+// deliberately does NOT read the shadowing `x`: a bare `x` in a
+// class that shadows a base member still resolves to a Placeholder
+// ("ambiguous or unresolved name"), which is a separate lookup bug.
+struct SB {
+    int x;
+    SB() : x(10) {}
+    virtual int f() { return x; }
+    int g() { return x; }
+    virtual ~SB() {}
+};
+struct SD : SB {
+    int x;
+    SD() : x(99) {}
+    int f() override { return 99; }
+};
+
+// Multiple inheritance: a non-polymorphic base next to a polymorphic
+// one, both reached through the most-derived `this`.
+struct MX { int q; MX() : q(9) {} int qq() { return q; } };
+struct MA {
+    int a;
+    MA() : a(1) {}
+    virtual int f() { return a; }
+    int g() { return f() + a; }
+    virtual ~MA() {}
+};
+struct MD : MX, MA { int f() override { return 5; } };
+
+int main() {
+    D d;
+    if (d.g() != 2) return 1;        // implicit this, object receiver
+    if (d.gx() != 2) return 2;       // explicit this
+    if (d.gnv() != 100) return 3;    // non-virtual is untouched
+    B* p = &d;
+    if (p->g() != 2) return 4;       // base pointer receiver
+    B& r = d;
+    if (r.g() != 2) return 5;        // base reference receiver
+    B b;
+    if (b.g() != 1) return 6;        // no derived class in play
+
+    FD fd;
+    if (fd.g() != 25) return 7;      // 10 + (10 + 5)
+    FB* fp = &fd;
+    if (fp->g() != 25) return 8;
+    FB fb;
+    if (fb.g() != 20) return 9;      // 10 + 10
+
+    TD td;
+    if (td.g() != 4) return 10;      // template base
+    TB<int>* tp = &td;
+    if (tp->g() != 4) return 11;
+
+    E e;
+    if (e.g() != 8) return 12;       // two-level chain, deepest wins
+    M m;
+    if (m.g() != 7) return 13;       // middle override
+
+    ND nd;
+    if (nd.g() != 3) return 14;      // non-polymorphic base subobject
+
+    SD sd;                           // ctor set the DERIVED x to 99
+    if (sd.g() != 10) return 15;     // base method reads the base `x`
+    if (sd.f() != 99) return 16;
+    SB* sp = &sd;
+    if (sp->g() != 10) return 17;
+    if (sp->f() != 99) return 18;
+
+    MD md;
+    if (md.qq() != 9) return 19;     // non-polymorphic base, MI
+    if (md.g() != 6) return 20;      // 5 + 1, virtual through this
+    if (md.f() != 5) return 21;
+    return 0;
+}

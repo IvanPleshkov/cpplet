@@ -1404,7 +1404,15 @@ private:
                                             ? stat->field_origin[fn.field_index]
                                             : nullptr;
                         std::vector<std::size_t> path; bool ok = false;
-                        if (origin == stat)
+                        // Preferred route: walk down to the static
+                        // class's own subobject and index THERE —
+                        // `field_index` indexes `stat`'s flattened
+                        // layout, and a derived class may shadow the
+                        // field name, so a name lookup starting at
+                        // `dyn` would pick the derived member.
+                        ok = find_subobject_path(dyn, stat, path);
+                        if (ok) path.push_back(fn.field_index);
+                        else if (origin == stat)
                             ok = find_field_path(
                                 dyn, stat->fields[fn.field_index].name, path);
                         else if (origin)

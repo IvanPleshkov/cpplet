@@ -1533,9 +1533,34 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 auto var_ref = make_node(IrKind::VarRef, n);
                 var_ref->var_ref = this_var_;
                 var_ref->type = this_var_->type;
-                auto out = make_node(IrKind::Call, n);
+                // A virtual target still dispatches on the dynamic
+                // type of `*this` — `m()` is `this->m()`, and an
+                // override in a derived class must win. Emit the
+                // same VirtualCall shape the explicit-receiver path
+                // emits, with the slot taken from the enclosing
+                // class's vtable.
+                const IrKind call_kind = target->is_virtual
+                    ? IrKind::VirtualCall
+                    : IrKind::Call;
+                auto out = make_node(call_kind, n);
                 out->callee = target;
                 out->type = target->return_type;
+                if (call_kind == IrKind::VirtualCall) {
+                    int slot = -1;
+                    for (std::size_t i = 0;
+                         i < current_class_->vtable.size(); ++i) {
+                        if (matches_override(current_class_->vtable[i],
+                                             target)) {
+                            slot = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                    if (slot < 0) slot = target->vtable_slot;
+                    if (slot >= 0) {
+                        out->field_index =
+                            static_cast<std::uint32_t>(slot);
+                    }
+                }
                 out->children.push_back(to_rvalue(std::move(var_ref)));
                 lower_call_args(n, *out, /*this_arg=*/nullptr);
                 return out;
@@ -2344,8 +2369,28 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // `obj_ir` before taking its address.
         Class* owning = method->owning_class
                              ? method->owning_class : cls;
-        TypePtr addr_pointee = module_->types.struct_of(owning);
-        if (owning != cls) {
+        // …EXCEPT when the receiver is polymorphic: narrowing to the
+        // base subobject erases the derived identity that virtual
+        // dispatch runs on (the subobject value's type IS the base
+        // class), so `d.g()` calling a virtual `f()` inside an
+        // inherited `g` would never reach the override. Hand the
+        // most-derived pointer over instead — base-class field
+        // accesses are remapped against the runtime class, exactly
+        // as they already are when the same object is reached
+        // through a base pointer (`B* p = &d; p->g();`).
+        // (`cls->vtable` alone is not the polymorphism test: a class
+        // derived from a template-instance base carries the inherited
+        // virtuals in `methods` but gets no vtable of its own.)
+        const bool keep_most_derived = [&] {
+            if (!cls->vtable.empty()) return true;
+            for (Function* m : cls->methods) {
+                if (m && m->is_virtual) return true;
+            }
+            return false;
+        }();
+        TypePtr addr_pointee = module_->types.struct_of(
+            keep_most_derived ? cls : owning);
+        if (owning != cls && !keep_most_derived) {
             std::vector<std::size_t> sub_path;
             bool sub_ambig = false;
             if (path_to_subobject(cls, owning, sub_path, sub_ambig)
