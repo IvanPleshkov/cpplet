@@ -1,0 +1,51 @@
+// #427 regression battery: virtual overrides across template-instance
+// bases. The audit-era bug (vtable/flatten processed root classes
+// before InstanceRegistry instances, dropping the override wiring)
+// no longer reproduces — this pins the working behavior: overrides
+// through a template base, sibling overrides sharing an instance,
+// two distinct instances of the same template base, and an
+// instance-derived-from-instance chain.
+//
+// NOTE deliberately absent: calling a virtual through the implicit
+// `this` inside a BASE method body (`int g() { return f(); }`) —
+// that dispatches statically even for non-template bases (separate
+// issue, filed from this session).
+template<class T> struct B {
+    virtual int f() { return 1; }
+    virtual int h() { return 10; }
+    virtual ~B() {}
+};
+struct D1 : B<int> { int f() override { return 2; } };
+struct D2 : B<int> { int h() override { return 20; } };
+struct DB : B<double> { int f() override { return 5; } };
+
+template<class T> struct M : B<T> {
+    int f() override { return 6; }
+};
+struct E : M<int> {
+    int f() override { return 7; }
+};
+
+int main() {
+    B<int>* a = new D1();
+    if (a->f() != 2) return 1;    // override through template base
+    if (a->h() != 10) return 2;   // untouched slot next to it
+    delete a;
+    B<int>* b = new D2();
+    if (b->f() != 1) return 3;
+    if (b->h() != 20) return 4;
+    delete b;
+    B<double>* c = new DB();      // second instance of the base
+    if (c->f() != 5) return 5;
+    delete c;
+    B<int>* m = new M<int>();     // instance derived from instance
+    if (m->f() != 6) return 6;
+    delete m;
+    B<int>* e = new E();          // root derived from instance chain
+    if (e->f() != 7) return 7;
+    delete e;
+    B<int>& r = *new D1();        // reference dispatch
+    if (r.f() != 2) return 8;
+    delete &r;
+    return 0;
+}
