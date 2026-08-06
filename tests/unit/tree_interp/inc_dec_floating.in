@@ -1,0 +1,63 @@
+// #447 — `++`/`--` on a floating-point object must step the value in
+// floating point. The interpreter used to route the slot through to_int()
+// first, so `double d = 1.5; ++d;` stored 2 instead of 2.5.
+
+double step_up(double& r) { return r++; }
+
+struct Counter {
+    double v;
+};
+
+int main() {
+    // 1: pre-increment keeps the fraction and returns the new value.
+    double a = 1.5;
+    if (++a != 2.5) return 1;
+    if (a != 2.5) return 2;
+
+    // 3: post-increment returns the old value, stores the new one.
+    double b = 1.5;
+    if (b++ != 1.5) return 3;
+    if (b != 2.5) return 4;
+
+    // 5: decrement, both forms.
+    double c = 1.5;
+    if (--c != 0.5) return 5;
+    if (c-- != 0.5) return 6;
+    if (c != -0.5) return 7;
+
+    // 8: float slots too.
+    float f = 2.25f;
+    --f;
+    if (f != 1.25f) return 8;
+    f++;
+    if (f != 2.25f) return 9;
+
+    // 10: through a reference parameter.
+    double r = 0.25;
+    if (step_up(r) != 0.25) return 10;
+    if (r != 1.25) return 11;
+
+    // 12: array element and member.
+    double arr[2];
+    arr[0] = 3.5;
+    arr[1] = 0.0;
+    ++arr[0];
+    if (arr[0] != 4.5) return 12;
+
+    Counter k;
+    k.v = 7.5;
+    k.v++;
+    if (k.v != 8.5) return 13;
+
+    // 14: as a loop step — three iterations from 0.5 to 3.5.
+    int n = 0;
+    for (double x = 0.5; x < 3.5; ++x) ++n;
+    if (n != 3) return 14;
+
+    // 15: integral slots keep integral semantics.
+    int i = 2;
+    if (i++ != 2) return 15;
+    if (++i != 4) return 16;
+
+    return 0;
+}

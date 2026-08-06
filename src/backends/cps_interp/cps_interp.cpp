@@ -1964,6 +1964,25 @@ private:
             out.payload = is_pre ? after : before;
             return out;
         }
+        // A floating slot must be stepped in floating point: routing it
+        // through to_int() first would drop the fraction, so `double d=1.5;
+        // ++d;` stored 2 instead of 2.5 (#447). The payload is authoritative
+        // (a Float-typed slot always holds a double once initialised); the
+        // type is a fallback for a slot whose payload has not been converted
+        // yet.
+        if (std::holds_alternative<double>(p.slot->payload)
+            || (p.slot->type && p.slot->type->kind == TypeKind::Float)) {
+            double prev_d = 0.0;
+            if (auto* d = std::get_if<double>(&p.slot->payload)) prev_d = *d;
+            else prev_d = static_cast<double>(to_int(*p.slot));
+            const double next_d = prev_d + static_cast<double>(delta);
+            Value updated; updated.type = p.slot->type;
+            updated.payload = next_d;
+            *p.slot = updated;
+            Value out; out.type = resultType;
+            out.payload = is_pre ? next_d : prev_d;
+            return out;
+        }
         std::int64_t prev = to_int(*p.slot);
         Value updated; updated.type = p.slot->type; updated.payload = prev + delta;
         *p.slot = updated;
