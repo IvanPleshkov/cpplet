@@ -2526,18 +2526,24 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // user-declared ctors / dtors. Built-in types are trivially
         // X by definition, so we report true for them too.
         ClassFlavour cf = classify_arg0();
-        if (cf.kind == ClassFlavour::None) {
-            // Builtin / pointer / reference / array / enum: all are
-            // trivially-X for the purposes most type-traits care
-            // about.
+        if (cf.kind == ClassFlavour::None
+            || cf.kind == ClassFlavour::Enum) {
+            // Builtin / pointer / reference / array: all are trivially-X
+            // for the purposes most type-traits care about. Enums are
+            // scalar types too, but `classify` tags them `Enum` rather
+            // than `None`, so they need their own arm here or they fall
+            // into the false branch below (#456).
             return make_bool_lit(true, call);
         }
-        if (cf.kind != ClassFlavour::ClassOrStruct) {
+        if (cf.kind != ClassFlavour::ClassOrStruct
+            && cf.kind != ClassFlavour::Union) {
             return make_bool_lit(false, call);
         }
         if (!cf.class_body) return make_bool_lit(true, call);
         // Trivially-X is broken by a user ctor/dtor OR a virtual member
-        // (vptr) anywhere in the class or its bases.
+        // (vptr) anywhere in the class or its bases. A union is scanned
+        // by the same rule — it has no bases, and a union without user-
+        // declared ctors/dtors is trivial and standard-layout.
         return make_bool_lit(
             !any_in_hierarchy(cf.decl, body_blocks_trivial), call);
     }

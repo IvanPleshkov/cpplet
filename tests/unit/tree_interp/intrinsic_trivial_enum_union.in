@@ -1,0 +1,48 @@
+// The `__is_trivial` family in
+// [`fold_intrinsics`](../src/semantics/intrinsics.cpp) reported `true`
+// for `ClassFlavour::None` (builtins, pointers, arrays) and `false` for
+// everything that was not a class/struct. Enums and unions are tagged
+// `Enum` / `Union` by `classify`, not `None`, so they fell into that
+// false branch: `__is_trivially_destructible(E)` answered false for an
+// enum, which the standard requires to be true (#456 / #399).
+
+enum E { A, B };
+enum class SE : long { X };
+union U { int i; double d; };
+union WithCtor { int i; WithCtor() {} };
+struct Plain { int a; };
+struct WithDtor { ~WithDtor() {} };
+struct Poly { virtual void f(); };
+using Int = int;   // a bare `int` trait argument does not parse yet
+
+int main() {
+    // Enums are scalar types: trivial, trivially copyable/destructible
+    // and standard-layout, scoped or not.
+    if (!__is_trivial(E))                  return 1;
+    if (!__is_trivially_copyable(E))       return 2;
+    if (!__is_trivially_destructible(E))   return 3;
+    if (!__is_standard_layout(E))          return 4;
+    if (!__is_trivial(SE))                 return 5;
+    if (!__is_trivially_destructible(SE))  return 6;
+
+    // A union follows the class rule: trivial unless it declares a
+    // ctor/dtor of its own.
+    if (!__is_trivial(U))                  return 7;
+    if (!__is_trivially_copyable(U))       return 8;
+    if (!__is_standard_layout(U))          return 9;
+    if ( __is_trivial(WithCtor))           return 10;
+
+    // Unchanged: the class/struct arm and the builtin arm.
+    if (!__is_trivial(Plain))              return 11;
+    if ( __is_trivial(WithDtor))           return 12;
+    if ( __is_trivial(Poly))               return 13;
+    if (!__is_trivial(Int))                return 14;
+
+    // The classifying traits themselves must not have moved.
+    if (!__is_enum(E))                     return 15;
+    if (!__is_union(U))                    return 16;
+    if ( __is_class(E))                    return 17;
+    if ( __is_class(U))                    return 18;
+
+    return 0;
+}
