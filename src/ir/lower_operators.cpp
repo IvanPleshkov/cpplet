@@ -806,11 +806,25 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
             }
         }
         if (target) {
-            // Free operator: pass operand as the first arg.
+            // Free operator: pass operand as the first arg. When the
+            // parameter is a reference (`T& operator++(T&)`,
+            // `bool operator!(const T&)`) the operand must be bound by
+            // address, exactly like the member path's `this` AddrOf and
+            // like `lower_call_args`' ref-binding — reading its value
+            // would hand the callee a detached copy (#433).
             auto call = make_node(IrKind::Call, n);
             call->callee = target;
             call->type = target->return_type;
-            call->children.push_back(to_rvalue(get_operand()));
+            TypePtr param_t = nullptr;
+            if (!target->params.empty() && target->params[0]) {
+                param_t = target->params[0]->type;
+            }
+            if (param_t && param_t->kind == TypeKind::Reference) {
+                call->children.push_back(
+                    bind_ref(get_operand(), param_t, *n.children[0]));
+            } else {
+                call->children.push_back(to_rvalue(get_operand()));
+            }
             return call;
         }
     }

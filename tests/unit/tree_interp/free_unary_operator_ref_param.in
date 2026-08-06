@@ -1,0 +1,63 @@
+// A free (non-member) overloaded unary operator whose parameter is a
+// reference must receive the operand BY REFERENCE, not by value.
+//
+// Pre-fix (#433), `lower_unary_op`'s free-operator path in
+// src/ir/lower_operators.cpp unconditionally pushed
+// `to_rvalue(get_operand())` as the call's first argument, so a
+// `T& operator++(T&)` got a detached copy of the operand: mutations
+// were lost and `return t;` bound a reference to a dead by-value
+// parameter slot ("cps-interp: use of uninitialised reference").
+// The member-operator path right above it already materialises the
+// operand and passes `AddrOf`; the free path now mirrors it via the
+// shared `bind_ref` helper.
+//
+// Covers the mutating (`T&`) and the read-only (`const T&`) forms,
+// prefix and postfix, so a regression in either binding shows up.
+
+struct T { int v; };
+
+T& operator++(T& t) { t.v = t.v + 1; return t; }
+T& operator--(T& t) { t.v = t.v - 1; return t; }
+T operator++(T& t, int) { T old; old.v = t.v; t.v = t.v + 1; return old; }
+bool operator!(const T& t) { return t.v == 0; }
+int operator-(const T& t) { return 0 - t.v; }
+int operator+(const T& t) { return t.v; }
+
+int main() {
+    T t; t.v = 1;
+
+    // 1. Prefix `++` mutates the caller's object, not a copy.
+    ++t;
+    if (t.v != 2) return 1;
+
+    // 2. The returned `T&` aliases the caller's object.
+    T& r = ++t;
+    if (t.v != 3) return 2;
+    r.v = 5;
+    if (t.v != 5) return 3;
+
+    // 3. Prefix `--` likewise.
+    --t;
+    if (t.v != 4) return 4;
+
+    // 4. Postfix: the dummy `int` param must not displace the
+    //    reference binding of the first argument.
+    T old = t++;
+    if (old.v != 4) return 5;
+    if (t.v != 5) return 6;
+
+    // 5. `const T&` params bind by reference and read the live value.
+    if (!t) return 7;
+    if (-t != -5) return 8;
+    if (+t != 5) return 9;
+
+    T z; z.v = 0;
+    if (!(!z)) return 10;
+    if (-z != 0) return 11;
+
+    // 6. A prvalue operand still works (materialised, then bound).
+    if (-T{7} != -7) return 12;
+    if (!T{0} == false) return 13;
+
+    return 0;
+}
