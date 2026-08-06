@@ -306,7 +306,13 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
 IrNodePtr Lowerer::lower_while(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "while missing parts");
     auto out = make_node(IrKind::While, n);
-    out->children.push_back(to_rvalue(lower_expr(*n.children[0])));
+    // Same contextual conversion as `lower_if` — `while (opt)` on a
+    // class with `operator bool()` must call it, else the interp's
+    // `to_bool` sees the raw struct payload and the loop never runs
+    // (#430).
+    out->children.push_back(
+        contextual_to_bool(to_rvalue(lower_expr(*n.children[0])),
+                            *n.children[0]));
     out->children.push_back(lower_stmt(*n.children[1]));
     return out;
 }
@@ -326,7 +332,11 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     if (cond_ast.kind == NodeKind::ExprStmt && !cond_ast.children.empty()) {
         cond_expr = cond_ast.children[0].get();
     }
-    for_node->children.push_back(to_rvalue(lower_expr(*cond_expr)));
+    // `for (; opt; …)` needs the same contextual conversion as
+    // `if` / `while` (#430); a missing condition lowers to a
+    // non-class node and passes through untouched.
+    for_node->children.push_back(
+        contextual_to_bool(to_rvalue(lower_expr(*cond_expr)), *cond_expr));
     // Iter slot: a comma-separated post-iter
     // (`for (; cond; ++i, ++j)`) parses as `CommaExpr(++i, ++j)`.
     // The standard semantics is "evaluate each for-side-effect,
