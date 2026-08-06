@@ -1,0 +1,43 @@
+// A C-style cast to a MULTI-TOKEN builtin type followed by `*` used
+// to be swallowed by the pointer-type rule: `(long long)a * b` parsed
+// as `(long long)` plus the declaration `a *b`, leaving a Placeholder
+// that the interpreter rejected. Single-token spellings ((int)a * b)
+// already worked, because the cast head folds to one child on the
+// first pass while `long long` / `unsigned int` / `const int` need a
+// later one. Issue #461.
+int main() {
+    int a = 100000, b = 100000;
+
+    // 1 — the reported repro: the multiplication must happen in
+    // long long, not int.
+    long long p = (long long)a * b;
+    if (p != 10000000000LL) return 1;
+
+    int x = 4, y = 5;
+
+    // 2 — `unsigned int` head.
+    unsigned int u = (unsigned int)x * y;
+    if (u != 20u) return 2;
+
+    // 3 — cv-qualified head (`const int` is also two tokens).
+    int c = (const int)x * y;
+    if (c != 20) return 3;
+
+    // 4 — `long double` head; the cast changes the operand type.
+    long double d = (long double)x * y;
+    if (d != 20.0L) return 4;
+
+    // 5 — `unsigned long long` head, three tokens.
+    unsigned long long q = (unsigned long long)a * b;
+    if (q != 10000000000ULL) return 5;
+
+    // 6 — the pointer declaration this rule exists for still parses.
+    long long* pp = &p;
+    if (*pp != 10000000000LL) return 6;
+
+    // 7 — and a genuine multiplication with no cast is untouched.
+    long long m = p / 100000;
+    if (m != 100000) return 7;
+
+    return 0;
+}

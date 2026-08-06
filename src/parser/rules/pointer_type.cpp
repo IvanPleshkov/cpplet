@@ -5,6 +5,41 @@ using namespace rules;
 
 namespace {
 
+// A ParenGroup whose contents can only be the head of a C-style cast
+// to a built-in type: every live child is a folded builtin type spec,
+// a cv-qualifier / type keyword still awaiting the type-keyword fold,
+// or a `*`. The unfolded spellings matter: `(long long)`,
+// `(unsigned int)` and `(const int)` only collapse to a single child
+// on a LATER pass, and until then pointer-type would grab the `a * b`
+// that follows the cast as a declarator (#461).
+bool is_builtin_cast_head(const Node* pg) {
+    if (!pg || pg->kind != NodeKind::ParenGroup) return false;
+    bool any = false;
+    for (std::size_t k = 0; k < pg->children.size(); ++k) {
+        if (pg->children.kind_at(k) >= 128) continue;  // tombstoned
+        const Node* c = pg->children[k].get();
+        if (!c) return false;
+        any = true;
+        switch (c->kind) {
+            case NodeKind::BuiltinType:
+            case NodeKind::PointerType:
+            case NodeKind::QualifiedType:
+                continue;
+            case NodeKind::TokenKw:
+                if (is_type_kw(c->keyword_id)
+                    || c->keyword_id == KeywordId::Const
+                    || c->keyword_id == KeywordId::Volatile) continue;
+                return false;
+            case NodeKind::TokenPunct:
+                if (c->punct_id == PunctuatorId::Star) continue;
+                return false;
+            default:
+                return false;
+        }
+    }
+    return any;
+}
+
 // `[Type, *, Name, term]` → consume `[Type, *]` into a `PointerType`,
 // leaving the Name (and trailing terminator) for `var-decl` /
 // `param-list` to pick up. Two context checks keep this from firing
@@ -339,14 +374,10 @@ public:
                 // (`(double) q * y`), so the `*` is multiplication
                 // following the cast's operand, never a pointer
                 // declarator. Defer for cast-builtin to land first.
-                if (prev->kind == NodeKind::ParenGroup
-                    && prev->children.size() == 1
-                    && prev->children[0]
-                    && (prev->children[0]->kind == NodeKind::BuiltinType
-                         || prev->children[0]->kind == NodeKind::PointerType
-                         || prev->children[0]->kind == NodeKind::QualifiedType)) {
-                    return {};
-                }
+                // Multi-token spellings (`(long long)`, `(const int)`)
+                // are still unfolded at this point, hence the
+                // token-level test rather than a single-child one.
+                if (is_builtin_cast_head(prev)) return {};
             }
         }
 
