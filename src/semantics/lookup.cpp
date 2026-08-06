@@ -395,6 +395,13 @@ void collect_from_bases(const Declaration* cls,
     for (Declaration* base : cls->bases) {
         if (!base) continue;
         if (!seen.insert(base).second) continue;
+        // Everything this single base contributes is ONE overload set
+        // reached through ONE path, so only a *prior* path having
+        // already contributed makes the name ambiguous. Snapshot the
+        // accumulator before the base is visited: testing `out` inside
+        // the loop instead would flag the second member of a plain
+        // inherited overload set exactly like a diamond conflict (#386).
+        const bool prior_path_hit = !out.empty();
         if (Scope* base_scope = base->introduced_scope) {
             if (const auto* hit = base_scope->find_direct(name)) {
                 for (Declaration* d : *hit) {
@@ -407,9 +414,9 @@ void collect_from_bases(const Declaration* cls,
                     // is ambiguous unless the Declaration is shared
                     // (e.g. a static member or a virtual-base member).
                     // We approximate "shared" by Declaration identity:
-                    // if `out` already has a *different* Declaration
+                    // if `out` already had a *different* Declaration
                     // with this name, mark ambiguous.
-                    if (!out.empty()) ambiguous = true;
+                    if (prior_path_hit) ambiguous = true;
                     out.push_back(d);
                 }
             }

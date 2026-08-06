@@ -1,0 +1,26 @@
+// #386: an overload set inherited from a SINGLE base is not ambiguous.
+// collect_from_bases used to set `ambiguous` on `!out.empty()`, i.e. on
+// the second member of the set, so `Derived::f` resolved to nothing and
+// the call lowered to a Placeholder. Ambiguity must key on a *prior
+// base path* having contributed, not on the accumulator being non-empty.
+
+struct Base {
+    static int f(int a) { return a; }
+    static int f(int a, int b) { return a + b; }
+    static int f(int a, int b, int c) { return a + b + c; }
+};
+
+struct Derived : Base {};
+struct GrandChild : Derived {};
+
+int main() {
+    // 1-3: the whole inherited overload set stays visible through Derived.
+    if (Derived::f(3) != 3) return 1;
+    if (Derived::f(3, 4) != 7) return 2;
+    if (Derived::f(3, 4, 5) != 12) return 3;
+    // 4-5: and through a second inheritance hop, where the set is
+    // collected during the recursive walk rather than the first level.
+    if (GrandChild::f(6) != 6) return 4;
+    if (GrandChild::f(6, 7) != 13) return 5;
+    return 0;
+}
