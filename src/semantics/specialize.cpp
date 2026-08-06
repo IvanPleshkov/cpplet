@@ -263,19 +263,36 @@ bool try_match_spec(const Declaration& spec,
                     // element is the type itself.
                     pack_elements.push_back(requested_args[i]);
                 } else {
-                    // Complex pattern (e.g. `T*...`): per-element
-                    // deduce_pattern. We need to thread bindings
-                    // carefully so cross-element T-consistency is
-                    // enforced.
+                    // Complex pattern (e.g. `Ts*...`): per-element
+                    // deduction. #355: the pack name binds PER
+                    // ELEMENT, so it must not land in the scalar
+                    // spec_mapping — the second element's binding
+                    // (Ts=int after Ts=char) clashed there and
+                    // rejected the whole spec; and the pack element
+                    // recorded was the raw requested arg (char*),
+                    // not the deduced pointee (char). Deduce into a
+                    // scratch map seeded with the current non-pack
+                    // bindings (cross-element consistency for any
+                    // fixed params in the pattern), then pull the
+                    // pack's element binding out.
+                    SubstitutionMap elem_map = out.spec_mapping;
                     if (!deduce_pattern_public(elem_pattern,
                                                 *requested_args[i],
                                                 spec_tp,
-                                                out.spec_mapping,
+                                                elem_map,
                                                 out.mapping_storage,
                                                 /*strict_partial_spec=*/true)) {
                         return false;
                     }
-                    pack_elements.push_back(requested_args[i]);
+                    auto it_elem = elem_map.find(spec_pack_name);
+                    if (it_elem == elem_map.end()) return false;
+                    pack_elements.push_back(it_elem->second);
+                    // Non-pack params deduced inside the pattern
+                    // stay shared across elements — merge them back.
+                    for (const auto& kv : elem_map) {
+                        if (kv.first == spec_pack_name) continue;
+                        out.spec_mapping[kv.first] = kv.second;
+                    }
                 }
             }
         }

@@ -3094,7 +3094,21 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
         // and only fires when strict mode is on. Without it,
         // `mismatch(I1,I1,I2,I2)` vs `mismatch(I1,I1,I2,P)` came
         // out mutually-absorbing and the picker bailed.
-        if (!deduce_pattern(*b_param_types[i], *a_param_types[i],
+        const Node* bp = b_param_types[i];
+        const Node* ap = a_param_types[i];
+        // Pack-vs-pack position (`Ts*...` vs `Ts...`, #355 partial
+        // ordering): deduce_pattern has no PackExpansion-vs-
+        // PackExpansion case, so both directions failed and the
+        // picker reported no unique winner. Compare the per-element
+        // patterns instead.
+        if (bp->kind == NodeKind::PackExpansion
+            && ap->kind == NodeKind::PackExpansion
+            && !bp->children.empty() && bp->children[0]
+            && !ap->children.empty() && ap->children[0]) {
+            bp = bp->children[0].get();
+            ap = ap->children[0].get();
+        }
+        if (!deduce_pattern(*bp, *ap,
                              b_type_params, throwaway_mapping,
                              throwaway_storage,
                              /*arg_is_lvalue=*/false,

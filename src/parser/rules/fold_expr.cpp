@@ -106,6 +106,30 @@ public:
             }
         }
 
+        // 4-element rescue for the binary right fold: despite the
+        // fire-inside-ParenGroup design, the trailing `op init` can
+        // still reach us pre-mangled as `UnaryOp(op, init)` (seen in
+        // ClassBody member initialisers — `(0 + ... + (int)
+        // sizeof(Ts))`, #355 spec bodies). Un-mangle when the unary
+        // op matches the fold op.
+        if (kids.size() == 4) {
+            PunctuatorId op1;
+            if (is_expr_kind(kids[0]->kind)
+                && is_op(1, op1)
+                && is_ellipsis(2)
+                && kids[3]
+                && kids[3]->kind == NodeKind::UnaryOp
+                && kids[3]->punct_id == op1
+                && kids[3]->children.size() == 1) {
+                auto rep = fresh(NodeKind::FoldExpr, *kids[0], *kids[3]);
+                rep->punct_id = op1;
+                rep->int_value = 2;   // binary right
+                rep->children.push_back(std::move(p.children[0]));
+                rep->children.push_back(std::move(p.children[3]->children[0]));
+                return {index_alive_offset(p, i, 3) + 1 - i, std::move(rep)};
+            }
+        }
+
         return {};
     }
 };

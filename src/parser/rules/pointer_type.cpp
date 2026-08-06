@@ -158,6 +158,25 @@ public:
             qt->children.push_back(std::move(ptr));
             return {index_alive_offset(p, i, 2) + 1 - i, std::move(qt)};
         }
+        // Pack-expansion pattern in a template-arg list: `Ts*...`
+        // (partial-spec pattern `S<Ts*...>`, #355). Fold `[Type, *]`
+        // → PointerType and leave the `...` for the pack-expansion
+        // rule. Gated on the token AFTER the ellipsis being a
+        // template-arg continuation (`,` / `>` / `>>`): a fold
+        // expression's `(x * ...)` ends with `)` and must keep its
+        // ellipsis as an operator operand.
+        if (name && is_punct(name, PunctuatorId::Ellipsis)) {
+            const Node* after = peek(p, i, 3);
+            if (after && after->kind == NodeKind::TokenPunct
+                && (after->punct_id == PunctuatorId::Comma
+                    || after->punct_id == PunctuatorId::Greater
+                    || after->punct_id == PunctuatorId::RightShift)) {
+                auto rep = fresh(NodeKind::PointerType, *t, *star);
+                rep->children.push_back(std::move(p.children[i]));
+                return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+            }
+            return {};
+        }
         if (!name || name->kind != NodeKind::NameRef) return {};
         // NameRef-as-Type inside a function-body Block after a
         // keyword that always opens an expression context (`return`,

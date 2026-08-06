@@ -1,0 +1,33 @@
+// #355: a partial specialization whose pack pattern is more than a
+// bare pack name (`S<Ts*...>`) must bind the pack to the PER-ELEMENT
+// deduced types (the pointees), not the raw requested args. Before
+// the fix the matcher deduced each element into the scalar mapping —
+// the second element clashed with the first and the spec was
+// rejected outright; and the pack recorded raw args. Also exercises
+// the two parser links this needed: `Ts*...` folding inside a
+// template-arg list, and the 4-element binary-fold rescue when the
+// trailing `op init` pre-mangles into a UnaryOp in class-member
+// initialisers.
+template<class... Ts> struct sizes;
+template<class... Ts> struct sizes<Ts*...> {
+    static constexpr int value = (int)(sizeof(Ts) + ... + 0);
+    static constexpr int count = (int)sizeof...(Ts);
+};
+
+template<class... Ts> struct tag;
+template<class... Ts> struct tag<Ts*...> { static constexpr int value = 1; };
+template<class... Ts> struct tag<Ts...> { static constexpr int value = 2; };
+
+int main() {
+    // Pointee sizes, not pointer sizes: 1 + 4, not 8 + 8.
+    if (sizes<char*, int*>::value != 5) return 1;
+    if (sizes<char*, int*>::count != 2) return 2;
+    if (sizes<int*>::value != 4) return 3;
+    // Empty pack still matches `Ts*...` (zero elements).
+    if (sizes<>::value != 0) return 4;
+    // Partial ordering: all-pointers picks the more specialized
+    // `Ts*...` over the bare `Ts...`.
+    if (tag<int*, char*>::value != 1) return 5;
+    if (tag<int, char>::value != 2) return 6;
+    return 0;
+}
