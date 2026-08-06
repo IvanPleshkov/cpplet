@@ -1,0 +1,99 @@
+// #464 regression — `do … while (cond);` had no IR lowering at all:
+// `lower_stmt` had no `NodeKind::DoStmt` case, so every do-statement
+// became a Placeholder and the interpreter died with
+// "statement kind not yet supported: Placeholder".
+//
+// Fix: `lower_do` emits an `IrKind::DoWhile` node using `While`'s
+// [cond, body] slot order; the interpreter runs the body once before
+// the first `KLoopHead` (condition) evaluation and otherwise reuses
+// the existing loop machinery — so `break` exits and `continue`
+// jumps to the condition re-test, as the standard requires.
+//
+// Assert-chain: exit code N tells you which numbered check failed.
+
+int live = 0;
+struct R { R() { live = live + 1; } ~R() { live = live - 1; } };
+
+struct Countdown {
+    int n;
+    constexpr explicit Countdown(int v) : n(v) {}
+    constexpr explicit operator bool() const { return n > 0; }
+};
+
+int early_return() {
+    int i = 0;
+    do { i = i + 1; if (i == 4) return i * 10; } while (i < 100);
+    return -1;
+}
+
+int main() {
+    // 1 — the body runs even when the condition is false from the start.
+    int n = 0;
+    do { n = n + 7; } while (0);
+    if (n != 7) return 1;
+
+    // 2 — plain counting loop.
+    int i = 0;
+    do { i = i + 1; } while (i < 3);
+    if (i != 3) return 2;
+
+    // 3 — `continue` re-tests the condition (it does NOT skip it, and
+    //     it does not escape the loop); `break` leaves the loop.
+    int k = 0;
+    int sum = 0;
+    do {
+        k = k + 1;
+        if (k == 3) continue;
+        if (k == 5) break;
+        sum = sum + k;
+    } while (k < 10);
+    if (k != 5) return 3;
+    if (sum != 7) return 4;        // 1 + 2 + 4
+
+    // 4 — nested do-while: the inner `continue`/condition belong to the
+    //     inner loop only.
+    int outer = 0;
+    int total = 0;
+    do {
+        int j = 0;
+        do {
+            j = j + 1;
+            if (j == 1) continue;
+            total = total + j;
+        } while (j < 3);
+        outer = outer + 1;
+    } while (outer < 2);
+    if (total != 10) return 5;     // (2+3) twice
+
+    // 5 — `return` from inside a do-body propagates out of the loop.
+    if (early_return() != 40) return 6;
+
+    // 6 — non-block body.
+    int m = 0;
+    int msum = 0;
+    do
+        msum = msum + (m = m + 1);
+    while (m < 4);
+    if (msum != 10) return 7;      // 1+2+3+4
+
+    // 7 — class condition goes through the contextual `operator bool()`
+    //     conversion, like `if` / `while` / `for` (#430).
+    Countdown c(3);
+    int iters = 0;
+    do { c.n = c.n - 1; iters = iters + 1; } while (c);
+    if (iters != 3) return 8;
+
+    // 8 — a disengaged object still runs the body exactly once.
+    Countdown zero(0);
+    int zeroiters = 0;
+    do { zeroiters = zeroiters + 1; } while (zero);
+    if (zeroiters != 1) return 9;
+
+    // 9 — a local declared in the body is destroyed every iteration.
+    int r = 0;
+    do { R guard; r = r + 1; } while (r < 3);
+    if (live != 0) return 10;
+    if (r != 3) return 11;
+
+    return 0;
+}

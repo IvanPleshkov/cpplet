@@ -545,6 +545,10 @@ private:
 
     IrNodePtr lower_while(const Node& n);
 
+    // `do <body> while (<cond>);` — AST child order is [body, cond],
+    // the IR's is [cond, body] (shared with `While`).
+    IrNodePtr lower_do(const Node& n);
+
     IrNodePtr lower_for(const Node& n);
 
     // Break / continue / return jump nodes are emitted bare. RAII

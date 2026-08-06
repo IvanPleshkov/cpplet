@@ -2151,6 +2151,17 @@ private:
                 push(mk_node(Ctrl::FLoop, &n));
                 push(mk_node(Ctrl::KLoopHead, &n));
                 break;
+            case IrKind::DoWhile:
+                // Same machinery as While, minus the entry test: the
+                // body runs once first, then KLoopHead evaluates the
+                // condition and KLoopCheck re-arms the loop. `continue`
+                // unwinds to FLoop, which calls push_loop_advance ->
+                // KLoopHead, i.e. jumps to the condition — exactly
+                // `do … while (c);` semantics (#464).
+                push(mk_node(Ctrl::FLoop, &n));
+                push(mk_node(Ctrl::KLoopHead, &n));
+                push(xs(loop_body(&n)));
+                break;
             case IrKind::For:
                 push(mk_node(Ctrl::FLoop, &n));
                 push(mk_node(Ctrl::KLoopHead, &n));

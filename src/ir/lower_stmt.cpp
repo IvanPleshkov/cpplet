@@ -36,6 +36,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
         case NodeKind::Block:        out = lower_block(n); break;
         case NodeKind::IfStmt:       out = lower_if(n); break;
         case NodeKind::WhileStmt:    out = lower_while(n); break;
+        case NodeKind::DoStmt:       out = lower_do(n); break;
         case NodeKind::ForStmt:      out = lower_for(n); break;
         case NodeKind::ReturnStmt:   out = lower_return(n); break;
         case NodeKind::BreakStmt:    out = lower_break(n); break;
@@ -318,6 +319,25 @@ IrNodePtr Lowerer::lower_while(const Node& n) {
         contextual_to_bool(to_rvalue(lower_expr(*n.children[0])),
                             *n.children[0]));
     out->children.push_back(lower_stmt(*n.children[1]));
+    return out;
+}
+
+// `do <body> while (<cond>);`. The AST holds [body, cond]; the IR
+// node reuses `While`'s [cond, body] slot order so the interpreter's
+// loop helpers (loop_cond / loop_body / the continue re-test) work
+// unchanged — `DoWhile` differs only in running the body before the
+// first condition test (#464).
+IrNodePtr Lowerer::lower_do(const Node& n) {
+    if (n.children.size() < 2) return placeholder(n, "do missing parts");
+    auto out = make_node(IrKind::DoWhile, n);
+    // Lower the body first so any temps/locals it introduces are
+    // registered in AST order, then the condition — same contextual
+    // conversion as `if` / `while` / `for` (#430).
+    IrNodePtr body = lower_stmt(*n.children[0]);
+    out->children.push_back(
+        contextual_to_bool(to_rvalue(lower_expr(*n.children[1])),
+                            *n.children[1]));
+    out->children.push_back(std::move(body));
     return out;
 }
 

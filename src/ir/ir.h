@@ -247,6 +247,12 @@ enum class IrKind {
     Block,           // children: [stmts...]
     If,              // children: [cond, then, (else?)]
     While,           // children: [cond, body]
+    DoWhile,         // children: [cond, body] — same slot layout as
+                     // `While` (so the interpreter's loop_cond /
+                     // loop_body helpers are shared); the only
+                     // difference is that the body runs once before
+                     // the first condition test. `continue` re-tests
+                     // the condition, matching `do … while (c);`.
     For,             // children: [init, cond, step, body]
     Return,          // children: [(expr?)]
     Break,           // children: [] — propagates `Broken` flow up to

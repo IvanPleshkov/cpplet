@@ -81,6 +81,7 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::Block:          return "Block";
         case IrKind::If:             return "If";
         case IrKind::While:          return "While";
+        case IrKind::DoWhile:        return "DoWhile";
         case IrKind::For:            return "For";
         case IrKind::Return:         return "Return";
         case IrKind::Break:          return "Break";
