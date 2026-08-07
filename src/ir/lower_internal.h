@@ -163,6 +163,12 @@ public:
                                                // emit `GlobalRef` for
                                                // user-level globals like
                                                // `std::cout`.
+        collect_static_data_members(root);     // class-scope `static T m;`
+                                               // storage — must run AFTER
+                                               // `collect_globals` so an
+                                               // out-of-line definition of a
+                                               // NON-template class member
+                                               // keeps owning its GlobalVar.
         lower_bodies();
         lower_global_initializers();           // lower each global's init
                                                // AFTER bodies so an init
@@ -343,6 +349,38 @@ private:
     void collect_globals(const Node& n);
     void collect_globals_inner(const Node& n, Scope* parent_scope,
                                 bool is_thread_local = false);
+
+    // Static DATA members need namespace-style storage: they don't
+    // occupy a field slot in the class layout, so `flatten_class_fields`
+    // skips them and `collect_globals` never sees them (they aren't at
+    // namespace scope). For a plain class the out-of-line definition
+    // `char h::marker = 0;` covers this — scope_builder re-points the
+    // in-class Declaration at that namespace-scope VarDecl, so
+    // `collect_globals` picks it up. A static member of a class
+    // TEMPLATE has no such node: its definition is spelled
+    // `template<class T> char h<T>::marker = 0;`, whose qualifier is a
+    // TemplateId rather than a plain NameRef, and the instantiated
+    // `h<int>` body carries only the declaration. Without storage,
+    // every `h<int>::marker` read lowered to a placeholder (CB-145
+    // approach C — the per-instantiation tag idiom).
+    //
+    // This pass walks every collected class and gives each static data
+    // member its own `GlobalVar`, keyed by the member's Declaration —
+    // which is per-instance, so `h<int>::marker` and `h<double>::marker`
+    // are distinct objects with distinct addresses.
+    //
+    // Deliberately conservative: a member whose initializer we can't
+    // locate is left alone, so the old placeholder still fires instead
+    // of silently handing back zero-initialised storage.
+    void collect_static_data_members(const Node& root);
+
+    // Find `template<class…> T C<…>::member = init;` at namespace scope
+    // whose primary template is `base_name`. Returns the
+    // out-of-line VarDecl (whose `children[2]` is the initializer), or
+    // null when there is none.
+    static const Node* find_out_of_line_member_def(
+        const Node& root, std::string_view base_name,
+        std::string_view member_name);
 
     // After bodies are lowered, walk the namespace-scope VarDecls
     // again and lower their initializer expressions. Class-typed

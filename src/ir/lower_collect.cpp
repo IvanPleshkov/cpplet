@@ -1343,6 +1343,149 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
     }
 }
 
+// `template<class T> char h<T>::marker = 0;` at namespace scope: a
+// TemplateDecl wrapping a VarDecl whose declarator is
+// `QualifiedName(TemplateId(NameRef h, …), NameRef marker)`. Match on
+// the primary-template name plus the member name — the template
+// argument list is the primary's own parameter list (`h<T>`), so it
+// carries no information about which instance we're serving.
+const Node* Lowerer::find_out_of_line_member_def(
+    const Node& root, std::string_view base_name,
+    std::string_view member_name) {
+    for (const auto& top : root.children) {
+        if (!top) continue;
+        const Node* n = top.get();
+        while (n && n->kind == NodeKind::DeclModifierList) {
+            n = wrapped_decl(*n);
+        }
+        if (!n || n->kind != NodeKind::TemplateDecl) continue;
+        const Node* vd = nullptr;
+        for (const auto& c : n->children) {
+            if (!c) continue;
+            const Node* inner = c.get();
+            while (inner && inner->kind == NodeKind::DeclModifierList) {
+                inner = wrapped_decl(*inner);
+            }
+            if (inner && inner->kind == NodeKind::VarDecl) {
+                vd = inner;
+                break;
+            }
+        }
+        if (!vd || vd->children.size() < 3 || !vd->children[1]
+            || !vd->children[2]) {
+            continue;
+        }
+        const Node& qn = *vd->children[1];
+        if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) {
+            continue;
+        }
+        const Node* qual = qn.children[0].get();
+        const Node* leaf = qn.children[1].get();
+        if (!qual || !leaf || leaf->kind != NodeKind::NameRef) continue;
+        if (leaf->text != member_name) continue;
+        if (qual->kind != NodeKind::TemplateId || qual->children.empty()) {
+            continue;
+        }
+        const Node* qual_name = qual->children[0].get();
+        if (!qual_name || qual_name->kind != NodeKind::NameRef) continue;
+        if (qual_name->text != base_name) continue;
+        return vd;
+    }
+    return nullptr;
+}
+
+void Lowerer::collect_static_data_members(const Node& root) {
+    // Iterating `module_->classes` covers source-level classes and
+    // template instances alike — `collect_classes` already walked the
+    // InstanceRegistry trees. New globals are appended to
+    // `module_->globals`, which this loop doesn't read, so growing that
+    // vector mid-walk is safe.
+    for (const auto& cls : module_->classes) {
+        if (!cls || !cls->ast_back) continue;
+        Scope* cls_scope = st_.scope_for(cls->ast_back);
+        if (!cls_scope) continue;
+        // `h<int>` → `h`. A non-instance class keeps its own name, and
+        // `find_out_of_line_member_def` then simply finds nothing.
+        std::string_view base_name = cls->name;
+        if (auto lt = base_name.find('<'); lt != std::string_view::npos) {
+            base_name = base_name.substr(0, lt);
+        }
+        for (const auto& body : cls->ast_back->children) {
+            if (!body || body->kind != NodeKind::ClassBody) continue;
+            for (const auto& mem : body->children) {
+                if (!mem) continue;
+                // `static` may sit on any level of a nested
+                // DeclModifierList chain (`static inline T m = …;`).
+                bool has_static = false;
+                const Node* vd = mem.get();
+                while (vd && vd->kind == NodeKind::DeclModifierList) {
+                    for (const auto& kw : vd->children) {
+                        if (kw && kw->kind == NodeKind::TokenKw
+                            && kw->keyword_id == KeywordId::Static) {
+                            has_static = true;
+                        }
+                    }
+                    vd = wrapped_decl(*vd);
+                }
+                if (!has_static || !vd || vd->kind != NodeKind::VarDecl) {
+                    continue;
+                }
+                if (vd->children.size() < 2 || !vd->children[0]
+                    || !vd->children[1]
+                    || vd->children[1]->kind != NodeKind::NameRef) {
+                    continue;
+                }
+                std::string_view member_name = vd->children[1]->text;
+                Declaration* d = nullptr;
+                if (const auto* hit = cls_scope->find_direct(member_name)) {
+                    for (Declaration* cand : *hit) {
+                        if (cand && cand->kind == DeclKind::Variable) {
+                            d = cand;
+                            break;
+                        }
+                    }
+                }
+                if (!d) continue;
+                // `static constexpr` members are folded to their
+                // literal at every use site (`lower_qualified_name` /
+                // `lower_name_ref`); giving them storage would change
+                // which of the two paths fires.
+                if (d->is_constexpr) continue;
+                if (global_var_map_.count(d)) continue;
+                // Where does the initializer live? Either on the
+                // declaration itself (`static inline T m = e;`, or an
+                // out-of-line definition scope_builder already
+                // re-pointed `ast_node` at), or on a namespace-scope
+                // `template<class T> T C<T>::m = e;`.
+                const Node* def = d->ast_node;
+                if (!def || def->kind != NodeKind::VarDecl
+                    || def->children.size() < 3 || !def->children[2]) {
+                    def = find_out_of_line_member_def(root, base_name,
+                                                       member_name);
+                }
+                if (!def) continue;
+                // The type comes from the IN-CLASS declaration, which
+                // for an instance is already substituted (`T` → `int`);
+                // the out-of-line template's spelling still mentions the
+                // primary's parameters.
+                Scope* saved_scope = current_scope_;
+                current_scope_ = cls_scope;
+                TypePtr type = lower_type(*vd->children[0]);
+                current_scope_ = saved_scope;
+                if (!type) continue;
+                auto gv = std::make_unique<GlobalVar>();
+                gv->name = st_.intern(std::string(cls->name) + "::"
+                                       + std::string(member_name));
+                gv->type = type;
+                gv->start_loc = vd->start_loc;
+                gv->ast_back = def;
+                global_var_map_[d] = gv.get();
+                module_->globals.push_back(std::move(gv));
+            }
+        }
+    }
+}
+
 // After bodies are lowered, walk the namespace-scope VarDecls
 // again and lower their initializer expressions. Class-typed
 // brace-init reuses the same machinery as in-body var-decls

@@ -1,0 +1,79 @@
+// CB-145 approach C — a `static` DATA member of a class template,
+// defined out-of-line as `template<class T> char h<T>::marker = 0;`,
+// needs its own storage per instantiation.
+//
+// Static data members occupy no field slot, so `collect_globals` (which
+// only walks namespace-scope VarDecls) was the only source of storage
+// for them. That covers the plain-class spelling `char h::marker = 0;`
+// — scope_builder re-points the in-class Declaration at the out-of-line
+// VarDecl — but NOT the class-template one: its qualifier is a
+// TemplateId, so scope_builder skips it, and the instantiated `h<int>`
+// body carries only the declaration. Every read lowered to
+// `Placeholder "qualified-name expression: unsupported decl kind"`.
+//
+// `collect_static_data_members` now gives each instance's member its
+// own GlobalVar, keyed by the (per-instance) member Declaration, with
+// the initializer taken from the out-of-line template definition.
+
+template<class T> struct h {
+    static char marker;
+};
+template<class T> char h<T>::marker = 0;
+
+template<class T> struct g {
+    static int seeded;
+};
+template<class T> int g<T>::seeded = 7;
+
+// Reading the member through a dependent `h<T>` inside a template body
+// goes through the same instance Declaration as `h<int>` written out.
+template<class T> const void* tag() { return &h<T>::marker; }
+
+// The plain-class spelling must keep working (it took the old path).
+struct plain {
+    static char slot;
+};
+char plain::slot = 3;
+
+int main() {
+    // Distinct instantiations get distinct objects.
+    char* p = &h<int>::marker;
+    char* q = &h<double>::marker;
+    if (p == q) return 1;
+
+    // ...and a stable address across repeated mentions.
+    if (p != &h<int>::marker) return 2;
+
+    // Zero-initialised from the out-of-line definition.
+    if (h<int>::marker != 0) return 3;
+    if (h<double>::marker != 0) return 4;
+
+    // Writes land in the instantiation's own cell.
+    *p = 7;
+    if (h<int>::marker != 7) return 5;
+    if (h<double>::marker != 0) return 6;
+    h<double>::marker = 9;
+    if (h<int>::marker != 7) return 7;
+    if (h<double>::marker != 9) return 8;
+
+    // A non-zero out-of-line initializer is honoured, per instance.
+    if (g<int>::seeded != 7) return 9;
+    if (g<char>::seeded != 7) return 10;
+    g<int>::seeded = 11;
+    if (g<int>::seeded != 11) return 11;
+    if (g<char>::seeded != 7) return 12;
+
+    // The per-T tag idiom this issue was filed for.
+    if (tag<int>() != p) return 13;
+    if (tag<double>() != q) return 14;
+    if (tag<int>() == tag<double>()) return 15;
+    if (tag<int>() != tag<int>()) return 16;
+
+    // Plain (non-template) class static data member, unchanged.
+    if (plain::slot != 3) return 17;
+    plain::slot = 5;
+    if (plain::slot != 5) return 18;
+    if (&plain::slot == p) return 19;
+
+    return 0;
+}
