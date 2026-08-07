@@ -1,0 +1,59 @@
+// CB-163 regression — two picker failures on FREE FUNCTION TEMPLATES
+// that both reported "call target unresolved":
+//
+//   (a) a default argument on a function-template parameter was not
+//       applied, so `fa(x)` found no 1-arg candidate;
+//   (b) an enumerator literal passed as a function-template argument
+//       (`gb(x, ns::X)`) did not convert to the enum-typed parameter.
+//       Pre-binding the enumerator to a variable failed too; only the
+//       non-template overload set resolved.
+//
+// Both shapes worked for non-template functions, which is what made
+// this a picker bug rather than a conversion bug: enum->param-type
+// conversion and default-fill both happen at the call site, after the
+// picker had already given up on the unadjusted argument list.
+//
+// Together these blocked the canonical <regex> algorithm signatures,
+// which take `regex_constants::match_flag_type` as a trailing
+// defaulted enum parameter on a function template.
+//
+// Passes on current main; kept as a regression guard. Exit codes below
+// name the failing assertion. Cross-checked against g++ -std=c++17.
+
+// Facet (a): default argument on a function-template parameter.
+template<class T>
+int fa(T v, int d = 7) { return (int)v + d; }
+
+// Facet (b): scoped-enum literal as a function-template argument.
+namespace ns { enum E : unsigned { X = 0, Y = 4 }; }
+
+template<class T>
+int gb(const T& v, ns::E e) { return (int)v + (int)e; }
+
+// (a)+(b): a defaulted enum parameter on a function template.
+template<class T>
+int hc(const T& v, ns::E e = ns::Y) { return (int)v * 10 + (int)e; }
+
+int main() {
+    int x = 5;
+
+    // (a) default filled in by the picker
+    if (fa(x) != 12) return 1;
+    // (a) default overridden explicitly
+    if (fa(x, 1) != 6) return 2;
+
+    // (b) inline enumerator literal
+    if (gb(x, ns::X) != 5) return 3;
+    if (gb(x, ns::Y) != 9) return 4;
+    // (b) enumerator pre-bound to a variable
+    ns::E e = ns::Y;
+    if (gb(x, e) != 9) return 5;
+    // (b) via static_cast
+    if (gb(x, static_cast<ns::E>(4)) != 9) return 6;
+
+    // (a)+(b): defaulted enum parameter on a function template
+    if (hc(x) != 54) return 7;
+    if (hc(x, ns::X) != 50) return 8;
+
+    return 0;
+}
