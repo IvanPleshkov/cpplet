@@ -4450,13 +4450,98 @@ const Declaration* try_member_operator(SymbolTable& st,
     return nullptr;
 }
 
+// [over.match.oper]/3 assembles the member and the non-member
+// operator candidates into ONE set and lets [over.match.best] decide;
+// `resolve_operator` instead pins the member candidate the moment
+// `try_member_operator` finds one, so a member reachable only through
+// a conversion beat an exact-match free operator (#339).
+//
+// Merging the two sets outright means teaching `pick_best` about the
+// implicit object parameter, so this is the narrow form of the rule:
+// the member pick stands unless a free/ADL candidate is a *better
+// function* for the explicit arguments. The member's implicit object
+// argument is scored optimistically (kRankExact — the best any
+// candidate can do), so the free operator must bind the receiver
+// through its first parameter with no more than a cv/reference
+// adjustment of its own AND beat the member on some explicit argument
+// without losing on any. Every shape where the two tie still resolves
+// to the member, as before.
+//
+// Deliberately conservative in three more places: unary operators
+// (no explicit argument to differ on), template members, and free
+// winners that are themselves templates all keep the member pick.
+const Declaration* better_free_operator(SymbolTable& st,
+                                         const Declaration& member,
+                                         const std::vector<const Node*>& args,
+                                         const Scope* scope,
+                                         std::string_view name) {
+    if (args.size() < 2) return nullptr;
+    if (member.is_template) return nullptr;
+
+    // The member ranks only the explicit arguments; args[0] is the
+    // receiver, which it takes as its implicit object parameter.
+    std::vector<const Node*> explicit_args(args.begin() + 1, args.end());
+    std::vector<int> member_ranks;
+    if (rank_args_vec(member, explicit_args, st, scope, &member_ranks)
+            == kRankIncompat) {
+        return nullptr;
+    }
+    if (member_ranks.size() != explicit_args.size()) return nullptr;
+
+    // Same candidate assembly as the free-operator path below:
+    // ordinary lookup minus class members, plus ADL (which is what
+    // brings hidden friends back in).
+    LookupRequest req;
+    req.path = {name};
+    req.from_scope = const_cast<Scope*>(scope);
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    auto functions = filter_functions(res);
+    functions.erase(
+        std::remove_if(functions.begin(), functions.end(),
+            [](const Declaration* d) {
+                return d && d->owning_scope
+                    && d->owning_scope->kind == ScopeKind::Class;
+            }),
+        functions.end());
+    if (adl_allowed(res)) {
+        auto assoc = associated_entities(args, st, scope);
+        auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
+        if (!adl.empty()) {
+            functions = dedupe_by_ast_node(functions, adl);
+            drop_forward_redeclarations(functions);
+        }
+    }
+    if (functions.empty()) return nullptr;
+
+    PickResult pick = pick_best(functions, args, st, scope);
+    if (!pick.concrete) return nullptr;
+    std::vector<int> free_ranks;
+    if (rank_args_vec(*pick.concrete, args, st, scope, &free_ranks)
+            == kRankIncompat) {
+        return nullptr;
+    }
+    if (free_ranks.size() != args.size()) return nullptr;
+    // Receiver slot: anything beyond a cv/reference adjustment means
+    // the free candidate is (at best) no better than the member there,
+    // and the member's own object-argument sequence is unknown to us.
+    if (free_ranks[0] > kRankCvAdjust) return nullptr;
+    bool strictly_better = false;
+    for (std::size_t i = 1; i < free_ranks.size(); ++i) {
+        if (free_ranks[i] > member_ranks[i - 1]) return nullptr;
+        if (free_ranks[i] < member_ranks[i - 1]) strictly_better = true;
+    }
+    return strictly_better ? pick.concrete : nullptr;
+}
+
 // Resolve an operator-shaped node (BinaryOp / UnaryOp /
 // PostfixUnaryOp / SubscriptExpr) by looking up the corresponding
 // `operator<X>` function and picking the best overload. Considers
 // both free `operator<X>(L, R)` and member `L::operator<X>(R)`
 // declarations; the member form is preferred when both yield a
 // viable unique candidate (matching the C++ convention that
-// member operators "own" the receiver type).
+// member operators "own" the receiver type) unless the free one is a
+// better function for the explicit arguments (#339).
 void resolve_operator(SymbolTable& st,
                        InstanceRegistry& registry,
                        Diagnostics& diagnostics,
@@ -4467,7 +4552,9 @@ void resolve_operator(SymbolTable& st,
 
     if (const Declaration* m = try_member_operator(st, args, scope, name,
                                                       &registry, &diagnostics)) {
-        op_node.resolved_decl = m;
+        const Declaration* freer =
+            better_free_operator(st, *m, args, scope, name);
+        op_node.resolved_decl = freer ? freer : m;
         return;
     }
 

@@ -1,0 +1,71 @@
+// issue #339 — `resolve_operator` pinned the member operator as soon as
+// `try_member_operator` found one, so the free/ADL candidates were never
+// assembled: a member reachable only through a conversion beat an exact-match
+// non-member operator ([over.match.oper]/3 puts both in ONE candidate set and
+// lets [over.match.best] decide). The member is still preferred whenever it
+// ties or wins. Every expected value below is what g++ produces.
+
+// 1 — member needs a standard (integral -> floating) conversion on its
+//     explicit argument; the free operator is an exact match.
+struct A {
+    int v;
+    int operator+(double) const { return 1; }
+};
+int operator+(const A&, int) { return 2; }
+
+// 2 — the other way round: the member is the exact match, so it keeps
+//     winning over a free operator that needs a conversion.
+struct B {
+    int v;
+    int operator-(int) const { return 1; }
+};
+int operator-(const B&, double) { return 2; }
+
+// 3 — the issue's own shape: the member is viable only through a
+//     user-defined conversion (int -> C via the converting ctor).
+struct C {
+    int v;
+    C() { v = 0; }
+    C(int n) { v = n; }
+    int operator*(const C&) const { return 1; }
+};
+int operator*(const C&, int) { return 2; }
+
+// 4 — the better free operator is a hidden friend, reachable by ADL only.
+struct D {
+    int v;
+    int operator/(double) const { return 1; }
+    friend int operator/(const D&, int) { return 2; }
+};
+
+// 5 — no free candidate at all: the member is unaffected.
+struct E {
+    int v;
+    int operator%(int) const { return 7; }
+};
+
+int main() {
+    A a;
+    a.v = 0;
+    if ((a + 1) != 2) return 1;
+    // The member still wins for an argument only it can take.
+    if ((a + 1.5) != 1) return 2;
+
+    B b;
+    b.v = 0;
+    if ((b - 1) != 1) return 3;
+    if ((b - 1.5) != 2) return 4;
+
+    C c;
+    if ((c * 1) != 2) return 5;
+
+    D d;
+    d.v = 0;
+    if ((d / 1) != 2) return 6;
+    if ((d / 1.5) != 1) return 7;
+
+    E e;
+    e.v = 0;
+    if ((e % 2) != 7) return 8;
+    return 0;
+}
