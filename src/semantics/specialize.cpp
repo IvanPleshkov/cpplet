@@ -57,6 +57,72 @@ std::string_view spec_pack_template_name(const Declaration& spec) {
     return {};
 }
 
+// Type shapes that can never own a nested member — a `typename
+// P::member` written against one of these is ill-formed, never a
+// lookup that might still succeed. Class-ish shapes (NameRef,
+// QualifiedName, TemplateId, cv-qualified wrappers, …) all stay
+// out of this set so the check below only ever fires on a
+// certainty.
+bool is_definitely_memberless(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::BuiltinType:
+        case NodeKind::PointerType:
+        case NodeKind::MemberPointerType:
+        case NodeKind::ReferenceType:
+        case NodeKind::ArrayType:
+        case NodeKind::FunctionType:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// [temp.deduct]/8 — a partial spec whose pattern spells `typename
+// P::member` for one of its own deducible params P drops out of the
+// candidate set when the deduced binding for P has no such member.
+// The canonical shape is the detection idiom:
+//
+//   template<class I, class = void> struct iterator_traits {};
+//   template<class I> struct iterator_traits<I,
+//       void_t<typename I::value_type, …>> { … };
+//   template<class T> struct iterator_traits<T*> { … };
+//
+// For `iterator_traits<int*>` the middle spec must die on
+// `typename int*::value_type`, leaving the pointer spec. cpplet's
+// matcher otherwise accepts it vacuously — the `void_t<…>` pattern
+// is deduced against the primary's defaulted `void` arg, which
+// binds nothing and rejects nothing — and the SFINAE spec then
+// shadows the pointer spec (whose shorter arg list only matches via
+// the caller's truncated-arity retry, which never runs once a match
+// is found). CB-97 / #99.
+//
+// Deliberately one-sided: only bindings that CANNOT have members
+// (builtins, pointers, references, arrays, function types) reject.
+// A class binding that happens to lack the member is left to the
+// existing machinery rather than risking a false rejection here.
+bool pattern_needs_impossible_member(
+        const Node& pattern,
+        const std::unordered_set<std::string_view>& spec_tp,
+        const SubstitutionMap& mapping) {
+    if (pattern.kind == NodeKind::QualifiedName
+        && pattern.children.size() >= 2
+        && pattern.children[0]
+        && pattern.children[0]->kind == NodeKind::NameRef
+        && spec_tp.count(pattern.children[0]->text)) {
+        auto it = mapping.find(pattern.children[0]->text);
+        if (it != mapping.end() && it->second
+            && is_definitely_memberless(*it->second)) {
+            return true;
+        }
+    }
+    for (const auto& c : pattern.children) {
+        if (c && pattern_needs_impossible_member(*c, spec_tp, mapping)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Try to match a single spec against the requested arg list. On
 // success populates `out.spec_mapping` and `out.spec_mapping_storage`
 // (for partial). Returns true on match.
@@ -314,6 +380,15 @@ bool try_match_spec(const Declaration& spec,
         if (out.spec_mapping.count(name)) continue;
         if (out.spec_pack_mapping.count(name)) continue;
         return false;
+    }
+    // Substitution-failure gate: reject the spec when its own
+    // pattern demands a nested member off a binding that provably
+    // has none. See `pattern_needs_impossible_member`.
+    for (const auto& sa : spec_args.children) {
+        if (sa && pattern_needs_impossible_member(*sa, spec_tp,
+                                                   out.spec_mapping)) {
+            return false;
+        }
     }
     return true;
 }

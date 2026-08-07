@@ -1,0 +1,84 @@
+// CB-97 / #99 — `using T = typename iterator_traits<It>::value_type;
+// T()` inside a template body lowered to a `Placeholder "call target
+// unresolved"` whenever the trait carried BOTH the detection-idiom
+// partial spec and the pointer partial spec:
+//
+//   template<class I, class = void> struct iterator_traits {};
+//   template<class I> struct iterator_traits<I,
+//       void_t<typename I::value_type, …>> { … };
+//   template<class T> struct iterator_traits<T*> { … };
+//
+// For `iterator_traits<int*>` the canonical args reach the picker as
+// `<int*, void>`. The pointer spec has one arg, so it only matches via
+// `lower_type`'s truncated-arity retry — which never runs, because
+// `select_specialization` reports a match first: the detection spec's
+// `void_t<typename I::value_type>` pattern is deduced against the
+// primary's defaulted `void` arg, which binds nothing and rejects
+// nothing, so the spec matches vacuously and shadows the pointer spec.
+// Its `value_type` then chases `typename int*::value_type` and dies.
+//
+// Fix in [`src/semantics/specialize.cpp::try_match_spec`]: after all
+// spec params are bound, reject the spec when its own pattern spells
+// `typename P::member` for a deducible param P whose deduced binding
+// provably has no members (builtin / pointer / reference / array /
+// function type) — [temp.deduct]/8 substitution failure. Only
+// certainties reject; a class binding that merely lacks the member is
+// left alone.
+
+template<class...> using void_t = void;
+
+namespace ns {
+
+template<class I, class = void>
+struct iter_traits {};
+
+template<class I>
+struct iter_traits<I, void_t<typename I::value_type>> {
+    using value_type = typename I::value_type;
+};
+
+template<class T>
+struct iter_traits<T*> {
+    using value_type = T;
+};
+
+}  // namespace ns
+
+// Value-init a `T()` whose type comes out of the trait.
+template<class It>
+int zero_init_through_trait(It first) {
+    using T = typename ns::iter_traits<It>::value_type;
+    *first = T();
+    return 0;
+}
+
+// A class iterator — the detection spec is the RIGHT answer here and
+// must keep winning.
+struct BoxIter {
+    using value_type = int;
+    int* p;
+    int& operator*() { return *p; }
+};
+
+int main() {
+    int a[3] = {5, 6, 7};
+
+    // Pointer iterator: the `<T*>` spec must win over the
+    // detection spec.
+    if (zero_init_through_trait(&a[0]) != 0) return 1;
+    if (a[0] != 0) return 2;
+    if (a[1] != 6) return 3;
+
+    // Class iterator with a nested `value_type`: the detection spec
+    // is the only viable one and still applies.
+    BoxIter it{&a[1]};
+    if (zero_init_through_trait(it) != 0) return 4;
+    if (a[1] != 0) return 5;
+    if (a[2] != 7) return 6;
+
+    // The trait's `value_type` is usable as a plain type name too.
+    typename ns::iter_traits<int*>::value_type v = 42;
+    if (v != 42) return 7;
+
+    return 0;
+}
