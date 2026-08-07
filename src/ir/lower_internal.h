@@ -745,6 +745,18 @@ private:
     // Returns -1 to reject (param's type is known and incompatible).
     int ctor_param_score(const Function& ctor, std::size_t param_idx, const TypePtr& arg_type);
 
+    // Value-category-correct arg type for `pick_constructor`.
+    // `ctor_param_score` reads a top-level `TypeKind::Reference` on
+    // the arg type as "this argument is an xvalue" and crowns the
+    // move ctor. That signal is only sound for `static_cast<T&&>(x)`
+    // / ref-returning calls: a bare NameRef to a reference-typed
+    // variable (`void f(const S& x) { S r = x; }`) is an LVALUE
+    // whose IR type is `Reference(Struct)` all the same. Peel the
+    // reference for structurally-lvalue argument ASTs so the copy
+    // ctor wins there. CB-226.
+    static TypePtr ctor_pick_arg_type(const Node& arg_ast,
+                                      TypePtr ir_type);
+
     // Type-aware ctor pick. Filters by arg count then scores each
     // candidate against the supplied arg types; picks the strict
     // best. Falls back to the arity-only variant when arg_types is

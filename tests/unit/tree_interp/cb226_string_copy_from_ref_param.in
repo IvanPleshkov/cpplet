@@ -1,0 +1,53 @@
+// CB-226 (#216) — the reported std-surface symptom of the
+// copy-init-from-a-reference-parameter bug pinned in
+// `cb226_copy_init_from_reference_param.in`.
+//
+// `std::string r = lhs;` inside a `const std::string&` function used
+// to run `basic_string(basic_string&&)`, which hands `r` the caller's
+// `_data` buffer and resets the caller's `_size` to 0. Two consecutive
+// calls with the same source then aliased one heap block — the second
+// result came back empty, and indexing it degenerated into
+// nondeterministic `bad_alloc` / `bad_array_new_length` / segfault in
+// the interpreter.
+//
+// Heap-sized (non-inline) strings are the reported trigger, so the
+// literals here deliberately stay well past any short-string size.
+
+#include <string>
+
+std::string join(const std::string& lhs, char tag) {
+    std::string r = lhs;
+    r.push_back(tag);
+    return r;
+}
+
+int main() {
+    std::string base = "/tmp/abcdefghijklm";   // 18 chars
+
+    // (1) The source must survive the callee's local copy.
+    std::string a = join(base, 'A');
+    if (base.size() != 18) return 1;
+    if (base[0] != '/') return 2;
+
+    // (2) A second call with the SAME source must not reuse the
+    //     first result's buffer.
+    std::string b = join(base, 'B');
+    if (a.size() != 19) return 3;
+    if (b.size() != 19) return 4;
+    if (a == b) return 5;
+    if (a[18] != 'A') return 6;
+    if (b[18] != 'B') return 7;
+
+    // (3) …and a third, to catch a one-shot repair.
+    std::string c = join(base, 'C');
+    if (c.size() != 19) return 8;
+    if (c[18] != 'C') return 9;
+
+    // (4) Writing through one result must not show up in another.
+    a[0] = 'X';
+    if (b[0] != '/') return 10;
+    if (c[0] != '/') return 11;
+    if (base[0] != '/') return 12;
+
+    return 0;
+}

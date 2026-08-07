@@ -24,6 +24,45 @@
 namespace ir {
 namespace detail {
 
+namespace {
+
+// Structural lvalue test on the ARGUMENT AST. Fifth copy of the
+// classifier that also lives in `deduce.cpp::is_lvalue_arg`,
+// `resolve_auto.cpp::is_lvalue_expr` and inline in
+// `lower_call.cpp`'s overload tiebreak — kept local for the same
+// reason they are: none of them is exported. Keep the four in
+// sync when adding a kind.
+bool ctor_arg_ast_is_lvalue(const Node& e) {
+    switch (e.kind) {
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::SubscriptExpr:
+        case NodeKind::ThisExpr:
+        case NodeKind::MemberAccess:
+            return true;
+        case NodeKind::UnaryOp:
+            return e.punct_id == PunctuatorId::Star;
+        case NodeKind::ParenExpr:
+            return !e.children.empty() && e.children[0]
+                   && ctor_arg_ast_is_lvalue(*e.children[0]);
+        default:
+            return false;
+    }
+}
+
+}  // namespace
+
+TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
+                                    TypePtr ir_type) {
+    if (ir_type
+        && ir_type->kind == TypeKind::Reference
+        && ir_type->pointee
+        && ctor_arg_ast_is_lvalue(arg_ast)) {
+        return ir_type->pointee;
+    }
+    return ir_type;
+}
+
 // Lower `{e0, e1, …}` / `{.a = e0, .b = e1, …}` against the class
 // type `cls` into an `IrKind::Construct` node — children are the
 // arg values in the class's own-field declaration order; the
@@ -1223,7 +1262,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         if (!c) continue;
         IrNodePtr ir = lower_expr(*c);
         if (!ir) return nullptr;
-        arg_types.push_back(ir->type);
+        arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
         arg_irs.push_back(std::move(ir));
     }
     // Type-aware picker: filters by arity AND scores each

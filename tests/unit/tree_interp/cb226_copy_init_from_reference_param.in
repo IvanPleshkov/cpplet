@@ -1,0 +1,83 @@
+// CB-226 (#216) — copy-init from a REFERENCE-typed variable must
+// pick the copy ctor, not the move ctor.
+//
+// `ctor_param_score` reads a top-level `TypeKind::Reference` on the
+// argument type as "this argument is an xvalue" and crowns `T(T&&)`.
+// That signal is only sound for `static_cast<T&&>(x)` / a
+// ref-returning call: a bare NameRef to a `const S&` parameter is an
+// LVALUE whose IR type is `Reference(Struct)` all the same. So
+//
+//     void f(const S& x) { S r = x; }
+//
+// silently MOVED out of the caller's object. With `std::string` that
+// hands the callee's local the caller's `_data` buffer and resets the
+// caller's `_size` to 0 — two consecutive calls then alias one heap
+// block (the reported symptom), and the interpreter degenerates into
+// nondeterministic bad_alloc / segfault once the emptied string is
+// indexed.
+//
+// `tag` records which ctor ran: 1 = copy, 2 = move.
+
+struct S {
+    int v;
+    int tag;
+    S() : v(0), tag(0) {}
+    S(const S& o) : v(o.v), tag(1) {}
+    S(S&& o) : v(o.v), tag(2) { o.v = 0; }
+};
+
+// The three lowering paths that route through `pick_constructor`.
+int copy_init(const S& x)  { S r = x;  return r.tag; }
+int paren_init(const S& x) { S r(x);   return r.tag; }
+int mut_ref_init(S& x)     { S r = x;  return r.tag; }
+
+struct H {
+    S m;
+    H(const S& x) : m(x) {}          // mem-init arg site
+};
+
+// A NAMED rvalue-reference parameter is an lvalue too ([expr.prim.id]),
+// so this must copy as well.
+int named_rref_init(S&& x) { S r = x; return r.tag; }
+
+// The genuine xvalue shapes must still reach the move ctor.
+int cast_init(S& x) { S r = static_cast<S&&>(x); return r.tag; }
+
+int main() {
+    S s;
+    s.v = 5;
+
+    if (copy_init(s) != 1) return 1;
+    if (s.v != 5) return 2;          // source must survive the copy
+
+    if (paren_init(s) != 1) return 3;
+    if (s.v != 5) return 4;
+
+    if (mut_ref_init(s) != 1) return 5;
+    if (s.v != 5) return 6;
+
+    H h(s);
+    if (h.m.tag != 1) return 7;
+    if (h.m.v != 5) return 8;
+    if (s.v != 5) return 9;
+
+    S t;
+    t.v = 6;
+    if (named_rref_init(static_cast<S&&>(t)) != 1) return 10;
+    if (t.v != 6) return 11;
+
+    // Still a move: the argument is a real xvalue here.
+    S u;
+    u.v = 7;
+    if (cast_init(u) != 2) return 12;
+    if (u.v != 0) return 13;         // move ctor zeroed the source
+
+    // A plain local lvalue was never affected — pin it anyway.
+    S w;
+    w.v = 8;
+    S wc = w;
+    if (wc.tag != 1) return 14;
+    if (w.v != 8) return 15;
+
+    return 0;
+}

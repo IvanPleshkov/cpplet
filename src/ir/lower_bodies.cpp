@@ -625,7 +625,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 if (!ac) continue;
                 IrNodePtr ir = lower_expr(*ac);
                 if (!ir) { args_ok = false; break; }
-                arg_types.push_back(ir->type);
+                arg_types.push_back(ctor_pick_arg_type(*ac, ir->type));
                 arg_irs.push_back(std::move(ir));
             }
             Function* fctor = args_ok
