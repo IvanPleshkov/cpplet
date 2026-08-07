@@ -2159,11 +2159,27 @@ private:
             out.payload = is_pre ? next_d : prev_d;
             return out;
         }
+        // `++x` on a narrow integer is `x = (T)(x + 1)`: the sum is computed
+        // in the promoted type but stored back truncated to T's width, so an
+        // `unsigned char` at 255 wraps to 0 rather than growing to 256 (#246).
+        // convert() already owns the mask/sign-extend, so reuse it instead of
+        // open-coding a second copy of the narrowing rule.
+        // `resultType` is the static type of the ++/-- expression, i.e. the
+        // operand's own type, and is preferred over the slot's: a plain
+        // `Assign` overwrites the slot's type with the RHS's (#247), so a
+        // narrow member that was assigned an int literal carries an Int-32
+        // slot type by the time we get here.
+        TypePtr wt = nullptr;
+        if (resultType && resultType->kind == TypeKind::Int) wt = resultType;
+        else if (p.slot->type && p.slot->type->kind == TypeKind::Int)
+            wt = p.slot->type;
         std::int64_t prev = to_int(*p.slot);
         Value updated; updated.type = p.slot->type; updated.payload = prev + delta;
+        if (wt) { updated = convert(updated, wt); updated.type = p.slot->type; }
+        const std::int64_t next = to_int(updated);
         *p.slot = updated;
         Value out; out.type = resultType;
-        out.payload = is_pre ? (prev + delta) : prev;
+        out.payload = is_pre ? next : prev;
         return out;
     }
 
