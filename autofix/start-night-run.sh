@@ -19,6 +19,11 @@ cd "$(dirname "$0")/.."
 
 docker build -t cpplet-autofix .devcontainer
 
+# Immutable snapshot of autofix/ — the loop re-reads the prompt every
+# iteration, and a host-side checkout would silently swap it mid-run.
+SNAP=$(mktemp -d "${TMPDIR:-/tmp}/cpplet-autofix-snap.XXXXXX")
+cp autofix/*.md autofix/*.sh "$SNAP/"
+
 NAME="cpplet-night-$(date +%F)"
 docker run -d --name "$NAME" \
     --cap-add=NET_ADMIN --cap-add=NET_RAW \
@@ -29,7 +34,7 @@ docker run -d --name "$NAME" \
     -e DRY_RUN="${DRY_RUN:-0}" \
     -v cpplet-claude-config:/home/ubuntu/.claude \
     -v cpplet-gh-config:/home/ubuntu/.config/gh \
-    -v "$PWD/autofix:/autofix:ro" \
+    -v "$SNAP:/autofix:ro" \
     cpplet-autofix bash /autofix/loop.sh
 
 echo "started $NAME"

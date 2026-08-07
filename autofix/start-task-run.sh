@@ -15,6 +15,12 @@ PROMPT_MD="${2:?usage: start-task-run.sh <task-name> <prompt-file-name>}"
 
 docker build -t cpplet-autofix .devcontainer
 
+# Mount an immutable SNAPSHOT of autofix/, not the live directory: the
+# loop re-reads the prompt every session, and a host-side checkout
+# (e.g. reviewing a branch) would silently swap it mid-run.
+SNAP=$(mktemp -d "${TMPDIR:-/tmp}/cpplet-autofix-snap.XXXXXX")
+cp autofix/*.md autofix/*.sh "$SNAP/"
+
 NAME="cpplet-task-$TASK"
 docker run -d --name "$NAME" \
     --cap-add=NET_ADMIN --cap-add=NET_RAW \
@@ -28,7 +34,7 @@ docker run -d --name "$NAME" \
     -e DRY_RUN="${DRY_RUN:-0}" \
     -v cpplet-claude-config:/home/ubuntu/.claude \
     -v cpplet-gh-config:/home/ubuntu/.config/gh \
-    -v "$PWD/autofix:/autofix:ro" \
+    -v "$SNAP:/autofix:ro" \
     cpplet-autofix bash /autofix/task-loop.sh
 
 echo "started $NAME"
