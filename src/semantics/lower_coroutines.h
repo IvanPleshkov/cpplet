@@ -47,9 +47,13 @@ class SymbolTable;
 //     produce non-compilable code); a diagnostic is emitted instead.
 //
 // Tier 1 limitations (called out in `coroutines.md`):
-//   * Statement-context `co_await` / `co_yield` only. Embedded
-//     `auto x = co_await E;` is rejected until Tier 2 lands the
-//     real state machine.
+//   * An embedded `co_await` / `co_yield` (`int x = co_await E;`,
+//     `y = co_await E;`, `f(co_await E)`) is hoisted: the suspend
+//     protocol is spliced in front of the statement and the awaited
+//     value (`<awaiter>.await_resume()`) replaces the co_* node. Only
+//     inside a statement list, and only for VarDecl / ExprStmt /
+//     ReturnStmt / CoReturnStmt — a co_* in a loop condition still
+//     survives into IR lowering as a Placeholder.
 //   * `await_ready()` is invoked for side effects but the suspend
 //     branch is NOT emitted — assumes the awaiter always reports
 //     ready. `suspend_never` works; `suspend_always` would loop

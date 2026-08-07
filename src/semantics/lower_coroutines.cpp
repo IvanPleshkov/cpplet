@@ -409,6 +409,97 @@ std::string_view yield_spill_field;
 Node* coro_frame_body_for_spill = nullptr;
 const Scope* coro_user_body_scope = nullptr;
 
+// Build the suspend-protocol statement sequence for ONE `co_yield V` /
+// `co_await E` node, consuming its operand. Returns empty when the
+// node has no operand or the protocol can't be built; otherwise the
+// LAST statement is always `<awaiter>.await_resume();`, so a caller
+// that needs the awaited *value* (the embedded forms below) can pop it
+// and reuse the call expression in the co_* node's place.
+std::vector<NodePtr> build_co_sequence(SymbolTable& st, Node& co,
+                                         Declaration* frame_decl) {
+    std::vector<NodePtr> rep;
+    if (co.children.empty()) return rep;
+    const int state_K = ++co_await_counter;
+
+    if (co.kind == NodeKind::CoYieldExpr) {
+        // The awaiter is the `promise.yield_value(V)` prvalue.
+        std::vector<NodePtr> args;
+        args.push_back(std::move(co.children[0]));
+        auto yield_call = make_call(
+            make_member_access(promise_ref(frame_decl, co),
+                                "yield_value", co),
+            std::move(args), co);
+        if (!yield_spill_field.empty()) {
+            return build_spilled_protocol(st, std::move(yield_call),
+                                             frame_decl, state_K,
+                                             yield_spill_field, co);
+        }
+        return build_suspend_protocol(st, std::move(yield_call),
+                                         frame_decl, state_K, co);
+    }
+    if (co.kind != NodeKind::CoAwaitExpr) return rep;
+
+    // Try awaiter spilling: infer E's type, splice a fresh
+    // `__awaiter_K` field of that type onto the frame, and
+    // emit the single-evaluation protocol. Falls back to
+    // 3-eval if infer_type can't determine the type (typical
+    // for receivers whose member-call return type the
+    // current infer_type doesn't walk through).
+    if (coro_frame_body_for_spill) {
+        NodePtr inferred = infer_type(*co.children[0], st,
+                                         coro_user_body_scope);
+        if (inferred) {
+            std::string fld_raw = "__awaiter_" + std::to_string(state_K);
+            std::string_view fld = st.intern(fld_raw);
+            if (add_awaiter_field(st, coro_frame_body_for_spill,
+                                    inferred.get(), fld, co)) {
+                rep = build_spilled_protocol(st, std::move(co.children[0]),
+                                                frame_decl, state_K, fld, co);
+            }
+        }
+    }
+    if (rep.empty()) {
+        rep = build_co_await_protocol(st, co, frame_decl, state_K);
+    }
+    return rep;
+}
+
+// Locate a `co_await` / `co_yield` nested INSIDE an expression, and
+// return the child slot holding it so the caller can replace it.
+// Children are searched before the node itself, so the innermost
+// suspension of `co_await (co_await e)` comes back first — it has to
+// run first. Nested function bodies and statement lists are skipped:
+// their co_* nodes belong to another statement list and get rewritten
+// when the walk reaches it.
+NodePtr* find_embedded_co(NodePtr& slot) {
+    if (!slot) return nullptr;
+    Node& n = *slot;
+    switch (n.kind) {
+        case NodeKind::LambdaExpr:
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDef:
+        case NodeKind::Block:
+            return nullptr;
+        default:
+            break;
+    }
+    for (NodePtr& ch : n.children) {
+        if (NodePtr* found = find_embedded_co(ch)) return found;
+    }
+    if (n.kind == NodeKind::CoAwaitExpr || n.kind == NodeKind::CoYieldExpr) {
+        return &slot;
+    }
+    return nullptr;
+}
+
+NodePtr* find_embedded_co_in_stmt(Node& stmt) {
+    for (NodePtr& ch : stmt.children) {
+        if (NodePtr* found = find_embedded_co(ch)) return found;
+    }
+    return nullptr;
+}
+
 void rewrite_co_constructs(Node& node, Declaration* frame_decl,
                              std::string_view final_label,
                              SymbolTable& st) {
@@ -427,74 +518,15 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
         if (!node.children[i]) continue;
         Node& c = *node.children[i];
 
+        // `co_yield V;` / `co_await E;` as a whole statement: the
+        // protocol sequence REPLACES the statement (its trailing
+        // `await_resume()` call is the statement's own value, discarded).
         if (c.kind == NodeKind::ExprStmt
             && !c.children.empty()
-            && c.children[0]->kind == NodeKind::CoYieldExpr) {
-            // Build the `promise.yield_value(V)` awaiter expression.
-            Node& cy = *c.children[0];
-            if (!cy.children.empty()) {
-                NodePtr arg = std::move(cy.children[0]);
-                std::vector<NodePtr> args;
-                args.push_back(std::move(arg));
-                auto yield_call = make_call(
-                    make_member_access(promise_ref(frame_decl, cy),
-                                        "yield_value", cy),
-                    std::move(args), cy);
-                int state_K = ++co_await_counter;
-                std::vector<NodePtr> rep;
-                if (!yield_spill_field.empty()) {
-                    rep = build_spilled_protocol(st, std::move(yield_call),
-                                                    frame_decl, state_K,
-                                                    yield_spill_field, cy);
-                } else {
-                    rep = build_suspend_protocol(st, std::move(yield_call),
-                                                    frame_decl, state_K, cy);
-                }
-                if (!rep.empty()) {
-                    node.children.erase(node.children.begin() + i);
-                    for (std::size_t j = 0; j < rep.size(); ++j) {
-                        node.children.insert(node.children.begin() + i + j,
-                                                std::move(rep[j]));
-                    }
-                    i += rep.size() - 1;
-                    continue;
-                }
-            }
-        }
-
-        if (c.kind == NodeKind::ExprStmt
-            && !c.children.empty()
-            && c.children[0]->kind == NodeKind::CoAwaitExpr) {
-            Node& cw = *c.children[0];
-            int state_K = ++co_await_counter;
-            std::vector<NodePtr> rep;
-
-            // Try awaiter spilling: infer E's type, splice a fresh
-            // `__awaiter_K` field of that type onto the frame, and
-            // emit the single-evaluation protocol. Falls back to
-            // 3-eval if infer_type can't determine the type (typical
-            // for receivers whose member-call return type the
-            // current infer_type doesn't walk through).
-            if (coro_frame_body_for_spill && !cw.children.empty()) {
-                NodePtr inferred = infer_type(*cw.children[0], st,
-                                                 coro_user_body_scope);
-                if (inferred) {
-                    std::string fld_raw = "__awaiter_"
-                        + std::to_string(state_K);
-                    std::string_view fld = st.intern(fld_raw);
-                    if (add_awaiter_field(st, coro_frame_body_for_spill,
-                                            inferred.get(), fld, cw)) {
-                        NodePtr e = std::move(cw.children[0]);
-                        rep = build_spilled_protocol(
-                            st, std::move(e), frame_decl,
-                            state_K, fld, cw);
-                    }
-                }
-            }
-            if (rep.empty()) {
-                rep = build_co_await_protocol(st, cw, frame_decl, state_K);
-            }
-
+            && (c.children[0]->kind == NodeKind::CoYieldExpr
+                 || c.children[0]->kind == NodeKind::CoAwaitExpr)) {
+            std::vector<NodePtr> rep =
+                build_co_sequence(st, *c.children[0], frame_decl);
             if (!rep.empty()) {
                 node.children.erase(node.children.begin() + i);
                 for (std::size_t j = 0; j < rep.size(); ++j) {
@@ -503,6 +535,47 @@ void rewrite_co_constructs(Node& node, Declaration* frame_decl,
                 }
                 i += rep.size() - 1;
                 continue;
+            }
+        }
+
+        // Embedded co_* — `int a = co_await e;`, `x = co_await e;`,
+        // `f(co_await e);`, `co_return co_await e;`. Only the whole-
+        // statement forms above used to be recognised; everywhere else
+        // the co_* node survived into IR lowering as a Placeholder
+        // (#391). Hoist the suspend protocol in front of the statement
+        // and leave the awaited value — the protocol's trailing
+        // `<awaiter>.await_resume()` call — where the co_* node was.
+        // Restricted to statement lists: the hoisted statements need
+        // sibling slots, and the resume label has to stay a sibling of
+        // the dispatcher's `goto` (which only ever walks UP).
+        if (node.kind == NodeKind::Block
+            && (c.kind == NodeKind::VarDecl
+                 || c.kind == NodeKind::ExprStmt
+                 || c.kind == NodeKind::ReturnStmt
+                 || c.kind == NodeKind::CoReturnStmt)) {
+            std::vector<NodePtr> pre;
+            while (NodePtr* slot = find_embedded_co_in_stmt(c)) {
+                std::vector<NodePtr> rep =
+                    build_co_sequence(st, **slot, frame_decl);
+                if (rep.empty()) break;
+                NodePtr resume_stmt = std::move(rep.back());
+                rep.pop_back();
+                if (!resume_stmt || resume_stmt->kind != NodeKind::ExprStmt
+                    || resume_stmt->children.empty()
+                    || !resume_stmt->children[0]) {
+                    break;
+                }
+                *slot = std::move(resume_stmt->children[0]);
+                for (NodePtr& s : rep) pre.push_back(std::move(s));
+            }
+            if (!pre.empty()) {
+                // `c` binds the Node, not the vector slot, so it stays
+                // valid across the insert — only its index moves.
+                for (std::size_t j = 0; j < pre.size(); ++j) {
+                    node.children.insert(node.children.begin() + i + j,
+                                            std::move(pre[j]));
+                }
+                i += pre.size();
             }
         }
 

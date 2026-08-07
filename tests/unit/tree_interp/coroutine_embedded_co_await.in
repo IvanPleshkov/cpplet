@@ -1,0 +1,71 @@
+// #391 — `co_await` embedded in a larger expression.
+//
+// `rewrite_co_constructs` used to recognise a co_* node only when it
+// WAS the whole expression-statement; `int x = co_await a;` and
+// `y = co_await a;` were left in the AST with no diagnostic and
+// reached IR lowering as a Placeholder ("expression kind not yet
+// supported"). The suspend protocol is now hoisted in front of the
+// statement and the awaited value — the protocol's trailing
+// `await_resume()` call — takes the co_await node's place.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+// A stateful awaiter: `await_resume` hands back the value the awaiter
+// was carrying when it suspended, so a wrong (or re-evaluated) awaiter
+// shows up in the result.
+struct IntAwaiter {
+    int v;
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    int await_resume() { return v; }
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen f() {
+    IntAwaiter a1;
+    a1.v = 7;
+    IntAwaiter a2;
+    a2.v = 30;
+    int x = co_await a1;      // embedded in a VarDecl initialiser
+    int y = 0;
+    y = co_await a2;          // embedded in an assignment
+    co_yield x + y;           // 37 — both values survived the suspends
+    co_return;
+}
+
+int main() {
+    Gen g = f();
+    __cpplet_coro_resume(g.frame);   // resume past `co_await a1`
+    __cpplet_coro_resume(g.frame);   // resume past `co_await a2`
+    return *g.current_ptr;           // 37
+}
