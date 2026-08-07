@@ -1,0 +1,71 @@
+// CB-207 (#197) — `static_cast<T&&>(t)` in a transparent-functor body
+// used to lower as `(UnaryOp AddrOf (VarRef t))`, so the surrounding
+// built-in `==` / `<` / `+` operated on the parameter slots' ADDRESSES
+// instead of the referred-to values: `eq(3, 3)` returned false for any
+// input pair, `less` gave the wrong ordering, and `plus` reached
+// "cannot add two pointers" at runtime.
+//
+// The trigger is reference collapsing: when T deduces to a reference
+// type (`int&`), `T&& = int& && = int&`, and the cast must still yield
+// an expression referring to the same object — an lvalue, not its
+// address. Both instantiation shapes matter and are exercised below:
+// prvalue arguments (T = int) and lvalue arguments (T = int&).
+//
+// Correct IR for each instantiated body is
+//   (BinaryOp Eq (LValueToRValue (VarRef t)) (LValueToRValue (VarRef u)))
+// — check with --dump-tree-ir if this regresses.
+//
+// Std-side surface: every `<void>` transparent specialisation in
+// std/functional (`equal_to<void>`, `less<void>`, `plus<void>`, …);
+// each body is spelled `static_cast<T&&>(t) op static_cast<U&&>(u)`.
+// Hand-rolled stand-ins here keep the regression surface narrow and
+// the test free of std/ header cost.
+
+struct eq_void {
+    template<class T, class U>
+    constexpr bool operator()(T&& t, U&& u) const {
+        return static_cast<T&&>(t) == static_cast<U&&>(u);
+    }
+};
+
+struct less_void {
+    template<class T, class U>
+    constexpr bool operator()(T&& t, U&& u) const {
+        return static_cast<T&&>(t) < static_cast<U&&>(u);
+    }
+};
+
+struct plus_void {
+    template<class T, class U>
+    constexpr auto operator()(T&& t, U&& u) const {
+        return static_cast<T&&>(t) + static_cast<U&&>(u);
+    }
+};
+
+int main() {
+    eq_void eq;
+    less_void lt;
+    plus_void pl;
+
+    // prvalue arguments — T deduces to int, T&& is a true rvalue ref.
+    if (!eq(3, 3)) return 1;
+    if (eq(3, 4)) return 2;
+
+    // lvalue arguments — T deduces to int&, so T&& collapses to int&.
+    // This is the shape that compared addresses pre-fix: two distinct
+    // parameter slots always differ, so `eq(a, b)` returned false even
+    // for equal values.
+    int a = 5, b = 5, c = 7;
+    if (!eq(a, b)) return 3;
+    if (eq(a, c)) return 4;
+
+    if (!lt(a, c)) return 5;
+    if (lt(c, a)) return 6;
+
+    // `plus` on address operands used to fault with "cannot add two
+    // pointers"; the value result also pins the deduced return type.
+    if (pl(a, c) != 12) return 7;
+    if (pl(3, 4) != 7) return 8;
+
+    return 0;
+}
