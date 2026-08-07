@@ -1,0 +1,117 @@
+// CB-112 regression — write-side of the proxy-reference idiom with
+// a CLASS-typed right-hand side. `v[i] = flag` on a container whose
+// `operator[]` returns a proxy picks `reference::operator=(bool)`,
+// so a `flag` whose class has `operator bool()` must run that
+// operator first. It didn't: `lower_overloaded_bin_op` bound the RHS
+// with a bare `to_rvalue`, handing the callee the struct raw, and
+// the callee read the struct's first field as its `bool` parameter —
+// so the destination bit came out of the wrong storage.
+//
+// `lower_call_args` already applied `apply_user_conversion` at an
+// ordinary by-value argument site (CB-159); the operator path now
+// applies the same rule to its by-value operand — both the member
+// arm (RHS → param 1) and the free-operator arm.
+//
+// Read-side (`bool x = v[i];`) and a non-class RHS (`v[i] = true;`)
+// worked before and still do; they are checked here so a future
+// change to the operand path can't quietly drop them.
+
+template<class A>
+class V {
+public:
+    bool storage[4];
+
+    class reference {
+        bool* p_;
+    public:
+        reference(bool* p) : p_(p) {}
+        reference& operator=(bool x) { *p_ = x; return *this; }
+        operator bool() const { return *p_; }
+    };
+
+    reference operator[](int i) { return reference(&storage[i]); }
+};
+
+struct Bl {
+    int v;
+    operator bool() const { return v != 0; }
+};
+
+struct Num {
+    int v;
+    operator int() const { return v * 10; }
+};
+
+struct Sink {
+    bool* p;
+    int* n;
+    Sink& operator=(bool x) { *p = x; return *this; }
+};
+
+struct Counter {
+    int total;
+    Counter& operator+=(int k) { total += k; return *this; }
+};
+
+struct Q {
+    int q;
+};
+
+int operator+(Q a, int b) { return a.q + b; }
+
+int main() {
+    V<int> v;
+    v.storage[0] = false;
+    v.storage[1] = true;
+    v.storage[2] = true;
+    v.storage[3] = false;
+
+    // 1 — read side through the proxy's `operator bool()`.
+    bool r1 = v[1];
+    if (!r1) return 1;
+
+    // 2 — plain bool RHS still dispatches `reference::operator=`.
+    v[0] = true;
+    if (!v.storage[0]) return 2;
+
+    // 3 — class RHS through the proxy: `Bl::operator bool()` runs
+    //     and its `true` reaches `reference::operator=(bool)`.
+    Bl on{7};
+    Bl off{0};
+    v.storage[0] = false;
+    v[0] = on;
+    if (!v.storage[0]) return 3;
+
+    // 4 — and the false side, so the operator's value is really read
+    //     (before the fix the raw struct always landed as "true").
+    v[2] = off;
+    if (v.storage[2]) return 4;
+
+    // 5 — same shape without templates or nesting: a class RHS with
+    //     `operator bool()` assigned through a member `operator=`.
+    bool b5 = false;
+    int n5 = 0;
+    Sink s5;
+    s5.p = &b5;
+    s5.n = &n5;
+    s5 = on;
+    if (!b5) return 5;
+
+    // 6 — the zero case of the same conversion.
+    b5 = true;
+    s5 = off;
+    if (b5) return 6;
+
+    // 7 — compound assignment operand converts too (`operator int()`
+    //     on the RHS of `operator+=(int)`).
+    Counter c{5};
+    Num three{3};
+    c += three;
+    if (c.total != 35) return 7;
+
+    // 8 — free operator with a by-value parameter.
+    Q q{4};
+    if (q + three != 34) return 8;
+
+    return 0;
+}

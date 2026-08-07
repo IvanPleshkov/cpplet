@@ -215,6 +215,18 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             rhs_ir = bind_ref(std::move(rhs_ir),
                                target->params[1]->type, *n.children[1]);
         } else {
+            // CB-112 / CB-159 — user-defined conversion on the RHS of
+            // an overloaded member operator, the same rule
+            // `lower_call_args` applies at an ordinary by-value
+            // argument site. `v[i] = flag` on a proxy container picks
+            // `reference::operator=(bool)` with a class-typed RHS; the
+            // RHS class's `operator bool()` has to run or the struct is
+            // passed raw and the callee reads its first field.
+            if (target->params.size() >= 2 && target->params[1]->type) {
+                rhs_ir = apply_user_conversion(std::move(rhs_ir),
+                                               target->params[1]->type,
+                                               *n.children[1]);
+            }
             rhs_ir = to_rvalue(std::move(rhs_ir));
         }
         call->children.push_back(std::move(rhs_ir));
@@ -232,6 +244,14 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             arg = bind_ref(std::move(arg),
                             target->params[i]->type, *n.children[i]);
         } else {
+            // Same conversion for a free operator's by-value
+            // parameters — `q + n` with `operator+(Q, int)` and an
+            // `n` whose class has `operator int()`.
+            if (i < target->params.size() && target->params[i]->type) {
+                arg = apply_user_conversion(std::move(arg),
+                                            target->params[i]->type,
+                                            *n.children[i]);
+            }
             arg = to_rvalue(std::move(arg));
         }
         call->children.push_back(std::move(arg));
