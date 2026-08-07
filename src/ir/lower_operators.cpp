@@ -1,5 +1,7 @@
 #include "ir/lower_internal.h"
 
+#include "ir/callable_select.h"
+
 // Operator + member-access lowering and the shared receiver / class
 // helpers that route AST shapes into IR `Call` / `FieldAccess` nodes.
 //
@@ -20,7 +22,8 @@
 //   find_field, find_field_collect, path_to_subobject family —
 //     flatten / navigate class field layouts.
 //   find_method                — name-and-arity lookup with
-//                                 const-vs-non tie-break.
+//                                 const-vs-non tie-break; delegate
+//                                 into callable_select (#471).
 //   class_of                   — receiver class from an IR
 //                                 expression's type slot.
 //   ast_*_is_const             — source-level const detection on
@@ -1374,181 +1377,18 @@ bool Lowerer::ast_receiver_is_rvalue(const Node& expr) {
     }
 }
 
-// Same shadowing / ambiguity rules but for methods. Two flat
-// method slots with the same name → ambiguous (covers both the
-// distinct-definitions case and the diamond case where the SAME
-// Function* appears twice via two inheritance paths).
-// `receiver_is_const` lets us disambiguate the `T foo()` /
-// `T foo() const` overload pair by the receiver's const-ness:
-// a const receiver picks the const overload; a non-const
-// receiver prefers the non-const overload but accepts a const
-// fallback. Without this hook, std-container shapes that
-// declare both overloads (`vector::begin`, `unordered_set::end`,
-// …) trip the bare same-name ambiguity check.
+// Delegate to the shared selection engine (#471, site 1). Policies
+// [P1] KEEP / [P2] / [P3] / [P4] / [P5] are documented in
+// callable_select.h.
 Function* Lowerer::find_method(Class* cls, std::string_view name,
                       bool& out_ambiguous,
                       bool receiver_is_const,
                       int call_arg_count,
                       bool receiver_is_rvalue) {
-    out_ambiguous = false;
-    // Helper — when several methods own this class and share the
-    // name, prefer the one whose const-qualifier matches the
-    // receiver. Treats it as ambiguous only when there's no
-    // const-vs-non-const split to disambiguate.
-    auto pick_by_const = [&](const std::vector<Function*>& hits)
-                              -> Function* {
-        if (hits.size() == 1) return hits.front();
-        Function* match = nullptr;
-        Function* fallback = nullptr;
-        bool match_ambig = false;
-        bool fallback_ambig = false;
-        for (Function* m : hits) {
-            const bool m_const = m->is_const_method;
-            if (m_const == receiver_is_const) {
-                if (match) match_ambig = true;
-                else match = m;
-            } else if (m_const && !receiver_is_const) {
-                // Non-const receiver may fall back to a const
-                // overload. Multiple fallback candidates is
-                // also a genuine ambiguity — without this the
-                // picker returned whichever overload sorted
-                // last in the class's method list, surfacing as
-                // a wrong-overload dispatch for class-template
-                // member sets where every overload is `const`
-                // (`<string_view>`'s `compare` / `find` /
-                // `starts_with`).
-                if (fallback) fallback_ambig = true;
-                else fallback = m;
-            }
-        }
-        if (match) {
-            if (match_ambig) { out_ambiguous = true; return nullptr; }
-            return match;
-        }
-        if (fallback) {
-            if (fallback_ambig) { out_ambiguous = true; return nullptr; }
-            return fallback;
-        }
-        return nullptr;
-    };
-
-    // Match `call_arg_count` against the method's user-visible
-    // param count. When the caller passes `-1` no arity
-    // filtering happens — preserves the pre-arity-filter
-    // behaviour for callers like operator[] dispatch.
-    //
-    // Derive arity from the method's source-AST ParamList rather
-    // than `m->params.size()` because unnamed parameters
-    // (`int (T) const`) are *skipped* during IR param lowering
-    // — they don't end up in `m->params` and would under-count
-    // the user-visible arity, filtering out otherwise-valid
-    // candidates. The AST ParamList is the source of truth.
-    // Also handles trailing default args (accept any count
-    // between `required` and `total`).
-    //
-    // When the AST shape is unreadable (no ast_back, no
-    // ParamList at the expected position) the candidate is
-    // kept — preferring a possibly-wrong dispatch over a hard
-    // "method not found".
-    auto arity_matches = [&](Function* m) -> bool {
-        if (call_arg_count < 0) return true;
-        if (!m->ast_back) return true;
-        const Node& fn_ast = *m->ast_back;
-        const Node* param_list = nullptr;
-        if ((fn_ast.kind == NodeKind::FuncDef
-              || fn_ast.kind == NodeKind::FuncDecl)
-            && fn_ast.children.size() >= 3
-            && fn_ast.children[2]
-            && fn_ast.children[2]->kind == NodeKind::ParamList) {
-            param_list = fn_ast.children[2].get();
-        }
-        if (!param_list) return true;
-        int total = 0;
-        int required = 0;
-        for (const auto& pd : param_list->children) {
-            if (!pd || pd->kind != NodeKind::ParamDecl) continue;
-            ++total;
-            const bool has_default = pd->children.size() >= 3
-                                      && pd->children[2];
-            if (!has_default) ++required;
-        }
-        return call_arg_count >= required && call_arg_count <= total;
-    };
-
-    // Two-tier selection: gather by name (existing behaviour),
-    // then filter by arity ONLY when arity-filtering would leave
-    // at least one candidate. This avoids regressing call sites
-    // where the AST-shape heuristic can't read a ParamList off
-    // synthesised / inherited methods (the candidate set then
-    // looks empty and we'd hard-fail with "method not found",
-    // worse than the pre-fix wrong-overload dispatch).
-    auto filter_by_arity = [&](std::vector<Function*>& hits) {
-        if (hits.size() <= 1) return;
-        std::vector<Function*> kept;
-        kept.reserve(hits.size());
-        for (Function* m : hits) {
-            if (arity_matches(m)) kept.push_back(m);
-        }
-        if (!kept.empty()) hits = std::move(kept);
-    };
-
-    // Ref-qualifier viability ([over.match.funcs]/5): an `&`-qualified
-    // member (incl. `const&`) binds only an lvalue receiver; an
-    // `&&`-qualified member binds only an rvalue receiver; unqualified
-    // members bind either. When a class mixes ref-qualified overloads
-    // (the `optional`/`expected` 4-way `& / const& / && / const&&`
-    // monadic-op set), drop the non-viable ones so `pick_by_const`
-    // chooses among the value-category-appropriate candidates. Only
-    // applied when at least one candidate is ref-qualified — a class
-    // with no ref-qualifiers keeps the prior behaviour. CB-162.
-    auto filter_by_ref_qualifier = [&](std::vector<Function*>& hits) {
-        if (hits.size() <= 1) return;
-        bool any_ref_qualified = false;
-        for (Function* m : hits) {
-            if (m->ref_qualifier != Function::RefQualifier::None) {
-                any_ref_qualified = true;
-                break;
-            }
-        }
-        if (!any_ref_qualified) return;
-        std::vector<Function*> kept;
-        kept.reserve(hits.size());
-        for (Function* m : hits) {
-            switch (m->ref_qualifier) {
-                case Function::RefQualifier::Lvalue:
-                    if (!receiver_is_rvalue) kept.push_back(m);
-                    break;
-                case Function::RefQualifier::Rvalue:
-                    if (receiver_is_rvalue) kept.push_back(m);
-                    break;
-                case Function::RefQualifier::None:
-                    kept.push_back(m);
-                    break;
-            }
-        }
-        if (!kept.empty()) hits = std::move(kept);
-    };
-
-    std::vector<Function*> own_hits;
-    for (Function* m : cls->methods) {
-        if (m->owning_class == cls && m->name == name) {
-            own_hits.push_back(m);
-        }
-    }
-    if (!own_hits.empty()) {
-        filter_by_arity(own_hits);
-        filter_by_ref_qualifier(own_hits);
-        return pick_by_const(own_hits);
-    }
-
-    std::vector<Function*> inherited_hits;
-    for (Function* m : cls->methods) {
-        if (m->name == name) inherited_hits.push_back(m);
-    }
-    if (inherited_hits.empty()) return nullptr;
-    filter_by_arity(inherited_hits);
-    filter_by_ref_qualifier(inherited_hits);
-    return pick_by_const(inherited_hits);
+    return callable_select::find_method(cls, name, out_ambiguous,
+                                        receiver_is_const,
+                                        call_arg_count,
+                                        receiver_is_rvalue);
 }
 
 Class* Lowerer::class_of(const IrNode& expr) {

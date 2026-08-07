@@ -139,6 +139,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace ir {
@@ -201,6 +202,19 @@ bool ctor_has_runtime_body(const Function* f);
 Function* repick_method_by_score(const std::vector<Function*>& hits,
                                  const Node& args_ast,
                                  const std::vector<TypePtr>& arg_types);
+
+// Site 1 — name + receiver method lookup. Two-tier gather per
+// [P5] OwnShadowsInherited; arity gate via `arity_window` with
+// the [P1] KEEP fallback, applied softly per [P2] (and disabled
+// entirely by `call_arg_count < 0`); ref-qualifier viability per
+// [P4] (CB-162, soft); const-receiver ranking per [P3], where a
+// >1-candidate winning tier sets `out_ambiguous` instead of
+// picking silently. `Lowerer::find_method` delegates here.
+Function* find_method(Class* cls, std::string_view name,
+                      bool& out_ambiguous,
+                      bool receiver_is_const,
+                      int call_arg_count,
+                      bool receiver_is_rvalue);
 
 }  // namespace callable_select
 }  // namespace detail
