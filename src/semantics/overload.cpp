@@ -739,6 +739,49 @@ const Node& strip_const(const Node& t) {
     return t;
 }
 
+// cv-qualifier bits used by the qualification-direction checks in
+// `conversion_rank`. `strip_const` deliberately answers "are these
+// the same type modulo const?" symmetrically; these helpers answer
+// the direction question the standard actually asks.
+constexpr unsigned kCvConst    = 1u;
+constexpr unsigned kCvVolatile = 2u;
+
+// Collect the cv-qualifiers sitting directly on `t`, after peeling
+// at most one leading `ReferenceType` (an argument spelled `const
+// int&` qualifies its referent, not the reference).
+unsigned top_cv_quals(const Node& t) {
+    const Node* x = &t;
+    if (x->kind == NodeKind::ReferenceType && !x->children.empty()) {
+        x = x->children[0].get();
+    }
+    unsigned q = 0;
+    while (x && x->kind == NodeKind::QualifiedType && !x->children.empty()) {
+        if (x->keyword_id == KeywordId::Const)    q |= kCvConst;
+        if (x->keyword_id == KeywordId::Volatile) q |= kCvVolatile;
+        x = x->children[0].get();
+    }
+    return q;
+}
+
+// True when `t` names a type concrete enough to reject on. Dependent
+// or unresolved referents are ranked optimistically pre-substitution
+// (see the `concrete_pointee` guard in the reference branch), so the
+// cv-direction checks must skip them or template candidates that
+// would deduce `T = const int` get thrown away.
+bool is_concrete_referent(const Node& t) {
+    const Node* x = &t;
+    if (x->kind == NodeKind::ReferenceType && !x->children.empty()) {
+        x = x->children[0].get();
+    }
+    while (x && x->kind == NodeKind::QualifiedType && !x->children.empty()) {
+        x = x->children[0].get();
+    }
+    if (!x) return false;
+    if (x->kind == NodeKind::BuiltinType) return true;
+    return x->kind == NodeKind::NameRef && !x->is_dependent
+           && x->resolved_decl && x->resolved_decl->kind == DeclKind::Type;
+}
+
 // Build the canonical name `operator <target-type>` for looking up
 // a class's conversion operator. Returns empty if the target type
 // has a shape we can't spell (pointer-to-class, ref, …) — that's
@@ -1840,6 +1883,24 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 return kRankIncompat;
             }
         }
+        // [conv.qual]: a qualification conversion may only ADD
+        // cv-qualifiers to the pointee. `const int* → int*` drops
+        // one, which is not a conversion at all — but the pointee
+        // recursion lands on `conversion_rank`'s symmetric
+        // strip_const branch and scores it `kRankCvAdjust`, making
+        // the candidate viable and letting it beat correct
+        // overloads (#337). Reject the const-removing direction;
+        // only for concrete pointees, since a dependent pointee is
+        // ranked before substitution.
+        {
+            const Node& a_pointee = *a.children[0];
+            const Node& p_pointee = *p.children[0];
+            if ((top_cv_quals(a_pointee) & ~top_cv_quals(p_pointee)) != 0
+                && is_concrete_referent(a_pointee)
+                && is_concrete_referent(p_pointee)) {
+                return kRankIncompat;
+            }
+        }
         return conversion_rank(*a.children[0], *p.children[0],
                                 st, scope, param_scope, allow_udc);
     }
@@ -1940,6 +2001,18 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // cv-adjust hit.
         constexpr int kSubRefBindInvalid  = 100;
         const Node& pointee = *p.children[0];
+        // [dcl.init.ref]/5: the referent type must be at least as
+        // cv-qualified as the initialiser. `int&` binding a `const
+        // int` lvalue is ill-formed, yet the inner comparison below
+        // scores it `kRankCvAdjust` because `strip_const` ignores
+        // the direction — so `f(int&)` silently won over `f(double)`
+        // for a `const int` argument (#337). Concrete referents
+        // only: `T&` / `T&&` deduce the const away legitimately.
+        if ((top_cv_quals(arg_type) & ~top_cv_quals(pointee)) != 0
+            && is_concrete_referent(arg_type)
+            && is_concrete_referent(pointee)) {
+            return kRankIncompat;
+        }
         const bool param_is_rvalue_ref =
             p.punct_id == PunctuatorId::LogicalAnd;
         const bool param_const_lvalue_ref =

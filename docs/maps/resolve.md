@@ -39,7 +39,7 @@ Files: `src/semantics/overload.cpp` (5085), `deduce.cpp` (2992), `instantiate.cp
 
 ## Hotspots
 
-- `conversion_rank` — overload.cpp:1112-1842 (~730 lines): the standard-conversion-sequence ranker; almost every leaf-predicate correctness bug (ref-binding penalties, cv-adjust direction, pointer-conversion laxness) lives here.
+- `conversion_rank` — overload.cpp:1242-2137 (~895 lines): the standard-conversion-sequence ranker; almost every leaf-predicate correctness bug (ref-binding penalties, cv-adjust direction, pointer-conversion laxness) lives here. Note `strip_const` answers "same type modulo const?" *symmetrically*; the qualification-*direction* rules ([conv.qual], [dcl.init.ref]/5) are enforced separately by the `top_cv_quals` / `is_concrete_referent` guards in the pointer and reference branches.
 - `resolve_callee` — overload.cpp:2889-3354 (~465 lines) / `resolve_member_call` — 3465-3908 (~440 lines): near-duplicated call-shape resolvers; check both when fixing a bug in one.
 - `rank_template_candidate` — overload.cpp:1925-~2260 (~330 lines): explicit-arg pre-seeding, deduction, constraint check, all in one function.
 - `pick_best` — overload.cpp:2330-~2610: intentionally pure tie-breaking logic; correctness bugs here are usually upstream inputs (ranks), not the tie-break itself.

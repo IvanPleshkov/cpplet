@@ -1,0 +1,22 @@
+// A qualification-*removing* conversion is not a viable implicit
+// conversion, so it must never make a candidate win (#337).
+
+int bind(int&) { return 1; }
+int bind(double) { return 2; }
+
+int ptr(int*) { return 1; }
+int ptr(const void*) { return 2; }
+
+int add_const(const int*) { return 3; }
+
+int main() {
+    const int cv = 5;
+    const int* cp = &cv;
+    int m = 7;
+
+    int a = bind(cv);       // int& can't bind a const int lvalue -> double
+    int b = ptr(cp);        // const int* -> int* rejected -> const void*
+    int c = add_const(&m);  // int* -> const int* adds const, still viable
+
+    return a * 100 + b * 10 + c;  // 2*100 + 2*10 + 3 = 223
+}
