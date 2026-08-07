@@ -1,0 +1,78 @@
+// #225 (CB-238) regression — a member-operator overload set whose
+// candidates differ only BELOW the top-level declarator
+// (`const S&` / `const CharT*` / `CharT`) dispatched on
+// declaration order instead of on the argument's type, so
+// `r += s[i]` (a `CharT` lvalue) ran `operator+=(const S&)` or
+// `operator+=(const CharT*)`. With `std::string` that surfaced at
+// runtime as "FieldAccess parent is not a struct value".
+//
+// Two paths in `resolve_binary_op_target` reached the wrong
+// overload:
+//   * the resolver pinned the primary template's `operator+=(CharT)`
+//     but the instance-side disambiguator compared only the
+//     top-level ref-kind and const-ness, so the first same-shaped
+//     candidate won;
+//   * with nothing pinned, `infer_type` had no type for a class
+//     subscript, the exact-RHS filter never ran, and the
+//     lvalue/rvalue tie-break took the first `const S&` overload.
+
+template<class CharT>
+struct Str {
+    CharT buf[8];
+    int n;
+    Str() : n(0) {}
+    CharT& operator[](int i) { return buf[i]; }
+    Str& operator+=(const Str& o) { n += 100; return *this; }
+    Str& operator+=(const CharT* p) { n += 10; return *this; }
+    Str& operator+=(CharT c) { n += 1; return *this; }
+};
+
+namespace ns {
+template<class CharT> struct traits {};
+
+// Defaulted second param + an alias-spelled `operator[]` return
+// type: the shape that leaves both the subscript and the `+=`
+// unpinned by the resolver, exercising the second path.
+template<class CharT, class Tr = traits<CharT>>
+struct Buf {
+    using reference = CharT&;
+    CharT buf[8];
+    int n;
+    Buf() : n(0) {}
+    reference operator[](int i) { return buf[i]; }
+    Buf& operator+=(const Buf& o) { n += 100; return *this; }
+    Buf& operator+=(const CharT* p) { n += 10; return *this; }
+    Buf& operator+=(CharT c) { n += 1; return *this; }
+};
+}
+
+using buf = ns::Buf<char>;
+
+int main() {
+    Str<char> s;
+    s.buf[0] = 'x';
+    Str<char> r;
+    r += s[0];
+    if (r.n != 1) return 1;         // 1: `CharT` overload, pinned path
+
+    // The other candidates must stay reachable.
+    r += "abc";
+    if (r.n != 11) return 2;        // 2: `const CharT*` overload
+
+    // (`r += s` — a class-typed RHS on this shape — is left out: the
+    // semantic resolver itself pins `operator+=(CharT)` for it, a
+    // separate upstream mispick that predates this fix. The `Buf`
+    // block below covers the class-typed RHS on the unpinned path.)
+
+    buf b;
+    b.buf[0] = 'y';
+    buf q;
+    q += b[0];
+    if (q.n != 1) return 3;         // 3: `CharT` overload, unpinned path
+    q += "abc";
+    if (q.n != 11) return 4;        // 4
+    q += b;
+    if (q.n != 111) return 5;       // 5
+
+    return 0;
+}

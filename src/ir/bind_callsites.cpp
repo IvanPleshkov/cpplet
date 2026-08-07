@@ -134,6 +134,34 @@ int first_param_ref_kind(const Function* m) {
     return pt->punct_id == PunctuatorId::LogicalAnd ? 2 : 1;
 }
 
+// Name-agnostic declarator shape of a parameter type: the spine of
+// pointer / reference / array / cv wrappers around the terminal
+// type, with the terminal's spelling dropped. A primary template's
+// `const CharT*` and its instantiated clone's `const char*` both
+// spell "pc."; a plain `CharT` spells ".". Used to tell same-arity
+// member overloads apart without depending on how far substitution
+// rewrote the type name.
+std::string declarator_shape(const Node* t) {
+    std::string s;
+    while (t) {
+        switch (t->kind) {
+            case NodeKind::PointerType: s += 'p'; break;
+            case NodeKind::MemberPointerType: s += 'm'; break;
+            case NodeKind::ReferenceType:
+                s += (t->punct_id == PunctuatorId::LogicalAnd) ? 'R' : 'r';
+                break;
+            case NodeKind::ArrayType: s += 'a'; break;
+            case NodeKind::QualifiedType:
+                s += (t->keyword_id == KeywordId::Const) ? 'c' : 'q';
+                break;
+            default: s += '.'; return s;
+        }
+        if (t->children.empty() || !t->children[0]) break;
+        t = t->children[0].get();
+    }
+    return s;
+}
+
 // Value category of an assignment's RHS, as far as the AST can tell:
 // 2 = rvalue (prvalue or xvalue), 1 = lvalue, 0 = can't tell. The
 // callers use this to break ties between a `const T&` and a `T&&`
@@ -454,6 +482,42 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     target = find_method(recv_cls, op_name, ambig,
                                           operand_receiver_is_const(n),
                                           /*call_arg_count=*/1);
+                // `infer_type` has no case for a class-typed subscript
+                // whose `operator[]` the resolver didn't pin (`s[i]` on
+                // a `basic_string`), so `rhs_t` above stayed null, the
+                // exact-RHS filter never ran, and the ref-kind tie-break
+                // below would blindly take the first `const T&`
+                // overload — routing `r += s[i]` (a `CharT` arg)
+                // through `operator+=(const basic_string&)` and
+                // corrupting at runtime (#225). Recover the RHS's type
+                // by lowering it speculatively — the same trick the LHS
+                // recovery paths use — and retry the exact match. Gated
+                // on the ambiguous-and-untyped case so typed call sites
+                // keep their existing (cheaper) resolution.
+                if (!target && ambig && !rhs_t) {
+                    IrNodePtr probe_rhs = lower_expr(*n.children[1]);
+                    TypePtr prt = probe_rhs ? probe_rhs->type : TypePtr{};
+                    while (prt && prt->kind == TypeKind::Reference)
+                        prt = prt->pointee;
+                    if (prt) {
+                        Function* pick = nullptr;
+                        bool pick_ambig = false;
+                        for (Function* m : recv_cls->methods) {
+                            if (!m || m->name != op_name
+                                || m->owning_class != recv_cls) continue;
+                            if (m->params.size() != 2) continue;
+                            const Variable* p = m->params[1].get();
+                            if (!p || !p->type) continue;
+                            TypePtr pt = p->type;
+                            if (pt->kind == TypeKind::Reference)
+                                pt = pt->pointee;
+                            if (pt != prt) continue;
+                            if (pick) pick_ambig = true;
+                            else pick = m;
+                        }
+                        if (pick && !pick_ambig) target = pick;
+                    }
+                }
                 // Lvalue-vs-rvalue tie-break for assignment-class
                 // operators that overload on `const T&` and
                 // `T&&` (the canonical output-iterator shape —
@@ -686,30 +750,49 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                             const int primary_rk = ref_kind(primary_p0);
                             const Node* primary_under = param_under_ref(primary_p0);
                             const bool primary_const = is_const_qual(primary_under);
-                            for (Function* m : recv_cls->methods) {
-                                if (m->name != m_name) continue;
-                                if (m->owning_class != recv_cls) continue;
-                                if (!m->ast_back) continue;
-                                const Node& mn = *m->ast_back;
-                                if (mn.children.size() < 3
-                                    || !mn.children[2]
-                                    || mn.children[2]->kind != NodeKind::ParamList)
-                                    continue;
-                                const Node* cand_p0 = nullptr;
-                                for (const auto& pd : mn.children[2]->children) {
-                                    if (pd && pd->kind == NodeKind::ParamDecl) {
-                                        if (!pd->children.empty()) {
-                                            cand_p0 = pd->children[0].get();
+                            // The ref-kind + const test alone can't tell
+                            // `operator+=(const CharT*)` from
+                            // `operator+=(CharT)` — both are non-reference,
+                            // non-const at the top level — so whichever
+                            // overload was declared first won and
+                            // `s += s[i]` (a `CharT` arg) routed through the
+                            // pointer overload (#225). Pass 0 additionally
+                            // requires the full declarator shape to match
+                            // the primary's; pass 1 is the historical loose
+                            // test, kept as a fallback for the shapes where
+                            // substitution rewrote the clone's spelling
+                            // (`T` deduced to `char*`, …).
+                            const std::string primary_shape =
+                                declarator_shape(primary_p0);
+                            for (int pass = 0; pass < 2 && !target; ++pass) {
+                                for (Function* m : recv_cls->methods) {
+                                    if (m->name != m_name) continue;
+                                    if (m->owning_class != recv_cls) continue;
+                                    if (!m->ast_back) continue;
+                                    const Node& mn = *m->ast_back;
+                                    if (mn.children.size() < 3
+                                        || !mn.children[2]
+                                        || mn.children[2]->kind != NodeKind::ParamList)
+                                        continue;
+                                    const Node* cand_p0 = nullptr;
+                                    for (const auto& pd : mn.children[2]->children) {
+                                        if (pd && pd->kind == NodeKind::ParamDecl) {
+                                            if (!pd->children.empty()) {
+                                                cand_p0 = pd->children[0].get();
+                                            }
+                                            break;
                                         }
-                                        break;
                                     }
+                                    if (ref_kind(cand_p0) != primary_rk) continue;
+                                    const Node* cand_under = param_under_ref(cand_p0);
+                                    if (is_const_qual(cand_under) != primary_const)
+                                        continue;
+                                    if (pass == 0
+                                        && declarator_shape(cand_p0) != primary_shape)
+                                        continue;
+                                    target = m;
+                                    break;
                                 }
-                                if (ref_kind(cand_p0) != primary_rk) continue;
-                                const Node* cand_under = param_under_ref(cand_p0);
-                                if (is_const_qual(cand_under) != primary_const)
-                                    continue;
-                                target = m;
-                                break;
                             }
                         }
                     }
