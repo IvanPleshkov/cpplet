@@ -132,6 +132,11 @@ ourselves into a corner.
 
 ## 5. Concurrency layer (on top of the explicit stack)
 
+Design record — this is the target shape of the layer, not a claim that
+all of it exists. What is built today is the §7 table: threads, mutexes
+and deadlock detection are live; the virtual clock, condition variables
+and interleaving exploration are not.
+
 - **Thread** = a saved CEK machine state. Scheduler holds N; runs a
   ready one until it finishes or hits a **suspend** (a sync intrinsic
   returns a `Suspend` signal instead of a value); on suspend the
@@ -188,7 +193,16 @@ Single backend entry point already exists → two backends can coexist.
 | 3 | **Explicit exception unwinding** (§4.1) — Throw/Try as `Unwind` mode, cleanup-during-unwind via `KResumeUnwind`, FTry/catch_matches/by-value slice | ✅ **402/402** (`cps` backend) |
 | 4 | `cps` is the runtime `--execute` default; `stack_interp` retired | ✅ **flipped** |
 | 5 | Unify: `cps` drives BOTH compile-time constexpr (`evaluate_expr` / `evaluate_to_string`) AND runtime; `tree_interp` retired entirely | ✅ **one interpreter, one source of truth** |
-| 6 | Suspend protocol + cooperative scheduler + sync intrinsics (`__cpplet_thread_{yield,spawn,join}`); Process/Thread partition realised (Shared globals/heap, per-thread envs/ctrl/reg/mode); first multi-thread demos pass | ✅ **two threads, deterministic round-robin, 942/942 suite** |
+| 6 | Suspend protocol + cooperative scheduler + sync intrinsics (`__cpplet_thread_{yield,spawn,join}`, `__cpplet_mutex_{lock,try_lock,unlock}`) + deadlock detection; Process/Thread partition realised (Shared globals/heap, per-thread envs/ctrl/reg/mode); `<thread>`/`<mutex>` layered on top | ✅ **two threads, deterministic round-robin, 942/942 suite** |
+| 7 | Rest of the sync surface: `<condition_variable>` (still `throw 0;` stubs — no `__cpplet_cv_*` intrinsic exists) and a virtual clock for the timed waits (`sleep_for`, `wait_for`, `wait_until`) | ❌ |
+| 8 | Interleaving exploration (seeded / bounded-exhaustive) + reporting | ❌ |
+| 9 | `std::execution` — schedulers on the simulated threads (issue #305) | ❌ |
+| later | Bytecode lowering (codegen), relaxed memory model, data-race detector, coroutine/thread suspend unification | ❌ |
+
+This table is the single source of truth for phase status; the numbering
+is the one used throughout this document. `<atomic>` needs no phase of
+its own: exactly one thread runs at a time, so the plain read-modify-write
+bodies in [`std/atomic`](../std/atomic) already give sequential consistency.
 
 **Phase 1 — first slice (landed):** shared leaf-ops extracted to
 [`interp_ops`](../src/backends/interp_ops.h) (`to_bool`/`to_int`/
@@ -306,13 +320,7 @@ per step — use `CAP=20` or higher on the differential harness).
 This unblocks the actual goal: **the entire machine is suspendable**.
 Cross-call suspension is now a matter of returning from the trampoline's
 step loop with the (envs, ctrl, reg, mode, shared) tuple intact — that
-is the next phase.
-| 4 | Coroutines run unchanged on new backend; full-suite parity → **flip default** | ❌ |
-| 5 | Suspend protocol + cooperative scheduler + virtual clock + deadlock detection | ❌ |
-| 6 | Intrinsics: `thread`/`mutex`/`cv`/`this_thread`/atomics (SC) + `<thread>`/`<mutex>`/`<atomic>` std headers | ❌ |
-| 7 | Interleaving exploration (seeded/bounded) + reporting | ❌ |
-| 8 | `std::execution` (schedulers on the sim threads) | ❌ |
-| later | Bytecode lowering (codegen), relaxed memory model, data-race detector, coroutine/thread suspend unification | ❌ |
+was the next phase, and it landed: see phases 4-6 in the §7 table.
 
 ---
 
