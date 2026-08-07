@@ -1,0 +1,114 @@
+// Class-qualified reads of a NON-static data member from inside a
+// member function body — `D::lo_`. The qualifier only names the class
+// the member is looked up in; the object is still the implicit `this`
+// ([expr.prim.id.qual]/2). CB-140.
+//
+// Two separate lowering gaps produced the same "Placeholder" symptom:
+//
+//   1. `lower_qualified_name` resolved the leaf Declaration but had no
+//      case for a non-static data member — it fell through to
+//      "qualified-name expression: unsupported decl kind". The NameRef
+//      path already synthesised `this->field` via `find_field` +
+//      `synthesize_this_field_access`; the qualified path now does the
+//      same, so `D::lo_` matches the bare `lo_` spelling.
+//
+//   2. Inside a class TEMPLATE, the multi-step walk bootstraps its
+//      scope from `lower_type(head)`. The bare injected-class-name `D`
+//      doesn't ground out there (the registry is keyed on the spelled
+//      instance name `D<int>`), so the walk bailed with
+//      "qualified-name: unresolved". The head now falls back to the
+//      enclosing class when the spelling matches its template name.
+//      The already-working `D<T>::lo_` and `Base::lo_` spellings are
+//      exercised alongside to keep them honest.
+
+// --- plain class ------------------------------------------------------
+struct Plain {
+    int lo_;
+    int hi_;
+    int span() { return Plain::hi_ - Plain::lo_; }
+    int assign() { Plain::lo_ = 4; return lo_; }
+};
+
+// --- class template, non-templated member ----------------------------
+template<class T>
+class Tpl {
+public:
+    Tpl(T x, T y) : lo_(x), hi_(y) {}
+    T lo() const { return Tpl::lo_; }        // injected class name
+    T hi() const { return Tpl<T>::hi_; }     // spelled-out instance
+private:
+    T lo_, hi_;
+};
+
+// --- class template in a namespace, TEMPLATED member ------------------
+namespace foo {
+
+template<class IntType>
+class D {
+public:
+    D(IntType x, IntType y) : lo_(x), hi_(y) {}
+
+    IntType a() const { return lo_; }
+    IntType b() const { return hi_; }
+
+    template<class G> IntType gen(G& g) {
+        return lo_ + (IntType)(g() % (hi_ - lo_ + 1));
+    }
+    template<class G> IntType gen_this(G& g) {
+        return this->lo_ + (IntType)(g() % (this->hi_ - this->lo_ + 1));
+    }
+    template<class G> IntType gen_qual(G& g) {
+        return D::lo_ + (IntType)(g() % (D::hi_ - D::lo_ + 1));
+    }
+    template<class G> IntType gen_acc(G& g) {
+        return a() + (IntType)(g() % (b() - a() + 1));
+    }
+
+private:
+    IntType lo_, hi_;
+};
+
+}
+
+// --- base-qualified member from a derived class template -------------
+struct Base { int lo_; };
+
+template<class T>
+struct Derived : Base {
+    T twice() { return Base::lo_ * 2; }
+};
+
+struct Gen {
+    unsigned n;
+    unsigned operator()() { return n; }
+};
+
+int main() {
+    Plain p;
+    p.lo_ = 1;
+    p.hi_ = 9;
+    if (p.span() != 8) return 1;
+    if (p.assign() != 4) return 2;
+    if (p.lo_ != 4) return 3;
+
+    Tpl<int> t(2, 5);
+    if (t.lo() != 2) return 4;
+    if (t.hi() != 5) return 5;
+
+    foo::D<int> d(1, 10);
+    Gen g{13};                    // 13 % 10 == 3, so lo_ + 3 == 4
+    if (d.gen(g) != 4) return 6;
+    if (d.gen_this(g) != 4) return 7;
+    if (d.gen_qual(g) != 4) return 8;
+    if (d.gen_acc(g) != 4) return 9;
+
+    foo::D<long> e(100, 199);     // 13 % 100 == 13, so 100 + 13 == 113
+    if (e.gen(g) != 113) return 10;
+    if (e.gen_qual(g) != 113) return 11;
+
+    Derived<int> dv;
+    dv.lo_ = 21;
+    if (dv.twice() != 42) return 12;
+
+    return 42;
+}

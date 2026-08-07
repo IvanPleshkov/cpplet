@@ -1879,6 +1879,24 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
                 cur_cls = head_t->class_def;
             }
         }
+        // Injected-class-name head inside a class-TEMPLATE member
+        // body — `D::lo_` where the enclosing class is the instance
+        // `D<int>`. `lower_type` can't ground the bare `D` (the
+        // registry is keyed on the spelled-out `D<int>`), so the walk
+        // would bail with "qualified-name: unresolved". The spelled
+        // forms `D<T>::lo_` and `Base::lo_` already work; this makes
+        // the bare injected name behave the same. CB-140.
+        if (!cur_scope && current_class_ && current_class_->ast_back
+            && n.children[0]
+            && n.children[0]->kind == NodeKind::NameRef) {
+            std::string_view cls_name = current_class_->name;
+            const std::size_t lt = cls_name.find('<');
+            if (lt != std::string_view::npos) cls_name = cls_name.substr(0, lt);
+            if (cls_name == n.children[0]->text) {
+                cur_scope = st_.scope_for(current_class_->ast_back);
+                cur_cls = current_class_;
+            }
+        }
         // Intermediate components: each must be a type-bearing
         // member of cur_scope (typedef / using-alias / nested
         // class). Substitute through the alias chain via
@@ -2050,6 +2068,24 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
             out->global_ref = it->second;
             out->type = it->second->type;
             return out;
+        }
+        // Class-qualified NON-static data member read from inside a
+        // member function body — `D::lo_` / `Base::lo_` where the
+        // unqualified `lo_` would have resolved to the same field.
+        // The qualifier only names the class the member is looked up
+        // in; the object is still the implicit `this` ([expr.prim.id.
+        // qual]/2). The NameRef path already does this via
+        // `find_field` + `synthesize_this_field_access`; without the
+        // same fallback here the qualified spelling Placeholdered
+        // while the bare and `this->` spellings worked (CB-140).
+        if (current_class_ && this_var_ && d->owning_scope
+            && d->owning_scope->kind == ScopeKind::Class) {
+            std::vector<std::size_t> path;
+            bool ambiguous = false;
+            if (find_field(current_class_, n.children.back()->text,
+                           path, ambiguous)) {
+                return synthesize_this_field_access(n, path);
+            }
         }
         // Constexpr Variable with a literal init handled above.
         // Any other Variable kind falls through to the placeholder.
