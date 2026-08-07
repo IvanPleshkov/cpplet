@@ -288,6 +288,15 @@ std::string_view class_decl_base_template_name(
 // `alias::value` can re-target onto the underlying class template.
 struct TargetMaps {
     std::unordered_map<std::string_view, const Node*> var_templates;
+    // Namespace-qualified spellings for the entries above, keyed by the
+    // same bare name. `var_templates` is first-wins, so `a::V` and
+    // `b::V` collide there and every use site folds to whichever
+    // declaration the walk reached first (#377). A QUALIFIED use site
+    // (`b::V<int>`) consults this list to pick its own declaration;
+    // unqualified uses keep the historical bare-name behaviour.
+    std::unordered_map<std::string_view,
+                        std::vector<std::pair<std::string, const Node*>>>
+        var_template_quals;
     std::unordered_map<std::string_view, const Node*> value_alias_classes;
     // Class templates with a `using type = X;` member — picked up by the
     // `Cls<args>::type` fold sibling to `value_alias_classes`.
@@ -313,6 +322,13 @@ struct TargetMaps {
     // `static constexpr` field with a literal initialiser) so traits
     // like `std::ratio<3, 4>::num` can collapse to `3` at fold time.
     std::unordered_map<std::string_view, const Node*> class_templates;
+    // Nodes displaced by an in-place rewrite that one of the maps
+    // above may still point at: `type_aliases` stores the target slot
+    // of a `UsingAliasDecl`, and the alias fixpoint in `rewrite`
+    // overwrites exactly that slot. Parking the old node here keeps
+    // the map's pointer valid for the rest of the pass instead of
+    // leaving it dangling (#377).
+    mutable std::vector<NodePtr> retired;
     // Optional SymbolTable handle used by the value-alias fold to
     // call `select_specialization`. Null disables the spec-picker
     // step — the fold then collapses through the primary template
@@ -355,14 +371,33 @@ void collect_type_aliases(const Node& n, TargetMaps& out) {
 // a class body — used to mark alias-templates declared as class
 // members so `try_inline_alias_template` can refuse bare-name
 // inlining of them.
+//
+// `ns_prefix` is the enclosing namespace path (`"a::"`, `"x::b::"`,
+// empty at global scope). It only feeds `var_template_quals`, the
+// tie-break list a qualified use site consults when several
+// namespaces declare the same variable-template name (#377).
 void collect_templates(const Node& n, TargetMaps& out,
-                        bool in_class_body = false) {
+                        bool in_class_body = false,
+                        const std::string& ns_prefix = std::string()) {
     if (n.kind == NodeKind::TemplateDecl) {
         if (const Node* vd = var_decl_from_template(n)) {
             std::string_view nm = var_decl_name(*vd);
-            if (!nm.empty()
-                && out.var_templates.find(nm) == out.var_templates.end()) {
-                out.var_templates[nm] = &n;
+            if (!nm.empty()) {
+                // First-wins per qualified spelling, mirroring the
+                // bare-name map below: a later specialisation of the
+                // same template declares the same qualified name and
+                // must not displace the primary here (the fold picks
+                // specs via `select_specialization`).
+                auto& quals = out.var_template_quals[nm];
+                std::string qual = ns_prefix + std::string(nm);
+                bool seen = false;
+                for (const auto& q : quals) {
+                    if (q.first == qual) { seen = true; break; }
+                }
+                if (!seen) quals.emplace_back(std::move(qual), &n);
+                if (out.var_templates.find(nm) == out.var_templates.end()) {
+                    out.var_templates[nm] = &n;
+                }
             }
         } else if (const Node* ad = alias_decl_from_template(n)) {
             // `template<class T> using Foo = …;` — the UsingAliasDecl's
@@ -412,8 +447,14 @@ void collect_templates(const Node& n, TargetMaps& out,
     }
     const bool descend_in_class =
         in_class_body || n.kind == NodeKind::ClassBody;
+    std::string child_prefix = ns_prefix;
+    if (n.kind == NodeKind::NamespaceDecl && !n.children.empty()
+        && n.children[0] && n.children[0]->kind == NodeKind::NameRef
+        && !n.children[0]->text.empty()) {
+        child_prefix += std::string(n.children[0]->text) + "::";
+    }
     for (const auto& c : n.children) {
-        if (c) collect_templates(*c, out, descend_in_class);
+        if (c) collect_templates(*c, out, descend_in_class, child_prefix);
     }
 }
 
@@ -460,6 +501,59 @@ std::string_view template_id_name(const Node& tid) {
         return head.children.back()->text;
     }
     return {};
+}
+
+// Spell a TemplateId's head when it is written qualified
+// (`b::V<int>` → `"b::V"`). Returns an empty string for a bare
+// NameRef head or for any head component that isn't a plain NameRef
+// (a nested TemplateId head like `Cls<X>::alias` has no meaningful
+// namespace spelling for the var-template picker).
+std::string qualified_head_spelling(const Node& tid) {
+    if (tid.children.empty() || !tid.children[0]) return {};
+    const Node& head = *tid.children[0];
+    if (head.kind != NodeKind::QualifiedName || head.children.empty()) {
+        return {};
+    }
+    std::string out;
+    for (const auto& c : head.children) {
+        if (!c || c->kind != NodeKind::NameRef || c->text.empty()) return {};
+        if (!out.empty()) out += "::";
+        out += std::string(c->text);
+    }
+    return out;
+}
+
+// Pick the variable template a use site actually names. A qualified
+// spelling (`b::V`) beats the first-wins bare-name map when it names
+// a collected declaration: the use site's own namespace path is tried
+// first and then peeled outwards, so `b::V` inside `namespace x`
+// finds `x::b::V` before the global `b::V`. An unqualified use, or a
+// spelling nothing matches, keeps the historical bare-name entry
+// (#377).
+const Node* pick_var_template(const Node& tid, std::string_view nm,
+                               const TargetMaps& maps,
+                               const std::string& use_ns) {
+    auto it = maps.var_templates.find(nm);
+    const Node* fallback = it == maps.var_templates.end() ? nullptr
+                                                          : it->second;
+    const std::string spelled = qualified_head_spelling(tid);
+    if (spelled.empty() || !fallback) return fallback;
+    auto qit = maps.var_template_quals.find(nm);
+    if (qit == maps.var_template_quals.end()) return fallback;
+    // Enclosing scopes, innermost first: "x::y::", "x::", "".
+    std::string scope = use_ns;
+    for (;;) {
+        const std::string want = scope + spelled;
+        for (const auto& q : qit->second) {
+            if (q.first == want) return q.second;
+        }
+        if (scope.empty()) break;
+        // Drop the innermost component (`"x::y::"` → `"x::"`).
+        const std::size_t cut = scope.rfind("::", scope.size() - 3);
+        scope = cut == std::string::npos ? std::string()
+                                          : scope.substr(0, cut + 2);
+    }
+    return fallback;
 }
 
 // Build a `name -> arg-node` mapping by zipping the TemplateDecl's
@@ -1336,11 +1430,11 @@ const Node* var_decl_from_spec_node(const Node& n) {
 // with template parameters substituted. Returns null when the fold
 // doesn't apply (unknown name, dependent args with specs pending,
 // substitution failure).
-NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps) {
+NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
+                                 const std::string& use_ns) {
     std::string_view nm = template_id_name(tid);
-    auto it = maps.var_templates.find(nm);
-    if (it == maps.var_templates.end()) return nullptr;
-    const Node* primary_tdecl = it->second;
+    const Node* primary_tdecl = pick_var_template(tid, nm, maps, use_ns);
+    if (!primary_tdecl) return nullptr;
     if (tid.children.size() < 2 || !tid.children[1]
         || tid.children[1]->kind != NodeKind::TemplateArgList) {
         return nullptr;
@@ -1460,7 +1554,14 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps) {
 constexpr int kMaxSlotRetries = 64;
 constexpr int kMaxInlineDepth = 64;
 
-void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0) {
+void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
+              const std::string& ns_prefix = std::string()) {
+    std::string child_prefix = ns_prefix;
+    if (n.kind == NodeKind::NamespaceDecl && !n.children.empty()
+        && n.children[0] && n.children[0]->kind == NodeKind::NameRef
+        && !n.children[0]->text.empty()) {
+        child_prefix += std::string(n.children[0]->text) + "::";
+    }
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         // The body of a `UsingAliasDecl` is the alias's *definition* —
         // `type_aliases` stores it by pointer so use-site folds can
@@ -1504,10 +1605,14 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0) {
                     changed = false;
                     Node* child = n.children[i].get();
                     if (!child) break;
+                    // `maps.type_aliases` registered THIS slot as the
+                    // alias's target, so the node being displaced must
+                    // outlive the map, not the assignment (#377).
                     if (child->kind == NodeKind::TemplateId
                         && child->children.size() >= 2) {
                         if (auto inlined =
                                 try_inline_alias_template(*child, maps)) {
+                            maps.retired.push_back(std::move(n.children[i]));
                             n.children[i] = std::move(inlined);
                             changed = true;
                             continue;
@@ -1516,6 +1621,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0) {
                     if (child->kind == NodeKind::QualifiedName) {
                         if (auto inlined =
                                 try_inline_type_alias(*child, maps)) {
+                            maps.retired.push_back(std::move(n.children[i]));
                             n.children[i] = std::move(inlined);
                             changed = true;
                             continue;
@@ -1557,7 +1663,8 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0) {
             if (child->kind == NodeKind::TemplateId
                 && child->children.size() >= 2
                 && inline_depth < kMaxInlineDepth) {
-                if (auto inlined = try_inline_var_template(*child, maps)) {
+                if (auto inlined =
+                        try_inline_var_template(*child, maps, child_prefix)) {
                     n.children[i] = std::move(inlined);
                     changed = true;
                     slot_inlined = true;
@@ -1623,7 +1730,8 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0) {
         }
         if (n.children[i]) {
             rewrite(*n.children[i], maps,
-                    slot_inlined ? inline_depth + 1 : inline_depth);
+                    slot_inlined ? inline_depth + 1 : inline_depth,
+                    child_prefix);
         }
     }
 }

@@ -1,0 +1,30 @@
+// #377: the fold's variable-template map is keyed by the BARE name
+// and is first-wins, so `a::V` and `b::V` collided — every use site,
+// however it was spelled, inlined whichever declaration the collector
+// reached first (here `a::V`, so `b::V<int>` folded to 1).
+//
+// A qualified use site now picks its own declaration: the use site's
+// enclosing namespace path is tried first and then peeled outwards,
+// so `b::V` inside `namespace outer` finds `outer::b::V` before the
+// global `b::V`. Unqualified uses keep the bare-name entry.
+namespace a { template<class T> constexpr int V = 1; }
+namespace b { template<class T> constexpr int V = 2; }
+
+namespace outer {
+namespace b { template<class T> constexpr int V = 3; }
+int probe() { return b::V<int>; }   // inner b wins over ::b
+}
+
+namespace b2 { template<class T> constexpr int W = 20; }
+
+template<class T> constexpr int U = 4;
+
+int main() {
+    if (a::V<int> != 1) return 1;
+    if (b::V<int> != 2) return 2;          // folded to 1 before the fix
+    if (outer::b::V<int> != 3) return 3;
+    if (outer::probe() != 3) return 4;
+    if (b2::W<int> != 20) return 5;        // qualified, no collision
+    if (U<int> != 4) return 6;             // unqualified, bare-name path
+    return 0;
+}
