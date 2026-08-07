@@ -52,7 +52,13 @@ int main() {
     // sum_through_ptrs<double*> shares the same substituted-body
     // path as sum_through_ptrs<int*>; the cache must not have
     // poisoned `double*` with `int*`'s instance result.
-    if (sum_through_ptrs(darr, darr + 3) != 7) return 2;
+    //
+    // `s` is an `int` accumulator, so each `s += *first` truncates:
+    // 0+1.5 -> 1, 1+2.5 -> 3, 3+3.0 -> 6. This expected 7 while the
+    // compound-assign lowering skipped the cast back to the LHS type
+    // and let the accumulator carry a double payload (#437); 6 is
+    // what a conforming compiler prints.
+    if (sum_through_ptrs(darr, darr + 3) != 6) return 2;
 
     // Raw pointer comparison through ptr_is_null<T>.
     int x = 0;

@@ -1,0 +1,65 @@
+// #437 regression — built-in compound assignment `E1 OP= E2`.
+//
+// Two defects in the lowering:
+//   1. The hidden `__ca` pointer temp took the address of E1 BEFORE
+//      E2 was evaluated, so a side effect in E2 that changes which
+//      object E1 designates landed too late. [expr.ass]/1 sequences
+//      the right operand before the left one.
+//   2. The operation ran in the LHS type with no conversion on either
+//      side and no cast back, so `int i; i += 0.5;` stored a raw
+//      double payload into an int slot (the interpreter keeps
+//      payloads verbatim). [expr.ass]/7: `E1 OP= E2` behaves as
+//      `E1 = E1 OP E2` with the result converted back to E1's type,
+//      the operation itself running in the usual-arithmetic-
+//      conversions type.
+
+int idx = 0;
+int arr[3] = {10, 20, 30};
+int calls = 0;
+
+int bump() { idx = 2; return 1; }
+int* pick() { ++calls; return &arr[1]; }
+
+int main() {
+    // 1-2: RHS sequenced before the LHS lvalue computation.
+    arr[idx] += bump();
+    if (arr[0] != 10) return 1;
+    if (arr[2] != 31) return 2;
+
+    // 3: E1 is still evaluated exactly once.
+    calls = 0;
+    *pick() += 5;
+    if (calls != 1) return 3;
+    // 4: ... and the read-modify-write went through it.
+    if (arr[1] != 25) return 4;
+
+    // 5-7: floating RHS on an integer LHS — the operation runs in
+    // double, the result is truncated back into the int slot.
+    int i = 3;
+    i += 0.5;
+    if (i != 3) return 5;
+    i = 3;
+    i *= 1.5;
+    if (i != 4) return 6;
+    i = 7;
+    i /= 2.0;
+    if (i != 3) return 7;
+
+    // 8-9: integer RHS on a floating LHS keeps the fractional part.
+    double d = 1.0;
+    d += 1;
+    if (d != 2.0) return 8;
+    d /= 4;
+    if (d != 0.5) return 9;
+
+    // 10-12: same-type and integral-only operators are unchanged.
+    int b = 6;
+    b <<= 2;
+    if (b != 24) return 10;
+    b %= 7;
+    if (b != 3) return 11;
+    b &= 1;
+    if (b != 1) return 12;
+
+    return 0;
+}

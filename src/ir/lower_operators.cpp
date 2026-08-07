@@ -521,6 +521,38 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             return placeholder(n, "compound-assign: child didn't lower");
         }
         const TypePtr elem_t = lhs_lv->type;
+        const TypePtr rhs_t = rhs->type;
+
+        // Arithmetic operands take the conforming path below: the RHS
+        // is sequenced BEFORE the LHS ([expr.ass]/1) and the operation
+        // runs in the usual-arithmetic-conversions type, with the
+        // result converted back to the LHS type ([expr.ass]/7 — `E1
+        // OP= E2` behaves as `E1 = E1 OP E2` *cast back to E1's type*).
+        // Without the cast-back an `int i; i += 0.5;` left a raw double
+        // payload in an int slot (the interp stores payloads verbatim).
+        // Non-arithmetic LHS (pointer `p += n`, reference, class) keeps
+        // the original shape — no conversion applies there.
+        auto is_arith = [](const TypePtr& t) {
+            return t && (t->kind == TypeKind::Int
+                         || t->kind == TypeKind::Bool
+                         || t->kind == TypeKind::Float);
+        };
+        const bool arith_operands = is_arith(elem_t) && is_arith(rhs_t);
+        // Usual arithmetic conversions, narrowed to what this IR
+        // models: a floating operand makes the operation floating.
+        // The bitwise / shift operators have integral operands only
+        // and never take the LHS out of its own type.
+        TypePtr op_t = elem_t;
+        if (arith_operands) {
+            const bool integral_only =
+                compound_op == BinOp::BitAnd || compound_op == BinOp::BitOr
+                || compound_op == BinOp::BitXor || compound_op == BinOp::BitShl
+                || compound_op == BinOp::BitShr || compound_op == BinOp::Mod;
+            if (!integral_only && rhs_t->kind == TypeKind::Float
+                && elem_t->kind != TypeKind::Float) {
+                op_t = rhs_t;
+            }
+        }
 
         auto ptr_var_owned = std::make_unique<Variable>();
         std::string tmp_nm = "__ca_";
@@ -553,6 +585,35 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             vd->var_ref = ptr_var;
             eb->children.push_back(std::move(vd));
         }
+        // `T2 __cr = E2;`  (E2 sequenced before E1 — [expr.ass]/1 makes
+        // the right operand sequenced before the left, so a side effect
+        // in E2 must land before E1's lvalue is computed).
+        Variable* rhs_var = nullptr;
+        if (arith_operands) {
+            auto rv_owned = std::make_unique<Variable>();
+            std::string rhs_nm = "__cr_";
+            rhs_nm.append(std::to_string(temp_counter_++));
+            rv_owned->name = st_.intern(rhs_nm);
+            rv_owned->type = rhs_t;
+            rv_owned->start_loc = n.start_loc;
+            rhs_var = rv_owned.get();
+            current_fn_->locals.push_back(std::move(rv_owned));
+
+            auto vd = make_node(IrKind::VarDecl, n);
+            vd->var_ref = rhs_var;
+            eb->children.push_back(std::move(vd));
+
+            auto vr = make_node(IrKind::VarRef, n);
+            vr->var_ref = rhs_var;
+            vr->type = rhs_t;
+            auto set = make_node(IrKind::Assign, n);
+            set->type = rhs_t;
+            set->children.push_back(std::move(vr));
+            set->children.push_back(std::move(rhs));
+            auto stmt = make_node(IrKind::ExprStmt, n);
+            stmt->children.push_back(std::move(set));
+            eb->children.push_back(std::move(stmt));
+        }
         // `__ca = &E1;`  (E1 evaluated exactly once)
         {
             auto addr = make_node(IrKind::UnaryOp, n);
@@ -567,17 +628,29 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             stmt->children.push_back(std::move(set));
             eb->children.push_back(std::move(stmt));
         }
-        // `*__ca = (*__ca) OP rhs;`  (final expr — yields the new value)
+        // `*__ca = (T)((*__ca) OP __cr);`  (final expr — yields the new value)
         {
+            IrNodePtr rhs_operand;
+            if (rhs_var) {
+                auto vr = make_node(IrKind::VarRef, n);
+                vr->var_ref = rhs_var;
+                vr->type = rhs_t;
+                rhs_operand = std::move(vr);
+            } else {
+                rhs_operand = std::move(rhs);
+            }
             auto op = make_node(IrKind::BinaryOp, n);
             op->bin_op = compound_op;
-            op->type = elem_t;
-            op->children.push_back(to_rvalue(deref()));
-            op->children.push_back(std::move(rhs));
+            op->type = op_t;
+            op->children.push_back(
+                promote_integral_if_needed(op_t, to_rvalue(deref()), n));
+            op->children.push_back(
+                promote_integral_if_needed(op_t, std::move(rhs_operand), n));
             auto assign = make_node(IrKind::Assign, n);
             assign->type = elem_t;
             assign->children.push_back(deref());
-            assign->children.push_back(std::move(op));
+            assign->children.push_back(
+                promote_integral_if_needed(elem_t, std::move(op), n));
             eb->children.push_back(std::move(assign));
         }
         return eb;
