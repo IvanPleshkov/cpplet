@@ -1,0 +1,185 @@
+#pragma once
+
+// callable_select — the IR layer's single overload/ctor selection
+// engine (#471).
+//
+// Before this module, candidate selection was re-implemented seven
+// times across src/ir/ and the copies drifted (the #108 night fix
+// touched one copy and broke a 13-test std cluster in another —
+// revert f42a610). This header is the characterization record for
+// that consolidation: every behavioral difference between the old
+// sites is written down here, and load-bearing differences carry a
+// NAMED POLICY below (a09d620/CB-105 precedent: never silently pick
+// one site's behavior as "obviously right").
+//
+// ============================================================
+// Site inventory (pre-#471 homes; see the issue for history)
+// ============================================================
+//  1. Lowerer::find_method                 lower_operators.cpp
+//  2. Lowerer::pick_constructor(arity)     lower_class_init.cpp
+//  3. Lowerer::pick_constructor(types)
+//       + Lowerer::ctor_param_score        lower_stmt.cpp
+//  4. try_instantiate_ctor_template's
+//       arity gates (inner_arity/ctor_meta) lower_class_init.cpp
+//  5. synthesize_implicit_constructors'
+//       pick_effective / `effective`       lower_collect.cpp
+//  6. lower_call_expr's ambiguity-recovery
+//       re-pick (candidate_arity_ok +
+//       inline arg scorer)                 lower_call.cpp
+//  7. bind_callsites' free-call arity_ok
+//       + postfix/unary find_method probes bind_callsites.cpp
+//
+// Out of scope, by design: src/semantics/overload.cpp (the semantic
+// authority) and the interpreter's dynamic_method_lookup (virtual
+// dispatch at runtime). This engine only serves AST→IR lowering.
+//
+// ============================================================
+// Named policies (the differences that are load-bearing)
+// ============================================================
+//
+// [P1] MissingParamList — what to do with a candidate whose source-
+//      AST ParamList is unreadable (synthesized/inherited methods,
+//      defaulted ctors):
+//        - KEEP (sites 1, 7): treat the candidate as arity-matching.
+//          Prefers a possibly-wrong dispatch over a hard "method not
+//          found".
+//        - PARAM_COUNT_UPPER_BOUND (site 6): fall back to
+//          `params.size()-1` as an UPPER bound only (no lower
+//          bound — trailing defaults may fill the gap).
+//        - EXACT_ARITY (sites 2, 3, 5): `ctor_trailing_defaults`
+//          returns 0 without an AST, so synthesized / `= default`
+//          ctors must match arity exactly.
+//
+// [P2] SoftArityFilter (site 1 only) — the arity filter is applied
+//      only if it leaves >= 1 candidate; an emptied set reverts to
+//      the unfiltered one. Sites 3 and 6 filter hard per candidate.
+//
+// [P3] ConstReceiverFallback (site 1 only) — candidates are ranked
+//      by const-qualifier match against the receiver; a non-const
+//      receiver falls back to a const overload. >1 candidate in the
+//      winning tier => ambiguous (out-param), not a silent pick.
+//
+// [P4] RefQualifierFilter (site 1 only, CB-162) — `&`/`&&`-qualified
+//      members are filtered by receiver value category, but only
+//      when at least one candidate is ref-qualified, and softly
+//      (an emptied set reverts).
+//
+// [P5] OwnShadowsInherited (site 1) — name gathering is two-tier:
+//      methods with owning_class == cls shadow inherited same-name
+//      methods entirely. Sites 2, 3, 6 restrict to
+//      owning_class == cls and never see inherited candidates.
+//
+// [P6] RequireRuntimeBody (site 5 only) — a POST-pick filter:
+//      the picked ctor must not be deleted and must have a body or
+//      be a CtorDef whose body lowers later this pipeline
+//      (`ctor_has_runtime_body`). Sites 2/3 can and do return
+//      body-less or deleted ctors — their callers have their own
+//      downstream handling (e.g. build_class_ctor_call_block's
+//      is_deleted check), so the filter must NOT be pushed into
+//      the shared pickers.
+//
+// [P7] Two disjoint scoring engines. They share helper predicates
+//      but their scales are NOT comparable and must not be merged:
+//        - ctor_param_score (site 3): same-class copy/move band
+//          110/100/90/80 driven by param `&&`-ness
+//          (param_is_rvalue_ref) x arg Reference-wrapping; AST-peek
+//          fallback tiers 90/70/50/1 for unlowered param types;
+//          same-kind scalar band 60/61/65/66 (CB-115 exact-width,
+//          CB-88 `&&` tiebreaks); hard rejects: cross-class struct
+//          (CB-49), struct<->scalar, pointer->arithmetic (CB-165),
+//          nullptr_t param vs non-nullptr arg (CB-130), self-class
+//          param vs non-struct arg (CB-180); template-instance
+//          candidates additionally require an exact score-0 match
+//          (CB-155); exact-arity +1 bonus; strict-best else
+//          nullptr (tie == ambiguous).
+//        - the method re-pick scorer (site 6): value-category
+//          +10/+5 with a hard reject of `T&&` param vs lvalue arg;
+//          InitList arg vs initializer_list param +100 (CB-111);
+//          structural type match +40; same-kind scalar +15;
+//          kind-mismatch penalties -20; strict-best else the call
+//          stays ambiguous.
+//
+// [P8] Two lvalue-argument classifiers that DIFFER:
+//      lower_class_init's ctor_arg_ast_is_lvalue accepts
+//      QualifiedName, `*p`, and recurses through ParenExpr; site
+//      6's inline list is only {NameRef, MemberAccess,
+//      SubscriptExpr, ThisExpr}. (Plus two more copies in
+//      src/semantics/ — out of scope here, see the CLAUDE.md
+//      landmine.) Kept separate; unifying them changes dispatch on
+//      `f((x))` / `f(*p)` shapes.
+//
+// [P9] Two "required arity" derivations that DIFFER: sites 1/6/7
+//      count every non-defaulted ParamDecl (position-independent);
+//      the ctor sites count the TRAILING run of defaulted params
+//      (`ctor_trailing_defaults` — a defaulted param followed by a
+//      non-defaulted one resets the run). Identical for legal C++
+//      signatures, different on ill-formed (a=1, b) shapes the
+//      parser tolerates. Both derivations are kept; `arity_window`
+//      implements the former, `ctor_trailing_defaults` the latter.
+//
+// Site 4 note: the member-template ctor picker's candidate GATES
+// (arity + pack windows) delegate here; its deduction / partial-
+// ordering / instantiation plumbing stays in Lowerer — that part is
+// template instantiation, not candidate selection, and leans on
+// semantics helpers (deduce_template_args, is_more_specialized).
+
+#include "ir/ir.h"
+#include "parser/ast.h"
+
+#include <cstddef>
+#include <optional>
+#include <vector>
+
+namespace ir {
+namespace detail {
+namespace callable_select {
+
+// Arg-count window read off a callable's source-AST ParamList.
+// Handles FuncDef/FuncDecl (ParamList at children[2]) and
+// CtorDef/CtorDecl (ParamList at children[1]); nullopt when the
+// AST shape is unreadable (policy [P1] is the caller's choice).
+// `required` counts non-defaulted ParamDecls ([P9], first
+// derivation); `total` counts all; `has_pack` reports any
+// `is_pack` ParamDecl.
+struct ArityWindow {
+    std::size_t required = 0;
+    std::size_t total = 0;
+    bool has_pack = false;
+};
+std::optional<ArityWindow> arity_window(const Node* fn_ast);
+
+// Trailing-run count of defaulted user-params on a ctor ([P9],
+// second derivation). 0 when the AST is unreadable — synthesized /
+// `= default` ctors require exact arity ([P1] EXACT_ARITY).
+std::size_t ctor_trailing_defaults(const Function& ctor);
+
+// Shared `T&&`-param probe: the synthesized-ctor flag
+// (`is_rvalue_ref_param`, #466) OR the ParamDecl-AST
+// ReferenceType(`&&`) peek. Replaces four inline copies.
+bool param_is_rvalue_ref(const Variable& pv);
+
+// Site 2 — arity-only ctor pick over own ctors; exact arity, no
+// default-arg window; two same-arity matches => nullptr.
+Function* pick_constructor_by_arity(Class* cls, std::size_t arg_count);
+
+// Site 3 — per-arg compatibility score against a ctor's user param
+// at `param_idx` (skipping the synth `this`). Higher = better;
+// -1 rejects. Scales documented at [P7].
+int ctor_param_score(const Function& ctor, std::size_t param_idx,
+                     const TypePtr& arg_type);
+
+// Site 3 — type-scored ctor pick: arity window via
+// ctor_trailing_defaults, per-arg ctor_param_score, CB-155
+// template-instance exact-match rule, exact-arity +1 bonus;
+// strict best or nullptr on tie.
+Function* pick_constructor_by_types(Class* cls,
+                                    const std::vector<TypePtr>& arg_types);
+
+// Site 5 — [P6] RequireRuntimeBody predicate: not deleted, and
+// (already has a body) or (is a CtorDef whose body lowers later
+// this pipeline). Declared-only and deleted ctors stay uncallable.
+bool ctor_has_runtime_body(const Function* f);
+
+}  // namespace callable_select
+}  // namespace detail
+}  // namespace ir
