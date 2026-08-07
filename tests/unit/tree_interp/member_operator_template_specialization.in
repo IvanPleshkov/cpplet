@@ -1,0 +1,70 @@
+// CB-107 (#108) — a templated member operator declared in a FULL
+// explicit specialisation of a class template must dispatch.
+//
+// The specialisation's members never appear under the primary's bare
+// name, so the member-operator picker used to search the primary's
+// class scope, find nothing (or the primary's unrelated overloads)
+// and degrade `a += b` to a built-in struct add: the receiver came
+// back unchanged, or lowering tripped "FieldAccess parent is not a
+// struct value".
+
+template<class T>
+class cx {
+public:
+    T re, im;
+    cx(T r, T i) : re(r), im(i) {}
+    T real() const { return re; }
+    T imag() const { return im; }
+    cx& operator+=(const T& x) { re += x; return *this; }
+    template<class X> cx& operator+=(const cx<X>& o) {
+        re += o.real();
+        im += o.imag();
+        return *this;
+    }
+};
+
+// Full specialisation with its OWN member set: a concrete
+// operator+=(double) sibling plus the templated cross-type form.
+template<>
+class cx<double> {
+public:
+    double re, im;
+    cx(double r, double i) : re(r), im(i) {}
+    double real() const { return re; }
+    double imag() const { return im; }
+    cx& operator+=(double x) { re += x; return *this; }
+    template<class X> cx& operator+=(const cx<X>& o) {
+        re += (double)o.real();
+        im += (double)o.imag();
+        return *this;
+    }
+};
+
+int main() {
+    // 1 — specialisation receiver, cross-type templated operator.
+    cx<double> a(3.0, 4.0);
+    cx<float> b(1.0f, 2.0f);
+    a += b;
+    if (a.re != 4.0) return 1;
+    if (a.im != 6.0) return 2;
+
+    // 2 — the concrete sibling on the same specialisation still wins
+    //     for a scalar right-hand side.
+    a += 0.5;
+    if (a.re != 4.5) return 3;
+    if (a.im != 6.0) return 4;
+
+    // 3 — the PRIMARY's templated member operator is unaffected.
+    cx<int> c(3, 4);
+    cx<int> d(5, 6);
+    c += d;
+    if (c.re != 8) return 5;
+    if (c.im != 10) return 6;
+
+    // 4 — and so is the primary's concrete scalar overload.
+    c += 2;
+    if (c.re != 10) return 7;
+    if (c.im != 10) return 8;
+
+    return 0;
+}
