@@ -959,15 +959,14 @@ NodePtr try_implicit_aggregate_guide(SymbolTable& st, const Scope* scope,
     return tid;
 }
 
-void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
-    if (var_decl.children.size() < 3) return;
-    if (!var_decl.children[0] || !var_decl.children[2]) return;
-    Node& type_n = *var_decl.children[0];
-    Node& init_n = *var_decl.children[2];
-    bool is_brace = false;
-    const Node* args_holder = call_args_of_init(init_n, is_brace);
-    if (!args_holder) return;
-    if (args_holder->children.empty()) return;
+// Deduce the class-template arguments for the type-slot node `type_n`
+// from the initialiser / call arguments in `args_holder`. Returns the
+// deduced TemplateId on success (ownership transferred to the caller),
+// null when `type_n` isn't a bare class-template name or when no
+// deduction candidate matched.
+NodePtr deduce_class_template_id(SymbolTable& st, const Scope* scope,
+                                 const Node& type_n,
+                                 const Node& args_holder, bool is_brace) {
     // CTAD fires only when the declared type omits template arguments
     // (`vector v{…}`) or supplies an empty `<>` list. If the user wrote
     // `vector<int> v{…}`, the missing trailing args are filled from the
@@ -987,11 +986,11 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
             && tid->children[1]
             && tid->children[1]->kind == NodeKind::TemplateArgList
             && !tid->children[1]->children.empty()) {
-            return;
+            return nullptr;
         }
     }
     const Declaration* d = resolved_class_template_primary(type_n);
-    if (!d) return;
+    if (!d) return nullptr;
 
     // After any deduction-guide path produces a deduced TemplateId,
     // the synthetic head NameRef may have lost the original
@@ -1024,20 +1023,18 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     // 0) The copy deduction candidate outranks every guide below
     //    ([over.match.best]/2.10), so try it first.
     if (NodePtr deduced = try_copy_deduction_candidate(st, scope, *d,
-                                                          *args_holder)) {
+                                                          args_holder)) {
         rebind_head(deduced);
-        var_decl.children[0] = std::move(deduced);
-        return;
+        return deduced;
     }
 
     // 1) Try explicit deduction guides.
     for (const Node* guide : d->deduction_guides) {
         if (!guide) continue;
-        NodePtr deduced = try_apply_guide(st, scope, *guide, *args_holder);
+        NodePtr deduced = try_apply_guide(st, scope, *guide, args_holder);
         if (deduced) {
             rebind_head(deduced);
-            var_decl.children[0] = std::move(deduced);
-            return;
+            return deduced;
         }
     }
 
@@ -1045,11 +1042,10 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     //    [over.match.class.deduct]/1.7 — synthesise a guide from
     //    each non-template ctor and try to deduce against the call.
     if (NodePtr deduced = try_implicit_ctor_guide(st, scope, *d,
-                                                     *args_holder,
+                                                     args_holder,
                                                      is_brace)) {
         rebind_head(deduced);
-        var_decl.children[0] = std::move(deduced);
-        return;
+        return deduced;
     }
 
     // 3) Aggregate-deduction candidate per
@@ -1059,10 +1055,9 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     //    or ctor-based implicit guides already produced a match.
     if (is_brace) {
         if (NodePtr deduced = try_implicit_aggregate_guide(
-                st, scope, *d, *args_holder)) {
+                st, scope, *d, args_holder)) {
             rebind_head(deduced);
-            var_decl.children[0] = std::move(deduced);
-            return;
+            return deduced;
         }
     }
 
@@ -1071,15 +1066,15 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
     //    the simple deduction-substitution path above can't fold).
     if (is_brace) {
         std::string_view tparam, nparam;
-        if (!match_array_shape(*d, tparam, nparam)) return;
-        if (!args_holder->children[0]) return;
-        NodePtr t_arg = infer_type(*args_holder->children[0], st, scope);
-        if (!t_arg) return;
+        if (!match_array_shape(*d, tparam, nparam)) return nullptr;
+        if (!args_holder.children[0]) return nullptr;
+        NodePtr t_arg = infer_type(*args_holder.children[0], st, scope);
+        if (!t_arg) return nullptr;
         auto n_arg = std::make_unique<Node>();
         n_arg->kind = NodeKind::IntegerLit;
-        n_arg->int_value = static_cast<std::int64_t>(args_holder->children.size());
-        n_arg->start_loc = args_holder->start_loc;
-        n_arg->end_loc = args_holder->end_loc;
+        n_arg->int_value = static_cast<std::int64_t>(args_holder.children.size());
+        n_arg->start_loc = args_holder.start_loc;
+        n_arg->end_loc = args_holder.end_loc;
         auto args = std::make_unique<Node>();
         args->kind = NodeKind::TemplateArgList;
         args->start_loc = type_n.start_loc;
@@ -1092,7 +1087,45 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
         tid->end_loc = type_n.end_loc;
         tid->children.push_back(deep_copy(type_n));
         tid->children.push_back(std::move(args));
-        var_decl.children[0] = std::move(tid);
+        return tid;
+    }
+    return nullptr;
+}
+
+void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
+    if (var_decl.children.size() < 3) return;
+    if (!var_decl.children[0] || !var_decl.children[2]) return;
+    const Node& type_n = *var_decl.children[0];
+    const Node& init_n = *var_decl.children[2];
+    bool is_brace = false;
+    const Node* args_holder = call_args_of_init(init_n, is_brace);
+    if (!args_holder) return;
+    if (args_holder->children.empty()) return;
+    if (NodePtr deduced = deduce_class_template_id(st, scope, type_n,
+                                                   *args_holder, is_brace)) {
+        var_decl.children[0] = std::move(deduced);
+    }
+}
+
+// A functional cast / explicit temporary spelled with a bare class
+// template name — `return W(7);`, `f(W{1,2})`, `new W(7)` — is a CTAD
+// context too ([dcl.type.class.deduct]/1), not just a variable
+// declaration. Both shapes park the callee in child 0 and the argument
+// holder (ArgList for parens, InitList for braces) in child 1, so the
+// same deduction that fills a VarDecl's type slot fills the callee.
+void apply_functional_cast(SymbolTable& st, Node& call, const Scope* scope) {
+    if (call.children.size() < 2) return;
+    if (!call.children[0] || !call.children[1]) return;
+    const Node& callee = *call.children[0];
+    const Node& args_holder = *call.children[1];
+    bool is_brace = false;
+    if (args_holder.kind == NodeKind::InitList) is_brace = true;
+    else if (args_holder.kind != NodeKind::ArgList) return;
+    // `W()` / `W{}` give nothing to deduce from; leave them alone.
+    if (args_holder.children.empty()) return;
+    if (NodePtr deduced = deduce_class_template_id(st, scope, callee,
+                                                   args_holder, is_brace)) {
+        call.children[0] = std::move(deduced);
     }
 }
 
@@ -1104,6 +1137,8 @@ void walk(SymbolTable& st, Node& n, const Scope* scope) {
     }
     if (n.kind == NodeKind::VarDecl) {
         apply_one(st, n, here);
+    } else if (n.kind == NodeKind::CallExpr || n.kind == NodeKind::NewExpr) {
+        apply_functional_cast(st, n, here);
     }
 }
 

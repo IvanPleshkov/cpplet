@@ -1,0 +1,58 @@
+// CTAD is not a variable-declaration-only feature: a functional cast
+// spelled with a bare class-template name is a deduction context too
+// ([dcl.type.class.deduct]/1). `apply_ctad` used to walk only VarDecl
+// nodes, so `W(7)` in a return statement / call argument / new-expr
+// kept its bare `NameRef W` callee, never got instantiated, and
+// lowered to a Placeholder ("expression kind not yet supported").
+
+template<class T>
+struct W {
+    T v;
+    W(T x) : v(x) {}
+};
+
+// Aggregate — exercises the brace shape, whose argument holder is an
+// InitList rather than an ArgList.
+template<class A, class B>
+struct Pair { A a; B b; };
+
+template<class T>
+struct Ident {
+    T v;
+    explicit Ident(T x) : v(x) {}
+};
+
+W<int> make() { return W(7); }
+
+int take(W<int> w) { return w.v; }
+
+int sum(Pair<int, int> p) { return p.a + p.b; }
+
+int main() {
+    // 1) Return statement.
+    if (make().v != 7) return 1;
+
+    // 2) Call argument, paren form.
+    if (take(W(9)) != 9) return 2;
+
+    // 3) Call argument, brace form (aggregate deduction candidate).
+    if (sum(Pair{4, 5}) != 9) return 3;
+
+    // 4) New-expression.
+    auto* q = new W(11);
+    if (q->v != 11) return 4;
+    delete q;
+
+    // 5) A temporary used directly, not passed anywhere.
+    if (Ident(13).v != 13) return 5;
+
+    // 6) Nested: the inner cast must be deduced before the outer one,
+    //    because the outer deduces `T = W<int>` from the inner's type.
+    auto n = Ident(W(15));
+    if (n.v.v != 15) return 6;
+
+    // 7) Explicit template arguments still win over deduction.
+    if (W<int>(17).v != 17) return 7;
+
+    return 0;
+}
