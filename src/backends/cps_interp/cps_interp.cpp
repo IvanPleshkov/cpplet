@@ -783,6 +783,24 @@ private:
             rargs.push_back(std::move(arg));
             Machine sub(*this, Nested{});
             sub.coro_current_frame_ = coro_current_frame_;
+            // #396 — the body we are about to run belongs to `fp`, so
+            // `__cpplet_current_frame()` (and therefore
+            // `coroutine_handle::from_promise`) must answer `fp` while
+            // it runs, not whichever coroutine was created last. Push
+            // it for the nested Machine only; the parent's stack is
+            // untouched by anything the resumed body does.
+            sub.coro_current_frame_.push_back(fp);
+            // The emitted ramp does `__cpplet_set_current_frame(__frame)`
+            // (so `get_return_object` can see the frame) and never pops
+            // it — the ramp's very next act is this resume. Treat a
+            // resume of the frame currently on top as that missing pop:
+            // the ramp's window ends here, and without it a coroutine
+            // created *inside* another coroutine's body would leave its
+            // frame shadowing the enclosing one for the rest of that
+            // body.
+            if (!coro_current_frame_.empty()
+                && coro_current_frame_.back() == fp)
+                coro_current_frame_.pop_back();
             Value sout;
             bool uncaught = sub.run_entry_uncaught(*rf, std::move(rargs), sout);
             if (uncaught) {

@@ -1,0 +1,63 @@
+// #396 — creating a coroutine INSIDE another coroutine's body must not
+// leave the inner frame shadowing the outer one for the rest of that
+// body. The inner ramp pushes its frame; the enclosing coroutine's
+// later suspend must still observe its own frame.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Task {
+    void* frame;
+    void** seen;
+    struct promise_type {
+        void* observed;
+        Task get_return_object() {
+            Task t;
+            t.frame = __cpplet_current_frame();
+            t.seen = &observed;
+            return t;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int) {
+            observed = __cpplet_current_frame();
+            return {};
+        }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Task inner() {
+    co_yield 1;
+    co_return;
+}
+
+Task outer() {
+    co_yield 1;
+    Task i = inner();   // pushes inner's frame mid-body
+    co_yield 2;         // must still observe outer's frame
+    co_return;
+}
+
+int main() {
+    Task o = outer();
+    // 1: outer's own ramp observed outer's frame.
+    if (*o.seen != o.frame) return 1;
+    // 2: after the nested `inner()` call, outer's second co_yield must
+    // still observe outer's frame.
+    __cpplet_coro_resume(o.frame);
+    if (*o.seen != o.frame) return 2;
+    return 0;
+}

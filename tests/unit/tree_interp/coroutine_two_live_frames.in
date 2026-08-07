@@ -1,0 +1,64 @@
+// #396 — with two coroutines alive at once, resuming the FIRST one
+// must make `__cpplet_current_frame()` (the primitive behind
+// `coroutine_handle::from_promise`) answer that coroutine's frame.
+// The ramp pushes its frame and never pops it, so before the fix the
+// stack top was whichever coroutine was created LAST and `yield_value`
+// running inside `a` observed `b`'s frame.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Task {
+    void* frame;
+    void** seen;
+    struct promise_type {
+        void* observed;
+        Task get_return_object() {
+            Task t;
+            t.frame = __cpplet_current_frame();
+            t.seen = &observed;
+            return t;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int) {
+            observed = __cpplet_current_frame();
+            return {};
+        }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Task gen() {
+    co_yield 1;
+    co_yield 2;
+    co_return;
+}
+
+int main() {
+    // Each ramp runs the body up to the first co_yield, so `observed`
+    // is already set when the ramp returns.
+    Task a = gen();     // 1: a's own ramp must see a's frame
+    Task b = gen();     // 2: b's own ramp must see b's frame
+    if (*a.seen != a.frame) return 1;
+    if (*b.seen != b.frame) return 2;
+    // 3: resuming a runs a's body — the second co_yield must observe
+    // a's frame even though b was created more recently.
+    __cpplet_coro_resume(a.frame);
+    if (*a.seen != a.frame) return 3;
+    // 4: resuming a must not have disturbed b.
+    if (*b.seen != b.frame) return 4;
+    return 0;
+}
