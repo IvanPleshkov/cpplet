@@ -1,0 +1,47 @@
+// A `thread_local` written from inside a global initialiser keeps
+// its value. Global/field initialisers run on a NESTED Machine that
+// borrows the parent's Shared state; the thread-local cells live on
+// the Machine, so before #450 the nested run got fresh empty maps
+// and every write to a `thread_local` made during global init was
+// dropped when the sub-Machine died.
+
+thread_local int tls_from_tls_init = 0;
+thread_local int tls_from_global_init = 0;
+
+// Written from the initialiser of another `thread_local` global.
+int init_marker() {
+    tls_from_tls_init = 5;
+    return 1;
+}
+thread_local int tls_marker = init_marker();
+
+// Written from the initialiser of a plain global.
+int bump() {
+    tls_from_global_init = 7;
+    return 3;
+}
+int g_plain = bump();
+
+// Function-scope `thread_local`: the cell (and its once-only init
+// gate) must survive the nested run that first reached it.
+int counter_step() {
+    thread_local int c = 100;
+    c = c + 1;
+    return c;
+}
+int g_first = counter_step();
+
+int main() {
+    // 1-2: the thread_local initialiser's side effect survived.
+    if (tls_marker != 1) return 1;
+    if (tls_from_tls_init != 5) return 2;
+    // 3-4: the plain-global initialiser's side effect survived.
+    if (g_plain != 3) return 3;
+    if (tls_from_global_init != 7) return 4;
+    // 5-6: the function-scope cell was not re-initialised — reading
+    // g_first runs counter_step() once (101), main's call continues
+    // from that same cell (102).
+    if (g_first != 101) return 5;
+    if (counter_step() != 102) return 6;
+    return 0;
+}
