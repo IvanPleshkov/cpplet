@@ -794,6 +794,102 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                     if (out->var_ref) break;
                 }
             }
+            // `return T(args...);` — the ctor temp (an
+            // `IrKind::Construct` carrying `var_ref`) was registered
+            // for scope-exit destruction; hand its value out and
+            // suppress that cleanup via the same stamp NRVO uses.
+            // Without this the returned value aliases a buffer the
+            // temp's dtor frees on unwind (#451 made that free
+            // real — `string::substr`'s `return basic_string(...)`
+            // was the canonical victim).
+            if (!out->var_ref && expr
+                && expr->kind == IrKind::Construct && expr->var_ref
+                && ret_t && ret_t->kind == TypeKind::Struct) {
+                out->var_ref = expr->var_ref;
+            }
+            // #469 (return leg) — a by-value class return whose
+            // source is an EXISTING object (param, member, deref,
+            // ref-returning call…) must run the copy ctor: the raw
+            // bitwise copy aliases the source's owned buffers, and
+            // once the source is destroyed (#451 makes delete real)
+            // the returned value reads freed memory — the canonical
+            // victim was `return s;` of a `const string&` param.
+            // Genuine locals stay on the NRVO elision path above.
+            // Classes without a callable copy ctor keep the bitwise
+            // status quo.
+            if (!out->var_ref && expr && current_fn_
+                && ret_t && ret_t->kind == TypeKind::Struct
+                && ret_t->class_def) {
+                const bool lvalue_shape =
+                    expr->kind == IrKind::VarRef
+                    || expr->kind == IrKind::GlobalRef
+                    || expr->kind == IrKind::FieldAccess
+                    || expr->kind == IrKind::Subscript
+                    || expr->kind == IrKind::Materialize
+                    || (expr->kind == IrKind::UnaryOp
+                        && expr->un_op == UnOp::Deref)
+                    || (expr->type
+                        && expr->type->kind == TypeKind::Reference);
+                Function* cc = nullptr;
+                if (lvalue_shape) {
+                    std::vector<TypePtr> probe{
+                        module_->types.struct_of(ret_t->class_def)};
+                    cc = pick_constructor(ret_t->class_def, probe);
+                    if (cc && !cc->body
+                        && !(cc->ast_back
+                             && cc->ast_back->kind == NodeKind::CtorDef
+                             && !cc->ast_back->is_deleted)) {
+                        cc = nullptr;   // not callable
+                    }
+                }
+                if (cc) {
+                    auto var = std::make_unique<Variable>();
+                    std::string nm = "__retcpy_";
+                    nm.append(std::to_string(temp_counter_++));
+                    var->name = st_.intern(nm);
+                    var->type = ret_t;
+                    var->start_loc = n.start_loc;
+                    var->ast_back = &n;
+                    Variable* tmp = var.get();
+                    // Deliberately NOT registered in block_locals_:
+                    // the Return hands the temp's value out by move
+                    // of ownership, exactly like the NRVO path — a
+                    // scope-exit dtor here would free the buffers
+                    // the caller just received.
+                    current_fn_->locals.push_back(std::move(var));
+                    auto blk = make_node(IrKind::ExprBlock, n);
+                    blk->type = ret_t;
+                    auto vd = make_node(IrKind::VarDecl, n);
+                    vd->var_ref = tmp;
+                    blk->children.push_back(std::move(vd));
+                    auto call = make_node(IrKind::Call, n);
+                    call->callee = cc;
+                    call->type = module_->types.void_t();
+                    auto tref = make_node(IrKind::VarRef, n);
+                    tref->var_ref = tmp;
+                    tref->type = ret_t;
+                    auto taddr = make_node(IrKind::UnaryOp, n);
+                    taddr->un_op = UnOp::AddrOf;
+                    taddr->type = module_->types.pointer_to(ret_t);
+                    taddr->children.push_back(std::move(tref));
+                    call->children.push_back(std::move(taddr));
+                    call->children.push_back(bind_ref(
+                        std::move(expr),
+                        module_->types.reference_to(ret_t), n));
+                    auto stmt = make_node(IrKind::ExprStmt, n);
+                    stmt->children.push_back(std::move(call));
+                    blk->children.push_back(std::move(stmt));
+                    auto rd = make_node(IrKind::LValueToRValue, n);
+                    rd->type = ret_t;
+                    auto tref2 = make_node(IrKind::VarRef, n);
+                    tref2->var_ref = tmp;
+                    tref2->type = ret_t;
+                    rd->children.push_back(std::move(tref2));
+                    blk->children.push_back(std::move(rd));
+                    out->children.push_back(std::move(blk));
+                    return wrap_return_with_post_checks(std::move(out), n);
+                }
+            }
             IrNodePtr rv = to_rvalue(std::move(expr));
             rv = promote_integral_if_needed(ret_t, std::move(rv), n);
             out->children.push_back(std::move(rv));

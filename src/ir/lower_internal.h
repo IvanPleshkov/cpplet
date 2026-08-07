@@ -1164,6 +1164,32 @@ private:
             && expr->type->kind == TypeKind::Reference) {
             return expr;
         }
+        // #451 — a `Construct` carrying `var_ref` already
+        // materialises into a REGISTERED temp at runtime
+        // (KConstructFinish constructs into that slot, then yields a
+        // copy). Binding it through make_materialize would mint a
+        // SECOND temp whose Value bitwise-aliases the first's
+        // heap-backed members; a callee that moves-from the copy
+        // then leaves the ORIGINAL temp's dtor freeing the stolen
+        // buffer. Reference the existing temp instead:
+        // `ExprBlock{ Construct; &tmp }`.
+        if (expr->kind == IrKind::Construct && expr->var_ref) {
+            Variable* tmp = expr->var_ref;
+            auto blk = make_node(IrKind::ExprBlock, src);
+            blk->type = ref_type;
+            auto stmt = make_node(IrKind::ExprStmt, src);
+            stmt->children.push_back(std::move(expr));
+            blk->children.push_back(std::move(stmt));
+            auto vr = make_node(IrKind::VarRef, src);
+            vr->var_ref = tmp;
+            vr->type = tmp->type;
+            auto addr = make_node(IrKind::UnaryOp, src);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = ref_type;
+            addr->children.push_back(std::move(vr));
+            blk->children.push_back(std::move(addr));
+            return blk;
+        }
         // Prvalue of an addressable type — materialise it.
         TypePtr underlying = ref_type ? ref_type->pointee : expr->type;
         if (!underlying) return expr;  // nothing to bind to, fall through

@@ -1,0 +1,35 @@
+// #469 (return leg) — returning an EXISTING object by value (a
+// param, a member) must run the copy ctor; returning a fresh ctor
+// temp `return S(...)` must not leave its buffer owned by a
+// scope-exit dtor. Both were raw bitwise handoffs whose source was
+// then destroyed — invisible until #451 made delete really free.
+struct S {
+    int* p;
+    S() { p = new int(7); }
+    S(int v) { p = new int(v); }
+    S(const S& o) { p = new int(*o.p); }
+    ~S() { delete p; }
+};
+S ret_param(S q) { return q; }            // return of a by-value param
+struct W {
+    S m;
+    S get() { return m; }                 // return of a member
+};
+S ret_ctor_temp(int v) { return S(v); }   // return of a ctor temp
+int main() {
+    S a;
+    *a.p = 42;
+    S r1 = ret_param(a);
+    if (*r1.p != 42) return 1;
+    *r1.p = 9;
+    if (*a.p == 9) return 2;              // aliased with caller's object
+    W w;
+    *w.m.p = 5;
+    S r2 = w.get();
+    if (*r2.p != 5) return 3;
+    *r2.p = 6;
+    if (*w.m.p == 6) return 4;            // aliased with the member
+    S r3 = ret_ctor_temp(11);
+    if (*r3.p != 11) return 5;
+    return 0;
+}
