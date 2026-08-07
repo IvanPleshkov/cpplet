@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
 #include "semantics/intrinsics.h"
 #include "semantics/scope.h"
@@ -11,6 +12,7 @@
 #include "semantics/lookup.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <utility>
 #include <vector>
@@ -1096,6 +1098,72 @@ ConstraintResult eval_requires_expr(const Node& re,
     return {true, nullptr};
 }
 
+// Byte size of a type-shape AST node, or -1 when the layout isn't
+// computable here (class types, aliases, arrays of those, …).
+// Mirrors the IR's `sizeof_of_type` (lower_type.cpp:36) widths — the
+// two must agree, because a constraint that gates an overload and the
+// `sizeof` the interpreter later evaluates in that overload's body
+// have to see the same number.
+std::int64_t sizeof_of_type_ast(const Node& t) {
+    switch (t.kind) {
+        case NodeKind::QualifiedType:
+            return t.children.empty() ? -1
+                                       : sizeof_of_type_ast(*t.children[0]);
+        case NodeKind::PointerType:
+        case NodeKind::ReferenceType:
+            return 8;
+        case NodeKind::BuiltinType:
+            break;
+        default:
+            return -1;
+    }
+    const bool is_short = (t.type_modifiers & kTypeModShort) != 0;
+    const bool is_long = (t.type_modifiers
+                          & (kTypeModLong | kTypeModLongLong)) != 0;
+    switch (t.keyword_id) {
+        case KeywordId::Bool:     return 1;
+        case KeywordId::Char:     return 1;
+        case KeywordId::Char8T:   return 1;
+        case KeywordId::Char16T:  return 2;
+        case KeywordId::Char32T:  return 4;
+        case KeywordId::WCharT:   return 4;
+        case KeywordId::Short:    return 2;
+        case KeywordId::Int:      return is_short ? 2 : (is_long ? 8 : 4);
+        case KeywordId::Long:     return 8;
+        case KeywordId::Float:    return is_long ? 16 : 4;
+        case KeywordId::Double:   return is_long ? 16 : 8;
+        case KeywordId::Float16:  return 2;
+        case KeywordId::BFloat16: return 2;
+        case KeywordId::Float32:  return 4;
+        case KeywordId::Float64:  return 8;
+        case KeywordId::Float128: return 16;
+        default:                  return -1;
+    }
+}
+
+// Rewrite every `sizeof(<builtin-type-shape>)` inside an already
+// substituted atom into its IntegerLit value, in place. `sizeof(T)`
+// parses as `SizeofExpr(NameRef T)`; after substitution the operand
+// is the argument's type node, so the same walk covers both the
+// SizeofExpr and SizeofType spellings. Operands whose size isn't
+// computable (a class type, an unpeeled alias, a real expression
+// operand) are left alone — `try_fold_constant` then fails on the
+// enclosing atom and the caller keeps its fail-open default.
+void fold_sizeof_in_place(Node& n) {
+    for (auto& c : n.children) {
+        if (c) fold_sizeof_in_place(*c);
+    }
+    if (n.kind != NodeKind::SizeofExpr && n.kind != NodeKind::SizeofType) {
+        return;
+    }
+    if (n.children.size() != 1 || !n.children[0]) return;
+    const std::int64_t sz = sizeof_of_type_ast(*n.children[0]);
+    if (sz < 0) return;
+    n.children.clear();
+    n.kind = NodeKind::IntegerLit;
+    n.int_value = sz;
+}
+
 }  // namespace
 
 bool is_concept_id_node(const Node& tid, const Scope* scope) {
@@ -1232,6 +1300,34 @@ ConstraintResult evaluate_constraint(const Node& expr,
             if (folded && folded->kind == NodeKind::BoolLit) {
                 const bool v = (folded->keyword_id == KeywordId::True);
                 return {v, v ? nullptr : &expr};
+            }
+        }
+    }
+    // Atoms that are ordinary integral constant expressions —
+    // `sizeof(T) == 8`, `N > 0`, `sizeof(T) * 8 >= 64`. None of the
+    // branches above claim them (they're neither a concept-id nor a
+    // trait CallExpr), so without a verdict here they reached the
+    // default-satisfied fallthrough below and EVERY specialization
+    // passed the constraint. Substitute, turn the `sizeof`s over
+    // builtin type shapes into literals, and hand the result to the
+    // shared constant folder; anything it can't fold still falls
+    // through to the fail-open default.
+    if (expr.kind == NodeKind::BinaryOp || expr.kind == NodeKind::UnaryOp) {
+        SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
+        if (sub.ok && sub.tree) {
+            fold_sizeof_in_place(*sub.tree);
+            NodePtr folded = semantics::try_fold_constant(*sub.tree);
+            if (folded) {
+                bool v = false;
+                bool decided = false;
+                if (folded->kind == NodeKind::BoolLit) {
+                    v = (folded->keyword_id == KeywordId::True);
+                    decided = true;
+                } else if (folded->kind == NodeKind::IntegerLit) {
+                    v = (folded->int_value != 0);
+                    decided = true;
+                }
+                if (decided) return {v, v ? nullptr : &expr};
             }
         }
     }

@@ -1,0 +1,32 @@
+// #369 — an atomic constraint that is an ordinary integral constant
+// expression (`sizeof(T) == 8`, `N > 0`) is neither a concept-id nor
+// a trait CallExpr, so it used to reach the atom evaluator's
+// "unrecognised shape" default and count as SATISFIED. A constrained
+// overload then won for every argument type. Behaviour below matches
+// g++ -std=c++20.
+
+template <class T> concept Big = sizeof(T) == 8;
+
+template <Big T> int f(T) { return 1; }
+template <class T> int f(T) { return 2; }
+
+template <class T> requires Big<T> int g(T) { return 1; }
+template <class T> int g(T) { return 2; }
+
+template <int N> requires (N > 0) int h() { return 1; }
+template <int N> int h() { return 2; }
+
+int main() {
+    // 1: `sizeof(int) == 8` is false — the constrained overload of a
+    //    constrained-parameter template must be excluded.
+    if (f(1) != 2) return 1;
+    // 2: ... and selected when the atom holds.
+    if (f(1.0) != 1) return 2;
+    // 3/4: same verdicts through the `requires Big<T>` spelling.
+    if (g(1) != 2) return 3;
+    if (g(1.0) != 1) return 4;
+    // 5/6: an atom over a non-type parameter, no sizeof involved.
+    if (h<3>() != 1) return 5;
+    if (h<0>() != 2) return 6;
+    return 0;
+}
