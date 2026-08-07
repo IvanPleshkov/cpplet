@@ -34,35 +34,6 @@ public:
         if (!is_punct(ell, PunctuatorId::Ellipsis)) return {};
         if (!is_expr_kind(pattern->kind) && !is_type_kind(pattern->kind)) return {};
 
-        // Left-context guard: an unfolded `::` immediately before the
-        // pattern means the pattern is only the TAIL of a qualified
-        // name — `Trait<A>::type...` arrives as
-        // `[TemplateId, ::, NameRef type, ...]`. Grabbing just `type`
-        // strands the `::` and the whole template-arg list never
-        // folds. Stand down so `qualified-name` can close first; the
-        // rule then re-fires on the resulting QualifiedName pattern.
-        // Only defers when a nested-name-specifier head is actually
-        // present, so a global-scope-qualified pack (`::x...`, no
-        // left operand for the fold) still expands here. The head is
-        // matched negatively — at the time this rule can fire the
-        // specifier is often still raw tokens (`decay_ < A > :: type`,
-        // the template-id not yet folded), so anything that isn't a
-        // slot-opening punctuator counts as a head.
-        const Node* sep = peek(p, i, -1);
-        if (is_punct(sep, PunctuatorId::ScopeResolution)) {
-            const Node* head = peek(p, i, -2);
-            const bool global_scope_qualifier =
-                !head
-                || is_punct(head, PunctuatorId::LeftParen)
-                || is_punct(head, PunctuatorId::LeftBracket)
-                || is_punct(head, PunctuatorId::LeftBrace)
-                || is_punct(head, PunctuatorId::Comma)
-                || is_punct(head, PunctuatorId::Less)
-                || is_punct(head, PunctuatorId::Semicolon)
-                || is_punct(head, PunctuatorId::Assign);
-            if (!global_scope_qualifier) return {};
-        }
-
         const Node* next = peek(p, i, 2);
         if (next) {
             if (next->kind != NodeKind::TokenPunct) return {};
