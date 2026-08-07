@@ -267,10 +267,27 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         addr->children.push_back(std::move(fa));
         return addr;
     };
+    // A constructor whose body lowering is still queued in
+    // `pending_bodies_` reads as `body == nullptr` right here, yet it
+    // IS a real call target once this phase catches up. Recursive
+    // class templates hit that ordering routinely: `s<H, T...>` is
+    // collected before the `s<T...>` it holds as a member/base, so
+    // testing `->body` alone silently DROPS the subobject's mem-init
+    // and leaves it zero-filled (#211). Declared-only / body-less
+    // `= default` ctors are filtered out before this by the
+    // CtorDecl/is_defaulted guards, so a CtorDef here always grows a
+    // body later.
+    auto ctor_callable = [](const Function* fc) {
+        if (!fc) return false;
+        if (fc->body) return true;
+        return fc->ast_back
+            && fc->ast_back->kind == NodeKind::CtorDef
+            && !fc->ast_back->is_deleted;
+    };
     auto emit_base_ctor_call = [&](Class* base, Function* base_ctor,
                                     std::vector<IrNodePtr>&& arg_irs,
                                     const Node& src) -> IrNodePtr {
-        if (!base_ctor || !base_ctor->body) return nullptr;
+        if (!ctor_callable(base_ctor)) return nullptr;
         std::size_t base_slot = find_base_slot(base);
         if (base_slot == SIZE_MAX) return nullptr;
         auto call = make_node(IrKind::Call, src);
@@ -531,11 +548,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // Callable now (synthesized / filled `= default` body) or
         // later (user CtorDef whose body is still pending in this
         // phase).
-        const bool callable = fd->body
-            || (fd->ast_back
-                && fd->ast_back->kind == NodeKind::CtorDef
-                && !fd->ast_back->is_deleted);
-        if (!callable) continue;
+        if (!ctor_callable(fd)) continue;
         auto this_ref = make_node(IrKind::VarRef, mem_init_list);
         this_ref->var_ref = this_param;
         this_ref->type = this_param->type;
@@ -693,7 +706,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 addr->children.push_back(std::move(fa));
                 return addr;
             };
-            if (fctor && (fctor->body || fctor_is_freshly_instantiated)) {
+            if (ctor_callable(fctor) || fctor_is_freshly_instantiated) {
                 auto call = make_node(IrKind::Call, *c);
                 call->callee = fctor;
                 call->type = module_->types.void_t();

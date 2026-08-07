@@ -1,0 +1,100 @@
+// CB-221 (#211) — a mem-init that constructs a class-typed MEMBER
+// whose constructor body has not been lowered yet was silently
+// dropped, leaving the subobject zero-filled.
+//
+// Recursive class templates hit that ordering by construction:
+// `s<int, int>` is collected before the `s<int>` it stores as its
+// `tail`, so when `build_ctor_mem_init_prologue` lowered
+// `: head(h), tail(t...)` the picked `s<int>` ctor still had a null
+// `body` (its job was queued later in `pending_bodies_`). The guard
+// tested `fctor->body` and emitted NOTHING — no call, no diagnostic —
+// so `v.tail.head` read back 0 instead of 2. Declaring `s<int>` first
+// in the same program made the very same code work, which is what
+// pinned it to lowering order rather than to substitution.
+//
+// This is the storage shape behind `std::tuple`-like types, including
+// the reference-element form (`std::tie` / `forward_as_tuple`).
+//
+// Every assert below therefore reads a value stored through a
+// pack forwarded into a nested ctor — a constant return would not
+// distinguish "constructed" from "zero-filled".
+
+template<class... Ts> struct s;
+
+template<> struct s<> {
+    s() {}
+};
+
+template<class H, class... T> struct s<H, T...> {
+    H head;
+    s<T...> tail;
+    s() {}
+    s(H h, T... t) : head(h), tail(t...) {}
+};
+
+// A member whose class is unrelated to the enclosing one, to pin that
+// the fix is about body-lowering ORDER and not about recursion: `outer`
+// is collected before `inner`, so `m(a, b)` hit the same dropped-call
+// path.
+struct inner {
+    int a;
+    int b;
+    inner() : a(0), b(0) {}
+    inner(int x, int y) : a(x), b(y) {}
+};
+
+template<class... T> struct outer {
+    inner m;
+    outer(T... t) : m(t...) {}
+};
+
+int main() {
+    int acc = 0;
+
+    // Two-deep: `tail(t...)` forwards a one-element pack.
+    s<int, int> two(1, 2);
+    if (two.head != 1) return 11;
+    if (two.tail.head != 2) return 12;
+    acc += two.head + two.tail.head;                    // 3
+
+    // Three-deep: the innermost `tail(t...)` folds to an EMPTY pack
+    // and must reach `s<>`'s default ctor.
+    s<int, int, int> three(4, 5, 6);
+    if (three.head != 4) return 13;
+    if (three.tail.head != 5) return 14;
+    if (three.tail.tail.head != 6) return 15;
+    acc += three.tail.tail.head;                        // 9
+
+    // Mixed element types — the nested ctor is picked per instance.
+    s<int, char> mixed(7, 'A');
+    if (mixed.head != 7) return 16;
+    if (mixed.tail.head != 'A') return 17;
+    acc += mixed.head;                                  // 16
+
+    // Reference elements: the nested subobject has to be constructed
+    // for the reference to bind at all; a zero-filled `tail` used to
+    // make the write below hit nothing.
+    int x = 1;
+    int y = 2;
+    s<int&, int&> refs(x, y);
+    refs.head = 30;
+    refs.tail.head = 40;
+    if (x != 30) return 18;
+    if (y != 40) return 19;
+    acc += 1;                                           // 17
+
+    // Non-recursive member of a different class, same ordering trap.
+    outer<int, int> o(20, 5);
+    if (o.m.a != 20) return 20;
+    if (o.m.b != 5) return 21;
+    acc += o.m.b;                                       // 22
+
+    // Control: the inner instance is used BEFORE the outer one, so
+    // its ctor body is lowered first. This shape always worked and
+    // must keep working.
+    s<int> one(9);
+    if (one.head != 9) return 22;
+    acc += one.head;                                    // 31
+
+    return acc;
+}
