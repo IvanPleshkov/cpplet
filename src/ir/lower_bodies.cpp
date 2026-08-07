@@ -66,6 +66,12 @@ void Lowerer::lower_bodies() {
             // `DtorDef` is `(NameRef, Block)` — no return-type or
             // ParamList children. Body sits at index 1.
             body_ast = fn_ast.children[1].get();
+        } else if (fn_ast.kind == NodeKind::OutOfLineDtorDef
+                   && fn_ast.children.size() >= 3) {
+            // `S::~S() { … }` — `(Qualifier, NameRef, Block)`. The
+            // job was queued by `collect_out_of_line_destructor`
+            // against the class's already-built dtor Function. #429.
+            body_ast = fn_ast.children[2].get();
         } else if (fn_ast.kind == NodeKind::CtorDef) {
             // `CtorDef` shape: `(NameRef, ParamList,
             // [MemInitList?, Block])`. Pick the Block child and
@@ -734,7 +740,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
 void Lowerer::seed_param_var_map(Function& fn, const Node& fn_ast) {
     // Dtors carry no ParamList in the AST — only `this` (synthesised
     // in IR), no user params to seed. Skip cleanly.
-    if (fn_ast.kind == NodeKind::DtorDef) return;
+    if (fn_ast.kind == NodeKind::DtorDef
+        || fn_ast.kind == NodeKind::OutOfLineDtorDef) return;
     // CtorDef shape: `(NameRef, ParamList, …)` — ParamList at
     // children[1]. FuncDef: `(ReturnType, NameRef, ParamList, …)`
     // — ParamList at children[2].

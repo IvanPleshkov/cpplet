@@ -290,6 +290,17 @@ private:
 
     void collect_one_destructor(const Node& dtor_ast, Class* owning, DeclMods mods);
 
+    // Out-of-line destructor definition — `S::~S() { … }` at namespace
+    // scope. Attaches the body to the dtor Function the in-class
+    // `~S();` declaration already produced. #429.
+    void collect_out_of_line_destructor(const Node& n);
+
+    // Resolve the class-name component of an out-of-line member
+    // declarator (`Cls` in `Cls::m` / `Cls::~Cls`) to the IR Class
+    // built in Phase A. Returns nullptr for shapes we don't handle
+    // (deeper qualifier paths, classes with no IR counterpart).
+    Class* class_for_qualifier(const Node& class_n);
+
     // =========================================================================
     // Implicit destructor synthesis. Every class needs a dtor Function
     // so scope-exit cleanup can call something — classes without a

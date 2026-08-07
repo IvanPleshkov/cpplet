@@ -499,6 +499,9 @@ void Lowerer::collect_functions(const Node& n) {
             }
             return;
         }
+        case NodeKind::OutOfLineDtorDef:
+            collect_out_of_line_destructor(n);
+            return;
         case NodeKind::Block:
             for (const auto& c : n.children) {
                 if (c) collect_functions(*c);
@@ -556,34 +559,10 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         && fn_ast.children.size() >= 4
         && fn_ast.children[3]
         && fn_ast.children[3]->kind == NodeKind::Block) {
-        // Resolve the class component to a `Class*` we already
-        // built. Accept a single bare `NameRef` (`Cls::m`) or
-        // the simple two-component `Ns::Cls::m`; deeper paths
-        // fall through.
+        // Resolve the class component to a `Class*` we already built.
         const Node* class_n = name_n.children[name_n.children.size() - 2].get();
-        const Declaration* class_decl =
-            class_n ? class_n->resolved_decl : nullptr;
-        if (!class_decl && class_n
-            && class_n->kind == NodeKind::NameRef
-            && current_scope_) {
-            LookupRequest req;
-            req.path = {class_n->text};
-            req.from_scope = current_scope_;
-            req.kind = LookupKind::Ordinary;
-            LookupResult res = lookup(st_, req);
-            if (res.found_any() && !res.is_ambiguous
-                && res.candidates.size() == 1) {
-                class_decl = res.candidates.front();
-            }
-        }
-        Class* target_class = nullptr;
-        if (class_decl && class_decl->kind == DeclKind::Type
-            && class_decl->ast_node) {
-            auto it = class_ast_to_ir_.find(NodeKey{class_decl->ast_node});
-            if (it != class_ast_to_ir_.end()) {
-                target_class = it->second;
-            }
-        }
+        Class* target_class =
+            class_n ? class_for_qualifier(*class_n) : nullptr;
         if (target_class) {
             const std::string_view method_name =
                 name_n.children.back()->text;
@@ -1115,6 +1094,66 @@ void Lowerer::collect_one_destructor(const Node& dtor_ast, Class* owning,
     }
     owning->methods.push_back(fn.get());
     module_->functions.push_back(std::move(fn));
+}
+
+Class* Lowerer::class_for_qualifier(const Node& class_n) {
+    // Accept a single bare `NameRef` (`Cls::m`) or the simple
+    // two-component `Ns::Cls::m`; deeper paths fall through.
+    const Declaration* class_decl = class_n.resolved_decl;
+    if (!class_decl && class_n.kind == NodeKind::NameRef
+        && current_scope_) {
+        LookupRequest req;
+        req.path = {class_n.text};
+        req.from_scope = current_scope_;
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st_, req);
+        if (res.found_any() && !res.is_ambiguous
+            && res.candidates.size() == 1) {
+            class_decl = res.candidates.front();
+        }
+    }
+    if (!class_decl || class_decl->kind != DeclKind::Type
+        || !class_decl->ast_node) {
+        return nullptr;
+    }
+    auto it = class_ast_to_ir_.find(NodeKey{class_decl->ast_node});
+    return it != class_ast_to_ir_.end() ? it->second : nullptr;
+}
+
+// Out-of-line destructor definition — `S::~S() { … }` at namespace
+// scope. The parser gives this its own node kind
+// (`OutOfLineDtorDef(Qualifier, NameRef, Block)`, see
+// parser/rules/out_of_line_dtor.cpp), a shape that neither
+// `collect_one_function` (which matches a `QualifiedName`
+// declarator on a FuncDef) nor `collect_one_destructor` (which
+// wants the in-class `DtorDef`) claimed — so `collect_functions`
+// fell into its `default: return` and the body was dropped on the
+// floor. The class kept the empty Block that its in-class
+// `~S();` DECLARATION seeds, and the destructor ran as a no-op.
+// Bind the Block to that already-built dtor Function the same way
+// the out-of-line ordinary-method path binds a method body. #429.
+void Lowerer::collect_out_of_line_destructor(const Node& n) {
+    if (n.children.size() < 3) return;
+    const Node* class_n = n.children[0].get();
+    const Node* body = n.children.back().get();
+    if (!class_n || !body || body->kind != NodeKind::Block) return;
+    Class* cls = class_for_qualifier(*class_n);
+    if (!cls) return;
+    // The in-class declaration produced exactly one dtor owned by
+    // this class — dtors can't be overloaded, so no signature
+    // matching is needed (unlike the ordinary out-of-line method
+    // path, which bails when several same-named methods are
+    // body-less).
+    Function* dtor = nullptr;
+    for (Function* m : cls->methods) {
+        if (!m || !m->is_destructor) continue;
+        if (m->owning_class != cls) continue;
+        dtor = m;
+        break;
+    }
+    if (!dtor) return;
+    fn_ast_to_ir_.emplace(NodeKey{&n}, dtor);
+    pending_bodies_.push_back({dtor, &n, cls});
 }
 
 // B3 Tier 2c — for each `__cpplet_coro_*` compiler-builtin

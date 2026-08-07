@@ -1,0 +1,57 @@
+// #429 regression — an out-of-line destructor definition
+// (`S::~S() { ... }` at namespace scope) compiled to an EMPTY body,
+// so the user code in the destructor never ran.
+//
+// Root cause: the parser gives the out-of-line form its own node
+// kind, `OutOfLineDtorDef(Qualifier, NameRef, Block)` (see
+// parser/rules/out_of_line_dtor.cpp) — not the in-class `DtorDef`
+// and not a `FuncDef` with a `QualifiedName` declarator. Neither
+// `collect_one_destructor` nor `collect_one_function` matched that
+// shape, so `collect_functions` fell into its `default: return` and
+// the Block was never queued in `pending_bodies_`. The class kept
+// the empty Block that `collect_one_destructor` seeds for a
+// body-less in-class `~S();` DECLARATION, and destruction was a
+// silent no-op.
+//
+// Fix: `collect_out_of_line_destructor` resolves the qualifier to
+// the IR Class and schedules the Block against that class's
+// already-built dtor Function; `lower_bodies` learns the
+// three-child OutOfLineDtorDef shape.
+//
+// Known adjacent gap (NOT fixed here, and not specific to dtors):
+// scope_builder doesn't parent an out-of-line definition's body on
+// the class scope, so unqualified MEMBER names inside `S::~S()` —
+// exactly like inside an out-of-line `int S::get()` — still fail to
+// resolve. This test therefore observes destruction through a
+// global.
+
+int trace = 0;
+
+struct S { ~S(); };
+S::~S() { trace = trace * 10 + 1; }
+
+struct Inner { ~Inner(); };
+Inner::~Inner() { trace = trace * 10 + 2; }
+
+struct Outer { Inner i; ~Outer(); };
+Outer::~Outer() { trace = trace * 10 + 3; }
+
+int main() {
+    // The out-of-line body runs at all.
+    { S s; }
+    if (trace != 1) return 1;
+
+    // Two objects — reverse declaration order, both bodies run.
+    trace = 0;
+    { S a; S b; }
+    if (trace != 11) return 2;
+
+    // `append_member_destruction_to_dtors` still appends the
+    // member-subobject destruction AFTER the now-non-empty
+    // out-of-line body: ~Outer's own statements, then ~Inner.
+    trace = 0;
+    { Outer o; }
+    if (trace != 32) return 3;
+
+    return 0;
+}
