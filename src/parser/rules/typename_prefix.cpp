@@ -67,9 +67,8 @@ public:
         // `struct alloc_pointer<A, void_t<typename A::pointer>>`,
         // which surfaces previously-inactive SFINAE specs that the
         // picker can't yet reject for ill-formed substitutions.
-        const bool in_unfolded_targs = [&] {
+        const long outer_lt = [&]() -> long {
             int depth = 0;
-            long outer_lt = -1;
             for (long k = static_cast<long>(i) - 1; k >= 0; --k) {
                 const Node* prev = peek(p, static_cast<std::size_t>(k));
                 if (!prev) continue;
@@ -80,25 +79,26 @@ public:
                         long j = k - 1;
                         while (j >= 0
                                 && !peek(p, static_cast<std::size_t>(j))) --j;
-                        if (j < 0) return false;
+                        if (j < 0) return -1;
                         const Node* head =
                             peek(p, static_cast<std::size_t>(j));
                         if (!head
                             || (head->kind != NodeKind::NameRef
                                 && head->kind != NodeKind::QualifiedName)) {
-                            return false;
+                            return -1;
                         }
-                        outer_lt = k;
-                        break;
+                        return k;
                     }
                     --depth;
                 } else if (is_punct(prev, PunctuatorId::Semicolon)
                             || is_punct(prev, PunctuatorId::LeftBrace)
                             || is_punct(prev, PunctuatorId::RightBrace)) {
-                    return false;
+                    return -1;
                 }
             }
-            if (outer_lt < 0) return false;
+            return -1;
+        }();
+        const bool in_unfolded_targs = outer_lt >= 0 && [&] {
             // Continue walking back from outer_lt-1 looking for an
             // `=` (template-parameter default-arg separator) before
             // any class/struct/union keyword, `;`, `{`, `}`, or `>`
@@ -128,12 +128,28 @@ public:
             }
             return false;
         }();
+        // Same shape but in STATEMENT position — an unfolded
+        // template-arg-list inside a function-body `Block`:
+        //   `return Box<typename decay_<A>::type>::n;`
+        //   `Box<typename decay_<A>::type> b;`
+        // The `=` guard above exists to keep the rule out of class
+        // partial-specialisation arg-lists (`struct alloc_pointer<A,
+        // void_t<typename A::pointer>>`), and a partial spec can never
+        // appear inside a function body — so within a Block it is
+        // enough that an enclosing `<` with a name head was found.
+        // Requires-expression bodies are also Block-shaped, but their
+        // type-requirement `typename T::nested;` has no enclosing
+        // `<`, so `outer_lt` stays -1 there and the requirement
+        // survives intact.
+        const bool in_block_targs =
+            outer_lt >= 0 && p.kind == NodeKind::Block;
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && p.kind != NodeKind::ArgList
             && p.kind != NodeKind::TemplateArgList
             && !in_block_var_decl
-            && !in_unfolded_targs) {
+            && !in_unfolded_targs
+            && !in_block_targs) {
             return {};
         }
         if (i > 0 && !in_block_var_decl) {
