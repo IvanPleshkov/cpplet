@@ -20,16 +20,6 @@ namespace {
 // everything else (literals, BinaryOp, function-call results in
 // fold context, etc.) is a prvalue. Used to feed forwarding-ref
 // deduction the right value category for [temp.deduct.call]/3.
-
-// True for `T&`, false for `T&&` and for anything that isn't a
-// reference at all. The parser records which spelling produced the
-// `ReferenceType` in `punct_id` (`LogicalAnd` for the `&&` digraph),
-// the same marker overload.cpp:589 reads.
-bool is_lvalue_reference_type(const Node* t) {
-    return t && t->kind == NodeKind::ReferenceType
-        && t->punct_id != PunctuatorId::LogicalAnd;
-}
-
 bool is_lvalue_arg(const Node& e) {
     switch (e.kind) {
         case NodeKind::NameRef:
@@ -38,28 +28,6 @@ bool is_lvalue_arg(const Node& e) {
         case NodeKind::ThisExpr:
         case NodeKind::MemberAccess:
             return true;
-        case NodeKind::CallExpr: {
-            // A call is an lvalue exactly when the picked function
-            // returns `T&` ([basic.lval]/1). `infer_type` keeps the
-            // `ReferenceType` wrapper on the arg type, but the
-            // forwarding-ref branch of `deduce_pattern` peels it and
-            // reads the value category from here — without this case
-            // `f(g())` on `int& g()` deduced `T = int` instead of
-            // `T = int&`.
-            if (!e.resolved_decl || !e.resolved_decl->ast_node) return false;
-            const Node& fn = *e.resolved_decl->ast_node;
-            if (fn.kind != NodeKind::FuncDef
-                && fn.kind != NodeKind::FuncDecl) return false;
-            if (fn.children.empty()) return false;
-            return is_lvalue_reference_type(fn.children[0].get());
-        }
-        case NodeKind::NamedCast:
-        case NodeKind::CastExpr:
-            // `static_cast<T&>(x)` is an lvalue; `static_cast<T&&>(x)`
-            // is an xvalue and `static_cast<T>(x)` a prvalue. The
-            // cast's target type is children[0].
-            return !e.children.empty()
-                && is_lvalue_reference_type(e.children[0].get());
         case NodeKind::UnaryOp:
             if (e.punct_id == PunctuatorId::Star) return true;
             if (e.punct_id == PunctuatorId::PlusPlus
