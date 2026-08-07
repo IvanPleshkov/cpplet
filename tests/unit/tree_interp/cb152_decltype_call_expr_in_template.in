@@ -1,0 +1,59 @@
+// CB-152 (#142) — `decltype(call-expr)` computed from inside a
+// template body. The canonical `invoke_result` shape
+//
+//     using type = decltype(declval<Fn>()(declval<Args>()...));
+//
+// used to report "call target unresolved": the call expression is
+// only resolvable after Fn/Args are substituted, so the decltype had
+// to survive substitution and then re-resolve the callee. This test
+// pins the whole family — the member `::type`, the alias template
+// that peels it, and the alias used as a *return type* of another
+// template (which forces the decltype to fold before the enclosing
+// function's signature is complete).
+
+template<class T> T declval();
+
+template<class Fn, class... Args>
+struct invoke_result {
+    using type = decltype(declval<Fn>()(declval<Args>()...));
+};
+
+template<class Fn, class... Args>
+using invoke_result_t = typename invoke_result<Fn, Args...>::type;
+
+struct Fd {
+    double operator()(int, char) { return 1.5; }
+};
+
+struct Fi {
+    int operator()() { return 41; }
+};
+
+int free_fn(int a) { return a * 2; }
+
+// The decltype-derived alias in return-type position.
+template<class Fn, class... A>
+invoke_result_t<Fn, A...> call(Fn f, A... a) { return f(a...); }
+
+int main() {
+    // (1) member ::type, zero-arg pack.
+    invoke_result<Fi>::type i = 7;
+    if (i != 7) return 1;
+
+    // (2) alias template, two-arg pack, non-int result type — a plain
+    // `int` slot would truncate 2.5 and mask the failure.
+    invoke_result_t<Fd, int, char> d = 2.5;
+    if (d != 2.5) return 2;
+
+    // (3) decltype alias as a return type, deduced pack.
+    Fd fd;
+    if (call(fd, 1, 'a') != 1.5) return 3;
+
+    Fi fi;
+    if (call(fi) != 41) return 4;
+
+    // (4) same, with a function pointer rather than a class callable.
+    if (call(&free_fn, 21) != 42) return 5;
+
+    return 0;
+}
