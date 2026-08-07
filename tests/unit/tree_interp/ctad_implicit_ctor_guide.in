@@ -12,9 +12,10 @@
 // explicit guides (fix 92).
 //
 // Runs AFTER explicit guides (fix 92) so user-written guides take
-// precedence. Templated ctors and ctors with default args are
-// deferred — the deduction helper here doesn't bind into packs and
-// doesn't fill in default-arg slots when the call arity is short.
+// precedence, and after the copy deduction candidate, which outranks
+// both (#373 — see ctad_copy_deduction). Templated ctors have their
+// own coverage (ctad_templated_ctor); a call that omits trailing
+// defaulted ctor params deduces from the args it does supply (#373).
 
 template<class T, class U>
 struct Pair {

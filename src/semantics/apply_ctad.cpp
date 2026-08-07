@@ -584,7 +584,11 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                 }
             }
             // Arity rules:
-            //   - No pack: ctor_params.size() must equal arg_count.
+            //   - No pack: arg_count must land between the required
+            //     (no-default) param count and the total param count
+            //     — a trailing `int t = 9` may be omitted at the call
+            //     site, and the omitted params simply take part in no
+            //     deduction (#373).
             //   - With pack: non-pack params take 1 arg each; pack
             //     absorbs whatever's left (0 or more). The leading
             //     non-pack count is `pack_idx`, trailing
@@ -593,7 +597,8 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
             //     after a pack — bail out there.
             const bool has_pack = pack_idx >= 0;
             if (!has_pack) {
-                if (ctor_params.size() != arg_count) continue;
+                if (arg_count > ctor_params.size()) continue;
+                if (arg_count < required_param_count) continue;
             } else {
                 if (static_cast<std::size_t>(pack_idx) + 1
                     != ctor_params.size()) continue;
@@ -608,7 +613,7 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
             for (std::size_t i = 0;
                  i < (has_pack
                         ? static_cast<std::size_t>(pack_idx)
-                        : ctor_params.size()); ++i) {
+                        : arg_count); ++i) {
                 const Node* pd = ctor_params[i];
                 if (!pd || pd->children.empty()) { ok = false; break; }
                 const Node& param_type = *pd->children[0];
@@ -757,6 +762,91 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
         return tid;
     }
     return nullptr;
+}
+
+// Copy deduction candidate per [over.match.class.deduct]/1.9: on top
+// of the ctor-derived guides the standard synthesises
+// `Cls(Cls<class_params…>) -> Cls<class_params…>`, and it beats every
+// other candidate on the [over.match.best]/2.10 tie-break. So a
+// single initialiser that already IS a specialisation of the class
+// template copies its own type rather than nesting: `Box c(b);` with
+// `b : Box<int>` is `Box<int>`, not `Box<Box<int>>` via the `Box(T)`
+// ctor. The rule holds for brace-init too — `vector v{v1}` is
+// `vector<int>`, NOT `vector<vector<int>>` through the
+// `initializer_list` ctor (#373).
+NodePtr try_copy_deduction_candidate(SymbolTable& st, const Scope* scope,
+                                       const Declaration& primary,
+                                       const Node& args_holder) {
+    const Node* only_arg = nullptr;
+    for (const auto& c : args_holder.children) {
+        if (!c) continue;
+        if (only_arg) return nullptr;  // more than one initialiser
+        only_arg = c.get();
+    }
+    if (!only_arg) return nullptr;
+    NodePtr arg_type = infer_type(*only_arg, st, scope);
+    if (!arg_type) return nullptr;
+    // `const Box<int>&` still names the same specialisation — the
+    // candidate takes its parameter by value, so peel top-level cv /
+    // reference wrappers before matching.
+    const Node* probe = arg_type.get();
+    while (probe
+            && (probe->kind == NodeKind::QualifiedType
+                 || probe->kind == NodeKind::ReferenceType)
+            && !probe->children.empty()) {
+        probe = probe->children[0].get();
+    }
+    if (!probe) return nullptr;
+    const Node* tid = nullptr;
+    if (probe->kind == NodeKind::TemplateId) {
+        tid = probe;
+    } else if (probe->kind == NodeKind::QualifiedName
+                && !probe->children.empty()
+                && probe->children.back()
+                && probe->children.back()->kind == NodeKind::TemplateId) {
+        tid = probe->children.back().get();
+    }
+    if (!tid || tid->children.size() < 2) return nullptr;
+    if (!tid->children[0] || !tid->children[1]) return nullptr;
+    if (tid->children[1]->kind != NodeKind::TemplateArgList) return nullptr;
+    if (tid->children[1]->children.empty()) return nullptr;
+
+    // Same class template? `infer_type` frequently hands back a
+    // freshly synthesised type node whose head carries no
+    // `resolved_decl`, so fall back to the template's name when the
+    // head doesn't resolve at all (a head that resolves to a
+    // DIFFERENT primary is a real mismatch and bails).
+    const Node& head = *tid->children[0];
+    const Declaration* arg_primary = resolved_class_template_primary(head);
+    if (arg_primary != &primary) {
+        if (arg_primary) return nullptr;
+        std::string_view head_name;
+        if (head.kind == NodeKind::NameRef) {
+            head_name = head.text;
+        } else if (head.kind == NodeKind::QualifiedName
+                    && !head.children.empty()
+                    && head.children.back()
+                    && head.children.back()->kind == NodeKind::NameRef) {
+            head_name = head.children.back()->text;
+        }
+        if (head_name.empty() || head_name != primary.name) return nullptr;
+    }
+    // A dependent argument list (inside an uninstantiated template
+    // body) isn't a deduction we can commit to here.
+    for (const auto& a : tid->children[1]->children) {
+        if (a && a->is_dependent) return nullptr;
+    }
+
+    auto new_head = std::make_unique<Node>();
+    new_head->kind = NodeKind::NameRef;
+    new_head->text = primary.name;
+    new_head->resolved_decl = const_cast<Declaration*>(&primary);
+
+    auto result = std::make_unique<Node>();
+    result->kind = NodeKind::TemplateId;
+    result->children.push_back(std::move(new_head));
+    result->children.push_back(deep_copy(*tid->children[1]));
+    return result;
 }
 
 // Aggregate-deduction candidate per [over.match.class.deduct]/1.8.
@@ -930,6 +1020,15 @@ void apply_one(SymbolTable& st, Node& var_decl, const Scope* scope) {
             head->resolved_decl = const_cast<Declaration*>(d);
         }
     };
+
+    // 0) The copy deduction candidate outranks every guide below
+    //    ([over.match.best]/2.10), so try it first.
+    if (NodePtr deduced = try_copy_deduction_candidate(st, scope, *d,
+                                                          *args_holder)) {
+        rebind_head(deduced);
+        var_decl.children[0] = std::move(deduced);
+        return;
+    }
 
     // 1) Try explicit deduction guides.
     for (const Node* guide : d->deduction_guides) {

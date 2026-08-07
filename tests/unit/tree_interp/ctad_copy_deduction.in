@@ -1,0 +1,78 @@
+// Copy deduction candidate + defaulted ctor params in CTAD (#373).
+//
+// [over.match.class.deduct]/1.9 adds `Cls(Cls<Args…>) -> Cls<Args…>`
+// to the candidate set, and /2.10 makes it beat every other candidate
+// on a tie. So a single initialiser that already IS a specialisation
+// of the class template copies its own type instead of nesting one
+// more level through the `Cls(T)` ctor — both for paren- and for
+// brace-init (`vector v{v1}` is `vector<int>`, not
+// `vector<vector<int>>` via the initializer_list ctor).
+//
+// The ctor-derived guides also have to accept a call that omits
+// trailing defaulted ctor params: `Box(T x, int t = 9)` deduces
+// `Box<int>` from `Box b(5)`.
+
+template<class T>
+struct Box {
+    T v;
+    int tag;
+    Box(T x, int t = 9) : v(x), tag(t) {}
+};
+
+template<class T>
+struct Wrap {
+    T v;
+    Wrap(T x) : v(x) {}
+};
+
+template<class T>
+struct Two {
+    T a;
+    T b;
+    Two(T x) : a(x), b(x) {}
+    Two(T x, T y) : a(x), b(y) {}
+};
+
+int main() {
+    // Trailing defaulted ctor param may be omitted; T still binds
+    // from the first arg.
+    Box b1(5);
+    if (b1.v != 5) return 1;
+    if (b1.tag != 9) return 2;
+
+    // …and supplied.
+    Box b2(6, 3);
+    if (b2.v != 6) return 3;
+    if (b2.tag != 3) return 4;
+
+    // Copy deduction candidate: `Wrap<int>`, not `Wrap<Wrap<int>>`.
+    Wrap w1(7);
+    Wrap w2(w1);
+    if (w2.v != 7) return 5;
+
+    // Same through brace-init.
+    Wrap w3{w1};
+    if (w3.v != 7) return 6;
+
+    // A const lvalue of the same specialisation copies too.
+    const Wrap<int>& r = w1;
+    Wrap w4(r);
+    if (w4.v != 7) return 7;
+
+    // Nesting is still reachable explicitly.
+    Wrap<Wrap<int>> w5(w1);
+    if (w5.v.v != 7) return 8;
+
+    // A different specialisation is copied as itself, not re-wrapped.
+    Wrap<char> c1('a');
+    Wrap c2(c1);
+    if (c2.v != 'a') return 9;
+
+    // Multiple args keep going through the ctor-derived guides.
+    Two t1(1, 2);
+    if (t1.a != 1 || t1.b != 2) return 10;
+    Two t2(1);
+    if (t2.a != 1 || t2.b != 1) return 11;
+
+    return 0;
+}
