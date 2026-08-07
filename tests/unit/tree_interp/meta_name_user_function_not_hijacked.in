@@ -1,0 +1,29 @@
+// A user function that happens to share a `std::meta` metafunction's
+// spelling must keep its own body. `try_fold_intrinsic_call`'s
+// bare-name matcher recognised the metafunctions by string allow-list
+// alone, so an unqualified `reflect_constant(41)` folded to the
+// literal `41` and the user's function never ran (#402 / #453).
+//
+// The genuine `std::meta::` spelling still folds — the tail of main()
+// pins that the guard didn't disable reflection.
+
+#include "meta"
+
+int reflect_constant(int x) { return x + 1; }
+int extract(int x) { return x + 2; }
+int identifier_of(int x) { return x + 3; }
+int is_const(int x) { return x + 4; }
+
+struct Widget { int a; };
+
+int main() {
+    if (reflect_constant(41) != 42) return 1;
+    if (extract(40) != 42) return 2;
+    if (identifier_of(39) != 42) return 3;
+    if (is_const(38) != 42) return 4;
+    // Real metafunctions, reached through their qualified name, keep
+    // folding at compile time.
+    if (!std::meta::is_type(^^Widget)) return 5;
+    if (std::meta::is_variable(^^Widget)) return 6;
+    return 0;
+}

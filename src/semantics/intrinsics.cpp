@@ -35,6 +35,35 @@ NodePtr make_bool_lit(bool value, const Node& src) {
     return n;
 }
 
+// Name of the namespace a `ScopeKind::Namespace` scope stands for.
+// Scopes carry no name of their own — the spelling lives on the
+// `NamespaceDecl` they were built from (scope_builder binds it as
+// `ast_node`). Empty for anything that isn't a named namespace scope
+// (anonymous namespaces included).
+std::string_view namespace_scope_name(const Scope& s) {
+    if (s.kind != ScopeKind::Namespace || !s.ast_node) return {};
+    const Node& nd = *s.ast_node;
+    if (nd.kind != NodeKind::NamespaceDecl || nd.children.empty()) return {};
+    const Node& nm = *nd.children[0];
+    if (nm.kind != NodeKind::NameRef) return {};
+    return nm.text;
+}
+
+// True when `d` was declared inside `namespace std { namespace meta
+// { … } }` — i.e. it really is one of the reflection metafunctions
+// the folder is allowed to replace, and not a same-named user
+// declaration.
+bool declared_in_std_meta(const Declaration& d) {
+    for (const Scope* s = d.owning_scope; s; s = s->parent) {
+        if (namespace_scope_name(*s) != "meta") continue;
+        for (const Scope* p = s->parent; p; p = p->parent) {
+            if (namespace_scope_name(*p) == "std") return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 // Peel through reference / pointer / qualified / array wrappers and
 // return the underlying "leaf" type node. Used by every type-predicate
 // intrinsic that's wrapper-transparent (most aren't — `is_class<T*>`
@@ -811,6 +840,16 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     auto match_std_meta = [&](const Node& cn) -> std::string_view {
         if (cn.kind == NodeKind::NameRef) {
             const std::string_view name = cn.text;
+            // The bare-name shape is inherently ambiguous, so when the
+            // callee actually resolved, honour that resolution: a user
+            // function that merely shares a metafunction's spelling
+            // must keep its own body (#402). Only a null
+            // `resolved_decl` (dependent context, or a name the
+            // resolver never reached) falls back to the allow-list
+            // alone.
+            if (cn.resolved_decl && !declared_in_std_meta(*cn.resolved_decl)) {
+                return {};
+            }
             // Allow-list. Keeps the matcher tight — random user
             // functions named `extract` etc. don't accidentally
             // fold. The list mirrors the metafunctions cpplet
