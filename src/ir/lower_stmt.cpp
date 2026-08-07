@@ -353,14 +353,30 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     for_node->children.push_back(lower_for_init(*n.children[0]));
     const Node& cond_ast = *n.children[1];
     const Node* cond_expr = &cond_ast;
-    if (cond_ast.kind == NodeKind::ExprStmt && !cond_ast.children.empty()) {
-        cond_expr = cond_ast.children[0].get();
+    if (cond_ast.kind == NodeKind::ExprStmt) {
+        cond_expr = cond_ast.children.empty() ? nullptr
+                                              : cond_ast.children[0].get();
+    } else if (cond_ast.kind == NodeKind::EmptyStmt) {
+        cond_expr = nullptr;
     }
-    // `for (; opt; …)` needs the same contextual conversion as
-    // `if` / `while` (#430); a missing condition lowers to a
-    // non-class node and passes through untouched.
-    for_node->children.push_back(
-        contextual_to_bool(to_rvalue(lower_expr(*cond_expr)), *cond_expr));
+    if (cond_expr) {
+        // `for (; opt; …)` needs the same contextual conversion as
+        // `if` / `while` (#430); a missing condition lowers to a
+        // non-class node and passes through untouched.
+        for_node->children.push_back(
+            contextual_to_bool(to_rvalue(lower_expr(*cond_expr)), *cond_expr));
+    } else {
+        // Omitted condition (`for (init; ; iter)`, `for (;;)`) —
+        // [stmt.for]/1 makes the implied test always `true`. The slot
+        // holds an `EmptyStmt`, which `lower_expr` turns into a
+        // Placeholder that aborts the interpreter; the interpreter's
+        // `loop_cond` unconditionally evaluates `children[1]`, so the
+        // slot has to carry a real node. Emit the literal (CB-232).
+        auto always = make_node(IrKind::BoolConst, cond_ast);
+        always->bool_value = true;
+        always->type = module_->types.bool_t();
+        for_node->children.push_back(std::move(always));
+    }
     // Iter slot: a comma-separated post-iter
     // (`for (; cond; ++i, ++j)`) parses as `CommaExpr(++i, ++j)`.
     // The standard semantics is "evaluate each for-side-effect,
@@ -369,7 +385,15 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     // wrapping in `to_rvalue` (which the Block kind doesn't
     // satisfy).
     const Node& iter_ast = *n.children[2];
-    if (iter_ast.kind == NodeKind::CommaExpr) {
+    if (iter_ast.kind == NodeKind::EmptyStmt
+        || (iter_ast.kind == NodeKind::ExprStmt
+            && iter_ast.children.empty())) {
+        // Omitted iteration-expression (`for (init; cond; )`) — same
+        // Placeholder trap as the condition above. `KForStep` runs a
+        // Block-kinded step slot as a statement, so an empty Block is
+        // the no-op form it already understands (CB-232).
+        for_node->children.push_back(make_node(IrKind::Block, iter_ast));
+    } else if (iter_ast.kind == NodeKind::CommaExpr) {
         auto iter_block = make_node(IrKind::Block, iter_ast);
         for (const auto& e : iter_ast.children) {
             if (!e) continue;

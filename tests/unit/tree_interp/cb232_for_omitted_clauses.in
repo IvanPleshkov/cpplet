@@ -1,0 +1,43 @@
+// CB-232 (#221): an omitted for-condition or for-iteration-expression
+// used to lower to a Placeholder, aborting the interpreter. A missing
+// condition is `true` per [stmt.for]/1; a missing iteration-expression
+// is a no-op.
+
+int main() {
+    // Omitted iteration-expression — the canonical reverse walk.
+    int count = 0;
+    for (int i = 5; i-- > 0; ) ++count;
+    if (count != 5) return 1;
+
+    // Omitted condition, real iteration-expression.
+    int sum = 0;
+    for (int i = 0; ; i = i + 1) {
+        if (i >= 4) break;
+        sum = sum + i;
+    }
+    if (sum != 6) return 2;
+
+    // All three clauses omitted.
+    int n = 0;
+    for (;;) {
+        n = n + 1;
+        if (n > 2) break;
+    }
+    if (n != 3) return 3;
+
+    // `continue` still reaches the (empty) step slot and re-tests.
+    int seen = 0;
+    for (int i = 0; i < 5; ) {
+        i = i + 1;
+        if (i == 2) continue;
+        seen = seen + i;
+    }
+    if (seen != 13) return 4;
+
+    // Unaffected: a comma-separated iteration-expression.
+    int pairs = 0;
+    for (int i = 0, j = 10; i < j; i = i + 1, j = j - 1) pairs = pairs + 1;
+    if (pairs != 5) return 5;
+
+    return 0;
+}
