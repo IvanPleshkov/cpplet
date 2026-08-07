@@ -1,0 +1,83 @@
+// #246 — `++`/`--` must store back truncated to the operand's own width.
+// inc_dec used to write `prev + delta` into the slot with no narrowing, so
+// an `unsigned char` at 255 held 256 instead of wrapping to 0. Both the
+// stored value and the pre-form's result value are affected.
+
+struct Counter {
+    unsigned char v;
+};
+
+unsigned char bump(unsigned char& r) { return r++; }
+
+int main() {
+    // 1: unsigned 8-bit wraps at the top, both stored and returned.
+    unsigned char c = 255;
+    if (++c != 0) return 1;
+    if (c != 0) return 2;
+
+    // 3: and at the bottom, going down.
+    unsigned char d = 0;
+    if (--d != 255) return 3;
+    if (d != 255) return 4;
+
+    // 5: post-form yields the old value but stores the wrapped one.
+    unsigned char e = 255;
+    if (e++ != 255) return 5;
+    if (e != 0) return 6;
+
+    // 7: unsigned short, 16-bit.
+    unsigned short s = 65535;
+    ++s;
+    if (s != 0) return 7;
+    --s;
+    if (s != 65535) return 8;
+
+    // 9: signed narrow types wrap modularly too (C++20 two's complement).
+    signed char t = 127;
+    ++t;
+    if (t != -128) return 9;
+    --t;
+    if (t != 127) return 10;
+
+    short h = 32767;
+    h++;
+    if (h != -32768) return 11;
+
+    // 12: unsigned 32-bit.
+    unsigned int u = 4294967295u;
+    ++u;
+    if (u != 0u) return 12;
+    --u;
+    if (u != 4294967295u) return 13;
+
+    // 14: 64-bit is not truncated.
+    long long big = 10000000000LL;
+    ++big;
+    if (big != 10000000001LL) return 14;
+
+    // 15: through a reference parameter.
+    unsigned char r = 255;
+    if (bump(r) != 255) return 15;
+    if (r != 0) return 16;
+
+    // 17: member and array element slots take the same path.
+    Counter k;
+    k.v = 255;
+    ++k.v;
+    if (k.v != 0) return 17;
+
+    unsigned char arr[2];
+    arr[0] = 255;
+    arr[1] = 1;
+    arr[0]++;
+    if (arr[0] != 0) return 18;
+    if (arr[1] != 1) return 19;
+
+    // 20: ordinary in-range stepping is untouched.
+    unsigned char n = 5;
+    if (n++ != 5) return 20;
+    if (++n != 7) return 21;
+    if (--n != 6) return 22;
+
+    return 0;
+}
