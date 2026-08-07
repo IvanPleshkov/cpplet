@@ -144,8 +144,21 @@ public:
         // Dangling comma (`Foo<int,>` or `Foo<,>`) — reject.
         if (expect_arg && !args.empty()) return {};
         // Empty-args (`Foo<>`) is legal only against a variadic
-        // primary template; we accept it when the trailing context
-        // is unambiguous so the rule fires deterministically.
+        // primary template, and it is unambiguous *on its own*: `a < > b`
+        // has no comparison reading, because `<` and `>` are both binary
+        // operators and there is no operand between them for the inner
+        // `<` to take. (The arg loop above returns on a leading comma, so
+        // reaching here with no args means nothing at all sat between the
+        // angle brackets — not that every arg was tombstoned.)
+        //
+        // Without this the empty form only folded when some *other*
+        // signal happened to fire: `S<>::v` rode the `::` trailing case,
+        // but `f<>()` — a NameRef head with a ParenGroup after `>`, which
+        // only counts as unambiguous for QualifiedName heads — fell
+        // through the gate below and never folded at all, leaving `f`,
+        // `<`, `>` and the ParenGroup as loose sibling tokens that
+        // Placeholder in the lowerer. #143.
+        const bool empty_args = args.empty();
 
         const bool multiple_args = args.size() >= 2;
 
@@ -364,7 +377,7 @@ public:
             }
         }
 
-        if (!has_unambig_type && !multiple_args
+        if (!has_unambig_type && !multiple_args && !empty_args
             && !unambig_trailing && !unambig_leading) {
             return {};
         }

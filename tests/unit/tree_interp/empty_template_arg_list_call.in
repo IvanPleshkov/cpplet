@@ -1,0 +1,42 @@
+// An EMPTY explicit template-argument list on a *function* call —
+// `f<>(args)` — used not to parse at all. `template-id-typed`'s gate
+// demands one unambiguous signal (unambig type arg / 2+ args /
+// unambiguous trailing or leading context) before it will claim the
+// `<`, and an empty list supplies none of them: the ParenGroup after
+// `>` only counts as unambiguous for a QualifiedName head, not a bare
+// NameRef. So `f`, `<`, `>` and the ParenGroup survived as loose
+// sibling tokens and Placeholdered in the lowerer.
+//
+// An empty list is in fact unambiguous on its own — `a < > b` has no
+// comparison reading, since `<` and `>` are both binary operators and
+// there is no operand between them.
+//
+// The class-template spelling `holder<>` already worked (it rides the
+// `::` trailing case), which is why #143's `conjunction<>` repro
+// passed while its function-template spelling `all_of<>()` did not.
+// Both are asserted here so neither direction regresses.
+//
+// NOTE: every fold template below is instantiated exactly ONCE, and
+// none is `constexpr`. Two instantiations of the same variadic fold
+// function template, and `constexpr` on a binary fold with an init
+// operand, are separate pre-existing defects (see #143 discussion) —
+// tripping them here would mask what this test is for.
+
+struct T1 { static constexpr bool value = true; static constexpr int n = 5; };
+
+template<class... T> int  tag()              { return 7; }
+template<class... T> bool all_true()         { return (T::value && ...); }
+template<class... T> bool any_true()         { return (T::value || ...); }
+template<class... T> int  sum_from(int init) { return (init + ... + T::n); }
+template<class... T> struct holder { static constexpr int count = sizeof...(T); };
+
+int main() {
+    if (tag<>() != 7)           return 1;  // empty list, no pack use
+    if (tag<T1>() != 7)         return 2;  // non-empty control
+    if (!all_true<>())          return 3;  // empty `&&` fold -> true
+    if (any_true<>())           return 4;  // empty `||` fold -> false
+    if (sum_from<>(9) != 9)     return 5;  // empty binary fold -> init
+    if (holder<>::count != 0)   return 6;  // class-template empty list
+    if (holder<T1>::count != 1) return 7;
+    return 0;
+}
