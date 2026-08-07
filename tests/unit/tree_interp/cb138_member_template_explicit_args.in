@@ -1,0 +1,57 @@
+// CB-138 (#128) — explicit template arguments on a MEMBER function
+// template call.
+//
+// `explicit_template_args_callee.in` covers the free-function form
+// (`identity<int>(x)`, `n::select<0>(a, b)`); this file pins the
+// member form, which reaches the picker through a different path
+// (`resolve_member_call` rather than `resolve_callee`). The reported
+// symptom was "unsupported statement kind" at the call site for
+// `obj.fn<I>(args)` and for the `obj.template fn<I>(args)`
+// disambiguation spelling alike.
+//
+// Coverage:
+//   * non-deducible leading NTTP with a deduced trailing param
+//     (`x.emplace<5>(7)`) — the `std::variant::emplace<I>` shape,
+//   * the explicit `.template` disambiguator on the same call,
+//   * explicit TYPE argument on a member template (`x.make<int>(9)`),
+//   * a member template whose only parameter is an NTTP, so nothing
+//     is deducible from the argument list (`x.only_nttp<21>()`),
+//     on both a non-const and a const receiver,
+//   * the `->` receiver spelling for both forms,
+//   * the same calls on a CLASS-TEMPLATE receiver (`Y<int>`), where
+//     member lookup runs against the registered instance scope.
+
+struct X {
+    int base = 100;
+    template<int I, class T> int emplace(T v) { return I + v; }
+    template<class T> T make(T v) { return v; }
+    template<int I> int only_nttp() const { return I * 2; }
+};
+
+template<class B>
+struct Y {
+    B b;
+    template<int I, class T> int emplace(T v) { return I + v + (int)b; }
+};
+
+int main() {
+    X x;
+    if (x.emplace<5>(7) != 12) return 1;
+    if (x.template emplace<5>(7) != 12) return 2;
+    if (x.make<int>(9) != 9) return 3;
+    if (x.only_nttp<21>() != 42) return 4;
+
+    X* p = &x;
+    if (p->emplace<3>(4) != 7) return 5;
+    if (p->template emplace<3>(4) != 7) return 6;
+
+    const X cx;
+    if (cx.only_nttp<3>() != 6) return 7;
+
+    Y<int> y;
+    y.b = 10;
+    if (y.emplace<1>(2) != 13) return 8;
+    if (y.template emplace<1>(2) != 13) return 9;
+
+    return 0;
+}
