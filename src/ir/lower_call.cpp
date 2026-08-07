@@ -24,6 +24,33 @@
 namespace ir {
 namespace detail {
 
+namespace {
+
+// True when evaluating `n` cannot have an observable effect, so the
+// node can simply be dropped instead of being evaluated for its side
+// effects. Deliberately conservative: anything not on this short list
+// (calls, assignments, inc/dec, ternaries, …) is assumed impure.
+bool is_pure_lvalue_ref(const IrNode& n) {
+    switch (n.kind) {
+        case IrKind::VarRef:
+        case IrKind::GlobalRef:
+            return true;
+        case IrKind::FieldAccess:
+        case IrKind::LValueToRValue:
+        case IrKind::Convert:
+            return !n.children.empty() && n.children[0]
+                   && is_pure_lvalue_ref(*n.children[0]);
+        case IrKind::UnaryOp:
+            return (n.un_op == UnOp::Deref || n.un_op == UnOp::AddrOf)
+                   && !n.children.empty() && n.children[0]
+                   && is_pure_lvalue_ref(*n.children[0]);
+        default:
+            return false;
+    }
+}
+
+}  // namespace
+
 IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     if (n.children.empty()) return placeholder(n, "new missing type");
     // Placement-new: `::new ((void*)p) T(args)` — parser flagged
@@ -1507,7 +1534,15 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // field. Required for any std-lib class with a
             // method-calls-method internal split (vector's
             // `push_back` → `_grow_storage` is the trigger).
+            // A STATIC member of the enclosing class takes no
+            // receiver: `add(2, 3)` inside `S::call()` must lower
+            // to `Call(S::add, 2, 3)`, not `Call(S::add, this, 2,
+            // 3)`. `collect_one_function` skips the implicit-`this`
+            // param synthesis for statics, so prepending a receiver
+            // here shifts every source param by one slot (#219 /
+            // CB-230).
             if (this_var_ && current_class_
+                && !target->is_static
                 && target->owning_class == current_class_) {
                 // Re-pick when the resolved target has a const
                 // sibling and our enclosing method is const —
@@ -2337,6 +2372,30 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 }
             }
             return placeholder(n, "method not found");
+        }
+
+        // A `static` member reached through an object expression
+        // (`s.add(1, 2)` / `p->add(1, 2)`) takes NO receiver:
+        // `collect_one_function` synthesises no implicit `this`
+        // param for statics, so handing one over shifts every
+        // source argument by one slot (#219 / CB-230). The object
+        // expression is still evaluated — the standard requires its
+        // side effects — and its value discarded, unless it is a
+        // plain lvalue read with nothing to evaluate.
+        if (method->is_static) {
+            auto out = make_node(IrKind::Call, n);
+            out->callee = method;
+            out->type = method->return_type;
+            lower_call_args(n, *out, /*this_arg=*/nullptr);
+            if (!obj_ir || is_pure_lvalue_ref(*obj_ir)) return out;
+            obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
+            auto discard = make_node(IrKind::ExprStmt, n);
+            discard->children.push_back(std::move(obj_ir));
+            auto eb = make_node(IrKind::ExprBlock, n);
+            eb->type = out->type;
+            eb->children.push_back(std::move(discard));
+            eb->children.push_back(std::move(out));
+            return eb;
         }
 
         // A prvalue receiver (`make().foo()`) needs an addressable

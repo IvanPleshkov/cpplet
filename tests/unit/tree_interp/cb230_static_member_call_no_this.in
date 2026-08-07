@@ -1,0 +1,82 @@
+// CB-230 (#219) — a `static` member function takes NO implicit
+// receiver, whichever way the call site names it.
+//
+// Pre-fix, the implicit-`this` branch in `lower_call_expr` fired on
+// any target whose `owning_class` matched the enclosing class, so
+// `add(2, 3)` inside `S::call()` lowered to
+// `(Call add this 2 3)` — three args to a two-arg function — and
+// the static body read the wrong stack slots. The object-expression
+// form (`s.add(1, 2)`) prepended `&s` the same way.
+// `collect_one_function` synthesises no `this` param for statics,
+// so every source parameter was shifted by one slot.
+//
+// Exit code names the failing assert.
+
+int calls = 0;
+
+struct S {
+    int v;
+    static int add(int a, int b) { return a + b; }
+    static int twice(int a) { return add(a, a); }   // static → static
+    int call() const { return add(2, 3); }          // method → static
+    int qual() const { return S::add(4, 5); }       // qualified
+    int mix() const { return add(v, 1); }           // field as arg
+};
+
+S make() { calls = calls + 1; S s; s.v = 7; return s; }
+
+struct Base { static int base_val() { return 3; } };
+struct Der : Base { int use() const { return base_val(); } };
+
+template <typename T>
+struct Box {
+    T v;
+    static T dbl(T x) { return x + x; }
+    T grow() const { return dbl(v); }
+};
+
+struct Counter {
+    static int n;
+    static void bump() { n = n + 1; }
+    void bump_twice() { bump(); bump(); }
+};
+int Counter::n = 0;
+
+int main() {
+    S s;
+    s.v = 10;
+    S* p = &s;
+    S& r = s;
+
+    if (s.call() != 5) return 1;
+    if (s.qual() != 9) return 2;
+    if (s.mix() != 11) return 3;
+    if (S::twice(7) != 14) return 4;
+
+    // Reached through an object / pointer / reference.
+    if (s.add(1, 2) != 3) return 5;
+    if (p->add(3, 4) != 7) return 6;
+    if (r.add(5, 6) != 11) return 7;
+
+    // The discarded object expression still runs exactly once.
+    if (make().add(2, 2) != 4) return 8;
+    if (calls != 1) return 9;
+
+    // Inherited static, and a static of a class template.
+    Der d;
+    if (d.use() != 3) return 10;
+    if (d.base_val() != 3) return 11;
+    if (Der::base_val() != 3) return 12;
+
+    Box<int> b;
+    b.v = 5;
+    if (b.grow() != 10) return 13;
+    if (Box<int>::dbl(3) != 6) return 14;
+
+    // Static data member mutated through sibling statics.
+    Counter c;
+    c.bump_twice();
+    if (Counter::n != 2) return 15;
+
+    return 0;
+}
