@@ -1,0 +1,52 @@
+// #428 regression — a base class named through a type alias was
+// silently dropped, so the derived class inherited nothing.
+//
+// Root cause: `resolve_one_base` asked `resolve_class_decl` for the
+// base name's Declaration and then looked that Declaration's
+// `ast_node` up in `class_ast_to_ir_`. For `using A = B;` the
+// resolver hands back the ALIAS Declaration (CB-205 deliberately
+// prefers a pinned alias over the scope-chain walk), whose
+// `ast_node` is the UsingAliasDecl / TypedefDecl — never a key in
+// `class_ast_to_ir_`. The lookup missed and the base was recorded
+// as `nullptr`, so the derived class got no base subobject: field
+// flattening lost the inherited fields and `find_method` lost the
+// inherited methods, with no diagnostic.
+//
+// Fix: when the resolved Declaration is an alias, peel it by
+// lowering the base name as a type — `lower_type` chases the alias
+// chain down to the underlying class.
+
+struct B {
+    int x;
+    int f() { return 7; }
+};
+
+using A = B;
+typedef B TD;
+
+struct D : A { int y; };          // alias-declaration base
+struct E : TD { int y; };         // typedef base
+
+template <class T>
+struct TB {
+    T v;
+    T twice() { return v + v; }
+};
+
+using TA = TB<int>;
+struct F : TA { int z; };         // alias to a template instance
+
+int main() {
+    D d; d.x = 5; d.y = 2;
+    if (d.f() != 7) return 1;               // inherited method
+    if (d.x + d.y != 7) return 2;           // inherited field + own field
+
+    E e; e.x = 3; e.y = 4;
+    if (e.f() != 7) return 3;
+    if (e.x + e.y != 7) return 4;
+
+    F f; f.v = 3; f.z = 4;
+    if (f.twice() != 6) return 5;
+    if (f.twice() + f.z != 10) return 6;
+    return 0;
+}

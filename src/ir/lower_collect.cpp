@@ -135,14 +135,30 @@ void Lowerer::resolve_one_base(Class& cls, const Node& base_spec) {
     if (base_spec.children.empty()) return;
     const Node& name = *base_spec.children[0];
     const bool is_virtual = base_spec.int_value != 0;
+    Class* base = nullptr;
     const Declaration* d = resolve_class_decl(name);
-    if (!d || !d->ast_node) {
-        cls.bases.push_back(nullptr);
-        cls.base_is_virtual.push_back(is_virtual);
-        return;
+    if (d && d->ast_node) {
+        auto it = class_ast_to_ir_.find(NodeKey{d->ast_node});
+        if (it != class_ast_to_ir_.end()) base = it->second;
+        // Base named through a type alias (`using B = Base; struct
+        // D : B {};`): `resolve_class_decl` hands back the ALIAS
+        // Declaration (CB-205 prefers a pinned alias over the
+        // scope-chain walk), whose `ast_node` is the UsingAliasDecl
+        // / TypedefDecl — never a key in `class_ast_to_ir_`. The
+        // lookup above missed and the base was recorded as null, so
+        // the derived class got no base subobject and lost every
+        // inherited field and method, with no diagnostic. Peel the
+        // alias by lowering the base name
+        // as a type; `lower_type` chases the alias chain to the
+        // underlying class. #428.
+        if (!base
+            && (d->ast_node->kind == NodeKind::UsingAliasDecl
+                || d->ast_node->kind == NodeKind::TypedefDecl)) {
+            TypePtr bt = lower_type(name);
+            if (bt && bt->kind == TypeKind::Struct) base = bt->class_def;
+        }
     }
-    auto it = class_ast_to_ir_.find(NodeKey{d->ast_node});
-    cls.bases.push_back(it != class_ast_to_ir_.end() ? it->second : nullptr);
+    cls.bases.push_back(base);
     cls.base_is_virtual.push_back(is_virtual);
 }
 
