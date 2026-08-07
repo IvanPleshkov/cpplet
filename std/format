@@ -408,6 +408,36 @@ inline string __fmt_uint_ull(unsigned long long u, const __fmt_spec& spec) {
 inline string __fmt_double(double v, const __fmt_spec& spec) {
     bool neg = v < 0.0;
     if (neg) v = -v;
+    // Non-finite values have no digit expansion: the 'e'/'g' exponent
+    // normalisation loops below never terminate on infinity, and the
+    // `(long long)` fixed-point cast is UB for both inf and NaN (it
+    // then overruns the 64-byte digit buffer). Emit the standard
+    // spellings instead — uppercase for the uppercase presentation
+    // types, and note that the zero-fill flag does NOT apply to a
+    // non-finite value ("{:08.2f}" of inf pads with spaces).
+    if (v != v || v > 1.7976931348623157e308) {
+        bool is_nan = v != v;
+        char nt = spec.type;
+        bool upper = (nt == 'E' || nt == 'G' || nt == 'F' || nt == 'A');
+        string body;
+        if (is_nan) {
+            body.push_back(upper ? 'N' : 'n');
+            body.push_back(upper ? 'A' : 'a');
+            body.push_back(upper ? 'N' : 'n');
+        } else {
+            body.push_back(upper ? 'I' : 'i');
+            body.push_back(upper ? 'N' : 'n');
+            body.push_back(upper ? 'F' : 'f');
+        }
+        string sgn;
+        // A NaN produced here carries no sign (cpplet has no way to
+        // read the sign bit of a NaN), so only an explicit '+' / ' '
+        // sign option prefixes it.
+        if (neg && !is_nan) sgn.push_back('-');
+        else if (spec.sign == '+') sgn.push_back('+');
+        else if (spec.sign == ' ') sgn.push_back(' ');
+        return __fmt_pad(sgn + body, spec, '>');
+    }
     int prec = spec.precision;
     if (prec < 0) prec = 6;
     char t = spec.type;

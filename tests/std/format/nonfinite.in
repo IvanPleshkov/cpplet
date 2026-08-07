@@ -1,0 +1,42 @@
+// `std::format` — infinities and NaN (#354). The digit expansion has no
+// answer for a non-finite value: the 'e'/'g' exponent normalisation loops
+// spin forever on inf, and the fixed-point `(long long)` cast is UB for
+// inf/NaN. `__fmt_double` must short-circuit to the standard spellings.
+
+#include <format>
+#include <string>
+
+int main() {
+    // No <limits> yet — overflow a finite double to reach inf.
+    double big = 1e308;
+    double inf = big * 10.0;
+    double nan = inf - inf;
+
+    // Default presentation
+    if (std::format("{}", inf) != "inf") return 1;
+    if (std::format("{}", -inf) != "-inf") return 2;
+    if (std::format("{}", nan) != "nan") return 3;
+
+    // Presentation types: lowercase stays lowercase, uppercase types
+    // ('E', 'G', 'F') spell INF / NAN.
+    if (std::format("{:e}", inf) != "inf") return 4;
+    if (std::format("{:E}", inf) != "INF") return 5;
+    if (std::format("{:g}", -inf) != "-inf") return 6;
+    if (std::format("{:G}", nan) != "NAN") return 7;
+    if (std::format("{:F}", inf) != "INF") return 8;
+
+    // Sign options apply to non-finite values too.
+    if (std::format("{:+}", inf) != "+inf") return 9;
+    if (std::format("{:+}", nan) != "+nan") return 10;
+
+    // Width / alignment apply; the zero-fill flag does NOT.
+    if (std::format("{:8}", inf) != "     inf") return 11;
+    if (std::format("{:<8}", -inf) != "-inf    ") return 12;
+    if (std::format("{:08.2f}", inf) != "     inf") return 13;
+
+    // Finite values keep their old formatting.
+    if (std::format("{:.3f}", 2.5) != "2.500") return 14;
+    if (std::format("{:.2e}", 1234.0) != "1.23e+03") return 15;
+
+    return 0;
+}
