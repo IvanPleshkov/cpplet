@@ -83,6 +83,14 @@ public:
         // Crucial in template-arg context (`bc<!bool(B::value)>`) where
         // the otherwise-ambiguous `T(QualifiedName)` shape would get
         // grabbed by `func-type-template-arg` as `FunctionType(T, ...)`.
+        // CB-154 — this holds regardless of the parent kind: a
+        // template-arg list that hasn't folded yet still has its
+        // args sitting as loose siblings of the enclosing Root /
+        // Block / ClassBody, so the unary-prefix escape hatch has
+        // to be checked there too (`template<class B> struct neg :
+        // bc<!bool(B::value)> {};` at namespace scope). No
+        // declaration can start with a unary prefix punct, so the
+        // "is this a declarator?" worry never applies.
         auto is_unary_prefix_punct = [](const Node* n) {
             if (!n) return false;
             if (n->kind != NodeKind::TokenPunct) return false;
@@ -96,7 +104,9 @@ public:
                     return false;
             }
         };
-        if (pk == NodeKind::ParenGroup
+        if (i > 0 && is_unary_prefix_punct(peek(p, i, -1))) {
+            ok_context = true;
+        } else if (pk == NodeKind::ParenGroup
             || pk == NodeKind::BracketGroup
             || pk == NodeKind::ArgList
             || pk == NodeKind::InitList

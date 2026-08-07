@@ -1,0 +1,27 @@
+// CB-154 (#144) — a unary prefix operator in front of a functional
+// cast inside a template-arg list must parse as an expression, not
+// as a function type. `bool(B::value)` is `T(QualifiedName)`, which
+// `func-type-template-arg` used to claim as `FunctionType(bool,
+// ParamList(B::value))` whenever the (not yet folded) arg list sat
+// as loose siblings of Root / Block / ClassBody. The leading `!`
+// makes the expression reading the only legal one.
+template<bool V> struct bool_constant { static constexpr bool value = V; };
+
+struct Yes { static constexpr bool value = true; };
+struct No  { static constexpr bool value = false; };
+
+// The std::negation body — namespace scope, base-specifier position.
+template<class B> struct negation : bool_constant<!bool(B::value)> {};
+
+// Same shape for the other unary prefix puncts, in a local (Block)
+// context this time.
+template<int V> struct int_constant { static constexpr int value = V; };
+template<class B> struct negated : int_constant<-int(B::n)> {};
+struct Seven { static constexpr int n = 7; };
+
+int main() {
+    if (negation<Yes>::value) return 1;
+    if (!negation<No>::value) return 2;
+    if (negated<Seven>::value != -7) return 3;
+    return 0;
+}
