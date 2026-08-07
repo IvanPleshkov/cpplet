@@ -1,0 +1,82 @@
+// `std::uniform_int_distribution` over ranges whose span does not fit
+// in IntType, plus the bias-free reduction (issue #366).
+//
+// Before the fix `operator()` computed `hi - lo + 1` in IntType: the
+// full-range case `[INT_MIN, INT_MAX]` wrapped that span to 0 and the
+// draw died with "modulo by zero", and a 64-bit range could never
+// produce a value above the 32-bit engine's own maximum.
+
+#include <random>
+#include <limits>
+
+int main() {
+    std::mt19937 g(42);
+
+    // Full int range: pre-fix this trapped ("modulo by zero") on the
+    // very first draw.
+    std::uniform_int_distribution<int> full(std::numeric_limits<int>::min(),
+                                            std::numeric_limits<int>::max());
+    int neg = 0;
+    int pos = 0;
+    for (int i = 0; i < 40; ++i) {
+        int v = full(g);
+        if (v < 0) ++neg; else ++pos;
+    }
+    // 2. Both halves of the range must be reachable.
+    if (neg == 0) return 2;
+    // 3. ditto
+    if (pos == 0) return 3;
+
+    // 4. [0, INT_MAX] — the span is INT_MAX + 1, which is exactly what
+    //    the old IntType arithmetic overflowed on. (This is what a
+    //    default-constructed distribution is SUPPOSED to be; cpplet
+    //    does not yet fill the defaulted `bv` of the delegated-to
+    //    ctor, so spell the bounds out.)
+    std::uniform_int_distribution<int> half(0, std::numeric_limits<int>::max());
+    if (half.max() != std::numeric_limits<int>::max()) return 4;
+    for (int i = 0; i < 20; ++i) {
+        int v = half(g);
+        // 5. no negative value may come out of [0, INT_MAX]
+        if (v < 0) return 5;
+    }
+
+    // A 64-bit range drawn from mt19937's 32-bit output: values
+    // above the engine's own maximum must be reachable.
+    long long hi = 1099511627776LL;   // 2^40
+    std::uniform_int_distribution<long long> wide(0, hi);
+    int above = 0;
+    for (int i = 0; i < 40; ++i) {
+        long long v = wide(g);
+        // 7. every draw stays inside [0, 2^40]
+        if (v < 0 || v > hi) return 7;
+        if (v > 4294967295LL) ++above;
+    }
+    // 8. with 2^40 as the bound, ~99.6% of draws exceed 2^32
+    if (above == 0) return 8;
+
+    // 9. Degenerate single-value range returns that value.
+    std::uniform_int_distribution<int> one(5, 5);
+    for (int i = 0; i < 5; ++i) {
+        if (one(g) != 5) return 9;
+    }
+
+    // 10. Narrow range still lands inside [1, 6], and every face of
+    //     the die is reachable.
+    std::uniform_int_distribution<int> die(1, 6);
+    int seen[7] = {0, 0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 120; ++i) {
+        int v = die(g);
+        if (v < 1 || v > 6) return 10;
+        ++seen[v];
+    }
+    for (int f = 1; f <= 6; ++f) {
+        // 11. every value in the range occurs at least once
+        if (seen[f] == 0) return 11;
+    }
+
+    // (The `operator()(URBG&, const param_type&)` overload routes
+    // through the same helper, but naming `param_type` from outside
+    // the class does not lower yet — no assertion for it here.)
+
+    return 0;
+}

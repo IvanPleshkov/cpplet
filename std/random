@@ -335,6 +335,68 @@ template<class RealType, class URBG> RealType generate_canonical(URBG& g) {
     return num / den;
 }
 
+// Unbiased draw of an integer in `[lo, hi]` from a URBG, shared by
+// both `uniform_int_distribution::operator()` overloads.
+//
+// The naive `lo + g() % (hi - lo + 1)` it replaces had two defects
+// (issue #366):
+//   * `hi - lo + 1` is evaluated in IntType, so the whole-range case
+//     (`uniform_int_distribution<int>` default-constructs to
+//     `[0, INT_MAX]`, and `[INT_MIN, INT_MAX]` is legal) overflows —
+//     for `[INT_MIN, INT_MAX]` the span wraps to 0 and the modulo
+//     traps. Everything here is computed in `unsigned long long`,
+//     where the wrap-around of `(ull)hi - (ull)lo` is exact for any
+//     IntType up to 64 bits, and the span is kept as `urange` =
+//     "number of distinct results MINUS one" so it never overflows.
+//   * `%` keeps the low residue classes of a generator span that
+//     isn't a multiple of the requested span, so small ranges came
+//     out biased. Instead we scale down by `accrange / uspan` and
+//     reject the leftover tail, which is exactly uniform.
+//
+// When the generator is narrower than the requested range (e.g. a
+// 64-bit range drawn from mt19937's 32 bits) draws are assembled
+// positionally until they cover it; the old code could not produce
+// any value above the generator's own maximum at all.
+//
+// `g.min()` / `g.max()` are called on the OBJECT, not as
+// `URBG::min()` — the static-call-on-template-typed-type form does
+// not lower (same reason `generate_canonical` above skips it).
+template<class IntType, class URBG>
+IntType __uid_sample(URBG& g, IntType lo, IntType hi) {
+    unsigned long long urange = (unsigned long long)hi - (unsigned long long)lo;
+    if (urange == 0) return lo;
+    unsigned long long gmin = (unsigned long long)g.min();
+    unsigned long long grange = (unsigned long long)g.max() - gmin;
+    unsigned long long ret = 0;
+    while (true) {
+        unsigned long long acc = (unsigned long long)g() - gmin;
+        unsigned long long accrange = grange;
+        // Widen with extra draws while one draw can't span `urange`.
+        // `acc` stays uniform over `[0, accrange]` because each step
+        // appends an independent digit in base `grange + 1`.
+        while (accrange < urange) {
+            unsigned long long step = grange + 1;
+            unsigned long long headroom = (unsigned long long)-1;
+            // Another digit would overflow the 64-bit accumulator:
+            // stop and use what we have (only reachable for a
+            // sub-2-bit generator, which no engine here is).
+            if (accrange > (headroom - grange) / step) break;
+            acc = acc * step + ((unsigned long long)g() - gmin);
+            accrange = accrange * step + grange;
+        }
+        if (accrange <= urange) { ret = acc; break; }
+        unsigned long long uspan = urange + 1;
+        unsigned long long scaling = accrange / uspan;
+        unsigned long long past = uspan * scaling;
+        if (acc >= past) continue;   // tail draw — reject and redraw
+        ret = acc / scaling;
+        break;
+    }
+    // Back to IntType through the unsigned domain so a negative `lo`
+    // stays well-defined (C++20 makes the narrowing modular).
+    return (IntType)((unsigned long long)lo + ret);
+}
+
 // https://en.cppreference.com/w/cpp/numeric/random/uniform_int_distribution
 template<class IntType = int> class uniform_int_distribution {
 public:
@@ -358,10 +420,10 @@ public:
     // closed: the templated `operator()` body can now access `lo_` /
     // `hi_` from the namespace-scoped class template.
     template<class URBG> result_type operator()(URBG& g) {
-        return lo_ + (IntType)(g() % (IntType)(hi_ - lo_ + 1));
+        return __uid_sample(g, lo_, hi_);
     }
     template<class URBG> result_type operator()(URBG& g, const param_type& p) {
-        return p.a() + (IntType)(g() % (IntType)(p.b() - p.a() + 1));
+        return __uid_sample(g, p.a(), p.b());
     }
     result_type min() const { return lo_; }
     result_type max() const { return hi_; }
