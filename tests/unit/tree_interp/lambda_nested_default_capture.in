@@ -1,0 +1,74 @@
+// A `[=]` / `[&]` default capture must also cover names that only
+// appear inside a NESTED lambda. `collect_body_names` used to bail out
+// on a `LambdaExpr`, so the outer frame got no field for such a name
+// and the inner closure later read a field nobody created — the body
+// lowered to a Placeholder and the interpreter refused to run it.
+//
+// Three pieces line up here:
+//
+//   1. `collect_body_names` descends into a nested lambda through its
+//      capture list: an explicit `[y]` names an entity of THIS frame,
+//      an init-capture's initialiser is evaluated in THIS frame, and a
+//      nested default capture can pull further names transitively out
+//      of its own body. Names bound by the inner lambda's parameters
+//      are dropped — they shadow the enclosing local (case 5).
+//
+//   2. `find_outer_local` accepts a capture field of an enclosing
+//      CLOSURE class: from inside a nested lambda, the enclosing frame
+//      is that closure, so its fields are what "outer local" means.
+//
+//   3. Expansion runs as its own pass over the user code first and the
+//      hoisted closure classes afterwards (outermost-first), because a
+//      lambda nested in `operator()` can only be expanded once the
+//      enclosing lambda's fields exist. The `[this]`-rewrite pass that
+//      follows keeps plain declaration order — see
+//      lambda_this_capture.in for why it must not run twice.
+
+int main() {
+    int a = 1;
+    int b = 2;
+    int c = 3;
+
+    // 1. [=] outer, [=] inner, name used only in the inner body.
+    auto f1 = [=]() {
+        auto inner = [=]() { return a + b; };
+        return inner();
+    };
+    if (f1() != 3) return 1;
+
+    // 2. [&] outer, [&] inner — writes must reach the original.
+    auto f2 = [&]() {
+        auto inner = [&]() { c = c + 10; };
+        inner();
+    };
+    f2();
+    if (c != 13) return 2;
+
+    // 3. three levels deep, name used only at the bottom.
+    auto f3 = [=]() {
+        auto mid = [=]() {
+            auto bot = [=]() { return a * 100; };
+            return bot();
+        };
+        return mid();
+    };
+    if (f3() != 100) return 3;
+
+    // 4. inner has an explicit capture list; the outer must still
+    //    provide the name.
+    auto f4 = [=]() {
+        auto inner = [b]() { return b; };
+        return inner();
+    };
+    if (f4() != 2) return 4;
+
+    // 5. the inner shadows the outer name with its own parameter —
+    //    that name must NOT be captured by either lambda.
+    auto f5 = [=](int a2) {
+        auto inner = [=](int a) { return a + a2; };
+        return inner(5);
+    };
+    if (f5(7) != 12) return 5;
+
+    return 0;
+}

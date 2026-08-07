@@ -221,13 +221,68 @@ struct BodyRewriter {
     }
 };
 
+// Names bound by a lambda's own parameter list — they shadow any
+// same-named enclosing local, so they are never captured.
+void collect_param_names(const Node& le,
+                           std::unordered_set<std::string_view>& out) {
+    for (const auto& ch : le.children) {
+        if (!ch || ch->kind != NodeKind::ParamList) continue;
+        for (const auto& p : ch->children) {
+            if (!p || p->kind != NodeKind::ParamDecl) continue;
+            if (p->children.size() < 2 || !p->children[1]) continue;
+            if (p->children[1]->kind == NodeKind::NameRef) {
+                out.insert(p->children[1]->text);
+            }
+        }
+    }
+}
+
 // Collect bare NameRef texts referenced inside `n` that aren't
 // shadowed inside a nested LambdaExpr. Skips QualifiedName children
 // (those are explicit `Cls::member` paths), MemberAccess names (the
 // field-name slot), and CaptureList entries.
 void collect_body_names(const Node& n,
                           std::vector<std::string_view>& out) {
-    if (n.kind == NodeKind::LambdaExpr) return;
+    if (n.kind == NodeKind::LambdaExpr) {
+        // A nested lambda still reads enclosing locals out of THIS
+        // lambda's frame, so its uses count towards this default
+        // capture. Descend through its capture list rather than the
+        // whole node: an explicit `[y]` names an entity of this frame,
+        // an init-capture's initialiser is evaluated in this frame,
+        // and only a nested default capture (`[=]` / `[&]`) can pull
+        // further names transitively out of its own body. Its
+        // parameter list is deliberately not walked — those names are
+        // the inner lambda's own.
+        if (n.children.empty() || !n.children[0]) return;
+        const Node& inner_caps = *n.children[0];
+        if (inner_caps.kind != NodeKind::CaptureList) return;
+        for (const auto& c : inner_caps.children) {
+            if (!c || c->keyword_id == KeywordId::This) continue;
+            if (c->children.empty() || !c->children[0]) continue;
+            if (c->children.size() >= 2) {
+                for (std::size_t i = 1; i < c->children.size(); ++i) {
+                    if (c->children[i]) collect_body_names(*c->children[i], out);
+                }
+                continue;
+            }
+            if (c->children[0]->kind == NodeKind::NameRef) {
+                out.push_back(c->children[0]->text);
+            }
+        }
+        const bool inner_default =
+            inner_caps.punct_id == PunctuatorId::Assign
+            || inner_caps.punct_id == PunctuatorId::Amp;
+        if (inner_default && n.children.size() >= 2 && n.children.back()) {
+            std::vector<std::string_view> inner_names;
+            collect_body_names(*n.children.back(), inner_names);
+            std::unordered_set<std::string_view> inner_params;
+            collect_param_names(n, inner_params);
+            for (auto nm : inner_names) {
+                if (!inner_params.count(nm)) out.push_back(nm);
+            }
+        }
+        return;
+    }
     if (n.kind == NodeKind::QualifiedName) return;
     if (n.kind == NodeKind::CaptureList) return;
     if (n.kind == NodeKind::MemberAccess) {
@@ -246,6 +301,23 @@ void collect_body_names(const Node& n,
     }
 }
 
+// True for a hoisted closure class (`__lambda_N`) — an enclosing
+// lambda's frame rather than a user class.
+bool is_closure_class_decl(const Node& cls) {
+    if (cls.kind != NodeKind::ClassDecl || cls.children.empty()
+        || !cls.children[0]) {
+        return false;
+    }
+    const Node& nm = *cls.children[0];
+    return nm.kind == NodeKind::NameRef
+        && nm.text.rfind("__lambda_", 0) == 0;
+}
+
+bool is_closure_class_scope(const Scope* s) {
+    return s && s->kind == ScopeKind::Class && s->ast_node
+        && is_closure_class_decl(*s->ast_node);
+}
+
 // Find a Variable Declaration for `name` that lives in a Function
 // or Block scope walked up from `start`, stopping when we exit the
 // enclosing function. Returns null when the name resolves to a
@@ -258,7 +330,14 @@ const Declaration* find_outer_local(std::string_view name,
             for (const Declaration* d : *decls) {
                 if (d->kind == DeclKind::Variable
                     && (s->kind == ScopeKind::Function
-                         || s->kind == ScopeKind::Block)) {
+                         || s->kind == ScopeKind::Block
+                         // An enclosing closure class's capture field
+                         // is the enclosing frame's copy of an outer
+                         // local — a lambda nested in `operator()`
+                         // captures it the same way it would capture a
+                         // plain local (the body reads it as a member
+                         // of the enclosing closure).
+                         || is_closure_class_scope(s))) {
                     return d;
                 }
                 // Hit a non-Variable or a wrong-scope match — name
@@ -267,9 +346,12 @@ const Declaration* find_outer_local(std::string_view name,
             }
         }
         // Stop at the next-enclosing function boundary so we don't
-        // leak through nested lambdas.
+        // leak through nested lambdas — except when that function is
+        // an enclosing closure's `operator()`, whose class scope holds
+        // that lambda's own capture fields (see above).
         if (s->parent && s->kind == ScopeKind::Function
-            && s != start) return nullptr;
+            && s != start
+            && !is_closure_class_scope(s->parent)) return nullptr;
     }
     return nullptr;
 }
@@ -302,8 +384,14 @@ void expand_default_captures(Node& le, Node& classbody,
     collect_body_names(*body, raw);
 
     // Dedup + filter to outer locals. Skip names already explicitly
-    // captured, names that are also closure-class members, and names
-    // that resolve to a class member (those go through `[this]`).
+    // captured in THIS capture list and names that resolve to a class
+    // member (those go through `[this]`). Names that are already
+    // closure-class members are NOT skipped here: `lower_lambdas`
+    // leaves one LambdaExpr copy per closure (the original in user
+    // code and the deep copy inside the enclosing `operator()` body),
+    // both keyed to the same closure class, so the second copy to be
+    // expanded still needs its own Capture entries — only the field
+    // synthesis below is deduplicated against the class scope.
     std::unordered_set<std::string_view> already;
     for (const auto& c : caps.children) {
         if (!c) continue;
@@ -312,9 +400,9 @@ void expand_default_captures(Node& le, Node& classbody,
         const Node& nm = *c->children[0];
         if (nm.kind == NodeKind::NameRef) already.insert(nm.text);
     }
-    if (class_scope) {
-        for (auto& [n, _] : class_scope->by_name) already.insert(n);
-    }
+    // A name that this lambda binds as a parameter refers to the
+    // parameter, never to an enclosing local.
+    collect_param_names(le, already);
 
     std::vector<std::string_view> to_capture;
     std::unordered_set<std::string_view> seen;
@@ -356,6 +444,11 @@ void expand_default_captures(Node& le, Node& classbody,
         cap->children.push_back(std::move(name_ref));
         caps.children.push_back(std::move(cap));
 
+        // The other LambdaExpr copy for this closure may already have
+        // synthesized the field; the Capture entry above still had to
+        // be added, but the field must not be duplicated.
+        if (class_scope && class_scope->by_name.count(nm)) continue;
+
         // Synth VarDecl field: (`(Ref?)auto, NameRef`).
         auto auto_t = std::make_unique<Node>();
         auto_t->kind = NodeKind::BuiltinType;
@@ -396,6 +489,26 @@ void expand_default_captures(Node& le, Node& classbody,
     }
 }
 
+// Resolve this lambda's default-capture markers (`[=]`, `[&]`) into
+// explicit capture entries + closure fields. Runs as its own pass
+// (see `bind_capture_types`) so that a lambda nested in another
+// lambda's `operator()` is expanded only after the enclosing lambda's
+// capture fields exist.
+void expand_for_lambda(Node& le, Node& root, Scope* enclosing,
+                        SymbolTable& st) {
+    if (le.text.empty()) return;
+    if (le.children.empty()
+        || le.children[0]->kind != NodeKind::CaptureList) return;
+
+    Node* closure = find_closure_class(root, le.text);
+    if (!closure || closure->children.size() < 2) return;
+    Node& classbody = *closure->children[1];
+    if (classbody.kind != NodeKind::ClassBody) return;
+
+    expand_default_captures(le, classbody, st.scope_for(closure),
+                             enclosing, st);
+}
+
 void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
                          SymbolTable& st) {
     if (le.text.empty()) return;
@@ -406,12 +519,6 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
     if (!closure || closure->children.size() < 2) return;
     Node& classbody = *closure->children[1];
     if (classbody.kind != NodeKind::ClassBody) return;
-
-    // Resolve default-capture markers (`[=]`, `[&]`) into explicit
-    // capture entries + closure fields so the rest of the pass
-    // processes them uniformly.
-    Scope* class_scope = st.scope_for(closure);
-    expand_default_captures(le, classbody, class_scope, enclosing, st);
 
     const Node& caps = *le.children[0];
 
@@ -521,6 +628,17 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
     }
 }
 
+void expand_walk(Node& n, Node& root, Scope* current, SymbolTable& st) {
+    if (n.kind == NodeKind::LambdaExpr) {
+        expand_for_lambda(n, root, current, st);
+    }
+    Scope* child_scope = current;
+    if (Scope* s = st.scope_for(&n)) child_scope = s;
+    for (auto& c : n.children) {
+        if (c) expand_walk(*c, root, child_scope, st);
+    }
+}
+
 void walk(Node& n, Node& root, Scope* current, SymbolTable& st) {
     if (n.kind == NodeKind::LambdaExpr) {
         resolve_for_lambda(n, root, current, st);
@@ -535,6 +653,35 @@ void walk(Node& n, Node& root, Scope* current, SymbolTable& st) {
 }  // namespace
 
 void bind_capture_types(SymbolTable& st, Node& root) {
+    // Pass 1 — default-capture expansion. `lower_lambdas` hoists the
+    // closure classes to the FRONT of the root, ahead of the user code
+    // the lambdas came from, and leaves one LambdaExpr copy in each
+    // place. A lambda nested in another lambda's `operator()` can only
+    // be expanded once the ENCLOSING lambda's capture fields exist, so
+    // visit user code first (every outermost lambda lives there), then
+    // the closure classes outermost-first — closures are numbered
+    // bottom-up, so reverse declaration order is outermost-first.
+    Scope* current = &st.root();
+    if (Scope* s = st.scope_for(&root)) current = s;
+    std::vector<Node*> closures;
+    for (auto& c : root.children) {
+        if (!c) continue;
+        if (is_closure_class_decl(*c)) {
+            closures.push_back(c.get());
+            continue;
+        }
+        expand_walk(*c, root, current, st);
+    }
+    for (auto it = closures.rbegin(); it != closures.rend(); ++it) {
+        expand_walk(**it, root, current, st);
+    }
+
+    // Pass 2 — capture-field typing and `[this]` body rewriting, in
+    // plain declaration order. Order matters here in the opposite
+    // direction: the `[this]` rewrite of a nested closure's body must
+    // run from the copy that still sees the user class (the one in the
+    // enclosing closure's body sees only the closure), and rewriting
+    // twice would produce `this->__this->__this->m`.
     walk(root, root, &st.root(), st);
 }
 
