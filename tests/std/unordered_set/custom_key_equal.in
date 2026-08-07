@@ -1,0 +1,58 @@
+// #370 — a user-supplied `Pred` (key_equal) must be consulted for every
+// element comparison. Before the fix the containers compared elements
+// with a bare `a == b`, so a custom equality was silently ignored and
+// `13` inserted as a second element even though it equals `3` under
+// `ModEq`.
+
+#include <unordered_set>
+
+struct ModHash {
+    unsigned long operator()(int k) const { return (unsigned long)(k % 10); }
+};
+struct ModEq {
+    bool operator()(int a, int b) const { return (a % 10) == (b % 10); }
+};
+
+int main() {
+    std::unordered_set<int, ModHash, ModEq> s;
+
+    // 1. Equal-under-Pred elements collapse to one.
+    s.insert(3);
+    std::pair<std::unordered_set<int, ModHash, ModEq>::iterator, bool> p
+        = s.insert(13);
+    if (p.second != false) return 1;   // 13 == 3 under ModEq => no insert
+    if (s.size() != 1) return 2;
+
+    // 2. Lookup paths consult the Pred.
+    if (!s.contains(23)) return 3;
+    if (s.count(33) != 1) return 4;
+    if (s.find(43) == s.end()) return 5;
+    if (s.find(4) != s.end()) return 6;   // 4 != 3 under ModEq
+
+    // 3. key_eq() returns the stored predicate, not a fresh `==`.
+    if (!s.key_eq()(5, 15)) return 7;
+    if (s.key_eq()(5, 16)) return 8;
+
+    // 4. erase matches under the Pred too.
+    if (s.erase(53) != 1) return 9;
+    if (s.size() != 0) return 10;
+    if (s.contains(3)) return 11;
+
+    // 5. The default Pred still means plain equality.
+    std::unordered_set<int> d;
+    d.insert(3);
+    d.insert(13);
+    if (d.size() != 2) return 12;
+
+    // 6. unordered_multiset honours the Pred as multiplicity.
+    std::unordered_multiset<int, ModHash, ModEq> ms;
+    ms.insert(3);
+    ms.insert(13);
+    if (ms.size() != 2) return 13;
+    if (ms.count(23) != 2) return 14;
+    if (ms.find(23) == ms.end()) return 15;
+    if (ms.erase(33) != 2) return 16;
+    if (ms.size() != 0) return 17;
+
+    return 0;
+}

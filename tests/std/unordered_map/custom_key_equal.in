@@ -1,0 +1,65 @@
+// #370 — a user-supplied `Pred` (key_equal) must be consulted for every
+// key comparison. Before the fix the containers compared keys with a bare
+// `k1 == k2`, so a custom equality was silently ignored: `3` and `13`
+// below landed in the same bucket (same hash) but compared unequal, and
+// the map grew a second entry for what is one key under `ModEq`.
+
+#include <unordered_map>
+
+struct ModHash {
+    unsigned long operator()(int k) const { return (unsigned long)(k % 10); }
+};
+struct ModEq {
+    bool operator()(int a, int b) const { return (a % 10) == (b % 10); }
+};
+
+int main() {
+    std::unordered_map<int, int, ModHash, ModEq> m;
+
+    // 1. Equal-under-Pred keys collapse to one entry.
+    m.emplace(3, 30);
+    std::pair<std::unordered_map<int, int, ModHash, ModEq>::iterator, bool> p
+        = m.emplace(13, 130);
+    if (p.second != false) return 1;   // 13 == 3 under ModEq => no insert
+    if (m.size() != 1) return 2;
+
+    // 2. Lookup paths consult the Pred.
+    if (m[13] != 30) return 3;
+    if (m.at(23) != 30) return 4;
+    if (!m.contains(43)) return 5;
+    if (m.count(53) != 1) return 6;
+    if (m.find(63) == nullptr) return 7;
+    if (m.find(4) != nullptr) return 8;   // 4 != 3 under ModEq
+
+    // 3. insert_or_assign hits the existing entry.
+    m.insert_or_assign(73, 99);
+    if (m.size() != 1) return 9;
+    if (m[3] != 99) return 10;
+
+    // 4. key_eq() returns the stored predicate, not a fresh `==`.
+    if (!m.key_eq()(5, 15)) return 11;
+    if (m.key_eq()(5, 16)) return 12;
+
+    // 5. erase matches under the Pred too.
+    if (m.erase(83) != 1) return 13;
+    if (m.size() != 0) return 14;
+    if (m.contains(3)) return 15;
+
+    // 6. The default Pred still means plain equality.
+    std::unordered_map<int, int> d;
+    d.emplace(3, 30);
+    d.emplace(13, 130);
+    if (d.size() != 2) return 16;
+
+    // 7. unordered_multimap honours the Pred as multiplicity.
+    std::unordered_multimap<int, int, ModHash, ModEq> mm;
+    mm.emplace(3, 30);
+    mm.emplace(13, 130);
+    if (mm.size() != 2) return 17;
+    if (mm.count(23) != 2) return 18;
+    if (mm.find(23) == nullptr) return 19;
+    if (mm.erase(33) != 2) return 20;
+    if (mm.size() != 0) return 21;
+
+    return 0;
+}

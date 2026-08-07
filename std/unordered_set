@@ -81,6 +81,9 @@ class unordered_set {
     size_t _bcap;
     size_t _size;
     Hash _hash;
+    // #370 — value/key comparison goes through the `Pred` functor,
+    // never a bare `==` on the key type.
+    Pred _eq;
     // Float-member init in member-init-list silently no-ops under
     // `unordered_set<int> s;` default-init (CB-116-family). To avoid
     // a phantom rehash-storm on the first insert, store the max-load
@@ -151,21 +154,21 @@ public:
     // Init-list left zero-filled — defaults are baked into `_ensure()`
     // because float / non-zero member-init-list values don't survive
     // class-template default-init (CB-116-family).
-    unordered_set() : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {}
-    unordered_set(initializer_list<Key> il) : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
+    unordered_set() : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(), _max_load_pct(0) {}
+    unordered_set(initializer_list<Key> il) : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(), _max_load_pct(0) {
         const Key* src = il.begin();
         size_t n = il.size();
         for (size_t i = 0; i < n; ++i) insert(src[i]);
     }
     template<class InputIt> unordered_set(InputIt first, InputIt last)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(), _max_load_pct(0) {
         while (first != last) { insert(*first); ++first; }
     }
     // #338: buckets/nodes are owned through raw pointers with a
     // deleting dtor — without user copy/move the synthesized shallow
     // copy shares the table and double-frees on first copy.
     unordered_set(const unordered_set& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(), _max_load_pct(0) {
         for (size_t bi = 0; bi < other._bcap; ++bi) {
             for (const Node* n = other._buckets[bi].head; n != nullptr; n = n->next) {
                 insert(n->value);
@@ -175,7 +178,7 @@ public:
     // Init-list stays zero-filled (CB-116 family); the steal happens
     // in the body.
     unordered_set(unordered_set&& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(), _max_load_pct(0) {
         _buckets = other._buckets; _bcap = other._bcap; _size = other._size;
         _max_load_pct = other._max_load_pct;
         other._buckets = nullptr; other._bcap = 0; other._size = 0;
@@ -236,7 +239,7 @@ public:
         size_t bi = _hash(v) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) {
-            if (n->value == v) {
+            if (_eq(n->value, v)) {
                 pair<iterator, bool> r;
                 r.first = _make_it(bi, n);
                 r.second = false;
@@ -255,7 +258,7 @@ public:
             _rehash_to(_bcap * 2);
             bi = _hash(v) % _bcap;
             nn = _buckets[bi].head;
-            while (nn && !(nn->value == v)) nn = nn->next;
+            while (nn && !_eq(nn->value, v)) nn = nn->next;
         }
         pair<iterator, bool> r;
         r.first = _make_it(bi, nn);
@@ -276,7 +279,7 @@ public:
         size_t bi = _hash(k) % _bcap;
         Node** link = &_buckets[bi].head;
         while (*link) {
-            if ((*link)->value == k) {
+            if (_eq((*link)->value, k)) {
                 Node* dead = *link;
                 *link = dead->next;
                 delete dead;
@@ -301,18 +304,19 @@ public:
         size_t tc = _bcap; _bcap = other._bcap; other._bcap = tc;
         size_t ts = _size; _size = other._size; other._size = ts;
         Hash th = _hash; _hash = other._hash; other._hash = th;
+        Pred te = _eq; _eq = other._eq; other._eq = te;
         size_t tm = _max_load_pct; _max_load_pct = other._max_load_pct; other._max_load_pct = tm;
     }
 
     hasher hash_function() const { return _hash; }
-    key_equal key_eq() const { return Pred(); }
+    key_equal key_eq() const { return _eq; }
 
     iterator find(Key k) {
         _ensure();
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) {
-            if (n->value == k) return _make_it(bi, n);
+            if (_eq(n->value, k)) return _make_it(bi, n);
             n = n->next;
         }
         return end();
@@ -403,6 +407,9 @@ class unordered_multiset {
     size_t _bcap;
     size_t _size;
     Hash _hash;
+    // #370 — value/key comparison goes through the `Pred` functor,
+    // never a bare `==` on the key type.
+    Pred _eq;
     size_t _max_load_pct;
 
     void _ensure() {
@@ -450,11 +457,11 @@ public:
         return it;
     }
 
-    unordered_multiset() : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {}
+    unordered_multiset() : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(), _max_load_pct(0) {}
     // #338: same raw-owning shape as unordered_set — user copy/move
     // required, the synthesized shallow copy double-frees.
     unordered_multiset(const unordered_multiset& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(), _max_load_pct(0) {
         for (size_t bi = 0; bi < other._bcap; ++bi) {
             for (const Node* n = other._buckets[bi].head; n != nullptr; n = n->next) {
                 insert(n->value);
@@ -462,7 +469,7 @@ public:
         }
     }
     unordered_multiset(unordered_multiset&& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _max_load_pct(0) {
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(), _max_load_pct(0) {
         _buckets = other._buckets; _bcap = other._bcap; _size = other._size;
         _max_load_pct = other._max_load_pct;
         other._buckets = nullptr; other._bcap = 0; other._size = 0;
@@ -528,7 +535,7 @@ public:
             // After rehash, `nn` may live in a different bucket — walk
             // the new bucket to find the first matching node.
             nn = _buckets[bi].head;
-            while (nn && !(nn->value == v)) nn = nn->next;
+            while (nn && !_eq(nn->value, v)) nn = nn->next;
         }
         return _make_it(bi, nn);
     }
@@ -539,7 +546,7 @@ public:
         size_t bi = _hash(k) % _bcap;
         size_type c = 0;
         Node* n = _buckets[bi].head;
-        while (n) { if (n->value == k) ++c; n = n->next; }
+        while (n) { if (_eq(n->value, k)) ++c; n = n->next; }
         return c;
     }
     bool contains(Key k) const { return count(k) > 0; }
@@ -549,7 +556,7 @@ public:
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) {
-            if (n->value == k) return _make_it(bi, n);
+            if (_eq(n->value, k)) return _make_it(bi, n);
             n = n->next;
         }
         return end();
@@ -562,7 +569,7 @@ public:
         Node** link = &_buckets[bi].head;
         size_type removed = 0;
         while (*link) {
-            if ((*link)->value == k) {
+            if (_eq((*link)->value, k)) {
                 Node* dead = *link;
                 *link = dead->next;
                 delete dead;

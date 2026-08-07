@@ -61,6 +61,10 @@ class unordered_map {
     size_t _bcap;
     size_t _size;
     Hash _hash;
+    // #370 — key comparison goes through the `Pred` functor, never a
+    // bare `==` on the key type: a user-supplied `key_equal` must be
+    // consulted (and a key type need not have `operator==` at all).
+    Pred _eq;
     Node* _head;  // first live node in the global chain
     Node* _tail;  // last live node (push-back position)
     // Integer-percentage max load (mirrors unordered_set's CB-116
@@ -96,7 +100,7 @@ class unordered_map {
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) {
-            if (n->key == k) return n;
+            if (_eq(n->key, k)) return n;
             n = n->bnext;
         }
         return nullptr;
@@ -141,10 +145,10 @@ public:
     // survive class-template default-init (CB-116-family). All
     // defaults are baked into `_ensure()`.
     unordered_map()
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {}
     template<class InputIt> unordered_map(InputIt first, InputIt last)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         while (first != last) { insert(*first); ++first; }
     }
@@ -152,7 +156,7 @@ public:
     // deleting dtor — without user copy/move the synthesized shallow
     // copy shares the table and double-frees on first copy.
     unordered_map(const unordered_map& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
             insert_or_assign(p->key, p->value);
@@ -161,7 +165,7 @@ public:
     // Init-list stays zero-filled (CB-116 family); the steal happens
     // in the body.
     unordered_map(unordered_map&& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         _buckets = other._buckets; _bcap = other._bcap;
         _size = other._size; _head = other._head; _tail = other._tail;
@@ -213,7 +217,7 @@ public:
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) {
-            if (n->key == k) return n->value;
+            if (_eq(n->key, k)) return n->value;
             n = n->bnext;
         }
         Node* nn = new Node;
@@ -250,7 +254,7 @@ public:
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) {
-            if (n->key == k) {
+            if (_eq(n->key, k)) {
                 pair<iterator, bool> r;
                 r.first = n;
                 r.second = false;
@@ -287,7 +291,7 @@ public:
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
         while (n) {
-            if (n->key == k) {
+            if (_eq(n->key, k)) {
                 n->value = v;
                 pair<iterator, bool> r;
                 r.first = n;
@@ -304,7 +308,7 @@ public:
         size_t bi = _hash(k) % _bcap;
         Node** link = &_buckets[bi].head;
         while (*link) {
-            if ((*link)->key == k) {
+            if (_eq((*link)->key, k)) {
                 Node* dead = *link;
                 *link = dead->bnext;
                 _chain_unlink(dead);
@@ -331,13 +335,14 @@ public:
         size_t tc = _bcap; _bcap = other._bcap; other._bcap = tc;
         size_t ts = _size; _size = other._size; other._size = ts;
         Hash th = _hash; _hash = other._hash; other._hash = th;
+        Pred te = _eq; _eq = other._eq; other._eq = te;
         Node* hh = _head; _head = other._head; other._head = hh;
         Node* tt = _tail; _tail = other._tail; other._tail = tt;
         size_t tm = _max_load_pct; _max_load_pct = other._max_load_pct; other._max_load_pct = tm;
     }
 
     hasher hash_function() const { return _hash; }
-    key_equal key_eq() const { return Pred(); }
+    key_equal key_eq() const { return _eq; }
 
     iterator find(Key k) {
         Node* n = _find_node(k);
@@ -409,6 +414,8 @@ class unordered_multimap {
     size_t _bcap;
     size_t _size;
     Hash _hash;
+    // #370 — key comparison goes through the `Pred` functor.
+    Pred _eq;
     Node* _head;
     Node* _tail;
     size_t _max_load_pct;
@@ -460,19 +467,19 @@ public:
     using const_iterator = const Node*;
 
     unordered_multimap()
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {}
     // #338: same raw-owning shape as unordered_map — user copy/move
     // required, the synthesized shallow copy double-frees.
     unordered_multimap(const unordered_multimap& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
             emplace(p->key, p->value);
         }
     }
     unordered_multimap(unordered_multimap&& other)
-        : _buckets(nullptr), _bcap(0), _size(0), _hash(),
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         _buckets = other._buckets; _bcap = other._bcap;
         _size = other._size; _head = other._head; _tail = other._tail;
@@ -540,7 +547,7 @@ public:
         size_type removed = 0;
         Node** link = &_buckets[bi].head;
         while (*link) {
-            if ((*link)->key == k) {
+            if (_eq((*link)->key, k)) {
                 Node* dead = *link;
                 *link = dead->bnext;
                 _chain_unlink(dead);
@@ -569,14 +576,14 @@ public:
         if (!_buckets) return nullptr;
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
-        while (n) { if (n->key == k) return n; n = n->bnext; }
+        while (n) { if (_eq(n->key, k)) return n; n = n->bnext; }
         return nullptr;
     }
     const_iterator find(Key k) const {
         if (!_buckets) return nullptr;
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
-        while (n) { if (n->key == k) return n; n = n->bnext; }
+        while (n) { if (_eq(n->key, k)) return n; n = n->bnext; }
         return nullptr;
     }
     size_type count(Key k) const {
@@ -584,7 +591,7 @@ public:
         size_t bi = _hash(k) % _bcap;
         size_type c = 0;
         Node* n = _buckets[bi].head;
-        while (n) { if (n->key == k) ++c; n = n->bnext; }
+        while (n) { if (_eq(n->key, k)) ++c; n = n->bnext; }
         return c;
     }
     bool contains(Key k) const { return find(k) != nullptr; }
