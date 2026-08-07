@@ -127,6 +127,20 @@ FoldedValue eval(const Node& expr) {
         case NodeKind::UnaryOp:
             if (expr.children.empty()) return {};
             return eval_unary(expr, eval(*expr.children[0]));
+        case NodeKind::TernaryExpr: {
+            // Only the SELECTED branch is evaluated, per [expr.const].
+            // That is load-bearing rather than an optimisation: the
+            // recursive-trait idiom `cond ? I : Next<I+1, …>::value`
+            // terminates precisely because the unfoldable arm is the
+            // one not taken.
+            if (expr.children.size() != 3) return {};
+            const FoldedValue c = eval(*expr.children[0]);
+            bool taken = false;
+            if (c.kind == FoldedValue::Bool)      taken = c.bool_val;
+            else if (c.kind == FoldedValue::Int)  taken = c.int_val != 0;
+            else                                  return {};
+            return eval(*expr.children[taken ? 1 : 2]);
+        }
         default:
             return {};
     }

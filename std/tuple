@@ -162,13 +162,20 @@ constexpr const typename tuple_element<I, tuple<Types...>>::type&& get(const tup
         __tuple_detail::getter<I, Types...>::cat(t.__elems_));
 }
 
-// get-by-type. The unique index of `U` within `Types...` IS now
-// computable — `index_of<U, 0, Types...>::value` (a recursive
-// `is_same`-driven NTTP) folds correctly since the CB-218 spec-pack
-// fix. But forwarding it as `get<index_of<…>::value>(t)` still fails:
-// passing a member-value as an EXPLICIT non-type template argument to a
-// function template that ALSO deduces a pack from its argument is a
-// separate, open blocker. So get<T> stays stubbed for now.
+// get-by-type. Walks the storage chain by TYPE rather than computing an
+// index first: the partial spec whose second parameter repeats `U`
+// matches exactly at the element whose type is `U` and returns its
+// `head_`; the general spec peels one element and recurses into
+// `tail_`. Deliberately index-free — routing through
+// `getter<index_of<U, 0, Types...>::value, Types...>` needs a
+// member-value NTTP alongside a type pack, which is still open
+// (CB-236 / #223) once the enclosing template is itself dependent.
+// `index_of` is kept: `tuple_element`-adjacent code and the
+// `get<T>`-is-ill-formed diagnostic both want the index.
+// [tuple.elem]/6: ill-formed unless `T` occurs exactly once in
+// `Types...`. A `T` that occurs zero times exhausts the chain and
+// fails on the undefined `tget<U>` primary rather than with a clean
+// diagnostic; a `T` that repeats picks the first, not an error.
 namespace __tuple_detail {
 template<class U, size_t I, class... Ts> struct index_of;
 template<class U, size_t I, class Head, class... Tail>
@@ -179,12 +186,45 @@ struct index_of<U, I, Head, Tail...> {
 template<class U, size_t I> struct index_of<U, I> {
     static constexpr size_t value = I;  // U not found → past-the-end
 };
+
+template<class U, class... Ts> struct tget;
+// Match: the head element IS the requested type.
+template<class U, class... Tail>
+struct tget<U, U, Tail...> {
+    static constexpr U& at(storage<U, Tail...>& s) { return s.head_; }
+    static constexpr const U& cat(const storage<U, Tail...>& s) {
+        return s.head_;
+    }
+};
+// Miss: peel one element and keep looking in the tail.
+template<class U, class Head, class... Tail>
+struct tget<U, Head, Tail...> {
+    static constexpr U& at(storage<Head, Tail...>& s) {
+        return tget<U, Tail...>::at(s.tail_);
+    }
+    static constexpr const U& cat(const storage<Head, Tail...>& s) {
+        return tget<U, Tail...>::cat(s.tail_);
+    }
+};
 }  // namespace __tuple_detail
 
-template<class T, class... Types> constexpr T& get(tuple<Types...>& t) noexcept { throw 0; }
-template<class T, class... Types> constexpr const T& get(const tuple<Types...>& t) noexcept { throw 0; }
-template<class T, class... Types> constexpr T&& get(tuple<Types...>&& t) noexcept { throw 0; }
-template<class T, class... Types> constexpr const T&& get(const tuple<Types...>&& t) noexcept { throw 0; }
+template<class T, class... Types>
+constexpr T& get(tuple<Types...>& t) noexcept {
+    return __tuple_detail::tget<T, Types...>::at(t.__elems_);
+}
+template<class T, class... Types>
+constexpr const T& get(const tuple<Types...>& t) noexcept {
+    return __tuple_detail::tget<T, Types...>::cat(t.__elems_);
+}
+template<class T, class... Types>
+constexpr T&& get(tuple<Types...>&& t) noexcept {
+    return static_cast<T&&>(__tuple_detail::tget<T, Types...>::at(t.__elems_));
+}
+template<class T, class... Types>
+constexpr const T&& get(const tuple<Types...>&& t) noexcept {
+    return static_cast<const T&&>(
+        __tuple_detail::tget<T, Types...>::cat(t.__elems_));
+}
 
 // https://en.cppreference.com/w/cpp/utility/tuple/operator_cmp
 // Element-wise equality walks the storage chain directly rather than

@@ -1,0 +1,95 @@
+// CB-236 regression — two independent constant-fold bugs that both
+// surfaced forwarding a deduced pack into a trait's argument list.
+//
+// (a) `fold_variable_templates` inlined a value-alias trait against an
+//     argument list still holding an UNEXPANDED dependent pack. The
+//     pack parameter got bound to the single `PackExpansion(Ts)` node,
+//     so the trait body's `sizeof...(Ts)` substituted to 1. Because
+//     the fold rewrites the PRIMARY template's body in place, every
+//     later instantiation inherited the wrong constant — `f1(b)` on a
+//     3-element `box` returned 1, silently, with no diagnostic. The
+//     old guard deferred only when the trait had specializations; a
+//     spec-free trait like `cnt` folded eagerly.
+//
+// (b) The constant evaluator behind `fold_template_arg_constants` had
+//     no `TernaryExpr` case. The recursive-trait idiom
+//     `cond ? I : Next<I + 1, Tail...>::value` therefore folded down
+//     to a nest of literal ternaries and stopped, leaving the template
+//     argument as `<expr>`. A class template with a partial spec on
+//     that parameter (`c2<0, H, T...>`) then instantiated against the
+//     unevaluated arg and lowered to a Placeholder. Only the SELECTED
+//     branch may be evaluated — that is what lets the recursion
+//     terminate, since the unfoldable arm is the one not taken.
+//
+// Together these blocked `std::get<T>(tuple)`; see
+// tests/std/tuple/get_by_type.in for the std-side exercise.
+//
+// Exit codes below name the failing assertion. Cross-checked against
+// g++ -std=c++17 (exit 0, no output).
+
+// ---- (a) deduced pack forwarded into a trait's argument list -------
+template<class... Ts> struct cnt { static const unsigned long value = sizeof...(Ts); };
+template<class U, class... Ts> struct cnt2 { static const unsigned long value = sizeof...(Ts); };
+template<class U, unsigned long I, class... Ts> struct cnt3 {
+    static const unsigned long value = sizeof...(Ts) + I;
+};
+
+template<class... Ts> struct box {};
+
+template<class... Ts> unsigned long f1(box<Ts...>) { return cnt<Ts...>::value; }
+template<class... Ts> unsigned long f2(box<Ts...>) { return cnt2<int, Ts...>::value; }
+template<class... Ts> unsigned long f3(box<Ts...>) { return cnt3<int, 0, Ts...>::value; }
+
+// ---- (b) recursive trait member value as a template argument -------
+template<class U, unsigned long I, class... Ts> struct index_of;
+template<class U, unsigned long I, class Head, class... Tail>
+struct index_of<U, I, Head, Tail...> {
+    static const unsigned long value =
+        __is_same(U, Head) ? I : index_of<U, I + 1, Tail...>::value;
+};
+template<class U, unsigned long I> struct index_of<U, I> {
+    static const unsigned long value = I;
+};
+
+// NTTP + trailing type pack, with a partial spec keyed on the NTTP.
+template<unsigned long I, class H, class... T> struct pick {
+    static unsigned long at() { return 1; }
+};
+template<class H, class... T> struct pick<0, H, T...> {
+    static unsigned long at() { return 7; }
+};
+
+// Same, without the pack, to pin that the pack is not the trigger.
+template<unsigned long I, class H> struct pick1 {
+    static unsigned long at() { return 1; }
+};
+template<class H> struct pick1<0, H> { static unsigned long at() { return 7; } };
+
+int main() {
+    box<int, double, char> b;
+
+    // 1-3: the pack must reach the trait at its true length, not as a
+    // single unexpanded element.
+    if (f1(b) != 3) return 1;
+    if (f2(b) != 3) return 2;
+    if (f3(b) != 3) return 3;
+
+    // 4: the trait still reads correctly when spelled directly.
+    if (cnt<int, double, char>::value != 3) return 4;
+
+    // 5-6: the recursive index folds on its own.
+    if (index_of<double, 0, int, double, char>::value != 1) return 5;
+    if (index_of<int, 0, int, double, char>::value != 0) return 6;
+
+    // 7-10: ...and as a template argument, selecting the primary
+    // (index 1) or the partial spec (index 0) accordingly.
+    if (pick1<index_of<double, 0, int, double, char>::value, int>::at() != 1) return 7;
+    if (pick1<index_of<int, 0, int, double, char>::value, int>::at() != 7) return 8;
+    if (pick<index_of<double, 0, int, double, char>::value, int, char>::at() != 1) return 9;
+    if (pick<index_of<int, 0, int, double, char>::value, int, char>::at() != 7) return 10;
+
+    // 11: a plain literal argument keeps working.
+    if (pick<0, int, char>::at() != 7) return 11;
+
+    return 0;
+}

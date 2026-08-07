@@ -680,6 +680,21 @@ const Node* resolve_value_alias_head(const Node* head, const TargetMaps& maps) {
 // `loc_from` so diagnostics still point at the original site.
 bool any_dependent_name_ref(const Node& n);  // defined below
 
+// True when `n` holds a pack expansion that still references a
+// dependent template parameter — i.e. a pack whose ELEMENT COUNT is
+// not yet known. Distinct from `any_dependent_name_ref`, which only
+// reports that some name is unresolved: a lone dependent `T` can be
+// substituted one-for-one, an unexpanded `Ts...` cannot.
+bool any_dependent_pack_expansion(const Node& n) {
+    if (n.kind == NodeKind::PackExpansion && any_dependent_name_ref(n)) {
+        return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && any_dependent_pack_expansion(*c)) return true;
+    }
+    return false;
+}
+
 NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
                                 const TargetMaps& maps) {
     std::string_view nm = template_id_name(head);
@@ -703,6 +718,20 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     auto it = maps.value_alias_classes.find(nm);
     if (it == maps.value_alias_classes.end()) return nullptr;
     const Node* primary_tdecl = it->second;
+    // An UNEXPANDED dependent pack in the request defers the fold
+    // unconditionally — a stronger bail than the spec check below,
+    // and independent of it. `build_mapping` binds the pack parameter
+    // to the request's arg list verbatim, so a single
+    // `PackExpansion(Ts)` node reads as a one-element pack: the body's
+    // `sizeof...(Ts)` substitutes to 1 and any arity-driven partial
+    // spec picks the wrong arm. Because this rewrites the PRIMARY
+    // template's own body in place, every later instantiation
+    // inherits the wrong constant. Wait for the enclosing template's
+    // substitution to expand the pack. (#223 / CB-236.)
+    if (head.children.size() >= 2 && head.children[1]
+        && any_dependent_pack_expansion(*head.children[1])) {
+        return nullptr;
+    }
     // Defer the fold ONLY when the trait has explicit / partial
     // specs AND any requested arg is still dependent. Folding to
     // the primary's body in that state would lock in
