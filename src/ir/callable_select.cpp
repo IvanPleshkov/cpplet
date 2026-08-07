@@ -399,6 +399,198 @@ bool ctor_has_runtime_body(const Function* f) {
     return f->ast_back && f->ast_back->kind == NodeKind::CtorDef;
 }
 
+// Site 6's ambiguity-recovery re-pick, moved verbatim from
+// lower_call.cpp's inline block (the arity gate now reads
+// `arity_window`; behavior unchanged).
+Function* repick_method_by_score(const std::vector<Function*>& hits,
+                                 const Node& args_ast,
+                                 const std::vector<TypePtr>& arg_types) {
+    auto types_structurally_match =
+        [](const Type* a, const Type* b) -> bool {
+        if (!a || !b) return false;
+        if (a->kind != b->kind) return false;
+        if (a->kind == TypeKind::Struct) {
+            return a->class_def == b->class_def;
+        }
+        if (a->kind == TypeKind::Int) {
+            return a->int_.bits == b->int_.bits
+                   && a->int_.sgn == b->int_.sgn;
+        }
+        if (a->kind == TypeKind::Pointer
+            || a->kind == TypeKind::Reference) {
+            return a->pointee == b->pointee;
+        }
+        return a == b;
+    };
+    // Accept candidates whose required-param count ≤ arg count ≤
+    // total-param count — trailing default arguments fill the gap.
+    // Without the LOWER bound, a 5-arg overload survives the 3-arg
+    // call alongside its 3-arg sibling (both score the first 3
+    // params identically) and the tiebreak ambig's. Surfaces in
+    // CB-31's `<string_view>::compare` overload set (3-arg
+    // `compare(p, n, sv)` ambig'd by 5-arg
+    // `compare(p, n, sv, p2, n2)`).
+    //
+    // [P1] PARAM_COUNT_UPPER_BOUND: with no readable
+    // FuncDef/FuncDecl ParamList (the kind guard keeps
+    // `arity_window`'s ctor arm unreachable here), trust
+    // `m->params` as an UPPER bound only — skip the lower bound.
+    auto candidate_arity_ok = [&args_ast](Function* m) -> bool {
+        const std::size_t argc = args_ast.children.size();
+        std::optional<ArityWindow> w;
+        if (m->ast_back
+            && (m->ast_back->kind == NodeKind::FuncDef
+                || m->ast_back->kind == NodeKind::FuncDecl)) {
+            w = arity_window(m->ast_back);
+        }
+        if (!w) {
+            const std::size_t user_pc = m->params.size() >= 1
+                ? m->params.size() - 1 : 0;
+            return user_pc >= argc;
+        }
+        return argc >= w->required && argc <= w->total;
+    };
+
+    Function* best = nullptr;
+    int best_score = -1;
+    bool best_ambig = false;
+    for (Function* m : hits) {
+        if (!candidate_arity_ok(m)) continue;
+        const std::size_t user_param_count = m->params.size() >= 1
+            ? m->params.size() - 1 : 0;
+        if (user_param_count < args_ast.children.size()) continue;
+        int sum = 0;
+        bool reject = false;
+        for (std::size_t i = 0; i < args_ast.children.size(); ++i) {
+            const Node* a = args_ast.children[i].get();
+            if (!a) { reject = true; break; }
+            const bool arg_is_lvalue =
+                (a->kind == NodeKind::NameRef
+                  || a->kind == NodeKind::MemberAccess
+                  || a->kind == NodeKind::SubscriptExpr
+                  || a->kind == NodeKind::ThisExpr);
+            const Variable* pv = m->params[i + 1].get();
+            // [P10] flag-blind rref peek — deliberately NOT
+            // `param_is_rvalue_ref` (see callable_select.h).
+            bool param_is_rref = false;
+            if (pv && pv->ast_back
+                && !pv->ast_back->children.empty()
+                && pv->ast_back->children[0]) {
+                const Node* pty = pv->ast_back->children[0].get();
+                if (pty && pty->kind == NodeKind::ReferenceType
+                    && pty->punct_id == PunctuatorId::LogicalAnd) {
+                    param_is_rref = true;
+                }
+            }
+            // `T&&` doesn't bind to lvalue arg.
+            if (param_is_rref && arg_is_lvalue) {
+                reject = true; break;
+            }
+            // CB-111: InitList arg with an
+            // `initializer_list<E>` param wins decisively
+            // over generic `const T&` / `T&&` overloads.
+            // The arg's type can't be pre-lowered (`{1,
+            // 2, 3}` lower_expr returns the multi-element
+            // placeholder), so the structural-match scoring
+            // below is zero for ALL candidates on this
+            // slot. Without an explicit bias the tiebreak
+            // ambig'd `vector::insert(pos, {…})` between
+            // `(pos, T&&)` and `(pos, il)`, the picker
+            // returned the wrong overload, and
+            // `lower_call_args`'s IL detection (which
+            // requires the param to be initializer_list)
+            // never fired.
+            if (a->kind == NodeKind::InitList && pv && pv->type) {
+                const Type* pty = pv->type;
+                if (pty->kind == TypeKind::Reference
+                    && pty->pointee) {
+                    pty = pty->pointee;
+                }
+                if (pty && pty->kind == TypeKind::Struct
+                    && pty->class_def
+                    && pty->class_def->name.size() >= 17
+                    && pty->class_def->name.substr(0, 17)
+                            == "initializer_list<") {
+                    sum += 100;
+                    continue;
+                }
+            }
+            // Prefer matching value-category.
+            if (!param_is_rref && arg_is_lvalue) sum += 10;
+            else if (param_is_rref && !arg_is_lvalue) sum += 10;
+            else sum += 5;
+            // Type-shape compatibility. Exact struct or
+            // int match scores big; class-or-scalar arg
+            // against a pointer param scores a hard
+            // penalty (overwhelmingly a different
+            // overload's win condition). References to
+            // the same pointee count as exact.
+            const Type* at = arg_types[i];
+            const Type* pt = pv ? pv->type : nullptr;
+            const Type* pt_peeled = pt;
+            if (pt_peeled
+                && pt_peeled->kind == TypeKind::Reference
+                && pt_peeled->pointee) {
+                pt_peeled = pt_peeled->pointee;
+            }
+            if (at && pt_peeled) {
+                if (types_structurally_match(at, pt_peeled)) {
+                    sum += 40;
+                } else if (at->kind == pt_peeled->kind
+                           && (at->kind == TypeKind::Int
+                                || at->kind == TypeKind::Float
+                                || at->kind == TypeKind::Bool)) {
+                    // Same-kind scalar conversion (e.g.
+                    // `int` literal vs `char` / `unsigned
+                    // long` param). Implicit conversion
+                    // exists; score positive but lower
+                    // than exact match so an exact match
+                    // still wins. Without this tier,
+                    // `find('h')` (arg int) ties between
+                    // `find(CharT)` (param Int char) and
+                    // `find(basic_string_view)` (param
+                    // Struct, no conversion path) since
+                    // both scored 0 — and the call became
+                    // an "ambiguous member" diagnostic.
+                    sum += 15;
+                } else if ((at->kind == TypeKind::Struct
+                             || at->kind == TypeKind::Int
+                             || at->kind == TypeKind::Float
+                             || at->kind == TypeKind::Bool)
+                           && pt_peeled->kind
+                                  == TypeKind::Pointer) {
+                    sum -= 20;
+                } else if (at->kind == TypeKind::Pointer
+                           && pt_peeled->kind != TypeKind::Pointer) {
+                    sum -= 20;
+                } else if (at->kind == TypeKind::Struct
+                           && pt_peeled->kind != TypeKind::Struct) {
+                    // Struct arg against scalar / pointer
+                    // param has no implicit conversion;
+                    // penalise so a struct-typed sibling
+                    // wins outright.
+                    sum -= 20;
+                } else if ((at->kind == TypeKind::Int
+                             || at->kind == TypeKind::Float
+                             || at->kind == TypeKind::Bool)
+                           && pt_peeled->kind == TypeKind::Struct) {
+                    // Scalar arg against Struct param —
+                    // no conversion. Penalise so a
+                    // matching-kind sibling wins.
+                    sum -= 20;
+                }
+            }
+        }
+        if (reject) continue;
+        if (sum > best_score) {
+            best = m; best_score = sum; best_ambig = false;
+        } else if (sum == best_score) {
+            best_ambig = true;
+        }
+    }
+    return (best && !best_ambig) ? best : nullptr;
+}
+
 }  // namespace callable_select
 }  // namespace detail
 }  // namespace ir

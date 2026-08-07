@@ -117,6 +117,17 @@
 //      parser tolerates. Both derivations are kept; `arity_window`
 //      implements the former, `ctor_trailing_defaults` the latter.
 //
+// [P10] FlagBlindRRefPeek (site 6 only) — the re-pick scorer's
+//      `T&&`-param peek reads ONLY the ParamDecl AST; it does NOT
+//      consult `is_rvalue_ref_param`, so a synthesized special
+//      member (flag-only, no ParamDecl AST) is scored as non-rref
+//      here. Delegating to `param_is_rvalue_ref` would flip the
+//      hard "rref param vs lvalue arg" reject and the +10 value-
+//      category band for synthesized copy/move assignment pairs —
+//      kept flag-blind until characterized. (Session-1's "four
+//      inline copies" count for `param_is_rvalue_ref` was off by
+//      one: this copy differs and stays.)
+//
 // Site 4 note: the member-template ctor picker's candidate GATES
 // (arity + pack windows) delegate here; its deduction / partial-
 // ordering / instantiation plumbing stays in Lowerer — that part is
@@ -179,6 +190,17 @@ Function* pick_constructor_by_types(Class* cls,
 // (already has a body) or (is a CtorDef whose body lowers later
 // this pipeline). Declared-only and deleted ctors stay uncallable.
 bool ctor_has_runtime_body(const Function* f);
+
+// Site 6 — ambiguity-recovery re-pick over same-name member
+// overloads (`hits`), scored against the call's arg ASTs +
+// pre-lowered arg types. Arity gate: [required, total] window
+// with the [P1] PARAM_COUNT_UPPER_BOUND fallback; scoring per
+// [P7] (second engine) with the [P10] flag-blind rref peek.
+// Returns the strict-best candidate, or nullptr when the call
+// stays ambiguous (tie or no candidate).
+Function* repick_method_by_score(const std::vector<Function*>& hits,
+                                 const Node& args_ast,
+                                 const std::vector<TypePtr>& arg_types);
 
 }  // namespace callable_select
 }  // namespace detail
