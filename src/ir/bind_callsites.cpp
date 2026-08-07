@@ -1,4 +1,5 @@
 #include "ir/lower_internal.h"
+#include "ir/callable_select.h"
 #include "semantics/canonical_name.h"
 
 // Two-pass refactor — binding pass.
@@ -874,30 +875,22 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             call_arg_count = static_cast<int>(
                 n.children[1]->children.size());
         }
+        // [P1] KEEP: any shape the window can't be read off —
+        // no AST, non-FuncDef/FuncDecl (the guard keeps
+        // arity_window's ctor arm unreachable here, matching the
+        // pre-#471 filter), missing ParamList — passes.
         auto arity_ok = [call_arg_count](const Declaration* d) {
             if (call_arg_count < 0) return true;
             if (!d || !d->ast_node) return true;
             const Node& fa = *d->ast_node;
-            const Node* pl = nullptr;
-            if ((fa.kind == NodeKind::FuncDef
-                  || fa.kind == NodeKind::FuncDecl)
-                && fa.children.size() >= 3
-                && fa.children[2]
-                && fa.children[2]->kind == NodeKind::ParamList) {
-                pl = fa.children[2].get();
+            if (fa.kind != NodeKind::FuncDef
+                && fa.kind != NodeKind::FuncDecl) {
+                return true;
             }
-            if (!pl) return true;
-            int total = 0;
-            int required = 0;
-            for (const auto& pd : pl->children) {
-                if (!pd || pd->kind != NodeKind::ParamDecl) continue;
-                ++total;
-                const bool has_default = pd->children.size() >= 3
-                                          && pd->children[2];
-                if (!has_default) ++required;
-            }
-            return call_arg_count >= required
-                && call_arg_count <= total;
+            const auto w = callable_select::arity_window(&fa);
+            if (!w) return true;
+            const auto argc = static_cast<std::size_t>(call_arg_count);
+            return argc >= w->required && argc <= w->total;
         };
         if (res.found_any() && !res.is_ambiguous) {
             for (const Declaration* d : res.candidates) {
