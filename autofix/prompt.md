@@ -7,15 +7,32 @@ issue, then stop.
 
 ## Pick an issue
 
-1. `gh issue list --state open --label size:S --limit 30`; if nothing
-   there qualifies, fall back to `size:M`.
+1. `gh issue list --state open --label severity:critical --limit 30`;
+   if nothing there qualifies, fall back to `severity:high`, then to
+   `size:s` / `size:m`.
 2. Exclude: issue numbers in the skip list appended below this
    protocol; issues already fixed on this branch
    (`git log --oneline origin/main..HEAD`); issues that would require
    editing std/ headers AND re-blessing goldens; anything whose fix you
    expect to span multiple pipeline phases.
-3. Prefer leaf bugs (interpreter / IR / one semantics module) with a
+3. RESERVED FILES — a parallel refactor run (#472) owns
+   src/parser/ast.h, src/parser/ast.cpp, src/semantics/substitute.cpp,
+   and src/semantics/expand_template_for.cpp tonight. If the correct
+   fix requires editing ANY of them, report
+   `BLOCKED #<N>` with reason "reserved by #472" and move on.
+4. Prefer leaf bugs (interpreter / IR / one semantics module) with a
    clear repro in the issue body.
+5. ALWAYS start by running the issue's repro against current main. If
+   it ALREADY behaves correctly, do not "fix" anything: add a
+   regression test, commit as `test(<area>): ...`, comment the issue,
+   and report FIXED.
+
+## Execution environment
+
+You run as a ONE-SHOT `claude -p` process: when you end your turn the
+process exits, background tasks die, and nothing re-invokes you. Run
+builds/tests in the FOREGROUND, never end your turn with pending work,
+and make the verdict your final line.
 
 ## Fix it
 
