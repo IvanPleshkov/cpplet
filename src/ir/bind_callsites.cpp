@@ -91,6 +91,100 @@ void Lowerer::bind_callsites_in_body(const Node& root) {
     Walker{*this}.visit(root);
 }
 
+namespace {
+
+// Ref-kind of a method's first user-visible parameter, read off the
+// AST. The IR Type model has neither `const` nor a rvalue-vs-lvalue
+// reference distinction — `const T&` and `T&&` both lower to
+// `Reference(T)` — so this question can only be answered on the AST
+// side. Returns 2 for `T&&`, 1 for `T&`, 0 for a by-value param and
+// -1 when the method has no usable `ast_back`.
+int first_param_ref_kind(const Function* m) {
+    if (!m || !m->ast_back) return -1;
+    const Node& fn_ast = *m->ast_back;
+    if (fn_ast.children.size() < 3 || !fn_ast.children[2]) return -1;
+    const Node& pl = *fn_ast.children[2];
+    if (pl.kind != NodeKind::ParamList) return -1;
+    const Node* first_pd = nullptr;
+    for (const auto& c : pl.children) {
+        if (c && c->kind == NodeKind::ParamDecl) {
+            first_pd = c.get();
+            break;
+        }
+    }
+    if (!first_pd || first_pd->children.empty()) return -1;
+    const Node* pt = first_pd->children[0].get();
+    // Peel QualifiedType (const).
+    while (pt && pt->kind == NodeKind::QualifiedType
+           && !pt->children.empty()) {
+        pt = pt->children[0].get();
+    }
+    if (!pt) return -1;
+    if (pt->kind != NodeKind::ReferenceType) return 0;
+    return pt->punct_id == PunctuatorId::LogicalAnd ? 2 : 1;
+}
+
+// Value category of an assignment's RHS, as far as the AST can tell:
+// 2 = rvalue (prvalue or xvalue), 1 = lvalue, 0 = can't tell. The
+// callers use this to break ties between a `const T&` and a `T&&`
+// overload, and treat 0 as "keep the historical lvalue preference",
+// so anything not confidently classified stays unknown.
+// `inferred_type` is `infer_type` of the same expression (may be
+// null).
+int rhs_value_category(const Node& e, const Node* inferred_type) {
+    const Node* x = &e;
+    while (x && x->kind == NodeKind::ParenExpr && !x->children.empty()) {
+        x = x->children[0].get();
+    }
+    if (!x) return 0;
+    switch (x->kind) {
+        // An id-expression / member / subscript names an object: an
+        // lvalue, even when the named entity's declared type is
+        // `T&&`.
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::MemberAccess:
+        case NodeKind::SubscriptExpr:
+            return 1;
+        case NodeKind::UnaryOp:
+            // `*p` is an lvalue; the other unary shapes are left
+            // unknown rather than guessed.
+            return x->punct_id == PunctuatorId::Star ? 1 : 0;
+        case NodeKind::NamedCast: {
+            // `static_cast<T&&>(x)` is the canonical `std::move`
+            // spelling — an xvalue. A cast to a non-reference type
+            // yields a prvalue; a cast to `T&` an lvalue.
+            const Node* t = x->children.empty() ? nullptr
+                                                : x->children[0].get();
+            while (t && t->kind == NodeKind::QualifiedType
+                   && !t->children.empty()) {
+                t = t->children[0].get();
+            }
+            if (t && t->kind == NodeKind::ReferenceType) {
+                return t->punct_id == PunctuatorId::LogicalAnd ? 2 : 1;
+            }
+            return t ? 2 : 0;
+        }
+        case NodeKind::IntegerLit:
+        case NodeKind::FloatLit:
+        case NodeKind::CharLit:
+        case NodeKind::BoolLit:
+        case NodeKind::NullPtrLit:
+        case NodeKind::NewExpr:
+            return 2;
+        case NodeKind::CallExpr:
+            // A call is a prvalue unless it returns a reference.
+            if (!inferred_type) return 0;
+            if (inferred_type->kind != NodeKind::ReferenceType) return 2;
+            return inferred_type->punct_id == PunctuatorId::LogicalAnd
+                       ? 2 : 1;
+        default:
+            return 0;
+    }
+}
+
+}  // namespace
+
 // Compute the overload-resolved class operator target (member
 // `operator=`, `operator==`, etc) for a BinaryOp node. Returns
 // nullptr when the operator doesn't resolve to a user-defined
@@ -295,9 +389,13 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                                           : TypePtr{};
                 if (rhs_t && rhs_t->kind == TypeKind::Reference)
                     rhs_t = rhs_t->pointee;
+                // Value category of the RHS — the signal that tells
+                // `const T&` and `T&&` apart once the IR types have
+                // collapsed them onto the same `Reference(T)` (#435).
+                const int rhs_vc =
+                    rhs_value_category(*n.children[1], rhs_t_ast.get());
                 if (rhs_t) {
-                    Function* exact = nullptr;
-                    bool exact_ambig = false;
+                    std::vector<Function*> exact;
                     for (Function* m : recv_cls->methods) {
                         if (!m || m->name != op_name
                             || m->owning_class != recv_cls) continue;
@@ -306,12 +404,29 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         if (!p || !p->type) continue;
                         TypePtr pt = p->type;
                         if (pt->kind == TypeKind::Reference) pt = pt->pointee;
-                        if (pt == rhs_t) {
-                            if (exact) exact_ambig = true;
-                            else exact = m;
-                        }
+                        if (pt == rhs_t) exact.push_back(m);
                     }
-                    if (exact && !exact_ambig) target = exact;
+                    if (exact.size() == 1) {
+                        target = exact.front();
+                    } else if (exact.size() > 1 && rhs_vc != 0) {
+                        // The canonical `const T&` + `T&&` pair: both
+                        // "exactly" match after the IR peel, so pick
+                        // the one ordinary overload resolution would —
+                        // `T&&` for an rvalue RHS, `T&` for an lvalue.
+                        // A rvalue with no `T&&` overload finds
+                        // nothing here and falls through to the
+                        // tie-break below, where `const T&` (which
+                        // does bind an rvalue) wins.
+                        const int want = rhs_vc == 2 ? 2 : 1;
+                        Function* pick = nullptr;
+                        bool pick_ambig = false;
+                        for (Function* m : exact) {
+                            if (first_param_ref_kind(m) != want) continue;
+                            if (pick) pick_ambig = true;
+                            else pick = m;
+                        }
+                        if (pick && !pick_ambig) target = pick;
+                    }
                 }
                 bool ambig = false;
                 if (!target)
@@ -329,38 +444,22 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 // so the tie-break runs at the AST level: walk
                 // the class's matching-name methods and pick the
                 // one whose ParamDecl's first param type is a
-                // `ReferenceType` with `punct_id == Amp` (lvalue
-                // ref), skipping `LogicalAnd` (rvalue ref). The
-                // RHS being an lvalue makes the lvalue-ref
-                // overload the one ordinary overload resolution
-                // would pick.
+                // `ReferenceType` with the wanted `punct_id`.
+                // An rvalue RHS wants `LogicalAnd` (`T&&`); every
+                // other RHS — and an rvalue whose class has no
+                // `T&&` overload — falls back to `Amp` (`T&`),
+                // which is what ordinary overload resolution
+                // picks for an lvalue and the only viable
+                // candidate otherwise (#435).
                 if (!target && ambig) {
-                    for (Function* m : recv_cls->methods) {
-                        if (!m || m->name != op_name) continue;
-                        if (m->owning_class != recv_cls) continue;
-                        if (!m->ast_back) continue;
-                        const Node& fn_ast = *m->ast_back;
-                        if (fn_ast.children.size() < 3) continue;
-                        const Node& pl = *fn_ast.children[2];
-                        if (pl.kind != NodeKind::ParamList) continue;
-                        // First user-visible ParamDecl.
-                        const Node* first_pd = nullptr;
-                        for (const auto& c : pl.children) {
-                            if (c && c->kind == NodeKind::ParamDecl) {
-                                first_pd = c.get();
-                                break;
-                            }
-                        }
-                        if (!first_pd || first_pd->children.empty()) continue;
-                        const Node* pt = first_pd->children[0].get();
-                        // Peel QualifiedType (const).
-                        while (pt && pt->kind == NodeKind::QualifiedType
-                               && !pt->children.empty()) {
-                            pt = pt->children[0].get();
-                        }
-                        // Lvalue-ref preferred over rvalue-ref.
-                        if (pt && pt->kind == NodeKind::ReferenceType
-                            && pt->punct_id == PunctuatorId::Amp) {
+                    const int want = rhs_vc == 2 ? 2 : 1;
+                    for (int pass = 0; pass < 2 && !target; ++pass) {
+                        const int seek = pass == 0 ? want : 1;
+                        if (pass == 1 && seek == want) break;
+                        for (Function* m : recv_cls->methods) {
+                            if (!m || m->name != op_name) continue;
+                            if (m->owning_class != recv_cls) continue;
+                            if (first_param_ref_kind(m) != seek) continue;
                             target = m;
                             break;
                         }

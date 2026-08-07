@@ -1,0 +1,47 @@
+// #435 — the assignment-operator target resolver in
+// `bind_callsites` never consulted the RHS value category. When a
+// class-template instance carries the canonical output-iterator pair
+//   operator=(const value_type&)   /   operator=(value_type&&)
+// the semantic resolver leaves `resolved_decl` unpinned (the params
+// are template-dependent), so the IR falls back to `find_method`,
+// which reports "ambiguous" — both overloads have the same name and
+// arity, and cpplet's IR type model has neither `const` nor an
+// rvalue-vs-lvalue reference distinction, so both first params are
+// plain `Reference(int)`. The tie-break that ran afterwards always
+// picked the lvalue-ref (copy) overload, so `out = <rvalue>` bound
+// the copy-assign body — a hard miscompile for a move-only type.
+//
+// Pre-fix this returned 1 (the copy overload ran for the rvalue).
+
+struct Cont { typedef int value_type; };
+
+template <class C>
+struct Out {
+    int last;   // 1 = copy-assigned, 2 = move-assigned
+    Out() : last(0) {}
+    Out& operator=(const typename C::value_type& v) { last = 1; v; return *this; }
+    Out& operator=(typename C::value_type&& v) { last = 2; v; return *this; }
+};
+
+// Only the `const&` overload exists — an rvalue RHS must still fall
+// back to it (a const lvalue reference does bind an rvalue).
+template <class C>
+struct OutCopyOnly {
+    int last;
+    OutCopyOnly() : last(0) {}
+    OutCopyOnly& operator=(const typename C::value_type& v) { last = 1; v; return *this; }
+};
+
+int main() {
+    int x = 3;
+
+    Out<Cont> o;
+    o = static_cast<int&&>(x);
+    if (o.last != 2) return 1;
+
+    OutCopyOnly<Cont> c;
+    c = static_cast<int&&>(x);
+    if (c.last != 1) return 2;
+
+    return 0;
+}
