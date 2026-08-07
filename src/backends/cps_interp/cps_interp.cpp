@@ -242,6 +242,15 @@ struct Shared {
     std::unordered_map<const GlobalVar*, std::unique_ptr<Value>> globals;
     std::vector<std::unique_ptr<std::vector<Value>>> heap;
     std::unordered_map<Value*, std::size_t> heap_array_count;
+    // Issue #451 — `delete` recycles its block instead of leaking it.
+    // `heap_index` maps a live block's base pointer back to its slot in
+    // `heap`; `heap_free` lists the slots of freed blocks, bucketed by
+    // element count so a reused block never has to reallocate (which
+    // would move its base pointer). The block's storage is deliberately
+    // NOT released: a guest use-after-free must stay a guest-level bug,
+    // not host UB inside the interpreter.
+    std::unordered_map<Value*, std::size_t> heap_index;
+    std::unordered_map<std::size_t, std::vector<std::size_t>> heap_free;
     std::vector<std::unique_ptr<std::vector<Value>>> string_pool;
     std::unordered_map<const IrNode*, Value*> string_pool_index;
     // CB-145 — `static T x;` inside a function body. The slot lives in
@@ -1292,14 +1301,42 @@ private:
 
     // --- New / Delete (heap) ---
     Value* alloc_block(TypePtr pointee, std::size_t count) {
+        const std::size_t n = (count == 0 ? 1 : count);
+        // Issue #451 — reuse a block a previous `delete` handed back.
+        // Same element count, so the vector keeps its buffer and the
+        // base pointer stays put.
+        auto fit = shared_->heap_free.find(n);
+        if (fit != shared_->heap_free.end() && !fit->second.empty()) {
+            std::size_t idx = fit->second.back();
+            fit->second.pop_back();
+            auto& blk = *shared_->heap[idx];
+            for (std::size_t i = 0; i < n; ++i) blk[i] = default_value(pointee);
+            Value* base = blk.data();
+            shared_->heap_index[base] = idx;
+            return base;
+        }
         auto block = std::make_unique<std::vector<Value>>();
-        block->reserve(count == 0 ? 1 : count);
-        for (std::size_t i = 0; i < count; ++i)
+        block->reserve(n);
+        for (std::size_t i = 0; i < n; ++i)
             block->push_back(default_value(pointee));
-        if (count == 0) block->push_back(default_value(pointee));
         Value* base = block->data();
         shared_->heap.push_back(std::move(block));
+        shared_->heap_index[base] = shared_->heap.size() - 1;
         return base;
+    }
+    // Issue #451 — return a `delete`d block to the free list. `base`
+    // that isn't a block base (a stack address, an interior pointer, a
+    // double delete) is simply ignored, matching the previous
+    // destructors-only behaviour.
+    void free_block(Value* base) {
+        auto it = shared_->heap_index.find(base);
+        if (it == shared_->heap_index.end()) return;
+        std::size_t idx = it->second;
+        shared_->heap_index.erase(it);
+        shared_->heap_array_count.erase(base);
+        auto& blk = shared_->heap[idx];
+        if (!blk) return;
+        shared_->heap_free[blk->size()].push_back(idx);
     }
     static Value ptr_val(TypePtr t, Value* base) {
         Value v; v.type = t; v.payload = base; return v;
@@ -1680,6 +1717,7 @@ private:
                     }
                     for (std::size_t i = 0; i < count; ++i)
                         run_complete_destruction(base + i);
+                    free_block(base);
                     reg_ = voidv;
                     break;
                 }
