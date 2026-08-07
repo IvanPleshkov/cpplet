@@ -1,4 +1,5 @@
 #include "ir/lower_internal.h"
+#include "ir/callable_select.h"
 #include <cstdio>
 
 // Class-typed initialisation helpers.
@@ -17,9 +18,10 @@
 //     `build_il_*_block` helpers (var-decl, call-arg, ctor-call).
 //
 //   Constructor selection — `pick_constructor` (arity-only +
-//     arg-type-aware overloads), `pick_il_constructor`,
-//     `ctor_trailing_defaults`. Member-template ctor instantiation
-//     fallback — `try_instantiate_ctor_template` (CB-72).
+//     arg-type-aware overloads; both delegate to callable_select,
+//     #471), `pick_il_constructor`. Member-template ctor
+//     instantiation fallback — `try_instantiate_ctor_template`
+//     (CB-72).
 
 namespace ir {
 namespace detail {
@@ -168,120 +170,17 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
 // index walks the class's own data members in source order.
 // Returns null if anything looks unhandled — caller falls back
 // to the regular var-decl lowering (which emits a placeholder).
-// Pick a constructor of `cls` whose declared params match
-// `arg_count`. Default arguments make `params.size() - defaults`
-// ≤ arg_count ≤ params.size() viable; for V1 we just match exact
-// arity. Returns nullptr when no unique ctor matches.
+// Ctor selection delegates — the implementations (and the policy
+// docs that govern them) live in callable_select.{h,cpp} (#471).
+// Kept as Lowerer members so the ~15 call sites across the lower_*
+// files stay unchanged.
 Function* Lowerer::pick_constructor(Class* cls, std::size_t arg_count) {
-    Function* match = nullptr;
-    for (Function* m : cls->methods) {
-        if (!m->is_constructor) continue;
-        if (m->owning_class != cls) continue;
-        // Param count excludes the synth `this` (first param).
-        const std::size_t user_params = m->params.size() >= 1
-                                          ? m->params.size() - 1
-                                          : 0;
-        if (user_params != arg_count) continue;
-        if (match) return nullptr;  // ambiguous; bail
-        match = m;
-    }
-    return match;
-}
-
-// Type-aware ctor pick. Filters by arg count then scores each
-// candidate against the supplied arg types; picks the strict
-// best. Falls back to the arity-only variant when arg_types is
-// empty (no type info available at the call site).
-// Count the trailing user-params (i.e. excluding the implicit
-// `this` at slot 0) that carry default-init expressions in the
-// ctor's source AST. CtorDef shape: [NameRef, ParamList, …]; each
-// ParamDecl has 3 children when a default is present, 2
-// otherwise. Returns 0 for synthesised ctors without an
-// accessible AST (defaulted / implicit copy / move) — those
-// require exact arity.
-std::size_t Lowerer::ctor_trailing_defaults(const Function& ctor) {
-    if (!ctor.ast_back) return 0;
-    const Node& n = *ctor.ast_back;
-    if (n.kind != NodeKind::CtorDef && n.kind != NodeKind::CtorDecl) {
-        return 0;
-    }
-    if (n.children.size() < 2 || !n.children[1]) return 0;
-    const Node& pl = *n.children[1];
-    if (pl.kind != NodeKind::ParamList) return 0;
-    // Walk forward; count the longest suffix of consecutive
-    // ParamDecls whose children include a default-init child.
-    std::size_t trailing = 0;
-    for (std::size_t i = 0; i < pl.children.size(); ++i) {
-        const Node* pd = pl.children[i].get();
-        if (!pd || pd->kind != NodeKind::ParamDecl) continue;
-        const bool has_default = pd->children.size() >= 3
-                                  && pd->children[2];
-        if (has_default) {
-            ++trailing;
-        } else {
-            trailing = 0;
-        }
-    }
-    return trailing;
+    return callable_select::pick_constructor_by_arity(cls, arg_count);
 }
 
 Function* Lowerer::pick_constructor(Class* cls,
                             const std::vector<TypePtr>& arg_types) {
-    Function* best = nullptr;
-    int best_score = -1;
-    bool ambiguous = false;
-    for (Function* m : cls->methods) {
-        if (!m->is_constructor) continue;
-        if (m->owning_class != cls) continue;
-        const std::size_t user_params = m->params.size() >= 1
-                                          ? m->params.size() - 1
-                                          : 0;
-        // Accept calls with fewer args than the ctor has if the
-        // missing trailing positions all carry default-init
-        // expressions in the source. `complex<T>(T r = 0, T i = 0)`
-        // invoked as `complex<double>(5.0)` matches via `defaults`
-        // filling slot 1. Without this `pick_constructor` rejected
-        // the only viable ctor, var-decl lowering fell through to
-        // a non-ctor path, and the local was stored as a scalar
-        // FloatConst (CB-46).
-        if (arg_types.size() > user_params) continue;
-        const std::size_t defaults = ctor_trailing_defaults(*m);
-        if (user_params - arg_types.size() > defaults) continue;
-        int sum = 0;
-        bool reject = false;
-        for (std::size_t i = 0; i < arg_types.size(); ++i) {
-            int s = ctor_param_score(*m, i, arg_types[i]);
-            if (s < 0) { reject = true; break; }
-            // CB-155 — when the candidate is a previously-
-            // materialised template-ctor instance, require an
-            // exact-type match (score 0 with no conversion
-            // penalty). Otherwise an `any::any<int>` instance
-            // would silently accept a `double` arg via a numeric
-            // user-defined conversion, baking the wrong
-            // `sizeof(T)` into the constructed object. Caller
-            // falls through to `try_instantiate_ctor_template`
-            // which builds a fresh per-T instance.
-            if (m->is_template_instance && s != 0) {
-                reject = true; break;
-            }
-            sum += s;
-        }
-        if (reject) continue;
-        // Prefer exact-arity matches over default-padded ones —
-        // when both `X(T)` and `X(T, T=0)` exist for a 1-arg call,
-        // [over.match] favours the more specialised concrete
-        // signature. Cheap tiebreak: bonus for exact arity.
-        if (arg_types.size() == user_params) sum += 1;
-        if (sum > best_score) {
-            best = m;
-            best_score = sum;
-            ambiguous = false;
-        } else if (sum == best_score) {
-            ambiguous = true;
-        }
-    }
-    if (ambiguous) return nullptr;
-    return best;
+    return callable_select::pick_constructor_by_types(cls, arg_types);
 }
 
 // Emit `Block(VarDecl(default a), ExprStmt(Call(ctor, &a, args)))`
@@ -1111,14 +1010,8 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
     // ranking) isn't modelled here, so an unrestricted body-order
     // pick lands on the wrong overload for rich sets like `span`'s.
     auto inner_arity = [](const Node* ctor) -> std::size_t {
-        if (!ctor || ctor->children.size() < 2) return 0;
-        const Node* pl = ctor->children[1].get();
-        if (!pl || pl->kind != NodeKind::ParamList) return 0;
-        std::size_t n = 0;
-        for (const auto& c : pl->children) {
-            if (c && c->kind == NodeKind::ParamDecl) ++n;
-        }
-        return n;
+        const auto w = callable_select::arity_window(ctor);
+        return w ? w->total : 0;
     };
     for (const auto& member : class_body->children) {
         if (!member || member->kind != NodeKind::TemplateDecl) continue;
@@ -1194,14 +1087,10 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
         const Node* w = template_wrapped_decl(*member);
         if (!w || (w->kind != NodeKind::CtorDef
                    && w->kind != NodeKind::CtorDecl)) return false;
-        if (w->children.size() < 2) return false;
-        const Node* pl = w->children[1].get();
-        if (!pl || pl->kind != NodeKind::ParamList) return false;
-        for (const auto& c : pl->children) {
-            if (!c || c->kind != NodeKind::ParamDecl) continue;
-            ++out_arity;
-            if (c->is_pack) out_has_pack = true;
-        }
+        const auto win = callable_select::arity_window(w);
+        if (!win) return false;
+        out_arity = win->total;
+        out_has_pack = win->has_pack;
         return true;
     };
     std::vector<const Node*> viable;   // TemplateDecl nodes

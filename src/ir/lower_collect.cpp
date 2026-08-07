@@ -1,4 +1,5 @@
 #include "ir/lower_internal.h"
+#include "ir/callable_select.h"
 
 // Phase A/B collection + post-collection setup.
 //
@@ -1643,17 +1644,6 @@ namespace {
 // #466 helpers — special-member classification for the synthesis
 // pass below.
 
-// The ParamDecl-AST peek `ctor_param_score` uses to tell `T&&`
-// from `const T&`. Synthesized params (no ParamDecl AST) carry
-// `is_rvalue_ref_param` instead.
-bool ctor_param_is_rvalue_ref(const Variable& pv) {
-    if (pv.is_rvalue_ref_param) return true;
-    return pv.ast_back && !pv.ast_back->children.empty()
-        && pv.ast_back->children[0]
-        && pv.ast_back->children[0]->kind == NodeKind::ReferenceType
-        && pv.ast_back->children[0]->punct_id == PunctuatorId::LogicalAnd;
-}
-
 // Conservative "single ctor param is a (possibly unlowered)
 // self-class reference" test: a positive classifies the ctor as
 // copy- or move-like, which SUPPRESSES implicit copy/move
@@ -1694,27 +1684,18 @@ void Lowerer::synthesize_implicit_constructors() {
     std::unordered_set<Class*> done;
     std::unordered_set<Class*> visiting;
 
-    // "Will be callable at runtime": a user CtorDef whose body gets
-    // lowered later this pipeline, or a ctor that already carries a
-    // body (synthesized / filled `= default`). Declared-only and
-    // deleted ctors stay uncallable.
-    auto effective = [](const Function* f) -> bool {
-        if (!f) return false;
-        if (f->ast_back && f->ast_back->is_deleted) return false;
-        if (f->body) return true;
-        return f->ast_back && f->ast_back->kind == NodeKind::CtorDef;
-    };
-
     // pick + effectiveness in one step. The probe type drives the
     // copy-vs-move preference through the regular scorer: a plain
     // `Struct` arg prefers the copy ctor (100 vs 80), a
     // `Reference(Struct)` arg prefers the move ctor (110 vs 90)
     // with automatic fallback to copy when no move ctor exists.
+    // "Will be callable at runtime" is [P6] RequireRuntimeBody —
+    // a POST-pick filter unique to this pass (callable_select.h).
     auto pick_effective = [&](Class* c, TypePtr probe) -> Function* {
         std::vector<TypePtr> args;
         if (probe) args.push_back(probe);
         Function* f = pick_constructor(c, args);
-        return effective(f) ? f : nullptr;
+        return callable_select::ctor_has_runtime_body(f) ? f : nullptr;
     };
 
     // `&obj->slot`. The `this` param (Pointer) needs an explicit
@@ -1824,7 +1805,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     const bool defaulted_no_body_assign =
                         m->ast_back && m->ast_back->is_defaulted
                         && !m->body;
-                    if (ctor_param_is_rvalue_ref(*m->params[1])) {
+                    if (callable_select::param_is_rvalue_ref(*m->params[1])) {
                         has_move_assign = true;
                         if (defaulted_no_body_assign) {
                             fill_move_assign = m;
@@ -1849,7 +1830,7 @@ void Lowerer::synthesize_implicit_constructors() {
             }
             if (user_params == 1 && m->params.size() >= 2
                 && ctor_param_is_selfref(*m->params[1], c)) {
-                if (ctor_param_is_rvalue_ref(*m->params[1])) {
+                if (callable_select::param_is_rvalue_ref(*m->params[1])) {
                     has_move = true;
                     if (defaulted_no_body) fill_move = m;
                 } else {
@@ -2113,7 +2094,7 @@ void Lowerer::synthesize_implicit_constructors() {
                         && m->ast_back->kind == NodeKind::FuncDef
                         && !m->ast_back->is_deleted);
                 if (!callable) continue;
-                if (ctor_param_is_rvalue_ref(*m->params[1])) {
+                if (callable_select::param_is_rvalue_ref(*m->params[1])) {
                     if (!move_op) move_op = m;
                 } else {
                     if (!copy_op) copy_op = m;

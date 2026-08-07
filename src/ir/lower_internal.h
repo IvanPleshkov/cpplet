@@ -734,19 +734,16 @@ private:
     // index walks the class's own data members in source order.
     // Returns null if anything looks unhandled — caller falls back
     // to the regular var-decl lowering (which emits a placeholder).
-    // Pick a constructor of `cls` whose declared params match
-    // `arg_count`. Default arguments make `params.size() - defaults`
-    // ≤ arg_count ≤ params.size() viable; for V1 we just match exact
-    // arity. Returns nullptr when no unique ctor matches.
+    // Ctor selection — thin delegates into callable_select (#471);
+    // scoring, arity windows and the policy docs live there. The
+    // arity overload matches exact arity only; the type-scored
+    // overload applies the default-arg window + per-arg scoring.
     Function* pick_constructor(Class* cls, std::size_t arg_count);
-
-    // Per-arg compatibility score against a ctor's user param at
-    // index `param_idx` (skipping the synth `this`). Higher = better.
-    // Returns -1 to reject (param's type is known and incompatible).
-    int ctor_param_score(const Function& ctor, std::size_t param_idx, const TypePtr& arg_type);
+    Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types);
 
     // Value-category-correct arg type for `pick_constructor`.
-    // `ctor_param_score` reads a top-level `TypeKind::Reference` on
+    // `callable_select::ctor_param_score` reads a top-level
+    // `TypeKind::Reference` on
     // the arg type as "this argument is an xvalue" and crowns the
     // move ctor. That signal is only sound for `static_cast<T&&>(x)`
     // / ref-returning calls: a bare NameRef to a reference-typed
@@ -756,21 +753,6 @@ private:
     // ctor wins there. CB-226.
     static TypePtr ctor_pick_arg_type(const Node& arg_ast,
                                       TypePtr ir_type);
-
-    // Type-aware ctor pick. Filters by arg count then scores each
-    // candidate against the supplied arg types; picks the strict
-    // best. Falls back to the arity-only variant when arg_types is
-    // empty (no type info available at the call site).
-    // Count the trailing user-params (i.e. excluding the implicit
-    // `this` at slot 0) that carry default-init expressions in the
-    // ctor's source AST. CtorDef shape: [NameRef, ParamList, …]; each
-    // ParamDecl has 3 children when a default is present, 2
-    // otherwise. Returns 0 for synthesised ctors without an
-    // accessible AST (defaulted / implicit copy / move) — those
-    // require exact arity.
-    std::size_t ctor_trailing_defaults(const Function& ctor);
-
-    Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types);
 
     // Emit `Block(VarDecl(default a), ExprStmt(Call(ctor, &a, args)))`
     // when `cls` has a user-declared ctor with matching arity. Returns
