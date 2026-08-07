@@ -1,0 +1,43 @@
+// Ref-qualified member functions (`f() &`, `const &`, `&&`, `const &&`)
+// must be found by the member picker at all, and — when the whole
+// overload set is declared — ranked by the receiver's value category
+// and constness. CB-108 reported the plain `&`-qualified template
+// member as "method not found"; both the lookup and the tiebreak are
+// exercised here.
+
+struct Opt {
+    int v;
+
+    // Sole overload, ref-qualified and templated: the `&` suffix must
+    // not hide the candidate from the picker.
+    template<class F> int and_then(F&& f) & { return f(v); }
+};
+
+struct Q {
+    int v;
+    int get() & { return 1; }
+    int get() const & { return 2; }
+    int get() && { return 3; }
+    int get() const && { return 4; }
+};
+
+const Q make_const() { return Q{0}; }
+
+int main() {
+    Opt o{5};
+    int r = o.and_then([](int x) { return x * 2; });   // 10
+
+    Q lv{0};
+    const Q clv{0};
+    int a = lv.get();            // 1  — non-const lvalue  -> `&`
+    int b = clv.get();           // 2  — const lvalue      -> `const &`
+    int c = Q{0}.get();          // 3  — non-const rvalue  -> `&&`
+    int d = make_const().get();  // 4  — const rvalue      -> `const &&`
+
+    if (r != 10) return 1;
+    if (a != 1) return 2;
+    if (b != 2) return 3;
+    if (c != 3) return 4;
+    if (d != 4) return 5;
+    return 42;
+}
