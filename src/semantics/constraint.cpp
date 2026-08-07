@@ -135,12 +135,50 @@ bool nodes_equivalent(const Node& a, const Node& b) {
     return true;
 }
 
+// One atomic constraint. `tree` is the substituted expression;
+// `source` is its provenance — the address of the atom's expression
+// node inside the *concept definition* it was inlined from, or null
+// when the atom was written directly in the constraint being
+// normalised.
+//
+// Provenance is what makes concept-id inlining safe (#367). Naïve
+// inlining would collapse two distinct concepts with textually equal
+// bodies (`concept A = true;` / `concept B = true;`) into the same
+// atom, so `A<T> && B<T>` would stop being more constrained than
+// `A<T>`. Keying an inlined atom on its defining node keeps those
+// apart while still letting two references to the SAME concept —
+// `Integral<T>` directly, and `Integral<T>` reached through
+// `SignedIntegral<T>`'s body — compare equal, which is exactly the
+// subsumption the standard asks for.
+//
+// Atoms written inline in a requires-clause keep provenance null and
+// therefore still compare purely structurally, preserving cpplet's
+// long-standing leniency for two declarations that spell the same
+// atom by hand.
+struct Atom {
+    const Node* source = nullptr;
+    NodePtr tree;
+};
+
+bool atoms_equivalent(const Atom& a, const Atom& b) {
+    if (a.source != b.source) return false;
+    if (!a.tree || !b.tree) return a.tree == b.tree;
+    return nodes_equivalent(*a.tree, *b.tree);
+}
+
+Atom copy_atom(const Atom& a) {
+    Atom out;
+    out.source = a.source;
+    out.tree = a.tree ? deep_copy(*a.tree) : nullptr;
+    return out;
+}
+
 // Normal-form representation. For DNF, the outer vector is a
 // disjunction and each inner Clause is a conjunction of atoms. For
 // CNF the roles flip: outer = conjunction, inner = disjunction. Both
 // share the same in-memory shape; only the interpretation differs at
 // the subsumes() call site.
-using Clause = std::vector<NodePtr>;
+using Clause = std::vector<Atom>;
 struct NormalForm {
     std::vector<Clause> clauses;
 };
@@ -177,6 +215,21 @@ const Declaration* lookup_concept(const Node& name, const Scope* scope) {
         }
     }
     return nullptr;
+}
+
+// Re-fetch a concept's constraint expression from the live AST. The
+// pointer cached in `cd->constraint_expr` was captured by
+// scope_builder before any fold pass ran; subsequent rewrites move
+// `ConceptDecl.children[1]` to a fresh owned node and destroy the
+// original, leaving the cached pointer dangling.
+const Node* live_concept_body(const Declaration& cd) {
+    if (cd.ast_node
+        && cd.ast_node->kind == NodeKind::ConceptDecl
+        && cd.ast_node->children.size() >= 2
+        && cd.ast_node->children[1]) {
+        return cd.ast_node->children[1].get();
+    }
+    return cd.constraint_expr;
 }
 
 // Substitute each entry of `args` against the outer mapping and
@@ -221,11 +274,14 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
 
 enum class NF { DNF, CNF };
 
+// `in_concept` is true while normalising the body of an inlined
+// concept; each atom produced below that point takes its own node as
+// provenance (see `Atom`).
 NormalForm normalize(const Node& expr,
                       const SubstitutionMap& mapping,
                       const SubstitutionPackMap& packs,
                       SymbolTable& st, const Scope* scope,
-                      NF mode, int depth);
+                      NF mode, int depth, bool in_concept);
 
 // `lhs op rhs` where `op` follows DNF/CNF distribution depending on
 // whether op-kind matches the surrounding mode. For DNF: `||`
@@ -243,18 +299,21 @@ NormalForm combine(NormalForm lhs, NormalForm rhs, bool distribute) {
         for (const Clause& cr : rhs.clauses) {
             Clause merged;
             merged.reserve(cl.size() + cr.size());
-            for (const NodePtr& a : cl) merged.push_back(deep_copy(*a));
-            for (const NodePtr& a : cr) merged.push_back(deep_copy(*a));
+            for (const Atom& a : cl) merged.push_back(copy_atom(a));
+            for (const Atom& a : cr) merged.push_back(copy_atom(a));
             out.clauses.push_back(std::move(merged));
         }
     }
     return out;
 }
 
-NormalForm atomic_form(NodePtr atom) {
+NormalForm atomic_form(const Node& expr, NodePtr tree, bool in_concept) {
+    Atom a;
+    a.source = in_concept ? &expr : nullptr;
+    a.tree = std::move(tree);
     NormalForm out;
     Clause c;
-    c.push_back(std::move(atom));
+    c.push_back(std::move(a));
     out.clauses.push_back(std::move(c));
     return out;
 }
@@ -263,53 +322,62 @@ NormalForm normalize(const Node& expr,
                       const SubstitutionMap& mapping,
                       const SubstitutionPackMap& packs,
                       SymbolTable& st, const Scope* scope,
-                      NF mode, int depth) {
+                      NF mode, int depth, bool in_concept) {
     if (depth > kSubsumptionDepthLimit) {
         // Give up — treat as opaque atom to avoid runaway expansion
         // on pathological / recursive concept references.
         SubstitutionResult sub = substitute(expr, mapping, packs);
         NodePtr atom = (sub.ok && sub.tree) ? std::move(sub.tree)
                                               : deep_copy(expr);
-        return atomic_form(std::move(atom));
+        return atomic_form(expr, std::move(atom), in_concept);
     }
     if (expr.kind == NodeKind::ParenExpr && expr.children.size() == 1) {
         return normalize(*expr.children[0], mapping, packs, st, scope,
-                          mode, depth);
+                          mode, depth, in_concept);
     }
     if (expr.kind == NodeKind::BinaryOp && expr.children.size() == 2
         && (expr.punct_id == PunctuatorId::LogicalAnd
              || expr.punct_id == PunctuatorId::LogicalOr)) {
         NormalForm l = normalize(*expr.children[0], mapping, packs,
-                                   st, scope, mode, depth + 1);
+                                   st, scope, mode, depth + 1, in_concept);
         NormalForm r = normalize(*expr.children[1], mapping, packs,
-                                   st, scope, mode, depth + 1);
+                                   st, scope, mode, depth + 1, in_concept);
         const bool is_and = (expr.punct_id == PunctuatorId::LogicalAnd);
         // In DNF, `&&` distributes and `||` concatenates.
         // In CNF the roles swap.
         const bool distribute = (mode == NF::DNF) ? is_and : !is_and;
         return combine(std::move(l), std::move(r), distribute);
     }
-    // Concept-ids are atoms for subsumption purposes. The standard
-    // says to inline the concept's body and compare modulo each
-    // atomic constraint's parameter mapping — but that mapping-
-    // tagged identity is heavy machinery for marginal benefit. We
-    // treat `C<args>` as an opaque atom keyed by (C, args), which
-    // gives correct subsumption for the common cases (mixed concepts,
-    // strict supersets, distinct concepts) and only deviates when
-    // someone aliases one concept as another's body. Tier 5.5
-    // standard-conformant inlining is parked for if/when a real
-    // std-lib header forces our hand. Naïve inlining alone is
-    // insufficient: two distinct bool-literal concepts (`A = true`
-    // and `B = true`) would collapse into the same `true` atom,
-    // breaking the discrimination Tier 5 relies on. A faithful
-    // implementation needs source-expression provenance on each atom
-    // so distinct sources of identical text compare as different.
+    // Concept-id (`C<args>`, including the `C<T>` atom scope_builder
+    // synthesises for a type-constrained param `template<C T>`):
+    // inline the concept's body under a mapping from its parameters
+    // to `args`, so `SignedIntegral<T>` normalises to the same atom
+    // set as `Integral<T> && __is_signed(T)` and subsumption can see
+    // the strict superset (#367). Each atom below here is keyed on
+    // its defining node, which is what keeps two same-bodied concepts
+    // discriminable — see `Atom`.
+    if (expr.kind == NodeKind::TemplateId && expr.children.size() >= 2
+        && expr.children[0] && expr.children[1]) {
+        if (const Declaration* cd = lookup_concept(*expr.children[0], scope)) {
+            if (const Node* body = live_concept_body(*cd)) {
+                SubstitutionMap inner;
+                std::vector<NodePtr> storage;  // keeps `inner` alive
+                if (build_concept_arg_mapping(*cd, *expr.children[1],
+                                                mapping, packs,
+                                                storage, inner)) {
+                    return normalize(*body, inner, SubstitutionPackMap{},
+                                      st, scope, mode, depth + 1,
+                                      /*in_concept=*/true);
+                }
+            }
+        }
+    }
     // Atomic: substitute (or copy verbatim on failure) and emit a
     // singleton clause.
     SubstitutionResult sub = substitute(expr, mapping, packs);
     NodePtr atom = (sub.ok && sub.tree) ? std::move(sub.tree)
                                           : deep_copy(expr);
-    return atomic_form(std::move(atom));
+    return atomic_form(expr, std::move(atom), in_concept);
 }
 
 // Returns true when every clause of `q` shares at least one atom
@@ -319,9 +387,9 @@ bool p_subsumes_q(const NormalForm& p_dnf, const NormalForm& q_cnf) {
     for (const Clause& pi : p_dnf.clauses) {
         for (const Clause& qj : q_cnf.clauses) {
             bool shared = false;
-            for (const NodePtr& pa : pi) {
-                for (const NodePtr& qa : qj) {
-                    if (nodes_equivalent(*pa, *qa)) { shared = true; break; }
+            for (const Atom& pa : pi) {
+                for (const Atom& qa : qj) {
+                    if (atoms_equivalent(pa, qa)) { shared = true; break; }
                 }
                 if (shared) break;
             }
@@ -354,17 +422,22 @@ bool is_more_constrained(const Node* constraint_a,
                           const SubstitutionPackMap& packs_b,
                           SymbolTable& st,
                           const Scope* scope) {
+    const bool top = false;  // atoms written here have no concept provenance
     NormalForm a_dnf = constraint_a
-        ? normalize(*constraint_a, mapping_a, packs_a, st, scope, NF::DNF, 0)
+        ? normalize(*constraint_a, mapping_a, packs_a, st, scope,
+                     NF::DNF, 0, top)
         : true_dnf();
     NormalForm a_cnf = constraint_a
-        ? normalize(*constraint_a, mapping_a, packs_a, st, scope, NF::CNF, 0)
+        ? normalize(*constraint_a, mapping_a, packs_a, st, scope,
+                     NF::CNF, 0, top)
         : true_cnf();
     NormalForm b_dnf = constraint_b
-        ? normalize(*constraint_b, mapping_b, packs_b, st, scope, NF::DNF, 0)
+        ? normalize(*constraint_b, mapping_b, packs_b, st, scope,
+                     NF::DNF, 0, top)
         : true_dnf();
     NormalForm b_cnf = constraint_b
-        ? normalize(*constraint_b, mapping_b, packs_b, st, scope, NF::CNF, 0)
+        ? normalize(*constraint_b, mapping_b, packs_b, st, scope,
+                     NF::CNF, 0, top)
         : true_cnf();
     const bool a_subsumes_b = p_subsumes_q(a_dnf, b_cnf);
     const bool b_subsumes_a = p_subsumes_q(b_dnf, a_cnf);
@@ -380,21 +453,7 @@ ConstraintResult eval_concept_id(const Node& tid,
     if (tid.children.size() < 2) return {true, nullptr};
     const Declaration* cd = lookup_concept(*tid.children[0], scope);
     if (!cd) return {true, nullptr};
-    // Re-fetch the constraint expression from the live AST. The
-    // pointer cached in `cd->constraint_expr` was captured by
-    // scope_builder before any fold pass ran; subsequent rewrites
-    // (variable-template inlining, value-alias collapse) move
-    // `ConceptDecl.children[1]` to a fresh owned node and destroy
-    // the original, leaving the cached pointer dangling. Reading
-    // the latest child each time keeps us in sync without forcing
-    // every fold pass to re-pin the cache.
-    const Node* ce = cd->constraint_expr;
-    if (cd->ast_node
-        && cd->ast_node->kind == NodeKind::ConceptDecl
-        && cd->ast_node->children.size() >= 2
-        && cd->ast_node->children[1]) {
-        ce = cd->ast_node->children[1].get();
-    }
+    const Node* ce = live_concept_body(*cd);
     if (!ce) return {true, nullptr};
 
     SubstitutionMap inner_mapping;

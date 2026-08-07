@@ -61,6 +61,12 @@ bool is_concept_id_node(const Node& tid, const Scope* scope);
 // expressions, comparison ops — is treated as an atomic constraint
 // and compared structurally after substitution.
 //
+// An atom inlined from a concept body additionally carries that
+// body node's address as provenance, so two concepts with textually
+// identical bodies stay distinct atoms (see `Atom` in constraint.cpp).
+// Atoms written directly in a requires-clause carry no provenance and
+// compare purely structurally.
+//
 // A null `constraint_*` represents an unconstrained candidate
 // (trivially true); the standard rule then gives "constrained beats
 // unconstrained" for free.

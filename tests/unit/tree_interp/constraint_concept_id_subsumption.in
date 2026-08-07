@@ -1,0 +1,45 @@
+// #367 — concept-ids used to be opaque atoms during subsumption, so
+// `EmptyCls<T>` (defined as `Cls<T> && __is_empty(T)`) and `Cls<T>`
+// compared as two unrelated atoms: neither subsumed the other and the
+// constrained tie-break gave up. Normalisation now inlines a
+// concept's body, keying each inlined atom on its defining node so
+// two concepts with identical bodies stay distinct. Behaviour below
+// matches g++ -std=c++20.
+
+template <class T> concept Cls = __is_class(T);
+template <class T> concept EmptyCls = Cls<T> && __is_empty(T);
+
+template <Cls T> int pick(T) { return 1; }
+template <EmptyCls T> int pick(T) { return 2; }
+
+// Two concepts with textually identical bodies are still distinct
+// atomic constraints, so their conjunction stays strictly more
+// constrained than either alone. Naive inlining would collapse both
+// to the same `__is_class(T)` atom and re-introduce the ambiguity.
+template <class T> concept A = __is_class(T);
+template <class T> concept B = __is_class(T);
+
+template <class T> requires A<T> int two(T) { return 1; }
+template <class T> requires (A<T> && B<T>) int two(T) { return 2; }
+
+// An unconstrained overload still loses to a concept-id one.
+template <Cls T> int three(T) { return 1; }
+template <class T> int three(T) { return 2; }
+
+struct E {};
+struct NE { int x; };
+
+int main() {
+    // 1: `EmptyCls` refines `Cls`, so it wins for an empty class.
+    if (pick(E{}) != 2) return 1;
+    // 2: ... and the refinement's extra atom fails for a non-empty
+    //    class, leaving only the `Cls` overload.
+    if (pick(NE{1}) != 1) return 2;
+    // 3: identical-bodied concepts stay discriminable.
+    if (two(E{}) != 2) return 3;
+    // 4/5: constrained beats unconstrained; unconstrained still picked
+    //      when the concept is not satisfied.
+    if (three(E{}) != 1) return 4;
+    if (three(1) != 2) return 5;
+    return 0;
+}

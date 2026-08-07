@@ -281,14 +281,25 @@ constraints.
   template parameters, concept-prefixed `auto` injects an implicit
   `C<__auto_N>` atom into the wrapping `TemplateDecl`'s constraint.
 - **Strict standard subsumption with concept-id mapping-tagged
-  identity** (the "Tier 5.5" extension). **Still deferred** — Tier 5
-  ships CNF/DNF normalisation over top-level `&&` / `||`, treating
-  each concept-id as an opaque atom keyed by `(name, args)`. The
-  standard rule additionally inlines concept bodies and identifies
-  atoms by their parameter mapping; the comment in `normalize` spells
-  out why naïve inlining alone is insufficient (two distinct
-  bool-literal concepts collapse). Park until a real std-lib header
-  forces the discrimination.
+  identity** (the "Tier 5.5" extension). **Concept-id inlining is
+  closed (#367)**; the remaining gap is narrower than it was.
+  `normalize` now recurses into a concept's body under a mapping from
+  its parameters to the concept-id's arguments, so
+  `SignedIntegral<T>` (= `Integral<T> && __is_signed(T)`) subsumes
+  `Integral<T>` — the dominant real-world concept pattern. Each
+  inlined atom carries provenance (the address of its defining node
+  inside the concept), which is what stops two same-bodied concepts
+  (`concept A = true;` / `concept B = true;`) collapsing into one
+  atom. Atoms written directly in a requires-clause keep null
+  provenance and still compare structurally, so two declarations that
+  spell the same atom by hand continue to subsume each other — that
+  leniency is a deliberate cpplet deviation from the standard's
+  per-declaration atom identity. Test:
+  `constraint_concept_id_subsumption.in`. **Still deferred:** the
+  standard's full parameter-mapping-tagged identity (two references to
+  the same concept with *different* argument mappings must compare as
+  distinct atoms); today the substituted atom trees are compared
+  structurally instead.
 - **Variable-template trait evaluation in concept bodies**
   (`concept Foo = is_X_v<T>;`): the trait reference is a TemplateId
   that lookup_concept doesn't recognise, so `eval_concept_id` returns
