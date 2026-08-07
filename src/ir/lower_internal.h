@@ -861,6 +861,19 @@ private:
     // GlobalVar IR work.
     IrNodePtr lower_qualified_name(const Node& n);
 
+    // Search `cls`'s transitive base classes for a member named
+    // `name`, returning the first hit (a constexpr Variable wins over
+    // any other declaration on the same base). Used by
+    // `lower_qualified_name`'s chain-walk fallback so `Derived::value`
+    // reaches a `static constexpr` inherited from a class-TEMPLATE
+    // base: `scope_builder` records only the PRIMARY template as the
+    // base Declaration for a TemplateId base spec, so the semantic
+    // qualified lookup can't see the instance's substituted member.
+    // The IR-side `Class::bases` graph is already upgraded to the
+    // instantiated classes, so walking it here grounds the read out.
+    // CB-222.
+    Declaration* find_member_in_bases(const Class* cls, std::string_view name);
+
     // Build a FieldAccess chain `Deref(this)`.f[path[0]].f[path[1]]…
     // navigating nested base subobjects to reach the targeted field.
     IrNodePtr synthesize_this_field_access(const Node& src, const std::vector<std::size_t>& path);

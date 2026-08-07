@@ -1,0 +1,33 @@
+// CB-222 (#212): reading a `static constexpr` member INHERITED from a
+// class-TEMPLATE base through a qualified name (`Derived::value`).
+// `scope_builder` records only the primary template as the base
+// Declaration for a TemplateId base spec, so the semantic qualified
+// lookup left the name unresolved and the read lowered to a
+// Placeholder. Exit 42 = all assertions passed; N = assertion N failed.
+using ulong_ = unsigned long;
+
+template<class T, T v>
+struct IC { static constexpr T value = v; };
+
+// 1. Plain class deriving from a template instance.
+struct S : IC<int, 3> {};
+
+// 2. Class-template partial specialisation whose base carries a
+//    substituted `sizeof...` bound — the std::tuple_size shape.
+template<class... Ts> struct Tup {};
+template<class T> struct TS;
+template<class... Ts> struct TS<Tup<Ts...>> : IC<ulong_, sizeof...(Ts)> {};
+
+// 3. Two-level chain: the template base is a grandparent.
+struct Mid : IC<int, 5> {};
+struct Leaf : Mid {};
+
+int main() {
+    if (S::value != 3) return 1;
+    if (TS<Tup<int, char, long>>::value != 3) return 2;
+    if (TS<Tup<>>::value != 0) return 3;
+    if (Leaf::value != 5) return 4;
+    // A direct read of the base instance itself keeps working.
+    if (IC<int, 3>::value != 3) return 5;
+    return 42;
+}

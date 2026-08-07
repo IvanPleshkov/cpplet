@@ -1797,6 +1797,40 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
 // common scalar-yielding kinds are wired — enumerator, builtin-typed
 // constexpr variable; broader globals defer alongside cpplet's
 // GlobalVar IR work.
+// Breadth-first walk of `cls`'s transitive bases looking for a
+// direct member named `name`. Each base contributes at most one
+// answer; a constexpr Variable wins over any other declaration on
+// the same base so `struct S : integral_constant<size_t, 3> {}`
+// resolves `S::value` to the foldable instance member rather than
+// to, say, the same-named conversion operator. `seen` dedupes
+// diamond paths — the first path to reach a base wins, matching the
+// non-ambiguous single-answer shape this fallback is for. CB-222.
+Declaration* Lowerer::find_member_in_bases(const Class* cls,
+                                           std::string_view name) {
+    if (!cls) return nullptr;
+    std::vector<const Class*> work{cls};
+    std::unordered_set<const Class*> seen{cls};
+    for (std::size_t i = 0; i < work.size(); ++i) {
+        for (const Class* b : work[i]->bases) {
+            if (!b || !seen.insert(b).second) continue;
+            work.push_back(b);
+            if (!b->ast_back) continue;
+            const Scope* bs = st_.scope_for(b->ast_back);
+            if (!bs) continue;
+            const auto* hit = bs->find_direct(name);
+            if (!hit || hit->empty()) continue;
+            for (Declaration* dd : *hit) {
+                if (dd && dd->kind == DeclKind::Variable
+                    && dd->is_constexpr) {
+                    return dd;
+                }
+            }
+            return hit->front();
+        }
+    }
+    return nullptr;
+}
+
 IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     const Declaration* d = n.resolved_decl;
     if (!d && !n.children.empty()) {
@@ -1829,6 +1863,10 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
         // pin a `d` for the existing constexpr-fold path
         // below.
         const Scope* cur_scope = nullptr;
+        // Class the walk currently stands in, parallel to
+        // `cur_scope`. Kept so a leaf miss can fall back to the
+        // base-class graph (CB-222).
+        const Class* cur_cls = nullptr;
         // First component bootstrap: lower_type returns the
         // class for the head shape. Handles NameRef /
         // QualifiedName / TemplateId heads.
@@ -1838,6 +1876,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
                 && head_t->class_def
                 && head_t->class_def->ast_back) {
                 cur_scope = st_.scope_for(head_t->class_def->ast_back);
+                cur_cls = head_t->class_def;
             }
         }
         // Intermediate components: each must be a type-bearing
@@ -1873,6 +1912,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
                     // Nested class — step into its scope
                     // directly.
                     if (dd->introduced_scope) {
+                        cur_cls = nullptr;
                         cur_scope = dd->introduced_scope;
                         if (cur_scope->kind != ScopeKind::Class) {
                             for (const Scope* c : cur_scope->children) {
@@ -1893,6 +1933,7 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
                     && step_t->class_def->ast_back) {
                     cur_scope = st_.scope_for(
                         step_t->class_def->ast_back);
+                    cur_cls = step_t->class_def;
                 } else {
                     cur_scope = nullptr; break;
                 }
@@ -1914,6 +1955,17 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
                 }
                 if (!d) d = hit->front();
             }
+            // Not an own member — try the base classes. A
+            // TemplateId base spec (`struct S : IC<int, 3>`,
+            // `tuple_size<tuple<T…>> : integral_constant<…>`)
+            // only ever reaches `Declaration::bases` as the
+            // PRIMARY template, whose `value` is still
+            // initialized from a template parameter, so the
+            // semantic qualified lookup leaves the name
+            // unresolved. `Class::bases` points at the
+            // instantiated class, whose `value` carries the
+            // substituted literal. CB-222.
+            if (!d) d = find_member_in_bases(cur_cls, leaf_n.text);
         }
     }
     if (!d) return placeholder(n, "qualified-name: unresolved");
