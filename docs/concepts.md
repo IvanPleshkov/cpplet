@@ -11,14 +11,17 @@ The good news: the parser already shepherds the syntax through.
 as an opaque Expr-shape. `TemplateDecl` already accepts `ConceptDecl`
 as a wrapped inner. `DeclKind::Concept` exists in the enum.
 
-The bad news: nothing past parsing exists. No concept registration in
-the symbol table, no constraint evaluator, no `requires`-clause on
-templates, no type-constrained parameter (`template<MyConcept T>`),
-no picker integration. The real work is the constraint-evaluation
-engine and its hookup into the existing template machinery.
+**Status: all five tiers below have landed.** Concepts register in the
+symbol table, [`constraint.cpp`](../src/semantics/constraint.cpp)
+(~1400 lines) evaluates constraints, and `requires`-clauses,
+type-constrained parameters (`template<MyConcept T>`), concept-ids in
+value position (`Small<T>`) and subsumption-based partial ordering all
+gate overload resolution. What follows is the original tier plan, kept
+as the design record; individual evaluator gaps that remain are tracked
+as `area:semantics` GitHub issues rather than as unfinished tiers.
 
-Approach: peel off five tiers. Tier 1 closes the parse-side gaps and
-gets every concept-flavoured shape through scope-builder with
+Approach (as planned): peel off five tiers. Tier 1 closes the parse-side
+gaps and gets every concept-flavoured shape through scope-builder with
 constraints treated as "always true". From there, each tier turns on
 more of the evaluator.
 

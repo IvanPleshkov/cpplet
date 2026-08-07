@@ -5,9 +5,13 @@ phased plan with status, and the differential-validation strategy for
 turning cpplet's tree-walking interpreter into a **deterministic
 concurrency oracle**.
 
-**Status: PHASE 0 (design).** Nothing implemented yet. The existing
-[`tree_interp`](../src/backends/tree_interp/tree_interp.cpp) remains
-the sole backend and the reference oracle.
+**Status: phases 0-6 landed** (see the phased plan in §7). The CEK/CPS
+interpreter [`cps_interp`](../src/backends/cps_interp/cps_interp.cpp)
+is the sole backend — it drives both `--execute` and every compile-time
+`constexpr` site — and it carries the suspend protocol plus the
+cooperative round-robin scheduler. The `tree_interp` and `stack_interp`
+backends this doc was written against are both gone; references to them
+below are historical design record, not live code.
 
 ---
 
