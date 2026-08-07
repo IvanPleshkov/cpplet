@@ -4446,69 +4446,9 @@ const Declaration* try_member_operator(SymbolTable& st,
     // operator instead of degrading to a default struct compare.
     std::vector<const Declaration*> member_fns;
     std::unordered_set<const Node*> seen;
-    // Canonical spellings under which this receiver's instance may be
-    // registered. Instances live under the BARE spelling in their
-    // owning scope (`cx<double>` inside namespace `nn`) while a
-    // qualified receiver spells as `nn::cx<double>`, so probe the full
-    // spelling first and the head-stripped one second — the same
-    // two-step registry probe `resolve_member_call` makes.
-    std::vector<std::string> inst_keys;
-    if (probe->kind == NodeKind::TemplateId) {
-        std::string canon;
-        if (spell_tid_canonical(*probe, canon)) inst_keys.push_back(canon);
-        if (!probe->children.empty() && probe->children[0]
-            && probe->children[0]->kind == NodeKind::QualifiedName
-            && !probe->children[0]->children.empty()
-            && probe->children[0]->children.back()) {
-            Node bare;
-            bare.kind = NodeKind::TemplateId;
-            auto leaf = std::make_unique<Node>();
-            leaf->kind = NodeKind::NameRef;
-            leaf->text = probe->children[0]->children.back()->text;
-            bare.children.push_back(std::move(leaf));
-            if (probe->children.size() >= 2 && probe->children[1]) {
-                bare.children.push_back(deep_copy(*probe->children[1]));
-            }
-            std::string bare_canon;
-            if (spell_tid_canonical(bare, bare_canon)) {
-                inst_keys.push_back(bare_canon);
-            }
-        }
-    }
-    // The registered instance for this receiver, if any — the search
-    // root when it is an explicit specialisation, and the outer-class
-    // instance handed to `materialise_pick_with_outer` below.
-    Declaration* recv_inst = nullptr;
-    if (class_d->owning_scope) {
-        for (const std::string& key : inst_keys) {
-            const auto* bucket = class_d->owning_scope->find_direct(key);
-            if (!bucket) continue;
-            for (Declaration* inst : *bucket) {
-                if (inst && inst->introduced_scope) { recv_inst = inst; break; }
-            }
-            if (recv_inst) break;
-        }
-    }
-    // A user-written full specialisation (`template<> class
-    // cx<double>`) never gets a Declaration under the primary's bare
-    // name — its members live only in that canonical instance. The
-    // TemplateId path above resolves the PRIMARY on purpose (the
-    // picker wants to rank template-vs-instance candidates together),
-    // but a specialisation shares nothing with the primary's member
-    // set: searching the primary either finds nothing — and the caller
-    // degrades `a += b` to a built-in struct add — or finds the
-    // primary's unrelated overloads and ranks those. Root the search
-    // at the specialisation instead, the same instance switch
-    // `resolve_member_call` makes for member calls (CB-106). Implicit
-    // instantiations keep the primary root: they carry
-    // `is_specialization` WITHOUT `specialization_of`. CB-107.
-    const Declaration* search_root = class_d;
-    if (recv_inst && recv_inst->specialization_of && class_scope_of(recv_inst)) {
-        search_root = recv_inst;
-    }
     {
-        std::vector<const Declaration*> level{search_root};
-        std::unordered_set<const Declaration*> visited{search_root};
+        std::vector<const Declaration*> level{class_d};
+        std::unordered_set<const Declaration*> visited{class_d};
         while (!level.empty() && member_fns.empty()) {
             std::vector<const Declaration*> next;
             for (const Declaration* cd : level) {
@@ -4555,8 +4495,27 @@ const Declaration* try_member_operator(SymbolTable& st,
         // canonical class-instance Declaration so
         // `instantiate_on_demand` wires the inner template into the
         // right `C<int>` instance scope. CB-107.
-        if (recv_inst) {
-            return materialise_pick_with_outer(pick, recv_inst, st,
+        const Declaration* outer_inst = nullptr;
+        if (probe->kind == NodeKind::TemplateId
+            && !probe->children.empty()
+            && probe->children[0]
+            && class_d
+            && class_d->owning_scope) {
+            std::string canon;
+            if (spell_tid_canonical(*probe, canon)) {
+                if (const auto* bucket =
+                        class_d->owning_scope->find_direct(canon)) {
+                    for (Declaration* inst : *bucket) {
+                        if (inst && inst->introduced_scope) {
+                            outer_inst = inst;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (outer_inst) {
+            return materialise_pick_with_outer(pick, outer_inst, st,
                                                   *registry, *diagnostics);
         }
         return materialise_pick(pick, st, *registry, *diagnostics);
