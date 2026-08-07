@@ -1505,6 +1505,20 @@ void collect_pack_groups(
     }
 }
 
+// True when `t` is a still-unresolved `auto` type slot (bare, or
+// wrapped in the reference/qualifier layers a capture field can carry).
+bool is_auto_type_node(const Node& t) {
+    if (t.kind == NodeKind::BuiltinType) {
+        return t.keyword_id == KeywordId::Auto;
+    }
+    if (t.kind == NodeKind::ReferenceType
+        || t.kind == NodeKind::QualifiedType) {
+        return !t.children.empty() && t.children[0]
+            && is_auto_type_node(*t.children[0]);
+    }
+    return false;
+}
+
 // Synthesize a per-instance closure class for one pack-capture
 // LambdaExpr. The instance tree already has the substituted body
 // (the `(xs + ...)` fold is expanded; `xs` names point at outer
@@ -1709,13 +1723,53 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
         };
         return walk_param(root);
     };
+    // Type slot of the primary closure class's field for `nm`, or
+    // nullptr. `lower_lambdas` emits one field per named capture and
+    // `bind_capture_types` splices the captured entity's real type in,
+    // so this is the fallback source of truth for a capture that is
+    // not a parameter of the enclosing function.
+    auto primary_field_type = [&](std::string_view nm) -> const Node* {
+        const Node* primary = nullptr;
+        if (const auto* hit = st.root().find_direct(le.text)) {
+            for (Declaration* d : *hit) {
+                if (d && d->kind == DeclKind::Type && d->ast_node
+                    && d->ast_node->kind == NodeKind::ClassDecl) {
+                    primary = d->ast_node;
+                    break;
+                }
+            }
+        }
+        if (!primary || primary->children.size() < 2
+            || !primary->children[1]) return nullptr;
+        const Node& cb = *primary->children[1];
+        if (cb.kind != NodeKind::ClassBody) return nullptr;
+        for (const auto& f : cb.children) {
+            if (!f || f->kind != NodeKind::VarDecl) continue;
+            if (f->children.size() < 2 || !f->children[0]
+                || !f->children[1]) continue;
+            if (f->children[1]->kind != NodeKind::NameRef) continue;
+            if (f->children[1]->text != nm) continue;
+            if (is_auto_type_node(*f->children[0])) return nullptr;
+            return f->children[0].get();
+        }
+        return nullptr;
+    };
     std::unordered_set<const Declaration*> source_params;
     for (const CapEntry& e : entries) {
         const Node* src_type = nullptr;
         Declaration* src_decl_real = nullptr;
         if (!find_param_in_root(e.name, src_type, src_decl_real)
             || !src_type) {
-            return false;
+            // Not a parameter of the enclosing function. A capture
+            // list may legitimately mix a pack with a capture of an
+            // enclosing LOCAL (`[xs..., y]` where `y` is a block-scope
+            // variable); bailing here dropped the per-instance closure
+            // entirely and left the field-less primary behind, so the
+            // pack captures lowered to nothing. `bind_capture_types`
+            // has already typed the primary closure's field for that
+            // name — reuse that type slot.
+            src_type = primary_field_type(e.name);
+            if (!src_type) return false;
         }
         if (src_decl_real) source_params.insert(src_decl_real);
         // Also include the entry's stale resolved_decl in case the

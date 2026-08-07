@@ -509,6 +509,29 @@ void expand_for_lambda(Node& le, Node& root, Scope* enclosing,
                              enclosing, st);
 }
 
+// Name of the closure field `lower_lambdas` synthesises for `cap`, or
+// an empty view when the capture gets no field (a pack expansion, or
+// any other non-NameRef name child).
+std::string_view capture_field_name(const Node& cap) {
+    if (cap.keyword_id == KeywordId::This) return "__this";
+    if (cap.children.empty()) return {};
+    const Node& nm = *cap.children[0];
+    if (nm.kind != NodeKind::NameRef) return {};
+    return nm.text;
+}
+
+// The capture field named `name` in a closure ClassBody, or nullptr.
+Node* find_capture_field(Node& classbody, std::string_view name) {
+    if (name.empty()) return nullptr;
+    for (auto& c : classbody.children) {
+        if (!c || c->kind != NodeKind::VarDecl) continue;
+        if (c->children.size() < 2 || !c->children[1]) continue;
+        const Node& nm = *c->children[1];
+        if (nm.kind == NodeKind::NameRef && nm.text == name) return c.get();
+    }
+    return nullptr;
+}
+
 void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
                          SymbolTable& st) {
     if (le.text.empty()) return;
@@ -539,22 +562,20 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         }
     }
 
-    // Iterate capture / field pairs in registration order. We laid
-    // them out parallel in `lower_lambdas` (one field per capture
-    // entry, including `this`-capture), so the i-th VarDecl field
-    // in the ClassBody matches the i-th capture.
-    std::size_t field_idx = 0;
+    // Pair each capture with its field BY NAME. Position is not a
+    // reliable key: `build_capture_field` emits no field for a capture
+    // whose name child is not a plain NameRef (a pack expansion,
+    // `[xs...]`), so a positional walk shifts every later capture onto
+    // the wrong field — `[xs..., y]` would pair `xs...` with the field
+    // for `y` and leave `y`'s type stuck at `auto`. Field names are
+    // copied verbatim from the capture (`__this` for `[this]`), so the
+    // name is an exact key.
     for (const auto& cap_ptr : caps.children) {
         const Node& cap = *cap_ptr;
-        // Find the next VarDecl-shaped field; skip past any non-
-        // VarDecl children (the operator() FuncDef sits at the end).
-        while (field_idx < classbody.children.size()
-               && classbody.children[field_idx]->kind != NodeKind::VarDecl) {
-            ++field_idx;
-        }
-        if (field_idx >= classbody.children.size()) break;
-        Node& field = *classbody.children[field_idx];
-        ++field_idx;
+        Node* field_p = find_capture_field(classbody,
+                                            capture_field_name(cap));
+        if (!field_p) continue;
+        Node& field = *field_p;
         // `[this]` / `[*this]` capture: resolve the `__this` field's
         // type to the closest enclosing Class scope. The two shapes
         // differ in the field's value category:

@@ -1,0 +1,69 @@
+// #393 — a named capture that FOLLOWS a pack capture
+// (`[xs..., y]`) bound to the wrong field, or to none at all.
+//
+// Two independent defects, both on the path from a capture entry to
+// its closure field:
+//
+//  1. `bind_capture_types` paired captures with closure fields
+//     POSITIONALLY. `lower_lambdas::build_capture_field` emits no
+//     field for a pack capture (its name child is a PackExpansion,
+//     not a NameRef), so the i-th capture and the i-th field drift
+//     apart: `xs...` was paired with `y`'s field and `y` with the
+//     `operator()` FuncDef (i.e. nothing). `y`'s field type stayed
+//     `auto`, and the closure `Construct` wrote `xs_0` into it.
+//
+//  2. `instantiate.cpp::synthesize_for_lambda` sourced every field's
+//     type from the enclosing function's ParamList. `y` is a
+//     block-scope local, not a parameter, so the lookup failed and
+//     the whole per-instance closure synthesis bailed — leaving the
+//     field-less primary closure behind, so the pack captures
+//     lowered to nothing and the body's `add(xs...)` became a
+//     `Placeholder`.
+//
+// Pre-fix: case 1 returned the first pack element instead of `y`;
+// case 3 tripped "cps-interp: expression kind not yet supported:
+// Placeholder".
+
+int add2(int a, int b) { return a + b; }
+
+// Named capture after a pack; only the named one is used.
+template<class... Ts>
+int trailing_only(Ts... xs) {
+    int y = 7;
+    auto g = [xs..., y]() { return y; };
+    return g();
+}
+
+// Empty pack, named capture after it.
+template<class... Ts>
+int trailing_empty_pack(Ts... xs) {
+    int y = 4;
+    auto g = [xs..., y]() { return y; };
+    return g();
+}
+
+// Pack and the trailing local are both used in the body.
+template<class... Ts>
+int trailing_both(Ts... xs) {
+    int y = 20;
+    auto g = [xs..., y]() { return add2(xs...) + y; };
+    return g();
+}
+
+// Named captures on BOTH sides of the pack — locks in that the
+// pairing is by name, not by position, in either direction.
+template<class... Ts>
+int surrounded(Ts... xs) {
+    int y = 20;
+    int z = 3;
+    auto g = [y, xs..., z]() { return add2(xs...) + y * z; };
+    return g();
+}
+
+int main() {
+    if (trailing_only(1, 2, 3) != 7) return 1;
+    if (trailing_empty_pack() != 4) return 2;
+    if (trailing_both(5, 6) != 31) return 3;      // 5 + 6 + 20
+    if (surrounded(5, 6) != 71) return 4;         // 5 + 6 + 20*3
+    return 0;
+}
