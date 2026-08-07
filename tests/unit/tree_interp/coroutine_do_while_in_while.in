@@ -1,0 +1,61 @@
+// #390 — a do-while carrying suspends nested inside a while loop.
+//
+// Both loops flatten; the inner do-while is flattened by the outer
+// while's recursive pass, and each level claims its own label index
+// from `flatten_label_counter`, so the four suspend points stay
+// distinguishable. Yields: 0, 1, 10, 11.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen counts() {
+    int i = 0;
+    while (i < 2) {
+        int j = 0;
+        do {
+            co_yield i * 10 + j;
+            j = j + 1;
+        } while (j < 2);
+        i = i + 1;
+    }
+    co_return;
+}
+
+int main() {
+    Gen g = counts();
+    int s = *g.current_ptr;                            // 0
+    __cpplet_coro_resume(g.frame); s = s + *g.current_ptr;   // 1
+    __cpplet_coro_resume(g.frame); s = s + *g.current_ptr;   // 10
+    __cpplet_coro_resume(g.frame); s = s + *g.current_ptr;   // 11
+    return s;                                          // 22
+}

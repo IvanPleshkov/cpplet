@@ -574,6 +574,20 @@ std::vector<NodePtr> flatten_while_with_co(SymbolTable& st, Node& ws);
 // survives across suspends.
 std::vector<NodePtr> flatten_for_with_co(SymbolTable& st, Node& fs);
 
+// Convert
+//   do { ... co_yield ... } while (cond);
+// into
+//   __do_top_K: {}
+//   <body children, spliced>
+//   __do_cont_K: {}         // (continue target — the cond test)
+//   if (cond) goto __do_top_K;
+//   __do_end_K: {}
+//
+// `break` → `goto __do_end_K`, `continue` → `goto __do_cont_K`
+// (a `continue` in a do-while jumps to the condition, not to the
+// top of the body).
+std::vector<NodePtr> flatten_do_with_co(SymbolTable& st, Node& ds);
+
 // Walk `node` recursively, replacing any IfStmt that contains a
 // `co_*` construct in its then/else branches with the flat form.
 // Stops at nested function-shaped boundaries.
@@ -627,6 +641,41 @@ void flatten_co_control_flow(SymbolTable& st, Node& node) {
                 --i;
                 continue;
             }
+        }
+        if (c.kind == NodeKind::DoStmt && body_has_co(c)) {
+            std::vector<NodePtr> rep = flatten_do_with_co(st, c);
+            if (!rep.empty()) {
+                node.children.erase(node.children.begin() + i);
+                for (std::size_t j = 0; j < rep.size(); ++j) {
+                    node.children.insert(node.children.begin() + i + j,
+                                            std::move(rep[j]));
+                }
+                --i;
+                continue;
+            }
+        }
+        // A bare `{ ... co_yield ... }` block nests its suspend
+        // labels one Block level below the dispatcher's gotos,
+        // which only walk UP — splice the block's statements into
+        // this statement list. Only sound when the parent IS a
+        // statement list (`Block`): everywhere else a child slot is
+        // positional (an IfStmt's second child is its then-branch,
+        // a third one would read as the else-branch).
+        if (node.kind == NodeKind::Block && c.kind == NodeKind::Block
+            && body_has_co(c)) {
+            std::vector<NodePtr> rep;
+            for (NodePtr& bc : c.children) {
+                if (bc) rep.push_back(std::move(bc));
+            }
+            node.children.erase(node.children.begin() + i);
+            for (std::size_t j = 0; j < rep.size(); ++j) {
+                node.children.insert(node.children.begin() + i + j,
+                                        std::move(rep[j]));
+            }
+            // Re-process from the first spliced statement: it may
+            // itself be a block / loop that still needs flattening.
+            --i;
+            continue;
         }
         flatten_co_control_flow(st, c);
     }
@@ -703,6 +752,56 @@ std::vector<NodePtr> flatten_while_with_co(SymbolTable& st, Node& ws) {
     // goto __while_top_K; __while_end_K: {}
     out.push_back(make_goto_stmt(top_lbl, ws));
     out.push_back(make_label_stmt(end_lbl, nullptr, ws));
+
+    // Recurse for further nested control flow inside the splice.
+    for (NodePtr& p : out) {
+        if (p) flatten_co_control_flow(st, *p);
+    }
+    return out;
+}
+
+std::vector<NodePtr> flatten_do_with_co(SymbolTable& st, Node& ds) {
+    // DoStmt children: (body, cond) — the parser already unwrapped
+    // the `while (...)` ParenExpr into the bare condition.
+    std::vector<NodePtr> out;
+    if (ds.children.size() < 2) return out;
+    int k = ++flatten_label_counter;
+    std::string_view top_lbl  = st.intern("__do_top_"  + std::to_string(k));
+    std::string_view cont_lbl = st.intern("__do_cont_" + std::to_string(k));
+    std::string_view end_lbl  = st.intern("__do_end_"  + std::to_string(k));
+
+    // __do_top_K: {}
+    out.push_back(make_label_stmt(top_lbl, nullptr, ds));
+
+    // Splice body children, rewriting break/continue to gotos.
+    NodePtr body = std::move(ds.children[0]);
+    if (body) {
+        rewrite_break_continue(*body, cont_lbl, end_lbl, st);
+        if (body->kind == NodeKind::Block) {
+            for (auto& bc : body->children) {
+                if (bc) out.push_back(std::move(bc));
+            }
+        } else {
+            out.push_back(std::move(body));
+        }
+    }
+
+    // __do_cont_K: {}; if (cond) goto __do_top_K; __do_end_K: {}
+    // The condition runs AFTER the body, so unlike while/for the
+    // test is not negated — it jumps back to the top.
+    out.push_back(make_label_stmt(cont_lbl, nullptr, ds));
+    NodePtr cond = std::move(ds.children[1]);
+    if (cond && cond->kind == NodeKind::ExprStmt
+        && !cond->children.empty()) {
+        cond = std::move(cond->children[0]);
+    }
+    if (cond && cond->kind != NodeKind::EmptyStmt) {
+        auto if_goto = make_node(NodeKind::IfStmt, ds);
+        if_goto->children.push_back(std::move(cond));
+        if_goto->children.push_back(make_goto_stmt(top_lbl, ds));
+        out.push_back(std::move(if_goto));
+    }
+    out.push_back(make_label_stmt(end_lbl, nullptr, ds));
 
     // Recurse for further nested control flow inside the splice.
     for (NodePtr& p : out) {

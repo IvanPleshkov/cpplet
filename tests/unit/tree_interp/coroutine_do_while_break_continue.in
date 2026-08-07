@@ -1,0 +1,63 @@
+// #390 — `break` / `continue` inside a flattened do-while coroutine loop.
+//
+// A do-while's `continue` jumps to the CONDITION, not to the top of the
+// body, so the flattener gives it its own `__do_cont_K` label placed
+// after the body and before the `if (cond) goto __do_top_K;` test.
+// `break` targets `__do_end_K`.
+//
+// i walks 10,20,30,40: the 20 iteration continues past its co_yield, and
+// the 40 iteration breaks out after yielding. Yields are 10, 30, 40.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen counts() {
+    int i = 0;
+    do {
+        i = i + 10;
+        if (i == 20) continue;        // → goto __do_cont_K (the cond test)
+        co_yield i;
+        if (i >= 40) break;           // → goto __do_end_K
+    } while (i < 100);
+    co_return;
+}
+
+int main() {
+    Gen g = counts();
+    int a = *g.current_ptr;           // 10
+    __cpplet_coro_resume(g.frame);
+    int b = *g.current_ptr;           // 30 — 20 was skipped by `continue`
+    __cpplet_coro_resume(g.frame);
+    int c = *g.current_ptr;           // 40 — then `break` ends the loop
+    return a + b + c;                 // 80
+}

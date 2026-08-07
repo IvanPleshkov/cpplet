@@ -1,0 +1,61 @@
+// #390 — a bare `{ ... co_yield ... }` block inside a coroutine.
+//
+// The resume dispatcher's `goto __coro_resume_K` only searches the
+// current statement list and then walks UP, so a suspend label nested
+// inside a plain block is unreachable. The flattener now splices a bare
+// block's statements into the enclosing statement list (recursively, so
+// the inner block below is spliced too); the block's local `a` is then
+// an ordinary top-level local and gets spilled to the frame like any
+// other, so it survives the suspend.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen counts() {
+    {
+        int a = 4;
+        co_yield a;
+        {
+            co_yield a + 6;
+        }
+    }
+    co_return;
+}
+
+int main() {
+    Gen g = counts();
+    int x = *g.current_ptr;           // 4
+    __cpplet_coro_resume(g.frame);
+    int y = *g.current_ptr;           // 10 — `a` survived the suspend
+    return x + y;                     // 14
+}

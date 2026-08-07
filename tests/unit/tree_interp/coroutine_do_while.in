@@ -1,0 +1,61 @@
+// #390 — a `do { ... co_yield ... } while (cond);` loop in a coroutine.
+//
+// `flatten_co_control_flow` used to special-case only If/While/For, so a
+// do-while carrying a suspend kept its body one Block level below the
+// resume dispatcher's gotos ("break/continue/goto escaped its function").
+// Flattened, the loop becomes
+//   __do_top_K: {} <body> __do_cont_K: {} if (cond) goto __do_top_K;
+//   __do_end_K: {}
+// and the three yields suspend/resume like any other flattened loop.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen counts() {
+    int i = 10;
+    do {
+        co_yield i;
+        i = i + 10;
+    } while (i <= 30);
+    co_return;
+}
+
+int main() {
+    Gen g = counts();
+    int a = *g.current_ptr;           // 10
+    __cpplet_coro_resume(g.frame);
+    int b = *g.current_ptr;           // 20
+    __cpplet_coro_resume(g.frame);
+    int c = *g.current_ptr;           // 30
+    return a + b + c;                 // 60
+}
