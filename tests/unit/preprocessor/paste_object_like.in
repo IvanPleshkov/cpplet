@@ -1,0 +1,4 @@
+#define GLUE foo ## bar
+#define CHAIN a ## b ## c
+int GLUE = 1;
+int CHAIN = 2;

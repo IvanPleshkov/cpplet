@@ -1,0 +1,22 @@
+// Object-like macros run the `##` paste pass too ([cpp.concat] is not
+// specific to function-like macros). Before the fix the body was
+// rescanned verbatim and the stray `##` reached the lexer.
+#define GLUE foo ## bar
+#define CHAIN a ## b ## c
+#define VALUE 40
+#define NAME VAL ## UE
+#define SHIFT_ASSIGN <<##=
+
+int foobar = 7;
+int abc = 9;
+
+int main() {
+    if (GLUE != 7) return 1;
+    if (CHAIN != 9) return 2;
+    // The pasted token is rescanned, so `VAL ## UE` -> `VALUE` -> 40.
+    if (NAME != 40) return 3;
+    int x = 3;
+    x SHIFT_ASSIGN 2;   // x <<= 2 -> 12
+    if (x != 12) return 4;
+    return 0;
+}

@@ -57,6 +57,12 @@ private:
         std::vector<bool> param_uses_paste_or_stringify;
         // Same flag for `__VA_ARGS__` itself.
         bool va_args_uses_paste_or_stringify = false;
+        // The replacement list contains a `##` token. Only the object-like
+        // path reads it: that path rescans the body verbatim, so the flag
+        // is what tells it to run the paste pass first ([cpp.concat]
+        // applies to object-like macros too). The function-like path
+        // always pastes after substitution and needs no flag.
+        bool body_has_paste = false;
     };
 
     struct ConditionalFrame {
@@ -162,6 +168,13 @@ private:
     // identity (the other operand is returned).
     PreprocessingToken paste(const PreprocessingToken& left,
                              const PreprocessingToken& right);
+
+    // Run the `##` pass over an already-substituted replacement list:
+    // every `a ## b` triple collapses to one pasted token, chaining
+    // left-associatively (`a ## b ## c` == `(a ## b) ## c`). A `##`
+    // without both neighbours is left alone.
+    std::vector<PreprocessingToken> apply_pastes(
+        const std::vector<PreprocessingToken>& substituted);
 
     bool currently_emitting() const;
 

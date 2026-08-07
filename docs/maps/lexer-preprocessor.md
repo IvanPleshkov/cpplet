@@ -18,8 +18,8 @@
 - `synthetic_lexeme_storage_` (preprocessor.h:201): `deque<string>` backing stringify/paste/`__LINE__`/`__FILE__` output so their lexeme `string_view`s stay valid.
 
 ## Invariants & landmines
-- Object-like macro path never runs the `##` paste pass (preprocessor.cpp:1394-1404 substitutes body tokens and rescans directly); only the function-like path pastes (pass 2, 1647-1670). `#define GLUE a ## b` emits three tokens `a`, `##`, `b`, not `ab`.
-- Hide set is one `unordered_set` mutated across recursion (insert/erase at 1398/1673, checked at 1305), not a per-token hide set; argument pre-expansion instead uses an independent `fresh` set (1454, 1484). Consequence: rescanning doesn't consume across a replacement boundary — `#define g f` / `#define f(x) x`; `g(1)` leaves `f` unexpanded.
+- Both macro kinds run the `##` paste pass through `apply_pastes` (preprocessor.cpp:1256): the object-like path (1450-1470) pastes the body only when the definition-time `body_has_paste` flag is set, the function-like path always pastes after substitution (pass 2, 1712-1714). Object-like operands are pasted as written — there is no argument pre-expansion, so `#define A foo` / `#define B A ## bar` yields `Abar` (then rescanned), not `foobar`.
+- Hide set is one `unordered_set` mutated across recursion (insert/erase at 1458/1717, checked at 1361), not a per-token hide set; argument pre-expansion instead uses an independent `fresh` set (1519, 1549). Consequence: rescanning doesn't consume across a replacement boundary — `#define g f` / `#define f(x) x`; `g(1)` leaves `f` unexpanded.
 - `to_preprocessed` (preprocessor.cpp:145-174) silently maps stray `HeaderName`/`Newline` pp-tokens to `PreprocessedTokenKind::Invalid` (169-171), no diagnostic — these kinds should never reach phase 4 output.
 - Raw-string delimiter detection is duplicated with different rules: `line_splicer.cpp:10-52` enforces the 16-char d-char-sequence cap and skips splicing only within that cap; `preprocessing_token_lexer.cpp:266-338` explicitly does not enforce the cap (comment at 275). A >16-char delimiter's content can get spliced (backslash-newline deleted) by phase 2 while phase 3 still accepts it as raw.
 - `expression_evaluator.cpp` division/modulo by zero reports through `Callbacks::report_error` and then substitutes 0 for that operation (519 div, 534 mod), so evaluation continues and the conditional still gets a verdict — `#if 7/0 + 5` diagnoses AND takes the branch. A caller that leaves `report_error` unset gets the old silent-0 behaviour.
@@ -40,9 +40,9 @@
 - `<input>.trace` parser step-trace is opt-in via `CPPLET_TRACE=1` (no env var → no file). `CPPLET_DBG_CHAIN`/`CPPLET_PARSER_STATS` are parser-side, irrelevant here.
 
 ## Hotspots
-- `Preprocessor::expand_at_to_pp` (preprocessor.cpp:1290-1681) — predefined-macro special cases, `_Pragma`, object/function-like dispatch, arg pre-expansion with per-arg fresh hide set, `__VA_ARGS__`/`__VA_OPT__` assembly, stringify, 2-pass paste, rescan, all in one ~390-line function.
-- `Preprocessor::parse_invocation_arguments` (preprocessor.cpp:1229) — must track nested `(`/`)` depth and comma-splitting; its `raw_args` output feeds both paste-adjacency checks and pre-expansion.
-- `Preprocessor::paste` (1193) + pass-2 loop (1647-1670) — left-associative `##` chaining, re-derives the pasted token's kind from its first character.
+- `Preprocessor::expand_at_to_pp` (preprocessor.cpp:1346-1725) — predefined-macro special cases, `_Pragma`, object/function-like dispatch, arg pre-expansion with per-arg fresh hide set, `__VA_ARGS__`/`__VA_OPT__` assembly, stringify, paste, rescan, all in one ~380-line function.
+- `Preprocessor::parse_invocation_arguments` (preprocessor.cpp:1285) — must track nested `(`/`)` depth and comma-splitting; its `raw_args` output feeds both paste-adjacency checks and pre-expansion.
+- `Preprocessor::paste` (1220) + `Preprocessor::apply_pastes` (1256, called from both macro paths) — left-associative `##` chaining, re-derives the pasted token's kind from its first character.
 - `Preprocessor::process_embed` (declared preprocessor.h:120, doc 111-119) — `limit()`/`prefix()`/`suffix()`/`if_empty()` each macro-expand their argument, and `limit()` additionally runs a full `ExpressionEvaluator`.
 - `ExpressionEvaluator::parse_pp_number` (expression_evaluator.cpp:630-691) — base detection, digit loop, suffix validation, and the signedness scan interact non-obviously (see landmines).
 - `PreprocessingTokenLexer::scan_string_or_character_literal` raw-string branch (266-338) — delimiter scan with unenforced 16-char cap, ud-suffix reuse of a locally duplicated `consume_one_id_char` lambda (also at 373).

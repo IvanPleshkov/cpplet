@@ -495,6 +495,13 @@ void Preprocessor::process_define() {
         ++s.position;
     }
 
+    for (const PreprocessingToken& bt : definition.replacement) {
+        if (bt.kind == PreprocessingTokenKind::Punctuator && bt.lexeme == "##") {
+            definition.body_has_paste = true;
+            break;
+        }
+    }
+
     // Determine which parameters (and __VA_ARGS__) are used adjacent to `#`
     // or `##`; those arguments must not be pre-expanded at the use site.
     if (definition.is_function_like) {
@@ -1246,6 +1253,35 @@ PreprocessingToken Preprocessor::paste(const PreprocessingToken& left,
     return token;
 }
 
+std::vector<PreprocessingToken> Preprocessor::apply_pastes(
+    const std::vector<PreprocessingToken>& substituted) {
+    std::vector<PreprocessingToken> pasted_result;
+    pasted_result.reserve(substituted.size());
+    for (std::size_t i = 0; i < substituted.size(); ) {
+        const bool has_paste_after =
+            (i + 1 < substituted.size()
+             && substituted[i + 1].kind == PreprocessingTokenKind::Punctuator
+             && substituted[i + 1].lexeme == "##"
+             && i + 2 < substituted.size());
+        if (!has_paste_after) {
+            pasted_result.push_back(substituted[i]);
+            ++i;
+            continue;
+        }
+        PreprocessingToken result = paste(substituted[i], substituted[i + 2]);
+        i += 3;
+        while (i < substituted.size()
+               && substituted[i].kind == PreprocessingTokenKind::Punctuator
+               && substituted[i].lexeme == "##"
+               && i + 1 < substituted.size()) {
+            result = paste(result, substituted[i + 1]);
+            i += 2;
+        }
+        pasted_result.push_back(result);
+    }
+    return pasted_result;
+}
+
 bool Preprocessor::parse_invocation_arguments(
     const std::vector<PreprocessingToken>& tokens,
     std::size_t& position,
@@ -1413,12 +1449,22 @@ void Preprocessor::expand_at_to_pp(
 
     if (!definition.is_function_like) {
         // Object-like macro: substitute body and rescan with the macro name
-        // added to the blue-paint hide set.
+        // added to the blue-paint hide set. There are no parameters to
+        // substitute, but `##` still pastes ([cpp.concat] covers both macro
+        // kinds), so a body carrying one goes through the paste pass first
+        // — otherwise `#define GLUE a ## b` rescans three tokens `a`, `##`,
+        // `b` and the stray `##` reaches the lexer (#306).
         ++position;
         disabled.insert(trigger.lexeme);
+        std::vector<PreprocessingToken> pasted_body;
+        if (definition.body_has_paste) {
+            pasted_body = apply_pastes(definition.replacement);
+        }
+        const std::vector<PreprocessingToken>& body =
+            definition.body_has_paste ? pasted_body : definition.replacement;
         std::size_t bp = 0;
-        while (bp < definition.replacement.size()) {
-            expand_at_to_pp(definition.replacement, bp, disabled, out);
+        while (bp < body.size()) {
+            expand_at_to_pp(body, bp, disabled, out);
         }
         disabled.erase(trigger.lexeme);
         return;
@@ -1665,29 +1711,8 @@ void Preprocessor::expand_at_to_pp(
     }
 
     // Pass 2: process `##` pastes, chaining left-associatively.
-    std::vector<PreprocessingToken> pasted_result;
-    for (std::size_t i = 0; i < substituted.size(); ) {
-        const bool has_paste_after =
-            (i + 1 < substituted.size()
-             && substituted[i + 1].kind == PreprocessingTokenKind::Punctuator
-             && substituted[i + 1].lexeme == "##"
-             && i + 2 < substituted.size());
-        if (!has_paste_after) {
-            pasted_result.push_back(substituted[i]);
-            ++i;
-            continue;
-        }
-        PreprocessingToken result = paste(substituted[i], substituted[i + 2]);
-        i += 3;
-        while (i < substituted.size()
-               && substituted[i].kind == PreprocessingTokenKind::Punctuator
-               && substituted[i].lexeme == "##"
-               && i + 1 < substituted.size()) {
-            result = paste(result, substituted[i + 1]);
-            i += 2;
-        }
-        pasted_result.push_back(result);
-    }
+    const std::vector<PreprocessingToken> pasted_result =
+        apply_pastes(substituted);
 
     // Rescan with the macro's name in the hide set.
     disabled.insert(trigger.lexeme);
