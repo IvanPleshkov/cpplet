@@ -1,0 +1,55 @@
+// CB-142 (#132) — inside a variadic function template body, calling a
+// callable held in a *parameter* with a pack expansion (`f(args...)`)
+// reported "call target unresolved": the callee was not a named
+// function but a function-pointer-typed parameter (or a virtual member
+// reached through a base pointer whose signature is spelled with the
+// same pack), so the call target had to be resolved from the
+// parameter's declared type after pack substitution.
+//
+// This shape is what `std::function<R(Args...)>::operator()` and
+// `std::move_only_function` need: forward the deduced pack into a
+// type-erased callable. Both facets from the issue are covered here.
+
+// (1) function-pointer parameter called with `args...`.
+template<class... Args>
+int call_via_ptr(int (*f)(int), Args... args) {
+    return f(args...);
+}
+int dbl(int x) { return x * 2; }
+
+// (2) two-arg function pointer — the pack expands to more than one
+// argument, so a single-arg special case would not cover it.
+template<class... Args>
+int call_via_ptr2(int (*f)(int, int), Args... args) {
+    return f(args...);
+}
+int add(int a, int b) { return a + b; }
+
+// (3) virtual member reached through a base pointer, with the pack in
+// the *class* template's parameter list — the type-erasure shape.
+template<class R, class... Args> struct VBase {
+    virtual R call(Args... args) = 0;
+};
+struct Impl : VBase<int, int, int> {
+    int call(int a, int b) override { return a + b; }
+};
+template<class R, class... Args>
+R invoke_v(VBase<R, Args...>* b, Args... args) {
+    return b->call(args...);
+}
+
+// (4) the non-variadic control: same shape with a fixed arity always
+// worked; regression guard that the fix did not disturb it.
+int call_fixed(int (*f)(int), int a) { return f(a); }
+
+int main() {
+    if (call_via_ptr(dbl, 21) != 42) return 1;
+    if (call_via_ptr2(add, 20, 22) != 42) return 2;
+
+    Impl i;
+    if (invoke_v<int, int, int>(&i, 20, 22) != 42) return 3;
+
+    if (call_fixed(dbl, 21) != 42) return 4;
+
+    return 0;
+}
