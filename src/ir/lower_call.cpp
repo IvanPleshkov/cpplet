@@ -571,6 +571,185 @@ IrNodePtr Lowerer::lower_delete_expr(const Node& n) {
     return out;
 }
 
+// `T{args}` / `T(args)` class-init prvalue builder. Shared by the
+// functional-cast form in `lower_call_expr` (`f(P{2, 3})`) and by
+// the call-argument site in `lower_args` (`f({2, 3})`, #112) —
+// both need the same two construction paths:
+//   (a) `T` has a user-declared ctor whose param types match the
+//       args — emit a `Construct` with both `class_ref` and
+//       `callee` (the ctor) set, plus a fresh `var_ref` for the
+//       temp the ctor writes into.
+//   (b) No matching ctor — fall back to the aggregate-init
+//       `lower_class_construct` path.
+// `n` is the site node used for source locations; `args` holds the
+// argument nodes (an `InitList` or an `ArgList`); `cls_type` is the
+// Struct type being built. Returns nullptr when neither path fires,
+// leaving the caller to continue with its own fallbacks.
+IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
+                                     const Node& args,
+                                     TypePtr cls_type) {
+    if (!cls_type || !cls_type->class_def) return nullptr;
+    // Try ctor-call path first. Designated-init
+    // (`T{.field = val}`) stays in aggregate-init
+    // territory per [dcl.init.aggr]/3, so skip the
+    // ctor probe for it.
+    bool has_designated = false;
+    for (const auto& c : args.children) {
+        if (c && c->kind == NodeKind::DesignatedInit) {
+            has_designated = true;
+            break;
+        }
+    }
+    if (!has_designated) {
+        std::vector<IrNodePtr> arg_irs;
+        std::vector<TypePtr>   arg_types;
+        bool args_ok = true;
+        for (const auto& c : args.children) {
+            if (!c) continue;
+            IrNodePtr ir = lower_expr(*c);
+            if (!ir) { args_ok = false; break; }
+            arg_types.push_back(ir->type);
+            arg_irs.push_back(std::move(ir));
+        }
+        if (args_ok) {
+            Function* ctor = pick_constructor(
+                cls_type->class_def, arg_types);
+            // Member-template ctor fallback —
+            // same shape as
+            // `build_class_ctor_call_block`'s
+            // VarDecl path. CB-72 surfaces here
+            // when the template-ctor call lands
+            // on a temporary
+            // (`return refwrap<T>(t);` inside
+            // `std::ref`), not on a VarDecl.
+            // CB-197 widened from single-arg to
+            // any arity: `try_instantiate_ctor_
+            // template` itself runs partial-
+            // ordering (Pass 2) across viable
+            // template ctors and only commits
+            // to a unique most-specialised match,
+            // so the original `span` / `pair` /
+            // `tuple` first-deduction-wins concern
+            // doesn't apply — Pass 1 stays gated
+            // to safe shapes, Pass 2 picks the
+            // overload set's true winner. Without
+            // the lift, `make_any<T>(args...)`'s
+            // substituted body — which calls
+            // `any(in_place_type_t<T>{}, args...)`
+            // — landed at "call target unresolved"
+            // because no non-template `any` ctor
+            // matched and the 2-arg case never
+            // tried template-ctor instantiation.
+            if (!ctor) {
+                ctor = try_instantiate_ctor_template(
+                    cls_type->class_def, args, n);
+            }
+            // Only route through the ctor-call path
+            // when the picked ctor will have an
+            // executable body — a user CtorDef
+            // (body may still be unlowered at this
+            // point, so probe the AST shape) or,
+            // #466, a synthesized / filled
+            // `= default` ctor that already carries
+            // one. Pure declarations and body-less
+            // defaulted ctors (e.g. `allocator<T>()`
+            // from <memory>) would hit a "no body"
+            // trap in the interp.
+            if (ctor && ctor->ast_back) {
+                const Node& cb = *ctor->ast_back;
+                if ((cb.kind != NodeKind::CtorDef
+                     || cb.is_defaulted)
+                    && !ctor->body) {
+                    ctor = nullptr;
+                }
+            } else if (ctor && !ctor->body) {
+                ctor = nullptr;
+            }
+            if (ctor && current_fn_) {
+                auto var = std::make_unique<Variable>();
+                std::string nm = "__tmp_";
+                nm.append(std::to_string(temp_counter_++));
+                var->name = st_.intern(nm);
+                var->type = cls_type;
+                var->start_loc = n.start_loc;
+                var->ast_back = &n;
+                Variable* tmp = var.get();
+                current_fn_->locals.push_back(std::move(var));
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(tmp);
+                }
+                auto cn = make_node(IrKind::Construct, n);
+                cn->class_ref = cls_type->class_def;
+                cn->callee = ctor;
+                cn->var_ref = tmp;
+                cn->type = cls_type;
+                for (std::size_t i = 0;
+                      i < arg_irs.size(); ++i) {
+                    TypePtr ref_type = nullptr;
+                    const std::size_t pidx = i + 1;
+                    if (pidx < ctor->params.size()) {
+                        const Variable* pv =
+                            ctor->params[pidx].get();
+                        if (pv && pv->type
+                            && pv->type->kind
+                                == TypeKind::Reference) {
+                            ref_type = pv->type;
+                        }
+                    }
+                    if (ref_type) {
+                        cn->children.push_back(
+                            bind_ref(std::move(arg_irs[i]),
+                                      ref_type, n));
+                    } else {
+                        // Non-reference ctor param: read
+                        // the arg as a value. If the
+                        // lowered arg is a Reference
+                        // (e.g. forwarded via
+                        // `static_cast<T&&>(t)`), the
+                        // standard ref-binding lvalue-
+                        // to-rvalue must peel one
+                        // Reference layer; existing
+                        // `to_rvalue` only fires for
+                        // structural lvalue kinds and
+                        // would leave the
+                        // `AddrOf(VarRef)` Reference
+                        // shape unwrapped, so the int
+                        // ctor param would receive a
+                        // `Value*` payload. Wrap with
+                        // LValueToRValue + an inner
+                        // Deref so the interp reads the
+                        // referent's value.
+                        IrNodePtr arg = std::move(arg_irs[i]);
+                        if (arg && arg->type
+                            && arg->type->kind
+                                == TypeKind::Reference
+                            && arg->kind == IrKind::UnaryOp
+                            && arg->un_op == UnOp::AddrOf) {
+                            // `AddrOf(lvalue)` carrying
+                            // a Reference type — peel
+                            // by reading the inner
+                            // lvalue directly.
+                            if (!arg->children.empty()
+                                && arg->children[0]) {
+                                arg = std::move(
+                                    arg->children[0]);
+                            }
+                        }
+                        cn->children.push_back(
+                            to_rvalue(std::move(arg)));
+                    }
+                }
+                return cn;
+            }
+        }
+    }
+    if (auto built = lower_class_construct(
+            args, cls_type->class_def, cls_type)) {
+        return built;
+    }
+    return nullptr;
+}
+
 IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "call-expr missing parts");
     // CB-214: `static_cast<D&&>(name)(args)` — the rvalue-D
@@ -925,24 +1104,9 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // either an `InitList` (from the `brace-construct-expr`
             // parser rule) or an `ArgList`.
             //
-            // Two construction paths:
-            //   (a) `T` has a user-declared ctor whose param types
-            //       match the args — emit a `Construct` with both
-            //       `class_ref` and `callee` (the ctor) set, plus
-            //       a fresh `var_ref` for the temp the ctor writes
-            //       into. The interp default-inits the temp, calls
-            //       the ctor with `&temp` as `this`, and yields
-            //       the temp's value. Required for `T(args)` in a
-            //       return / arg / VarDecl-init position — without
-            //       it the args end up shoved into struct fields
-            //       as aggregate-init values, which silently
-            //       miscompiles ctors that need to forward (e.g.
-            //       `make_pair`-style perfect forwarders return
-            //       `P<T1,T2>(static_cast<T1&&>(t), …)` whose
-            //       Reference-typed args otherwise overwrite the
-            //       int field slots with their `Value*` payload).
-            //   (b) No matching ctor — fall back to the aggregate-
-            //       init `lower_class_construct` path.
+            // Both construction paths (ctor call / aggregate init)
+            // live in `build_class_init_prvalue` — the call-argument
+            // site shares them for the bare `f({args})` form.
             TypePtr cls_type = lower_type(callee);
             if (cls_type && cls_type->kind == TypeKind::Struct
                 && cls_type->class_def
@@ -950,162 +1114,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 const Node& args = *n.children[1];
                 if (args.kind == NodeKind::InitList
                     || args.kind == NodeKind::ArgList) {
-                    // Try ctor-call path first. Designated-init
-                    // (`T{.field = val}`) stays in aggregate-init
-                    // territory per [dcl.init.aggr]/3, so skip the
-                    // ctor probe for it.
-                    bool has_designated = false;
-                    for (const auto& c : args.children) {
-                        if (c && c->kind == NodeKind::DesignatedInit) {
-                            has_designated = true;
-                            break;
-                        }
-                    }
-                    if (!has_designated) {
-                        std::vector<IrNodePtr> arg_irs;
-                        std::vector<TypePtr>   arg_types;
-                        bool args_ok = true;
-                        for (const auto& c : args.children) {
-                            if (!c) continue;
-                            IrNodePtr ir = lower_expr(*c);
-                            if (!ir) { args_ok = false; break; }
-                            arg_types.push_back(ir->type);
-                            arg_irs.push_back(std::move(ir));
-                        }
-                        if (args_ok) {
-                            Function* ctor = pick_constructor(
-                                cls_type->class_def, arg_types);
-                            // Member-template ctor fallback —
-                            // same shape as
-                            // `build_class_ctor_call_block`'s
-                            // VarDecl path. CB-72 surfaces here
-                            // when the template-ctor call lands
-                            // on a temporary
-                            // (`return refwrap<T>(t);` inside
-                            // `std::ref`), not on a VarDecl.
-                            // CB-197 widened from single-arg to
-                            // any arity: `try_instantiate_ctor_
-                            // template` itself runs partial-
-                            // ordering (Pass 2) across viable
-                            // template ctors and only commits
-                            // to a unique most-specialised match,
-                            // so the original `span` / `pair` /
-                            // `tuple` first-deduction-wins concern
-                            // doesn't apply — Pass 1 stays gated
-                            // to safe shapes, Pass 2 picks the
-                            // overload set's true winner. Without
-                            // the lift, `make_any<T>(args...)`'s
-                            // substituted body — which calls
-                            // `any(in_place_type_t<T>{}, args...)`
-                            // — landed at "call target unresolved"
-                            // because no non-template `any` ctor
-                            // matched and the 2-arg case never
-                            // tried template-ctor instantiation.
-                            if (!ctor) {
-                                ctor = try_instantiate_ctor_template(
-                                    cls_type->class_def, args, n);
-                            }
-                            // Only route through the ctor-call path
-                            // when the picked ctor will have an
-                            // executable body — a user CtorDef
-                            // (body may still be unlowered at this
-                            // point, so probe the AST shape) or,
-                            // #466, a synthesized / filled
-                            // `= default` ctor that already carries
-                            // one. Pure declarations and body-less
-                            // defaulted ctors (e.g. `allocator<T>()`
-                            // from <memory>) would hit a "no body"
-                            // trap in the interp.
-                            if (ctor && ctor->ast_back) {
-                                const Node& cb = *ctor->ast_back;
-                                if ((cb.kind != NodeKind::CtorDef
-                                     || cb.is_defaulted)
-                                    && !ctor->body) {
-                                    ctor = nullptr;
-                                }
-                            } else if (ctor && !ctor->body) {
-                                ctor = nullptr;
-                            }
-                            if (ctor && current_fn_) {
-                                auto var = std::make_unique<Variable>();
-                                std::string nm = "__tmp_";
-                                nm.append(std::to_string(temp_counter_++));
-                                var->name = st_.intern(nm);
-                                var->type = cls_type;
-                                var->start_loc = n.start_loc;
-                                var->ast_back = &n;
-                                Variable* tmp = var.get();
-                                current_fn_->locals.push_back(std::move(var));
-                                if (!block_locals_.empty()) {
-                                    block_locals_.back().push_back(tmp);
-                                }
-                                auto cn = make_node(IrKind::Construct, n);
-                                cn->class_ref = cls_type->class_def;
-                                cn->callee = ctor;
-                                cn->var_ref = tmp;
-                                cn->type = cls_type;
-                                for (std::size_t i = 0;
-                                      i < arg_irs.size(); ++i) {
-                                    TypePtr ref_type = nullptr;
-                                    const std::size_t pidx = i + 1;
-                                    if (pidx < ctor->params.size()) {
-                                        const Variable* pv =
-                                            ctor->params[pidx].get();
-                                        if (pv && pv->type
-                                            && pv->type->kind
-                                                == TypeKind::Reference) {
-                                            ref_type = pv->type;
-                                        }
-                                    }
-                                    if (ref_type) {
-                                        cn->children.push_back(
-                                            bind_ref(std::move(arg_irs[i]),
-                                                      ref_type, n));
-                                    } else {
-                                        // Non-reference ctor param: read
-                                        // the arg as a value. If the
-                                        // lowered arg is a Reference
-                                        // (e.g. forwarded via
-                                        // `static_cast<T&&>(t)`), the
-                                        // standard ref-binding lvalue-
-                                        // to-rvalue must peel one
-                                        // Reference layer; existing
-                                        // `to_rvalue` only fires for
-                                        // structural lvalue kinds and
-                                        // would leave the
-                                        // `AddrOf(VarRef)` Reference
-                                        // shape unwrapped, so the int
-                                        // ctor param would receive a
-                                        // `Value*` payload. Wrap with
-                                        // LValueToRValue + an inner
-                                        // Deref so the interp reads the
-                                        // referent's value.
-                                        IrNodePtr arg = std::move(arg_irs[i]);
-                                        if (arg && arg->type
-                                            && arg->type->kind
-                                                == TypeKind::Reference
-                                            && arg->kind == IrKind::UnaryOp
-                                            && arg->un_op == UnOp::AddrOf) {
-                                            // `AddrOf(lvalue)` carrying
-                                            // a Reference type — peel
-                                            // by reading the inner
-                                            // lvalue directly.
-                                            if (!arg->children.empty()
-                                                && arg->children[0]) {
-                                                arg = std::move(
-                                                    arg->children[0]);
-                                            }
-                                        }
-                                        cn->children.push_back(
-                                            to_rvalue(std::move(arg)));
-                                    }
-                                }
-                                return cn;
-                            }
-                        }
-                    }
-                    if (auto built = lower_class_construct(
-                            args, cls_type->class_def, cls_type)) {
+                    if (auto built =
+                            build_class_init_prvalue(n, args, cls_type)) {
                         return built;
                     }
                 }
@@ -2670,11 +2680,13 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                 && param_t->pointee) {
                 param_t = param_t->pointee;
             }
-            if (param_t && param_t->kind == TypeKind::Struct
+            const bool is_il_param =
+                param_t && param_t->kind == TypeKind::Struct
                 && param_t->class_def
                 && param_t->class_def->name.size() >= 17
                 && param_t->class_def->name.substr(0, 17)
-                       == "initializer_list<") {
+                       == "initializer_list<";
+            if (is_il_param) {
                 if (auto eb = build_il_call_arg_block(
                         *a, param_t)) {
                     if (ref_type) {
@@ -2686,6 +2698,108 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                     }
                     ++i;
                     continue;
+                }
+            }
+            // #112 — the same brace-init arg against a plain
+            // class-typed parameter: `f({2, 3})` where `f` takes
+            // `P` / `const P&`. `lower_expr(InitList)` has no
+            // target type to build against, so it bails at
+            // "multi-element brace-init not yet supported" (and
+            // the single-element shape `f({5})` silently yields
+            // the element's own value, which then trips
+            // "FieldAccess parent is not a struct value" in the
+            // callee). Route through the same builder the
+            // functional-cast spelling `f(P{2, 3})` uses, so a
+            // user ctor runs when one matches and aggregate init
+            // fills the fields otherwise.
+            if (!is_il_param && param_t
+                && param_t->kind == TypeKind::Struct
+                && param_t->class_def
+                && !a->children.empty()) {
+                // [dcl.init.list]/3.2 — a single element that is
+                // already a `P` copy-initialises the parameter;
+                // it is NOT field 0's value. Leave that shape to
+                // the generic path below, which lowers the lone
+                // element and copies it.
+                bool copy_init_single = false;
+                if (a->children.size() == 1 && a->children[0]) {
+                    IrNodePtr probe = lower_expr(*a->children[0]);
+                    if (probe && probe->type
+                        && probe->type->kind == TypeKind::Struct
+                        && probe->type->class_def
+                               == param_t->class_def) {
+                        copy_init_single = true;
+                    }
+                }
+                // [over.match.list]/1 — a ctor taking a single
+                // `initializer_list<E>` outranks per-element
+                // matching, so probe for it before the generic
+                // ctor / aggregate builder. Skipping this would
+                // let a `vector<int>` parameter aggregate-init
+                // its private members from `{1, 2, 3}` — a silent
+                // miscompile, not a placeholder.
+                Class* il_cls = nullptr;
+                Function* il_ctor =
+                    copy_init_single
+                        ? nullptr
+                        : pick_il_constructor(param_t->class_def,
+                                               il_cls);
+                if (il_ctor && current_fn_) {
+                    auto var = std::make_unique<Variable>();
+                    std::string nm = "__tmp_";
+                    nm.append(std::to_string(temp_counter_++));
+                    var->name = st_.intern(nm);
+                    var->type = param_t;
+                    var->start_loc = a->start_loc;
+                    var->ast_back = a.get();
+                    Variable* tmp = var.get();
+                    current_fn_->locals.push_back(std::move(var));
+                    if (auto blk = build_il_ctor_call_block(
+                            *a, tmp, *a, il_ctor, il_cls)) {
+                        // Only now is the temp really constructed
+                        // — register it for scope-exit destruction
+                        // after the builder commits, so a failed
+                        // build doesn't leave a never-initialised
+                        // local for the dtor pass to walk.
+                        if (!block_locals_.empty()) {
+                            block_locals_.back().push_back(tmp);
+                        }
+                        // The var-decl-shaped Block becomes an
+                        // ExprBlock whose trailing expression is
+                        // the constructed temp's lvalue.
+                        auto eb = make_node(IrKind::ExprBlock, *a);
+                        eb->type = param_t;
+                        for (auto& ch : blk->children) {
+                            eb->children.push_back(std::move(ch));
+                        }
+                        auto vr = make_node(IrKind::VarRef, *a);
+                        vr->var_ref = tmp;
+                        vr->type = param_t;
+                        eb->children.push_back(std::move(vr));
+                        if (ref_type) {
+                            call_out.children.push_back(
+                                bind_ref(std::move(eb), ref_type, *a));
+                        } else {
+                            call_out.children.push_back(
+                                to_rvalue(std::move(eb)));
+                        }
+                        ++i;
+                        continue;
+                    }
+                }
+                if (!copy_init_single && !il_ctor) {
+                    if (auto built = build_class_init_prvalue(
+                            *a, *a, param_t)) {
+                        if (ref_type) {
+                            call_out.children.push_back(
+                                bind_ref(std::move(built), ref_type, *a));
+                        } else {
+                            call_out.children.push_back(
+                                to_rvalue(std::move(built)));
+                        }
+                        ++i;
+                        continue;
+                    }
                 }
             }
         }

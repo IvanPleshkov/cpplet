@@ -1,0 +1,141 @@
+// #112 (CB-111) — a braced-init-list passed directly as a call
+// argument against a CLASS-typed parameter.
+//
+// The `initializer_list<E>` parameter shape (`f(1, {2, 3, 4})`)
+// already worked via `build_il_call_arg_block`; the plain class
+// parameter did not. `lower_expr(InitList)` has no target type to
+// build against, so the multi-element form bailed at the
+// "multi-element brace-init not yet supported" placeholder and the
+// single-element form `f({5})` silently yielded the element's own
+// value — the callee then tripped "FieldAccess parent is not a
+// struct value".
+//
+// Fix (`src/ir/lower_call.cpp::lower_call_args`): when the arg node
+// is an `InitList` and the param type (reference peeled) is a
+// Struct, route it the same way the functional-cast spelling
+// `f(P{2, 3})` already goes. The two construction paths that used
+// to be inline in `lower_call_expr` are now shared as
+// `build_class_init_prvalue` — user-ctor call first, aggregate
+// `lower_class_construct` otherwise. [over.match.list]/1 is honoured
+// ahead of both: a single-`initializer_list<E>` ctor outranks
+// per-element matching, so a `std::vector<int>` parameter builds
+// through its IL ctor instead of aggregate-filling its private
+// members.
+//
+// Exit code names the failing assert; 0 means all shapes passed.
+
+#include <initializer_list>
+#include <vector>
+
+struct P {
+    int x;
+    int y;
+};
+
+struct Single {
+    int v;
+};
+
+// User-declared ctor — the ctor-call path, not aggregate init.
+struct A {
+    int x;
+    A(int a, int b) : x(a * 100 + b) {}
+};
+
+// A class whose initializer_list ctor must outrank per-element
+// aggregate init ([over.match.list]/1). Aggregate-filling the
+// fields would give a == 1 instead of 106.
+struct Sum {
+    int a;
+    int b;
+    int c;
+    int n;
+    Sum(std::initializer_list<int> il) : a(0), b(0), c(0), n(0) {
+        for (int e : il) {
+            n += 1;
+            a += e;
+        }
+        a += 100;
+    }
+};
+
+int by_value(P p) { return p.x + p.y; }
+int by_const_ref(const P& p) { return p.x * 10 + p.y; }
+int single_field(Single s) { return s.v; }
+int second_arg(int a, P p) { return a + p.x + p.y; }
+int with_default(int a, P p, int b = 7) { return a + p.x + p.y + b; }
+int ctor_arg(A a) { return a.x; }
+int il_ctor_arg(Sum s) { return s.a + s.n; }
+int vec_by_value(std::vector<int> v) {
+    int s = 0;
+    for (int e : v) s += e;
+    return s + (int)v.size();
+}
+int vec_by_const_ref(const std::vector<int>& v) { return (int)v.size(); }
+
+struct Recv {
+    int base;
+    int one_arg(P p) { return base + p.x + p.y; }
+    int two_args(int a, P p) { return base + a + p.x + p.y; }
+};
+
+int free_fns() {
+    // 1 — multi-element aggregate, by value.
+    if (by_value({2, 3}) != 5) return 1;
+    // 2 — same, bound to a const reference (materialised temp).
+    if (by_const_ref({2, 3}) != 23) return 2;
+    // 3 — single-element brace against a one-field aggregate.
+    if (single_field({5}) != 5) return 3;
+    // 4 — brace-init as a NON-first argument.
+    if (second_arg(1, {2, 3}) != 6) return 4;
+    // 5 — brace-init followed by a defaulted trailing param.
+    if (with_default(1, {2, 3}) != 13) return 5;
+    // 6 — empty braces value-initialise every field.
+    if (by_value({}) != 0) return 6;
+    return 0;
+}
+
+int member_fns() {
+    Recv r;
+    r.base = 100;
+    // 10 — single-arg member call.
+    if (r.one_arg({2, 3}) != 105) return 10;
+    // 11 — the shape named in the issue title: brace-init as the
+    //      second argument of a multi-arg MEMBER call.
+    if (r.two_args(1, {2, 3}) != 106) return 11;
+    return 0;
+}
+
+int ctor_paths() {
+    // 20 — the param's class has a user ctor: its body must run
+    //      (aggregate init would give x == 4, not 405).
+    if (ctor_arg({4, 5}) != 405) return 20;
+    // 21 — initializer_list ctor wins over per-element matching.
+    if (il_ctor_arg({1, 2, 3}) != 109) return 21;
+    // 22 — same rule through a real std container, by value.
+    if (vec_by_value({10, 20, 30}) != 63) return 22;
+    // 23 — and bound to a const reference.
+    if (vec_by_const_ref({1, 2}) != 2) return 23;
+    return 0;
+}
+
+int copy_init() {
+    // 30 — a single element that is ALREADY a P copy-initialises
+    //      the parameter ([dcl.init.list]/3.2); it is not field
+    //      zero's value.
+    P q;
+    q.x = 8;
+    q.y = 9;
+    if (by_value({q}) != 17) return 30;
+    return 0;
+}
+
+int main() {
+    int r = free_fns();
+    if (r != 0) return r;
+    r = member_fns();
+    if (r != 0) return r;
+    r = ctor_paths();
+    if (r != 0) return r;
+    return copy_init();
+}

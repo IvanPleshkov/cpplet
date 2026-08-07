@@ -386,6 +386,15 @@ private:
     // designated form references an unknown field.
     IrNodePtr lower_class_construct(const Node& init_list, Class* cls, TypePtr cls_type);
 
+    // `T{args}` / `T(args)` class-init prvalue. Tries the user-ctor
+    // path first (a `Construct` carrying `callee` + a temp `var_ref`),
+    // then falls back to `lower_class_construct`'s aggregate init.
+    // Shared by the functional-cast form (`f(P{2, 3})`) and by the
+    // call-argument site's bare brace-init (`f({2, 3})`, #112).
+    // Returns null when neither path fires.
+    IrNodePtr build_class_init_prvalue(const Node& n, const Node& args,
+                                        TypePtr cls_type);
+
     // Walk every dtor body and append `Call(member_dtor, &this->field)`
     // for each class-typed field, in reverse declaration order. Runs
     // after `lower_bodies` so user-written code (including any
