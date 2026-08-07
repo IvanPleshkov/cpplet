@@ -1,0 +1,32 @@
+// #472 / #474 — behavioural cover for the site-4 node-copy path
+// (`deep_copy_with_substitution` in expand_template_for.cpp): a
+// `template for` body that contains a C++20 REWRITTEN operator.
+//
+// `V` declares only `operator==`, so `probe != a` is a rewritten
+// candidate ([over.match.oper]/9) that the lowerer must materialise as
+// `!(probe == a)`. The body is copied once per unrolled iteration, so
+// the rewrite has to come out right in all three copies.
+//
+// Scope note, so nobody over-claims this test: it pins the BEHAVIOUR of
+// this combination, not the `is_rewritten_eq` flag itself. The rewrite
+// is resolved after the unroll, so ablating the flag in
+// `copy_node_payload` does NOT change this test's result — see the
+// coverage map in autofix/task-472-progress.md.
+struct V {
+    int x;
+    bool operator==(const V& o) const { return x == o.x; }
+};
+
+int main() {
+    V a;
+    a.x = 2;
+    int n = 0;
+    // Elements 1 and 3 differ from a.x == 2; element 2 does not.
+    template for (int e : { 1, 2, 3 }) {
+        V probe;
+        probe.x = e;
+        if (probe != a) n = n + 1;
+    }
+    // Two of the three iterations take the branch.
+    return n;
+}

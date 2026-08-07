@@ -2,16 +2,14 @@
 
 Branch: refactor/472-nodecopy. Read this before doing anything.
 
-## Status
+## Status: ALL STAGES DONE (2026-08-07, session 1)
 
-- **Stage 1 (characterization) — DONE** (this file, table below).
-- **Stage 2 (consolidation) — IN PROGRESS, next up.**
-- **Stage 3 (lifting drops) — N/A, see the headline finding.** To be
-  replaced by regression tests that pin the already-correct behavior.
-- **Stage 4 (docs) — not started.**
-
-Everything below the stage-1 section describes the PLAN, not landed work,
-until this status block says otherwise.
+- **Stage 1 (characterization) — DONE** (commit fdb0507; table below).
+- **Stage 2 (consolidation) — DONE** (commit be2af9b). Unit 1107/1107,
+  FULL std 773/773, zero golden changes.
+- **Stage 3 (lifting drops) — N/A by finding, see below.** There was
+  nothing to lift. Replaced by an ablation study + one test.
+- **Stage 4 (docs) — DONE.**
 
 ## HEADLINE FINDING (read this before touching #473/#474)
 
@@ -141,20 +139,64 @@ Verification: unit **1107/1107**, full std **773/773**, **zero golden
 changes**, zero diff in `--dump-ast` / `--dump-resolved-ast` /
 `--dump-tree-ir` across a template-heavy corpus.
 
-## Stage 3 — regression tests instead of exception-lifting
+## Stage 3 — the ablation study (THE MOST REUSABLE RESULT HERE)
 
-The behavior #473/#474 describe is already correct, so these tests pass
-both before and after stage 2. They exist so the drops cannot silently
-return — which is precisely how they got in the first time.
+There were no drops to lift, so the useful question became: *would we
+even notice if a flag started being dropped again?* Answered
+mechanically, not by reasoning. Method — temporarily clear a flag at the
+end of `copy_node_payload` behind an `#ifdef`, rebuild with
+`make CPPFLAGS="-Isrc -DCPPLET_ABLATE_X"` (note: `CPPFLAGS`, not
+`CXXFLAGS`; and `touch src/parser/ast.cpp` since a flag change alone
+does not trigger a rebuild), run `tests/run-unit.sh`, see what fails.
+The `#ifdef` scaffolding was removed again before committing.
 
-- `tests/unit/tree_interp/nodecopy_deleted_in_template_instance` (#473) —
-  `= delete` member of a class template is rejected in an instance.
-- `tests/unit/tree_interp/nodecopy_rewritten_ops_in_pack_expansion` (#474)
-  — `!=` / `<` rewritten from `==` / `<=>` keep their markers through a
-  pack expansion.
+**Coverage map — which flags any test actually detects the loss of:**
 
-Both `.expected` / `.exit` written **by hand** from verified-correct
-output, never `--bless`, per the task protocol.
+| Flag(s) | Unit tests that catch the loss |
+|---|---|
+| `is_deleted` | 1 — `tree_interp/deleted_method_in_instance` |
+| `is_default_filled_arg` + `is_destructor_name` (ablated together) | 2 — `tree_interp/brace_init_call_arg`, `tree_interp/cb74_priority_queue_typename_default` |
+| `is_rewritten_eq`, `is_rewritten_spaceship` | **0 — full 1107/1107 still passes** |
+| `is_noexcept`, `is_defaulted`, `is_final`, `is_pure_virtual`, `ud_suffix`, `deleted_reason` | **0 — full 1107/1107 still passes** |
+
+**Conclusion: most of the flag family is LATENT, not merely untested.**
+Directed attempts to build a detecting repro all failed because
+downstream re-resolution recomputes the same answer:
+- non-dependent `a != b` inside a function template *and* inside a class
+  template member → ablated build returns 13, and `g++ -x c++ -std=c++20`
+  agrees 13 is correct. The rewrite is redone in the instance.
+- `__is_final(F<int>)` / `__is_abstract(A<int>)` → unaffected by
+  ablation; the intrinsics read the *primary* template's Declaration,
+  not the copied instance node.
+- `template for` + rewritten `!=` → unaffected; the unroll happens
+  before the operator is resolved, so the flag is not yet set when the
+  copy runs.
+
+This is why #474 says "verified by field-list diff" rather than by
+repro. **Do not spend another session hunting for a #474 runtime repro
+without first re-reading this section** — the next person's instinct
+will be to try exactly the three shapes above.
+
+Follow-on worth having (out of #472's scope): the ablation harness is a
+real completeness check and could be a build mode rather than a
+throwaway `#ifdef`.
+
+### The one test added
+
+`tests/unit/tree_interp/template_for_rewritten_ne` — a rewritten `!=`
+(from a lone `operator==`) inside a `template for` body, i.e.
+behavioural cover for site 4's copy path, which had none. `.exit` (`2`)
+written **by hand**, never `--bless`; `g++` cannot check the file
+directly (`template for` is C++26 and g++ rejects it), so the value was
+cross-checked by running the hand-unrolled equivalent under
+`g++ -std=c++20`, which also exits 2.
+
+The test's own comment states plainly that it pins the *behaviour*, not
+the flag — it passes under ablation too. Recorded that way on purpose so
+nobody later mistakes it for a guard it isn't.
+
+No test was added for #473: `tree_interp/deleted_method_in_instance`
+(filed under #343) already covers it, and the ablation proves it does.
 
 ## Nothing next — task complete
 
@@ -165,10 +207,43 @@ Do NOT "finish" these; they are deliberate:
 - Sites 3 and 4 remain near-identical twins. Merging *them* is a separate
   question (they differ in shadowing logic) and is out of #472's scope.
 
-## Issue hygiene left for a human
+## Stage 4 — docs
 
-`gh` comments were NOT posted (the task forbids closing issues; the outer
-loop owns pushes). Someone should note on **#473** and **#474** that they
-were fixed by `5c74954` on 2026-08-05 and now have regression tests, and
-on **#472** that stage 3 was satisfied by test-only commits because the
-drops were already gone.
+- `docs/maps/resolve.md` — the "node copying is hand-maintained in 4
+  places and has already drifted" landmine was the single most stale
+  thing in the maps; rewritten around the new mechanism, with the
+  "choose the right struct" rule, the [E1] `CopyResolvedDecl` note, and
+  the latency warning. All file:line anchors re-verified post-change.
+  A second bullet was split out for `deep_copy_with_substitution`'s
+  by-`text` loop-variable match: the doc claimed it has "no scope
+  check", which #361 fixed — corrected to describe the `no_subst`
+  gating that is actually there.
+- `docs/maps/parser.md` — the `Node` entry pointed at the pre-split
+  ast.h:718 and said "~25 payload fields"; now describes the
+  `NodePayload` / `Node` split and the choose-the-right-struct rule.
+
+## Left for a human (deliberately NOT done — out of the task's scope)
+
+1. **CLAUDE.md's node-copying landmine is now STALE.** It still reads
+   "Node copying exists in 4 places with hand-maintained field lists …
+   Adding a Node field means updating all of them (they have already
+   drifted — see issues)". The correct replacement is the
+   choose-the-right-struct rule. Not edited here because the task's
+   scope list is explicit (ast.{h,cpp}, substitute.cpp,
+   expand_template_for.cpp, new tests, docs/maps/*, this file — and
+   "NOTHING else"), and CLAUDE.md is a shared file a parallel run may
+   also be touching. **This is the highest-value remaining edit.**
+2. **Issue hygiene.** No `gh` comments were posted (the task forbids
+   closing issues; the outer loop owns pushes). Someone should note:
+   - **#473** — fixed by `5c74954` (2026-08-05); covered by
+     `tree_interp/deleted_method_in_instance`; closable.
+   - **#474** — flags are copied correctly by all four sites as of
+     `5c74954`; **no runtime repro exists and the ablation study above
+     suggests none does** (the flags are recomputed downstream).
+     Closable as already-fixed, but the "impact" paragraph in its body
+     is speculative and should be marked as such rather than inherited
+     by a future issue.
+   - **#472** — stages 1/2/4 done as specified; stage 3 was a no-op by
+     finding, replaced by the ablation coverage map.
+   - **#321** — its `deep_copy` half is resolved; the god-struct /
+     overloaded-fields half stays open.
