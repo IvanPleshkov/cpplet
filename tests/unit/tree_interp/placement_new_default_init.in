@@ -1,0 +1,112 @@
+// CB-136 (#126) — the PAREN-LESS placement-new form `new (place) T`.
+//
+// `::new (p) T` (no `()` after the type) is default-initialization.
+// For a class type that still runs the default ctor. The parser emits
+// a NewExpr with only two children (place, type) and no init node, so
+// `lower_new_expr`'s class branch — which used to require a non-null
+// init — was skipped entirely and the expression lowered to the bare
+// placement pointer. The storage stayed raw bytes and the first
+// member read died with "FieldAccess parent is not a struct value".
+//
+// `new (p) T()` and `new (p) T(args)` already worked and are covered
+// by placement_new.in; this file pins the no-init spelling for a
+// class with a user ctor, a class without one, a class template, and
+// the qualified/unqualified/alias spellings.
+//
+// Note on what is NOT asserted: default-init of a type with no
+// user-provided ctor (`Plain`, `Wrap<int>`, `int`) leaves the members
+// indeterminate per the standard — cpplet happens to reinit the slot
+// to a zeroed struct, but pinning that here would bake a
+// non-conforming value into the test. Those cases only assert that
+// the slot became a real struct (member store-then-load works), which
+// is exactly what the bug broke.
+
+struct Cell {
+    int v;
+    int w;
+    Cell() : v(7), w(8) {}
+    Cell(int a, int b) : v(a), w(b) {}
+};
+
+// No user-declared ctors — takes the implicit-default fallback
+// (`New(int_value=4, callee=nullptr, [place])`).
+struct Plain {
+    int v;
+    int w;
+};
+
+template<class T>
+struct Wrap { T v; };
+
+int user_ctor() {
+    char buf[16];
+    Cell* c = ::new ((void*)buf) Cell;
+    if (c->v != 7) return 1;
+    if (c->w != 8) return 2;
+
+    char buf2[16];
+    Cell* c2 = new (buf2) Cell;  // unqualified form
+    if (c2->v != 7) return 3;
+    if (c2->w != 8) return 4;
+
+    // The paren'd sibling still picks the same default ctor.
+    char buf3[16];
+    Cell* c3 = new (buf3) Cell();
+    if (c3->v != 7) return 5;
+    // ... and the arg'd overload is unaffected.
+    char buf4[16];
+    Cell* c4 = new (buf4) Cell(3, 4);
+    if (c4->v != 3) return 6;
+    if (c4->w != 4) return 7;
+    return 0;
+}
+
+int no_user_ctor() {
+    char buf[16];
+    Plain* p = ::new ((void*)buf) Plain;
+    // Members are indeterminate; assert only that the slot is a
+    // struct that can be written and read back.
+    p->v = 5;
+    p->w = 6;
+    if (p->v != 5) return 10;
+    if (p->w != 6) return 11;
+    return 0;
+}
+
+int class_template() {
+    char buf[16];
+    Wrap<int>* p = ::new ((void*)buf) Wrap<int>;
+    p->v = 99;
+    if (p->v != 99) return 20;
+
+    char buf2[16];
+    Wrap<int>* q = new (buf2) Wrap<int>;
+    q->v = 98;
+    if (q->v != 98) return 21;
+
+    using W = Wrap<int>;
+    char buf3[16];
+    W* r = ::new ((void*)buf3) W;
+    r->v = 97;
+    if (r->v != 97) return 22;
+    return 0;
+}
+
+int scalar_stays_uninitialized() {
+    char buf[8];
+    int* p = ::new ((void*)buf) int;
+    // Value is indeterminate; only the pointer identity is pinned.
+    *p = 41;
+    if (*p != 41) return 30;
+    int* q = new (buf) int;
+    *q = 42;
+    if (*p != 42) return 31;
+    return 0;
+}
+
+int main() {
+    int a = user_ctor();                 if (a != 0) return a;
+    int b = no_user_ctor();              if (b != 0) return b;
+    int c = class_template();            if (c != 0) return c;
+    return scalar_stays_uninitialized();
+}

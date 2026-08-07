@@ -131,10 +131,10 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         // payload and just go unused — acceptable for the tagged-
         // value model.
         if (pointee->kind == TypeKind::Struct
-            && pointee->class_def && place_init) {
+            && pointee->class_def) {
             Class* cls = pointee->class_def;
             const Node* args_holder = place_init;
-            if (place_init->kind == NodeKind::ParenExpr
+            if (place_init && place_init->kind == NodeKind::ParenExpr
                 && place_init->children.size() == 1) {
                 args_holder = place_init->children[0].get();
             }
@@ -145,14 +145,22 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // 0-arg call against a class without an explicit
             // default ctor — implicit defaults aren't materialised
             // as Function decls).
-            const bool empty_init = args_holder
-                && (args_holder->kind == NodeKind::ParenGroup
-                     || args_holder->kind == NodeKind::Block
-                     || args_holder->kind == NodeKind::InitList
-                     || (args_holder->kind == NodeKind::ArgList
-                          && args_holder->children.empty())
-                     || (args_holder->kind == NodeKind::ParenExpr
-                          && args_holder->children.empty()));
+            // The paren-less form `::new (p) T` carries no init node
+            // at all. That is default-initialization, which for a
+            // class type still runs the default ctor, so it takes
+            // the same route — without this the whole branch used to
+            // be skipped and the expression lowered to the bare
+            // placement pointer, leaving the storage as raw bytes
+            // ("FieldAccess parent is not a struct value" on the
+            // first member read). CB-136.
+            const bool empty_init = !args_holder
+                || args_holder->kind == NodeKind::ParenGroup
+                || args_holder->kind == NodeKind::Block
+                || args_holder->kind == NodeKind::InitList
+                || (args_holder->kind == NodeKind::ArgList
+                     && args_holder->children.empty())
+                || (args_holder->kind == NodeKind::ParenExpr
+                     && args_holder->children.empty());
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;
             bool ok = true;
