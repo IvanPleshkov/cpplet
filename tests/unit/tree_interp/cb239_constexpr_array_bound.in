@@ -1,0 +1,60 @@
+// CB-239: a non-literal array extent (a constexpr variable or an
+// enumerator) used to lower to length 0, so every subscript trapped
+// "Subscript index out of range" at run time. Covers member arrays,
+// local arrays, namespace-scope and class-scope constants, plus a
+// two-dimensional bound.
+//
+// Note: `arr[N / 2]` — any array bound that isn't a single token —
+// still doesn't fold in the parser (the declaration stays as raw
+// tokens); that is a separate limitation, so this test keeps every
+// bound atomic.
+
+constexpr int G = 6;
+
+enum Limits { Cap = 5 };
+
+struct Member {
+    static constexpr int N = 8;
+    long arr[N];
+
+    Member() {
+        for (int i = 0; i < N; ++i) arr[i] = i * 10;
+    }
+    long back() const { return arr[7]; }
+};
+
+int main() {
+    // 1 — class-scope `static constexpr` bound; last element reachable.
+    Member m;
+    if (m.back() != 70) return 1;
+
+    // 2 — namespace-scope constexpr bound on a member array.
+    struct Outer { int a[G]; };
+    Outer o;
+    o.a[5] = 55;
+    if (o.a[5] != 55) return 2;
+
+    // 3 — namespace-scope constexpr bound on a local array.
+    int local[G];
+    for (int i = 0; i < G; ++i) local[i] = i + 1;
+    if (local[5] != 6) return 3;
+
+    // 4 — enumerator as the bound.
+    char letters[Cap];
+    for (int i = 0; i < Cap; ++i) letters[i] = static_cast<char>('a' + i);
+    if (letters[4] != 'e') return 4;
+
+    // 5 — both dimensions of a 2D array come from constants.
+    int grid[G][Cap];
+    for (int r = 0; r < G; ++r)
+        for (int c = 0; c < Cap; ++c)
+            grid[r][c] = r * Cap + c;
+    if (grid[5][4] != 29) return 5;
+
+    // 6 — a literal bound still works (no regression).
+    int plain[3];
+    plain[2] = 7;
+    if (plain[2] != 7) return 6;
+
+    return 0;
+}

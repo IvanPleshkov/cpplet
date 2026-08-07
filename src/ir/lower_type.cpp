@@ -251,12 +251,31 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             if (t.children.size() < 2) return nullptr;
             TypePtr elem = lower_type(*t.children[0]);
             if (!elem) return nullptr;
-            // Size must be an integer literal for V1 — VLA-style
-            // dynamic sizes are not modelled (constexpr-folded
-            // sizes could be lifted to literals upstream).
+            // Literal bound is the common case. Anything else —
+            // `arr[N]` for a constexpr `N`, `arr[Count]` /
+            // `arr[E::Count]` for an enumerator — goes through the
+            // integral constexpr evaluator, which chases the name
+            // to its constexpr Variable's init (or the
+            // enumerator's payload). Without this the extent
+            // silently stayed 0 and every subscript trapped
+            // "Subscript index out of range" at run time. CB-239.
+            // A bound that doesn't reduce to a positive integral
+            // constant (true VLA / unresolved dependent extent)
+            // keeps the old 0 fallback. Note the parser only folds
+            // an ArrayType when the bound is a single token, so a
+            // computed bound (`arr[N / 2]`) never reaches here.
             std::uint32_t size = 0;
             if (t.children[1]->kind == NodeKind::IntegerLit) {
                 size = static_cast<std::uint32_t>(t.children[1]->int_value);
+            } else {
+                std::unordered_map<std::string_view, std::int64_t> vars;
+                std::unordered_set<const Node*> active_calls;
+                if (auto v = eval_int_constexpr(*t.children[1], vars,
+                                                  active_calls)) {
+                    if (*v > 0 && *v <= 0xffffffffLL) {
+                        size = static_cast<std::uint32_t>(*v);
+                    }
+                }
             }
             return a.array_of(elem, size);
         }

@@ -1372,6 +1372,13 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             if (auto it = vars.find(expr.text); it != vars.end()) {
                 return it->second;
             }
+            // Unqualified enumerator (`enum E { Cap = 5 }; ... Cap`)
+            // — same payload the QualifiedName case reads for
+            // `E::Cap`. CB-239.
+            if (expr.resolved_decl
+                && expr.resolved_decl->kind == DeclKind::Enumerator) {
+                return expr.resolved_decl->enumerator_value;
+            }
             // Bound to a constexpr Variable (e.g. another class-
             // scope static const, or a free constexpr global)?
             // Recurse on its init.
