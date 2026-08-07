@@ -716,14 +716,47 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             lk == TypeKind::Pointer && rk == TypeKind::Pointer;
         if (both_arith || both_ptr) {
             TypePtr int_t = module_->types.int_t(32, true);
-            // Materialize lhs / rhs into vars so we can read
-            // each side twice without re-running side effects.
             auto lhs_rv = to_rvalue(std::move(lhs_lo));
             auto rhs_rv = to_rvalue(std::move(rhs_lo));
+            // The Ternary chain below reads each operand from up to
+            // two comparison arms, so the operand subtree must NOT be
+            // duplicated — `f() <=> g()` would call `f`/`g` once per
+            // arm reached. Materialise each side into a temp once and
+            // have every arm read that temp. The Materialize nodes run
+            // as ExprBlock statements ahead of the chain, preserving
+            // left-to-right evaluation of the two operands.
+            // `to_rvalue` keeps the operand's declared type, so a
+            // forwarding-reference operand still reads `Reference(int)`
+            // even though the value it yields is the referent. Peel it
+            // for the temp's type — a Reference-typed local would make
+            // the interpreter treat the temp slot as an unbound
+            // reference (CB-96 shape).
+            auto peel_ref = [](TypePtr t) {
+                return (t && t->kind == TypeKind::Reference && t->pointee)
+                    ? t->pointee : t;
+            };
+            TypePtr lhs_vt = peel_ref(lhs_rv ? lhs_rv->type : nullptr);
+            TypePtr rhs_vt = peel_ref(rhs_rv ? rhs_rv->type : nullptr);
+            auto lhs_e = make_materialize(std::move(lhs_rv), lhs_vt,
+                                          *n.children[0]);
+            auto rhs_e = make_materialize(std::move(rhs_rv), rhs_vt,
+                                          *n.children[1]);
+            Variable* lhs_tmp = lhs_e->kind == IrKind::Materialize
+                ? lhs_e->var_ref : nullptr;
+            Variable* rhs_tmp = rhs_e->kind == IrKind::Materialize
+                ? rhs_e->var_ref : nullptr;
+            const bool sequenced = lhs_tmp && rhs_tmp;
+            // Fallback for the no-enclosing-function case (a namespace-
+            // scope initializer), where `make_materialize` is a no-op:
+            // clone the operand subtree per arm as before. `text` and
+            // `placeholder_reason` are part of the copied field set —
+            // dropping `text` turned a cloned StringConst into "".
             std::function<IrNodePtr(const IrNode&)> mk_clone =
                 [&](const IrNode& src) -> IrNodePtr {
                 auto c = make_node(src.kind, n);
                 c->type = src.type;
+                c->text = src.text;
+                c->placeholder_reason = src.placeholder_reason;
                 c->int_value = src.int_value;
                 c->bool_value = src.bool_value;
                 c->float_value = src.float_value;
@@ -740,12 +773,22 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 }
                 return c;
             };
+            auto operand = [&](Variable* tmp, const IrNode& fallback) {
+                if (!tmp) return mk_clone(fallback);
+                auto vr = make_node(IrKind::VarRef, n);
+                vr->var_ref = tmp;
+                vr->type = tmp->type;
+                auto rd = make_node(IrKind::LValueToRValue, n);
+                rd->type = tmp->type;
+                rd->children.push_back(std::move(vr));
+                return rd;
+            };
             auto cmp = [&](BinOp opb) {
                 auto cmp_n = make_node(IrKind::BinaryOp, n);
                 cmp_n->bin_op = opb;
                 cmp_n->type = module_->types.bool_t();
-                cmp_n->children.push_back(mk_clone(*lhs_rv));
-                cmp_n->children.push_back(mk_clone(*rhs_rv));
+                cmp_n->children.push_back(operand(lhs_tmp, *lhs_e));
+                cmp_n->children.push_back(operand(rhs_tmp, *rhs_e));
                 return cmp_n;
             };
             auto neg_one = make_node(IrKind::IntConst, n);
@@ -767,7 +810,16 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             outer->children.push_back(cmp(BinOp::Lt));
             outer->children.push_back(std::move(neg_one));
             outer->children.push_back(std::move(inner));
-            return outer;
+            if (!sequenced) return outer;
+            auto eb = make_node(IrKind::ExprBlock, n);
+            eb->type = int_t;
+            for (auto* side : {&lhs_e, &rhs_e}) {
+                auto stmt = make_node(IrKind::ExprStmt, n);
+                stmt->children.push_back(std::move(*side));
+                eb->children.push_back(std::move(stmt));
+            }
+            eb->children.push_back(std::move(outer));
+            return eb;
         }
         return placeholder(n, "spaceship: non-arith operands");
     }

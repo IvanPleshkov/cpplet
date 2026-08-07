@@ -1,0 +1,49 @@
+// Built-in `<=>` on primitive operands lowers to a Ternary chain with up
+// to two comparison arms. Each operand must be evaluated exactly ONCE for
+// the whole expression, not once per arm reached — previously the lowering
+// cloned the operand subtree into every arm, so `f() <=> g()` called `f`
+// and `g` twice whenever the `>` arm was reached (#432).
+
+int lhs_calls = 0;
+int rhs_calls = 0;
+
+int f(int v) { lhs_calls = lhs_calls + 1; return v; }
+int g(int v) { rhs_calls = rhs_calls + 1; return v; }
+double h(double v) { lhs_calls = lhs_calls + 1; return v; }
+
+int main() {
+    // 1 — lhs < rhs: only the `<` arm is reached.
+    auto lt = f(3) <=> g(7);
+    if (!(lt < 0)) return 1;
+    if (lhs_calls != 1) return 2;
+    if (rhs_calls != 1) return 3;
+
+    // 4 — lhs > rhs: the `<` arm fails and the `>` arm runs. This is the
+    // shape that used to re-evaluate both operands.
+    auto gt = f(7) <=> g(3);
+    if (!(gt > 0)) return 4;
+    if (lhs_calls != 2) return 5;
+    if (rhs_calls != 2) return 6;
+
+    // 7 — equal: both arms are reached and both fail.
+    auto eq = f(5) <=> g(5);
+    if (!(eq == 0)) return 7;
+    if (lhs_calls != 3) return 8;
+    if (rhs_calls != 3) return 9;
+
+    // 10 — pointer operands take the same path.
+    int cells[2];
+    int* lo = &cells[0];
+    int* hi = &cells[1];
+    if (!((lo <=> hi) < 0)) return 10;
+    if (!((hi <=> lo) > 0)) return 11;
+    if (!((lo <=> lo) == 0)) return 12;
+
+    // 13 — a floating-point operand with a side effect, both arms reached.
+    lhs_calls = 0;
+    auto fp = h(1.5) <=> 0.5;
+    if (!(fp > 0)) return 13;
+    if (lhs_calls != 1) return 14;
+
+    return 0;
+}
