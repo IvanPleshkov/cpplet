@@ -1,0 +1,46 @@
+// #361 — the `template for` unroller splices each element into the
+// body by matching `NameRef::text` against the loop-variable name, so
+// it must only fire on genuine *uses* of the loop variable. A member
+// name, a qualified-name component, a declarator name and anything
+// under a nested binding that shadows the loop variable all spell the
+// same text without naming it.
+
+struct P { int e; };
+struct Q { static constexpr int e = 4; };
+
+int main() {
+    P p;
+    p.e = 30;
+    int sum = 0;
+
+    // `p.e` names P's member, not the loop variable: 3 * 30 = 90.
+    template for (int e : { 1, 2, 3 }) {
+        sum = sum + p.e;
+    }
+
+    // The nested block declares its own `e`; its declarator and the
+    // use after it stay local, only the outer use takes the element.
+    // 3 * 10 + (1 + 2 + 3) = 36.
+    template for (int e : { 1, 2, 3 }) {
+        {
+            int e = 10;
+            sum = sum + e;
+        }
+        sum = sum + e;
+    }
+
+    // A lambda parameter shadows the loop variable in the lambda
+    // body: 3 * (2 + 5) = 21.
+    template for (int e : { 1, 2, 3 }) {
+        auto f = [](int e) { return e + 5; };
+        sum = sum + f(2);
+    }
+
+    // `Q::e` is a qualified member name: 3 * 4 = 12.
+    template for (int e : { 1, 2, 3 }) {
+        sum = sum + Q::e;
+    }
+
+    // 90 + 36 + 21 + 12 = 159.
+    return sum;
+}

@@ -15,16 +15,47 @@ namespace semantics {
 
 namespace {
 
+// Does `n` introduce a declaration named `var_name` into the scope
+// it sits in? Used to stop substitution at a shadowing binding
+// (#361) — a `ParamList` answers for its whole parameter set so the
+// sibling body of a lambda/function is covered too.
+bool declares_name(const Node& n, std::string_view var_name) {
+    if ((n.kind == NodeKind::VarDecl || n.kind == NodeKind::ParamDecl)
+        && n.children.size() >= 2
+        && n.children[1]
+        && n.children[1]->kind == NodeKind::NameRef
+        && n.children[1]->text == var_name) {
+        return true;
+    }
+    if (n.kind == NodeKind::ParamList) {
+        for (const auto& c : n.children) {
+            if (c && declares_name(*c, var_name)) return true;
+        }
+    }
+    return false;
+}
+
 // Deep-copy `subtree`, replacing every `NameRef` whose `text` matches
 // `var_name` with a fresh deep-copy of `replacement`. Other nodes are
 // copied verbatim. Used to splice the per-iteration value into the
 // body so loop-var references in the body become the actual constant
 // (or expression) — enabling the body's AST-fold-time metafunctions
 // to see a literal arg.
+//
+// #361 — the match is on `text`, so it must not fire on a `NameRef`
+// that isn't a *use of the loop variable*:
+//   * the member-name child of a `MemberAccess` (`obj.e` / `p->e`),
+//   * a non-leading component of a `QualifiedName` (`X::e`),
+//   * the declarator name of a `VarDecl` / `ParamDecl` (`int e = …`),
+// and it must stop entirely once a nested declaration shadows the
+// loop variable (`{ int e = 10; use(e); }`). `no_subst` carries that
+// "this subtree no longer names the loop variable" state down.
 NodePtr deep_copy_with_substitution(const Node& subtree,
                                       std::string_view var_name,
-                                      const Node& replacement) {
-    if (subtree.kind == NodeKind::NameRef && subtree.text == var_name) {
+                                      const Node& replacement,
+                                      bool no_subst = false) {
+    if (!no_subst && subtree.kind == NodeKind::NameRef
+        && subtree.text == var_name) {
         return deep_copy(replacement);
     }
     auto out = std::make_unique<Node>();
@@ -52,13 +83,33 @@ NodePtr deep_copy_with_substitution(const Node& subtree,
     out->is_default_filled_arg = subtree.is_default_filled_arg;
     out->resolved_decl = subtree.resolved_decl;
     out->children.reserve(subtree.children.size());
-    for (const auto& c : subtree.children) {
+    // A declaration among the children shadows the loop variable for
+    // every *later* sibling (its own initialiser still sees the outer
+    // name, matching [basic.scope.pdecl]).
+    bool shadowed = no_subst;
+    for (std::size_t i = 0; i < subtree.children.size(); ++i) {
+        const auto& c = subtree.children[i];
         if (!c) {
             out->children.push_back(nullptr);
-        } else {
-            out->children.push_back(
-                deep_copy_with_substitution(*c, var_name, replacement));
+            continue;
         }
+        bool child_no_subst = shadowed;
+        if (!child_no_subst && i == 1) {
+            // Slot 1 is the member name of a `MemberAccess` and the
+            // declarator name of a `VarDecl` / `ParamDecl` — never a
+            // use of the loop variable.
+            child_no_subst = subtree.kind == NodeKind::MemberAccess
+                          || subtree.kind == NodeKind::VarDecl
+                          || subtree.kind == NodeKind::ParamDecl;
+        }
+        if (!child_no_subst && i > 0
+            && subtree.kind == NodeKind::QualifiedName) {
+            child_no_subst = true;
+        }
+        out->children.push_back(
+            deep_copy_with_substitution(*c, var_name, replacement,
+                                          child_no_subst));
+        if (!shadowed && declares_name(*c, var_name)) shadowed = true;
     }
     return out;
 }
