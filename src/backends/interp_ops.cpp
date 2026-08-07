@@ -26,26 +26,32 @@ std::int64_t to_int(const Value& v) {
     return 0;
 }
 
-// Wrap an integer arithmetic result to the width and signedness of its
-// result type, matching C++ modular integer semantics ([basic.fundamental]:
-// unsigned wraps mod 2^bits; signed overflow is UB but a 2's-complement wrap
-// is the universally-expected behaviour). The interpreter holds every integer
-// in a 64-bit payload, so without this an `int` (32-bit) multiply that exceeds
-// 2^31 silently kept its full 64-bit value instead of overflowing.
-//
-// Per the usual arithmetic conversions the result of an arithmetic operator is
-// never narrower than `int`, so a sub-int result type (which would only arise
-// from a missing integer promotion in lowering) is clamped to 32 bits rather
-// than truncated below it — this fixes the overflow-at-int/-unsigned/-wider
-// cases without regressing byte/short arithmetic.
-static std::int64_t narrow_int(std::int64_t raw, const Type* t) {
-    unsigned bits = 64;
-    bool sgn = true;
+// Width and signedness an integer operand/result has *after* the integer
+// promotions ([conv.prom]): everything narrower than `int` — bool, the char
+// types and short, signed or not — promotes to a 32-bit signed `int`, since
+// `int` represents all of their values. Wider types keep their own shape.
+// A non-integer (or missing) type is treated as the full 64-bit payload.
+static void promoted_int_shape(const Type* t, unsigned& bits, bool& sgn) {
+    bits = 64;
+    sgn = true;
+    if (t && t->kind == TypeKind::Bool) {
+        bits = 32;
+        return;
+    }
     if (t && t->kind == TypeKind::Int) {
         bits = t->int_.bits ? t->int_.bits : 64;
         sgn = t->int_.sgn;
     }
-    if (bits < 32) bits = 32;          // integer promotion floor
+    if (bits < 32) {                   // integer promotion: -> `int`
+        bits = 32;
+        sgn = true;
+    }
+}
+
+// Wrap an integer result to `bits`/`sgn`, matching C++ modular integer
+// semantics ([basic.fundamental]: unsigned wraps mod 2^bits; signed overflow
+// is UB but a 2's-complement wrap is the universally-expected behaviour).
+static std::int64_t narrow_bits(std::int64_t raw, unsigned bits, bool sgn) {
     if (bits >= 64) return raw;        // nothing to mask
     const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
     std::uint64_t u = static_cast<std::uint64_t>(raw) & mask;
@@ -54,6 +60,22 @@ static std::int64_t narrow_int(std::int64_t raw, const Type* t) {
         if (u & sign_bit) u |= ~mask;  // sign-extend into the 64-bit payload
     }
     return static_cast<std::int64_t>(u);
+}
+
+// Wrap an integer arithmetic result to the (promoted) width and signedness of
+// its result type. The interpreter holds every integer in a 64-bit payload, so
+// without this an `int` (32-bit) multiply that exceeds 2^31 silently kept its
+// full 64-bit value instead of overflowing.
+//
+// Per the usual arithmetic conversions the result of an arithmetic operator is
+// never narrower than `int`, so a sub-int result type (which arises whenever
+// lowering hands the operand type straight through as the result type) is
+// promoted to 32-bit signed rather than truncated below it.
+static std::int64_t narrow_int(std::int64_t raw, const Type* t) {
+    unsigned bits = 0;
+    bool sgn = true;
+    promoted_int_shape(t, bits, sgn);
+    return narrow_bits(raw, bits, sgn);
 }
 
 Value apply_bin_op(BinOp op, const Value& l, const Value& r,
@@ -172,38 +194,36 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
         case BinOp::BitAnd: out.payload = narrow_int(li & ri, result_type); return out;
         case BinOp::BitOr:  out.payload = narrow_int(li | ri, result_type); return out;
         case BinOp::BitXor: out.payload = narrow_int(li ^ ri, result_type); return out;
-        case BinOp::BitShl: {
-            const Type* lhs_t = l.type ? l.type : result_type;
-            const bool lhs_unsigned = lhs_t && lhs_t->kind == TypeKind::Int
-                && !lhs_t->int_.sgn;
-            if (lhs_unsigned) {
-                const std::uint8_t bits = lhs_t->int_.bits ? lhs_t->int_.bits : 64;
-                const std::uint64_t mask = (bits >= 64) ? ~std::uint64_t{0}
-                    : ((std::uint64_t{1} << bits) - 1);
-                const std::uint64_t lum = static_cast<std::uint64_t>(li) & mask;
-                out.payload = static_cast<std::int64_t>((lum << ri) & mask);
-            } else {
-                // Signed shift wraps to the result width like the rest
-                // of the integer ops (C++20 two's-complement semantics;
-                // `1 << 31` on int is INT_MIN, not a 64-bit payload) —
-                // this was the last un-narrowed arithmetic op (#243).
-                out.payload = narrow_int(li << ri, result_type);
-            }
-            return out;
-        }
+        case BinOp::BitShl:
         case BinOp::BitShr: {
+            // [expr.shift]: both operands are promoted and the result has the
+            // type of the *promoted* left operand — so the width/signedness a
+            // shift wraps to comes from the left operand, after promotion. An
+            // `unsigned char`/`unsigned short` operand therefore shifts as
+            // `int`; masking to its own 8/16 bits would drop every bit the
+            // shift moved out of the narrow operand (`(unsigned char)3 << 30`
+            // is -1073741824, not 0). A compound `E1 <<= E2` gets its
+            // narrowing back to E1's type from lowering ([expr.ass]/7).
+            // Shifting `int` left into bit 31 wraps to INT_MIN instead of
+            // keeping a 64-bit payload (#243, #244).
             const Type* lhs_t = l.type ? l.type : result_type;
-            const bool lhs_unsigned = lhs_t && lhs_t->kind == TypeKind::Int
-                && !lhs_t->int_.sgn;
-            if (lhs_unsigned) {
-                const std::uint8_t bits = lhs_t->int_.bits ? lhs_t->int_.bits : 64;
-                const std::uint64_t mask = (bits >= 64) ? ~std::uint64_t{0}
-                    : ((std::uint64_t{1} << bits) - 1);
-                const std::uint64_t lum = static_cast<std::uint64_t>(li) & mask;
-                out.payload = static_cast<std::int64_t>((lum >> ri) & mask);
+            unsigned bits = 0;
+            bool sgn = true;
+            promoted_int_shape(lhs_t, bits, sgn);
+            const std::uint64_t mask = (bits >= 64) ? ~std::uint64_t{0}
+                : ((std::uint64_t{1} << bits) - 1);
+            const std::int64_t lhs_v = narrow_bits(li, bits, sgn);
+            std::int64_t raw;
+            if (op == BinOp::BitShl) {
+                raw = static_cast<std::int64_t>(
+                    (static_cast<std::uint64_t>(lhs_v) & mask) << ri);
+            } else if (sgn) {
+                raw = lhs_v >> ri;     // arithmetic shift, sign-preserving
             } else {
-                out.payload = li >> ri;
+                raw = static_cast<std::int64_t>(
+                    (static_cast<std::uint64_t>(lhs_v) & mask) >> ri);
             }
+            out.payload = narrow_bits(raw, bits, sgn);
             return out;
         }
         default: fail("unhandled binary op"); return out;

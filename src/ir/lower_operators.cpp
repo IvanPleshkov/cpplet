@@ -646,11 +646,28 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 promote_integral_if_needed(op_t, to_rvalue(deref()), n));
             op->children.push_back(
                 promote_integral_if_needed(op_t, std::move(rhs_operand), n));
+            // [expr.ass]/7 converts the result back to E1's type. For a
+            // sub-`int` E1 the operation itself ran promoted (every integer
+            // op wraps at 32 bits or wider), so the narrowing back to E1's
+            // 8/16 bits needs an explicit Convert: `unsigned char uc = 200;
+            // uc <<= 1;` leaves 144, not 400. Results already the width of
+            // E1 need no conversion; a floating-point result is narrowed by
+            // the cross-category Convert below.
+            IrNodePtr result = std::move(op);
+            if (elem_t->kind == TypeKind::Int && elem_t->int_.bits
+                && elem_t->int_.bits < 32 && op_t
+                && (op_t->kind == TypeKind::Int
+                    || op_t->kind == TypeKind::Bool)) {
+                auto cv = make_node(IrKind::Convert, n);
+                cv->type = elem_t;
+                cv->children.push_back(std::move(result));
+                result = std::move(cv);
+            }
             auto assign = make_node(IrKind::Assign, n);
             assign->type = elem_t;
             assign->children.push_back(deref());
             assign->children.push_back(
-                promote_integral_if_needed(elem_t, std::move(op), n));
+                promote_integral_if_needed(elem_t, std::move(result), n));
             eb->children.push_back(std::move(assign));
         }
         return eb;
@@ -874,6 +891,21 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 out->type = lt;
             }
             break;
+        case BinOp::BitShl:
+        case BinOp::BitShr: {
+            // [expr.shift]: the operands are promoted and the result has the
+            // type of the *promoted* left operand. Handing `lt` through
+            // unpromoted would leave every consumer of the shift — an
+            // enclosing arithmetic op wrapping to this type, a signed/
+            // unsigned comparison reading it — seeing a narrower and
+            // possibly unsigned type than the expression really has.
+            const bool sub_int = lt
+                && (lt->kind == TypeKind::Bool
+                    || (lt->kind == TypeKind::Int && lt->int_.bits
+                        && lt->int_.bits < 32));
+            out->type = sub_int ? module_->types.int_t(32, true) : lt;
+            break;
+        }
         default:
             out->type = lt;
             break;

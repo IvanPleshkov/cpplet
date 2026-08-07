@@ -1,0 +1,74 @@
+// issue #448 — a shift's result wraps to the type of its *promoted* left
+// operand ([expr.shift] + [conv.prom]), not to the operand's own width.
+// The interp used to mask the result to the declared left-operand type, so
+// every bit a shift moved out of an `unsigned char` / `unsigned short` was
+// dropped: `(unsigned char)3 << 30` came out 0 instead of -1073741824.
+// The compound form still narrows back to E1's type ([expr.ass]/7).
+// Every value below is what g++ produces for the same program.
+int main() {
+    // Sub-`int` operands promote to `int`: the shift keeps 32 bits and the
+    // result is signed even when the operand was unsigned.
+    unsigned char uc = 3;
+    if ((uc << 30) != -1073741824) return 1;
+    unsigned short us = 40000;
+    if ((us << 8) != 10240000) return 2;
+    if ((us >> 3) != 5000) return 3;
+    signed char sc = -8;
+    if ((sc << 1) != -16) return 4;
+    if ((sc >> 1) != -4) return 5;
+    bool t = true;
+    if ((t << 4) != 16) return 6;
+
+    // `int` / `unsigned` keep their own 32-bit shape: left shift wraps into
+    // the sign bit, right shift stays arithmetic for signed and logical for
+    // unsigned.
+    int i = 1;
+    if ((i << 31) != -2147483647 - 1) return 7;
+    int ni = -16;
+    if ((ni >> 2) != -4) return 8;
+    unsigned int ui = 4294967295u;
+    if ((ui >> 1) != 2147483647u) return 9;
+    if ((ui << 1) != 4294967294u) return 10;
+
+    // 64-bit operands are untouched by the promotion.
+    long long big = 1;
+    if ((big << 62) != 4611686018427387904LL) return 11;
+    unsigned long long ull = 18446744073709551615ull;
+    if ((ull >> 60) != 15ull) return 12;
+
+    // Compound assignment converts the promoted result back to E1's type,
+    // so a narrow left-hand side truncates on the way in.
+    unsigned char cu = 200;
+    cu <<= 1;
+    if (cu != 144) return 13;
+    unsigned char cz = 1;
+    cz <<= 9;
+    if (cz != 0) return 14;
+    signed char cs = -8;
+    cs >>= 1;
+    if (cs != -4) return 15;
+    short sh = 1;
+    sh <<= 20;
+    if (sh != 0) return 16;
+    int ci = 1;
+    ci <<= 31;
+    if (ci != -2147483647 - 1) return 17;
+    unsigned int cui = 1;
+    cui <<= 31;
+    if (cui != 2147483648u) return 18;
+
+    // The promotion also applies to ordinary arithmetic on narrow operands:
+    // the operation runs (and overflows) at `int` width.
+    unsigned char a = 255;
+    if ((a + 1) != 256) return 19;
+    unsigned short b = 65535;
+    if ((b * b) != -131071) return 20;
+    // ... while a compound assignment truncates back into the narrow slot.
+    unsigned char n = 200;
+    n += 100;
+    if (n != 44) return 21;
+    signed char m = 100;
+    m += 100;
+    if (m != -56) return 22;
+    return 0;
+}
