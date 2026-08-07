@@ -1,0 +1,46 @@
+// CB-155 (#145): a value computed from the template parameter inside a
+// TEMPLATE MEMBER CTOR must be recomputed for every instantiation. It used
+// to bake to whatever the first instantiation produced, so `any(3.14)` after
+// `any(42)` recorded sizeof(int) instead of sizeof(double).
+//
+// Covers both spellings the issue lists: `sizeof(T)` (the template parameter)
+// and `sizeof(v)` (the parameter variable), plus a per-T variable template.
+
+template<class T> constexpr unsigned long size_v = sizeof(T);
+
+class any {
+    unsigned long from_type_;
+    unsigned long from_value_;
+    unsigned long from_var_tmpl_;
+public:
+    template<class T>
+    any(T v) : from_type_(sizeof(T)), from_value_(sizeof(v)), from_var_tmpl_(size_v<T>) {}
+
+    unsigned long from_type() const { return from_type_; }
+    unsigned long from_value() const { return from_value_; }
+    unsigned long from_var_tmpl() const { return from_var_tmpl_; }
+};
+
+int main() {
+    any a(42);      // int    -> 4
+    any b(3.14);    // double -> 8
+    any c('x');     // char   -> 1
+
+    if (a.from_type() != 4) return 1;
+    if (b.from_type() != 8) return 2;
+    if (c.from_type() != 1) return 3;
+
+    if (a.from_value() != 4) return 4;
+    if (b.from_value() != 8) return 5;
+    if (c.from_value() != 1) return 6;
+
+    if (a.from_var_tmpl() != 4) return 7;
+    if (b.from_var_tmpl() != 8) return 8;
+    if (c.from_var_tmpl() != 1) return 9;
+
+    // Re-instantiating the first arm after the others must still be correct.
+    any d(7);
+    if (d.from_type() != 4) return 10;
+
+    return 0;
+}
