@@ -1,0 +1,33 @@
+// CB-231 (#220): a `static constexpr` member whose initializer is a
+// character literal must fold like an integer-literal one. Before the
+// fix `fold_constexpr_init` / `eval_int_constexpr` knew IntegerLit /
+// BoolLit / FloatLit but not CharLit, so every read of such a member
+// lowered to Placeholder "qualified-name expression: unsupported decl
+// kind" and the interpreter aborted.
+struct S {
+    static constexpr char sep = '/';
+    static constexpr int code = 'A';
+    static constexpr char span = 'z' - 'a';
+
+    // 1: unqualified read from a sibling member function.
+    bool unqualified(char c) const { return c == sep; }
+    // 2: class-qualified read from a sibling member function.
+    bool qualified(char c) const { return c == S::sep; }
+};
+
+int main() {
+    S s;
+    // 1
+    if (!s.unqualified('/')) return 1;
+    if (s.unqualified('x')) return 2;
+    // 2
+    if (!s.qualified('/')) return 3;
+    if (s.qualified('x')) return 4;
+    // 3: qualified read from outside the class.
+    if (S::sep != '/') return 5;
+    // 4: char literal initializing a differently-typed member.
+    if (S::code != 65) return 6;
+    // 5: char literals inside a folded constant expression.
+    if (S::span != 25) return 7;
+    return 0;
+}

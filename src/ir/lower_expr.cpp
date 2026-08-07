@@ -1237,6 +1237,16 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
     switch (expr.kind) {
         case NodeKind::IntegerLit:
             return static_cast<std::int64_t>(expr.int_value);
+        case NodeKind::CharLit:
+            // Same decode as the CharLit case in `lower_expr` —
+            // `text` holds the decoded bytes, first cell unsigned.
+            // Keep the two in step: a mismatch here would make
+            // `S::sep == '\xff'` fold one side to 255 and lower the
+            // other to -1.
+            return expr.text.empty()
+                ? std::int64_t{0}
+                : static_cast<std::int64_t>(
+                      static_cast<std::uint8_t>(expr.text[0]));
         case NodeKind::BoolLit:
             return expr.keyword_id == KeywordId::True
                 ? std::int64_t{1} : std::int64_t{0};
@@ -1497,7 +1507,7 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
 // defend) doesn't recurse forever.
 //
 // Shapes recognised (post-ParenExpr / post-substitute):
-//   IntegerLit / BoolLit / FloatLit               — direct
+//   IntegerLit / CharLit / BoolLit / FloatLit     — direct
 //   ParenExpr(inner)                              — peel
 //   UnaryOp(`-` / `+` / `~`, IntegerLit)          — negate / etc.
 //   CastExpr(BuiltinType, inner)                  — type-stamp
@@ -1517,6 +1527,17 @@ IrNodePtr Lowerer::fold_constexpr_init(const Node& init, const Node& loc_src,
     if (init.kind == NodeKind::IntegerLit) {
         auto out = make_node(IrKind::IntConst, loc_src);
         out->int_value = init.int_value;
+        out->type = module_->types.int_t(32, true);
+        return out;
+    }
+    if (init.kind == NodeKind::CharLit) {
+        // `static constexpr char sep = '/';` — decode exactly as
+        // the CharLit case in `lower_expr` does. CB-231.
+        auto out = make_node(IrKind::IntConst, loc_src);
+        out->int_value = init.text.empty()
+                             ? 0
+                             : static_cast<std::int64_t>(
+                                   static_cast<std::uint8_t>(init.text[0]));
         out->type = module_->types.int_t(32, true);
         return out;
     }
