@@ -11,21 +11,15 @@ issue, then stop.
    if nothing there qualifies, fall back to `severity:high`, then to
    `size:s` / `size:m`.
 2. Exclude: #227, #228 (reserved as acceptance tests for the #318
-   refactor — do not patch them rule-by-rule), #472, #473, #474
-   (reserved by tonight's parallel refactor run); issue numbers in
+   refactor — do not patch them rule-by-rule); issue numbers in
    the skip list appended below this protocol; issues already fixed
    on this branch
    (`git log --oneline origin/main..HEAD`); issues that would require
    editing std/ headers AND re-blessing goldens; anything whose fix you
    expect to span multiple pipeline phases.
-3. RESERVED FILES — a parallel refactor run (#472) owns
-   src/parser/ast.h, src/parser/ast.cpp, src/semantics/substitute.cpp,
-   and src/semantics/expand_template_for.cpp tonight. If the correct
-   fix requires editing ANY of them, report
-   `BLOCKED #<N>` with reason "reserved by #472" and move on.
-4. Prefer leaf bugs (interpreter / IR / one semantics module) with a
+3. Prefer leaf bugs (interpreter / IR / one semantics module) with a
    clear repro in the issue body.
-5. ALWAYS start by running the issue's repro against current main. If
+4. ALWAYS start by running the issue's repro against current main. If
    it ALREADY behaves correctly, do not "fix" anything: add a
    regression test, commit as `test(<area>): ...`, comment the issue,
    and report FIXED.
