@@ -415,6 +415,12 @@ struct Variable {
     // file-scope; at function-scope, plain `thread_local` is
     // implicitly static-storage too.
     bool is_thread_local = false;
+    // #466 — the IR collapses `T&` and `T&&` into one
+    // `TypeKind::Reference`, and `ctor_param_score` normally peeks
+    // the ParamDecl AST to tell them apart. Params of SYNTHESIZED
+    // copy/move ctors have no ParamDecl AST, so the synthesis pass
+    // marks a move-ctor param with this flag instead.
+    bool is_rvalue_ref_param = false;
 };
 
 // Data member of a Class. Order in `Class::fields` is the field

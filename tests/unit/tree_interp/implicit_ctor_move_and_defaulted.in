@@ -1,0 +1,42 @@
+// #466 — implicit move ctor steals via the member's move ctor;
+// `= default` copy ctor gets the same memberwise body. Scalar
+// members still copy, transitively nested owners deep-copy.
+struct S {
+    int* p;
+    S() { p = new int(7); }
+    S(const S& o) { p = new int(*o.p); }
+    S(S&& o) { p = o.p; o.p = 0; }
+    ~S() { if (p) delete p; }
+};
+struct M { S s; int tag; };
+struct D {
+    S s;
+    D() {}
+    D(const D&) = default;
+};
+struct Outer { M m; };              // transitivity: M's ctors are synthesized too
+int main() {
+    // implicit move: member move ctor must null the source
+    M a;
+    a.tag = 5;
+    *a.s.p = 42;
+    M b = static_cast<M&&>(a);
+    if (a.s.p != 0) return 1;       // member move ctor never ran
+    if (*b.s.p != 42) return 2;
+    if (b.tag != 5) return 3;       // scalar member lost
+    // defaulted copy: memberwise
+    D d;
+    *d.s.p = 10;
+    D e = d;
+    *e.s.p = 20;
+    if (*d.s.p == 20) return 4;     // aliased
+    // nested transitivity
+    Outer o1;
+    *o1.m.s.p = 1;
+    o1.m.tag = 9;
+    Outer o2 = o1;
+    *o2.m.s.p = 2;
+    if (*o1.m.s.p == 2) return 5;   // aliased through two levels
+    if (o2.m.tag != 9) return 6;
+    return 0;
+}

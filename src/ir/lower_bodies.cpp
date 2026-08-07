@@ -114,15 +114,15 @@ void Lowerer::lower_bodies() {
         IrNodePtr body = lower_stmt(*body_ast);
         // Ctor prologue runs even without a mem-init-list — a
         // ctor whose source spells just `B() { ... }` still needs
-        // implicit base default-ctor calls inserted before the
-        // user body so the inherited subobject is initialised.
-        // `build_ctor_mem_init_prologue` walks `cls->bases` itself;
-        // an empty mem-init-list just means "no explicit MemInits"
-        // and the function returns the implicit-base-call block.
+        // implicit base default-ctor calls AND (#466) implicit
+        // member default-ctor calls inserted before the user body.
+        // `build_ctor_mem_init_prologue` walks bases and fields
+        // itself; an empty mem-init-list just means "no explicit
+        // MemInits" and the function returns the implicit-call
+        // block (possibly empty — merged as a no-op).
         if (fn_ast.kind == NodeKind::CtorDef && body
             && body->kind == IrKind::Block
             && job.owning && job.fn->owning_class
-            && !job.fn->owning_class->bases.empty()
             && !mem_init_list) {
             // Synthesize an empty MemInitList anchored at the
             // ctor's source location for the prologue's source-
@@ -338,7 +338,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         Function* fc = pick_constructor(base, arg_types);
         if (fc && fc->ast_back) {
             const Node& cb = *fc->ast_back;
-            if (cb.kind == NodeKind::CtorDecl || cb.is_defaulted) {
+            // #466: filled `= default` / synthesized ctors carry a
+            // body and are callable; only body-less declared-only /
+            // defaulted ctors stay off-limits.
+            if ((cb.kind == NodeKind::CtorDecl || cb.is_defaulted)
+                && !fc->body) {
                 return nullptr;
             }
         }
@@ -398,7 +402,11 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             if (target == &fn) target = nullptr;
             if (target && target->ast_back) {
                 const Node& tb = *target->ast_back;
-                if (tb.kind != NodeKind::CtorDef || tb.is_defaulted) {
+                // #466: a filled `= default` / synthesized target
+                // carries a body — callable despite not being a
+                // CtorDef.
+                if ((tb.kind != NodeKind::CtorDef || tb.is_defaulted)
+                    && !target->body) {
                     target = nullptr;
                 }
             } else if (target && !target->body) {
@@ -501,6 +509,58 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         }
     }
 
+    // ---- Phase 2.5: implicit member default-construction ----
+    // #466 — own class-typed fields with NO explicit MemInit and
+    // NO default member initializer get their default ctor called,
+    // per [class.base.init]/9.3. Before this, `P() {}` left a
+    // `std::string` member at zero payload while `P() : s() {}`
+    // constructed it. Fields whose class has no callable default
+    // ctor keep the zero-fill payload (status quo).
+    for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
+        if (fi < cls->field_origin.size()
+            && cls->field_origin[fi] != cls) continue;
+        TypePtr ft = cls->fields[fi].type;
+        if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) {
+            continue;
+        }
+        if (fi < cls->field_init_ast.size()
+            && cls->field_init_ast[fi]) continue;
+        if (find_meminit_for(cls->fields[fi].name)) continue;
+        Function* fd = pick_constructor(ft->class_def, /*args=*/{});
+        if (!fd) continue;
+        // Callable now (synthesized / filled `= default` body) or
+        // later (user CtorDef whose body is still pending in this
+        // phase).
+        const bool callable = fd->body
+            || (fd->ast_back
+                && fd->ast_back->kind == NodeKind::CtorDef
+                && !fd->ast_back->is_deleted);
+        if (!callable) continue;
+        auto this_ref = make_node(IrKind::VarRef, mem_init_list);
+        this_ref->var_ref = this_param;
+        this_ref->type = this_param->type;
+        auto deref = make_node(IrKind::UnaryOp, mem_init_list);
+        deref->un_op = UnOp::Deref;
+        deref->type = module_->types.struct_of(cls);
+        deref->children.push_back(std::move(this_ref));
+        auto fa = make_node(IrKind::FieldAccess, mem_init_list);
+        fa->class_ref = cls;
+        fa->field_index = static_cast<std::uint32_t>(fi);
+        fa->type = ft;
+        fa->children.push_back(std::move(deref));
+        auto addr = make_node(IrKind::UnaryOp, mem_init_list);
+        addr->un_op = UnOp::AddrOf;
+        addr->type = module_->types.pointer_to(ft);
+        addr->children.push_back(std::move(fa));
+        auto call = make_node(IrKind::Call, mem_init_list);
+        call->callee = fd;
+        call->type = module_->types.void_t();
+        call->children.push_back(std::move(addr));
+        auto stmt = make_node(IrKind::ExprStmt, mem_init_list);
+        stmt->children.push_back(std::move(call));
+        block->children.push_back(std::move(stmt));
+    }
+
     for (const auto& c : mem_init_list.children) {
         if (!c || c->kind != NodeKind::MemInit) continue;
         if (c->children.size() < 2) continue;
@@ -597,16 +657,18 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                     field_cls, args_n, *c);
                 fctor_is_freshly_instantiated = (fctor != nullptr);
             }
-            // Skip defaulted / declared-only ctors — they carry no
-            // user-written body, and the runtime's "function has no
-            // body" guard would fail the call. The previous mem-init
-            // lowering (bitwise field Assign for the 1-arg case;
-            // nothing for the 0-arg case) is the right shape for
-            // these: defaulted copy = bitwise copy, defaulted
-            // default = leave the field at its default-init payload.
+            // Skip BODY-LESS defaulted / declared-only ctors — the
+            // runtime's "function has no body" guard would fail the
+            // call, and the previous mem-init lowering (bitwise
+            // field Assign for the 1-arg case; nothing for the
+            // 0-arg case) is the right shape for those. #466: a
+            // `= default` ctor filled with a memberwise body by
+            // `synthesize_implicit_constructors` is a real call
+            // target now.
             if (fctor && fctor->ast_back) {
                 const Node& cb = *fctor->ast_back;
-                if (cb.kind == NodeKind::CtorDecl || cb.is_defaulted) {
+                if ((cb.kind == NodeKind::CtorDecl || cb.is_defaulted)
+                    && !fctor->body) {
                     fctor = nullptr;
                 }
             }

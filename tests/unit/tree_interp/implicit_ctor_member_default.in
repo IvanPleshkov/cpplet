@@ -1,0 +1,19 @@
+// #466 — implicit default ctor of a ctor-less class must run the
+// member's default ctor; `= default` and `P() {}` (no mem-init)
+// forms likewise.
+struct S {
+    int* p;
+    S() { p = new int(7); }
+};
+struct A { S s; };                  // implicit default ctor
+struct B { S s; B() = default; };   // defaulted default ctor
+struct C { S s; C() {} };           // user ctor, no mem-init
+int main() {
+    A a;
+    if (a.s.p == 0 || *a.s.p != 7) return 1;
+    B b;
+    if (b.s.p == 0 || *b.s.p != 7) return 2;
+    C c;
+    if (c.s.p == 0 || *c.s.p != 7) return 3;
+    return 0;
+}

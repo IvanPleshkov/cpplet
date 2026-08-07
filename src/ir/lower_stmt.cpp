@@ -1966,8 +1966,9 @@ int Lowerer::ctor_param_score(const Function& ctor,
         // the C++ rule for the common lvalue-arg case, and
         // rvalue-arg call sites can still be supported once
         // value-category tracking lands.
-        bool is_rvalue_ref = false;
-        if (pv.ast_back
+        bool is_rvalue_ref = pv.is_rvalue_ref_param;  // synthesized
+                                                       // move ctor (#466)
+        if (!is_rvalue_ref && pv.ast_back
             && !pv.ast_back->children.empty()
             && pv.ast_back->children[0]) {
             const Node* pty = pv.ast_back->children[0].get();
@@ -2020,13 +2021,14 @@ int Lowerer::ctor_param_score(const Function& ctor,
     // the `&&` form deterministically lands a working ctor. CB-88.
     if (pt->kind == at->kind) {
         auto is_rvalue_ref_param = [&] {
-            return pv.ast_back
-                && !pv.ast_back->children.empty()
-                && pv.ast_back->children[0]
-                && pv.ast_back->children[0]->kind
-                        == NodeKind::ReferenceType
-                && pv.ast_back->children[0]->punct_id
-                        == PunctuatorId::LogicalAnd;
+            return pv.is_rvalue_ref_param
+                || (pv.ast_back
+                    && !pv.ast_back->children.empty()
+                    && pv.ast_back->children[0]
+                    && pv.ast_back->children[0]->kind
+                            == NodeKind::ReferenceType
+                    && pv.ast_back->children[0]->punct_id
+                            == PunctuatorId::LogicalAnd);
         };
         // Tie-break by exact integer/float-width match — for a
         // partial-spec ctor pair `V(const T0&)` / `V(const T1&)`

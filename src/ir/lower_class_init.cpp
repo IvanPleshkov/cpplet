@@ -1257,9 +1257,10 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         auto emit_one = [&](Class* base) {
             if (!base) return;
             Function* bctor = pick_constructor(base, /*args=*/{});
-            if (!bctor || !bctor->body || !bctor->ast_back) return;
-            if (bctor->ast_back->kind == NodeKind::CtorDecl
-                || bctor->ast_back->is_defaulted) return;
+            // #466: a body is the real callability signal now —
+            // filled `= default` and synthesized implicit ctors
+            // carry one; declared-only ctors never do.
+            if (!bctor || !bctor->body) return;
             std::size_t base_slot = SIZE_MAX;
             for (std::size_t i = 0; i < cls->fields.size(); ++i) {
                 if (i < cls->field_origin.size()
@@ -1334,21 +1335,21 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         }
         diag_.error(loc, std::move(msg));
     }
-    // Defaulted ctor (`C() = default;` / implicit default ctor) has
-    // no executable body — calling it would later trip "function
-    // has no body" in the interp. Tree-interp's plain default-init
-    // path (zero-fill via `default_value`) is the correct lowering
-    // for any defaulted ctor anyway. Skip the ctor-call path and
-    // let the caller fall through to its bare-VarDecl branch.
-    // `ast_back == nullptr` covers the implicit-ctor case (the IR
-    // collector synthesises a Function for the implicit ctor but
-    // doesn't pin an AST node since none exists). CB-116.
+    // Declared-only (`C();`) and BODY-LESS defaulted ctors have no
+    // executable body — calling them would later trip "function has
+    // no body" in the interp; the plain default-init / bitwise path
+    // is the right lowering for those. #466: a `= default` ctor
+    // whose body WAS filled by `synthesize_implicit_constructors`
+    // (memberwise) is a real call target now, as is a synthesized
+    // implicit ctor (its `ast_back` is the ClassDecl — neither a
+    // `CtorDecl` nor `is_defaulted`). CB-116.
     if (!ctor->ast_back) {
         return nullptr;
     }
     {
         const Node& cb = *ctor->ast_back;
-        if (cb.kind == NodeKind::CtorDecl || cb.is_defaulted) {
+        if ((cb.kind == NodeKind::CtorDecl || cb.is_defaulted)
+            && !ctor->body) {
             return nullptr;
         }
     }

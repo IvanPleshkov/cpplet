@@ -979,25 +979,24 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                                     cls_type->class_def, args, n);
                             }
                             // Only route through the ctor-call path
-                            // when the picked ctor has a user-
-                            // written body in the source — pure
-                            // declarations (`CtorDecl`) and
-                            // `= default`-defined ctors (e.g.
-                            // `allocator<T>()` from <memory>)
-                            // have no executable body and would
-                            // otherwise hit a "no body" trap in
-                            // the interp. The body itself may
-                            // still be unlowered at this point
-                            // (lowering order is iterative), so
-                            // we probe the AST shape rather than
-                            // `ctor->body`.
+                            // when the picked ctor will have an
+                            // executable body — a user CtorDef
+                            // (body may still be unlowered at this
+                            // point, so probe the AST shape) or,
+                            // #466, a synthesized / filled
+                            // `= default` ctor that already carries
+                            // one. Pure declarations and body-less
+                            // defaulted ctors (e.g. `allocator<T>()`
+                            // from <memory>) would hit a "no body"
+                            // trap in the interp.
                             if (ctor && ctor->ast_back) {
                                 const Node& cb = *ctor->ast_back;
-                                if (cb.kind != NodeKind::CtorDef
-                                    || cb.is_defaulted) {
+                                if ((cb.kind != NodeKind::CtorDef
+                                     || cb.is_defaulted)
+                                    && !ctor->body) {
                                     ctor = nullptr;
                                 }
-                            } else if (ctor) {
+                            } else if (ctor && !ctor->body) {
                                 ctor = nullptr;
                             }
                             if (ctor && current_fn_) {

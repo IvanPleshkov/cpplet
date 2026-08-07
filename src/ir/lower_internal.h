@@ -137,6 +137,14 @@ public:
                                               // __cpplet_coro_* builtin
                                               // so the tree-interp can
                                               // intercept by Function name.
+        synthesize_implicit_constructors(); // #466 — memberwise
+                                            // default/copy/move ctor
+                                            // bodies for implicit /
+                                            // `= default` ctors; must
+                                            // precede dtor synthesis
+                                            // (its implicit-move gate
+                                            // reads user dtors) and
+                                            // method flattening.
         synthesize_implicit_destructors();  // every class gets one;
                                             // must run AFTER user dtors
                                             // are collected and BEFORE
@@ -345,6 +353,21 @@ private:
     void lower_global_initializers();
 
     void synthesize_implicit_destructors();
+
+    // #466 — memberwise ctor synthesis. Implicit and `= default`
+    // default/copy/move ctors used to be pure bitwise Value copies:
+    // member class ctors never ran, so a ctor-less
+    // `struct P { std::string s; };` gave `P b = a;` two strings
+    // sharing one buffer. This pass materialises real ctor
+    // Functions for such classes (and fills `= default` bodies) so
+    // the existing callsite routing — `pick_constructor` +
+    // `build_class_ctor_call_block` — finds a callable ctor.
+    // Gated on "some member/base actually needs a ctor call": POD
+    // classes get nothing and keep their zero-fill/bitwise IR.
+    // Must run BEFORE `synthesize_implicit_destructors` (the
+    // implicit-move gate reads "class has a user dtor") and before
+    // `flatten_class_methods`.
+    void synthesize_implicit_constructors();
 
     // Lower the AST nodes captured at flatten time for each Field's
     // default member initializer (`int x = 5;` / `int z{42};`) into

@@ -1,0 +1,19 @@
+// #466 — implicit copy ctor of a ctor-less class must run the
+// member's copy ctor (memberwise), not alias the owning pointer.
+struct S {
+    int* p;
+    S() { p = new int(7); }
+    S(const S& o) { p = new int(*o.p); }
+    ~S() { delete p; }
+};
+struct P { S s; };
+int main() {
+    P a;
+    *a.s.p = 42;
+    P b = a;
+    *b.s.p = 99;
+    if (*a.s.p == 99) return 1;   // aliased buffers
+    if (*b.s.p != 99) return 2;
+    if (*a.s.p != 42) return 3;
+    return 0;
+}

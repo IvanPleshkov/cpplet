@@ -1495,6 +1495,434 @@ void Lowerer::synthesize_implicit_destructors() {
     }
 }
 
+namespace {
+
+// #466 helpers — special-member classification for the synthesis
+// pass below.
+
+// The ParamDecl-AST peek `ctor_param_score` uses to tell `T&&`
+// from `const T&`. Synthesized params (no ParamDecl AST) carry
+// `is_rvalue_ref_param` instead.
+bool ctor_param_is_rvalue_ref(const Variable& pv) {
+    if (pv.is_rvalue_ref_param) return true;
+    return pv.ast_back && !pv.ast_back->children.empty()
+        && pv.ast_back->children[0]
+        && pv.ast_back->children[0]->kind == NodeKind::ReferenceType
+        && pv.ast_back->children[0]->punct_id == PunctuatorId::LogicalAnd;
+}
+
+// Conservative "single ctor param is a (possibly unlowered)
+// self-class reference" test: a positive classifies the ctor as
+// copy- or move-like, which SUPPRESSES implicit copy/move
+// synthesis. Errs toward positives (an unlowered
+// `Reference(nullptr)` — the CB-180 self-ref shape — counts) so
+// a user copy ctor we fail to recognise can never be shadowed by
+// a synthesized duplicate.
+bool ctor_param_is_selfref(const Variable& pv, const Class* cls) {
+    TypePtr t = pv.type;
+    if (t && t->kind == TypeKind::Reference) {
+        if (!t->pointee) return true;  // self-ref didn't lower (CB-180)
+        return t->pointee->kind == TypeKind::Struct
+            && t->pointee->class_def == cls;
+    }
+    if (!t && pv.ast_back && !pv.ast_back->children.empty()
+        && pv.ast_back->children[0]) {
+        // Type didn't lower at all — AST peek: peel refs/quals down
+        // to a NameRef and prefix-match the class name (instance
+        // names like `vector<int>` vs the NameRef text `vector`).
+        const Node* pty = pv.ast_back->children[0].get();
+        while (pty && (pty->kind == NodeKind::QualifiedType
+                       || pty->kind == NodeKind::ReferenceType)) {
+            if (pty->children.empty()) break;
+            pty = pty->children[0].get();
+        }
+        if (pty && pty->kind == NodeKind::NameRef && cls) {
+            std::string_view cn = cls->name;
+            return cn.size() >= pty->text.size()
+                && cn.substr(0, pty->text.size()) == pty->text;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+void Lowerer::synthesize_implicit_constructors() {
+    std::unordered_set<Class*> done;
+    std::unordered_set<Class*> visiting;
+
+    // "Will be callable at runtime": a user CtorDef whose body gets
+    // lowered later this pipeline, or a ctor that already carries a
+    // body (synthesized / filled `= default`). Declared-only and
+    // deleted ctors stay uncallable.
+    auto effective = [](const Function* f) -> bool {
+        if (!f) return false;
+        if (f->ast_back && f->ast_back->is_deleted) return false;
+        if (f->body) return true;
+        return f->ast_back && f->ast_back->kind == NodeKind::CtorDef;
+    };
+
+    // pick + effectiveness in one step. The probe type drives the
+    // copy-vs-move preference through the regular scorer: a plain
+    // `Struct` arg prefers the copy ctor (100 vs 80), a
+    // `Reference(Struct)` arg prefers the move ctor (110 vs 90)
+    // with automatic fallback to copy when no move ctor exists.
+    auto pick_effective = [&](Class* c, TypePtr probe) -> Function* {
+        std::vector<TypePtr> args;
+        if (probe) args.push_back(probe);
+        Function* f = pick_constructor(c, args);
+        return effective(f) ? f : nullptr;
+    };
+
+    // `&obj->slot`. The `this` param (Pointer) needs an explicit
+    // Deref; a Reference-typed source param must NOT get one — the
+    // interpreter's VarRef evaluator auto-derefs Reference-typed
+    // vars (cps_interp.cpp KVarRef place/rvalue cases), so an
+    // explicit Deref on top would deref the referent's own payload.
+    auto slot_lvalue = [&](Variable* obj, Class* cls, std::size_t idx,
+                            TypePtr slot_t, const Node& src) -> IrNodePtr {
+        IrNodePtr base;
+        auto ref = make_node(IrKind::VarRef, src);
+        ref->var_ref = obj;
+        ref->type = obj->type;
+        if (obj->type && obj->type->kind == TypeKind::Pointer) {
+            auto deref = make_node(IrKind::UnaryOp, src);
+            deref->un_op = UnOp::Deref;
+            deref->type = module_->types.struct_of(cls);
+            deref->children.push_back(std::move(ref));
+            base = std::move(deref);
+        } else {
+            base = std::move(ref);  // Reference param — auto-derefed
+        }
+        auto fa = make_node(IrKind::FieldAccess, src);
+        fa->class_ref = cls;
+        fa->field_index = static_cast<std::uint32_t>(idx);
+        fa->type = slot_t;
+        fa->children.push_back(std::move(base));
+        return fa;
+    };
+    auto slot_addr = [&](Variable* obj, Class* cls, std::size_t idx,
+                          TypePtr slot_t, const Node& src) -> IrNodePtr {
+        auto addr = make_node(IrKind::UnaryOp, src);
+        addr->un_op = UnOp::AddrOf;
+        addr->type = module_->types.pointer_to(slot_t);
+        addr->children.push_back(
+            slot_lvalue(obj, cls, idx, slot_t, src));
+        return addr;
+    };
+
+    auto call_stmt = [&](Function* ctor, IrNodePtr this_addr,
+                          IrNodePtr src_addr, bool subobject,
+                          const Node& src) -> IrNodePtr {
+        auto call = make_node(IrKind::Call, src);
+        call->callee = ctor;
+        call->type = module_->types.void_t();
+        call->ctor_subobject_call = subobject;
+        call->children.push_back(std::move(this_addr));
+        if (src_addr) call->children.push_back(std::move(src_addr));
+        auto stmt = make_node(IrKind::ExprStmt, src);
+        stmt->children.push_back(std::move(call));
+        return stmt;
+    };
+
+    auto base_slot_of = [&](Class* cls, Class* base) -> std::size_t {
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (i < cls->field_origin.size()
+                && cls->field_origin[i] == base) {
+                return i;
+            }
+        }
+        return SIZE_MAX;
+    };
+
+    // Fields reference other classes, so member classes are ensured
+    // first — a member whose own copy ctor is itself synthesized is
+    // then found by `pick_effective` exactly like a user one
+    // (same trivial transitivity as the dtor-synthesis pair).
+    std::function<void(Class*)> ensure = [&](Class* c) {
+        if (!c || done.count(c) || visiting.count(c)) return;
+        visiting.insert(c);
+        for (const auto& f : c->fields) {
+            if (f.type && f.type->kind == TypeKind::Struct
+                && f.type->class_def) {
+                ensure(f.type->class_def);
+            }
+        }
+        for (Class* b : c->bases) ensure(b);
+        for (Class* vb : c->virtual_subobjects) ensure(vb);
+        visiting.erase(c);
+        done.insert(c);
+
+        const Node* anchor = c->ast_back;
+        if (!anchor) return;                 // no source node to hang bodies on
+        if (anchor->keyword_id == KeywordId::Union) return;  // unions stay bitwise
+
+        // ---- scan own special members ------------------------------
+        bool has_any_ctor = false, has_copy = false, has_move = false;
+        bool has_own_dtor = false;
+        Function* fill_default = nullptr;    // `= default` decls with no
+        Function* fill_copy = nullptr;       // body yet — candidates for
+        Function* fill_move = nullptr;       // memberwise body fill.
+        for (Function* m : c->methods) {
+            if (!m || m->owning_class != c) continue;
+            if (m->is_destructor) { has_own_dtor = true; continue; }
+            if (!m->is_constructor) continue;
+            has_any_ctor = true;
+            const std::size_t user_params =
+                m->params.size() >= 1 ? m->params.size() - 1 : 0;
+            const bool defaulted_no_body =
+                m->ast_back && m->ast_back->is_defaulted && !m->body;
+            if (user_params == 0) {
+                if (defaulted_no_body) fill_default = m;
+                continue;
+            }
+            if (user_params == 1 && m->params.size() >= 2
+                && ctor_param_is_selfref(*m->params[1], c)) {
+                if (ctor_param_is_rvalue_ref(*m->params[1])) {
+                    has_move = true;
+                    if (defaulted_no_body) fill_move = m;
+                } else {
+                    has_copy = true;
+                    if (defaulted_no_body) fill_copy = m;
+                }
+            }
+        }
+
+        // ---- body builder ------------------------------------------
+        // kind: 0 = default, 1 = copy, 2 = move. Copy/move bodies
+        // start with one whole-object bitwise Assign (covers
+        // scalars, arrays, virtual-base slots — exactly what the
+        // old raw copy did), then overwrite each subobject whose
+        // class has a callable copy/move ctor with a real ctor
+        // Call. Default bodies emit ctor Calls only: zero-fill and
+        // default member initializers are applied by the
+        // interpreter's `default_value` before the ctor runs, and a
+        // field WITH an initializer skips its default ctor per
+        // [class.base.init]/9. Returns null when no subobject needs
+        // a ctor call — the caller then leaves the class untouched.
+        auto build_body = [&](int kind, Variable* this_v,
+                               Variable* other_v,
+                               Variable* most_derived) -> IrNodePtr {
+            auto body = make_node(IrKind::Block, *anchor);
+            bool any_call = false;
+            TypePtr self_t = module_->types.struct_of(c);
+            if (kind != 0 && other_v) {
+                auto dst_ref = make_node(IrKind::VarRef, *anchor);
+                dst_ref->var_ref = this_v;
+                dst_ref->type = this_v->type;
+                auto dst = make_node(IrKind::UnaryOp, *anchor);
+                dst->un_op = UnOp::Deref;
+                dst->type = self_t;
+                dst->children.push_back(std::move(dst_ref));
+                // Reference param — VarRef auto-derefs, so LToR over
+                // the bare VarRef reads the whole referent struct.
+                auto src_ref = make_node(IrKind::VarRef, *anchor);
+                src_ref->var_ref = other_v;
+                src_ref->type = other_v->type;
+                auto src_read = make_node(IrKind::LValueToRValue, *anchor);
+                src_read->type = self_t;
+                src_read->children.push_back(std::move(src_ref));
+                auto assign = make_node(IrKind::Assign, *anchor);
+                assign->type = self_t;
+                assign->children.push_back(std::move(dst));
+                assign->children.push_back(std::move(src_read));
+                auto stmt = make_node(IrKind::ExprStmt, *anchor);
+                stmt->children.push_back(std::move(assign));
+                body->children.push_back(std::move(stmt));
+            }
+            auto probe_for = [&](Class* sub) -> TypePtr {
+                if (kind == 0) return nullptr;
+                TypePtr st = module_->types.struct_of(sub);
+                return kind == 1 ? st : module_->types.reference_to(st);
+            };
+            // Virtual bases — default ctor only, most-derived-object
+            // guard mirrors `build_ctor_mem_init_prologue` Phase 1.
+            // For copy/move the blanket Assign already replicated
+            // the vb slots bitwise (status quo).
+            if (kind == 0 && !c->virtual_subobjects.empty()
+                && most_derived) {
+                auto vb_block = make_node(IrKind::Block, *anchor);
+                for (Class* vb : c->virtual_subobjects) {
+                    if (!vb) continue;
+                    Function* vc = pick_effective(vb, nullptr);
+                    if (!vc) continue;
+                    std::size_t slot = base_slot_of(c, vb);
+                    if (slot == SIZE_MAX) continue;
+                    vb_block->children.push_back(call_stmt(
+                        vc,
+                        slot_addr(this_v, c, slot,
+                                  module_->types.struct_of(vb), *anchor),
+                        nullptr, /*subobject=*/true, *anchor));
+                }
+                if (!vb_block->children.empty()) {
+                    auto cond = make_node(IrKind::VarRef, *anchor);
+                    cond->var_ref = most_derived;
+                    cond->type = most_derived->type;
+                    auto if_stmt = make_node(IrKind::If, *anchor);
+                    if_stmt->children.push_back(std::move(cond));
+                    if_stmt->children.push_back(std::move(vb_block));
+                    body->children.push_back(std::move(if_stmt));
+                    any_call = true;
+                }
+            }
+            // Direct non-virtual bases, declaration order.
+            for (std::size_t bi = 0; bi < c->bases.size(); ++bi) {
+                Class* b = c->bases[bi];
+                if (!b) continue;
+                if (bi < c->base_is_virtual.size()
+                    && c->base_is_virtual[bi]) continue;
+                Function* bc = pick_effective(b, probe_for(b));
+                if (!bc) continue;
+                std::size_t slot = base_slot_of(c, b);
+                if (slot == SIZE_MAX) continue;
+                TypePtr bt = module_->types.struct_of(b);
+                IrNodePtr src_addr = (kind == 0)
+                    ? nullptr
+                    : slot_addr(other_v, c, slot, bt, *anchor);
+                body->children.push_back(call_stmt(
+                    bc, slot_addr(this_v, c, slot, bt, *anchor),
+                    std::move(src_addr), /*subobject=*/true, *anchor));
+                any_call = true;
+            }
+            // Own class-typed fields, declaration order.
+            for (std::size_t i = 0; i < c->fields.size(); ++i) {
+                if (i < c->field_origin.size()
+                    && c->field_origin[i] != c) continue;
+                TypePtr ft = c->fields[i].type;
+                if (!ft || ft->kind != TypeKind::Struct
+                    || !ft->class_def) continue;
+                if (kind == 0 && i < c->field_init_ast.size()
+                    && c->field_init_ast[i]) continue;
+                Function* fc = pick_effective(ft->class_def,
+                                              probe_for(ft->class_def));
+                if (!fc) continue;
+                IrNodePtr src_addr = (kind == 0)
+                    ? nullptr
+                    : slot_addr(other_v, c, i, ft, *anchor);
+                body->children.push_back(call_stmt(
+                    fc, slot_addr(this_v, c, i, ft, *anchor),
+                    std::move(src_addr), /*subobject=*/false, *anchor));
+                any_call = true;
+            }
+            if (!any_call) return nullptr;
+            return body;
+        };
+
+        // ---- synthesized-Function factory --------------------------
+        // Mirrors `collect_one_constructor` minus the AST wiring: no
+        // `fn_ast_to_ir_` entry, no `pending_bodies_` job (the body
+        // is built right here). `ast_back` is the ClassDecl — the
+        // callsite guards accept it (it is neither a `CtorDecl` nor
+        // `is_defaulted`).
+        auto new_ctor_fn = [&](bool with_other,
+                                bool other_is_rref) -> Function* {
+            auto fn = std::make_unique<Function>();
+            fn->name = c->name;
+            fn->return_type = module_->types.void_t();
+            fn->is_constructor = true;
+            fn->owning_class = c;
+            fn->start_loc = c->start_loc;
+            fn->ast_back = anchor;
+            auto this_var = std::make_unique<Variable>();
+            this_var->name = st_.intern("this");
+            this_var->type = module_->types.pointer_to(
+                module_->types.struct_of(c));
+            this_var->start_loc = c->start_loc;
+            this_var->ast_back = anchor;
+            fn->params.push_back(std::move(this_var));
+            if (with_other) {
+                auto ov = std::make_unique<Variable>();
+                ov->name = st_.intern("__other");
+                ov->type = module_->types.reference_to(
+                    module_->types.struct_of(c));
+                ov->start_loc = c->start_loc;
+                ov->is_rvalue_ref_param = other_is_rref;
+                fn->params.push_back(std::move(ov));
+            }
+            Function* raw = fn.get();
+            c->methods.push_back(raw);
+            module_->functions.push_back(std::move(fn));
+            return raw;
+        };
+        // Discard a just-created Function whose body turned out
+        // empty (both containers were only appended to).
+        auto discard_last_fn = [&]() {
+            c->methods.pop_back();
+            module_->functions.pop_back();
+        };
+        auto add_most_derived = [&](Function* fn) -> Variable* {
+            auto md = std::make_unique<Variable>();
+            md->name = st_.intern("__most_derived");
+            md->type = module_->types.bool_t();
+            md->start_loc = c->start_loc;
+            md->ast_back = anchor;
+            fn->most_derived_local = md.get();
+            fn->locals.push_back(std::move(md));
+            return fn->most_derived_local;
+        };
+
+        // ---- default ctor ------------------------------------------
+        if (fill_default) {
+            fill_default->body = build_body(
+                0, fill_default->params[0].get(), nullptr,
+                fill_default->most_derived_local);
+        } else if (!has_any_ctor) {
+            Function* fn = new_ctor_fn(false, false);
+            Variable* md = add_most_derived(fn);
+            fn->body = build_body(0, fn->params[0].get(), nullptr, md);
+            if (!fn->body) discard_last_fn();
+        }
+
+        // The body builder reads the source through the param's
+        // Reference auto-deref; a fill candidate whose param type
+        // didn't lower to a Reference would mismatch the callsite's
+        // bind_ref/to_rvalue split — leave those on the bitwise
+        // path.
+        auto fillable = [](Function* f) {
+            return f && f->params.size() >= 2 && f->params[1]
+                && f->params[1]->type
+                && f->params[1]->type->kind == TypeKind::Reference;
+        };
+
+        // ---- copy ctor ---------------------------------------------
+        // A user move ctor deletes the implicit copy per
+        // [class.copy.ctor]/6 — don't synthesize one then.
+        if (fill_copy) {
+            if (fillable(fill_copy)) {
+                fill_copy->body = build_body(
+                    1, fill_copy->params[0].get(),
+                    fill_copy->params[1].get(), nullptr);
+            }
+        } else if (!has_copy && !has_move) {
+            Function* fn = new_ctor_fn(true, false);
+            fn->body = build_body(1, fn->params[0].get(),
+                                  fn->params[1].get(), nullptr);
+            if (!fn->body) discard_last_fn();
+        }
+
+        // ---- move ctor ---------------------------------------------
+        // Implicit move exists only without a user copy ctor / user
+        // dtor ([class.copy.ctor]/8; assignment operators are not
+        // consulted — v1 simplification).
+        if (fill_move) {
+            if (fillable(fill_move)) {
+                fill_move->body = build_body(
+                    2, fill_move->params[0].get(),
+                    fill_move->params[1].get(), nullptr);
+            }
+        } else if (!has_move && !has_copy && !has_own_dtor) {
+            Function* fn = new_ctor_fn(true, true);
+            fn->body = build_body(2, fn->params[0].get(),
+                                  fn->params[1].get(), nullptr);
+            if (!fn->body) discard_last_fn();
+        }
+    };
+
+    for (const auto& cls : module_->classes) {
+        if (cls) ensure(cls.get());
+    }
+}
+
 // Lower the AST nodes captured at flatten time for each Field's
 // default member initializer (`int x = 5;` / `int z{42};`) into
 // standalone IR. Runs after function bodies so the existing
@@ -1573,6 +2001,14 @@ void Lowerer::lower_member_initializers() {
             current_class_ = saved_cls;
             this_var_ = saved_this;
             if (!ir) continue;
+            // Mirror lower_global_initializers: never store a
+            // Placeholder init — `default_value` would evaluate it
+            // and boom. The canonical case is a closure class whose
+            // init-capture references an enclosing-function local
+            // (unlowerable outside that function); the capture
+            // value arrives via the Construct/ctor path instead,
+            // so zero-fill is the right default here. #466.
+            if (ir->kind == IrKind::Placeholder) continue;
             cls->field_init_ir[i] = std::move(ir);
         }
     }
