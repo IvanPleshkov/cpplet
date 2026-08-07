@@ -10,8 +10,11 @@ issue, then stop.
 1. `gh issue list --state open --label severity:critical --limit 30`;
    if nothing there qualifies, fall back to `severity:high`, then to
    `size:s` / `size:m`.
-2. Exclude: issue numbers in the skip list appended below this
-   protocol; issues already fixed on this branch
+2. Exclude: #227, #228 (reserved as acceptance tests for the #318
+   refactor — do not patch them rule-by-rule), #472, #473, #474
+   (reserved by tonight's parallel refactor run); issue numbers in
+   the skip list appended below this protocol; issues already fixed
+   on this branch
    (`git log --oneline origin/main..HEAD`); issues that would require
    editing std/ headers AND re-blessing goldens; anything whose fix you
    expect to span multiple pipeline phases.
