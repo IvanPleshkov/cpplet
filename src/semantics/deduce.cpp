@@ -230,20 +230,28 @@ const Node* type_slot_of(const Declaration& d) {
 const Node* type_slot_of_enumerator(Declaration& d) {
     if (d.kind != DeclKind::Enumerator) return nullptr;
     if (d.synthesized_type) return d.synthesized_type.get();
+    // Scope-builder stamps the declaring EnumDecl on the Declaration,
+    // which is the only reliable source for an *unscoped* enum: its
+    // enumerators land in the enclosing scope, and that scope may be
+    // the global one (no `ast_node`) or a class one (members hang off
+    // a ClassBody child, not off the scope's own node). Both of the
+    // AST walks below miss those two shapes. CB-60.
+    const Node* enum_decl = d.enum_decl_node;
     // Scoped enum: owning_scope is the enum's introduced Class scope,
     // whose ast_node is the EnumDecl. Unscoped enum: owning_scope is
     // the enclosing namespace/block; walk up until we find a scope
     // whose ast_node is the EnumDecl that contains this Enumerator.
-    const Node* enum_decl = nullptr;
-    for (const Scope* s = d.owning_scope; s; s = s->parent) {
-        if (s->ast_node && s->ast_node->kind == NodeKind::EnumDecl) {
-            for (const auto& c : s->ast_node->children) {
-                if (c.get() == d.ast_node) {
-                    enum_decl = s->ast_node;
-                    break;
+    if (!enum_decl) {
+        for (const Scope* s = d.owning_scope; s; s = s->parent) {
+            if (s->ast_node && s->ast_node->kind == NodeKind::EnumDecl) {
+                for (const auto& c : s->ast_node->children) {
+                    if (c.get() == d.ast_node) {
+                        enum_decl = s->ast_node;
+                        break;
+                    }
                 }
+                if (enum_decl) break;
             }
-            if (enum_decl) break;
         }
     }
     // Unscoped enum: the Enumerator's siblings live in the enclosing

@@ -2138,6 +2138,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                                                      enumerator_scope, &e);
                 d->location = e.start_loc;
                 d->enumerator_value = value;
+                d->enum_decl_node = &node;
             }
             return;
         }

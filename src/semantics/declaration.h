@@ -140,6 +140,16 @@ struct Declaration {
     // evaluator at scope-build time, so non-literal initialisers fall
     // back to 0 — a known precision gap for complex enums.
     std::int64_t enumerator_value = 0;
+    // For `DeclKind::Enumerator`, the EnumDecl node that declares it.
+    // Recorded eagerly by scope-builder because an *unscoped* enum
+    // drops its enumerators straight into the enclosing scope, so the
+    // EnumDecl can't be recovered by walking `owning_scope`: the
+    // global scope carries no `ast_node` at all, and a class scope's
+    // `ast_node` keeps its members under a ClassBody child rather
+    // than as direct children. `type_slot_of_enumerator` needs it to
+    // synthesise the enum's own type for template-argument deduction
+    // (CB-60).
+    const Node* enum_decl_node = nullptr;
 
     // Monotonic creation index set by `SymbolTable::make_declaration`
     // / `make_specialization`. Used as a deterministic tie-break in

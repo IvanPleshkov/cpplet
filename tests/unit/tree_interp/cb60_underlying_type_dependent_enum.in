@@ -1,0 +1,80 @@
+// CB-60 / CB-65 — `static_cast<__underlying_type(T)>(e)` in a
+// function-template body, i.e. `std::to_underlying`.
+//
+// `intrinsic_underlying_type.in` already covers the CONCRETE
+// `__underlying_type(E)` spelling outside a template. The gap this
+// test pins is one layer up: getting `T` deduced at all when the
+// argument is an enumerator of an *unscoped* enum.
+//
+// Root cause was in `type_slot_of_enumerator` (deduce.cpp), which
+// recovers the enumerator's enum type by hunting for the EnumDecl on
+// the AST. An unscoped enum introduces no scope of its own, so its
+// enumerators land in the enclosing scope and the hunt has to find
+// the EnumDecl among that scope's AST children. That worked only for
+// a namespace-scope enum (CB-163): the global scope carries no
+// `ast_node` at all, and a class scope's `ast_node` keeps its members
+// under a ClassBody child rather than as direct children. Both cases
+// yielded no type for the argument, deduction failed, no instance was
+// ever created (`--dump-instantiations` showed none), and the
+// unresolved call lowered to a Placeholder.
+//
+// Fix: scope-builder stamps the declaring EnumDecl onto the
+// Declaration (`enum_decl_node`) when it registers the enumerator, so
+// no AST hunting is needed.
+//
+// Note the deliberate spread of enum shapes below — global/class/
+// namespace scope crossed with scoped/unscoped. `Global::G0` (a
+// qualified read of an *unscoped* enumerator) is NOT exercised: that
+// spelling is a separate, still-open lookup gap, since an unscoped
+// enum has no `introduced_scope` for `::` to walk into.
+#include <utility>
+
+enum Global { G0 = 5, G1 = 6 };              // unscoped, global scope
+enum class Scoped : int { S0 = 7, S1 = 8 };  // scoped, global scope
+
+struct Holder {
+    enum Member { M0 = 9 };                  // unscoped, class scope
+};
+
+namespace ns {
+enum Nested { N0 = 11 };                     // unscoped, namespace scope
+}
+
+// The literal shape CB-60 names: the intrinsic applied to the
+// template's own deducible parameter.
+template<class T>
+constexpr auto raw(T e) noexcept {
+    return static_cast<__underlying_type(T)>(e);
+}
+
+// Plain deduction, no intrinsic — the layer that actually broke.
+template<class T>
+constexpr int tag(T) noexcept {
+    return 42;
+}
+
+int main() {
+    // 1-2: intrinsic on a dependent T deduced from a global unscoped
+    // enumerator; the second call reuses the same instance.
+    if (raw(G0) != 5) return 1;
+    if (raw(G1) != 6) return 2;
+    // 3: same, class-scope unscoped enum.
+    if (raw(Holder::M0) != 9) return 3;
+    // 4: same, namespace-scope unscoped enum (CB-163's shape).
+    if (raw(ns::N0) != 11) return 4;
+    // 5: scoped enum, which already worked — guard against a
+    // regression from the other direction.
+    if (raw(Scoped::S0) != 7) return 5;
+
+    // 6-8: bare deduction from the same enumerators.
+    if (tag(G0) != 42) return 6;
+    if (tag(Holder::M0) != 42) return 7;
+    if (tag(Scoped::S1) != 42) return 8;
+
+    // 9-11: the std-side surface, std::to_underlying, whose body
+    // spells the intrinsic through `underlying_type_t<Enum>`.
+    if (std::to_underlying(G1) != 6) return 9;
+    if (std::to_underlying(Holder::M0) != 9) return 10;
+    if (std::to_underlying(Scoped::S1) != 8) return 11;
+    return 0;
+}
