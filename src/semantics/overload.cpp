@@ -626,6 +626,15 @@ bool is_lvalue_arg(const Node& e) {
             return ret_slot->kind == NodeKind::ReferenceType
                 && ret_slot->punct_id == PunctuatorId::Amp;
         }
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr:
+            // `static_cast<T&>(x)` is an lvalue; the `&&` and bare-`T`
+            // spellings are an xvalue and a prvalue. Same reasoning as
+            // the CallExpr case above — the cast's target type is
+            // children[0].
+            return !e.children.empty() && e.children[0]
+                && e.children[0]->kind == NodeKind::ReferenceType
+                && e.children[0]->punct_id == PunctuatorId::Amp;
         default:
             return false;
     }

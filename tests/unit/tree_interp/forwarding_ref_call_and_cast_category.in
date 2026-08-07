@@ -1,0 +1,26 @@
+// #347 — a call or a named cast that yields `T&` is an lvalue, so
+// forwarding-reference deduction must bind `T` to `T&` for it.
+// Before the fix `is_lvalue_arg` listed only NameRef-ish shapes, so
+// `f(g())` on `int& g()` and `f(static_cast<int&>(v))` both deduced
+// `T = int` and the call bound to the wrong instance.
+int gv = 5;
+int  by_value() { return gv; }
+int& by_lref()  { return gv; }
+int&& by_rref() { return static_cast<int&&>(gv); }
+
+template <class T>
+int cat(T&& x) { return __is_lvalue_reference(T) ? 1 : 2; }
+
+int main() {
+    int v = 0;
+    // 1 = deduced `T&` (lvalue arg), 2 = deduced `T` (prvalue/xvalue).
+    if (cat(by_lref()) != 1) return 1;
+    if (cat(by_value()) != 2) return 2;
+    if (cat(by_rref()) != 2) return 3;
+    if (cat(static_cast<int&>(v)) != 1) return 4;
+    if (cat(static_cast<int&&>(v)) != 2) return 5;
+    if (cat(static_cast<int>(v)) != 2) return 6;
+    if (cat(v) != 1) return 7;
+    if (cat(3) != 2) return 8;
+    return 0;
+}
