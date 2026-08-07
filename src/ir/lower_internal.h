@@ -1277,6 +1277,91 @@ private:
         return make_materialize(std::move(expr), underlying, src);
     }
 
+    // User-defined conversion: run `expr`'s class conversion
+    // operator when `expr` is class-typed and `dst` is a different
+    // type the class knows how to produce. Two arms — class →
+    // primitive via `operator int` / `operator bool` / `operator
+    // double` / `operator T*` (CB-54, pointer form for CB-196) and
+    // class → other class type via `operator U` (CB-159). The
+    // conversion operators are synthesised by `conversion-op-decl`
+    // with a name of the form `operator <target>`, so matching is
+    // by name prefix plus a return-type identity check.
+    //
+    // Returns `expr` untouched when the source isn't class-typed or
+    // no operator matches, so call sites can apply it
+    // unconditionally. Shared by `lower_var_decl` (copy-init) and
+    // `lower_call_args` (by-value argument binding) — the same
+    // conversion has to fire in both positions.
+    IrNodePtr apply_user_conversion(IrNodePtr expr, TypePtr dst,
+                                    const Node& src) {
+        if (!expr || !expr->type || !dst) return expr;
+        if (expr->type->kind != TypeKind::Struct
+            || !expr->type->class_def) return expr;
+        Class* cls = expr->type->class_def;
+        Function* op_fn = nullptr;
+        if (dst->kind == TypeKind::Int || dst->kind == TypeKind::Bool
+            || dst->kind == TypeKind::Float
+            || dst->kind == TypeKind::Pointer) {
+            for (Function* m : cls->methods) {
+                if (!m || m->owning_class != cls) continue;
+                if (m->name.size() < 9) continue;
+                if (m->name.substr(0, 9) != "operator ") continue;
+                if (m->name == "operator()"
+                    || m->name == "operator=") continue;
+                // `operator new` / `operator delete` share the
+                // `operator <space>` spelling but are allocation
+                // functions, not conversions.
+                if (m->name.rfind("operator new", 0) == 0) continue;
+                if (m->name.rfind("operator delete", 0) == 0) continue;
+                if (!m->return_type) continue;
+                if (m->return_type->kind != dst->kind) continue;
+                if (m->return_type->kind == TypeKind::Int
+                    && m->return_type->int_.bits
+                          != dst->int_.bits) continue;
+                if (m->return_type->kind == TypeKind::Pointer) {
+                    // Pointee identity check — `operator int*()` and
+                    // `operator double*()` on the same class would
+                    // both kind-match but only the one whose pointee
+                    // matches the destination is the conversion.
+                    if (!m->return_type->pointee || !dst->pointee) continue;
+                    if (m->return_type->pointee->kind
+                          != dst->pointee->kind) continue;
+                    if (m->return_type->pointee->kind == TypeKind::Int
+                        && m->return_type->pointee->int_.bits
+                              != dst->pointee->int_.bits) continue;
+                }
+                op_fn = m; break;
+            }
+        } else if (dst->kind == TypeKind::Struct && dst->class_def
+                   && dst->class_def != cls) {
+            // Same class is a plain copy; base/derived slicing and
+            // up-casts are handled elsewhere.
+            Class* dst_cls = dst->class_def;
+            std::string want = "operator ";
+            want.append(dst_cls->name.data(), dst_cls->name.size());
+            for (Function* m : cls->methods) {
+                if (!m || m->owning_class != cls) continue;
+                if (m->name != want) continue;
+                if (!m->return_type
+                    || m->return_type->kind != TypeKind::Struct
+                    || m->return_type->class_def != dst_cls) continue;
+                op_fn = m; break;
+            }
+        }
+        if (!op_fn) return expr;
+        expr = materialize_if_class_prvalue(std::move(expr), src);
+        auto this_addr = make_node(IrKind::UnaryOp, src);
+        this_addr->un_op = UnOp::AddrOf;
+        this_addr->type = module_->types.pointer_to(
+            module_->types.struct_of(cls));
+        this_addr->children.push_back(std::move(expr));
+        auto call = make_node(IrKind::Call, src);
+        call->callee = op_fn;
+        call->type = op_fn->return_type;
+        call->children.push_back(std::move(this_addr));
+        return call;
+    }
+
     // Build a `Materialize(rvalue)` node backed by a freshly-
     // allocated temp Variable in the current function's locals.
     // Class-typed temps are registered with `block_locals_` so the

@@ -1,0 +1,89 @@
+// CB-159 regression — a user-defined conversion operator fired for
+// copy-init (`int v = s;` / `SysDays d = ymd;`) but NOT when the
+// same object was passed to a by-value parameter of the target
+// type. `f(s)` handed the callee the struct's payload raw, so the
+// callee read the class's first field instead of the operator's
+// result: `take(S{1})` with `operator int()` returning 5 saw 0, and
+// `takeSysDays(ymd)` saw `ymd`'s year.
+//
+// Both conversion arms lived inline in `lower_var_decl` and had no
+// counterpart at the argument site. They are now one shared
+// `apply_user_conversion` helper (lower_internal.h) called from
+// both `lower_var_decl` and `lower_call_args`.
+//
+// Reference parameters are deliberately left alone — binding a
+// `const U&` to the converted temp needs lifetime handling the
+// argument path doesn't do yet, so `f(const U&)` still passes the
+// class through unconverted.
+
+struct Days {
+    int n;
+};
+
+struct SysDays {
+    Days d;
+};
+
+struct YMD {
+    int y_;
+    int m_;
+    int d_;
+    constexpr operator SysDays() const { return SysDays{Days{12345}}; }
+};
+
+struct Bl {
+    int v;
+    constexpr operator bool() const { return v != 0; }
+};
+
+struct P {
+    int a[3];
+    constexpr operator int*() { return a; }
+};
+
+template<class T, T V>
+struct ic {
+    using value_type = T;
+    constexpr operator value_type() const noexcept { return V; }
+};
+
+int take_int(int x) { return x; }
+int take_sys(SysDays s) { return s.d.n; }
+int take_bool(bool b) { return b ? 9 : 8; }
+int take_ptr(int* p) { return p[0]; }
+int take_ymd(YMD y) { return y.y_; }
+
+int main() {
+    YMD ymd{2024, 2, 29};
+
+    // 1 — class → class conversion at a by-value argument.
+    if (take_sys(ymd) != 12345) return 1;
+
+    // 2 — same-class parameter is a plain copy, not a conversion.
+    if (take_ymd(ymd) != 2024) return 2;
+
+    // 3 — class → primitive from an lvalue argument.
+    Bl on{3};
+    if (take_bool(on) != 9) return 3;
+
+    // 4 — and the false side, so the operator's value is really read.
+    Bl off{0};
+    if (take_bool(off) != 8) return 4;
+
+    // 5 — class → pointer (`operator int*()`).
+    P p{{6, 7, 8}};
+    if (take_ptr(p) != 6) return 5;
+
+    // 6 — class → primitive from a braced temporary argument.
+    if (take_int(ic<int, 5>{}) != 5) return 6;
+
+    // 7 — the copy-init path the helper was extracted from still works.
+    SysDays sd = ymd;
+    if (sd.d.n != 12345) return 7;
+
+    // 8 — long target picks the `operator long`, not `operator int`.
+    long l = ic<long, 42L>{};
+    if (l != 42L) return 8;
+
+    return 0;
+}

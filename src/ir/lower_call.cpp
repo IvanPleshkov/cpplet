@@ -2841,6 +2841,18 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                 continue;
             }
         }
+        // CB-159 / CB-54 — user-defined conversion at a by-value
+        // parameter. `f(s)` where `s`'s class has `operator int()`
+        // / `operator U()` and the param is `int` / `U` must run
+        // that operator, exactly as `int x = s;` does in
+        // `lower_var_decl`. Without it the struct's payload is
+        // passed raw and the callee reads the class's first field.
+        // Reference params are left alone: binding a `const U&` to
+        // a converted temp needs lifetime handling `bind_ref`
+        // doesn't do yet.
+        if (!ref_type && pt) {
+            lowered = apply_user_conversion(std::move(lowered), pt, *a);
+        }
         if (ref_type) {
             call_out.children.push_back(
                 bind_ref(std::move(lowered), ref_type, *a));

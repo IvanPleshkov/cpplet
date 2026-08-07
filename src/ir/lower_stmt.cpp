@@ -1796,113 +1796,16 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     }
                 }
             }
-            // User-defined conversion T → primitive when init is a
-            // class-typed prvalue / lvalue and the var is a builtin
-            // (int / bool / float / pointer / …). The class's
-            // conversion operator (synthesised by
-            // `conversion-op-decl`) has a name like `operator int` /
-            // `operator bool` / `operator value_type` (alias target).
-            // Iterate the class's methods and pick any whose name
-            // starts with `operator ` AND whose return type lowers
-            // compatible with `v_ptr->type`. Materialise the init,
-            // then emit `Call(op, &temp)`. CB-54; pointer arm added
-            // for CB-196 (`operator T*()` on `atomic<T*>`).
-            if (init && init->type
-                && init->type->kind == TypeKind::Struct
-                && init->type->class_def
-                && v_ptr->type
-                && (v_ptr->type->kind == TypeKind::Int
-                     || v_ptr->type->kind == TypeKind::Bool
-                     || v_ptr->type->kind == TypeKind::Float
-                     || v_ptr->type->kind == TypeKind::Pointer)) {
-                Class* cls = init->type->class_def;
-                Function* op_fn = nullptr;
-                for (Function* m : cls->methods) {
-                    if (!m || m->owning_class != cls) continue;
-                    if (m->name.size() < 9) continue;
-                    if (m->name.substr(0, 9) != "operator ") continue;
-                    if (m->name == "operator()"
-                        || m->name == "operator=") continue;
-                    if (!m->return_type) continue;
-                    if (m->return_type->kind != v_ptr->type->kind) continue;
-                    if (m->return_type->kind == TypeKind::Int
-                        && m->return_type->int_.bits
-                              != v_ptr->type->int_.bits) continue;
-                    if (m->return_type->kind == TypeKind::Pointer) {
-                        // Pointee identity check — `operator int*()`
-                        // and `operator double*()` on the same class
-                        // would both kind-match but only the one
-                        // whose pointee matches the variable is the
-                        // correct conversion.
-                        if (!m->return_type->pointee
-                            || !v_ptr->type->pointee) continue;
-                        if (m->return_type->pointee->kind
-                              != v_ptr->type->pointee->kind) continue;
-                        if (m->return_type->pointee->kind == TypeKind::Int
-                            && m->return_type->pointee->int_.bits
-                                  != v_ptr->type->pointee->int_.bits) continue;
-                    }
-                    op_fn = m; break;
-                }
-                if (op_fn) {
-                    init = materialize_if_class_prvalue(
-                        std::move(init), n);
-                    auto this_addr = make_node(IrKind::UnaryOp, n);
-                    this_addr->un_op = UnOp::AddrOf;
-                    this_addr->type = module_->types.pointer_to(
-                        module_->types.struct_of(cls));
-                    this_addr->children.push_back(std::move(init));
-                    auto call = make_node(IrKind::Call, n);
-                    call->callee = op_fn;
-                    call->type = op_fn->return_type;
-                    call->children.push_back(std::move(this_addr));
-                    init = std::move(call);
-                }
-            }
-            // CB-159 — user-defined conversion T → other class type
-            // U via `operator U()` on T. Mirrors the class→primitive
-            // path above but matches by `operator <U-class-name>`
-            // and the method's struct return type. Skip when the
-            // source and target are the same class (regular copy)
-            // or when the target is a base/derived (slicing /
-            // up-cast handled elsewhere). Required by chrono
-            // `year_month_day → sys_days` and similar named-type
-            // converters.
-            if (init && init->type
-                && init->type->kind == TypeKind::Struct
-                && init->type->class_def
-                && v_ptr->type
-                && v_ptr->type->kind == TypeKind::Struct
-                && v_ptr->type->class_def
-                && init->type->class_def != v_ptr->type->class_def) {
-                Class* src_cls = init->type->class_def;
-                Class* dst_cls = v_ptr->type->class_def;
-                std::string want = "operator ";
-                want.append(dst_cls->name.data(), dst_cls->name.size());
-                Function* op_fn = nullptr;
-                for (Function* m : src_cls->methods) {
-                    if (!m || m->owning_class != src_cls) continue;
-                    if (m->name != want) continue;
-                    if (!m->return_type
-                        || m->return_type->kind != TypeKind::Struct
-                        || m->return_type->class_def != dst_cls) continue;
-                    op_fn = m; break;
-                }
-                if (op_fn) {
-                    init = materialize_if_class_prvalue(
-                        std::move(init), n);
-                    auto this_addr = make_node(IrKind::UnaryOp, n);
-                    this_addr->un_op = UnOp::AddrOf;
-                    this_addr->type = module_->types.pointer_to(
-                        module_->types.struct_of(src_cls));
-                    this_addr->children.push_back(std::move(init));
-                    auto call = make_node(IrKind::Call, n);
-                    call->callee = op_fn;
-                    call->type = op_fn->return_type;
-                    call->children.push_back(std::move(this_addr));
-                    init = std::move(call);
-                }
-            }
+            // User-defined conversion from the init's class type to
+            // the variable's type — class → primitive (CB-54, with
+            // the pointer arm for CB-196's `operator T*()` on
+            // `atomic<T*>`) and class → other class type (CB-159,
+            // chrono's `year_month_day → sys_days`). Same helper
+            // runs at the by-value argument site in
+            // `lower_call_args`, so `f(ymd)` converts like
+            // `sys_days d = ymd;` does.
+            init = apply_user_conversion(std::move(init),
+                                         v_ptr->type, n);
             const bool is_ref = v_ptr->type
                 && v_ptr->type->kind == TypeKind::Reference;
             if (is_ref) {
