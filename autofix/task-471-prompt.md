@@ -46,6 +46,18 @@ dirs.
   commit, record the failure + analysis in the progress file, commit
   that, and move on or report BLOCKED.
 
+## Execution environment (learned the hard way in session 1)
+
+You run as a ONE-SHOT `claude -p` process. The moment you end your
+turn, the process exits: background tasks are killed and NOTHING will
+ever re-invoke you — there are no task notifications here. Therefore:
+- run every build and test suite in the FOREGROUND and wait for it,
+  including the full std suite (it is worth the wall-clock);
+- never end your turn with anything pending or "awaiting results";
+- uncommitted work is DESTROYED between sessions (the loop hard-resets
+  the tree) — session 1 lost its whole stage-2 diff this way;
+- your final message's last line must be the verdict, every time.
+
 ## Hard rules
 
 - Do not push (the outer loop pushes), do not close the issue, do not
