@@ -103,9 +103,10 @@
 //      lower_class_init's ctor_arg_ast_is_lvalue accepts
 //      QualifiedName, `*p`, and recurses through ParenExpr; site
 //      6's inline list is only {NameRef, MemberAccess,
-//      SubscriptExpr, ThisExpr}. (Plus two more copies in
-//      src/semantics/ — out of scope here, see the CLAUDE.md
-//      landmine.) Kept separate; unifying them changes dispatch on
+//      SubscriptExpr, ThisExpr}. (Plus more copies in
+//      src/semantics/ — deduce.cpp, overload.cpp,
+//      resolve_auto.cpp — out of scope here.) Kept separate;
+//      unifying them changes dispatch on
 //      `f((x))` / `f(*p)` shapes.
 //
 // [P9] Two "required arity" derivations that DIFFER: sites 1/6/7
