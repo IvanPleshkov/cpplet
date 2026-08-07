@@ -1,0 +1,68 @@
+// #392 — a coroutine declared as a class MEMBER is lowered like any
+// other. `synth_coroutine_frames` used to walk only Root/Namespace
+// bodies, so the frame class + resume fn were never synthesised for a
+// member and `lower_coroutines` bailed out with "internal: synthesised
+// coroutine resume function not registered".
+//
+// The frame class and the resume fn are now spliced into the CLASS
+// body, the resume fn stays a non-static member, and the ramp stashes
+// `this` in the frame's `__this` slot so the interpreter can hand the
+// receiver back when it dispatches a resume. That is what lets the
+// moved body still read `step` (a member) across suspend points.
+//
+// suspend_always yield_value ⇒ each co_yield really parks: the ramp
+// runs to the first yield (n = 3), then two explicit resumes add 3
+// each → 9.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Task {
+    void* frame;
+    struct promise_type {
+        Task get_return_object() {
+            Task t;
+            t.frame = __cpplet_current_frame();
+            return t;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int) { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+struct Counter {
+    int step;
+    int stride() { return step; }   // sibling method, called via `this`
+    Task run(int* out) {
+        *out = *out + stride();
+        co_yield 0;
+        *out = *out + stride();
+        co_yield 0;
+        *out = *out + stride();
+        co_return;
+    }
+};
+
+int main() {
+    int n = 0;
+    Counter c;
+    c.step = 3;
+    Task t = c.run(&n);                // ramp → first yield → n = 3
+    __cpplet_coro_resume(t.frame);     // → second yield        → n = 6
+    __cpplet_coro_resume(t.frame);     // → co_return           → n = 9
+    return n;                          // 9
+}

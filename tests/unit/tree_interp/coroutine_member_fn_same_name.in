@@ -1,0 +1,56 @@
+// #392 — two classes each with a member coroutine of the SAME name.
+// The IR module stores methods under their unqualified name and the
+// interpreter's `__cpplet_coro_resume` finds the resume fn by name
+// pattern, so both would resolve to whichever `__gen_resume` came
+// first. The synth names are keyed on <Owner>_<fn> for a member, which
+// keeps `A::gen` and `B::gen` apart.
+//
+// A::gen adds 1 twice, B::gen adds 10 twice → 2 + 20 = 22. If the two
+// resume fns aliased, both calls would run the same body.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+struct Task {
+    int dummy;
+    struct promise_type {
+        Task get_return_object() { Task t; t.dummy = 0; return t; }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_never yield_value(int) { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+struct A {
+    int step() { return 1; }
+    Task gen(int* out) {
+        *out = *out + step();
+        co_yield 0;
+        *out = *out + step();
+        co_return;
+    }
+};
+
+struct B {
+    int step() { return 10; }
+    Task gen(int* out) {
+        *out = *out + step();
+        co_yield 0;
+        *out = *out + step();
+        co_return;
+    }
+};
+
+int main() {
+    int n = 0;
+    A a;
+    B b;
+    Task t1 = a.gen(&n);   // +1 +1  → 2
+    Task t2 = b.gen(&n);   // +10 +10 → 22
+    return n;              // 22
+}

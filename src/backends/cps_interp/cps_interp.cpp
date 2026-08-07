@@ -742,10 +742,26 @@ private:
                     if (f && f->name == rn) { rf = f.get(); break; }
             if (!rf || !rf->body) return true;
             Value arg; arg.payload = fp;
+            std::vector<Value> rargs;
+            // A member coroutine's resume fn is a non-static method of
+            // the same class, so it takes `this` ahead of `__frame`.
+            // The ramp stashed the receiver in the frame's `__this`
+            // field precisely so we can hand it back here.
+            if (rf->owning_class && !rf->is_static) {
+                Class* fc = fp->type->class_def;
+                std::size_t tf = static_cast<std::size_t>(-1);
+                for (std::size_t i = 0; i < fc->fields.size(); ++i)
+                    if (fc->fields[i].name == "__this") { tf = i; break; }
+                if (tf == static_cast<std::size_t>(-1)
+                    || !std::holds_alternative<ValueList>(fp->payload))
+                    return true;
+                rargs.push_back(std::get<ValueList>(fp->payload)[tf]);
+            }
+            rargs.push_back(std::move(arg));
             Machine sub(module_, symbols_, shared_);
             sub.coro_current_frame_ = coro_current_frame_;
             Value sout;
-            bool uncaught = sub.run_entry_uncaught(*rf, {std::move(arg)}, sout);
+            bool uncaught = sub.run_entry_uncaught(*rf, std::move(rargs), sout);
             if (uncaught) {
                 // Standard's implicit `catch (...) { promise.
                 // unhandled_exception(); }` around the coroutine body.

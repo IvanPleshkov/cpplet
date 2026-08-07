@@ -1307,6 +1307,25 @@ Node* frame_classbody(Scope* parent_scope, std::string_view class_name) {
     return nullptr;
 }
 
+// The key both synth passes mangle the frame-class and resume-fn
+// names from: `<fn>` for a free function, `<Owner>_<fn>` for a member.
+// `synth_coroutine_frames` (pre-scope) and `process_funcdef` (post-
+// resolve) derive it independently and MUST agree — the second finds
+// what the first spliced purely by name.
+std::string coro_synth_key(std::string_view owner_class,
+                             std::string_view fn_name) {
+    if (owner_class.empty()) return std::string(fn_name);
+    return std::string(owner_class) + "_" + std::string(fn_name);
+}
+
+// The enclosing class name for a member function's scope, empty for a
+// free function. `func_scope->parent` is the class scope for a member.
+std::string_view owner_class_of(const Scope* func_scope) {
+    const Scope* p = func_scope ? func_scope->parent : nullptr;
+    if (!p || p->kind != ScopeKind::Class || !p->owning_decl) return {};
+    return p->owning_decl->name;
+}
+
 // Add an `<awaiter_type> <field_name>;` VarDecl to the frame
 // class's ClassBody. Returns true on success. The field's name is
 // stored interned so the synth NameRef's string_view stays valid.
@@ -1504,7 +1523,8 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
 //   return __ret;
 NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
                           std::string_view frame_class_name,
-                          std::string_view resume_fn_name) {
+                          std::string_view resume_fn_name,
+                          bool member_coro) {
     const Node& src = fd;
     auto out = make_block(src);
 
@@ -1539,6 +1559,19 @@ NodePtr build_ramp_body(SymbolTable& st, Node& fd, Scope* func_scope,
         auto zero = make_node(NodeKind::IntegerLit, src);
         zero->int_value = 0;
         assign->children.push_back(std::move(zero));
+        out->children.push_back(make_expr_stmt(std::move(assign), src));
+    }
+
+    // 2a. __frame->__this = this;  (member coroutines only)
+    //     The interpreter's `__cpplet_coro_resume` reads this slot
+    //     back out to supply the receiver when it dispatches into
+    //     the resume method.
+    if (member_coro) {
+        auto assign = make_node(NodeKind::BinaryOp, src);
+        assign->punct_id = PunctuatorId::Assign;
+        assign->children.push_back(make_arrow_access(
+            frame_ref(ramp_frame, src), st.intern("__this"), src));
+        assign->children.push_back(make_node(NodeKind::ThisExpr, src));
         out->children.push_back(make_expr_stmt(std::move(assign), src));
     }
 
@@ -1647,9 +1680,12 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     if (fd.children[1]->kind != NodeKind::NameRef) return;
 
     // Names from the synth-frames pre-scope pass.
-    std::string fn_text = std::string(fd.children[1]->text);
-    std::string_view frame_class_name = st.intern("__CoroFrame_" + fn_text);
-    std::string_view resume_fn_name = st.intern("__" + fn_text + "_resume");
+    std::string_view owner_class = owner_class_of(func_scope);
+    std::string synth_key = coro_synth_key(owner_class,
+                                             fd.children[1]->text);
+    std::string_view frame_class_name =
+        st.intern("__CoroFrame_" + synth_key);
+    std::string_view resume_fn_name = st.intern("__" + synth_key + "_resume");
     std::string_view final_label = st.intern("__coro_final");
 
     // Locate the synth'd resume function + its __frame param.
@@ -1795,7 +1831,8 @@ void process_funcdef(SymbolTable& st, Node& fd, Diagnostics& diag) {
     // Original FuncDef body becomes the ramp; same scope-binding
     // hygiene as above.
     fd.children[3] = build_ramp_body(st, fd, func_scope,
-                                       frame_class_name, resume_fn_name);
+                                       frame_class_name, resume_fn_name,
+                                       !owner_class.empty());
     st.bind_node_scope(fd.children[3].get(), func_scope);
 
     fn_decl->is_coroutine = false;  // rewrite consumed it
@@ -1877,6 +1914,7 @@ NodePtr make_promise_type_ref(const Node& return_type) {
 //   struct __CoroFrame_<fn> {
 //       int state;
 //       R::promise_type promise;
+//       <Owner>* __this;        // member coroutines only
 //       <Pi> arg_<param_i>;     // one field per by-value/by-ref param
 //   };
 //
@@ -1884,10 +1922,14 @@ NodePtr make_promise_type_ref(const Node& return_type) {
 // the argument into the field, and the user body's references to
 // the parameter route through `__frame->arg_<name>` so the resume
 // function (which only knows `__frame`, not the original args) can
-// still read them.
+// still read them. `owner_class` is the enclosing class name for a
+// member coroutine (empty otherwise); it earns a `__this` field the
+// ramp fills in, which is how the interpreter recovers the receiver
+// when it dispatches into the resume method.
 NodePtr build_frame_class(SymbolTable& st, const Node& fd,
                             std::string_view class_name,
-                            const Node& return_type) {
+                            const Node& return_type,
+                            std::string_view owner_class) {
     const Node& src = fd;
     auto body = std::make_unique<Node>();
     body->kind = NodeKind::ClassBody;
@@ -1921,6 +1963,21 @@ NodePtr build_frame_class(SymbolTable& st, const Node& fd,
     // R::promise_type promise;
     body->children.push_back(
         make_field(make_promise_type_ref(return_type), "promise"));
+
+    // <Owner>* __this;  (member coroutines only)
+    if (!owner_class.empty()) {
+        auto owner_ref = std::make_unique<Node>();
+        owner_ref->kind = NodeKind::NameRef;
+        owner_ref->text = owner_class;
+        owner_ref->start_loc = src.start_loc;
+        owner_ref->end_loc = src.end_loc;
+        auto owner_ptr = std::make_unique<Node>();
+        owner_ptr->kind = NodeKind::PointerType;
+        owner_ptr->start_loc = src.start_loc;
+        owner_ptr->end_loc = src.end_loc;
+        owner_ptr->children.push_back(std::move(owner_ref));
+        body->children.push_back(make_field(std::move(owner_ptr), "__this"));
+    }
 
     // One field per function parameter — same type, prefixed `arg_`
     // so users' identifier choices don't collide with synth slots.
@@ -1965,6 +2022,12 @@ NodePtr build_frame_class(SymbolTable& st, const Node& fd,
 // here means scope-builder registers `__frame` as a parameter
 // uniformly with user-written params, and `lower_coroutines` can
 // look it up the same way for member-access resolution.
+//
+// For a member coroutine the resume fn is spliced into the class body
+// and stays a NON-static member: that is what lets the moved user body
+// keep naming `this`, sibling members and sibling methods through the
+// ordinary member-lookup path. `__cpplet_coro_resume` (cps_interp.cpp)
+// supplies the receiver from the frame's `__this` field.
 NodePtr build_resume_fn(const Node& fd, std::string_view fn_name,
                           std::string_view frame_class_name) {
     const Node& src = fd;
@@ -2031,9 +2094,10 @@ NodePtr build_resume_fn(const Node& fd, std::string_view fn_name,
 }
 
 // Walk root children, splicing a frame class + resume-fn pair right
-// before any coroutine FuncDef. Member functions / lambdas /
-// templates are skipped per Tier 2 scope.
-void synth_walk(SymbolTable& st, Node& parent) {
+// before any coroutine FuncDef. Lambdas and templates are skipped per
+// Tier 2 scope. `owner_class` is the enclosing class name when
+// `parent` is a ClassBody, empty at namespace/global scope.
+void synth_walk(SymbolTable& st, Node& parent, std::string_view owner_class) {
     for (std::size_t i = 0; i < parent.children.size(); ++i) {
         NodePtr& c = parent.children[i];
         if (!c) continue;
@@ -2043,7 +2107,32 @@ void synth_walk(SymbolTable& st, Node& parent) {
             // NamespaceDecl shape: (NameRef? , NamespaceBody)
             for (auto& nc : c->children) {
                 if (nc && nc->kind == NodeKind::NamespaceBody) {
-                    synth_walk(st, *nc);
+                    synth_walk(st, *nc, {});
+                }
+            }
+            continue;
+        }
+        // Recurse into class bodies — a member coroutine gets its
+        // frame class + resume fn spliced as CLASS MEMBERS, not
+        // hoisted out. `process_funcdef` looks both up through
+        // `func_scope->parent`, which for a member function is the
+        // class scope, so members are what it expects to find; and
+        // keeping the resume fn a member is what lets the moved
+        // user body still name `this` and sibling members.
+        if (c->kind == NodeKind::ClassDecl) {
+            std::string_view cls_name;
+            for (auto& cc : c->children) {
+                if (cc && cc->kind == NodeKind::NameRef) {
+                    cls_name = cc->text;
+                    break;
+                }
+            }
+            // An unnamed class has no stable key to mangle the synth
+            // names with — leave it to the existing Tier 2 skip.
+            if (cls_name.empty()) continue;
+            for (auto& cc : c->children) {
+                if (cc && cc->kind == NodeKind::ClassBody) {
+                    synth_walk(st, *cc, cls_name);
                 }
             }
             continue;
@@ -2055,11 +2144,17 @@ void synth_walk(SymbolTable& st, Node& parent) {
         // Skip if the function name isn't a plain NameRef — member
         // function out-of-line definitions etc. are Tier 2b.
         if (c->children[1]->kind != NodeKind::NameRef) continue;
-        std::string fn_text = std::string(c->children[1]->text);
-        std::string_view class_name = st.intern("__CoroFrame_" + fn_text);
-        std::string_view resume_fn_name = st.intern("__" + fn_text + "_resume");
+        // Key the synth names on <Owner>_<fn> for a member: the IR
+        // module holds methods under their UNQUALIFIED name, so two
+        // classes each with a `gen()` coroutine would otherwise both
+        // synthesise `__gen_resume` and the interpreter's dispatcher
+        // would pick whichever it saw first.
+        std::string key = coro_synth_key(owner_class,
+                                           c->children[1]->text);
+        std::string_view class_name = st.intern("__CoroFrame_" + key);
+        std::string_view resume_fn_name = st.intern("__" + key + "_resume");
         NodePtr frame = build_frame_class(st, *c, class_name,
-                                            *c->children[0]);
+                                            *c->children[0], owner_class);
         NodePtr resume_fn = build_resume_fn(*c, resume_fn_name, class_name);
         // Splice `frame` then `resume_fn` into `parent.children`
         // BEFORE the FuncDef. Order matters: the frame class must be
@@ -2077,5 +2172,5 @@ void synth_walk(SymbolTable& st, Node& parent) {
 }  // namespace
 
 void synth_coroutine_frames(SymbolTable& st, Node& root) {
-    synth_walk(st, root);
+    synth_walk(st, root, {});
 }
