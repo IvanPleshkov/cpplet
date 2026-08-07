@@ -1,0 +1,68 @@
+// #431 — a delegating constructor (`Foo() : Foo(args) {}`) was
+// silently dropped: `build_ctor_mem_init_prologue` matched
+// mem-inits against the class's bases and own fields only, so a
+// mem-init naming the ctor's OWN class fell out of the loop with
+// no call emitted and no diagnostic. The delegating ctor ran with
+// an empty prologue, leaving every member at its default-init
+// payload.
+//
+// Fix: a Phase-0 pass detects the delegating shape (mem-init name
+// == the ctor's own class, and not a same-named base), picks the
+// target ctor with `pick_constructor` and emits a single
+// `Call(target, this, args...)`. Per [class.base.init]/6 the
+// target initialises the complete object, so the base/field
+// phases are suppressed for that path.
+
+int trace = 0;
+
+struct Base {
+    int bv;
+    Base() { bv = 1; trace = trace * 10 + 1; }
+};
+
+// Two-hop delegation chain, both hops declared BEFORE their
+// target, over a class that also has a base to initialise.
+struct S : Base {
+    int a;
+    int b;
+    S() : S(7) {}
+    S(int x) : S(x, x + 1) {}
+    S(int x, int y) : a(x), b(y) { trace = trace * 10 + 2; }
+};
+
+// Delegation inside a class template.
+template <class T>
+struct Box {
+    T v;
+    int tag;
+    Box(T x, int t) : v(x), tag(t) {}
+    Box(T x) : Box(x, 9) {}
+};
+
+// Delegation forwarding a class-typed reference argument.
+struct P { int n; P(int x) { n = x; } };
+struct R {
+    P p;
+    int k;
+    R(const P& q, int m) : p(q), k(m) {}
+    R(const P& q) : R(q, 5) {}
+};
+
+int main() {
+    S s;
+    if (s.bv != 1) return 1;          // base still constructed
+    if (s.a != 7) return 2;           // S() -> S(7) -> S(7, 8)
+    if (s.b != 8) return 3;
+    if (trace != 12) return 4;        // Base ctor once, S(int,int) once
+
+    Box<int> b(4);
+    if (b.v != 4) return 5;
+    if (b.tag != 9) return 6;
+
+    P p(3);
+    R r(p);
+    if (r.p.n != 3) return 7;
+    if (r.k != 5) return 8;
+
+    return 0;
+}

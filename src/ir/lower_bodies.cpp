@@ -339,6 +339,103 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         return fc;
     };
 
+    // ---- Phase 0: delegating constructor --------------------
+    // `Foo(...) : Foo(args) {}` — the mem-init names the ctor's
+    // OWN class rather than a base or a member. Per
+    // [class.base.init]/6 the target ctor initialises the complete
+    // object (bases, virtual bases and every member), so the
+    // delegating ctor's prologue is that single call and nothing
+    // else — the base/field phases below must not also run.
+    // A member can't be spelled with its class's name
+    // ([class.mem]/17), so once same-named bases are ruled out the
+    // match is unambiguous. Class-template instances carry the
+    // `Name<args>` spelling in `cls->name` while the mem-init
+    // spells the injected class name, so accept that prefix too.
+    auto names_own_class = [&](std::string_view nm) {
+        if (nm.empty()) return false;
+        if (nm == cls->name) return true;
+        return cls->name.size() > nm.size()
+            && cls->name.compare(0, nm.size(), nm) == 0
+            && cls->name[nm.size()] == '<';
+    };
+    const Node* delegating_mi = nullptr;
+    for (const auto& c : mem_init_list.children) {
+        if (!c || c->kind != NodeKind::MemInit) continue;
+        if (c->children.size() < 2 || !c->children[0]) continue;
+        const Node& name_n = *c->children[0];
+        if (name_n.kind != NodeKind::NameRef) continue;
+        if (!names_own_class(name_n.text)) continue;
+        bool shadowed_by_base = false;
+        for (Class* b : cls->bases) {
+            if (b && b->name == name_n.text) { shadowed_by_base = true; break; }
+        }
+        if (!shadowed_by_base) {
+            for (Class* vb : cls->virtual_subobjects) {
+                if (vb && vb->name == name_n.text) {
+                    shadowed_by_base = true;
+                    break;
+                }
+            }
+        }
+        if (shadowed_by_base) continue;
+        delegating_mi = c.get();
+        break;
+    }
+    if (delegating_mi) {
+        std::vector<IrNodePtr> arg_irs;
+        std::vector<TypePtr>   arg_types;
+        if (collect_meminit_args(delegating_mi, arg_irs, arg_types)) {
+            Function* target = pick_constructor(cls, arg_types);
+            // Self-delegation is UB and would loop forever; a
+            // declared-only / defaulted target has no body for the
+            // runtime to enter.
+            if (target == &fn) target = nullptr;
+            if (target && target->ast_back) {
+                const Node& tb = *target->ast_back;
+                if (tb.kind != NodeKind::CtorDef || tb.is_defaulted) {
+                    target = nullptr;
+                }
+            } else if (target && !target->body) {
+                target = nullptr;
+            }
+            if (target) {
+                auto call = make_node(IrKind::Call, *delegating_mi);
+                call->callee = target;
+                call->type = module_->types.void_t();
+                // The delegating ctor's own `this` IS the complete
+                // object — pass it through unchanged (no base-
+                // subobject offsetting, no `ctor_subobject_call`).
+                auto this_ref = make_node(IrKind::VarRef, *delegating_mi);
+                this_ref->var_ref = this_param;
+                this_ref->type = this_param->type;
+                call->children.push_back(std::move(this_ref));
+                for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+                    TypePtr ref_type = nullptr;
+                    const std::size_t pidx = i + 1;
+                    if (pidx < target->params.size()) {
+                        const Variable* pv = target->params[pidx].get();
+                        if (pv && pv->type
+                            && pv->type->kind == TypeKind::Reference) {
+                            ref_type = pv->type;
+                        }
+                    }
+                    if (ref_type) {
+                        call->children.push_back(
+                            bind_ref(std::move(arg_irs[i]), ref_type,
+                                      *delegating_mi));
+                    } else {
+                        call->children.push_back(
+                            to_rvalue(std::move(arg_irs[i])));
+                    }
+                }
+                auto stmt = make_node(IrKind::ExprStmt, *delegating_mi);
+                stmt->children.push_back(std::move(call));
+                block->children.push_back(std::move(stmt));
+            }
+        }
+        return block;
+    }
+
     // ---- Phase 1: virtual-base init (most-derived only) -----
     // Per [class.base.init]/13, virtual bases are initialised by
     // the MOST-DERIVED class's constructor. Intermediate ctors,
