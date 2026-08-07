@@ -1,7 +1,11 @@
 # cpplet
 
-A self-hosting C++ → WebAssembly compiler. Target: ≤5 MB binary, no codegen
-optimizations. Tracks C++23 and C++26.
+A self-hosting C++ front end with a CPS interpreter backend. Target: ≤5 MB
+binary, no codegen optimizations. Tracks C++23 and C++26.
+
+There is **no native or WebAssembly code generator yet** — the only way to run
+a program is `--execute`, which walks the lowered Tree IR in the interpreter
+([`src/backends/cps_interp/`](src/backends/cps_interp/)).
 
 ## Build
 
@@ -18,19 +22,23 @@ Requires a C++17 host compiler (clang or gcc). No external dependencies.
 ./cpplet [options] <input.cpp>
 ```
 
-Default action compiles `<input.cpp>` to WASM. Pass `--execute` to run the
-program through the tree-interpreter backend instead — exit code is the
-program's `int main()` return value (clamped to 0–255), so test it with `$?`.
+Pick a mode. `--execute` runs the program through the interpreter — the exit
+code is the program's `int main()` return value (clamped to 0–255), so test it
+with `$?`. The `--dump-*` modes stop after a pipeline phase and print it.
+Without a mode cpplet only walks the preprocessing phases and exits 1 with
+`pipeline incomplete`; it never writes an object file.
 
 Common options:
 
 | Flag | Effect |
 |------|--------|
 | `-I <path>` | Add include search path (use `-I std` to pull in the bundled `<vector>`, `<memory>`, etc.) |
-| `-o <out.wasm>` | Override WASM output path (default `out.wasm`) |
 | `-std=c++23` / `-std=c++26` | Pick language standard (default C++26; gates a few surfaces like `is_always_equal`, `indirect` / `polymorphic`) |
-| `--execute` | Run via tree-interp instead of compiling to WASM |
+| `--execute` | Run the program through the CPS interpreter |
 | `--dump-tree-ir`, `--dump-ast`, `--dump-instantiations`, … | Diagnostic dumps used by the unit test suite |
+| `-o <file>` | Accepted and ignored — there is no codegen to emit |
+
+`./cpplet` with no input prints the full flag list.
 
 Quick example:
 
@@ -43,16 +51,20 @@ echo $?     # program's exit code
 
 ```
 make test         # runs both suites below
-make test-unit    # tests/unit/* (golden dumps + tree-interp behaviour)
+make test-unit    # tests/unit/* (golden dumps + --execute behaviour)
 make test-std     # tests/std/*  (behavioural tests against <std/...>)
+
+tests/run-one.sh <name-or-path>    # a single test, by path or unique substring
 ```
 
 ### Layout
 
 `tests/unit/<kind>/<name>.in` — each `<kind>` directory selects how
 [`tests/run-unit.sh`](tests/run-unit.sh) invokes cpplet, e.g. `tests/unit/parser/` runs
-`--dump-ast`, `tests/unit/tree_ir/` runs `--dump-tree-ir`, `tests/unit/tree_interp/`
-runs `--execute`. Dump-kinds use a strict golden match.
+`--dump-ast`, `tests/unit/tree_ir/` runs `--dump-tree-ir`. Dump-kinds use a
+strict golden match. `tests/unit/tree_interp/` is the one behavioural kind —
+it runs `--execute` (the directory keeps its historical name). A `<kind>`
+the runner has no mapping for is a FAIL, not a skip.
 
 `tests/std/<header>/<name>.in` — behavioural tests for `<std/...>` headers, all
 run through `cpplet --execute -I std`.
@@ -63,11 +75,11 @@ run through `cpplet --execute -I std`.
 |------|---------|
 | `<name>.in` | C++ source (required) |
 | `<name>.args` | Optional extra cpplet args, one per line (e.g. `-I std`) |
-| `<name>.expected` | Golden output. For `--execute` tests: combined stdout+stderr; absent ≡ assert empty output. For dump tests: full dump output (required) |
+| `<name>.expected` | Golden output. For `--execute` tests: combined stdout+stderr; absent ≡ assert empty output. For dump tests: full dump output — a dump test without one is SKIPped, so it asserts nothing |
 | `<name>.exit` | Optional expected exit code for `--execute` tests. Absent ≡ 0 |
 
-For tests that just smoke-test "compiles and exits 0 with no output", both
-`.expected` and `.exit` can be omitted — only `.in` is needed.
+A behavioural test that just smoke-tests "compiles and exits 0 with no output"
+needs only the `.in` file.
 
 ### Adding a new std test
 
@@ -81,16 +93,18 @@ For tests that just smoke-test "compiles and exits 0 with no output", both
 ## Layout
 
 ```
-src/          compiler sources (lexer, parser, semantics, ir, backends)
+src/          compiler sources (lexer, preprocessor, parser, semantics, ir, backends)
 std/          bundled C++ standard library headers (cpplet-targeted)
 tests/        golden tests
-plan/         per-surface implementation status (e.g. plan/std/memory.md)
+docs/         design notes, per-subsystem maps (docs/maps/), per-surface status
 tools/        helper scripts (one-off ergonomic utilities, not in the build)
 ```
 
 ## Status
 
-cpplet self-hosts a substantial fragment of C++23/C++26. Per-surface progress
-lives under [`plan/`](plan/) — start with [`plan/std/memory.md`](plan/std/memory.md)
-for the `<memory>` story, or [`plan/bugs.md`](plan/bugs.md) for the active
-issue list.
+cpplet self-hosts a substantial fragment of C++23/C++26. The overall picture
+lives in [`docs/roadmap.md`](docs/roadmap.md); per-header library status is
+under [`docs/std/`](docs/std/) — start with
+[`docs/std/memory.md`](docs/std/memory.md) for the `<memory>` story. The active
+issue list is GitHub issues (`gh issue list`), labelled `area:*`, `severity:*`
+and `size:*`.
