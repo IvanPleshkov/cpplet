@@ -3023,7 +3023,8 @@ namespace {
 bool extract_function_template_shape(
     const Node& template_decl,
     std::vector<const Node*>& out_param_types,
-    std::unordered_set<std::string_view>& out_type_param_names) {
+    std::unordered_set<std::string_view>& out_type_param_names,
+    bool* out_trailing_pack = nullptr) {
     if (template_decl.kind != NodeKind::TemplateDecl) return false;
     if (template_decl.children.size() < 2) return false;
     const Node& params = *template_decl.children[0];
@@ -3068,6 +3069,12 @@ bool extract_function_template_shape(
         if (pd->kind != NodeKind::ParamDecl) continue;
         if (pd->children.empty()) continue;
         out_param_types.push_back(pd->children[0].get());
+        // A function parameter pack is flagged on the ParamDecl
+        // (`ParamDecl pack`), NOT wrapped in a PackExpansion node —
+        // the type slot of `R... r` is a bare `(NameRef R)`. The
+        // flag is lost once we drop to the type list, so hoist the
+        // trailing one out for the caller (#238).
+        if (out_trailing_pack) *out_trailing_pack = pd->is_pack;
     }
     return true;
 }
@@ -3080,11 +3087,38 @@ bool extract_function_template_shape(
 // this is a yes/no question, not a deduction-with-output.
 bool patterns_match(const std::vector<const Node*>& a_param_types,
                     const std::vector<const Node*>& b_param_types,
-                    const std::unordered_set<std::string_view>& b_type_params) {
-    if (a_param_types.size() != b_param_types.size()) return false;
+                    const std::unordered_set<std::string_view>& b_type_params,
+                    bool a_trailing_pack = false,
+                    bool b_trailing_pack = false) {
+    // A trailing pack absorbs any number of surplus positions, so the
+    // two lists may legitimately differ in length (`f(T)` vs
+    // `f(T, R...)`). Only the fixed prefixes have to line up; the
+    // pack pattern is then matched against every position it swallows.
+    // Requiring equal sizes here made every variadic-vs-non-variadic
+    // pair mutually non-absorbing, so the picker found no unique
+    // winner and left the call unresolved (#238).
+    const bool a_pack = a_trailing_pack
+        || (!a_param_types.empty()
+            && a_param_types.back()->kind == NodeKind::PackExpansion);
+    const bool b_pack = b_trailing_pack
+        || (!b_param_types.empty()
+            && b_param_types.back()->kind == NodeKind::PackExpansion);
+    const std::size_t a_fixed = a_param_types.size() - (a_pack ? 1 : 0);
+    const std::size_t b_fixed = b_param_types.size() - (b_pack ? 1 : 0);
+    if (b_pack) {
+        // B's fixed prefix still needs a fixed A position each — a
+        // pack expands to synthesized unique types, which no single
+        // non-pack pattern can stand in for.
+        if (b_fixed > a_fixed) return false;
+    } else {
+        // No pack on B: A's pack has nothing to bind to, and the
+        // fixed arities must match exactly.
+        if (a_pack) return false;
+        if (a_fixed != b_fixed) return false;
+    }
     SubstitutionMap throwaway_mapping;
     std::vector<NodePtr> throwaway_storage;
-    for (std::size_t i = 0; i < a_param_types.size(); ++i) {
+    for (std::size_t i = 0; i < b_fixed; ++i) {
         // Pass `strict_partial_spec=true`: partial ordering per
         // [temp.func.order]/4 treats template params from A as
         // unique synthesized concrete types, and deduces B's
@@ -3116,6 +3150,56 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
             return false;
         }
     }
+    if (!b_pack) return true;
+    // B's trailing pack pattern must match every A position it
+    // swallows: A's surplus fixed params, plus A's own pack pattern
+    // when it has one. Each swallowed position gets a FRESH mapping —
+    // a pack binds a different type per element, so the strict
+    // consistency check must not carry over between them.
+    // The per-element pattern is the PackExpansion's child when the
+    // type is wrapped (`Ts*...` in a template-arg list), or the type
+    // node itself when pack-ness came from the ParamDecl flag.
+    auto pack_element = [](const Node* n) -> const Node* {
+        if (n->kind != NodeKind::PackExpansion) return n;
+        if (n->children.empty() || !n->children[0]) return nullptr;
+        return n->children[0].get();
+    };
+    // [temp.deduct.partial]/5: before the comparison, a reference
+    // parameter is replaced by the type it refers to and top-level cv
+    // is dropped. Applied here (and not to the fixed positions, whose
+    // reference shapes line up pairwise and are compared structurally)
+    // because a pack element is matched against positions that have no
+    // reason to share its reference-ness — `A&&...` absorbing the
+    // plain `int` of `f(int, A&&...)` is the common case.
+    auto strip = [](const Node* n) {
+        while (n && (n->kind == NodeKind::ReferenceType
+                     || n->kind == NodeKind::QualifiedType)
+               && !n->children.empty() && n->children[0]) {
+            n = n->children[0].get();
+        }
+        return n;
+    };
+    const Node* b_elem_p = strip(pack_element(b_param_types.back()));
+    if (!b_elem_p) return false;
+    const Node& b_elem = *b_elem_p;
+    auto elem_matches = [&](const Node* a_elem) {
+        a_elem = strip(a_elem);
+        if (!a_elem) return false;
+        SubstitutionMap elem_mapping;
+        std::vector<NodePtr> elem_storage;
+        return deduce_pattern(b_elem, *a_elem, b_type_params,
+                              elem_mapping, elem_storage,
+                              /*arg_is_lvalue=*/false,
+                              /*strict_partial_spec=*/true);
+    };
+    for (std::size_t i = b_fixed; i < a_fixed; ++i) {
+        if (!elem_matches(a_param_types[i])) return false;
+    }
+    if (a_pack) {
+        const Node* a_elem_p = pack_element(a_param_types.back());
+        if (!a_elem_p) return false;
+        if (!elem_matches(a_elem_p)) return false;
+    }
     return true;
 }
 
@@ -3124,15 +3208,20 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
 bool is_more_specialized(const Node& a, const Node& b) {
     std::vector<const Node*> a_params, b_params;
     std::unordered_set<std::string_view> a_tp, b_tp;
-    if (!extract_function_template_shape(a, a_params, a_tp)) return false;
-    if (!extract_function_template_shape(b, b_params, b_tp)) return false;
-    if (a_params.size() != b_params.size()) return false;
+    bool a_var = false, b_var = false;
+    if (!extract_function_template_shape(a, a_params, a_tp, &a_var)) return false;
+    if (!extract_function_template_shape(b, b_params, b_tp, &b_var)) return false;
+    // NOTE: no arity guard — `patterns_match` handles differing
+    // lengths itself so a trailing pack can absorb surplus params
+    // (`f(T)` vs `f(T, R...)`, #238).
 
     // A is strictly more specialised than B iff B can absorb A
     // (B's patterns match A's parameter types treated as opaque),
     // but A cannot absorb B.
-    const bool b_absorbs_a = patterns_match(a_params, b_params, b_tp);
-    const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp);
+    const bool b_absorbs_a = patterns_match(a_params, b_params, b_tp,
+                                            a_var, b_var);
+    const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp,
+                                            b_var, a_var);
     return b_absorbs_a && !a_absorbs_b;
 }
 

@@ -1,0 +1,78 @@
+// CB-104 (#105) / #238 — partial ordering ([temp.func.order]) between
+// two function templates whose parameter lists differ in LENGTH
+// because one of them ends in a parameter pack.
+//
+// `is_more_specialized` used to bail out (`a_params.size() !=
+// b_params.size() -> false`) before comparing anything, so neither
+// template dominated the other, the picker found no unique winner and
+// the call lowered to `Placeholder "call target unresolved"` — a hard
+// interpreter abort, not a diagnostic. Every overload set built from
+// "base case + pack case" was affected; the CPO shape below (two
+// templated `operator()`s, one with a leading concrete parameter) is
+// the ranges-CPO surface CB-104 was filed against.
+//
+// Two things had to be right for these to resolve. Pack-ness of a
+// function parameter lives on the ParamDecl (`ParamDecl pack`), not as
+// a PackExpansion wrapper around the type, so the trailing pack has to
+// be detected from that flag; and per [temp.deduct.partial]/5 the
+// reference is stripped before the comparison, so a `A&&...` pack
+// element can absorb a plain `int` parameter position.
+//
+// Expected values cross-checked against g++ -std=c++20.
+
+// Classic base-case + recursive-pack pair. `pick(5)` matches both;
+// the non-variadic one is more specialised.
+template<class T> int pick(T) { return 100; }
+template<class T, class... R> int pick(T, R...) { return 200; }
+
+// Same pack in both, but one has a leading concrete parameter — the
+// longer fixed prefix wins when it is viable.
+template<class... A> int lead(A&&...) { return 1; }
+template<class... A> int lead(int, A&&...) { return 2; }
+
+// The CPO shape from CB-104: unnamed packs on member operator().
+struct find_fn {
+    template<class... A> constexpr int operator()(A&&...) const { return 1; }
+    template<class... A> constexpr int operator()(int, A&&...) const { return 2; }
+};
+
+namespace outer { namespace inner {
+inline constexpr find_fn find{};
+}}
+
+// Pack template against a fixed-arity template of a DIFFERENT length.
+struct holder {
+    template<class... A> int g(A&&...) const { return 1; }
+    template<class T> int g(T, T) const { return 2; }
+};
+
+int main() {
+    // Base case beats the pack overload for the one-argument call.
+    if (pick(5) != 100) return 1;
+    // Two arguments: only the pack overload is viable.
+    if (pick(5, 6) != 200) return 2;
+
+    // `char` first arg: the pack overload is an exact match and the
+    // `int` one needs a promotion, so ranking settles it before
+    // partial ordering is consulted.
+    if (lead('a', 'c') != 1) return 3;
+    // `int` first arg: both rank equally, partial ordering picks the
+    // one with the longer fixed prefix.
+    if (lead(0, 'c') != 2) return 4;
+
+    // Same two questions through a namespace-scope CPO object.
+    if (outer::inner::find('a') != 1) return 5;
+    if (outer::inner::find(0, 1.5) != 2) return 6;
+
+    // Member overloads: three args leave only the pack viable, two
+    // equal args make the fixed-arity `g(T, T)` the more specialised.
+    holder h;
+    if (h.g('a', 'b', 'c') != 1) return 7;
+    if (h.g(1, 2) != 2) return 8;
+
+    // A pack that absorbs nothing at all still loses to the exact
+    // fixed-arity template.
+    if (pick(7) != 100) return 9;
+
+    return 0;
+}
