@@ -51,7 +51,12 @@ combined stdout+stderr, compiler.cpp),
 `CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
 pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·
 `CPPLET_TRACE=1` (write `<input>.trace` parser step-trace next to the
-input; off by default).
+input; off by default) · `CPPLET_HEAP_POISON=1` (mark freed heap cells
+indeterminate so a guest use-after-free READ traps loudly with node kind
++ frame stack instead of silently serving recycled data — the go-to tool
+for #451-class corruption, cps_interp.cpp free_block/read_through) ·
+`CPPLET_TRACE_CALLS=1` (print every entered function to stderr; pair
+with HEAP_POISON to see the call sequence leading to a trap).
 
 ## Pipeline map (phase → code → dump flag)
 

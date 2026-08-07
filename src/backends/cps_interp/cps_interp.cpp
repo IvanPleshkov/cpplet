@@ -508,6 +508,25 @@ private:
             std::string msg = "read of `[[indeterminate]]` variable" + name
                 + " before any assignment ([P2795], C++26)";
             if (src) msg += loc_suffix(*src);
+            // CPPLET_HEAP_POISON debugging context: the IR node kind
+            // and the current frame's function make the stale-read
+            // site identifiable even when the node's source loc is
+            // borrowed (synthesized/instantiated IR).
+            if (std::getenv("CPPLET_HEAP_POISON")) {
+                if (src) {
+                    msg += std::string(" [node=") + ir_kind_name(src->kind);
+                    msg += "]";
+                }
+                int depth_left = 6;
+                for (auto it2 = ctrl_.rbegin();
+                     it2 != ctrl_.rend() && depth_left > 0; ++it2) {
+                    if (it2->tag == Ctrl::FActivation && it2->callee) {
+                        msg += std::string(" [fn=")
+                             + std::string(it2->callee->name) + "]";
+                        --depth_left;
+                    }
+                }
+            }
             throw std::runtime_error(msg);
         }
         return slot ? *slot : Value{};
@@ -1138,6 +1157,19 @@ private:
     }
 
     void enter_function(const Function& fn, const std::vector<Value>& args) {
+        // Debug aid (paired with CPPLET_HEAP_POISON): print every
+        // entered function so the call sequence leading to a
+        // poison trap is visible. Noisy by design; off by default.
+        static const bool trace_calls =
+            std::getenv("CPPLET_TRACE_CALLS") != nullptr;
+        if (trace_calls) {
+            std::fprintf(stderr, "[call] %.*s (owner=%.*s)\n",
+                         (int)fn.name.size(), fn.name.data(),
+                         fn.owning_class
+                             ? (int)fn.owning_class->name.size() : 0,
+                         fn.owning_class
+                             ? fn.owning_class->name.data() : "");
+        }
         if (Value out; try_intrinsic(fn, args, out)) { reg_ = out; return; }
         if (!fn.body) {
             if (symbols_) {
@@ -1336,6 +1368,17 @@ private:
         shared_->heap_array_count.erase(base);
         auto& blk = shared_->heap[idx];
         if (!blk) return;
+        // Debug aid (#451): CPPLET_HEAP_POISON=1 marks every freed
+        // cell indeterminate, so a guest use-after-free READ traps
+        // loudly in `read_through` (with a source location) instead
+        // of silently serving stale data whose visibility depends
+        // on the allocation pattern. `alloc_block`'s reuse path
+        // re-assigns every cell, which clears the flag.
+        static const bool poison =
+            std::getenv("CPPLET_HEAP_POISON") != nullptr;
+        if (poison) {
+            for (auto& v : *blk) v.is_indeterminate = true;
+        }
         shared_->heap_free[blk->size()].push_back(idx);
     }
     static Value ptr_val(TypePtr t, Value* base) {
