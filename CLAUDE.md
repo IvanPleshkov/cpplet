@@ -105,10 +105,15 @@ docs/pipeline-inventory.md.
   name; delegating it to the engine regressed cb105, see a09d620).
   Registry keys must go through `alias_reduce_hook`. Never "fix" a
   spelling in one place.
-- **Node copying exists in 4 places with hand-maintained field lists**:
-  ast.cpp `deep_copy`, substitute.cpp `walk` inline copy +
-  `clone_with_namesubst`, expand_template_for.cpp. Adding a Node field means
-  updating all of them (they have already drifted — see issues).
+- **Node fields split across TWO structs, and the split IS the copy
+  contract (#472)**: `NodePayload` (ast.h) holds what every node copy
+  must carry — all 4 copy sites share one `copy_node_payload` core, so
+  a payload field added there propagates by construction; `Node` proper
+  holds what a copy must NEVER carry (`serial`, `children`,
+  `parse_clean*`, `skel_walked`). Adding a field = choosing the struct;
+  put a payload field in `Node` by mistake and all four sites drop it
+  silently. `resolved_decl` is the one site-dependent field
+  (`CopyResolvedDecl::No` + walk()'s DeclKind re-pin policy).
 - **Node flags are overloaded per kind**: `is_pack` = variadic (params) /
   by-ref (captures) / array-form (delete) / placement (new); `int_value` on
   IR `New` encodes mode 0–5; `punct_id` doubles as capture-default marker.
