@@ -1,0 +1,71 @@
+// CB-139 (#129) — calling `operator()` on a value whose type is a
+// CLASS-TEMPLATE specialisation, from inside a template function
+// body. `template<class URBG> unsigned f(URBG& g) { return g(); }`
+// used to report "call target unresolved" / "call callee shape not
+// yet lowered" once the engine type was a class template rather than
+// a plain struct; the plain-struct engine always worked.
+//
+// This is the canonical <random> shape: every distribution's
+// `operator()(URBG&)` body calls `g()` to draw raw bits, and every
+// spec engine (`mt19937`, `minstd_rand`, `default_random_engine`) is
+// an alias for a `mersenne_twister_engine<...>` / `linear_congruential
+// _engine<...>` specialisation — so the whole distribution surface sat
+// behind this one dispatch.
+//
+// Covered here: the plain-struct control, the direct TemplateId
+// receiver, the alias-to-specialisation receiver, the `auto v = g();`
+// local-variable form (distinct from the `return g();` form, which the
+// issue reported separately), and forwarding the engine through a
+// second template function so the call lowers one level down.
+//
+// Engines are deliberately deterministic (`s = s * 3 + 1`) so the
+// asserts pin the actual drawn values, not just "the call resolved".
+
+struct PlainEngine {
+    unsigned s;
+    PlainEngine() : s(1) {}
+    unsigned operator()() { s = s * 3u + 1u; return s; }
+};
+
+template<class T, unsigned Seed>
+struct TmplEngine {
+    T s;
+    TmplEngine() : s(Seed) {}
+    T operator()() { s = s * 3u + 1u; return s; }
+};
+
+using Mt = TmplEngine<unsigned, 1u>;
+
+template<class URBG> unsigned draw_ret(URBG& g) { return g(); }
+
+template<class URBG> unsigned draw_local(URBG& g) {
+    auto v = g();
+    auto w = g();
+    return v + w;
+}
+
+template<class URBG> unsigned draw_arg(URBG& g) { return draw_ret(g) + 1u; }
+
+int main() {
+    // Control: non-template engine. 1*3+1 = 4.
+    PlainEngine p;
+    if (draw_ret(p) != 4u) return 1;
+
+    // TemplateId receiver, `return g();` form. 1*3+1 = 4.
+    TmplEngine<unsigned, 1u> t;
+    if (draw_ret(t) != 4u) return 2;
+
+    // `auto v = g();` form, continuing the same engine state:
+    // 4*3+1 = 13, then 13*3+1 = 40.
+    if (draw_local(t) != 13u + 40u) return 3;
+
+    // Alias to the specialisation — same dispatch, fresh engine.
+    Mt m;
+    if (draw_ret(m) != 4u) return 4;
+
+    // Engine forwarded through a second template fn. 5*3+1 = 16, +1.
+    TmplEngine<unsigned, 5u> t5;
+    if (draw_arg(t5) != 17u) return 5;
+
+    return 0;
+}
