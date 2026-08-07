@@ -1,0 +1,1 @@
+tests/unit/tree_interp/expr_chain_depth_limit.in:5:21: fatal error: expression nesting is deeper than 2000 levels; the front end would overflow its stack

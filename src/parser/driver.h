@@ -95,6 +95,15 @@ public:
     // Run passes until a step makes no change.
     void run(Node& root);
 
+    // True once `step` refused to descend below `kMaxParseDepth` (#298).
+    // The tree is then only partially reduced and MUST NOT be walked by
+    // any other recursive pass — `parse_tokens_spike` turns this into a
+    // fatal diagnostic.
+    bool depth_exceeded() const { return depth_exceeded_; }
+    // Start location of the first node the descent refused to enter —
+    // the reported position of the #298 fatal.
+    const SourceLocation& depth_location() const { return depth_loc_; }
+
     // Counters useful for the spike writeup (Q1-Q8 in plan/parser/base.md).
     std::size_t pass_count = 0;
     std::size_t total_applications = 0;
@@ -121,6 +130,13 @@ private:
     std::vector<RulePtr> rules_;
     // Optional per-node trace sink. Null = no tracing.
     std::FILE* step_trace_ = nullptr;
+    // Current `step` recursion depth and the sticky "we hit the cap"
+    // flag (#298). `step`'s frame is >1 KiB (two 128-entry count
+    // arrays plus the scan vectors), so an unbounded descent overflows
+    // an 8 MiB stack a few thousand levels in.
+    std::size_t depth_ = 0;
+    bool depth_exceeded_ = false;
+    SourceLocation depth_loc_{};
     std::size_t kind_count_ = 0;
     // Per-instance epoch for `Node::parse_clean_epoch`. Each
     // TreeRewriter gets a unique value from a process-wide counter

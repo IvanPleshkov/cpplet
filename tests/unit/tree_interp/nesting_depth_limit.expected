@@ -1,0 +1,1 @@
+tests/unit/tree_interp/nesting_depth_limit.in:5:2019: fatal error: input nesting is deeper than 2000 levels; the front end would overflow its stack

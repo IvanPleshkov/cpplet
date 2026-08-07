@@ -89,9 +89,10 @@ docs/pipeline-inventory.md.
    order on the repro; the first dump that looks wrong names the module.
 3. Read that module's **docs/maps/*.md** (entry points, landmines, debug
    recipe, hotspots with file:line) BEFORE opening any source file.
-4. Diagnostics are unreliable: the parser emits none (syntax errors exit 0
-   silently — check --dump-ast for unfolded tokens), the interpreter throws
-   bare `line:col` runtime_errors. Absence of an error message means nothing.
+4. Diagnostics are unreliable: the parser emits exactly one (the #298
+   nesting-depth fatal; syntax errors exit 0 silently — check --dump-ast
+   for unfolded tokens), the interpreter throws bare `line:col`
+   runtime_errors. Absence of an error message means nothing.
 
 ## Landmines (violating these breaks distant code silently)
 
