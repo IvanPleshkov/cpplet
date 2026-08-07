@@ -1,0 +1,29 @@
+// #444 — a local/parameter name that shadows an outer function must not
+// re-resolve to that outer function at the call site.
+//
+// The IR call-binding pass falls back to a by-name scope-chain lookup
+// when the semantically resolved declaration has no IR Function. For a
+// shadowing variable that lookup walked straight past the variable's
+// VarDecl (no entry in the fn-ast → IR map) and landed on the outer
+// function of the same name, so `f()` below called `::f` (1) instead of
+// the pointee `h20` (20).
+
+int f() { return 1; }
+int g() { return 1; }
+int k() { return 1; }
+
+int h20() { return 20; }
+int h30() { return 30; }
+
+struct Callable { int operator()() const { return 60; } };
+
+int via_param(int (*g)()) { return g(); }   // parameter shadows ::g
+
+int main() {
+    int (*f)() = &h20;
+    int a = f();                // 20 — local fn-ptr shadows ::f
+    int b = via_param(&h30);    // 30 — parameter shadows ::g
+    Callable k;
+    int c = k();                // 60 — callable object shadows ::k
+    return a + b + c;           // 110
+}

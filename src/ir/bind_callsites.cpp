@@ -638,9 +638,22 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
     // though the TemplateId arg names the right per-instance
     // closure. The TemplateId suffix-match below uses the args
     // and is the correct path here.
+    //
+    // #444 — also skip it when the semantic phase already bound the
+    // callee name to a *non-function* entity: a local function-
+    // pointer / callable-object variable shadowing an outer function
+    // of the same name (`int f(); … int (*f)() = &h; f();`). The
+    // bare-name lookup below re-resolves the name and, because the
+    // variable's VarDecl has no entry in `fn_ast_to_ir_`, silently
+    // walks past it to the shadowed outer function. The name is
+    // already correctly bound — leave `target` null so the caller
+    // takes the indirect-call / callable-object path instead.
+    const bool callee_is_non_function_entity =
+        resolved && resolved->kind == DeclKind::Variable;
     if (!target && current_scope_ && name_node
         && name_node->kind == NodeKind::NameRef
-        && callee.kind != NodeKind::TemplateId) {
+        && callee.kind != NodeKind::TemplateId
+        && !callee_is_non_function_entity) {
         LookupRequest req;
         req.path = {name_node->text};
         req.from_scope = current_scope_;
