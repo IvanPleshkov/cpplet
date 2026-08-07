@@ -137,6 +137,19 @@ struct StepTraceFile {
     std::FILE* get() const { return f; }
 };
 
+// One spelling of the parser options for both `parse_tokens_spike` call
+// sites, so the diagnostics sink (which carries the #298 nesting fatal)
+// can't be wired up in one and forgotten in the other.
+ParserOptions parser_options(std::FILE* step_trace,
+                             Diagnostics& diagnostics,
+                             const std::string& input_path) {
+    ParserOptions opts;
+    opts.step_trace = step_trace;
+    opts.diagnostics = &diagnostics;
+    opts.input_path = input_path;
+    return opts;
+}
+
 }  // namespace
 
 Compiler::Compiler(std::string input_path,
@@ -574,7 +587,13 @@ int Compiler::dump_ast() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()});
+    NodePtr root = parse_tokens_spike(tokens, parser_options(step_trace.get(), diagnostics_, input_path_));
+    // Over-nested input (#298): the tree is deliberately unfinished and
+    // `print_ast` is itself recursive — don't walk it.
+    if (diagnostics_.has_fatal()) {
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    }
     print_ast(*root, std::cout);
     diagnostics_.emit_to(std::cerr);
     return diagnostics_.has_errors() ? 1 : 0;
@@ -663,7 +682,13 @@ int Compiler::run_pipeline(Stage stop) {
         } while (0)
 
     // ---- PRE: parse + pre-scope desugars + scope build ----------------------
-    STEP("parse_tokens_spike", root = parse_tokens_spike(tokens, ParserOptions{step_trace.get()}));
+    STEP("parse_tokens_spike", root = parse_tokens_spike(tokens, parser_options(step_trace.get(), diagnostics_, input_path_)));
+    // Over-nested input (#298). Every pass below this line recurses on
+    // the native stack, so the only safe move is to stop here.
+    if (diagnostics_.has_fatal()) {
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    }
     STEP("parser_rescue", semantics::parser_rescue(*root));
     STEP("lower_lambdas", lower_lambdas(st, *root));
     STEP("derive_comparison_ops", derive_comparison_ops(*root));

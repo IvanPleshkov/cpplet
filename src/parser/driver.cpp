@@ -1,5 +1,6 @@
 #include "parser/driver.h"
 
+#include "parser/parser.h"  // kMaxParseDepth
 #include "parser/rule_helpers.h"
 
 #include <atomic>
@@ -783,6 +784,19 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
 }
 
 bool TreeRewriter::step(Node& node) {
+    // #298 — depth guard. Stop descending rather than overflow the
+    // stack; `parse_tokens_spike` turns the sticky flag into a fatal.
+    if (depth_ >= kMaxParseDepth) {
+        if (!depth_exceeded_) depth_loc_ = node.start_loc;
+        depth_exceeded_ = true;
+        return false;
+    }
+    ++depth_;
+    // Restores the depth on every exit path out of the body below.
+    struct DepthPop {
+        std::size_t& d;
+        ~DepthPop() { --d; }
+    } depth_pop{depth_};
     const std::size_t inner_iters_at_entry = inner_iters;
     const std::size_t outer_passes_at_entry = outer_passes;
     const std::size_t apps_at_entry = total_applications;
@@ -951,6 +965,10 @@ void TreeRewriter::run(Node& root) {
     while (pass_count < kSafetyCap) {
         ++pass_count;
         if (!step(root)) return;
+        // Over-deep tree (#298): further passes would only re-walk the
+        // part we already refused to descend into. Stop now — the
+        // caller reports the fatal.
+        if (depth_exceeded_) return;
     }
     // We hit the safety cap. The caller should treat this as a defect
     // in the rule set (oscillation or non-monotone rules).

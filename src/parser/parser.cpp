@@ -475,6 +475,61 @@ private:
     std::string_view name_;
 };
 
+// #298 — bound the input's `(`/`[`/`{` nesting BEFORE anything walks it.
+// Every consumer of the pre-folded tree recurses on the native stack
+// (skeleton's `walk_recursive`, the rule fixpoint's post-order descent,
+// `print_ast`, and every semantics/IR pass downstream), so a group
+// nested past the machine's stack depth is a guaranteed SIGSEGV with no
+// diagnostic. Checking the flat token stream first means we bail while
+// the tree is still flat — nothing deep is ever built, so even the
+// recursive `~Node` chain stays shallow.
+//
+// Mirrors `prefold_groups`' own bookkeeping: only a closer matching the
+// innermost opener pops, so unbalanced input can only over-count, never
+// under-count. `tok.location` of the offending opener is reported.
+bool nesting_exceeds_limit(const std::vector<Token>& tokens,
+                           SourceLocation& out_loc) {
+    std::vector<PunctuatorId> expected;  // closers, innermost last
+    for (const Token& tok : tokens) {
+        if (tok.kind != TokenKind::Punctuator) continue;
+        PunctuatorId close = PunctuatorId::Invalid;
+        const auto pid = std::get<PunctuatorId>(tok.payload);
+        switch (pid) {
+            case PunctuatorId::LeftParen:   close = PunctuatorId::RightParen; break;
+            case PunctuatorId::LeftBracket: close = PunctuatorId::RightBracket; break;
+            case PunctuatorId::LeftBrace:   close = PunctuatorId::RightBrace; break;
+            default: break;
+        }
+        if (close != PunctuatorId::Invalid) {
+            expected.push_back(close);
+            if (expected.size() > kMaxParseDepth) {
+                out_loc = tok.location;
+                return true;
+            }
+            continue;
+        }
+        if (!expected.empty() && pid == expected.back()) {
+            expected.pop_back();
+        }
+    }
+    return false;
+}
+
+// Render the one fatal the parser can produce. No-op when the caller
+// passed no Diagnostics sink (tests / ad-hoc callers).
+void report_too_deep(const ParserOptions& opts,
+                     const SourceLocation& loc,
+                     const char* what) {
+    if (!opts.diagnostics) return;
+    opts.diagnostics->fatal(
+        DiagnosticLocation{opts.input_path,
+                           static_cast<std::uint32_t>(loc.line),
+                           static_cast<std::uint32_t>(loc.column)},
+        std::string(what) + " nesting is deeper than "
+            + std::to_string(kMaxParseDepth)
+            + " levels; the front end would overflow its stack");
+}
+
 }  // namespace
 
 NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
@@ -488,6 +543,13 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
     for (const Token& tok : tokens) {
         if (tok.kind == TokenKind::EndOfFile) continue;
         root->children.push_back(wrap_token_as_node(tok));
+    }
+
+    // #298 — refuse over-nested input up front and hand back the flat
+    // token tree. The caller must check `has_fatal()`; see ParserOptions.
+    if (SourceLocation deep_at; nesting_exceeds_limit(tokens, deep_at)) {
+        report_too_deep(opts, deep_at, "input");
+        return root;
     }
 
     // Parser pipeline. Three phases:
@@ -520,6 +582,15 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
     pipeline.run(*root);
 
     TreeRewriter& rewriter = rfp_ptr->rewriter();
+    // #298 — the other way to get a too-deep tree: left-associative
+    // chains (`a[0][0][0]…`, `1+1+1…`) fold into a spine as deep as the
+    // chain is long, out of flat input the pre-parse check can't see.
+    // `TreeRewriter` stops descending at `kMaxParseDepth` instead of
+    // running off the stack; surface that as the same fatal so the
+    // caller stops before any downstream pass walks the spine.
+    if (rewriter.depth_exceeded()) {
+        report_too_deep(opts, rewriter.depth_location(), "expression");
+    }
     if (const char* s = std::getenv("CPPLET_PARSER_STATS"); s && s[0] == '1') {
         std::fprintf(stderr,
                      "[parser-stats] passes=%zu apps=%zu apply_calls=%zu "
