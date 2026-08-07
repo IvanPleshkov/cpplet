@@ -1660,13 +1660,41 @@ void Lowerer::synthesize_implicit_constructors() {
         // ---- scan own special members ------------------------------
         bool has_any_ctor = false, has_copy = false, has_move = false;
         bool has_own_dtor = false;
+        bool has_copy_assign = false, has_move_assign = false;
         Function* fill_default = nullptr;    // `= default` decls with no
         Function* fill_copy = nullptr;       // body yet — candidates for
         Function* fill_move = nullptr;       // memberwise body fill.
+        Function* fill_copy_assign = nullptr;
+        Function* fill_move_assign = nullptr;
         for (Function* m : c->methods) {
             if (!m || m->owning_class != c) continue;
             if (m->is_destructor) { has_own_dtor = true; continue; }
-            if (!m->is_constructor) continue;
+            if (!m->is_constructor) {
+                // #470 — copy/move assignment operators live in the
+                // same synthesis pass. Only self-class-ref
+                // single-param `operator=` counts (converting
+                // assigns like `operator=(int)` don't suppress the
+                // implicit one).
+                if (m->name == "operator="
+                    && m->params.size() == 2 && m->params[1]
+                    && ctor_param_is_selfref(*m->params[1], c)) {
+                    const bool defaulted_no_body_assign =
+                        m->ast_back && m->ast_back->is_defaulted
+                        && !m->body;
+                    if (ctor_param_is_rvalue_ref(*m->params[1])) {
+                        has_move_assign = true;
+                        if (defaulted_no_body_assign) {
+                            fill_move_assign = m;
+                        }
+                    } else {
+                        has_copy_assign = true;
+                        if (defaulted_no_body_assign) {
+                            fill_copy_assign = m;
+                        }
+                    }
+                }
+                continue;
+            }
             has_any_ctor = true;
             const std::size_t user_params =
                 m->params.size() >= 1 ? m->params.size() - 1 : 0;
@@ -1914,6 +1942,153 @@ void Lowerer::synthesize_implicit_constructors() {
             Function* fn = new_ctor_fn(true, true);
             fn->body = build_body(2, fn->params[0].get(),
                                   fn->params[1].get(), nullptr);
+            if (!fn->body) discard_last_fn();
+        }
+
+        // ---- copy / move assignment (#470) -------------------------
+        // Unlike the ctor bodies there is NO whole-object bitwise
+        // seed: overwriting `this->m`'s payload with the source's
+        // before calling `m`'s `operator=` would turn that call into
+        // an aliased self-copy (it would read the source's buffer
+        // through its own `_data`). Instead every slot is handled
+        // exactly once, in declaration order: a slot whose class has
+        // a callable `operator=` gets the method call, every other
+        // slot (scalars, arrays, PODs, base/vb slots without one)
+        // gets a bitwise Assign — the pre-#470 semantics for it.
+        auto find_own_assign = [&](Class* f, bool want_move)
+                -> Function* {
+            Function* copy_op = nullptr;
+            Function* move_op = nullptr;
+            for (Function* m : f->methods) {
+                if (!m || m->owning_class != f) continue;
+                if (m->is_constructor || m->is_destructor) continue;
+                if (m->name != "operator=") continue;
+                if (m->params.size() != 2 || !m->params[1]) continue;
+                if (!ctor_param_is_selfref(*m->params[1], f)) continue;
+                const bool callable = m->body
+                    || (m->ast_back
+                        && m->ast_back->kind == NodeKind::FuncDef
+                        && !m->ast_back->is_deleted);
+                if (!callable) continue;
+                if (ctor_param_is_rvalue_ref(*m->params[1])) {
+                    if (!move_op) move_op = m;
+                } else {
+                    if (!copy_op) copy_op = m;
+                }
+            }
+            if (want_move && move_op) return move_op;
+            return copy_op;
+        };
+        auto build_assign_body = [&](bool is_move, Variable* this_v,
+                                      Variable* other_v) -> IrNodePtr {
+            auto body = make_node(IrKind::Block, *anchor);
+            bool any_call = false;
+            for (std::size_t i = 0; i < c->fields.size(); ++i) {
+                TypePtr ft = c->fields[i].type;
+                if (!ft) continue;
+                Function* op = nullptr;
+                if (ft->kind == TypeKind::Struct && ft->class_def) {
+                    op = find_own_assign(ft->class_def, is_move);
+                }
+                if (op) {
+                    auto call = make_node(IrKind::Call, *anchor);
+                    call->callee = op;
+                    call->type = op->return_type;
+                    call->children.push_back(
+                        slot_addr(this_v, c, i, ft, *anchor));
+                    // The param is a Reference — pass the source
+                    // slot's address, mirroring bind_ref's shape.
+                    call->children.push_back(
+                        slot_addr(other_v, c, i, ft, *anchor));
+                    auto stmt = make_node(IrKind::ExprStmt, *anchor);
+                    stmt->children.push_back(std::move(call));
+                    body->children.push_back(std::move(stmt));
+                    any_call = true;
+                } else {
+                    auto assign = make_node(IrKind::Assign, *anchor);
+                    assign->type = ft;
+                    assign->children.push_back(
+                        slot_lvalue(this_v, c, i, ft, *anchor));
+                    auto rd = make_node(IrKind::LValueToRValue, *anchor);
+                    rd->type = ft;
+                    rd->children.push_back(
+                        slot_lvalue(other_v, c, i, ft, *anchor));
+                    assign->children.push_back(std::move(rd));
+                    auto stmt = make_node(IrKind::ExprStmt, *anchor);
+                    stmt->children.push_back(std::move(assign));
+                    body->children.push_back(std::move(stmt));
+                }
+            }
+            if (!any_call) return nullptr;
+            // `return *this;` — the method's `T&` result is the
+            // `this` pointer's payload re-tagged as a Reference.
+            auto ret = make_node(IrKind::Return, *anchor);
+            auto rd = make_node(IrKind::LValueToRValue, *anchor);
+            rd->type = module_->types.reference_to(
+                module_->types.struct_of(c));
+            auto tref = make_node(IrKind::VarRef, *anchor);
+            tref->var_ref = this_v;
+            tref->type = this_v->type;
+            rd->children.push_back(std::move(tref));
+            ret->children.push_back(std::move(rd));
+            body->children.push_back(std::move(ret));
+            return body;
+        };
+        auto new_assign_fn = [&](bool other_is_rref) -> Function* {
+            auto fn = std::make_unique<Function>();
+            fn->name = st_.intern("operator=");
+            fn->return_type = module_->types.reference_to(
+                module_->types.struct_of(c));
+            fn->owning_class = c;
+            fn->start_loc = c->start_loc;
+            fn->ast_back = anchor;
+            auto this_var = std::make_unique<Variable>();
+            this_var->name = st_.intern("this");
+            this_var->type = module_->types.pointer_to(
+                module_->types.struct_of(c));
+            this_var->start_loc = c->start_loc;
+            this_var->ast_back = anchor;
+            fn->params.push_back(std::move(this_var));
+            auto ov = std::make_unique<Variable>();
+            ov->name = st_.intern("__other");
+            ov->type = module_->types.reference_to(
+                module_->types.struct_of(c));
+            ov->start_loc = c->start_loc;
+            ov->is_rvalue_ref_param = other_is_rref;
+            fn->params.push_back(std::move(ov));
+            Function* raw = fn.get();
+            c->methods.push_back(raw);
+            module_->functions.push_back(std::move(fn));
+            return raw;
+        };
+
+        // Implicit copy assign is deleted by a user move ctor or
+        // user move assign ([class.copy.assign]/7); implicit move
+        // assign additionally by user copy ctor / copy assign /
+        // dtor ([class.copy.assign]/8).
+        if (fill_copy_assign) {
+            if (fillable(fill_copy_assign)) {
+                fill_copy_assign->body = build_assign_body(
+                    false, fill_copy_assign->params[0].get(),
+                    fill_copy_assign->params[1].get());
+            }
+        } else if (!has_copy_assign && !has_move_assign && !has_move) {
+            Function* fn = new_assign_fn(false);
+            fn->body = build_assign_body(false, fn->params[0].get(),
+                                         fn->params[1].get());
+            if (!fn->body) discard_last_fn();
+        }
+        if (fill_move_assign) {
+            if (fillable(fill_move_assign)) {
+                fill_move_assign->body = build_assign_body(
+                    true, fill_move_assign->params[0].get(),
+                    fill_move_assign->params[1].get());
+            }
+        } else if (!has_move_assign && !has_copy_assign
+                   && !has_copy && !has_move && !has_own_dtor) {
+            Function* fn = new_assign_fn(true);
+            fn->body = build_assign_body(true, fn->params[0].get(),
+                                         fn->params[1].get());
             if (!fn->body) discard_last_fn();
         }
     };

@@ -100,7 +100,17 @@ namespace {
 // side. Returns 2 for `T&&`, 1 for `T&`, 0 for a by-value param and
 // -1 when the method has no usable `ast_back`.
 int first_param_ref_kind(const Function* m) {
-    if (!m || !m->ast_back) return -1;
+    if (!m) return -1;
+    // #466/#470 — synthesized special members have no ParamDecl
+    // AST; their Reference-typed param carries the &&-ness in
+    // `is_rvalue_ref_param` instead.
+    if (m->params.size() >= 2 && m->params[1]
+        && m->params[1]->type
+        && m->params[1]->type->kind == TypeKind::Reference
+        && !m->params[1]->ast_back) {
+        return m->params[1]->is_rvalue_ref_param ? 2 : 1;
+    }
+    if (!m->ast_back) return -1;
     const Node& fn_ast = *m->ast_back;
     if (fn_ast.children.size() < 3 || !fn_ast.children[2]) return -1;
     const Node& pl = *fn_ast.children[2];
@@ -279,9 +289,16 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                 IrNodePtr lhs_ir = lower_expr(*n.children[0]);
                 if (lhs_ir && lhs_ir->type) {
                     TypePtr lhs_t = lhs_ir->type;
-                    while (lhs_t
-                           && (lhs_t->kind == TypeKind::Reference
-                                || lhs_t->kind == TypeKind::Pointer)) {
+                    // Peel References only. A POINTER-typed LHS is a
+                    // pointer VALUE (e.g. `*link` where `link` is
+                    // `Node**`) — assigning through it is a pointer
+                    // assign, not a dispatch to the pointee class's
+                    // `operator=`; a real `*p = x` LHS lowers as
+                    // Deref with the pointee type directly. #470
+                    // made the old Pointer-peel live: it routed
+                    // `*link = dead->bnext` into the synthesized
+                    // `__umap_node::operator=`.
+                    while (lhs_t && lhs_t->kind == TypeKind::Reference) {
                         lhs_t = lhs_t->pointee;
                     }
                     if (lhs_t
@@ -303,8 +320,13 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
             // would also pass `recv_t == null` but lowering the
             // LHS twice prints the field-access diagnostic
             // twice. Lower the LHS speculatively and peel its
-            // IR type's Reference / Pointer to recover the
-            // class.
+            // IR type's Reference to recover the class. Pointers
+            // are NOT peeled — a Pointer-typed LHS is a pointer
+            // VALUE (`*link` on a `Node**`), and assigning through
+            // it must stay a primitive pointer assign rather than
+            // dispatch to the pointee class's `operator=` (#470
+            // made that latent misroute live; a genuine `*p = x`
+            // LHS lowers as Deref with the pointee type already).
             if (!recv_cls) {
                 const Node& lhs_ast = *n.children[0];
                 const bool chain_shape =
@@ -315,8 +337,7 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     if (probe_lhs && probe_lhs->type) {
                         TypePtr lhs_t = probe_lhs->type;
                         while (lhs_t
-                               && (lhs_t->kind == TypeKind::Reference
-                                    || lhs_t->kind == TypeKind::Pointer)) {
+                               && lhs_t->kind == TypeKind::Reference) {
                             lhs_t = lhs_t->pointee;
                         }
                         if (lhs_t

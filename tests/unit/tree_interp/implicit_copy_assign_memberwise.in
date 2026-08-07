@@ -1,0 +1,32 @@
+// #470 — implicit copy/move assignment is memberwise: a member
+// with a user operator= gets it called; scalar members stay
+// bitwise. Also covers member-assign inside a method body.
+int g_moves = 0;
+struct Owner {
+    int* p;
+    Owner() { p = new int(7); }
+    Owner(const Owner& o) { p = new int(*o.p); }
+    Owner& operator=(const Owner& o) { *p = *o.p; return *this; }
+    ~Owner() { delete p; }
+};
+struct Box { Owner o; int tag; };   // operator= synthesized
+struct Holder {
+    Box cur;
+    void set(const Box& b) { cur = b; }
+};
+int main() {
+    Box a;
+    a.tag = 5;
+    *a.o.p = 42;
+    Box b;
+    b = a;                        // synthesized memberwise op=
+    if (b.tag != 5) return 1;
+    *b.o.p = 99;
+    if (*a.o.p == 99) return 2;   // aliased buffers
+    Holder h;
+    h.set(a);
+    if (*h.cur.o.p != 42) return 3;
+    *h.cur.o.p = 77;
+    if (*a.o.p == 77) return 4;
+    return 0;
+}
