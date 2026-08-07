@@ -1,0 +1,53 @@
+// CB-161 (#151): a static member function template called through the class
+// name — `ClassName::method<T>(args)` — must dispatch, both with explicit
+// template arguments and in deduce mode. The reported shape came from
+// `std::chrono::utc_clock::to_sys<seconds>(t)`; modelled here without <chrono>.
+
+struct Plain {
+    template<class T>
+    static T twice(T v) { return v + v; }
+};
+
+namespace ns {
+
+template<class D>
+struct dur {
+    D r;
+    constexpr dur() : r(0) {}
+    constexpr explicit dur(D v) : r(v) {}
+    constexpr D count() const { return r; }
+};
+
+struct utc_clock {
+    template<class D>
+    static dur<D> to_sys(dur<D> t) { return dur<D>(t.count() + 1); }
+
+    template<class D>
+    static dur<D> from_sys(dur<D> t) { return dur<D>(t.count() - 1); }
+};
+
+}  // namespace ns
+
+int main() {
+    // 1: explicit template arg, plain class, scalar parameter.
+    if (Plain::twice<int>(21) != 42) return 1;
+    // 2: same call in deduce mode.
+    if (Plain::twice(20) != 40) return 2;
+
+    ns::dur<int> u{100};
+
+    // 3: explicit template arg, namespace-scope class, class-template
+    //    parameter and return type.
+    ns::dur<int> s = ns::utc_clock::to_sys<int>(u);
+    if (s.count() != 101) return 3;
+
+    // 4: deduce mode for the same member.
+    ns::dur<int> s2 = ns::utc_clock::to_sys(u);
+    if (s2.count() != 101) return 4;
+
+    // 5: a sibling static member template on the same class round-trips.
+    ns::dur<int> s3 = ns::utc_clock::from_sys<int>(s);
+    if (s3.count() != 100) return 5;
+
+    return 0;
+}
