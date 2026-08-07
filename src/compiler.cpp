@@ -862,7 +862,7 @@ int Compiler::run_pipeline(Stage stop) {
     // Overload resolution may have triggered lazy instantiations whose bodies
     // still carry `__is_integral(T)`-shaped calls that bailed pre-substitution.
     STEP("mark_dependent_names#final", mark_dependent_names(st, *root));
-    STEP("fold_intrinsics#final", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
+    STEP("fold_intrinsics#final", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_, /*final_pass=*/true));
 
     // ---- LOWER: AST → Tree IR → backend compile -----------------------------
     std::unique_ptr<ir::Module> module;

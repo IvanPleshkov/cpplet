@@ -35,10 +35,18 @@ namespace semantics {
 // (`std::meta::substitute(^^Tmpl, {^^T…})` — bridges to the
 // instantiator) silently defer when either is absent; everything
 // else continues to fold without them.
+//
+// `__builtin_LINE/FILE/FUNCTION` written in a default argument are NOT
+// folded here — a default argument is evaluated at each call of the
+// enclosing function, so the pass copies those defaults into the call
+// site's own arg list and folds the copy against the caller's location.
+// `final_pass` (the pipeline's last fold, just before lowering) folds
+// whatever is left at its declaration site as a backstop.
 void fold_intrinsics(Node& root, SymbolTable& st,
                      std::string_view file_name = {},
                      InstanceRegistry* registry = nullptr,
-                     Diagnostics* diagnostics = nullptr);
+                     Diagnostics* diagnostics = nullptr,
+                     bool final_pass = false);
 
 // Single-call entry point: try to fold a CallExpr if its callee names
 // a known intrinsic. `enclosing_function_name` powers

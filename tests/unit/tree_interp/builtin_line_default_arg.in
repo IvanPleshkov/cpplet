@@ -1,0 +1,31 @@
+// #398 — a source-location intrinsic written in a default argument is
+// evaluated at each CALL of the enclosing function
+// ([dcl.fct.default]/9), not where the default is spelled. cpplet used
+// to fold `__builtin_LINE()` where it stood, so every caller of `here`
+// got the declaration's line back.
+//
+// Exit codes: 0 = every assert held; N = the N-th assert failed.
+
+int here(int l = __builtin_LINE()) { return l; }
+
+const char* who(const char* f = __builtin_FUNCTION()) { return f; }
+
+int streq(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+int from_helper() {
+    return here();                      // line 19
+}
+
+int main() {
+    if (here() != 23) return 1;         // line 23
+    if (here() != 24) return 2;         // line 24
+    if (from_helper() != 19) return 3;
+    // An explicitly supplied argument still wins over the default.
+    if (here(7) != 7) return 4;
+    // `__builtin_FUNCTION()` in a default names the CALLER's function.
+    if (!streq(who(), "main")) return 5;
+    return 0;
+}

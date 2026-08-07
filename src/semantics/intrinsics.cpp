@@ -2813,6 +2813,155 @@ NodePtr try_fold_intrinsic_call(const Node& call,
 
 namespace {
 
+// ---- Source-location intrinsics inside a default argument ----------
+//
+// `__builtin_LINE/FILE/FUNCTION` fold to the location of the call that
+// spells them. A default argument, though, is evaluated at every CALL
+// of the enclosing function ([dcl.fct.default]/9), so folding one where
+// the default is *written* reports the declaration's location — which
+// is how `std::source_location::current()` (whose whole implementation
+// is three such defaults) reported a line inside <source_location> for
+// every caller.
+//
+// The fix has two halves, both below:
+//   * `walk` leaves these three intrinsics unfolded inside a
+//     ParamDecl's default-init slot — the surviving call is the
+//     "evaluate me at the call site" marker;
+//   * before descending into a CallExpr, `materialize_location_defaults`
+//     copies the defaults that call omitted into its own ArgList,
+//     re-stamped with the call site's location, so the copy folds
+//     against the caller.
+//
+// A materialised default can itself be a call whose *own* defaults are
+// the location-sensitive ones (`f(loc = current())` spells no intrinsic
+// — they live in `current`'s ParamDecls), which is why the predicate
+// below looks through a default's callees and why re-stamping rewrites
+// the whole copied subtree.
+bool is_source_location_intrinsic(const Node& call) {
+    if (call.kind != NodeKind::CallExpr || call.children.empty()) return false;
+    const Node* callee = call.children[0].get();
+    if (!callee || callee->kind != NodeKind::NameRef) return false;
+    return callee->text == "__builtin_LINE"
+        || callee->text == "__builtin_FILE"
+        || callee->text == "__builtin_FUNCTION";
+}
+
+const Node* param_list_of(const Node& fn_ast) {
+    for (const auto& c : fn_ast.children) {
+        if (c && c->kind == NodeKind::ParamList) return c.get();
+    }
+    return nullptr;
+}
+
+// A ParamDecl's default-init slot (`children[2]`), or null when the
+// parameter has no default.
+const Node* param_default_init(const Node& pd) {
+    if (pd.kind != NodeKind::ParamDecl || pd.children.size() < 3) return nullptr;
+    return pd.children[2].get();
+}
+
+bool default_needs_call_site(const Node& expr, int depth);
+
+// Does the callee of `call` carry a default that must be evaluated at
+// the call site? Reached through `resolved_decl`, so an unresolved call
+// answers "no" and keeps today's behaviour.
+bool callee_defaults_need_call_site(const Node& call, int depth) {
+    const Declaration* d = call.resolved_decl;
+    if (!d || !d->ast_node) return false;
+    const Node* pl = param_list_of(*d->ast_node);
+    if (!pl) return false;
+    for (const auto& c : pl->children) {
+        if (!c) continue;
+        const Node* init = param_default_init(*c);
+        if (init && default_needs_call_site(*init, depth + 1)) return true;
+    }
+    return false;
+}
+
+// `depth` bounds the look-through chain — it also breaks the cycle a
+// self-referential default (`f(int = g())` / `g(int = f())`) would form.
+bool default_needs_call_site(const Node& expr, int depth) {
+    if (depth > 4) return false;
+    if (expr.kind == NodeKind::CallExpr) {
+        if (is_source_location_intrinsic(expr)) return true;
+        if (callee_defaults_need_call_site(expr, depth)) return true;
+    }
+    for (const auto& c : expr.children) {
+        if (c && default_needs_call_site(*c, depth)) return true;
+    }
+    return false;
+}
+
+bool subtree_contains(const Node& root, const Node* target) {
+    if (&root == target) return true;
+    for (const auto& c : root.children) {
+        if (c && subtree_contains(*c, target)) return true;
+    }
+    return false;
+}
+
+// Refuse to copy a default whose names bind back into the callee's
+// own ParamList — a lambda spelled in a default argument
+// (`f(int l = []{ int k = 1; return k; }())`) resolves its inner names
+// to declarations under that ParamList, and the copy would leave them
+// pointing at the original. Such calls keep the lowerer's fill, which
+// evaluates the default inside the callee's own frame.
+bool references_own_params(const Node& expr, const Node& param_list) {
+    if (expr.kind == NodeKind::NameRef && expr.resolved_decl
+        && expr.resolved_decl->ast_node
+        && subtree_contains(param_list, expr.resolved_decl->ast_node)) {
+        return true;
+    }
+    for (const auto& c : expr.children) {
+        if (c && references_own_params(*c, param_list)) return true;
+    }
+    return false;
+}
+
+void restamp_locations(Node& n, const Node& site) {
+    n.start_loc = site.start_loc;
+    n.end_loc = site.end_loc;
+    for (auto& c : n.children) {
+        if (c) restamp_locations(*c, site);
+    }
+}
+
+// Append the omitted trailing default arguments to `call`'s own ArgList
+// when one of them is location-sensitive. Ordinary defaults are left to
+// the lowerer (which fills them from the callee's ParamDecls); copying
+// them here only happens as the positional filler in front of the
+// location-sensitive one.
+void materialize_location_defaults(Node& call) {
+    if (call.kind != NodeKind::CallExpr || call.children.size() < 2) return;
+    const Declaration* d = call.resolved_decl;
+    if (!d || !d->ast_node || !call.children[1]) return;
+    Node& args = *call.children[1];
+    if (args.kind != NodeKind::ArgList) return;
+    const Node* pl = param_list_of(*d->ast_node);
+    if (!pl) return;
+    std::vector<const Node*> params;
+    for (const auto& c : pl->children) {
+        if (c && c->kind == NodeKind::ParamDecl) params.push_back(c.get());
+    }
+    const std::size_t supplied = args.children.size();
+    if (supplied >= params.size()) return;
+    bool needs = false;
+    for (std::size_t k = supplied; k < params.size(); ++k) {
+        const Node* init = param_default_init(*params[k]);
+        // Not a defaulted tail: this call's arity is somebody else's
+        // problem (varargs, a mis-pinned overload) — stay out of it.
+        if (!init) return;
+        if (references_own_params(*init, *pl)) return;
+        if (default_needs_call_site(*init, 0)) needs = true;
+    }
+    if (!needs) return;
+    for (std::size_t k = supplied; k < params.size(); ++k) {
+        NodePtr copy = deep_copy(*param_default_init(*params[k]));
+        restamp_locations(*copy, call);
+        args.children.push_back(std::move(copy));
+    }
+}
+
 // Recursively walk `node`, folding each CallExpr child where the
 // callee names an intrinsic. Replacement happens in the parent's
 // `children` slot — so the caller does NOT receive the rewritten node,
@@ -2820,12 +2969,23 @@ namespace {
 // (the result is a literal anyway). `enclosing_fn` carries the
 // FuncDef name we're currently inside (or empty at namespace scope)
 // so `__builtin_FUNCTION()` folds to the right text.
+//
+// `fold_in_defaults` folds the source-location intrinsics at their
+// declaration site instead of deferring them to the call site. The
+// pipeline's LAST fold turns it on as a backstop, so a default that
+// never reached a resolved call site still lowers to a literal rather
+// than an unlowerable `__builtin_LINE()` call. `deferred` (optional)
+// is set when the walk actually left one unfolded — the backstop walk
+// is skipped entirely for the usual TU that spells none.
 void walk(Node& node, SymbolTable& st,
           std::string_view file_name,
           std::string_view enclosing_fn,
           const Node* enclosing_class,
           InstanceRegistry* registry,
-          Diagnostics* diagnostics) {
+          Diagnostics* diagnostics,
+          bool fold_in_defaults,
+          bool* deferred = nullptr,
+          bool in_default_arg = false) {
     // Update the enclosing-function cursor when entering a FuncDef.
     // The FuncDef's name slot is `children[1]` for free / member
     // functions; ctors/dtors put the name at children[0]. We accept
@@ -2853,6 +3013,11 @@ void walk(Node& node, SymbolTable& st,
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         Node* child = node.children[i].get();
         if (!child) continue;
+        // A ParamDecl's third slot is its default initializer; every
+        // node under it inherits the "don't fold my location yet"
+        // context.
+        const bool child_in_default =
+            in_default_arg || (node.kind == NodeKind::ParamDecl && i == 2);
         // `__make_integer_seq<Tmpl, T, N>` — rewrites the TemplateId
         // into `Tmpl<T, 0, 1, …, N-1>`. The instantiation machinery
         // then picks up `Tmpl<…>` as a normal template-id with
@@ -2910,13 +3075,24 @@ void walk(Node& node, SymbolTable& st,
             }
         }
         if (child->kind == NodeKind::CallExpr) {
+            // Pull in the callee's location-sensitive defaults BEFORE
+            // recursing, so the copies fold as part of this same walk
+            // (and, being stamped with this call site, fold to the
+            // caller's line / file / function).
+            materialize_location_defaults(*child);
             // Post-order for CallExpr: recurse into the args first
             // so nested intrinsic calls (`is_variable(at(^^Foo,
             // 0))`) fold their innermost layer before we try the
             // outer. Pre-order misses this — the outer fold runs
             // with the inner still in raw CallExpr shape and bails.
             walk(*child, st, file_name, here_fn, here_class,
-                  registry, diagnostics);
+                  registry, diagnostics, fold_in_defaults, deferred,
+                  child_in_default);
+            if (child_in_default && !fold_in_defaults
+                && is_source_location_intrinsic(*child)) {
+                if (deferred) *deferred = true;
+                continue;
+            }
             if (auto folded = try_fold_intrinsic_call(*child, st,
                                                       file_name, here_fn,
                                                       registry, diagnostics,
@@ -2926,7 +3102,8 @@ void walk(Node& node, SymbolTable& st,
             continue;
         }
         walk(*child, st, file_name, here_fn, here_class,
-              registry, diagnostics);
+              registry, diagnostics, fold_in_defaults, deferred,
+              child_in_default);
     }
 }
 
@@ -2935,8 +3112,11 @@ void walk(Node& node, SymbolTable& st,
 void fold_intrinsics(Node& root, SymbolTable& st,
                      std::string_view file_name,
                      InstanceRegistry* registry,
-                     Diagnostics* diagnostics) {
-    walk(root, st, file_name, {}, nullptr, registry, diagnostics);
+                     Diagnostics* diagnostics,
+                     bool final_pass) {
+    bool deferred = false;
+    walk(root, st, file_name, {}, nullptr, registry, diagnostics,
+         /*fold_in_defaults=*/false, &deferred);
     // Materialised template instances live off-tree in the registry;
     // their bodies need the same fold so calls like `__is_integral(T)`
     // — which bailed at the pre-instantiate pass because T was
@@ -2948,7 +3128,25 @@ void fold_intrinsics(Node& root, SymbolTable& st,
             const auto& entry = entries[i];
             if (entry->pruned || !entry->tree) continue;
             walk(*entry->tree, st, file_name, {}, nullptr, registry,
-                 diagnostics);
+                 diagnostics, /*fold_in_defaults=*/false, &deferred);
+        }
+    }
+    // Backstop, last pass only: a location-sensitive default that no
+    // resolved call site materialised (an uncalled function, a call the
+    // resolver never pinned) folds at its declaration site rather than
+    // reaching the lowerer as a bare `__builtin_LINE()` call. Runs after
+    // the deferring walk above so it can only ever see leftovers.
+    if (final_pass && deferred) {
+        walk(root, st, file_name, {}, nullptr, registry, diagnostics,
+             /*fold_in_defaults=*/true);
+        if (registry) {
+            const auto& entries = registry->entries();
+            for (std::size_t i = 0; i < entries.size(); ++i) {
+                const auto& entry = entries[i];
+                if (entry->pruned || !entry->tree) continue;
+                walk(*entry->tree, st, file_name, {}, nullptr, registry,
+                     diagnostics, /*fold_in_defaults=*/true);
+            }
         }
     }
 }

@@ -1,0 +1,22 @@
+// #398 — `std::source_location::current()` is nothing but three
+// source-location intrinsics sitting in default arguments, so the
+// call-site rule ([dcl.fct.default]/9) has to carry through two levels:
+// `current`'s defaults are evaluated at the call of `current`, which is
+// itself `trace`'s default argument, so both land on `trace`'s caller.
+// cpplet used to report a line inside <source_location> instead.
+//
+// Exit codes: 0 = every assert held; N = the N-th assert failed.
+
+#include "source_location"
+
+int trace(std::source_location l = std::source_location::current()) {
+    return (int)l.line();
+}
+
+int main() {
+    if (trace() != 17) return 1;                    // line 17
+    if (trace() != 18) return 2;                    // line 18
+    std::source_location here = std::source_location::current();
+    if ((int)here.line() != 19) return 3;           // declared on line 19
+    return 0;
+}
