@@ -1,0 +1,40 @@
+// #436 regression — the friend/free-operator fallback in
+// `resolve_binary_op_target` (bind_callsites.cpp, CB-84) matched a
+// candidate by operator name plus first-parameter class only. A free
+// *unary* `operator-` over `S<int>` therefore matched the binary use
+// `a - b`, so the binary call was dispatched to the unary body: the
+// RHS was dropped and `calc` returned 110 (= 100 + a.x) instead of 7.
+//
+// The fallback fires here because the binary op sits inside an
+// *instance* of a template function body, where the resolver pinned
+// the primary template's member `operator-` and the `fn_ast_to_ir_`
+// lookup misses. Fix: require the free candidate's parameter count to
+// be 2 for a binary operator, so the unary overload is skipped and the
+// class-scope (CB-40) recovery finds the member operator.
+
+template<class T>
+struct S {
+    T x;
+    S operator-(const S& o) const { return S{x - o.x}; }
+};
+
+// Free unary operator over the same class — a decoy for the fallback.
+S<int> operator-(const S<int>& a) { return S<int>{100 + a.x}; }
+
+template<class T>
+T calc(const S<T>& a, const S<T>& b) {
+    S<T> c = a - b;
+    return c.x;
+}
+
+int main() {
+    S<int> a{10};
+    S<int> b{3};
+    // 1 — the free unary operator still applies to a unary use.
+    S<int> n = -a;
+    if (n.x != 110) return 1;
+    // 2 — the binary use inside a template-function instance must
+    //     route to the member `operator-`, not the free unary one.
+    if (calc(a, b) != 7) return 2;
+    return 0;
+}

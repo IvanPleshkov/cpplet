@@ -409,7 +409,13 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                     if (!fn) continue;
                     if (fn->owning_class) continue;
                     if (fn->name != fn_name) continue;
-                    if (fn->params.empty()) continue;
+                    // A free operator used in a binary position takes
+                    // exactly two parameters. Without this check a free
+                    // *unary* `operator-` / `operator*` / `operator&`
+                    // over the same class matches on name + first param
+                    // alone and gets called for `a - b`, dropping the
+                    // RHS and running the wrong body (#436).
+                    if (fn->params.size() != 2) continue;
                     const Variable* p0 = fn->params.front().get();
                     if (!p0 || !p0->type) continue;
                     TypePtr pt = p0->type;
