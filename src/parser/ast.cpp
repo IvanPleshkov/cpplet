@@ -167,37 +167,30 @@ std::string_view node_kind_name(NodeKind kind) {
     return "?";
 }
 
+// #472 — the one payload copy shared by all four copy sites. See the
+// field x site census in ast.h.
+void copy_node_payload(Node& dst, const Node& src, CopyResolvedDecl rd) {
+    // Slices to the payload base on purpose: this is `NodePayload`'s
+    // implicit copy-assignment, so it covers every payload field that
+    // exists now or is added later, without a hand-maintained list.
+    // `serial` / `children` / the driver marks live in `Node` and are
+    // therefore untouchable from here by construction ([E2]-[E5]).
+    static_cast<NodePayload&>(dst) = static_cast<const NodePayload&>(src);
+    // [E1] Site 2 (`substitute.cpp`'s `walk`) re-resolves at instance
+    // scope instead; it clears the pin here and then applies its own
+    // DeclKind policy.
+    if (rd == CopyResolvedDecl::No) dst.resolved_decl = nullptr;
+}
+
 NodePtr deep_copy(const Node& node) {
     auto out = std::make_unique<Node>();
-    out->kind = node.kind;
-    out->start_loc = node.start_loc;
-    out->end_loc = node.end_loc;
-    out->keyword_id = node.keyword_id;
-    out->punct_id = node.punct_id;
-    out->text = node.text;
-    out->int_value = node.int_value;
-    out->float_value = node.float_value;
-    out->ud_suffix = node.ud_suffix;
-    out->type_modifiers = node.type_modifiers;
-    out->is_dependent = node.is_dependent;
-    out->is_pack = node.is_pack;
-    out->is_noexcept = node.is_noexcept;
-    out->is_final = node.is_final;
-    out->is_pure_virtual = node.is_pure_virtual;
-    out->is_defaulted = node.is_defaulted;
-    out->is_deleted = node.is_deleted;
-    out->deleted_reason = node.deleted_reason;
-    out->is_destructor_name = node.is_destructor_name;
-    out->is_rewritten_eq = node.is_rewritten_eq;
-    out->is_rewritten_spaceship = node.is_rewritten_spaceship;
-    out->is_default_filled_arg = node.is_default_filled_arg;
     // C++ [temp.dep.candidate] / [temp.res]: non-dependent names in a
     // template are looked up at template definition time (phase-1) and
-    // that binding is stable across instantiation. Preserve the
-    // captured Declaration* so substituted clones inherit the
-    // phase-1 binding instead of re-resolving in the (potentially
-    // different) instance scope.
-    out->resolved_decl = node.resolved_decl;
+    // that binding is stable across instantiation. `CopyResolvedDecl::
+    // Yes` preserves the captured Declaration* so substituted clones
+    // inherit the phase-1 binding instead of re-resolving in the
+    // (potentially different) instance scope.
+    copy_node_payload(*out, node, CopyResolvedDecl::Yes);
     out->children.reserve(node.children.size());
     for (const auto& c : node.children) {
         // CB-212 / null-safety: some parser-recovery and

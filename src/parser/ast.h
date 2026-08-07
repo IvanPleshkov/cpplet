@@ -715,15 +715,24 @@ private:
 // serial → composite key mismatches → no false-positive lookup).
 std::uint64_t node_next_serial();
 
-struct Node {
+// #472: every field a Node copy must carry, split out of `Node` into its
+// own base so that copying the payload is `static_cast<NodePayload&>(dst)
+// = src` — complete for every field BY CONSTRUCTION. Adding a field here
+// updates all four copy sites at once; adding one to `Node` proper
+// (below) keeps it out of every copy, also by construction.
+//
+// This exists because the payload used to be copied by four
+// hand-maintained field lists that drifted into real bugs (#473, #474;
+// parity restored by 5c74954). See `copy_node_payload` for the field x
+// site census and the named exceptions.
+//
+// Every member must stay trivially copy-assignable — that is what makes
+// the implicit copy-assignment above correct. Anything owning (a
+// container, a unique_ptr) belongs in `Node`, not here.
+struct NodePayload {
     NodeKind kind = NodeKind::Root;
     SourceLocation start_loc{};
     SourceLocation end_loc{};
-    // CB-215: per-Node identity, never reused (monotonic across process).
-    // Distinguishes the freed Node previously at this address from the
-    // new Node now at this address.
-    std::uint64_t serial = node_next_serial();
-    ChildList children;
     // Per-kind payload. Each kind uses only a subset; others are zero/empty.
     KeywordId keyword_id = KeywordId::Invalid;   // TokenKw, BuiltinType
     PunctuatorId punct_id = PunctuatorId::Invalid; // TokenPunct
@@ -744,30 +753,6 @@ struct Node {
     // meaning depends on later substitution. Future substitution pass
     // walks the AST looking for `is_dependent` nodes to rewrite.
     bool is_dependent = false;
-    // Parser-driver clean flag: set by step() when a level-local
-    // fixpoint converges with no firings in this node's subtree.
-    // Subsequent run() passes skip recursive descent into clean
-    // children. Cleared whenever the node's content is mutated.
-    // Initialized to false (a fresh node always needs at least one
-    // step() before it can be considered clean).
-    bool parse_clean = false;
-    // Owning TreeRewriter instance's epoch when parse_clean was set.
-    // Stale across instances: a clean mark from rewriter A is
-    // meaningless to rewriter B since B has a different rule set
-    // and may match where A didn't. The driver checks
-    // `parse_clean_epoch == self.epoch_` lazily during descent and
-    // invalidates the flag on mismatch. Avoids an O(N) up-front
-    // tree walk per run().
-    std::uint32_t parse_clean_epoch = 0;
-    // Skeleton-walk marker: set by walk_recursive at end of its
-    // bottom-up pass. On re-entry (e.g. a node that's been moved into
-    // a fresh wrapper container — namespace_decl_logic wrapping
-    // Block-as-NamespaceBody — gets walked again as part of the
-    // wrapper's children), we skip the recurse + compose passes
-    // (children already canon'd) but still run decl-folding, which
-    // is the only work that's actually new for the re-walk. Cleared
-    // implicitly by zero-init on construction.
-    bool skel_walked = false;
     // Variadic-template marker: set on `TemplateTypeParam` /
     // `TemplateNonTypeParam` / `ParamDecl` when the source spelled it
     // as a parameter pack (`typename... Ts` / `Args... args`). The
@@ -860,8 +845,108 @@ struct Node {
     //  * `resolve_overloads` — sets it on `CallExpr` / call-callee
     //    `NameRef` / `QualifiedName` after argument-dependent
     //    overload resolution narrows to a winner.
+    //
+    // The ONE field whose copying is site-dependent: `substitute.cpp`'s
+    // `walk()` deliberately filters it (see `CopyResolvedDecl` below).
     const Declaration* resolved_decl = nullptr;
 };
+
+struct Node : NodePayload {
+    // Everything below is deliberately NOT part of the payload — a node
+    // copy must NOT carry it. Keeping these out of `NodePayload` makes
+    // that structural rather than a rule someone has to remember.
+    // Exception IDs refer to the census above `copy_node_payload`.
+
+    // [E2] CB-215: per-Node identity, never reused (monotonic across
+    // process). Distinguishes the freed Node previously at this address
+    // from the new Node now at this address. A copy must get a FRESH
+    // serial — copying it would defeat `NodeKey`'s address-reuse guard.
+    std::uint64_t serial = node_next_serial();
+    // [E3] Each copy site owns its own recursion (that is the entire
+    // reason four of them exist); `ChildList` is move-only besides.
+    ChildList children;
+    // [E4] Parser-driver clean flag: set by step() when a level-local
+    // fixpoint converges with no firings in this node's subtree.
+    // Subsequent run() passes skip recursive descent into clean
+    // children. Cleared whenever the node's content is mutated.
+    // Initialized to false (a fresh node always needs at least one
+    // step() before it can be considered clean). Never copied: `false`
+    // is the conservative value, and copying `true` onto a fresh node
+    // would make the driver skip a subtree that must be re-examined.
+    bool parse_clean = false;
+    // [E4] Owning TreeRewriter instance's epoch when parse_clean was set.
+    // Stale across instances: a clean mark from rewriter A is
+    // meaningless to rewriter B since B has a different rule set
+    // and may match where A didn't. The driver checks
+    // `parse_clean_epoch == self.epoch_` lazily during descent and
+    // invalidates the flag on mismatch. Avoids an O(N) up-front
+    // tree walk per run().
+    std::uint32_t parse_clean_epoch = 0;
+    // [E5] Skeleton-walk marker: set by walk_recursive at end of its
+    // bottom-up pass. On re-entry (e.g. a node that's been moved into
+    // a fresh wrapper container — namespace_decl_logic wrapping
+    // Block-as-NamespaceBody — gets walked again as part of the
+    // wrapper's children), we skip the recurse + compose passes
+    // (children already canon'd) but still run decl-folding, which
+    // is the only work that's actually new for the re-walk. Cleared
+    // implicitly by zero-init on construction. Never copied, same
+    // conservative-`false` argument as [E4].
+    bool skel_walked = false;
+};
+
+// #472 — whether `copy_node_payload` carries `resolved_decl` across.
+// This is the single behavioral difference between the copy sites, and
+// it is LOAD-BEARING; it is spelled as a named argument at each call
+// site so it can never degrade back into a silent omission.
+enum class CopyResolvedDecl {
+    Yes,  // sites 1/3/4: phase-1 bindings are stable across instantiation
+    No,   // site 2 (`walk`): re-resolve at instance scope — see [E1]
+};
+
+// #472 — THE Node payload copy. The four copy sites (below) each keep
+// their own recursion/substitution logic and share this for the scalar
+// payload, so a new `Node` field can no longer be dropped by three of
+// them. Does not touch `dst.children`, `dst.serial`, or the driver
+// marks: those live in `Node`, not `NodePayload`, so they are excluded
+// structurally.
+//
+// Copy sites, and the census of all 28 `Node` fields x 4 sites
+// (verified 2026-08-08; the full write-up with evidence is in
+// autofix/task-472-progress.md):
+//
+//   1. `deep_copy`                    parser/ast.cpp
+//   2. `walk` inline copy             semantics/substitute.cpp
+//   3. `clone_with_namesubst`         semantics/substitute.cpp
+//   4. `deep_copy_with_substitution`  semantics/expand_template_for.cpp
+//
+// PAYLOAD (23) — copied identically by all four sites, i.e. every
+// member of `NodePayload`: kind, start_loc, end_loc, keyword_id,
+// punct_id, text, int_value, float_value, ud_suffix, type_modifiers,
+// is_dependent, is_pack, is_defaulted, is_noexcept, is_final,
+// is_pure_virtual, is_deleted, deleted_reason, is_destructor_name,
+// is_rewritten_eq, is_rewritten_spaceship, is_default_filled_arg,
+// resolved_decl [E1].
+//
+// NAMED EXCEPTIONS — intentional, evidenced, do NOT unify:
+//   [E1] `resolved_decl`: site 2 filters by `DeclKind` (+ the CB-75
+//        primary-class-scope guard) so instance bodies re-resolve
+//        instead of pointing back at the template's own ParamDecls;
+//        sites 1/3/4 copy it raw. Passed as `CopyResolvedDecl::No`
+//        plus site 2's own policy block. Evidence: the comment at
+//        substitute.cpp's `walk`, and CLAUDE.md's note that
+//        `substitute()` fires only on NameRefs pre-marked
+//        `is_dependent`.
+//   [E2] `serial`, [E3] `children`, [E4] `parse_clean` /
+//        `parse_clean_epoch`, [E5] `skel_walked`: skipped by all four
+//        sites — see the comments on those members in `Node`.
+//   [E6] the PackExpansion shell in substitute.cpp is NOT a copy site.
+//        It synthesizes a fresh wrapper; `pack_expansion.cpp` builds
+//        these nodes with kind + locs + children only, which is
+//        exactly what the shell sets. Left hand-written on purpose —
+//        routing it through here would start copying `is_dependent`
+//        et al. onto the wrapper, a behavior change.
+void copy_node_payload(Node& dst, const Node& src,
+                       CopyResolvedDecl rd = CopyResolvedDecl::Yes);
 
 // CB-215: composite key for `unordered_map<const Node*, T>` patterns.
 // Use NodeKey/NodeKeyHash for any pointer-keyed Node container whose

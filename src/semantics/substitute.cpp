@@ -178,29 +178,11 @@ NodePtr clone_with_namesubst(const Node& subtree,
         return deep_copy(replacement);
     }
     auto out = std::make_unique<Node>();
-    out->kind = subtree.kind;
-    out->start_loc = subtree.start_loc;
-    out->end_loc = subtree.end_loc;
-    out->keyword_id = subtree.keyword_id;
-    out->punct_id = subtree.punct_id;
-    out->text = subtree.text;
-    out->int_value = subtree.int_value;
-    out->float_value = subtree.float_value;
-    out->ud_suffix = subtree.ud_suffix;
-    out->type_modifiers = subtree.type_modifiers;
-    out->is_dependent = subtree.is_dependent;
-    out->is_pack = subtree.is_pack;
-    out->is_defaulted = subtree.is_defaulted;
-    out->is_noexcept = subtree.is_noexcept;
-    out->is_final = subtree.is_final;
-    out->is_pure_virtual = subtree.is_pure_virtual;
-    out->is_deleted = subtree.is_deleted;
-    out->deleted_reason = subtree.deleted_reason;
-    out->is_destructor_name = subtree.is_destructor_name;
-    out->is_rewritten_eq = subtree.is_rewritten_eq;
-    out->is_rewritten_spaceship = subtree.is_rewritten_spaceship;
-    out->is_default_filled_arg = subtree.is_default_filled_arg;
-    out->resolved_decl = subtree.resolved_decl;
+    // #472 site 3. Phase-1 bindings stay pinned here (unlike `walk`'s
+    // [E1] filter): this clone runs BEFORE the regular substitute walk,
+    // on a body that has not changed scope, so there is nothing to
+    // re-resolve against.
+    copy_node_payload(*out, subtree, CopyResolvedDecl::Yes);
     out->children.reserve(subtree.children.size());
     for (const auto& c : subtree.children) {
         if (!c) {
@@ -358,38 +340,21 @@ NodePtr walk(const Node& subtree,
     }
 
     auto out = std::make_unique<Node>();
-    out->kind = subtree.kind;
-    out->start_loc = subtree.start_loc;
-    out->end_loc = subtree.end_loc;
-    out->keyword_id = subtree.keyword_id;
-    out->punct_id = subtree.punct_id;
-    out->text = subtree.text;
-    out->int_value = subtree.int_value;
-    out->float_value = subtree.float_value;
-    // BuiltinType modifiers (`unsigned`, `long`, `short`, …) must
-    // survive substitution — losing them silently downgrades
-    // `unsigned char` to plain `char` (signed) in any cast or type
-    // slot inside a template body, breaking `char_traits<char>::lt`'s
-    // `(unsigned char)c1 < (unsigned char)c2` and similar standard
-    // unsigned-byte idioms inside instances.
-    out->type_modifiers = subtree.type_modifiers;
-    out->is_dependent = subtree.is_dependent;
-    out->is_pack = subtree.is_pack;
-    out->ud_suffix = subtree.ud_suffix;
-    // Declaration markers must survive substitution: dropping them
-    // makes a `= delete` member callable in instances, disables
-    // noexcept terminate semantics, and hides `= default` operators
-    // from derive_comparison_ops (issue #343).
-    out->is_noexcept = subtree.is_noexcept;
-    out->is_final = subtree.is_final;
-    out->is_pure_virtual = subtree.is_pure_virtual;
-    out->is_defaulted = subtree.is_defaulted;
-    out->is_deleted = subtree.is_deleted;
-    out->deleted_reason = subtree.deleted_reason;
-    out->is_destructor_name = subtree.is_destructor_name;
-    out->is_rewritten_eq = subtree.is_rewritten_eq;
-    out->is_rewritten_spaceship = subtree.is_rewritten_spaceship;
-    out->is_default_filled_arg = subtree.is_default_filled_arg;
+    // #472 site 2. The whole scalar payload travels through
+    // substitution — notably:
+    //  * BuiltinType modifiers (`unsigned`, `long`, `short`, …), since
+    //    losing them silently downgrades `unsigned char` to plain
+    //    `char` (signed) in any cast or type slot inside a template
+    //    body, breaking `char_traits<char>::lt`'s `(unsigned char)c1 <
+    //    (unsigned char)c2` and similar standard unsigned-byte idioms
+    //    inside instances;
+    //  * the declaration markers, since dropping them makes a
+    //    `= delete` member callable in instances, disables noexcept
+    //    terminate semantics, and hides `= default` operators from
+    //    derive_comparison_ops (issues #343, #473).
+    // `resolved_decl` is the ONE exception ([E1]) — cleared here, then
+    // selectively re-pinned by the policy block just below.
+    copy_node_payload(*out, subtree, CopyResolvedDecl::No);
     // Phase-1 binding for stable lookups — propagate `resolved_decl`
     // when the original binding is to a Type / Namespace / Concept /
     // TypeAlias / Enumerator declaration. Variables, functions, and

@@ -59,29 +59,11 @@ NodePtr deep_copy_with_substitution(const Node& subtree,
         return deep_copy(replacement);
     }
     auto out = std::make_unique<Node>();
-    out->kind = subtree.kind;
-    out->start_loc = subtree.start_loc;
-    out->end_loc = subtree.end_loc;
-    out->keyword_id = subtree.keyword_id;
-    out->punct_id = subtree.punct_id;
-    out->text = subtree.text;
-    out->int_value = subtree.int_value;
-    out->float_value = subtree.float_value;
-    out->ud_suffix = subtree.ud_suffix;
-    out->type_modifiers = subtree.type_modifiers;
-    out->is_dependent = subtree.is_dependent;
-    out->is_pack = subtree.is_pack;
-    out->is_defaulted = subtree.is_defaulted;
-    out->is_noexcept = subtree.is_noexcept;
-    out->is_final = subtree.is_final;
-    out->is_pure_virtual = subtree.is_pure_virtual;
-    out->is_deleted = subtree.is_deleted;
-    out->deleted_reason = subtree.deleted_reason;
-    out->is_destructor_name = subtree.is_destructor_name;
-    out->is_rewritten_eq = subtree.is_rewritten_eq;
-    out->is_rewritten_spaceship = subtree.is_rewritten_spaceship;
-    out->is_default_filled_arg = subtree.is_default_filled_arg;
-    out->resolved_decl = subtree.resolved_decl;
+    // #472 site 4 — the near-identical twin of substitute.cpp's
+    // `clone_with_namesubst` (they differ only in the shadowing logic
+    // below). Same [E1] reasoning: the body has not changed scope, so
+    // phase-1 bindings stay pinned.
+    copy_node_payload(*out, subtree, CopyResolvedDecl::Yes);
     out->children.reserve(subtree.children.size());
     // A declaration among the children shadows the loop variable for
     // every *later* sibling (its own initialiser still sees the outer
