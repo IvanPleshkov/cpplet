@@ -34,6 +34,27 @@ bool Lowerer::type_spec_has_reference(const Node& t) {
     return false;
 }
 
+// Width of the IR integer type for a compile-time constant of
+// `value`. [lex.icon]/2 gives an integer literal the first type in
+// its candidate list that can represent the value, and an
+// enumerator without a fixed underlying type follows the same rule;
+// cpplet only models 32- and 64-bit integers, so the question
+// reduces to "does the value still fit in 32 bits?".
+//
+// Getting it wrong is not cosmetic: the IR type is what the
+// interpreter's `narrow_int` narrows every arithmetic result to, so
+// a 3-billion constant typed int32 wraps to a negative number the
+// moment it takes part in arithmetic (`1 + 3000000000` came back as
+// -1294967295 — issue #442).
+static std::uint8_t const_int_bits(std::int64_t value, bool is_unsigned) {
+    if (is_unsigned) {
+        return (static_cast<std::uint64_t>(value)
+                 <= std::uint64_t{0xFFFFFFFF}) ? 32 : 64;
+    }
+    return (value >= -std::int64_t{2147483648}
+             && value <= std::int64_t{2147483647}) ? 32 : 64;
+}
+
 IrNodePtr Lowerer::lower_expr(const Node& n) {
     switch (n.kind) {
         case NodeKind::IntegerLit: {
@@ -49,6 +70,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             std::uint8_t bits = 32;
             if (n.type_modifiers & kTypeModLongLong) bits = 64;
             else if (n.type_modifiers & kTypeModLong) bits = 64;
+            // A value the suffix-implied 32-bit type can't hold
+            // takes the next candidate type instead of truncating.
+            if (bits == 32) bits = const_int_bits(n.int_value, is_unsigned);
             out->type = module_->types.int_t(bits, !is_unsigned);
             return out;
         }
@@ -1271,10 +1295,16 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
                 case PunctuatorId::Minus:        return *lhs - *rhs;
                 case PunctuatorId::Star:         return *lhs * *rhs;
                 case PunctuatorId::Slash:
+                    // `INT64_MIN / -1` overflows — on the host that's
+                    // a SIGFPE, not a wrapped value. Refuse to fold
+                    // (the caller falls back to runtime emission)
+                    // rather than execute the division.
                     if (*rhs == 0) return std::nullopt;
+                    if (*lhs == INT64_MIN && *rhs == -1) return std::nullopt;
                     return *lhs / *rhs;
                 case PunctuatorId::Percent:
                     if (*rhs == 0) return std::nullopt;
+                    if (*lhs == INT64_MIN && *rhs == -1) return std::nullopt;
                     return *lhs % *rhs;
                 case PunctuatorId::Less:
                     return (*lhs <  *rhs) ? 1 : 0;
@@ -1291,8 +1321,18 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
                 case PunctuatorId::Amp:          return *lhs & *rhs;
                 case PunctuatorId::Pipe:         return *lhs | *rhs;
                 case PunctuatorId::Caret:        return *lhs ^ *rhs;
-                case PunctuatorId::LeftShift:    return *lhs << *rhs;
-                case PunctuatorId::RightShift:   return *lhs >> *rhs;
+                // A shift count outside [0, 64) is UB in the host
+                // too, so it can't be evaluated here — don't fold.
+                // The left shift itself goes through `uint64_t` so a
+                // value shifted into (or past) the sign bit wraps
+                // instead of being host-UB.
+                case PunctuatorId::LeftShift:
+                    if (*rhs < 0 || *rhs >= 64) return std::nullopt;
+                    return static_cast<std::int64_t>(
+                        static_cast<std::uint64_t>(*lhs) << *rhs);
+                case PunctuatorId::RightShift:
+                    if (*rhs < 0 || *rhs >= 64) return std::nullopt;
+                    return *lhs >> *rhs;
                 default: return std::nullopt;
             }
         }
@@ -1597,7 +1637,8 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
             // value at registration time.
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = d->enumerator_value;
-            out->type = module_->types.int_t(32, true);
+            out->type = module_->types.int_t(
+                const_int_bits(d->enumerator_value, false), true);
             return out;
         }
         if (d->kind == DeclKind::Variable) {
@@ -1851,7 +1892,8 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     if (d->kind == DeclKind::Enumerator) {
         auto out = make_node(IrKind::IntConst, n);
         out->int_value = d->enumerator_value;
-        out->type = module_->types.int_t(32, true);
+        out->type = module_->types.int_t(
+            const_int_bits(d->enumerator_value, false), true);
         return out;
     }
     // Constexpr / const variable with a simple literal

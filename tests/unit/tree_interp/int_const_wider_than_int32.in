@@ -1,0 +1,43 @@
+// #442 regression — a compile-time integer constant that doesn't
+// fit in 32 bits was still given an `Int 32 signed` IR type.
+//
+// The IR type is what the interpreter's `narrow_int` narrows every
+// arithmetic result to, so a 3-billion literal typed int32 wrapped
+// to a negative number as soon as it took part in arithmetic:
+// `3000000000 + 1` came back as -1294967295 even when assigned to
+// a `long long`. Enumerator constants had the same hard-coded
+// int32 type, so `big + 1` truncated for any enumerator past
+// INT_MAX.
+//
+// Fix: `const_int_bits` in lower_expr.cpp picks 32 or 64 bits from
+// the value ([lex.icon]/2 — a literal takes the first candidate
+// type that can represent it) for both the IntegerLit branch and
+// the two enumerator-constant branches. Literals that DO fit keep
+// their suffix-implied type, so `16u << 28` still wraps to 0.
+
+enum E : long long { big = 5000000000 };
+
+int main() {
+    // 1 — unsuffixed literal past INT_MAX widens instead of wrapping.
+    long long a = 3000000000 + 1;
+    if (a != 3000000001LL) return 1;
+
+    // 2 — same for a product that stays in the wide type.
+    long long b = 3000000000 * 2;
+    if (b != 6000000000LL) return 2;
+
+    // 3 — enumerator constant past INT_MAX.
+    long long c = big + 1;
+    if (c != 5000000001LL) return 3;
+
+    // 4 — a value that fits keeps its suffix type: `unsigned int`
+    // arithmetic still wraps at 32 bits.
+    unsigned int u = 16u << 28;
+    if (u != 0u) return 4;
+
+    // 5 — and a plain `int` literal still wraps at 32 bits.
+    int s = 1 << 31;
+    if (s != -2147483647 - 1) return 5;
+
+    return 0;
+}
