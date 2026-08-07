@@ -1,0 +1,26 @@
+// Abbreviated function templates: an `auto` parameter nested under
+// pointer / reference / cv wrappers (`auto*`, `auto&`, `auto&&`,
+// `const auto`, `const auto&`) becomes an invented template parameter
+// just like a bare `auto` does.
+
+int deref(auto* p) { return *p; }
+int bump(auto& r) { r = r + 1; return r; }
+int fwd(auto&& v) { return v; }
+int byval(const auto c) { return c; }
+int sum(const auto& a, const auto& b) { return a + b; }
+
+struct S {
+    int scale(const auto& v) { return v * 2; }
+};
+
+int main() {
+    int x = 7;
+    int a = deref(&x);   // 7
+    int b = bump(x);     // x becomes 8, returns 8
+    int c = fwd(3);      // 3
+    int d = byval(2);    // 2
+    int e = sum(1, 2);   // 3
+    S s;
+    int f = s.scale(4);  // 8
+    return a + b + c + d + e + f;   // 31
+}

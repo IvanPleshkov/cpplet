@@ -22,6 +22,24 @@ bool is_auto_param_type(const Node& n) {
     return is_auto_builtin(n) || is_constrained_auto(n);
 }
 
+// `auto` in a parameter type may sit under any stack of pointer /
+// reference / cv wrappers (`const auto&`, `auto*`, `auto&&`,
+// `const auto* const&`, …). Walk down to the slot holding the `auto`
+// (or `Concept auto`) node so the wrappers survive the rewrite and
+// only the core gets replaced by the invented parameter name.
+// Returns null when the parameter's type is not auto-based.
+NodePtr* find_auto_slot(NodePtr& slot) {
+    if (!slot) return nullptr;
+    if (is_auto_param_type(*slot)) return &slot;
+    const bool is_wrapper = slot->kind == NodeKind::PointerType
+        || slot->kind == NodeKind::ReferenceType
+        || slot->kind == NodeKind::QualifiedType;
+    if (is_wrapper && !slot->children.empty()) {
+        return find_auto_slot(slot->children[0]);
+    }
+    return nullptr;
+}
+
 // Per-TU pool of synth names. Strings are interned in the
 // SymbolTable so the returned `string_view`s stay valid for the
 // SymbolTable's lifetime (well past the AST walk).
@@ -137,8 +155,9 @@ AbbrevHarvest harvest_auto_params(Node& fn, SynthNamePool& pool) {
         Node& pd = *pd_ptr;
         if (pd.kind != NodeKind::ParamDecl) continue;
         if (pd.children.empty()) continue;
-        Node& type_slot = *pd.children[0];
-        if (!is_auto_param_type(type_slot)) continue;
+        NodePtr* auto_slot = find_auto_slot(pd.children[0]);
+        if (!auto_slot) continue;
+        Node& type_slot = **auto_slot;
 
         std::string_view synth = pool.alloc();
         if (is_constrained_auto(type_slot)) {
@@ -153,7 +172,10 @@ AbbrevHarvest harvest_auto_params(Node& fn, SynthNamePool& pool) {
             }
         }
         out.new_type_params.push_back(make_type_param(synth, type_slot));
-        pd.children[0] = make_name_ref(synth, type_slot);
+        // Build the replacement before the assignment: it reads
+        // locations out of the node the assignment destroys.
+        NodePtr replacement = make_name_ref(synth, type_slot);
+        *auto_slot = std::move(replacement);
     }
     return out;
 }
