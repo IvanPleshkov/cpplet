@@ -1,0 +1,27 @@
+// #227 / #318 — in an unambiguous expression context (right after
+// `return`), `a < b > c` is a relational chain, not a template-id.
+// `template-id-typed` used to commit to `TemplateId(a, <b>)` on the
+// strength of the trailing NameRef / `*` alone, which [temp.names]/3
+// does not license: the template-id reading needs `a` to name a
+// template, and this phase has no lookup.
+//
+// Exit codes cross-checked against g++ -std=c++17: every helper below
+// returns the same value there, and the program exits 0.
+
+int chain(int a, int b, int c) { return a < b > c; }
+
+int deref_chain(int a, int b, int* c) { return a < b > *c; }
+
+int main() {
+    // 1 — (5 < 2) > 0  ==  0 > 0  ==  0
+    if (chain(5, 2, 0) != 0) return 1;
+    // 2 — (1 < 7) > 0  ==  1 > 0  ==  1
+    if (chain(1, 7, 0) != 1) return 2;
+    // 3 — (1 < 7) > 5  ==  1 > 5  ==  0
+    if (chain(1, 7, 5) != 0) return 3;
+    int zero = 0;
+    // 4 — the `> *c` form: the `*` is a dereference of the right
+    // operand, not a pointer-declarator suffix on a template-id.
+    if (deref_chain(1, 7, &zero) != 1) return 4;
+    return 0;
+}

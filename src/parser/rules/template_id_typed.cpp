@@ -9,6 +9,32 @@ using namespace rules;
 
 namespace {
 
+// #227 / #318 — leading contexts in which a DECLARATOR cannot appear.
+// Two of the trailing signals below (a NameRef after the closing `>`,
+// and a `*` / `&` after it) are read as "we're looking at a declarator,
+// so the `<` opened a template-arg list". That inference is only
+// available where the grammar admits a declaration at all. Right after
+// `return` / `case` / `co_return` / `co_yield` it does not: the slot is
+// an expression, and `a < b > c` / `a < b > *c` are ordinary relational
+// chains. [temp.names]/3 makes the template-id reading conditional on
+// the name denoting a template, which this phase cannot know — so in a
+// pure-expression context the honest move is to decline and let
+// binary-op fold the comparison.
+//
+// Deliberately narrow: only the keyword contexts where the standard
+// leaves no declaration reading. Every other trailing signal
+// (`::`, `;`, `,`, `)`, `==`, `!=`, `<=`, `>=`, `&&`, `||`,
+// OperatorName) is unaffected — none of those can continue a
+// comparison, so they stay unambiguous even here.
+bool expr_only_leading_context(const Node& p, std::size_t i) {
+    if (i == 0) return false;
+    const Node* before = peek(p, i, -1);
+    return is_kw(before, KeywordId::Return)
+        || is_kw(before, KeywordId::Case)
+        || is_kw(before, KeywordId::CoReturn)
+        || is_kw(before, KeywordId::CoYield);
+}
+
 // `[NameRef|QualifiedName, <, args, >]` → TemplateId. The
 // unambiguous half of the `<` ambiguity: we fire when the surrounding
 // shape leaves no room for a comparison-chain interpretation.
@@ -152,6 +178,9 @@ public:
         // Look at what follows `>`. NameRef / `::` / declarator-
         // terminators / `*` / `&` mean type position.
         bool unambig_trailing = false;
+        // See `expr_only_leading_context` — vetoes the two
+        // declarator-shaped trailing signals only (#227).
+        const bool expr_only = expr_only_leading_context(p, i);
         const Node* after = peek(p, gt_idx, 1);
         // Being the final alive child of a `ParenGroup` /
         // `ParenExpr` is itself an unambiguous trailing context
@@ -166,8 +195,9 @@ public:
             unambig_trailing = true;
         }
         if (after) {
-            if (after->kind == NodeKind::NameRef
-                || after->kind == NodeKind::QualifiedName
+            if ((!expr_only
+                  && (after->kind == NodeKind::NameRef
+                       || after->kind == NodeKind::QualifiedName))
                 // `template<class T> X<T> operator+(...)` — the trailing
                 // OperatorName slot is unambiguously a function-name in
                 // declarator position; the `<` opens a template-arg list,
@@ -203,8 +233,6 @@ public:
                     case PunctuatorId::Assign:
                     case PunctuatorId::Comma:
                     case PunctuatorId::RightParen:
-                    case PunctuatorId::Star:
-                    case PunctuatorId::Amp:
                     // Logical conjunction / disjunction between
                     // concept-ids in a constraint expression
                     // (`P<T> && Q<T>`). A comparison-chain
@@ -224,6 +252,16 @@ public:
                     case PunctuatorId::LessEqual:
                     case PunctuatorId::GreaterEqual:
                         unambig_trailing = true;
+                        break;
+                    // Pointer / reference declarator suffix
+                    // (`Tmpl<T>* p`, `Tmpl<T>& r`) — but `*` and `&`
+                    // are equally happy as unary deref / address-of at
+                    // the head of the right operand of a `>`, which is
+                    // exactly #227's `a < b > *c`. Same veto as the
+                    // trailing-NameRef case above.
+                    case PunctuatorId::Star:
+                    case PunctuatorId::Amp:
+                        if (!expr_only) unambig_trailing = true;
                         break;
                     default:
                         break;
