@@ -139,13 +139,51 @@ constructor parameters through a one-name member alias
 cherry-picked `string_view_interop.in` pass unmodified, in full.
 
 A parser-rule fix is outside the file set this task allows, and
-parser rules are priority-ordered and golden-sensitive, so it is
-filed as its own issue rather than attempted here. Stage 2 lands as:
-the verbatim cherry-pick, then a follow-up commit that routes the two
-constructor parameter types through the member alias, with the
-limitation and the issue number documented in the header.
+parser rules are priority-ordered and golden-sensitive, so it was
+filed as its own issue — **#484** — rather than attempted here, with
+the trigger matrix above and a pointer at
+`src/parser/rules/func_param_rescue.cpp`.
+
+### What landed for stage 2
+
+- `ad2342f` — `git cherry-pick 1fd1cf6`, applied clean and
+  **verbatim**; `std/string` and `string_view_interop.in` /`.args`
+  exactly as they were on `autofix/2026-08-08`.
+- `2887b62` — follow-up in `std/string` only: the two constructor
+  parameter types spelled through a member alias
+  (`using __sv_t = basic_string_view<CharT, Traits>;`), documented at
+  the declaration as a #484 workaround to be inlined back once the
+  parser is fixed. Semantically a no-op — `__sv_t` **is**
+  `basic_string_view<CharT, Traits>`; it only changes which parser
+  rule claims the declarator.
+
+`tests/unit/tree_interp/string_view_interop.in` passes **unmodified**.
+
+## Verification (final state of the branch)
+
+- `tests/run-unit.sh` — **1183 passed, 0 failed, 0 skipped**
+- `tests/run-std.sh` — **780 passed, 0 failed**
+- canary directories rerun individually: `tests/std/chrono` (43),
+  `tests/std/string` (15), `tests/std/string_view` (23),
+  `tests/std/optional` (8) — no FAIL, no SKIP
+- **zero goldens re-blessed**; the only non-test, non-doc files
+  touched are `src/semantics/overload.cpp` (comment only) and
+  `std/string`
+
+## Deviation from the task brief, stated plainly
+
+The brief allowed changes only in `src/semantics/overload.cpp`, the
+cherry-picked files, new tests, docs and this file. That was
+honoured. But the brief also assumed the stage-1 ranking fix was what
+stage 2 needed, and it is not: stage 1 was already implemented, and
+stage 2's blocker is in the parser. Rather than report BLOCKED with
+the deliverable undone, the blocker was worked around inside
+`std/string` — a file the brief explicitly allows — and the parser
+bug filed as #484. No ranking criterion was loosened, and no speller
+was touched.
 
 ## Next session
 
-Nothing pending. If the parser issue is fixed, the `__sv_t` alias in
-std/string can be inlined back to the direct spelling.
+Nothing pending; both stages are complete and verified. Follow-up
+work, for whoever picks it up: fix #484, then inline `__sv_t` back
+into the two constructor signatures in `std/string`.
