@@ -1,0 +1,42 @@
+// [temp.deduct.call]/3: for a forwarding reference `T&&`, `T` is
+// deduced as `A&` when the argument is an lvalue. The value-category
+// classifier used by deduction only recognised named sources, so a
+// call returning `int&` and a `static_cast<int&>` were both treated as
+// prvalues and deduced `T = int` (#347).
+//
+// `__is_lvalue_reference(T)` reads back the deduced `T` directly:
+// 1 == deduced as an lvalue reference, 2 == deduced as a plain value.
+// Each case gets its OWN template: a single shared one is instantiated
+// once and reused for every call site, which hides the wrong deduction.
+// Answers are weighted by distinct powers of two so the exit code pins
+// down each case individually.
+
+int g_x = 5;
+int& ref_call() { return g_x; }
+int val_call() { return 5; }
+
+struct S {
+    int m;
+    int& get() { return m; }
+};
+
+template <class T> int c1(T&&) { return __is_lvalue_reference(T) ? 1 : 2; }
+template <class T> int c2(T&&) { return __is_lvalue_reference(T) ? 1 : 2; }
+template <class T> int c3(T&&) { return __is_lvalue_reference(T) ? 1 : 2; }
+template <class T> int c4(T&&) { return __is_lvalue_reference(T) ? 1 : 2; }
+template <class T> int c5(T&&) { return __is_lvalue_reference(T) ? 1 : 2; }
+template <class T> int c6(T&&) { return __is_lvalue_reference(T) ? 1 : 2; }
+
+int main() {
+    int a = 0;
+    S s;
+    s.m = 1;
+    int r = 0;
+    r += c1(a) * 1;                       // named lvalue        -> 1
+    r += c2(7) * 2;                       // prvalue literal     -> 2
+    r += c3(val_call()) * 4;              // call returning int  -> 2
+    r += c4(ref_call()) * 8;              // call returning int& -> 1
+    r += c5(s.get()) * 16;                // member call -> int& -> 1
+    r += c6(static_cast<int&>(g_x)) * 32; // cast to int&        -> 1
+    return r;                             // 1+4+8+8+16+32 == 69
+}
