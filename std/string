@@ -390,12 +390,27 @@ public:
     // construction, so the string_view case is spelled concretely
     // here. Types that merely convert to `string_view` are not
     // modelled — construct through `string_view` explicitly.
-    constexpr explicit basic_string(basic_string_view<CharT, Traits> sv,
+    //
+    // The next two spell the parameter type through `__sv_t` rather
+    // than as `basic_string_view<CharT, Traits>` directly, and that
+    // is a PARSER WORKAROUND, not a design choice: a CONSTRUCTOR
+    // parameter typed as a template-id whose first and last template
+    // arguments are both bare identifiers never folds into a
+    // ParamList (#484) — `basic_string_view < CharT , Traits > sv`
+    // is read as a chain of comparisons and no CtorDef is formed, so
+    // `std::string s(view);` silently falls through to the copy
+    // constructor. The member functions below take the same
+    // parameter type written out in full and parse correctly; a
+    // function declarator has a return-type slot to anchor the
+    // param-list rule and a constructor does not. Inline `__sv_t`
+    // back into both signatures once #484 is fixed.
+    using __sv_t = basic_string_view<CharT, Traits>;
+    constexpr explicit basic_string(__sv_t sv,
                                     const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         _init_copy(sv.data(), sv.size());
     }
-    constexpr explicit basic_string(basic_string_view<CharT, Traits> sv,
+    constexpr explicit basic_string(__sv_t sv,
                                     size_type pos, size_type n,
                                     const Allocator& a = Allocator())
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
