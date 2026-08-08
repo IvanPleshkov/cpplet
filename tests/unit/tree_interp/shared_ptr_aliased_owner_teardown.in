@@ -1,0 +1,101 @@
+// Issue #329 — an aliased `std::shared_ptr` (from the aliasing ctor
+// or a `*_pointer_cast`) used to skip the object/ctrl teardown
+// entirely, so whenever the aliased copy was the LAST owner both the
+// managed object and its control block leaked and ~T never ran.
+//
+// The control block now carries a type-erased `__sp_deleter` pinned
+// at the point the raw pointer was adopted, so whichever owner drops
+// last tears the original allocation down — exactly once — even
+// though it only knows a subobject pointer (or a different static
+// type) itself.
+//
+// Assert-chain: exit code names the failing check, 0 = all good.
+
+#include <memory>
+
+int obj_dtors = 0;
+
+struct Owner {
+    int data;
+    int extra;
+    Owner() : data(0), extra(0) {}
+    ~Owner() { ++obj_dtors; }
+};
+
+struct Boxed {
+    int v;
+    Boxed() : v(0) {}
+    Boxed(int x) : v(x) {}
+    ~Boxed() { ++obj_dtors; }
+};
+
+// 1. static_pointer_cast result outlives the shared_ptr it was cast
+//    from — the cast result is a full owner, not a borrowing view.
+int cast_result_is_last_owner() {
+    obj_dtors = 0;
+    {
+        std::shared_ptr<Boxed> late;
+        {
+            std::shared_ptr<Boxed> early(new Boxed(5));
+            late = std::static_pointer_cast<Boxed>(early);
+            if (early.use_count() != 2) return 1;
+        }
+        if (late.use_count() != 1) return 2;
+        if (late->v != 5) return 3;
+        if (obj_dtors != 0) return 4;   // still one owner alive
+    }
+    if (obj_dtors != 1) return 5;       // destroyed exactly once
+    return 0;
+}
+
+// 2. Aliasing ctor pointing at a subobject: the aliased shared_ptr
+//    knows only `int*`, but the ctrl block knows the whole Owner.
+int subobject_alias_is_last_owner() {
+    obj_dtors = 0;
+    {
+        std::shared_ptr<int> field;
+        {
+            std::shared_ptr<Owner> whole(new Owner);
+            whole->data = 42;
+            int* pd = &whole->data;
+            std::shared_ptr<int> tmp(whole, pd);
+            field = tmp;
+            if (whole.use_count() != 3) return 10;
+        }
+        if (field.use_count() != 1) return 11;
+        if (*field != 42) return 12;    // Owner is still alive
+        if (obj_dtors != 0) return 13;
+    }
+    if (obj_dtors != 1) return 14;      // ~Owner ran through the ctrl block
+    return 0;
+}
+
+// 3. The combined (make_shared) allocation still destroys exactly
+//    once, and a weak_ptr that outlives the last shared_ptr frees the
+//    block through the same deleter rather than a T-guessing cast.
+int make_shared_with_outliving_weak() {
+    obj_dtors = 0;
+    {
+        std::weak_ptr<Boxed> obs;
+        {
+            std::shared_ptr<Boxed> s = std::make_shared<Boxed>(7);
+            obs = s;
+            if (s->v != 7) return 20;
+            if (obs.expired()) return 21;
+            if (obs.use_count() != 1) return 22;
+        }
+        if (!obs.expired()) return 23;
+    }
+    if (obj_dtors != 1) return 24;
+    return 0;
+}
+
+int main() {
+    int r = cast_result_is_last_owner();
+    if (r != 0) return r;
+    r = subobject_alias_is_last_owner();
+    if (r != 0) return r;
+    r = make_shared_with_outliving_weak();
+    if (r != 0) return r;
+    return 0;
+}

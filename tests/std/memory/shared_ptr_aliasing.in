@@ -1,8 +1,9 @@
 // `std::shared_ptr` aliasing ctor + Y* converting ctor +
 // `static_pointer_cast` / `const_pointer_cast` /
-// `reinterpret_pointer_cast`. cpplet's aliased shared_ptr requires
-// the original (non-aliased) owner to outlive the aliased copies —
-// the ctrl block doesn't carry polymorphic deletion info.
+// `reinterpret_pointer_cast`. The aliased shared_ptr is a full
+// owner: the ctrl block carries a type-erased deleter, so it may
+// outlive the original (#329, covered by
+// tests/unit/tree_interp/shared_ptr_aliased_owner_teardown.in).
 
 #include <memory>
 
@@ -47,6 +48,5 @@ int main() {
     if (spi3.use_count() != 2) return 10;
     if (*spi4 != 7) return 11;
 
-    // Original outlives aliased — no leak
     return 0;
 }

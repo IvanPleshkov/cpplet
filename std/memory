@@ -695,34 +695,87 @@ public:
     const char* what() const noexcept override { return "bad_weak_ptr"; }
 };
 
+// Type-erased teardown hook stored in the control block (#329).
+// The type that owns the allocation is only known where the raw
+// pointer is adopted (`shared_ptr(T*)`, `make_shared`, ...); every
+// later releaser — including an aliased one, which points at a
+// subobject and has no idea what the whole object is — reaches the
+// right `delete` through this vtable instead of guessing from its
+// own `T`.
+struct __sp_deleter {
+    // strong -> 0: destroy the managed object.
+    virtual void __destroy_object(void* obj) = 0;
+    // weak -> 0: free the control allocation itself.
+    virtual void __free_ctrl(void* ctrl) = 0;
+    virtual ~__sp_deleter() {}
+};
+
 // Non-templated control block for the V1 shared_ptr. Holds the
-// strong + weak reference counts and (later) a destroyer hook for
-// the managed object. cpplet's V1 shared_ptr supports only the
-// default `delete` deleter, so the destroyer is implicit: when
-// `strong` hits zero, shared_ptr's dtor calls `delete ptr_`.
+// strong + weak reference counts, the originally-allocated object
+// pointer, and the teardown hook for both.
 // Top-level (not nested in shared_ptr<T>) so the picker can find
 // the block type without going through dependent class lookup.
 struct __sp_ctrl {
     long strong;
     long weak;
     // 0 = separate alloc (object is its own `new T(...)`), so
-    //     release path does `delete ptr_` + `delete ctrl_`.
+    //     teardown is `delete object` at strong-zero + `delete ctrl`
+    //     at weak-zero.
     // 1 = combined alloc (ctrl + obj live in one `__sp_block<T>`
-    //     allocation, with __sp_ctrl as the prefix). Release path
-    //     casts ctrl_ back to `__sp_block<T>*` via void* and runs
-    //     a single `delete`. T's dtor is invoked by that single
-    //     delete (slightly delays per-strong destruction relative
-    //     to spec but no double-destroy).
+    //     allocation, with __sp_ctrl as the prefix). `object` stays
+    //     null and the whole block is deleted at weak-zero, which is
+    //     what runs T's dtor (slightly delays per-strong destruction
+    //     relative to spec but no double-destroy).
+    // Informational: both paths dispatch through `deleter`.
     int combined;
+    // The object as originally allocated, i.e. what `delete` must be
+    // handed — NOT shared_ptr::ptr_, which an aliasing ctor may have
+    // aimed at a subobject. Null for a combined block.
+    void* object;
+    // Owned by the control block; freed alongside it.
+    __sp_deleter* deleter;
 };
 
 template<class T>
 struct __sp_block {
+    // Layout must mirror __sp_ctrl's prefix — shared_ptr puns
+    // between the two through void*.
     long strong;
     long weak;
     int combined;
+    void* object;
+    __sp_deleter* deleter;
     T obj;
 };
+
+// Separate-allocation teardown: `U` is the static type the pointer
+// was adopted as, so `delete (U*)` matches the original `new U`.
+template<class U>
+struct __sp_obj_deleter : __sp_deleter {
+    void __destroy_object(void* obj) override { delete static_cast<U*>(obj); }
+    void __free_ctrl(void* ctrl) override { delete static_cast<__sp_ctrl*>(ctrl); }
+};
+
+// Combined-allocation teardown: the object is a member of the block,
+// so the single `delete` of the block runs ~T.
+template<class T>
+struct __sp_block_deleter : __sp_deleter {
+    void __destroy_object(void* obj) override { (void)obj; }
+    void __free_ctrl(void* ctrl) override { delete static_cast<__sp_block<T>*>(ctrl); }
+};
+
+// weak -> 0: hand the control allocation back to its own deleter,
+// then free the deleter. Shared by shared_ptr and weak_ptr so the
+// two teardown paths cannot drift (issue #326 was exactly that).
+inline void __sp_dispose(__sp_ctrl* c) noexcept {
+    __sp_deleter* d = c->deleter;
+    if (d) {
+        d->__free_ctrl(static_cast<void*>(c));
+        delete d;
+    } else {
+        delete c;
+    }
+}
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr
 //
@@ -731,76 +784,71 @@ struct __sp_block {
 // owners; weak count tracks weak_ptr observers + 1 (so the ctrl
 // block lives at least as long as the strong count is nonzero).
 // When strong drops to 0, the managed object is `delete`d; when
-// weak then drops to 0, the ctrl block is `delete`d.
+// weak then drops to 0, the ctrl block is `delete`d. Both go
+// through the control block's `__sp_deleter`, so an aliased owner
+// tears the object down just as correctly as the original (#329).
 //
 // Std-departures: no custom deleter / allocator (V1 always uses
-// `delete`); the `Y*` / `unique_ptr<Y, D>` / aliasing ctors and
-// pointer-cast helpers stay stubbed.
+// `delete`); `unique_ptr<Y, D>` adoption stays stubbed.
 template<class T>
 class shared_ptr {
 public:
     using element_type = remove_extent_t<T>;
     using weak_type = weak_ptr<T>;
 
-    constexpr shared_ptr() noexcept : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {}
-    constexpr shared_ptr(nullptr_t) noexcept : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {}
+    constexpr shared_ptr() noexcept : ptr_(nullptr), ctrl_(nullptr) {}
+    constexpr shared_ptr(nullptr_t) noexcept : ptr_(nullptr), ctrl_(nullptr) {}
     // Take ownership of a raw pointer. Allocates the control block.
-    explicit shared_ptr(T* p) : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {
+    explicit shared_ptr(T* p) : ptr_(nullptr), ctrl_(nullptr) {
         ptr_ = p;
         if (p) {
             ctrl_ = new __sp_ctrl;
             ctrl_->strong = 1;
             ctrl_->weak = 1;
             ctrl_->combined = 0;
+            ctrl_->object = static_cast<void*>(p);
+            ctrl_->deleter = new __sp_obj_deleter<T>();
         }
     }
     // Y* converting ctor. Y must be convertible to T (e.g. derived).
     // cpplet's V1 trusts the user; no SFINAE on the conversion. The
-    // ctrl block is created for the original Y* allocation — at
-    // strong=0 the dtor runs `delete (T*)ptr_` which only matches the
-    // original Y dtor if T is a base with virtual destructor (cpplet
-    // has no virtual yet — limitation documented).
-    template<class Y> explicit shared_ptr(Y* p) : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {
+    // deleter is pinned to `Y`, the type actually `new`ed, so the
+    // teardown matches even when T is a base.
+    template<class Y> explicit shared_ptr(Y* p) : ptr_(nullptr), ctrl_(nullptr) {
         ptr_ = p;
         if (p) {
             ctrl_ = new __sp_ctrl;
             ctrl_->strong = 1;
             ctrl_->weak = 1;
             ctrl_->combined = 0;
+            ctrl_->object = static_cast<void*>(p);
+            ctrl_->deleter = new __sp_obj_deleter<Y>();
         }
     }
-    shared_ptr(const shared_ptr& r) noexcept : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {
+    shared_ptr(const shared_ptr& r) noexcept : ptr_(nullptr), ctrl_(nullptr) {
         ptr_ = r.ptr_;
         ctrl_ = r.ctrl_;
-        aliased_ = r.aliased_;
         if (ctrl_) ++ctrl_->strong;
     }
-    shared_ptr(shared_ptr&& r) noexcept : ptr_(nullptr), ctrl_(nullptr), aliased_(false) {
+    shared_ptr(shared_ptr&& r) noexcept : ptr_(nullptr), ctrl_(nullptr) {
         ptr_ = r.ptr_;
         ctrl_ = r.ctrl_;
-        aliased_ = r.aliased_;
         r.ptr_ = nullptr;
         r.ctrl_ = nullptr;
-        r.aliased_ = false;
     }
     // Aliasing ctor: share ownership of r's ctrl, but expose `p` as
-    // the value pointer. Standard semantics; cpplet limitation: the
-    // original (non-aliased) shared_ptr must outlive all aliased
-    // copies — otherwise the aliased's _release can't safely free
-    // the underlying object (it doesn't know the original's type,
-    // and cpplet has no polymorphic deleter in __sp_ctrl). Set
-    // `aliased_=true` so _release skips the delete-ptr path.
+    // the value pointer. The ctrl block carries the owning type's
+    // deleter, so this copy can be the last owner — it no longer has
+    // to be outlived by the original (#329).
     template<class U> shared_ptr(const shared_ptr<U>& r, element_type* p) noexcept
-        : ptr_(p), ctrl_(r.__ctrl()), aliased_(true) {
+        : ptr_(p), ctrl_(r.__ctrl()) {
         if (ctrl_) ++ctrl_->strong;
     }
     template<class U> shared_ptr(shared_ptr<U>&& r, element_type* p) noexcept
-        : ptr_(p), ctrl_(r.__ctrl()), aliased_(true) {
-        // Move source's ctrl is now ours — we ++strong then the
-        // r-side dtor will --strong, net zero. To avoid the
-        // double-accounting, decrement r's view AND null it out via
-        // the rvalue path. Standard wording allows either.
-        if (ctrl_) ++ctrl_->strong;
+        : ptr_(p), ctrl_(r.__ctrl()) {
+        // Move: take r's strong reference over rather than adding one,
+        // and leave r empty as the standard requires.
+        r.__disown();
     }
     // Adopt from weak_ptr (throws bad_weak_ptr if expired).
     // weak_ptr forward-declared, body defined after weak_ptr.
@@ -812,7 +860,6 @@ public:
         _release();
         ptr_ = r.ptr_;
         ctrl_ = r.ctrl_;
-        aliased_ = r.aliased_;
         if (ctrl_) ++ctrl_->strong;
         return *this;
     }
@@ -821,10 +868,8 @@ public:
         _release();
         ptr_ = r.ptr_;
         ctrl_ = r.ctrl_;
-        aliased_ = r.aliased_;
         r.ptr_ = nullptr;
         r.ctrl_ = nullptr;
-        r.aliased_ = false;
         return *this;
     }
 
@@ -833,17 +878,17 @@ public:
         _release();
         ptr_ = nullptr;
         ctrl_ = nullptr;
-        aliased_ = false;
     }
     void reset(T* p) {
         _release();
         ptr_ = p;
-        aliased_ = false;
         if (p) {
             ctrl_ = new __sp_ctrl;
             ctrl_->strong = 1;
             ctrl_->weak = 1;
             ctrl_->combined = 0;
+            ctrl_->object = static_cast<void*>(p);
+            ctrl_->deleter = new __sp_obj_deleter<T>();
         } else {
             ctrl_ = nullptr;
         }
@@ -852,7 +897,6 @@ public:
     void swap(shared_ptr& r) noexcept {
         element_type* tp = ptr_; ptr_ = r.ptr_; r.ptr_ = tp;
         __sp_ctrl* tc = ctrl_; ctrl_ = r.ctrl_; r.ctrl_ = tc;
-        bool ta = aliased_; aliased_ = r.aliased_; r.aliased_ = ta;
     }
 
     // https://en.cppreference.com/w/cpp/memory/shared_ptr/get
@@ -873,42 +917,36 @@ public:
         ctrl_ = c;
         if (ctrl_) ++ctrl_->strong;
     }
+    // Give up the strong reference WITHOUT releasing it — the caller
+    // has taken it over (aliasing move ctor).
+    void __disown() noexcept {
+        ptr_ = nullptr;
+        ctrl_ = nullptr;
+    }
 
 private:
     void _release() noexcept {
         if (!ctrl_) return;
         --ctrl_->strong;
         if (ctrl_->strong == 0) {
-            // Aliased path: we don't own ptr_ (it points into another
-            // shared_ptr's managed object). Skip both the delete-ptr
-            // and the combined-block delete — the original owner's
-            // ctrl handles that (and must outlive us).
-            if (aliased_) {
-                --ctrl_->weak;
-                // Don't delete ctrl either — it belongs to the original.
-                return;
-            }
-            // Separate-alloc path frees the object now (so non-trivial
-            // dtors run at strong-zero, per spec). Combined-alloc
-            // defers the object dtor to the combined `delete` below;
-            // the dtor still runs exactly once.
-            if (!ctrl_->combined && ptr_) {
-                delete ptr_;
+            // Destroy the managed object through the ctrl block's
+            // deleter — `object` is the whole original allocation, so
+            // this is right even when `ptr_` aims at a subobject and
+            // even when this instance's T is not the allocated type.
+            // A combined block has object==null; its ~T runs with the
+            // block delete below (once, per __sp_block_deleter).
+            if (ctrl_->deleter && ctrl_->object) {
+                ctrl_->deleter->__destroy_object(ctrl_->object);
+                ctrl_->object = nullptr;
             }
             --ctrl_->weak;
             if (ctrl_->weak == 0) {
-                if (ctrl_->combined) {
-                    __sp_block<T>* full = static_cast<__sp_block<T>*>(static_cast<void*>(ctrl_));
-                    delete full;
-                } else {
-                    delete ctrl_;
-                }
+                __sp_dispose(ctrl_);
             }
         }
     }
     element_type* ptr_;
     __sp_ctrl* ctrl_;
-    bool aliased_;
 };
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/make_shared
@@ -927,6 +965,9 @@ template<class T, class... Args> shared_ptr<T> make_shared(Args&&... args) {
     block->strong = 0;   // __adopt bumps to 1
     block->weak = 1;
     block->combined = 1;
+    // No separate object allocation: ~T runs with the block delete.
+    block->object = nullptr;
+    block->deleter = new __sp_block_deleter<T>();
     ::new ((void*)&block->obj) T(static_cast<Args&&>(args)...);
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
@@ -947,6 +988,8 @@ template<class T> shared_ptr<T> make_shared_for_overwrite() {
     block->strong = 0;
     block->weak = 1;
     block->combined = 1;
+    block->object = nullptr;
+    block->deleter = new __sp_block_deleter<T>();
     ::new ((void*)&block->obj) T();
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
@@ -966,6 +1009,8 @@ template<class T, class A, class... Args> shared_ptr<T> allocate_shared(const A&
     block->strong = 0;
     block->weak = 1;
     block->combined = 1;
+    block->object = nullptr;
+    block->deleter = new __sp_block_deleter<T>();
     ::new ((void*)&block->obj) T(static_cast<Args&&>(args)...);
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
@@ -979,6 +1024,8 @@ template<class T, class A> shared_ptr<T> allocate_shared_for_overwrite(const A& 
     block->strong = 0;
     block->weak = 1;
     block->combined = 1;
+    block->object = nullptr;
+    block->deleter = new __sp_block_deleter<T>();
     ::new ((void*)&block->obj) T();
     __sp_ctrl* c = static_cast<__sp_ctrl*>(static_cast<void*>(block));
     shared_ptr<T> r;
@@ -988,9 +1035,9 @@ template<class T, class A> shared_ptr<T> allocate_shared_for_overwrite(const A& 
 
 // https://en.cppreference.com/w/cpp/memory/shared_ptr/pointer_cast
 // pointer_cast family: build an aliased shared_ptr<T> sharing the
-// ctrl of `r` but pointing at the cast-cast'd value pointer. cpplet's
-// aliased shared_ptr has the same "original-must-outlive" limitation
-// as the aliasing ctor — caller's responsibility.
+// ctrl of `r` but pointing at the cast'd value pointer. The result
+// is a full owner — the ctrl block's deleter destroys the original
+// object whichever owner happens to be last (#329).
 //
 // `dynamic_pointer_cast` requires RTTI / virtual destructors and
 // stays stubbed until cpplet grows polymorphic dispatch.
@@ -1144,20 +1191,17 @@ private:
         if (!ctrl_) return;
         --ctrl_->weak;
         if (ctrl_->weak == 0 && ctrl_->strong == 0) {
-            // Mirror shared_ptr::_release's teardown: a combined
-            // (make_shared) block must be deleted as __sp_block<T>
-            // so the deferred ~T finally runs and the whole
-            // allocation is freed — a plain `delete ctrl_` skipped
-            // ~T and freed only the prefix (issue #326). The
-            // strong==0 guard is belt-and-braces: the strong family
-            // collectively holds one weak ref, so weak can only hit
-            // 0 after the last shared_ptr released.
-            if (ctrl_->combined) {
-                __sp_block<T>* full = static_cast<__sp_block<T>*>(static_cast<void*>(ctrl_));
-                delete full;
-            } else {
-                delete ctrl_;
-            }
+            // Same teardown as shared_ptr::_release — routed through
+            // the ctrl block's own deleter so a combined
+            // (make_shared) block is deleted as __sp_block<U> for the
+            // U it was allocated as, and the deferred ~U runs. A
+            // plain `delete ctrl_` skipped ~U and freed only the
+            // prefix (issue #326); casting to __sp_block<T> here used
+            // T from *this* weak_ptr, which need not be U (#329).
+            // The strong==0 guard is belt-and-braces: the strong
+            // family collectively holds one weak ref, so weak can
+            // only hit 0 after the last shared_ptr released.
+            __sp_dispose(ctrl_);
         }
     }
     element_type* ptr_;
