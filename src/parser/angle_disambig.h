@@ -5,12 +5,13 @@
 //  decision, shared by every rule that has to make it (#318).
 // ============================================================
 //
-// STATUS: stage 2 (behaviour-preserving consolidation). The angle
-// arithmetic now lives here once; each of the five sites calls it with
-// its OWN named policy constant, so every quirk documented below is
-// still in force, bit for bit. Do not "simplify" a policy away without
-// re-reading the evidence line attached to it — stage 3 is where the
-// divergences get resolved, one commit and one full suite run each.
+// STATUS: consolidated (stage 2) and two divergences resolved
+// (stage 3: #227, #228). The angle arithmetic lives here once; each of
+// the five sites calls it with its OWN named policy constant, so every
+// quirk documented below that is marked "preserved" is still in force,
+// bit for bit. Do not "simplify" a policy away without re-reading the
+// evidence line attached to it: each one is the reason some real test
+// passes. What is still open is listed under "Remaining" at the end.
 //
 // ------------------------------------------------------------
 //  Why one module
@@ -180,7 +181,11 @@
 //        SOUND: no comparison chain produces these subtrees.
 //
 //   C2 multiple_args (>= 2 comma-separated args)
-//        UNSOUND — root cause of #228. Rationale in-code is
+//        WAS UNSOUND — root cause of #228, FIXED: the signal is now
+//        withdrawn when `comma_is_call_separator()` holds (expression
+//        paren AND a declarator-shaped slot after the `>`), and
+//        binary-op's F3 withdraws its mirror-image defer on the same
+//        predicate. Original rationale in-code was
 //        "`(T < A), B` isn't a binary expr", which holds at
 //        statement level but NOT inside a call-argument list, where
 //        the comma is the argument separator:
@@ -199,8 +204,13 @@
 //   C4 unambig_trailing — the alive node after the closing `>`:
 //        a) nothing at all AND parent is ParenGroup / ParenExpr
 //           (`static_assert(Tmpl<S>)`) — SOUND.
-//        b) NameRef / QualifiedName  — UNSOUND, root cause of #227:
-//           `a < b > c` is a legal relational chain.
+//        b) NameRef / QualifiedName  — WAS UNSOUND, root cause of
+//           #227: `a < b > c` is a legal relational chain. FIXED, but
+//           only where the leading context admits no declaration at
+//           all (`return` / `case` / `co_return` / `co_yield`; see
+//           `expr_only_leading_context` in template_id_typed.cpp) and
+//           where C2's comma predicate fires. Elsewhere it still
+//           commits — see "Remaining".
 //        c) OperatorName (CB-45) — SOUND in practice: `operator@`
 //           cannot continue a comparison.
 //        d) ParenExpr / ParenGroup, but ONLY when the head is a
@@ -208,8 +218,9 @@
 //           NameRef heads are left to template-id-ambig. This is the
 //           model the #227 fix should follow for (b).
 //        e) punctuator in { :: ; = , ) * & && || == != <= >= }
-//           `*` and `&` are UNSOUND (#227's `a < b > *c` case);
-//           the rest are sound (none can lead an expression).
+//           `*` and `&` were UNSOUND (#227's `a < b > *c` case) and
+//           carry the same veto as (b) now; the rest are sound (none
+//           can lead an expression).
 //
 //   C5 unambig_leading — the alive node before the head:
 //        `requires` kw, `!`, struct/class/union kw, `:`,
@@ -219,8 +230,8 @@
 //        template-arg list. All SOUND — each is a position where the
 //        grammar admits no expression.
 //
-//  Ranking for stage 3: C4(b), C4(e for `*`/`&`) and C2 are the three
-//  unsound signals. C4(b)+C4(e) → #227, C2 → #228.
+//  C4(b), C4(e for `*`/`&`) and C2 were the three unsound signals.
+//  C4(b)+C4(e) → #227, C2 → #228; both fixed, both narrowly.
 //
 // ============================================================
 //  DECISION TABLE D — S5, the prefold `is_pack` detector
@@ -266,6 +277,32 @@
 //  D6  S1 is the only site that ever COMMITS. The other four only
 //      defer, which is why every unsound signal in Table C is
 //      unrecoverable: no later rule is given the chance to disagree.
+//
+// ============================================================
+//  Remaining (tracked on #318)
+// ============================================================
+//  R1  `int x = a < b > c;` still folds as a template-id. Extending
+//      `expr_only_leading_context` to a leading `=` fixes it and
+//      regresses tree_interp/var_template_recursive, whose
+//      `constexpr int fact = fact<(N-1)> * N;` needs the trailing-`*`
+//      signal in exactly that position. Needs a signal that separates
+//      a variable-template reference from a comparison — probably the
+//      `Ambiguous` route, not another heuristic.
+//  R2  `(a < b > c)` inside a plain grouping paren still folds as a
+//      template-id: the C4(b) veto is keyed on the leading keyword,
+//      and there is none inside the paren. The comma predicate does
+//      not apply (no comma).
+//  R3  D2/D4 are still live: three backward walks don't count `>>`
+//      (Shift::Ignore), template-id-typed's head lookup is raw, and
+//      binary-op's closer walk can double-count a `>` through a
+//      tombstone (Step::PrevAlive). All are preserved deliberately —
+//      each is load-bearing for some passing test, and none has a
+//      known repro of its own.
+//  R4  prefold's decl silhouette declines a paren carrying a default
+//      argument (see close_frame). Lifting that makes std/regex's
+//      four-parameter `regex_replace` overloads fold for the first
+//      time, which then Placeholders in the defaulted-parameter path
+//      — a bug outside src/parser/.
 //
 // ------------------------------------------------------------
 //  API
