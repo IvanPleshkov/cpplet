@@ -645,6 +645,30 @@ private:
         out.payload = v.payload; return out;
     }
 
+    // Land an arithmetic value in a slot whose DECLARED type is narrower
+    // than the int64 the evaluator computed in (#247). The lowerer only
+    // emits a `Convert` for a cross-category conversion
+    // (`promote_integral_if_needed`, lower_internal.h) — a same-category
+    // int→int width/sign change carries no IR node, so the truncation has
+    // to happen where the value is bound, through the one owner of the
+    // mask/sign-extend rule. `KAssignStore` does this for `x = e`; this
+    // helper is the same rule for the other three binding points:
+    // variable initialisation, by-value parameter binding and `return`.
+    // The payload guard (not a `v.type` guard) mirrors KAssignStore's:
+    // an expression over a reference operand is typed `Reference(Int)`
+    // while carrying a plain integer payload, and pointers / references
+    // proper / structs / arrays never hold these payload alternatives.
+    // Leaves the value (and its type) untouched when the rule doesn't
+    // apply, so the non-arithmetic binding paths keep their own typing.
+    Value narrow_arith(Value v, TypePtr t) {
+        if (t && t->kind == TypeKind::Int
+            && (std::holds_alternative<std::int64_t>(v.payload)
+                || std::holds_alternative<bool>(v.payload)
+                || std::holds_alternative<double>(v.payload)))
+            return convert(v, t);
+        return v;
+    }
+
     void push(Ctrl c) { ctrl_.push_back(std::move(c)); }
     static Ctrl mk(Ctrl::Tag t) { Ctrl c; c.tag = t; return c; }
     static Ctrl ev(const IrNode* n) { Ctrl c; c.tag = Ctrl::EvalRV; c.node = n; return c; }
@@ -1182,7 +1206,7 @@ private:
         for (std::size_t i = 0; i < fn.params.size(); ++i) {
             const Variable* p = fn.params[i].get();
             Value val = (i < args.size()) ? args[i] : default_value(p->type);
-            if (p->type) val.type = p->type;
+            if (p->type) { val = narrow_arith(std::move(val), p->type); val.type = p->type; }
             e.vars[p] = std::move(val);
         }
         if (fn.most_derived_local) {
@@ -1917,7 +1941,10 @@ private:
                         if (auto* t = std::get_if<Value*>(&val.payload); t && *t)
                             val = **t;
                     }
-                    if (v && v->type) val.type = v->type;
+                    if (v && v->type) {
+                        val = narrow_arith(std::move(val), v->type);
+                        val.type = v->type;
+                    }
                     // `thread_local` locals' init writes to the per-
                     // Machine cell (allocated by `thread_local_slot`
                     // at the VarDecl gate above). Checked before
@@ -2122,7 +2149,10 @@ private:
             case Ctrl::FActivation:
                 envs_.pop_back();
                 if (uw_.kind == Unwind::Return) {
-                    reg_ = uw_.value;
+                    // The returned value lands in the function's declared
+                    // return type, narrowing when that type is narrower
+                    // than the int64 the operand was computed in (#247).
+                    reg_ = narrow_arith(uw_.value, c.type);
                     unwinding_ = false;
                     if (ctrl_.empty()) result_ = reg_;
                 } else if (uw_.kind == Unwind::Throw) {

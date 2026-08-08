@@ -1,0 +1,97 @@
+// #247 — the narrowing store rule has to cover every binding point, not
+// just `x = e`. `KAssignStore` truncated the RHS to the destination's
+// declared width, but variable initialisation, by-value parameter
+// binding and `return` each restamped the value's TYPE without touching
+// its payload, so `signed char c = 300;`, `g(300)` with a
+// `signed char` parameter and `signed char f() { return 300; }` all kept
+// the un-narrowed int64 300 instead of wrapping to 44.
+//
+// Cross-checked against g++ -std=c++20 (exit 0).
+
+signed char ret_sc(int x) { return x; }
+unsigned char ret_uc(int x) { return x; }
+short ret_sh(int x) { return x; }
+long long ret_ll(long long x) { return x; }
+
+int take_sc(signed char c) { return c; }
+int take_uc(unsigned char c) { return c; }
+int take_sh(short s) { return s; }
+int take_two(signed char a, unsigned short b) { return a + b; }
+
+bool ret_bool(int x) { return x != 0; }
+double ret_dbl(double d) { return d; }
+
+struct Box { signed char v; };
+
+Box make_box(int x) {
+    Box b;
+    b.v = x;
+    return b;
+}
+
+int main() {
+    // 1: initialisation from a literal that doesn't fit.
+    signed char c = 300;
+    if (c != 44) return 1;
+
+    // 2: initialisation from a wider variable.
+    int wide = 300;
+    signed char c2 = wide;
+    if (c2 != 44) return 2;
+
+    // 3-4: unsigned and 16-bit destinations.
+    unsigned char u = 300;
+    if (u != 44) return 3;
+    unsigned short s = 65538;
+    if (s != 2) return 4;
+
+    // 5: a 32-bit destination fed a value that only fits in 64 bits.
+    long long big = 4294967296LL + 7;
+    int i = big;
+    if (i != 7) return 5;
+
+    // 6: a wide destination is left alone.
+    long long ll = 4294967296LL + 7;
+    if (ll != 4294967303LL) return 6;
+
+    // 7-9: `return` narrows to the declared return type.
+    if (ret_sc(300) != 44) return 7;
+    if (ret_uc(300) != 44) return 8;
+    if (ret_sh(70000) != 4464) return 9;
+
+    // 10: a wide return type is left alone.
+    if (ret_ll(4294967296LL + 7) != 4294967303LL) return 10;
+
+    // 11-13: by-value parameters narrow at the bind.
+    if (take_sc(300) != 44) return 11;
+    if (take_uc(300) != 44) return 12;
+    if (take_sh(70000) != 4464) return 13;
+
+    // 14: several narrow parameters in one call.
+    if (take_two(300, 65538) != 46) return 14;
+
+    // 15: the two halves compose — a narrowed return feeding a narrow
+    //     initialiser.
+    signed char c3 = ret_sh(70000);
+    if (c3 != 112) return 15;
+
+    // 16-17: bool and floating bindings are untouched by the
+    //        integer-narrowing path.
+    if (!ret_bool(300)) return 16;
+    double d = ret_dbl(1.5);
+    if (d != 1.5) return 17;
+
+    // 18: a struct return still carries its fields (the narrowing rule
+    //     must not fire on a non-arithmetic payload).
+    Box b = make_box(300);
+    if (b.v != 44) return 18;
+
+    // 19: a reference parameter binds to the referent, not a narrowed
+    //     copy — the rule keys on the payload, so a `Value*` is skipped.
+    signed char r = 127;
+    signed char& rr = r;
+    rr = rr + 1;
+    if (r != -128) return 19;
+
+    return 0;
+}
