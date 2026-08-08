@@ -1,6 +1,7 @@
 #include "lexer/literal_escape_resolver.h"
 
 #include "lexer/named_character_table.h"
+#include "lexer/utf8_codec.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -27,91 +28,10 @@ void append_le(std::string& out, std::uint32_t value, int width) {
     }
 }
 
-// Encode a Unicode code point as element units of the given width and
-// append to `out`. Surrogates and out-of-range code points are replaced
-// by U+FFFD.
-void append_code_point(std::string& out, std::uint32_t cp, int width) {
-    if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) cp = 0xFFFD;
-    if (width == 1) {
-        // UTF-8.
-        if (cp <= 0x7F) {
-            out.push_back(static_cast<char>(cp));
-        } else if (cp <= 0x7FF) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp <= 0xFFFF) {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else {
-            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        }
-    } else if (width == 2) {
-        // UTF-16 LE.
-        if (cp < 0x10000) {
-            append_le(out, cp, 2);
-        } else {
-            const std::uint32_t adj = cp - 0x10000;
-            append_le(out, 0xD800 + (adj >> 10), 2);
-            append_le(out, 0xDC00 + (adj & 0x3FF), 2);
-        }
-    } else {
-        // UTF-32 LE (width == 4).
-        append_le(out, cp, 4);
-    }
-}
-
-// Decode one UTF-8 sequence from s[i..end). Returns bytes consumed (1..4)
-// and writes the decoded code point. Malformed sequences yield U+FFFD and
-// advance one byte so the caller makes forward progress.
-std::size_t decode_utf8(std::string_view s, std::size_t i, std::size_t end,
-                        std::uint32_t& out_cp) {
-    const std::uint8_t b0 = static_cast<std::uint8_t>(s[i]);
-    if (b0 < 0x80) {
-        out_cp = b0;
-        return 1;
-    }
-    auto cont = [&](std::size_t off, std::uint8_t& b) -> bool {
-        if (i + off >= end) return false;
-        b = static_cast<std::uint8_t>(s[i + off]);
-        return (b & 0xC0) == 0x80;
-    };
-    std::uint8_t b1, b2, b3;
-    if ((b0 & 0xE0) == 0xC0) {
-        if (!cont(1, b1)) { out_cp = 0xFFFD; return 1; }
-        std::uint32_t cp = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
-        if (cp < 0x80) { out_cp = 0xFFFD; return 1; }  // overlong
-        out_cp = cp;
-        return 2;
-    }
-    if ((b0 & 0xF0) == 0xE0) {
-        if (!cont(1, b1) || !cont(2, b2)) { out_cp = 0xFFFD; return 1; }
-        std::uint32_t cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6)
-                         | (b2 & 0x3Fu);
-        if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) {
-            out_cp = 0xFFFD; return 1;
-        }
-        out_cp = cp;
-        return 3;
-    }
-    if ((b0 & 0xF8) == 0xF0) {
-        if (!cont(1, b1) || !cont(2, b2) || !cont(3, b3)) {
-            out_cp = 0xFFFD; return 1;
-        }
-        std::uint32_t cp = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12)
-                         | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
-        if (cp < 0x10000 || cp > 0x10FFFF) {
-            out_cp = 0xFFFD; return 1;
-        }
-        out_cp = cp;
-        return 4;
-    }
-    out_cp = 0xFFFD;
-    return 1;
-}
+// Code-point encode/decode live in lexer/utf8_codec.h, shared with phase 6
+// (#312) — this file used to carry its own stricter copy of both.
+using unicode::decode_utf8;
+using unicode::encode_code_point;
 
 int hex_digit_value(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -200,7 +120,7 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
                 std::uint32_t cp;
                 const std::size_t n =
                     decode_utf8(content_view, i, content_view.size(), cp);
-                append_code_point(result, cp, width);
+                encode_code_point(result, cp, width);
                 i += n;
             }
         }
@@ -248,7 +168,7 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
             } else {
                 std::uint32_t cp;
                 const std::size_t n = decode_utf8(lexeme, i, content_end, cp);
-                append_code_point(result, cp, width);
+                encode_code_point(result, cp, width);
                 i += n;
             }
             continue;
@@ -351,7 +271,7 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
                     }
                     if (digits > 0 && i < content_end && lexeme[i] == '}') {
                         ++i;
-                        append_code_point(result, cp, width);
+                        encode_code_point(result, cp, width);
                     } else {
                         warn("malformed '\\u{...}' escape sequence");
                         append_le(result, 'u', width);
@@ -368,7 +288,7 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
                     ++collected;
                 }
                 if (collected == 4) {
-                    append_code_point(result, cp, width);
+                    encode_code_point(result, cp, width);
                 } else {
                     warn("'\\u' escape needs 4 hex digits");
                     append_le(result, 'u', width);
@@ -387,7 +307,7 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
                     ++collected;
                 }
                 if (collected == 8) {
-                    append_code_point(result, cp, width);
+                    encode_code_point(result, cp, width);
                 } else {
                     warn("'\\U' escape needs 8 hex digits");
                     append_le(result, 'U', width);
@@ -405,11 +325,11 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
                             lexeme.substr(name_start, i - name_start);
                         ++i;
                         if (const auto cp = lookup_named_character(name)) {
-                            append_code_point(result, *cp, width);
+                            encode_code_point(result, *cp, width);
                         } else {
                             warn(std::string("unknown Unicode character name '")
                                  + std::string(name) + "'");
-                            append_code_point(result, 0xFFFD, width);
+                            encode_code_point(result, 0xFFFD, width);
                         }
                     } else {
                         warn("unterminated '\\N{...}' escape sequence");

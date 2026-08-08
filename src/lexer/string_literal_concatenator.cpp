@@ -1,5 +1,7 @@
 #include "lexer/string_literal_concatenator.h"
 
+#include "lexer/utf8_codec.h"
+
 #include <cstdint>
 
 namespace {
@@ -39,100 +41,21 @@ int element_width(std::string_view prefix) {
 // decode it back to a code point. For width 2 this reconstructs UTF-16
 // (including surrogate pairs); for width 1 it consumes one UTF-8 sequence.
 // Returns the number of bytes consumed; writes the code point to `out_cp`.
+//
+// #312: this used to be a second, laxer hand-written copy of the phase-5
+// decoder — it accepted overlong UTF-8 forms, so a malformed byte sequence
+// that survived phase 5 inside a narrow literal decoded to a real code
+// point here while `u"…"` alone produced U+FFFD. Both phases now share
+// lexer/utf8_codec.h.
 std::size_t decode_one(std::string_view content, std::size_t i, int width,
                        std::uint32_t& out_cp) {
-    if (width == 1) {
-        // UTF-8.
-        const std::uint8_t b0 = static_cast<std::uint8_t>(content[i]);
-        if (b0 < 0x80) { out_cp = b0; return 1; }
-        auto cont = [&](std::size_t off, std::uint8_t& b) {
-            if (i + off >= content.size()) return false;
-            b = static_cast<std::uint8_t>(content[i + off]);
-            return (b & 0xC0) == 0x80;
-        };
-        std::uint8_t b1, b2, b3;
-        if ((b0 & 0xE0) == 0xC0 && cont(1, b1)) {
-            out_cp = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
-            return 2;
-        }
-        if ((b0 & 0xF0) == 0xE0 && cont(1, b1) && cont(2, b2)) {
-            out_cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
-            return 3;
-        }
-        if ((b0 & 0xF8) == 0xF0 && cont(1, b1) && cont(2, b2) && cont(3, b3)) {
-            out_cp = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12)
-                   | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
-            return 4;
-        }
-        out_cp = 0xFFFD;
-        return 1;
-    }
-    if (width == 2) {
-        if (i + 1 >= content.size()) { out_cp = 0xFFFD; return content.size() - i; }
-        std::uint32_t unit = static_cast<std::uint8_t>(content[i])
-                           | (static_cast<std::uint8_t>(content[i + 1]) << 8);
-        if (unit >= 0xD800 && unit <= 0xDBFF) {
-            // High surrogate: expect a low surrogate next.
-            if (i + 3 < content.size()) {
-                std::uint32_t low = static_cast<std::uint8_t>(content[i + 2])
-                                  | (static_cast<std::uint8_t>(content[i + 3]) << 8);
-                if (low >= 0xDC00 && low <= 0xDFFF) {
-                    out_cp = 0x10000
-                           + (((unit - 0xD800) << 10) | (low - 0xDC00));
-                    return 4;
-                }
-            }
-            out_cp = 0xFFFD;
-            return 2;
-        }
-        out_cp = unit;
-        return 2;
-    }
-    // width == 4
-    if (i + 3 >= content.size()) { out_cp = 0xFFFD; return content.size() - i; }
-    out_cp = static_cast<std::uint8_t>(content[i])
-          | (static_cast<std::uint32_t>(static_cast<std::uint8_t>(content[i + 1])) << 8)
-          | (static_cast<std::uint32_t>(static_cast<std::uint8_t>(content[i + 2])) << 16)
-          | (static_cast<std::uint32_t>(static_cast<std::uint8_t>(content[i + 3])) << 24);
-    return 4;
+    if (width == 1) return unicode::decode_utf8(content, i, content.size(), out_cp);
+    if (width == 2) return unicode::decode_utf16le(content, i, content.size(), out_cp);
+    return unicode::decode_utf32le(content, i, content.size(), out_cp);
 }
 
 void encode_one(std::string& out, std::uint32_t cp, int width) {
-    if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) cp = 0xFFFD;
-    if (width == 1) {
-        if (cp <= 0x7F) {
-            out.push_back(static_cast<char>(cp));
-        } else if (cp <= 0x7FF) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp <= 0xFFFF) {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else {
-            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        }
-    } else if (width == 2) {
-        if (cp < 0x10000) {
-            out.push_back(static_cast<char>(cp & 0xFF));
-            out.push_back(static_cast<char>((cp >> 8) & 0xFF));
-        } else {
-            const std::uint32_t adj = cp - 0x10000;
-            const std::uint32_t hi = 0xD800 + (adj >> 10);
-            const std::uint32_t lo = 0xDC00 + (adj & 0x3FF);
-            out.push_back(static_cast<char>(hi & 0xFF));
-            out.push_back(static_cast<char>((hi >> 8) & 0xFF));
-            out.push_back(static_cast<char>(lo & 0xFF));
-            out.push_back(static_cast<char>((lo >> 8) & 0xFF));
-        }
-    } else {
-        for (int b = 0; b < 4; ++b) {
-            out.push_back(static_cast<char>((cp >> (8 * b)) & 0xFF));
-        }
-    }
+    unicode::encode_code_point(out, cp, width);
 }
 
 // Common encoding-prefix rule from [lex.string]/13. The pair is symmetric;
