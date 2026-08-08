@@ -7,9 +7,31 @@ Branch: `refactor/318-angle`. Hand-off log; read this first.
 | Stage | What | State |
 |---|---|---|
 | 1 | Characterization doc (`src/parser/angle_disambig.h`) | **done** (session 1) |
-| 2 | Behavior-preserving consolidation | not started |
-| 3 | Divergence fixes (#227, #228) | not started |
+| 2 | Behavior-preserving consolidation | **done** (session 1, 5 slices) |
+| 3 | Divergence fixes (#227, #228) | in progress |
 | 4 | docs/maps/parser.md | not started |
+
+Stage-2 slices (each: build + unit 1148 + full std 780 + stats-identical,
+zero golden changes):
+`b248e90` pointer-type W5 · `19fbf81` func-call W4 ·
+`b48e326` binary-op F2/W2/F3/W3 · `74a2f7f` template-id-typed F1/W1 ·
+`062c14f` prefold S5.
+
+There is no hand-rolled angle depth walk left in any of the five sites
+(`grep -n 'PunctuatorId::Less\|depth' src/parser/rules/{template_id_typed,
+binary_op,func_call,pointer_type}.cpp src/parser/parser.cpp` shows only
+policy callsites and comments). binary_op.cpp lost 121 lines, gained 40.
+
+## Verification harness (reuse it)
+
+- Reference binary: `/tmp/a318/cpplet-base` (built from the stage-1
+  commit). Rebuild after stage 3 lands if you want a new baseline.
+- `/tmp/a318/statdiff.sh` — runs `CPPLET_PARSER_STATS=1` over 40 std +
+  40 parser-golden inputs with both binaries and diffs the counts.
+  Printed `STATS IDENTICAL` for all five stage-2 slices.
+- Timings on this box (8 cores): `make -j8` ~25s, `tests/run-unit.sh`
+  ~11s, full `tests/run-std.sh` ~2m35s. The std suite is CHEAP here —
+  run it on every slice as the task requires.
 
 ## Baselines (verified session 1, 2026-08-08)
 
