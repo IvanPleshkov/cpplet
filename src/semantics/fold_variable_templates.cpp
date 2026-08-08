@@ -1791,4 +1791,36 @@ void fold_variable_templates(Node& root, const SymbolTable* st) {
     rewrite(root, maps);
 }
 
+void fold_variable_templates_in(Node& subtree,
+                                 const std::vector<const Node*>& decl_sources,
+                                 const SymbolTable* st) {
+    TargetMaps maps;
+    maps.st = st;
+    // Same two-phase collection as above (aliases first — the class-
+    // template classifier peels `: true_type` bases through them),
+    // but over the caller-supplied declarations rather than over the
+    // tree being rewritten.
+    for (const Node* src : decl_sources) {
+        if (src) collect_type_aliases(*src, maps);
+    }
+    for (const Node* src : decl_sources) {
+        if (src) collect_templates(*src, maps);
+    }
+    for (int pass = 0; pass < 8; ++pass) {
+        bool changed = false;
+        for (const Node* src : decl_sources) {
+            if (src) collect_indirect_value_aliases(*src, maps, changed);
+        }
+        if (!changed) break;
+    }
+    if (maps.var_templates.empty()
+        && maps.value_alias_classes.empty()
+        && maps.type_alias_classes.empty()
+        && maps.alias_templates.empty()
+        && maps.class_templates.empty()) {
+        return;
+    }
+    rewrite(subtree, maps);
+}
+
 }  // namespace semantics

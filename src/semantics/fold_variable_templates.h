@@ -2,6 +2,8 @@
 
 #include "parser/ast.h"
 
+#include <vector>
+
 class SymbolTable;
 
 namespace semantics {
@@ -33,5 +35,24 @@ namespace semantics {
 // keeps the legacy primary-only path for dump pipelines that don't
 // construct a SymbolTable.
 void fold_variable_templates(Node& root, const SymbolTable* st = nullptr);
+
+// Same rewrite, but with the target declarations taken from
+// `decl_sources` instead of from `subtree` itself.
+//
+// The entry point above collects its var-template / value-alias maps
+// by walking the very tree it rewrites, which only works when that
+// tree is the translation unit. Constraint evaluation hands it a
+// synthetic one-expression wrapper (a substituted requires-clause
+// atom) that contains no declaration at all, so the maps came out
+// empty and the pass was a no-op (#371). Pass the atom's own
+// `TemplateDecl`s here instead.
+//
+// `decl_sources` must hold the LIVE TU nodes: the fold feeds them to
+// `SymbolTable::primary_for_template_decl` to reach the primary
+// Declaration and pick explicit / partial specialisations. A copy
+// would miss that registry and always fold through the primary.
+void fold_variable_templates_in(Node& subtree,
+                                 const std::vector<const Node*>& decl_sources,
+                                 const SymbolTable* st = nullptr);
 
 }  // namespace semantics

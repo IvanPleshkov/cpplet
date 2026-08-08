@@ -217,6 +217,41 @@ const Declaration* lookup_concept(const Node& name, const Scope* scope) {
     return nullptr;
 }
 
+// The live `TemplateDecl` node a constraint atom's TemplateId head
+// names — the declaration `fold_variable_templates_in` folds
+// through. The resolver pins the head (`NameRef`, or the
+// `QualifiedName` wrapper / its leaf for `n::v<A>`); a scope walk by
+// leaf name covers heads it never pinned. Returns null when the name
+// isn't a template, which leaves the caller's fold a no-op.
+const Node* template_decl_for_head(const Node& tid, const Scope* scope) {
+    if (tid.children.empty() || !tid.children[0]) return nullptr;
+    const Node& head = *tid.children[0];
+    const Declaration* d = head.resolved_decl;
+    if (!d && head.kind == NodeKind::QualifiedName
+        && !head.children.empty() && head.children.back()) {
+        d = head.children.back()->resolved_decl;
+    }
+    if (!d) {
+        const Node* leaf = &head;
+        if (leaf->kind == NodeKind::QualifiedName
+            && !leaf->children.empty() && leaf->children.back()) {
+            leaf = leaf->children.back().get();
+        }
+        if (leaf->kind != NodeKind::NameRef) return nullptr;
+        for (const Scope* s = scope; s && !d; s = s->parent) {
+            const auto* hit = s->find_direct(leaf->text);
+            if (!hit) continue;
+            for (const Declaration* cand : *hit) {
+                if (cand->is_template && cand->template_decl_node) {
+                    d = cand;
+                    break;
+                }
+            }
+        }
+    }
+    return d ? d->template_decl_node : nullptr;
+}
+
 // Re-fetch a concept's constraint expression from the live AST. The
 // pointer cached in `cd->constraint_expr` was captured by
 // scope_builder before any fold pass ran; subsequent rewrites move
@@ -1298,7 +1333,23 @@ ConstraintResult evaluate_constraint(const Node& expr,
             Node wrapper;
             wrapper.kind = NodeKind::ExprStmt;
             wrapper.children.push_back(std::move(sub.tree));
-            semantics::fold_variable_templates(wrapper, &st);
+            // #371: the wrapper holds one expression and no
+            // declaration, so the plain entry point collects empty
+            // maps and folds nothing. Hand it the head's own live
+            // `TemplateDecl` instead — for a user-written
+            // `template<class T> constexpr bool v = …;` that is the
+            // only declaration the fold needs (explicit / partial
+            // specs are reached through the SymbolTable).
+            std::vector<const Node*> fold_sources;
+            if (const Node* td = template_decl_for_head(expr, scope)) {
+                fold_sources.push_back(td);
+            }
+            if (fold_sources.empty()) {
+                semantics::fold_variable_templates(wrapper, &st);
+            } else {
+                semantics::fold_variable_templates_in(wrapper, fold_sources,
+                                                        &st);
+            }
             const Node* folded_root = wrapper.children.empty()
                 ? nullptr : wrapper.children[0].get();
             if (folded_root && folded_root->kind == NodeKind::BoolLit) {

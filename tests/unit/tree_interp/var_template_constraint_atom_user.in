@@ -1,0 +1,45 @@
+// #371 — a constraint atom naming a USER variable template was never
+// evaluated: `evaluate_constraint`'s CB-105 arm substitutes the
+// TemplateId into a synthetic one-expression wrapper and called
+// `fold_variable_templates` on it, but that entry point collects its
+// target maps by walking the very tree it rewrites. The wrapper holds
+// no declaration, so the maps came out empty, the pass returned
+// immediately, and the unfolded TemplateId fell through to the
+// "unrecognised shape → satisfied" default. BOTH overloads then
+// looked satisfied and the first-declared one won for every argument
+// type — `pick(1.5)` returned 1.
+//
+// Fixed by `fold_variable_templates_in`, which takes the target
+// declarations from the head's live `TemplateDecl` (recovered from
+// the resolver's pin on the TemplateId head) instead of from the
+// wrapper. Explicit specialisations still come through the
+// SymbolTable's specialisation registry, so `is_int_v<int>` picks the
+// `= true` spec rather than the primary's `false`.
+//
+// The std-header shape (`std::is_integral_v<T>`) folds through the
+// trait-intrinsic path instead and already worked — see
+// cb105_var_template_in_constraint. This test uses only user-written
+// templates, so it exercises the fold-through-the-declaration half.
+
+template<class T> constexpr bool is_int_v = false;
+template<> constexpr bool is_int_v<int> = true;
+
+// 1/2 — the atom written straight into the requires-clause, positive
+// and negated. Deduced A picks the specialisation for `int` and the
+// primary for anything else.
+template<class A> requires (is_int_v<A>) int pick(A) { return 1; }
+template<class A> requires (!is_int_v<A>) int pick(A) { return 2; }
+
+// 3/4 — the same atom one hop deeper, as a concept body. The concept
+// path normalises to the same TemplateId atom.
+template<class T> concept IsInt = is_int_v<T>;
+template<class A> requires IsInt<A> int cpick(A) { return 1; }
+template<class A> requires (!IsInt<A>) int cpick(A) { return 2; }
+
+int main() {
+    if (pick(1) != 1) return 1;
+    if (pick(1.5) != 2) return 2;
+    if (cpick(1) != 1) return 3;
+    if (cpick(1.5) != 2) return 4;
+    return 0;
+}
