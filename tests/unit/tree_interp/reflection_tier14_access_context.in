@@ -17,6 +17,11 @@ public:    int pub;
 private:   int priv;
 protected: int prot;
 
+    // `public:` is load-bearing: without it these two would inherit the
+    // `protected:` above and `main`'s calls below would be ill-formed
+    // ([class.access.general]/4 — g++ rejects them too), which
+    // `validate_member_access` (#262) now reports.
+public:
     // In-class fold context: `current()` here sees the class's
     // private + protected members. `enclosing_class` tracked
     // through the fold walker as `intrinsics::walk` recurses into

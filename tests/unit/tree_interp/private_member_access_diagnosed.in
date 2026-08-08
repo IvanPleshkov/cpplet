@@ -1,0 +1,37 @@
+// #262 — accessing a private / protected member from outside the class
+// is ill-formed ([class.access.general]/4). Each line below was accepted
+// before the `validate_member_access` pass landed; `c.secret` even
+// executed and returned 42.
+
+class C {
+    int secret = 42;
+    int hidden() { return 7; }
+protected:
+    int guarded = 1;
+public:
+    int open = 2;
+    int get() { return secret; }
+};
+
+struct S {
+private:
+    int tucked = 3;
+};
+
+int read_it(C& c) { return c.secret; }
+int read_ptr(C* p) { return p->secret; }
+int read_const(const C& c) { return c.secret; }
+
+int main() {
+    C c;
+    S s;
+    int a = c.secret;
+    int b = c.guarded;
+    int d = c.hidden();
+    int e = s.tucked;
+    c.secret = 99;
+    C* p = &c;
+    int f = p->guarded;
+    return a + b + d + e + f + c.open + c.get() + read_it(c) + read_ptr(p)
+           + read_const(c);
+}

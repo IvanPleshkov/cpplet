@@ -1,0 +1,37 @@
+#pragma once
+
+struct Node;
+class SymbolTable;
+class Diagnostics;
+
+// Access-control diagnostics (#262). Walks the AST after build_scopes
+// and rejects a `obj.member` read of a member the class declared
+// `private:` or `protected:` from a context that is provably outside
+// the class ([class.access.general]/4):
+//
+//   class C { int secret = 42; public: int get(); };
+//   int main() { C c; return c.secret; }   // error
+//
+// One-sided by construction — the pass fires only when the whole
+// picture is known exactly, and skips anything it cannot pin down:
+//
+//   * the object must be written as a bare identifier that ordinary
+//     lookup pins to exactly one variable or parameter whose declared
+//     type is a bare identifier naming exactly one non-template class
+//     definition — behind at most a cv-qualifier, one reference, and,
+//     for the `->` form, one pointer level. Temporaries, casts, member
+//     chains, `this`, aliases, template-ids, arrays, smart pointers and
+//     everything dependent all fail this and are skipped;
+//   * that class must declare no bases (an inherited member of the same
+//     name may be public) and no `friend` of any shape (a friend can
+//     legally reach the member from outside);
+//   * every declaration of the member name found *directly* in the
+//     class scope must carry `private`/`protected` — a single public
+//     overload makes the access potentially valid, so nothing is said.
+//
+// The use site is gated just as hard: the walk never descends into a
+// `ClassDecl`, and skips out-of-line member definitions
+// (`void C::f() { … }`), so every context that could be a member, a
+// nested class, or a friend body is out of reach. Coverage is partial,
+// but a diagnostic implies a genuinely ill-formed program.
+void validate_member_access(SymbolTable& st, Diagnostics& diag, Node& root);

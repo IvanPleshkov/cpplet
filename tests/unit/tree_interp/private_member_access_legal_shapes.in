@@ -1,0 +1,81 @@
+// #262 companion — every legal way to reach a private / protected member
+// must stay silent. Each numbered block is a shape `validate_member_access`
+// must NOT report; the asserts double as a check that the accesses still
+// execute. Exit 0 = all good, exit N = block N is wrong.
+//
+// Out-of-line member definitions (`int C::f(C& o) { return o.n; }`) are
+// gated by the pass too, but cannot be tested here: cpplet lowers such a
+// body to a Placeholder and traps at run time, independently of access
+// control.
+
+class Counter {
+    int n = 0;
+    int step() { return 1; }
+protected:
+    int base_slot = 10;
+public:
+    int visible = 5;
+    // 2 — a member function reaches its own privates, through `this`
+    // implicitly and through another object of the same class explicitly.
+    int bump() { n += step(); return n; }
+    int peek(const Counter& other) { return other.n; }
+    // 3 — a nested class reaches the enclosing class's privates.
+    struct Nested {
+        int read(Counter& c) { return c.n; }
+    };
+    // 4 / 5 — friends reach them from outside.
+    friend int friend_fn(Counter& c);
+    friend class Auditor;
+};
+
+int friend_fn(Counter& c) { return c.n; }
+
+class Auditor {
+public:
+    int audit(Counter& c) { return c.n; }
+};
+
+// 6 — a derived class reaches a protected member of its base.
+class Derived : public Counter {
+public:
+    int lift() { return base_slot; }
+};
+
+// 7 — a name that is private in `Counter` is public in an unrelated class.
+struct Open {
+    int n = 77;
+};
+
+struct Pair {
+    int first = 1;
+    int second = 2;
+};
+
+int main() {
+    Counter c;
+    // 1 — public members from outside.
+    if (c.visible != 5) return 1;
+    if (c.bump() != 1) return 2;
+    if (c.peek(c) != 1) return 2;
+
+    Counter::Nested nested;
+    if (nested.read(c) != 1) return 3;
+
+    if (friend_fn(c) != 1) return 4;
+    Auditor a;
+    if (a.audit(c) != 1) return 5;
+
+    Derived d;
+    if (d.lift() != 10) return 6;
+
+    Open o;
+    if (o.n != 77) return 7;
+
+    // 8 / 9 — pointer and const-reference objects, public members.
+    Pair pr;
+    Pair* pp = &pr;
+    if (pp->first != 1) return 8;
+    const Pair& pref = pr;
+    if (pref.second != 2) return 9;
+    return 0;
+}
