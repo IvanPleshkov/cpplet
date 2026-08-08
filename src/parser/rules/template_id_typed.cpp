@@ -1,4 +1,6 @@
 #include "parser/rules/all.h"
+
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 #include <vector>
@@ -60,29 +62,14 @@ public:
         // double-counting the depth.
         const std::size_t lt_pos = index_alive_offset(p, i, 1);
         if (lt_pos == static_cast<std::size_t>(-1)) return {};
-        std::size_t j = lt_pos + 1;
-        int depth = 1;
-        bool split_close = false;
-        while (j < p.children.size()) {
-            const Node* x = peek(p, j);
-            if (!x) { ++j; continue; }  // skip tombstones from prior firings
-            if (is_punct(x, PunctuatorId::Less)) {
-                ++depth;
-            } else if (is_punct(x, PunctuatorId::Greater)) {
-                if (--depth == 0) break;
-            } else if (is_punct(x, PunctuatorId::RightShift)) {
-                // `>>` = two `>`s.
-                depth -= 2;
-                if (depth <= 0) {
-                    split_close = (depth < 0);
-                    depth = 0;
-                    break;
-                }
-            }
-            ++j;
-        }
-        if (j >= p.children.size() || depth != 0) return {};
-        const std::size_t gt_idx = j;
+        // Matcher F1 of #318 — the only one that splits a `>>` and the
+        // only one with Boundary::None (it deliberately scans past a
+        // `;` / `{`; see the POLICY note in angle_disambig.h table A).
+        const angle::Match close =
+            angle::match_forward(p, lt_pos, angle::kFwdTemplateIdClose);
+        if (!close.matched) return {};
+        const std::size_t gt_idx = close.close_idx;
+        const bool split_close = close.split_close;
 
         // Collect comma-separated args between `<` and `>`. Same
         // tombstone caveat as the close-search above — start from
@@ -315,65 +302,31 @@ public:
             // for `class X : public base<derived<T>>` style bases
             // where the inner `derived<T>` sees the outer `<` as
             // its left neighbour.
-            int lt_depth = 0;
-            for (long k = static_cast<long>(i) - 1; k >= 0; --k) {
-                const Node* prev_t = peek(p, static_cast<std::size_t>(k));
-                if (!prev_t) continue;
-                if (is_punct(prev_t, PunctuatorId::Semicolon)
-                    || is_punct(prev_t, PunctuatorId::LeftBrace)) {
-                    break;
-                }
-                if (is_punct(prev_t, PunctuatorId::Greater)) {
-                    ++lt_depth;
-                    continue;
-                }
-                if (is_punct(prev_t, PunctuatorId::Less)) {
-                    if (lt_depth > 0) { --lt_depth; continue; }
-                    if (k > 0) {
-                        const Node* head =
-                            peek(p, static_cast<std::size_t>(k - 1));
-                        if (head
-                            && (head->kind == NodeKind::NameRef
-                                 || head->kind == NodeKind::QualifiedName
-                                 || head->kind == NodeKind::SpliceExpr)) {
-                            unambig_leading = true;
-                        }
-                        // `template < … <` — the outer `<` opens a
-                        // template-param-list (or template-arg-list
-                        // for a TemplateId head whose left wasn't yet
-                        // folded). Any nested `<` after it can only
-                        // be a template-id. Without this the default
-                        // type arg in `template<class T, class A =
-                        // allocator<T>>` fails to recognise
-                        // `allocator<T>` as a template-id and the
-                        // whole template-decl never folds.
-                        if (head && head->kind == NodeKind::TokenKw
-                            && head->keyword_id == KeywordId::Template) {
-                            unambig_leading = true;
-                        }
-                        // `static_cast < … <` / dynamic / const /
-                        // reinterpret — the outer `<` opens the
-                        // named-cast's type slot, so any nested `<`
-                        // can only be a template-arg opener. The
-                        // named-cast keyword can't appear as an Expr,
-                        // so the comparison reading is impossible.
-                        // Required for `static_cast<vector<int>>(x)`
-                        // and CB-60's
-                        // `static_cast<underlying_type_t<Enum>>(e)`.
-                        if (head && head->kind == NodeKind::TokenKw
-                            && (head->keyword_id
-                                    == KeywordId::StaticCast
-                                || head->keyword_id
-                                    == KeywordId::DynamicCast
-                                || head->keyword_id
-                                    == KeywordId::ConstCast
-                                || head->keyword_id
-                                    == KeywordId::ReinterpretCast)) {
-                            unambig_leading = true;
-                        }
-                    }
-                    break;
-                }
+            //
+            // Walk W1 of #318. Accepted heads (kHeadTemplateIdLeading)
+            // are wider than any other site's:
+            //   - NameRef / QualifiedName / SpliceExpr — the outer
+            //     `<` opens that name's template-arg-list;
+            //   - `template < … <` — the outer `<` opens a template-
+            //     param-list, so a nested `<` can only be a
+            //     template-id. Without this the default type arg in
+            //     `template<class T, class A = allocator<T>>` isn't
+            //     recognised and the whole template-decl never folds;
+            //   - `static_cast < … <` / dynamic / const / reinterpret
+            //     — the outer `<` opens the cast's type slot, and a
+            //     named-cast keyword can't appear as an Expr, so the
+            //     comparison reading is impossible. Required for
+            //     `static_cast<vector<int>>(x)` and CB-60's
+            //     `static_cast<underlying_type_t<Enum>>(e)`.
+            // Head lookup is HeadLookup::Raw — a tombstone right in
+            // front of the enclosing `<` silently drops the signal
+            // (D4 in angle_disambig.h). Preserved as-is here.
+            const angle::Enclosing enclosing = angle::find_enclosing_angle(
+                p, i, angle::kBackTemplateIdLeading);
+            if (enclosing.found
+                && angle::head_matches(enclosing.head,
+                                       angle::kHeadTemplateIdLeading)) {
+                unambig_leading = true;
             }
         }
 
