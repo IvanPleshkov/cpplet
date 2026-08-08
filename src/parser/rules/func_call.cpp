@@ -5,10 +5,56 @@ using namespace rules;
 
 namespace {
 
-// `Expr <tail>` → CallExpr, where `tail` is one of three call shapes:
+// A compiler intrinsic (`__is_*` / `__has_*` / `__builtin_*` /
+// `__reference_*` / `__underlying_type` / `__make_integer_seq`) takes
+// TYPE arguments in a call silhouette. That shape is unreachable for a
+// user-written call, so it is the one place where a pure type-id may
+// sit in an argument slot.
+inline bool is_intrinsic_callee_name(std::string_view s) {
+    auto has_prefix = [s](std::string_view p) {
+        return s.size() > p.size() && s.compare(0, p.size(), p) == 0;
+    };
+    return has_prefix("__is_") || has_prefix("__has_")
+        || has_prefix("__builtin_") || has_prefix("__reference_")
+        || s == "__underlying_type" || s == "__make_integer_seq"
+        || s == "__type_pack_element";
+}
+
+// Kinds that can ONLY be a type — a lone one of these inside `( )` is
+// never an expression, so `paren-expr` never lifts it and `arg-list`
+// never sees a comma to group on. NameRef / QualifiedName / TemplateId
+// / DecltypeExpr are deliberately excluded: those are expression-shaped
+// too and already fold through the ordinary paths.
+inline bool is_type_only_kind(NodeKind k) {
+    return k == NodeKind::BuiltinType
+        || k == NodeKind::PointerType
+        || k == NodeKind::MemberPointerType
+        || k == NodeKind::ReferenceType
+        || k == NodeKind::ArrayType
+        || k == NodeKind::QualifiedType
+        || k == NodeKind::FunctionType;
+}
+
+// `ParamList` of unnamed type-only params → the same intrinsic
+// type-argument list, but claimed by `param-list` first because every
+// slot looked like an unnamed parameter (`__is_same(int, int)`).
+// Report the shape so func-call can re-read it as an ArgList.
+inline bool is_unnamed_type_param_list(const Node& pl) {
+    if (pl.kind != NodeKind::ParamList || pl.children.empty()) return false;
+    for (const auto& c : pl.children) {
+        if (!c || c->kind != NodeKind::ParamDecl) return false;
+        if (c->children.size() != 1) return false;
+        if (!c->children[0] || !is_type_only_kind(c->children[0]->kind)) return false;
+    }
+    return true;
+}
+
+// `Expr <tail>` → CallExpr, where `tail` is one of these call shapes:
 //   - empty `ParenGroup` (zero args)
 //   - `ParenGroup{ArgList}` (≥2 args, already grouped by `arg-list`)
 //   - `ParenExpr` (single arg, lifted by `paren-expr`)
+//   - intrinsic callee only: `ParenGroup{Type}` /
+//     `ParenGroup{ParamList of unnamed types}` (type arguments)
 // We normalise to `CallExpr(callee, ArgList)`. Two guards:
 //   - parent is ClassBody → defer (declaration context, not call).
 //   - preceding sibling is BuiltinType → defer to func-def/func-decl.
@@ -257,6 +303,23 @@ public:
         }
         if (!tail) return {};
 
+        // An intrinsic's argument slots hold type-ids, so neither
+        // `paren-expr` (single arg) nor `arg-list` (needs a comma, and
+        // loses to `param-list` when every slot is an unnamed type)
+        // hands us the usual `ArgList` shape. `__is_class(int)` and
+        // `__is_same(int, int)` therefore never folded at all: the
+        // NameRef and the ParenGroup stayed loose siblings, which
+        // silently dropped the enclosing statement (a `static_assert`
+        // over them vanished, i.e. always "passed"). Recognise the two
+        // type-argument shapes for an intrinsic callee only, and only
+        // outside a declarator ParenGroup (`is_pack`, set by
+        // `close_frame`).
+        const bool intrinsic_callee =
+            callee->kind == NodeKind::NameRef
+            && is_intrinsic_callee_name(callee->text);
+        bool type_arg_tail = false;
+        bool type_param_list_tail = false;
+
         bool is_call_tail = false;
         if (tail->kind == NodeKind::ParenExpr) {
             is_call_tail = true;
@@ -266,13 +329,35 @@ public:
             } else if (tail->children.size() == 1
                        && tail->children[0]->kind == NodeKind::ArgList) {
                 is_call_tail = true;
+            } else if (intrinsic_callee && !tail->is_pack
+                       && tail->children.size() == 1
+                       && tail->children[0]) {
+                if (is_type_only_kind(tail->children[0]->kind)) {
+                    is_call_tail = true;
+                    type_arg_tail = true;
+                } else if (is_unnamed_type_param_list(*tail->children[0])) {
+                    is_call_tail = true;
+                    type_param_list_tail = true;
+                }
             }
         }
         if (!is_call_tail) return {};
 
         auto rep = fresh(NodeKind::CallExpr, *callee, *tail);
         rep->children.push_back(std::move(p.children[i]));
-        if (tail->kind == NodeKind::ParenExpr) {
+        if (type_arg_tail) {
+            auto list = fresh(NodeKind::ArgList, *tail, *tail);
+            list->children.push_back(
+                std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+            rep->children.push_back(std::move(list));
+        } else if (type_param_list_tail) {
+            auto list = fresh(NodeKind::ArgList, *tail, *tail);
+            Node& pl = *p.children[index_alive_offset(p, i, 1)]->children[0];
+            for (auto& pd : pl.children) {
+                list->children.push_back(std::move(pd->children[0]));
+            }
+            rep->children.push_back(std::move(list));
+        } else if (tail->kind == NodeKind::ParenExpr) {
             auto list = fresh(NodeKind::ArgList, *tail, *tail);
             list->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
             rep->children.push_back(std::move(list));

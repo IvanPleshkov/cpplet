@@ -1,0 +1,40 @@
+// A type-trait intrinsic called with a pure type-id argument
+// (`__is_class(int)`, `__is_same(int, int)`) never folded into a
+// CallExpr: `paren-expr` only lifts expression-shaped ParenGroups and
+// `arg-list` loses the all-unnamed-type list to `param-list`. The
+// NameRef and the ParenGroup stayed loose siblings, so the enclosing
+// statement was dropped below the AST — a `static_assert` over one
+// silently vanished, i.e. always "passed".
+
+struct A { int x; };
+
+static_assert(__is_same(int, int));
+static_assert(!__is_same(int, long));
+static_assert(!__is_class(int));
+
+int main() {
+    // 1-2: single builtin-type argument.
+    if (__is_class(int)) return 1;
+    if (!__is_class(A)) return 2;
+
+    // 3-6: pointer / reference / array / cv-qualified type-ids.
+    if (!__is_pointer(int*)) return 3;
+    if (!__is_lvalue_reference(int&)) return 4;
+    if (!__is_array(int[3])) return 5;
+    if (!__is_const(const int)) return 6;
+
+    // 7-8: an all-builtin argument list (previously claimed by
+    // `param-list` as an unnamed parameter list).
+    if (!__is_same(int, int)) return 7;
+    if (__is_same(int, long)) return 8;
+
+    // 9-10: the mixed and all-class shapes that already worked.
+    if (__is_same(A, int)) return 9;
+    if (!__is_same(A, A)) return 10;
+
+    // 11-12: more single-argument traits on fundamental types.
+    if (!__is_signed(int)) return 11;
+    if (!__is_aggregate(int[3])) return 12;
+
+    return 0;
+}
