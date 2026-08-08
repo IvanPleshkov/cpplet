@@ -1564,15 +1564,23 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
     // Static data member accessed through an instance — the
     // instance is irrelevant ([expr.ref]/3 lets the access fold
     // to the static variable directly). Look up the name in the
-    // class's scope; if it's a constexpr Variable with a literal
-    // init, return the literal — same shape as the qualified-
-    // name path does for `Cls::name`.
+    // class's scope; a non-constexpr static has real storage
+    // (`collect_static_data_members` gave it a GlobalVar), so it
+    // lowers to the same GlobalRef the `Cls::name` path emits; a
+    // constexpr Variable with a literal init folds to the literal.
     if (cls->ast_back) {
         if (Scope* cls_scope = st_.scope_for(cls->ast_back)) {
             if (const auto* hit = cls_scope->find_direct(field_ast.text)) {
                 for (const Declaration* sd : *hit) {
-                    if (!sd || sd->kind != DeclKind::Variable
-                        || !sd->is_constexpr || !sd->ast_node) continue;
+                    if (!sd || sd->kind != DeclKind::Variable) continue;
+                    if (auto it = global_var_map_.find(sd);
+                        it != global_var_map_.end()) {
+                        auto out = make_node(IrKind::GlobalRef, n);
+                        out->global_ref = it->second;
+                        out->type = it->second->type;
+                        return out;
+                    }
+                    if (!sd->is_constexpr || !sd->ast_node) continue;
                     const Node* vd = sd->ast_node;
                     if (vd->kind != NodeKind::VarDecl
                         || vd->children.size() < 3

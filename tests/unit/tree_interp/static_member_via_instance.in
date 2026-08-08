@@ -1,0 +1,86 @@
+// [expr.ref]/3 — a static data member named through an OBJECT
+// (`a.c`, `p->c`) designates the static variable itself; the object
+// expression is evaluated and discarded.
+//
+// `lower_member_access` only had two exits for a name that is not a
+// field slot: fold a `static constexpr` member to its literal, or
+// `Placeholder "member is not a data field"`. A `static` member with
+// real storage — the GlobalVar `collect_static_data_members` builds —
+// had no path at all, so every `obj.static_member` read (and every
+// write) died in the interpreter with
+// `expression kind not yet supported: Placeholder`, even though the
+// qualified spelling `A::c` lowered fine.
+//
+// The member-access path now consults `global_var_map_` first and
+// emits the same GlobalRef the `A::c` path emits, which makes the two
+// spellings name one cell — reads AND writes.
+
+struct A {
+    static int c;
+    static const int k = 3;
+    int f;
+};
+int A::c = 10;
+
+template<class T> struct W {
+    static int n;
+    T v;
+};
+template<class T> int W<T>::n = 4;
+
+// A class template whose static is initialised from a template
+// parameter — the shape that first surfaced this.
+template<int N> struct P {
+    static const int v = N;
+};
+
+int main() {
+    A a;
+    a.f = 1;
+
+    // Read through an instance == read through the class name.
+    if (a.c != 10) return 1;
+    if (a.c != A::c) return 2;
+
+    // Write through an instance lands in the one static cell.
+    a.c = 20;
+    if (A::c != 20) return 3;
+
+    // ...and so does a write through a pointer.
+    A* p = &a;
+    if (p->c != 20) return 4;
+    p->c = 30;
+    if (a.c != 30) return 5;
+    if (A::c != 30) return 6;
+
+    // The instance is irrelevant: a second object sees the same cell.
+    A b;
+    b.f = 2;
+    if (b.c != 30) return 7;
+    b.c = 40;
+    if (a.c != 40) return 8;
+
+    // Fields still resolve as fields, not statics.
+    if (a.f != 1) return 9;
+    if (b.f != 2) return 10;
+
+    // `static const` with an in-class literal init keeps folding.
+    if (a.k != 3) return 11;
+    if (A::k != 3) return 12;
+
+    // Class templates: each instantiation has its own cell, reachable
+    // through an object of that instantiation.
+    W<int> wi;
+    W<char> wc;
+    if (wi.n != 4) return 13;
+    if (wc.n != 4) return 14;
+    wi.n = 5;
+    if (W<int>::n != 5) return 15;
+    if (wc.n != 4) return 16;
+
+    // Static initialised from a non-type template parameter.
+    P<7> p7;
+    if (p7.v != 7) return 17;
+
+    return 0;
+}
