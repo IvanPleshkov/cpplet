@@ -1,0 +1,21 @@
+// #265 — relational operators rewrite through a FREE (out-of-class)
+// operator<=> per [over.match.oper]/3.4. The audited bug: only member
+// and in-class-friend <=> were rewritten; the free form (the exact
+// shape std/optional and std/variant use) silently answered false for
+// every relational. Pins plain, constexpr, and template free <=>.
+#include <compare>
+#include <optional>
+struct Q { int v; };
+constexpr std::strong_ordering operator<=>(const Q& a, const Q& b) { return a.v <=> b.v; }
+template<class T> struct W { T v; };
+template<class T> std::strong_ordering operator<=>(const W<T>& a, const W<T>& b) { return a.v <=> b.v; }
+int main() {
+    Q a; a.v = 3; Q b; b.v = 5;
+    if (!(a < b)) return 1;              // constexpr free <=>
+    W<int> c; c.v = 1; W<int> d; d.v = 2;
+    if (!(c < d)) return 2;              // template free <=>
+    std::optional<int> oa(3), ob(5);
+    if (oa == ob) return 10;
+    if (!(oa < ob)) return 3;              // the std::optional shape
+    return 0;
+}
