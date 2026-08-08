@@ -243,10 +243,137 @@ void walk(Node& node) {
     }
 }
 
+// ---- `a * b;` / `a & b;` — declaration-vs-expression rescue (#230) ----
+//
+// `is_type_kind` (rule_helpers.h) classifies a bare NameRef as a type,
+// so `pointer-type` / `reference-type` fold a statement-level
+// `[NameRef, * | &, NameRef, ;]` into `VarDecl(PointerType(NameRef a),
+// NameRef b)` — declaring `b` a pointer to type `a` — with no scope
+// information to tell a type name from a value name. [stmt.ambig]
+// prefers the declaration reading only when the leading name IS a
+// type; when both names have already been declared as values, the
+// declaration reading is impossible and the statement is really a
+// multiplication / bitwise-and.
+//
+// The test is one-sided on purpose: we rewrite only on positive
+// evidence (both names seen as value declarations on the way down),
+// so every shape we cannot classify keeps the parser's reading.
+//
+// Scope: the STATEMENT form only. The same mis-fold inside a call's
+// ParenGroup (`f(a * b, c)`, comma right-context) strands the whole
+// statement as unfolded tokens instead of producing a VarDecl, so
+// there is nothing here to rewrite — that one needs a parser-side
+// arg-list-vs-param-list marker.
+
+// Value names declared per enclosing AST scope, innermost last.
+using ValueScopes = std::vector<std::vector<std::string_view>>;
+
+bool opens_value_scope(NodeKind k) {
+    return k == NodeKind::Root
+        || k == NodeKind::Block
+        || k == NodeKind::ClassBody
+        || k == NodeKind::NamespaceBody
+        // Holds the ParamList, so params land one frame above the body.
+        || k == NodeKind::FuncDef;
+}
+
+// The name a value declaration introduces: the first NameRef past the
+// type slot (children[0]). Empty for every other node.
+std::string_view declared_value_name(const Node& n) {
+    if (n.kind != NodeKind::VarDecl && n.kind != NodeKind::ParamDecl) {
+        return {};
+    }
+    for (std::size_t i = 1; i < n.children.size(); ++i) {
+        const Node* c = n.children[i].get();
+        if (c && c->kind == NodeKind::NameRef) return c->text;
+    }
+    return {};
+}
+
+bool is_known_value(const ValueScopes& scopes, std::string_view name) {
+    if (name.empty()) return false;
+    for (const auto& frame : scopes) {
+        for (std::string_view declared : frame) {
+            if (declared == name) return true;
+        }
+    }
+    return false;
+}
+
+// Matches `VarDecl(PointerType|ReferenceType(NameRef), NameRef)` with
+// no initializer — exactly what pointer-type / reference-type leave
+// behind for `a * b;` / `a & b;`. Returns the binary operator the
+// source spelled (reference-type keeps the `&` / `&&` spelling in
+// `punct_id`), or Invalid when the shape doesn't match.
+PunctuatorId mis_folded_binary_op(const Node& vd) {
+    if (vd.kind != NodeKind::VarDecl || vd.children.size() != 2) {
+        return PunctuatorId::Invalid;
+    }
+    const Node* ty = vd.children[0].get();
+    const Node* name = vd.children[1].get();
+    if (!ty || !name || name->kind != NodeKind::NameRef) {
+        return PunctuatorId::Invalid;
+    }
+    if (ty->children.size() != 1) return PunctuatorId::Invalid;
+    const Node* base = ty->children[0].get();
+    if (!base || base->kind != NodeKind::NameRef) {
+        return PunctuatorId::Invalid;
+    }
+    if (ty->kind == NodeKind::PointerType) return PunctuatorId::Star;
+    if (ty->kind == NodeKind::ReferenceType
+        && (ty->punct_id == PunctuatorId::Amp
+            || ty->punct_id == PunctuatorId::LogicalAnd)) {
+        return ty->punct_id;
+    }
+    return PunctuatorId::Invalid;
+}
+
+// `VarDecl(Ptr/Ref(NameRef a), NameRef b)` → `ExprStmt(BinaryOp(op, a, b))`.
+// Steals both NameRefs out of `vd`, which the caller then drops.
+NodePtr expr_stmt_from_decl(Node& vd, PunctuatorId op) {
+    auto bin = make_node(NodeKind::BinaryOp, vd);
+    bin->punct_id = op;
+    bin->children.push_back(std::move(vd.children[0]->children[0]));
+    bin->children.push_back(std::move(vd.children[1]));
+    auto stmt = make_node(NodeKind::ExprStmt, vd);
+    stmt->children.push_back(std::move(bin));
+    return stmt;
+}
+
+void walk_decl_stmts(Node& node, ValueScopes& scopes) {
+    const bool frame = opens_value_scope(node.kind);
+    if (frame) scopes.emplace_back();
+    if (std::string_view name = declared_value_name(node);
+        !name.empty() && !scopes.empty()) {
+        scopes.back().push_back(name);
+    }
+
+    // Children in source order, so a candidate only sees the value
+    // declarations that precede it.
+    auto& children = node.children;
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        Node* c = children[i].get();
+        if (!c) continue;
+        const PunctuatorId op = mis_folded_binary_op(*c);
+        if (op != PunctuatorId::Invalid
+            && is_known_value(scopes, c->children[0]->children[0]->text)
+            && is_known_value(scopes, c->children[1]->text)) {
+            children[i] = expr_stmt_from_decl(*c, op);
+            children.refresh_kind(i);
+            c = children[i].get();
+        }
+        walk_decl_stmts(*c, scopes);
+    }
+
+    if (frame) scopes.pop_back();
+}
+
 }  // namespace
 
 void parser_rescue(Node& root) {
     walk(root);
+    ValueScopes scopes;
+    walk_decl_stmts(root, scopes);
 }
 
 }  // namespace semantics

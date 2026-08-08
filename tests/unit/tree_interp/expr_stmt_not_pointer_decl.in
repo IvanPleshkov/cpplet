@@ -1,0 +1,50 @@
+// #230: `a * b;` / `a & b;` at statement scope are expression
+// statements, not pointer / reference declarations. `is_type_kind`
+// classifies a bare NameRef as a type, so pointer-type folded the
+// statement into `VarDecl(PointerType(NameRef a), NameRef b)` —
+// redeclaring `b` as a pointer and lowering to a Placeholder
+// ("expression kind not yet supported") at run time. parser_rescue
+// undoes the mis-fold when both names are already known values.
+
+int mul(int x, int y) {
+    x * y;                 // discarded product; must not declare `y`
+    return x * y;
+}
+
+struct S {
+    int u;
+    int v;
+    int band() {
+        u & v;             // members are values too
+        return u & v;
+    }
+};
+
+int main() {
+    int a = 6, b = 3, c = 0;
+
+    // 1: the statement is a discarded product and `b` stays an int.
+    a * b;
+    c = a * b;
+    if (c != 18) return 1;
+
+    // 2: same for `&`, which mis-folded into a ReferenceType decl.
+    a & b;
+    c = a & b;
+    if (c != 2) return 2;
+
+    // 3: as the body of an if without braces (not a Block child).
+    if (c == 2) a * b;
+    if (c != 2) return 3;
+
+    // 4: through function parameters.
+    if (mul(a, b) != 18) return 4;
+
+    // 5: through class members.
+    S s;
+    s.u = 6;
+    s.v = 3;
+    if (s.band() != 2) return 5;
+
+    return 0;
+}

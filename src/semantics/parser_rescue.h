@@ -25,6 +25,15 @@ namespace semantics {
 //   [TemplateId, ParenExpr]               -> [CallExpr(TemplateId, ArgList(...))]
 //   [TemplateId, ParenGroup-empty]        -> [CallExpr(TemplateId, ArgList())]
 //
+// The same pass also undoes ONE parser mis-fold that needs scope
+// information the rules don't have (#230): `is_type_kind` treats a
+// bare NameRef as a type, so `a * b;` / `a & b;` fold into
+// `VarDecl(PointerType(NameRef a), NameRef b)` — a declaration of
+// `b` as a pointer to type `a`. When both names were already
+// declared as VALUES further up the AST, the declaration reading is
+// impossible and the statement is rewritten back into the binary
+// operator that was spelled.
+//
 // Runs AFTER parse but BEFORE `build_scopes`, so the rescued
 // nodes participate in normal scope binding and resolution.
 void parser_rescue(Node& root);
