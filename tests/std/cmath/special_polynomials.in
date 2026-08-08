@@ -32,8 +32,10 @@ int main() {
 
     // assoc_legendre at m=0 == legendre
     if (dabs(std::assoc_legendre(2, 0, 0.5) - std::legendre(2, 0.5)) > 1e-6) return 40;
-    // P^1_1(x) = -sqrt(1-x²); at x=0.5 → -sqrt(0.75) ≈ -0.866
-    if (dabs(std::assoc_legendre(1, 1, 0.5) - (-0.866025)) > 1e-4) return 41;
+    // [sf.cmath] omits the Condon-Shortley phase, so P^1_1(x) = +sqrt(1-x²);
+    // at x=0.5 → +sqrt(0.75) ≈ 0.866 (cross-checked against libstdc++). This
+    // line asserted the -0.866 the old (-1)^m seed produced (#362).
+    if (dabs(std::assoc_legendre(1, 1, 0.5) - 0.866025) > 1e-4) return 41;
 
     // assoc_laguerre L^0_n == L_n
     if (dabs(std::assoc_laguerre(2, 0, 1.0) - std::laguerre(2, 1.0)) > 1e-4) return 50;

@@ -1,0 +1,89 @@
+// Regression for #362 — the five cmath paths that were wrong-formula
+// or UB on edge inputs. Every reference value below was cross-checked
+// against libstdc++ (g++ -O0).
+//
+//   * sqrt      — 30 fixed Newton steps from x = a stop short outside
+//                 roughly [1e-18, 1e18]
+//   * assoc_legendre — [sf.cmath] has no Condon-Shortley phase, so odd
+//                 m must NOT be negated
+//   * comp_ellint_3  — spelled Pi(k, nu); the parameters were swapped
+//   * riemann_zeta   — a truncated 100000-term Dirichlet sum
+//   * ceil/floor/trunc/round/fmod — (long long) casts are UB past 2^63
+
+#include <cmath>
+
+static double dabs(double x) { return x < 0 ? -x : x; }
+
+// Relative comparison — these span 1e-10 to 1e300.
+static bool close(double a, double b, double rel) {
+    double d = dabs(a - b);
+    double m = dabs(b);
+    if (m < 1.0) m = 1.0;
+    return d <= (m * rel);
+}
+
+int main() {
+    // --- sqrt outside the old convergence window ---------------------
+    if (!close(std::sqrt(1.0e20), 1.0e10, 1e-12)) return 1;
+    if (!close(std::sqrt(1.0e-20), 1.0e-10, 1e-12)) return 2;
+    if (!close(std::sqrt(1.0e300), 1.0e150, 1e-12)) return 3;
+    if (!close(std::sqrt(4.0e-300), 2.0e-150, 1e-12)) return 4;
+    // ...without disturbing the exact small cases.
+    if (std::sqrt(4.0) != 2.0) return 5;
+    if (std::sqrt(0.25) != 0.5) return 6;
+    if (!close(std::sqrt(2.0), 1.4142135623730951, 1e-15)) return 7;
+
+    // --- assoc_legendre: no Condon-Shortley phase --------------------
+    if (!close(std::assoc_legendre(1u, 1u, 0.5), 0.866025403784, 1e-10)) return 10;
+    if (!close(std::assoc_legendre(2u, 1u, 0.5), 1.29903810568, 1e-10)) return 11;
+    if (!close(std::assoc_legendre(2u, 2u, 0.5), 2.25, 1e-10)) return 12;
+    if (!close(std::assoc_legendre(3u, 1u, 0.3), -0.786999841169, 1e-10)) return 13;
+    if (!close(std::assoc_legendre(3u, 3u, 0.3), 13.0212700993, 1e-10)) return 14;
+    // m == 0 still agrees with legendre().
+    if (!close(std::assoc_legendre(2u, 0u, 0.5), std::legendre(2u, 0.5), 1e-12)) return 15;
+
+    // --- comp_ellint_3(k, nu), modulus first -------------------------
+    // Pi(k, 0) == K(k).
+    if (!close(std::comp_ellint_3(0.5, 0.0), std::comp_ellint_1(0.5), 1e-9)) return 20;
+    if (!close(std::comp_ellint_3(0.5, 0.3), 2.02779244581, 1e-4)) return 21;
+    // Pi(0, nu) is the nu-only integral, NOT K(nu).
+    if (!close(std::comp_ellint_3(0.0, 0.5), 2.22144146908, 1e-4)) return 22;
+
+    // --- riemann_zeta ------------------------------------------------
+    if (!close(std::riemann_zeta(2.0), 1.64493406685, 1e-10)) return 30;
+    if (!close(std::riemann_zeta(3.0), 1.20205690316, 1e-10)) return 31;
+    if (!close(std::riemann_zeta(4.0), 1.08232323371, 1e-10)) return 32;
+    // 1 < s < 2 — where the old truncated sum was worst.
+    if (!close(std::riemann_zeta(1.5), 2.61237534869, 1e-10)) return 33;
+    // Critical strip and the reflection formula.
+    if (!close(std::riemann_zeta(0.5), -1.46035450881, 1e-10)) return 34;
+    if (!close(std::riemann_zeta(0.0), -0.5, 1e-12)) return 35;
+    if (!close(std::riemann_zeta(-1.0), -0.0833333333333, 1e-10)) return 36;
+    if (!close(std::riemann_zeta(-3.0), 0.00833333333333, 1e-10)) return 37;
+    // Trivial zero at a negative even integer.
+    if (dabs(std::riemann_zeta(-2.0)) > 1e-10) return 38;
+    // Large s falls back to the direct sum.
+    if (!close(std::riemann_zeta(25.0), 1.0, 1e-7)) return 39;
+
+    // --- the (long long)-cast family past 2^63 -----------------------
+    double huge = 1.0e300;
+    if (std::floor(huge) != huge) return 40;
+    if (std::ceil(huge) != huge) return 41;
+    if (std::trunc(huge) != huge) return 42;
+    if (std::round(huge) != huge) return 43;
+    if (std::nearbyint(huge) != huge) return 44;
+    if (std::floor(-huge) != -huge) return 45;
+    if (std::ceil(-huge) != -huge) return 46;
+    if (std::trunc(-huge) != -huge) return 47;
+    // 1e300 == 7 * q + 1 exactly (libstdc++ agrees).
+    if (std::fmod(huge, 7.0) != 1.0) return 48;
+    if (std::fmod(-huge, 7.0) != -1.0) return 49;
+    // A power-of-two divisor divides it exactly.
+    if (std::fmod(huge, 2.0) != 0.0) return 50;
+    // ...and the in-range quotient path is untouched.
+    if (std::fmod(7.5, 2.0) != 1.5) return 51;
+    if (std::fmod(-7.5, 2.0) != -1.5) return 52;
+    if (std::fmod(1.0, 4.0) != 1.0) return 53;
+
+    return 0;
+}

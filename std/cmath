@@ -17,15 +17,39 @@ inline long double abs(long double x) { return x < 0 ? -x : x; }
 inline float fabs(float x) { return x < 0 ? -x : x; }
 inline double fabs(double x) { return x < 0 ? -x : x; }
 inline long double fabs(long double x) { return x < 0 ? -x : x; }
+// Every double of magnitude >= 2^53 is already an exact integer, and
+// casting one to `long long` is UB once it passes 2^63. The functions
+// below that route through an integer quotient guard on this (#362).
+inline bool __cpplet_integral_magnitude(double x) {
+    double ax = x < 0 ? -x : x;
+    return ax >= 9007199254740992.0;  // 2^53
+}
 // https://en.cppreference.com/w/cpp/numeric/math/fmod
 // `fmod` returns the IEEE 754 remainder: `x - n*y` where `n` is the
 // integer quotient truncated toward zero. Sign matches `x`.
 inline double fmod(double x, double y) {
     if (y == 0.0) return 0.0;
     double q = x / y;
-    long long n = (long long)q;
-    double nn = n;
-    return x - nn * y;
+    if (!__cpplet_integral_magnitude(q)) {
+        long long n = (long long)q;
+        double nn = n;
+        return x - nn * y;
+    }
+    // The quotient does not fit an integer. Fall back to binary long
+    // division: every step here is exact (Sterbenz for the subtraction,
+    // a power of two for the scaling), so the result is too.
+    double ax = x < 0 ? -x : x;
+    double ay = y < 0 ? -y : y;
+    if (ax < ay) return x;
+    double d = ay;
+    while (d <= ax * 0.5) d = d * 2.0;
+    double r = ax;
+    while (true) {
+        if (r >= d) r = r - d;
+        if (d == ay) break;
+        d = d * 0.5;
+    }
+    return x < 0 ? -r : r;
 }
 inline float fmod(float x, float y) { return (float)fmod((double)x, (double)y); }
 inline long double fmod(long double x, long double y) { return (long double)fmod((double)x, (double)y); }
@@ -175,18 +199,39 @@ inline float pow(float x, float y) { return (float)pow((double)x, (double)y); }
 inline long double pow(long double x, long double y) { return (long double)pow((double)x, (double)y); }
 // https://en.cppreference.com/w/cpp/numeric/math/sqrt
 // Newton-Raphson iteration: `x_{n+1} = (x_n + a / x_n) / 2`.
-// Converges quadratically; ~30 iterations are well past the
-// IEEE 754 precision threshold for the inputs cpplet exercises.
+// Started from `x = a` the iteration is only quadratic once it is
+// near the root — before that it merely halves, so it needs one
+// step per octave and a fixed 30-step budget silently stops short
+// for |a| outside ~[1e-18, 1e18] (#362).  Range-reduce by exact
+// powers of four first — `sqrt(m * 4^k) == sqrt(m) * 2^k`, and both
+// factors are powers of two, so the scaling is error-free — then
+// iterate from an upper bound until it stops decreasing.
 // Negative inputs yield NaN per [c.math]/19 (cpplet returns 0.0
 // instead — NaN modelling pending).
 inline double sqrt(double a) {
     if (a < 0) return 0.0;
     if (a == 0.0) return 0.0;
-    double x = a;
-    for (int i = 0; i < 30; ++i) {
-        x = (x + a / x) / 2.0;
+    double four_k = 18446744073709551616.0;  // 2^64
+    double two_k = 4294967296.0;             // 2^32 == sqrt(2^64)
+    double m = a;
+    double scale = 1.0;
+    while (m >= four_k) {
+        m = m / four_k;
+        scale = scale * two_k;
     }
-    return x;
+    while (m < 1.0 / four_k) {
+        m = m * four_k;
+        scale = scale / two_k;
+    }
+    // From x >= sqrt(m) Newton descends monotonically, so "stopped
+    // decreasing" is the exact fixpoint test.
+    double x = m > 1.0 ? m : 1.0;
+    for (int i = 0; i < 60; ++i) {
+        double nx = (x + m / x) / 2.0;
+        if (nx >= x) break;
+        x = nx;
+    }
+    return x * scale;
 }
 inline float sqrt(float a) { return (float)sqrt((double)a); }
 inline long double sqrt(long double a) { return (long double)sqrt((double)a); }
@@ -434,6 +479,7 @@ inline long double lgamma(long double x) { return (long double)lgamma((double)x)
 
 // https://en.cppreference.com/w/cpp/numeric/math/ceil
 inline double ceil(double x) {
+    if (__cpplet_integral_magnitude(x)) return x;
     long long n = (long long)x;
     if (x > (double)n) return (double)(n + 1);
     return (double)n;
@@ -442,13 +488,17 @@ inline float ceil(float x) { return (float)ceil((double)x); }
 inline long double ceil(long double x) { return (long double)ceil((double)x); }
 // https://en.cppreference.com/w/cpp/numeric/math/floor
 inline double floor(double x) {
+    if (__cpplet_integral_magnitude(x)) return x;
     long long n = (long long)x;
     if (x < (double)n) return (double)(n - 1);
     return (double)n;
 }
 inline float floor(float x) { return (float)floor((double)x); }
 inline long double floor(long double x) { return (long double)floor((double)x); }
-inline double trunc(double x) { return (double)(long long)x; }
+inline double trunc(double x) {
+    if (__cpplet_integral_magnitude(x)) return x;
+    return (double)(long long)x;
+}
 inline float trunc(float x) { return (float)trunc((double)x); }
 inline long double trunc(long double x) { return (long double)trunc((double)x); }
 inline double round(double x) {
@@ -471,6 +521,7 @@ inline long long llround(long double x) { return llround((double)x); }
 // `nearbyint`/`rint` — round to int using current rounding mode (default:
 // round-half-to-even). cpplet uses round-half-away-from-zero for simplicity.
 inline double nearbyint(double x) {
+    if (__cpplet_integral_magnitude(x)) return x;
     return (double)(long long)(x >= 0 ? x + 0.5 : x - 0.5);
 }
 inline float nearbyint(float x) { return (float)nearbyint((double)x); }
@@ -656,7 +707,9 @@ inline double legendre(unsigned n, double x) {
 
 // https://en.cppreference.com/w/cpp/numeric/special_functions/assoc_legendre
 // P^m_l(x). Recurrence on l for fixed m.
-// Start: P^m_m = (-1)^m * (2m-1)!! * (1-x^2)^(m/2)
+// [sf.cmath] defines the C++ associated Legendre polynomials WITHOUT
+// the Condon-Shortley phase, so the seed carries no (-1)^m (#362).
+// Start: P^m_m = (2m-1)!! * (1-x^2)^(m/2)
 //        P^m_{m+1} = (2m+1) x P^m_m
 // (l-m+1) P^m_{l+1} = (2l+1) x P^m_l - (l+m) P^m_{l-1}
 inline double assoc_legendre(unsigned l, unsigned m, double x) {
@@ -667,7 +720,7 @@ inline double assoc_legendre(unsigned l, unsigned m, double x) {
     double somx2 = sqrt((1.0 - x) * (1.0 + x));
     double fact = 1.0;
     for (unsigned i = 1; i <= m; ++i) {
-        pmm = pmm * (-fact * somx2);
+        pmm = pmm * (fact * somx2);
         fact = fact + 2.0;
     }
     if (l == m) return pmm;
@@ -819,9 +872,11 @@ inline double comp_ellint_2(double k) {
     return __carlson_rf(0.0, m, 1.0) - (((k * k) / 3.0) * __carlson_rd(0.0, m, 1.0));
 }
 // https://en.cppreference.com/w/cpp/numeric/special_functions/comp_ellint_3
-// Pi(n, k) — needs RJ (Carlson). V1: stub returns 0 for now (RJ not implemented).
-inline double comp_ellint_3(double n, double k) {
-    // Series-based fallback for small n: Pi(n, k) ≈ K(k) for n=0.
+// Pi(k, nu) — needs RJ (Carlson). V1: trapezoid, see below.
+// [sf.cmath] spells the modulus FIRST, like every other ellint here
+// (`ellint_3(k, nu, phi)`); this one had them swapped (#362).
+inline double comp_ellint_3(double k, double n) {
+    // Series-based fallback for small n: Pi(k, 0) == K(k).
     if (n == 0.0) return comp_ellint_1(k);
     // Generic case requires Carlson RJ. V1 approximates via numerical
     // integration trapezoid — coarse but functional for |n| < 0.99.
@@ -1025,42 +1080,69 @@ inline double expint(double x) {
 }
 
 // https://en.cppreference.com/w/cpp/numeric/special_functions/riemann_zeta
-// Direct sum for s > 1; reflection for s < 0.5; functional eq for 0 < s < 1.
+// Reflection for s < 0.5, Borwein acceleration on 0.5 <= s <= 20,
+// plain Dirichlet sum above that (where it converges in a few terms).
+// The V1 body summed 100000 raw `1/n^s` terms on 0.5 <= s <= 5 — that
+// truncation leaves ~1e-5 of error at s = 2 and diverges outright as
+// s -> 1 — and left a dead binomial loop behind (#362).
 inline double riemann_zeta(double s) {
     double pi = 3.141592653589793238;
+    // s = 1 is the pole; cpplet has no infinity, so report 0.0 the same
+    // way sqrt() reports its NaN cases.
+    if (s == 1.0) return 0.0;
+    // zeta(0) = -1/2.  The reflection below cannot produce it: it would
+    // need sin(0) * zeta(1), i.e. 0 * pole.
+    if (s == 0.0) return -0.5;
     if (s < 0.5) {
         // Reflection: zeta(s) = 2^s * pi^(s-1) * sin(pi*s/2) * tgamma(1-s) * zeta(1-s).
+        // 1-s > 0.5, so this recurses exactly once.
         return ((pow(2.0, s) * pow(pi, s - 1.0)) * sin((pi * s) * 0.5)) * (tgamma(1.0 - s) * riemann_zeta(1.0 - s));
     }
-    // Direct series, accelerated via Euler transform for slow convergence.
-    if (s > 5.0) {
-        double sum = 0.0;
-        for (int n = 1; n < 1000000; ++n) {
-            double term = 1.0 / pow((double)n, s);
+    if (s > 20.0) {
+        // 2^-s is already below 1e-6 here; spelled as pow(1/n, s) so a
+        // huge s underflows to 0 instead of overflowing n^s.
+        double sum = 1.0;
+        for (int n = 2; n < 1000; ++n) {
+            double term = pow(1.0 / (double)n, s);
             sum = sum + term;
-            if (term < 1e-15) break;
+            if (term < 1e-18) break;
         }
         return sum;
     }
-    // Use Borwein-style accelerated series for 0.5 <= s <= 5.
-    // P_k = (n choose k) where we sum to N=30.
-    int N = 30;
+    // Borwein's alternating-series acceleration for the eta function:
+    //   d_k  = N * sum_{i=0..k} (N+i-1)! 4^i / ((N-i)! (2i)!)
+    //   eta(s) ~ -1/d_N * sum_{k=0..N-1} (-1)^k (d_k - d_N) / (k+1)^s
+    //   zeta(s) = eta(s) / (1 - 2^(1-s))
+    // with an error of order (3 + 2*sqrt(2))^-N — past double precision
+    // at N = 32.  d_k is accumulated by its term ratio
+    //   t_i / t_{i-1} = 4 (N+i-1) (N-i+1) / ((2i) (2i-1))
+    // (t_0 = 1/N, so the first term of N*sum is exactly 1), once to get
+    // d_N and once again alongside the alternating sum, which keeps the
+    // whole thing array-free.
+    int N = 32;
     double dN = (double)N;
+    double t = 1.0;
+    double dn = 1.0;
+    for (int i = 1; i <= N; ++i) {
+        double di = (double)i;
+        t = (t * ((4.0 * ((dN + di) - 1.0)) * ((dN - di) + 1.0))) / ((2.0 * di) * ((2.0 * di) - 1.0));
+        dn = dn + t;
+    }
     double sum = 0.0;
-    double bin = 1.0;
-    for (int k = 0; k <= N; ++k) {
-        double d = 1.0;
-        // d_k = N * sum_{i=0..k} (N+i-1)! / ((N-i)! * (2i)!) * 4^i
-        // Reverse engineering simpler: just use direct sum with many terms.
-        if (k > 0) bin = (bin * (dN - (double)k + 1.0)) / (double)k;
+    double dk = 1.0;
+    t = 1.0;
+    for (int k = 0; k < N; ++k) {
+        if (k > 0) {
+            double di = (double)k;
+            t = (t * ((4.0 * ((dN + di) - 1.0)) * ((dN - di) + 1.0))) / ((2.0 * di) * ((2.0 * di) - 1.0));
+            dk = dk + t;
+        }
+        double term = (dk - dn) / pow((double)(k + 1), s);
+        if (k % 2 == 0) sum = sum + term;
+        else sum = sum - term;
     }
-    // Simpler: use direct sum with many terms (slow but correct for V1).
-    double tail = 0.0;
-    for (int n = 1; n < 100000; ++n) {
-        double term = 1.0 / pow((double)n, s);
-        tail = tail + term;
-    }
-    return tail;
+    double eta = -sum / dn;
+    return eta / (1.0 - pow(2.0, 1.0 - s));
 }
 
 // https://en.cppreference.com/w/cpp/numeric/lerp
