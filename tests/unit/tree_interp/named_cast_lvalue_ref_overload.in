@@ -1,0 +1,42 @@
+// #404 — value category of a named-cast argument during overload
+// ranking. `overload.cpp`'s `is_lvalue_arg` classified `CallExpr` (via
+// the callee's return type) but let `NamedCast` fall through to
+// `default: return false`, so `static_cast<S&>(s)` was ranked as a
+// prvalue and the reference-binding tie-break handed the call to
+// `g(S&&)` instead of `g(S&)`.
+//
+// A cast is an lvalue exactly when its target type is an lvalue
+// reference ([expr.static.cast]/1); `T&&` is an xvalue and a plain `T`
+// a prvalue, both of which still prefer the rvalue-ref overload.
+//
+// Assert chain (exit code = which assert failed), cross-checked
+// against g++ -std=c++20, which exits 0 on this file.
+
+struct S { int x; };
+
+int g(S&) { return 1; }
+int g(S&&) { return 2; }
+
+const S cs = {0};
+
+int main() {
+    S s;
+    s.x = 0;
+
+    // 1 — plain named lvalue: the baseline that always worked.
+    if (g(s) != 1) return 1;
+
+    // 2 — the bug: a cast to lvalue reference is an lvalue.
+    if (g(static_cast<S&>(s)) != 1) return 2;
+
+    // 3 — a cast to rvalue reference stays an xvalue.
+    if (g(static_cast<S&&>(s)) != 2) return 3;
+
+    // 4 — const_cast to `S&` is an lvalue just the same.
+    if (g(const_cast<S&>(cs)) != 1) return 4;
+
+    // 5 — a cast to a non-reference type is a prvalue.
+    if (g(static_cast<S>(s)) != 2) return 5;
+
+    return 0;
+}

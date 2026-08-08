@@ -626,6 +626,23 @@ bool is_lvalue_arg(const Node& e) {
             return ret_slot->kind == NodeKind::ReferenceType
                 && ret_slot->punct_id == PunctuatorId::Amp;
         }
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr: {
+            // A cast is an lvalue exactly when its target type is an
+            // lvalue reference ([expr.static.cast]/1): `static_cast<T&>(x)`
+            // is an lvalue, `static_cast<T&&>(x)` an xvalue and
+            // `static_cast<T>(x)` a prvalue. Without this the ranking saw
+            // every cast as a prvalue, so `g(T&&)` beat `g(T&)` for a
+            // `static_cast<T&>(x)` argument (#404). Both node kinds keep
+            // the target type in `children[0]`. The parser folds the
+            // written punctuator into `punct_id`, so `&&` reads back as
+            // `LogicalAnd`; a synthesised ReferenceType with no `punct_id`
+            // answers "not an lvalue ref" and keeps the prior prvalue
+            // answer rather than guessing.
+            return !e.children.empty() && e.children[0]
+                && e.children[0]->kind == NodeKind::ReferenceType
+                && e.children[0]->punct_id == PunctuatorId::Amp;
+        }
         default:
             return false;
     }
