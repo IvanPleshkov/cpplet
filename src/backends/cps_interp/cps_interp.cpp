@@ -1790,9 +1790,11 @@ private:
                     break;
                 case Ctrl::KAssignDest: {
                     // reg_place_ now holds the dest; capture it, then eval
-                    // rhs and store.
+                    // rhs and store. `c.type` is the destination's declared
+                    // type, carried through to the store (#247).
                     Ctrl store = mk(Ctrl::KAssignStore);
                     store.place = reg_place_;
+                    store.type = c.type;
                     push(std::move(store));
                     push(ev(c.node));   // c.node is the rhs
                     break;
@@ -1803,6 +1805,31 @@ private:
                         && (!dst->type || dst->type->kind != TypeKind::Reference)) {
                         if (auto* t = std::get_if<Value*>(&v.payload); t && *t)
                             v = **t;
+                    }
+                    // `c = <int expr>` on a narrow destination stores the
+                    // value truncated to the destination's width: the sum in
+                    // `signed char c = 127; c = c + 1;` is computed as `int`
+                    // but must land as -128, not 128 (#247). The lowerer emits
+                    // no Convert for a same-or-narrower assignment, so do it
+                    // here, through the one owner of the mask/sign-extend
+                    // rule. The width comes from the STATIC destination type,
+                    // not `dst->type`: this store overwrites the slot's type
+                    // with the stored value's, so a slot that was already
+                    // assigned a wider value would otherwise claim the wider
+                    // width forever.
+                    // The guard is on the PAYLOAD, not on `v.type`: an
+                    // arithmetic expression over a reference operand
+                    // (`r = r + 1;` with `signed char& r`) is typed
+                    // `Reference(Int)` by the lowerer while carrying a plain
+                    // integer payload, and that shape must narrow too (it
+                    // also stops the bogus Reference type from being written
+                    // into the referent's slot). Pointers, references proper,
+                    // structs and arrays never hold these payloads.
+                    if (c.type && c.type->kind == TypeKind::Int
+                        && (std::holds_alternative<std::int64_t>(v.payload)
+                            || std::holds_alternative<bool>(v.payload)
+                            || std::holds_alternative<double>(v.payload))) {
+                        v = convert(v, c.type);
                     }
                     *dst = v; reg_ = v;
                     break;
@@ -2456,6 +2483,14 @@ private:
                 // (KAssignStore writes). `node` carries the rhs.
                 Ctrl dest = mk(Ctrl::KAssignDest);
                 dest.node = n.children[1].get();
+                // Destination's declared type, for the narrowing store
+                // (#247). A reference destination narrows to its referent.
+                if (const IrNode* lhs = n.children[0].get()) {
+                    TypePtr dt = lhs->type;
+                    while (dt && dt->kind == TypeKind::Reference)
+                        dt = dt->pointee;
+                    dest.type = dt;
+                }
                 push(std::move(dest));
                 push(evp(n.children[0].get()));
                 return;

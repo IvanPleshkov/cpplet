@@ -1,0 +1,97 @@
+// #247 — an assignment must store the RHS truncated to the
+// destination's declared width. `KAssignStore` wrote `*dst = v` raw and
+// the lowerer emits no `Convert` for a same-or-narrower assignment, so
+// `signed char c = 127; c = c + 1;` left 128 in the slot instead of
+// wrapping to -128. Every narrow lvalue was affected: locals, members,
+// array elements, and anything reached through a reference or pointer.
+//
+// Cross-checked against g++ -std=c++20 (exit 0).
+
+struct Box { signed char v; unsigned short w; };
+
+void bump(signed char& r) { r = r + 1; }
+
+int main() {
+    // 1: the issue's own repro.
+    signed char c = 127;
+    c = c + 1;
+    if (c != -128) return 1;
+
+    // 2: an explicit narrowing cast on the RHS lands narrowed too.
+    signed char c2 = 127;
+    c2 = (signed char)(c2 + 1);
+    if (c2 != -128) return 2;
+
+    // 3: unsigned 8-bit wraps modulo 256.
+    unsigned char u = 200;
+    u = u + 100;
+    if (u != 44) return 3;
+
+    // 4-5: 16-bit, unsigned and signed.
+    unsigned short s = 65535;
+    s = s + 2;
+    if (s != 1) return 4;
+    short h = 32767;
+    h = h + 1;
+    if (h != -32768) return 5;
+
+    // 6: a 32-bit destination fed a value that only fits in 64 bits.
+    long long big = 4294967296LL + 5;
+    int i = 0;
+    i = (int)big;
+    if (i != 5) return 6;
+
+    // 7: a wide destination is left alone.
+    long long ll = 0;
+    ll = 4294967296LL + 5;
+    if (ll != 4294967301LL) return 7;
+
+    // 8-9: struct members narrow on store.
+    Box b;
+    b.v = 0;
+    b.w = 0;
+    b.v = 127;
+    b.v = b.v + 1;
+    if (b.v != -128) return 8;
+    b.w = 65535;
+    b.w = b.w + 2;
+    if (b.w != 1) return 9;
+
+    // 10: array elements.
+    signed char arr[2];
+    arr[0] = 127;
+    arr[1] = 0;
+    arr[0] = arr[0] + 1;
+    if (arr[0] != -128) return 10;
+
+    // 11: through a reference parameter. `r + 1` is typed Reference(Int)
+    //     by the lowerer, so the narrowing test must key on the payload.
+    signed char r = 127;
+    bump(r);
+    if (r != -128) return 11;
+
+    // 12: through a pointer deref.
+    signed char p0 = 127;
+    signed char* p = &p0;
+    *p = *p + 1;
+    if (*p != -128) return 12;
+
+    // 13: repeated assignment keeps narrowing — the slot's runtime type
+    //     must not latch onto an earlier, wider RHS type.
+    signed char q = 0;
+    q = 300;
+    q = 127;
+    q = q + 1;
+    if (q != -128) return 13;
+
+    // 14-15: bool and floating destinations are untouched by the
+    //        integer-narrowing path.
+    bool bo = false;
+    bo = true;
+    if (!bo) return 14;
+    double d = 0.0;
+    d = 1.5;
+    if (d != 1.5) return 15;
+
+    return 0;
+}
