@@ -1,0 +1,540 @@
+#include "semantics/validate_redefinitions.h"
+
+#include "diagnostics/diagnostics.h"
+#include "parser/ast.h"
+#include "semantics/declaration.h"
+#include "semantics/lookup.h"
+#include "semantics/scope.h"
+#include "semantics/symbol_table.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace {
+
+DiagnosticLocation loc_of(const Node& n) {
+    DiagnosticLocation loc;
+    loc.line = static_cast<std::uint32_t>(n.start_loc.line);
+    loc.column = static_cast<std::uint32_t>(n.start_loc.column);
+    return loc;
+}
+
+const Node* child_at(const Node& n, std::size_t i) {
+    return i < n.children.size() ? n.children[i].get() : nullptr;
+}
+
+// A name the compiler synthesised rather than the user writing it.
+// `desugar_range_for_loops` / `desugar_tuple_like_bindings` /
+// `synth_coroutine_frames` all inject locals into an existing Block, and
+// their uniqueness is their own business — this pass never judges them.
+bool is_synthesised_name(std::string_view name) {
+    return name.size() >= 2 && name[0] == '_' && name[1] == '_';
+}
+
+// ---------------------------------------------------------------------
+// Type spelling for signature comparison
+// ---------------------------------------------------------------------
+
+// Appends a spelling of the type node `t` to `out`. Returns false when the
+// shape cannot be compared safely, in which case the caller must drop the
+// whole declaration.
+//
+// The bar for "safe" is: two types that spell the same MUST be the same
+// type. `ReferenceType` fails that bar — the parser folds `T&` and `T&&`
+// into the identical node (there is no rvalue-ref marker anywhere on
+// `Node`), so `f(int&)` / `f(int&&)`, a legal overload pair, would read as
+// a redefinition. Template-ids, member pointers, `decltype`, packs and
+// bare function types are unspelled for the same reason: their identity
+// depends on machinery that has not run yet.
+bool spell_type(const Node* t, std::string& out) {
+    if (!t) return false;
+    switch (t->kind) {
+        case NodeKind::BuiltinType:
+            out += "b";
+            out += std::to_string(static_cast<int>(t->keyword_id));
+            out += ".";
+            out += std::to_string(static_cast<int>(t->type_modifiers));
+            return true;
+        case NodeKind::NameRef:
+            if (t->text.empty()) return false;
+            out += "n";
+            out += std::string(t->text);
+            return true;
+        case NodeKind::QualifiedName:
+            out += "q";
+            for (const auto& c : t->children) {
+                if (!c || c->kind != NodeKind::NameRef) return false;
+                out += std::string(c->text);
+                out += "::";
+            }
+            return true;
+        case NodeKind::PointerType:
+            out += "P(";
+            if (!spell_type(child_at(*t, 0), out)) return false;
+            out += ")";
+            return true;
+        case NodeKind::QualifiedType:
+            out += "Q";
+            out += std::to_string(static_cast<int>(t->keyword_id));
+            out += "(";
+            if (!spell_type(child_at(*t, 0), out)) return false;
+            out += ")";
+            return true;
+        // `T[N]` decays to `T*` as a parameter type, so only the element
+        // type is part of the signature — the bound is deliberately not
+        // spelled.
+        case NodeKind::ArrayType:
+            out += "P(";
+            if (!spell_type(child_at(*t, 0), out)) return false;
+            out += ")";
+            return true;
+        default:
+            return false;
+    }
+}
+
+// ---------------------------------------------------------------------
+// Parameter lists
+// ---------------------------------------------------------------------
+
+// `int f(void)` parses as one ParamDecl holding a bare `void` type and no
+// name — the C spelling for an empty parameter list.
+bool is_void_param_list(const Node& params) {
+    if (params.children.size() != 1) return false;
+    const Node* p = params.children[0].get();
+    if (!p || p->kind != NodeKind::ParamDecl) return false;
+    if (p->children.size() != 1) return false;
+    const Node* t = p->children[0].get();
+    return t && t->kind == NodeKind::BuiltinType
+        && t->keyword_id == KeywordId::Void;
+}
+
+struct Arity {
+    std::size_t required = 0;   // parameters with no default argument
+    std::size_t total = 0;      // all parameters
+    bool variadic = false;      // trailing `, ...`
+    bool usable = false;        // false ⇒ the caller must stay silent
+};
+
+// ParamList children are ParamDecls plus an optional trailing
+// VariadicEllipsis. A ParamDecl is (Type, NameRef[, DefaultArg]) — unnamed
+// parameters still get an empty NameRef, so children[2] is reliably the
+// default argument when present.
+Arity arity_of(const Node* params) {
+    Arity a;
+    if (!params || params->kind != NodeKind::ParamList) return a;
+    if (is_void_param_list(*params)) {
+        a.usable = true;
+        return a;
+    }
+    std::size_t defaulted = 0;
+    for (const auto& c : params->children) {
+        if (!c) return a;
+        if (c->kind == NodeKind::VariadicEllipsis) {
+            a.variadic = true;
+            continue;
+        }
+        if (c->kind != NodeKind::ParamDecl) return a;   // unmodelled shape
+        // A function parameter pack lives on `ParamDecl::is_pack`; its
+        // arity is a deduction result, not a syntactic count.
+        if (c->is_pack) return a;
+        ++a.total;
+        if (c->children.size() >= 3 && c->children[2]) ++defaulted;
+    }
+    a.required = a.total - defaulted;
+    a.usable = true;
+    return a;
+}
+
+// ---------------------------------------------------------------------
+// Integral constant expressions (case labels)
+// ---------------------------------------------------------------------
+
+struct ConstVal {
+    std::int64_t value = 0;
+    bool known = false;
+};
+
+// Every enumerator of `enum_decl` carries a value the scope-builder could
+// compute from a literal (or from "previous + 1"). Scope-builder silently
+// falls back to 0 for any initialiser it cannot fold, which would make two
+// unrelated enumerators compare equal — so an enum containing even one
+// non-literal initialiser is rejected wholesale.
+bool enum_values_are_literal(const Node& enum_decl) {
+    for (const auto& c : enum_decl.children) {
+        if (!c || c->kind != NodeKind::Enumerator) continue;
+        if (c->children.size() < 2) continue;          // no initialiser
+        const Node* init = c->children[1].get();
+        if (!init) continue;
+        if (init->kind == NodeKind::IntegerLit
+            || init->kind == NodeKind::CharLit
+            || init->kind == NodeKind::BoolLit) {
+            continue;
+        }
+        if (init->kind == NodeKind::UnaryOp && init->children.size() == 1
+            && init->children[0]
+            && init->children[0]->kind == NodeKind::IntegerLit) {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------
+
+struct Checker {
+    SymbolTable& st;
+    Diagnostics& diag;
+
+    Scope* scope_in(Node& n, Scope* outer) const {
+        Scope* s = st.scope_for(&n);
+        return s ? s : outer;
+    }
+
+    // ---- [stmt.switch]/5 — case labels ------------------------------
+
+    ConstVal const_value(const Node* e, Scope* from) const {
+        ConstVal r;
+        while (e && e->kind == NodeKind::ParenExpr && !e->children.empty()) {
+            e = e->children[0].get();
+        }
+        if (!e) return r;
+        switch (e->kind) {
+            case NodeKind::IntegerLit:
+                r.value = e->int_value;
+                r.known = true;
+                return r;
+            // `text` holds the decoded bytes; the first one is the value
+            // for every literal the interpreter can represent (same decode
+            // as `lower_expr`'s CharLit case).
+            case NodeKind::CharLit:
+                if (e->text.empty()) return r;
+                r.value = static_cast<std::int64_t>(
+                    static_cast<unsigned char>(e->text[0]));
+                r.known = true;
+                return r;
+            case NodeKind::BoolLit:
+                r.value = e->int_value != 0 ? 1 : 0;
+                r.known = true;
+                return r;
+            case NodeKind::UnaryOp: {
+                if (e->children.size() != 1 || !e->children[0]) return r;
+                ConstVal inner = const_value(e->children[0].get(), from);
+                if (!inner.known) return r;
+                if (e->punct_id == PunctuatorId::Minus) {
+                    r.value = -inner.value;
+                    r.known = true;
+                } else if (e->punct_id == PunctuatorId::Plus) {
+                    r = inner;
+                }
+                return r;
+            }
+            // A bare enumerator name. The qualified spelling `E::v` is not
+            // handled: unscoped enums introduce no scope for `::`, so the
+            // lookup below would miss it anyway.
+            case NodeKind::NameRef: {
+                if (e->text.empty()) return r;
+                LookupRequest req;
+                req.path.push_back(e->text);
+                req.from_scope = from;
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st, req);
+                if (!res.found_any() || res.is_ambiguous) return r;
+                if (res.candidates.size() != 1) return r;
+                const Declaration* d = res.candidates[0];
+                if (d->kind != DeclKind::Enumerator) return r;
+                if (!d->enum_decl_node
+                    || !enum_values_are_literal(*d->enum_decl_node)) {
+                    return r;
+                }
+                r.value = d->enumerator_value;
+                r.known = true;
+                return r;
+            }
+            default:
+                return r;
+        }
+    }
+
+    // Collect the labels belonging to *this* switch. A nested switch owns
+    // its own labels, so its subtree is not descended into.
+    void collect_labels(Node& n, Scope* outer,
+                        std::unordered_map<std::int64_t, bool>& seen,
+                        const Node** default_label) {
+        Scope* inner = scope_in(n, outer);
+        if (n.kind == NodeKind::CaseLabel) {
+            ConstVal v = const_value(child_at(n, 0), inner);
+            if (v.known && !seen.emplace(v.value, true).second) {
+                diag.error(loc_of(n), "duplicate case value '"
+                                          + std::to_string(v.value) + "'");
+            }
+            return;
+        }
+        if (n.kind == NodeKind::DefaultLabel) {
+            if (*default_label != nullptr) {
+                diag.error(loc_of(n),
+                           "multiple default labels in one switch");
+            } else {
+                *default_label = &n;
+            }
+            return;
+        }
+        if (n.kind == NodeKind::SwitchStmt) return;
+        for (auto& c : n.children) {
+            if (c) collect_labels(*c, inner, seen, default_label);
+        }
+    }
+
+    // SwitchStmt children = (cond, body).
+    void check_switch(Node& n, Scope* outer) {
+        Node* body = n.children.size() >= 2 ? n.children[1].get() : nullptr;
+        if (!body) return;
+        std::unordered_map<std::int64_t, bool> seen;
+        const Node* default_label = nullptr;
+        Scope* inner = scope_in(n, outer);
+        collect_labels(*body, inner, seen, &default_label);
+    }
+
+    // ---- [expr.call]/1 — argument count -----------------------------
+
+    // CallExpr children = (callee, ArgList).
+    void check_call_arity(Node& n, Scope* outer) {
+        const Node* callee = child_at(n, 0);
+        const Node* args = child_at(n, 1);
+        if (!callee || callee->kind != NodeKind::NameRef) return;
+        if (!args || args->kind != NodeKind::ArgList) return;
+        if (callee->text.empty()) return;
+        // Compiler intrinsics are spelled `__name` and are backed by
+        // synthesised declarations whose parameter lists do not model the
+        // real calling convention (`__builtin_va_start`, …).
+        if (is_synthesised_name(callee->text)) return;
+        // A pack expansion in the argument list stands for an unknown
+        // number of arguments.
+        for (const auto& a : args->children) {
+            if (!a || a->kind == NodeKind::PackExpansion) return;
+        }
+
+        LookupRequest req;
+        req.path.push_back(callee->text);
+        req.from_scope = scope_in(n, outer);
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (!res.found_any() || res.is_ambiguous) return;
+        // Exactly one ordinary function: an overload set, a mixed result
+        // (a type and its constructors, say) or a variable of callable
+        // type all mean "not this pass's business".
+        if (res.candidates.size() != 1) return;
+        const Declaration* d = res.candidates[0];
+        if (d->kind != DeclKind::Function) return;
+        if (d->is_template || d->is_dependent || d->is_specialization) return;
+        if (d->is_compiler_builtin) return;
+        if (!d->ast_node) return;
+        if (d->ast_node->kind != NodeKind::FuncDef
+            && d->ast_node->kind != NodeKind::FuncDecl) {
+            return;
+        }
+        Arity a = arity_of(child_at(*d->ast_node, 2));
+        if (!a.usable) return;
+
+        const std::size_t argc = args->children.size();
+        if (argc < a.required) {
+            diag.error(loc_of(n),
+                       "too few arguments to function '"
+                           + std::string(callee->text) + "': expected "
+                           + std::to_string(a.required) + ", have "
+                           + std::to_string(argc));
+        } else if (!a.variadic && argc > a.total) {
+            diag.error(loc_of(n),
+                       "too many arguments to function '"
+                           + std::string(callee->text) + "': expected "
+                           + std::to_string(a.total) + ", have "
+                           + std::to_string(argc));
+        }
+    }
+
+    // ---- [basic.def.odr]/1 — redefinitions ---------------------------
+
+    // Peels a `DeclModifierList` wrapper (its inner declaration is the
+    // last child) and reports whether the prefix carried a keyword that
+    // makes the declaration something other than a plain definition in
+    // this region.
+    struct Peeled {
+        Node* decl = nullptr;
+        bool disqualified = false;   // extern / friend / a template head
+    };
+
+    static Peeled peel_modifiers(Node& n) {
+        Peeled p;
+        Node* cur = &n;
+        while (cur->kind == NodeKind::DeclModifierList) {
+            if (cur->children.empty()) return p;
+            for (std::size_t i = 0; i + 1 < cur->children.size(); ++i) {
+                const Node* m = cur->children[i].get();
+                if (!m) continue;
+                if (m->keyword_id == KeywordId::Extern
+                    || m->keyword_id == KeywordId::Friend) {
+                    p.disqualified = true;
+                }
+            }
+            Node* inner = cur->children.back().get();
+            if (!inner) return p;
+            cur = inner;
+        }
+        p.decl = cur;
+        return p;
+    }
+
+    // A signature key for a namespace-scope / block-scope function
+    // definition: name plus the spelled parameter types. Returns false
+    // when any part is unspellable.
+    //
+    // Class members are deliberately out of scope: `int get();` and
+    // `int get() const;` are distinct overloads that share this key, and
+    // the cv/ref-qualifier does not live on the FuncDef node.
+    static bool signature_key(const Node& fn, std::string& out) {
+        const Node* name = child_at(fn, 1);
+        const Node* params = child_at(fn, 2);
+        if (!name || name->kind != NodeKind::NameRef || name->text.empty()) {
+            return false;
+        }
+        if (!params || params->kind != NodeKind::ParamList) return false;
+        out = std::string(name->text);
+        out += "(";
+        if (!is_void_param_list(*params)) {
+            for (const auto& c : params->children) {
+                if (!c) return false;
+                if (c->kind == NodeKind::VariadicEllipsis) {
+                    out += "...,";
+                    continue;
+                }
+                if (c->kind != NodeKind::ParamDecl) return false;
+                if (c->is_pack) return false;
+                if (!spell_type(child_at(*c, 0), out)) return false;
+                out += ",";
+            }
+        }
+        out += ")";
+        return true;
+    }
+
+    // A node the rule-rewriting parser never reduced. Its presence among a
+    // region's children means the region did not parse: `std/type_traits`
+    // leaves `template` `<` `size_t Len` … stranded in the namespace body
+    // for the `aligned_storage` / `aligned_storage_t` pair, and the
+    // stranded template heads read as two definitions of `Len`. Since the
+    // parser emits no syntax error (CLAUDE.md: "absence of an error
+    // message means nothing"), this is the only signal available.
+    static bool is_unreduced_token(NodeKind k) {
+        switch (k) {
+            case NodeKind::TokenKw:
+            case NodeKind::TokenId:
+            case NodeKind::TokenIntLit:
+            case NodeKind::TokenFloatLit:
+            case NodeKind::TokenStringLit:
+            case NodeKind::TokenCharLit:
+            case NodeKind::TokenPunct:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static bool region_parsed_cleanly(const Node& region) {
+        for (const auto& c : region.children) {
+            if (c && is_unreduced_token(c->kind)) return false;
+        }
+        return true;
+    }
+
+    // `Root` / `NamespaceBody` / `Block` are the declarative regions this
+    // pass judges. Only direct children count, which is exactly the C++
+    // rule: a nested block, a `for`-init declaration and a class body are
+    // all separate regions and appear as separate nodes here.
+    void check_region(Node& region) {
+        if (!region_parsed_cleanly(region)) return;
+        std::unordered_set<std::string_view> vars;
+        std::unordered_set<std::string> funcs;
+        for (auto& raw : region.children) {
+            if (!raw) continue;
+            Peeled p = peel_modifiers(*raw);
+            if (!p.decl || p.disqualified) continue;
+            Node& d = *p.decl;
+            if (d.kind == NodeKind::VarDecl) {
+                const Node* name = child_at(d, 1);
+                if (!name || name->kind != NodeKind::NameRef) continue;
+                if (name->text.empty()) continue;
+                if (is_synthesised_name(name->text)) continue;
+                // C++26 / P2169 — `_` is a placeholder: redeclaring it in
+                // the same region is explicitly allowed, the earlier name
+                // just becomes unnameable.
+                if (name->text == "_") continue;
+                if (!vars.insert(name->text).second) {
+                    diag.error(loc_of(d), "redefinition of '"
+                                              + std::string(name->text)
+                                              + "'");
+                }
+            } else if (d.kind == NodeKind::FuncDef) {
+                std::string key;
+                if (!signature_key(d, key)) continue;
+                const Node* name = child_at(d, 1);
+                if (!funcs.insert(key).second) {
+                    diag.error(loc_of(d), "redefinition of '"
+                                              + std::string(name->text)
+                                              + "'");
+                }
+            }
+        }
+    }
+
+    // ---- driver ------------------------------------------------------
+
+    void walk(Node& n, Scope* outer, bool in_template) {
+        Scope* inner = scope_in(n, outer);
+        bool child_in_template = in_template;
+        switch (n.kind) {
+            // A template's body is checked at instantiation time, not
+            // here: its parameter types are dependent, its calls deduce,
+            // and its `case` labels can be non-type arguments.
+            case NodeKind::TemplateDecl:
+            case NodeKind::ConceptDecl:
+            case NodeKind::RequiresExpr:
+                child_in_template = true;
+                break;
+            default:
+                break;
+        }
+
+        if (!in_template) {
+            switch (n.kind) {
+                case NodeKind::Root:
+                case NodeKind::NamespaceBody:
+                case NodeKind::Block:
+                    check_region(n);
+                    break;
+                case NodeKind::SwitchStmt:
+                    check_switch(n, inner);
+                    break;
+                case NodeKind::CallExpr:
+                    check_call_arity(n, inner);
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        for (auto& c : n.children) {
+            if (c) walk(*c, inner, child_in_template);
+        }
+    }
+};
+
+}  // namespace
+
+void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root) {
+    Checker ck{st, diag};
+    ck.walk(root, &st.root(), /*in_template=*/false);
+}

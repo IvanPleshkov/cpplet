@@ -1,0 +1,99 @@
+// #264 — four ill-formed shapes that used to reach the interpreter (or
+// exit 1 with an empty stderr) instead of producing a diagnostic:
+// variable redefinition, function redefinition, duplicate switch labels
+// and a call with the wrong argument count. g++ rejects every numbered
+// case below; the unnumbered shapes between them are legal and must stay
+// silent (any extra diagnostic fails this test).
+
+// 1 — namespace-scope variable defined twice ([basic.def.odr]/1).
+int g1 = 1;
+int g1 = 2;
+
+// legal: a declaration followed by its definition is not a redefinition.
+int decl_then_def(int a);
+int decl_then_def(int a) { return a; }
+
+// legal: overloads differing in parameter type.
+int over(int a) { return a; }
+int over(double a) { return 1; }
+int over(char* a) { return 2; }
+
+// 2 — function defined twice with the same signature.
+int twice(int a) { return a; }
+int twice(int a) { return a + 1; }
+
+enum Color { Red, Green, Blue };
+
+int needs_two(int a, int b) { return a + b; }
+int with_defaults(int a, int b = 2, int c = 3) { return a + b + c; }
+int variadic(int a, ...) { return a; }
+int no_params(void) { return 0; }
+
+int label_shapes(int v) {
+    // legal: distinct labels, and a nested switch is free to reuse them.
+    switch (v) {
+        case 1: return 1;
+        case 2: {
+            switch (v) {
+                case 1: return 2;
+                default: return 3;
+            }
+        }
+        default: return 4;
+    }
+}
+
+int main() {
+    // 3 — block-scope variable defined twice.
+    int x = 1;
+    int x = 2;
+
+    // legal: the same name in a nested block shadows, it does not redefine.
+    {
+        int x = 3;
+        (void)x;
+    }
+
+    // 4 — duplicate literal case value ([stmt.switch]/5).
+    switch (x) {
+        case 1: break;
+        case 1: break;
+    }
+
+    // 5 — duplicate case value written through enumerators.
+    switch (x) {
+        case Red: break;
+        case Green: break;
+        case Red: break;
+    }
+
+    // 6 — two default labels in one switch.
+    switch (x) {
+        default: break;
+        case 7: break;
+        default: break;
+    }
+
+    // 7 — too few arguments ([expr.call]/1).
+    needs_two(1);
+
+    // legal: every argument count the defaults allow.
+    with_defaults(1);
+    with_defaults(1, 2);
+    with_defaults(1, 2, 3);
+
+    // 8 — one past the last defaulted parameter.
+    with_defaults(1, 2, 3, 4);
+
+    // legal: `...` accepts any number of trailing arguments, and
+    // `(void)` means "no parameters", not "one void parameter".
+    variadic(1);
+    variadic(1, 2, 3);
+    no_params();
+
+    // legal: an overload set is never judged by this pass.
+    over(1);
+    over(1.0);
+
+    return 0;
+}

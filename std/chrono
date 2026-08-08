@@ -843,7 +843,9 @@ public:
         year_month ym(y_, mdl_.month());
         ym += dm;
         y_ = ym.year();
-        mdl_ = month_day_last(ym.month());
+        // `chrono::` is required: the member function `month_day_last()`
+        // below hides the namespace-scope class name inside this body.
+        mdl_ = chrono::month_day_last(ym.month());
         return *this;
     }
     constexpr year_month_day_last& operator-=(const months& dm) noexcept {
@@ -897,7 +899,9 @@ public:
         m_ = chrono::month(r.m);
         int w = ((z + 4) % 7 + 7) % 7;
         unsigned idx = ((r.d - 1) / 7) + 1;
-        wdi_ = weekday_indexed(chrono::weekday(w), idx);
+        // Qualified for the same reason: `weekday_indexed()` is a member
+        // of this class and hides the class of the same name.
+        wdi_ = chrono::weekday_indexed(chrono::weekday(w), idx);
     }
     constexpr year_month_weekday& operator+=(const months& dm) noexcept {
         year_month ym(y_, m_);

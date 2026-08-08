@@ -1,0 +1,27 @@
+#pragma once
+
+struct Node;
+class Diagnostics;
+class SymbolTable;
+
+// #264 — four ill-formed shapes that cpplet used to accept silently, all
+// of which surface downstream as a bare `exit 1` or as a runtime
+// "kind not yet supported: Placeholder":
+//
+//   1. redefinition of a variable in one declarative region
+//      ([basic.def.odr]/1)                    `int x = 1; int x = 2;`
+//   2. redefinition of a function                  `int f(){} int f(){}`
+//   3. duplicate `case` values / two `default` labels in one switch
+//      ([stmt.switch]/5)
+//   4. a call with too few / too many arguments ([expr.call]/1)
+//
+// Like every other `validate_*` pass this one is deliberately partial: it
+// judges a shape only when the AST pins it down without help from the
+// resolver (which has not run yet). Anything template-shaped, anything
+// whose parameter types the pass cannot spell unambiguously, and every
+// overload set is skipped rather than guessed at. See the comments in the
+// .cpp for the individual gates.
+//
+// Runs right after `validate_ambiguous_calls`, i.e. on the post-desugar,
+// post-`build_scopes` AST and before any instantiation.
+void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root);

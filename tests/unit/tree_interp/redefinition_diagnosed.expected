@@ -1,0 +1,8 @@
+<unknown>:10:1: error: redefinition of 'g1'
+<unknown>:23:1: error: redefinition of 'twice'
+<unknown>:49:5: error: redefinition of 'x'
+<unknown>:60:9: error: duplicate case value '1'
+<unknown>:67:9: error: duplicate case value '0'
+<unknown>:74:9: error: multiple default labels in one switch
+<unknown>:78:5: error: too few arguments to function 'needs_two': expected 2, have 1
+<unknown>:86:5: error: too many arguments to function 'with_defaults': expected 3, have 4
