@@ -1,0 +1,36 @@
+// #349 — a default template argument is a *pattern* written in terms
+// of the template's own parameters, so the default-arg fallback in
+// `deduce_template_args` must substitute the bindings deduced from the
+// call into it before binding. Before the fix `f(1)` bound
+// `U = Wrap<T>` verbatim, producing the instance `f<int, Wrap<T>>`
+// with a still-dependent `T` whose body lowered to a Placeholder.
+template<class T>
+struct Wrap {
+    T v;
+    static int val() { return 42; }
+};
+
+// 1: the default names an earlier, deduced parameter.
+template<class T, class U = Wrap<T> >
+int f(T) { return U::val(); }
+
+// 2: chained — V's default names U, which this same fallback filled
+//    one parameter earlier in the very same walk.
+template<class T, class U = Wrap<T>, class V = U>
+int g(T) { return V::val() + 1; }
+
+// 3: the substituted default is used as an object type in the body.
+template<class T, class U = Wrap<T> >
+T h(T x) { U w; w.v = x; return w.v + 1; }
+
+// 4: an explicitly spelled argument still wins over the default.
+template<class T, class U = Wrap<T> >
+int k(T) { return U::val() + 2; }
+
+int main() {
+    if (f(1) != 42) return 1;
+    if (g(1) != 43) return 2;
+    if (h(4) != 5) return 3;
+    if (k<int, Wrap<char> >(1) != 44) return 4;
+    return 0;
+}

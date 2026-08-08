@@ -3176,6 +3176,32 @@ bool deduce_template_args(const Node& template_decl,
     // child if it has one. Done before the "must be covered" check so
     // `f(1, 2)` against `template<class A, class B, class C = D>` can
     // ride a default `C = D` without the caller spelling it out.
+    //
+    // #349: the default is a *pattern* in terms of the template's own
+    // parameters (`class A = allocator<T>`), so it must be substituted
+    // through the bindings deduced so far before it goes into the
+    // mapping — otherwise `f(1)` against `template<class T,
+    // class U = Wrap<T>>` binds U to a still-dependent `Wrap<T>` and
+    // the instance is keyed/lowered as `f<int, Wrap<T>>`. Params are
+    // walked in declaration order, so a default may also name an
+    // earlier parameter that this very loop just defaulted.
+    const auto references_bound_param = [&](const Node& n) {
+        bool found = false;
+        std::function<void(const Node&)> walk = [&](const Node& cur) {
+            if (found) return;
+            if (cur.kind == NodeKind::NameRef && cur.is_dependent
+                && (out_mapping.count(cur.text)
+                    || out_pack_mapping.count(cur.text))) {
+                found = true;
+                return;
+            }
+            for (const auto& c : cur.children) {
+                if (c) walk(*c);
+            }
+        };
+        walk(n);
+        return found;
+    };
     for (const auto& p : params.children) {
         if (!p) continue;
         const Node* name_node = nullptr;
@@ -3192,6 +3218,15 @@ bool deduce_template_args(const Node& template_decl,
         if (!name_node || name_node->kind != NodeKind::NameRef) continue;
         if (out_mapping.count(name_node->text)) continue;
         if (!default_node) continue;
+        if (references_bound_param(*default_node)) {
+            SubstitutionResult sr =
+                substitute(*default_node, out_mapping, out_pack_mapping);
+            if (sr.ok && sr.tree) {
+                owned_storage.push_back(std::move(sr.tree));
+                out_mapping[name_node->text] = owned_storage.back().get();
+                continue;
+            }
+        }
         out_mapping[name_node->text] = default_node;
     }
     // All non-pack type params must be covered. Pack params may be
