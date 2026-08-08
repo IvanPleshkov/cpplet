@@ -1306,42 +1306,6 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 if (r != kRankIncompat) return r;
             }
         }
-        // Same peel, but fed the cv-STRIPPED node. `alias_target_type`
-        // only recognises a bare NameRef / QualifiedName, so a
-        // cv-qualified alias (`const S&` parameter over `using S =
-        // Str`) reaches the peels above wrapped in a `QualifiedType`
-        // and neither of them fires — the candidate then scores
-        // kRankIncompat and `x == y` on two `const S&` parameters
-        // silently degrades to a bitwise BinaryOp on structs (#267,
-        // the `equal_to<string>` shape). The unqualified spellings
-        // already worked, which is why only the const-reference form
-        // was broken.
-        if (&a != &arg_type) {
-            if (const Node* peeled_a = alias_target_type(a, st, scope)) {
-                if (progressed(a, *peeled_a)) {
-                    ++peel_depth;
-                    int r = conversion_rank(*peeled_a, param_type, st, scope,
-                                              param_scope, allow_udc,
-                                              arg_is_lvalue);
-                    --peel_depth;
-                    if (r != kRankIncompat) return r;
-                }
-            }
-        }
-        if (&p != &param_type) {
-            if (const Node* peeled_p =
-                    alias_target_type(p, st,
-                                        param_scope ? param_scope : scope)) {
-                if (progressed(p, *peeled_p)) {
-                    ++peel_depth;
-                    int r = conversion_rank(arg_type, *peeled_p, st, scope,
-                                              param_scope, allow_udc,
-                                              arg_is_lvalue);
-                    --peel_depth;
-                    if (r != kRankIncompat) return r;
-                }
-            }
-        }
         // Alias-template TemplateId peel: `remove_reference_t<int&>`
         // resolves to the alias body `typename
         // remove_reference<int&>::type` after binding the alias's
