@@ -819,6 +819,17 @@ struct NodePayload {
     // `(a <=> b) <punct_id> 0`. Travels through deep_copy / substitute
     // like `is_rewritten_eq`.
     bool is_rewritten_spaceship = false;
+    // C++20 [over.match.oper]/3.4 synthesised REVERSED candidate: for
+    // `x == y` / `x != y` the candidate set also contains the operands
+    // in the other order, so `5 == s` can select `S::operator==(int)`
+    // with `s` as the implicit object argument. Set on the `BinaryOp`
+    // when the resolver picked such a candidate; `resolved_decl` then
+    // points at the `==` function and the IR lowerer feeds it
+    // `children[1]` as the left / receiver operand and `children[0]`
+    // as the right one. Composes with `is_rewritten_eq`: a reversed
+    // `!=` sets both and lowers as `!(y == x)`. Travels through
+    // deep_copy / substitute like the other two rewrite marks.
+    bool is_reversed_operands = false;
     // CB-201 (a): true when this Node is a TemplateArgList CHILD that the
     // instantiator appended as a default-arg fill (`vector<int>` →
     // `vector<int, allocator<int>>`'s newly-added `allocator<int>`). The
@@ -910,7 +921,7 @@ enum class CopyResolvedDecl {
 // marks: those live in `Node`, not `NodePayload`, so they are excluded
 // structurally.
 //
-// Copy sites, and the census of all 28 `Node` fields x 4 sites
+// Copy sites, and the census of all 29 `Node` fields x 4 sites
 // (verified 2026-08-08; the full write-up with evidence is in
 // autofix/task-472-progress.md):
 //
@@ -919,13 +930,13 @@ enum class CopyResolvedDecl {
 //   3. `clone_with_namesubst`         semantics/substitute.cpp
 //   4. `deep_copy_with_substitution`  semantics/expand_template_for.cpp
 //
-// PAYLOAD (23) — copied identically by all four sites, i.e. every
+// PAYLOAD (24) — copied identically by all four sites, i.e. every
 // member of `NodePayload`: kind, start_loc, end_loc, keyword_id,
 // punct_id, text, int_value, float_value, ud_suffix, type_modifiers,
 // is_dependent, is_pack, is_defaulted, is_noexcept, is_final,
 // is_pure_virtual, is_deleted, deleted_reason, is_destructor_name,
-// is_rewritten_eq, is_rewritten_spaceship, is_default_filled_arg,
-// resolved_decl [E1].
+// is_rewritten_eq, is_rewritten_spaceship, is_reversed_operands,
+// is_default_filled_arg, resolved_decl [E1].
 //
 // NAMED EXCEPTIONS — intentional, evidenced, do NOT unify:
 //   [E1] `resolved_decl`: site 2 filters by `DeclKind` (+ the CB-75

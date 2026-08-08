@@ -1,0 +1,71 @@
+// C++20 [over.match.oper]/3.4 — synthesised REVERSED candidates for
+// the equality operators. For `x == y` the candidate set also holds
+// every `==` candidate with the operands swapped, so `5 == s` selects
+// `S::operator==(int)` with `s` as the implicit object argument.
+//
+// Before #404's fix the reversed candidate did not exist: `5 == s`
+// found no user-defined operator, silently degraded to a primitive
+// struct compare and answered "unequal" unconditionally — `5 == s`
+// was always false and `5 != s` always true, whatever `s` held.
+//
+// The resolver marks the BinaryOp `is_reversed_operands`; the IR
+// lowerer then feeds `children[1]` as the receiver / left argument.
+// A reversed `!=` also sets `is_rewritten_eq`, so it lowers as
+// `!(y == x)`.
+//
+// Coverage:
+//   * member `operator==(int) const`, both orders, both truth values,
+//   * free `operator==(const P&, int)`, both orders,
+//   * a heterogeneous member `==` whose reversed form is the only
+//     viable candidate for the `int OP obj` spelling,
+//   * builtin `int == int` / `int != int` must NOT enter the path.
+
+struct S {
+    int v;
+    bool operator==(int x) const { return v == x; }
+};
+
+struct P {
+    int v;
+};
+
+bool operator==(const P& a, int b) { return a.v == b; }
+
+int main() {
+    S s{5};
+
+    // In-order candidates keep working.
+    if (!(s == 5)) return 1;
+    if (s == 4)    return 2;
+    if (s != 5)    return 3;
+    if (!(s != 4)) return 4;
+
+    // Reversed `==`: `5 == s` is `s == 5`.
+    if (!(5 == s)) return 5;
+    if (4 == s)    return 6;
+
+    // Reversed `!=`: `5 != s` is `!(s == 5)`.
+    if (5 != s)    return 7;
+    if (!(4 != s)) return 8;
+
+    // Same for a free `operator==(const P&, int)`.
+    P p{7};
+    if (!(p == 7)) return 9;
+    if (!(7 == p)) return 10;
+    if (p != 7)    return 11;
+    if (7 != p)    return 12;
+    if (!(8 != p)) return 13;
+    if (8 == p)    return 14;
+
+    // Builtin comparisons must still resolve through the builtin
+    // path — the reversed search only runs when no in-order
+    // candidate was viable AND the right operand is class-typed.
+    int i = 7;
+    int j = 7;
+    int k = 9;
+    if (!(i == j)) return 15;
+    if (i == k)    return 16;
+    if (i != j)    return 17;
+    if (!(i != k)) return 18;
+    return 0;
+}

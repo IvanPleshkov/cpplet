@@ -235,6 +235,17 @@ int rhs_value_category(const Node& e, const Node* inferred_type) {
 // recovery chain instead of one-per-op-site).
 Function* Lowerer::resolve_binary_op_target(const Node& n) {
     if (n.children.size() < 2) return nullptr;
+    // #404 — a synthesised REVERSED `==` candidate takes its receiver
+    // from the RIGHT operand, while every receiver-probing fallback
+    // below reads `n.children[0]`. Bind such a site through the direct
+    // AST→IR map only: on a miss we return null and the site degrades
+    // to the built-in comparison, exactly as it behaved before reversed
+    // candidates existed — rather than probing the wrong operand.
+    if (n.is_reversed_operands) {
+        if (!n.resolved_decl || !n.resolved_decl->ast_node) return nullptr;
+        auto rev = fn_ast_to_ir_.find(NodeKey{n.resolved_decl->ast_node});
+        return rev != fn_ast_to_ir_.end() ? rev->second : nullptr;
+    }
     Function* target = nullptr;
     // Unresolved-decl fallback (CB-73): when `resolve_operator`
     // didn't pin `n.resolved_decl` — typical when LHS is a

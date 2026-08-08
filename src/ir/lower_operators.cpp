@@ -171,8 +171,15 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
 // `bind_ref` for `T&` / `const T&` params.
 IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
     if (!target) return nullptr;
+    // C++20 [over.match.oper]/3.4 — a synthesised REVERSED `==`
+    // candidate consumes the operands in the other order: the RIGHT
+    // AST operand is the function's left / receiver argument. Resolve
+    // the two roles once here so every emitter below is order-agnostic.
+    // #404.
+    const Node& lhs_n = *n.children[n.is_reversed_operands ? 1 : 0];
+    const Node& rhs_n = *n.children[n.is_reversed_operands ? 0 : 1];
     if (target->owning_class) {
-        IrNodePtr obj_ir = lower_expr(*n.children[0]);
+        IrNodePtr obj_ir = lower_expr(lhs_n);
         if (!obj_ir) return nullptr;
         obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
         TypePtr this_t = module_->types.pointer_to(
@@ -190,7 +197,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         // The synth `operator<` style takes one explicit parameter
         // (the RHS). The implicit `this` already sits at param 0,
         // so the explicit RHS binds to param index 1.
-        IrNodePtr rhs_ir = lower_expr(*n.children[1]);
+        IrNodePtr rhs_ir = lower_expr(rhs_n);
         // CB-183.d — converting-ctor insertion for class-typed
         // assignment when the RHS is not the LHS class. The picker
         // resolved to a `operator=(const T&)` / `operator=(T&&)`
@@ -225,7 +232,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             args_holder.kind = NodeKind::ArgList;
             args_holder.start_loc = n.start_loc;
             args_holder.end_loc = n.end_loc;
-            args_holder.children.push_back(deep_copy(*n.children[1]));
+            args_holder.children.push_back(deep_copy(rhs_n));
             Function* ctor = try_instantiate_ctor_template(
                 tgt_cls, args_holder, n);
             if (ctor) {
@@ -268,7 +275,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
                         ctor_call->children.push_back(
                             bind_ref(std::move(rhs_ir),
                                       ctor->params[1]->type,
-                                      *n.children[1]));
+                                      rhs_n));
                     } else {
                         ctor_call->children.push_back(
                             to_rvalue(std::move(rhs_ir)));
@@ -284,7 +291,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
                     call->children.push_back(
                         bind_ref(std::move(vr_tmp2),
                                   target->params[1]->type,
-                                  *n.children[1]));
+                                  rhs_n));
                 }
                 eb->children.push_back(std::move(call));
                 return eb;
@@ -294,7 +301,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             && target->params[1]->type
             && target->params[1]->type->kind == TypeKind::Reference) {
             rhs_ir = bind_ref(std::move(rhs_ir),
-                               target->params[1]->type, *n.children[1]);
+                               target->params[1]->type, rhs_n);
         } else {
             // CB-112 / CB-159 — user-defined conversion on the RHS of
             // an overloaded member operator, the same rule
@@ -306,7 +313,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             if (target->params.size() >= 2 && target->params[1]->type) {
                 rhs_ir = apply_user_conversion(std::move(rhs_ir),
                                                target->params[1]->type,
-                                               *n.children[1]);
+                                               rhs_n);
             }
             rhs_ir = to_rvalue(std::move(rhs_ir));
         }
@@ -318,12 +325,13 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
     call->callee = target;
     call->type = target->return_type;
     for (std::size_t i = 0; i < 2; ++i) {
-        IrNodePtr arg = lower_expr(*n.children[i]);
+        const Node& arg_n = (i == 0) ? lhs_n : rhs_n;
+        IrNodePtr arg = lower_expr(arg_n);
         if (i < target->params.size()
             && target->params[i]->type
             && target->params[i]->type->kind == TypeKind::Reference) {
             arg = bind_ref(std::move(arg),
-                            target->params[i]->type, *n.children[i]);
+                            target->params[i]->type, arg_n);
         } else {
             // Same conversion for a free operator's by-value
             // parameters — `q + n` with `operator+(Q, int)` and an
@@ -331,7 +339,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             if (i < target->params.size() && target->params[i]->type) {
                 arg = apply_user_conversion(std::move(arg),
                                             target->params[i]->type,
-                                            *n.children[i]);
+                                            arg_n);
             }
             arg = to_rvalue(std::move(arg));
         }

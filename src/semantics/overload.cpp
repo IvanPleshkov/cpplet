@@ -4738,6 +4738,9 @@ void resolve_operator(SymbolTable& st,
         const Declaration* freer =
             better_free_operator(st, *m, args, scope, name);
         op_node.resolved_decl = freer ? freer : m;
+        // An in-order candidate beats any reversed one; clear a mark a
+        // previous resolve round may have left behind (#404).
+        op_node.is_reversed_operands = false;
         return;
     }
 
@@ -4824,16 +4827,19 @@ void resolve_operator(SymbolTable& st,
     // operator!=(reverse_iterator<I1>&, reverse_iterator<I2>&)` is in
     // scope — without a fallback `pick_best` returns null and `!=`
     // silently degrades to a bitwise BinaryOp Ne on structs). CB-109.
-    auto try_ne_rewrite = [&]() -> bool {
-        if (op_node.punct_id != PunctuatorId::NotEqual) return false;
-        if (args.size() != 2) return false;
-        if (!operand_is_class_typed(*args[0], st, scope)) return false;
+    //
+    // Shared candidate search for `operator==` over an arbitrary
+    // operand order: member form first (receiver = `eq_args[0]`), then
+    // ordinary lookup + ADL for the free form. Called with `args` for
+    // the plain rewrite and with the operands swapped for the reversed
+    // candidate below.
+    auto find_eq_target =
+            [&](const std::vector<const Node*>& eq_args)
+            -> const Declaration* {
         if (const Declaration* mem_eq =
-                try_member_operator(st, args, scope, "operator==",
+                try_member_operator(st, eq_args, scope, "operator==",
                                       &registry, &diagnostics)) {
-            op_node.resolved_decl = mem_eq;
-            op_node.is_rewritten_eq = true;
-            return true;
+            return mem_eq;
         }
         LookupRequest eq_req;
         eq_req.path = {"operator=="};
@@ -4842,7 +4848,7 @@ void resolve_operator(SymbolTable& st,
         LookupResult eq_res = lookup(st, eq_req);
         auto eq_fns = filter_functions(eq_res);
         if (adl_allowed(eq_res)) {
-            auto assoc = associated_entities(args, st, scope);
+            auto assoc = associated_entities(eq_args, st, scope);
             auto adl = adl_lookup_functions("operator==",
                                              assoc.namespaces,
                                              assoc.classes);
@@ -4851,12 +4857,50 @@ void resolve_operator(SymbolTable& st,
                 drop_forward_redeclarations(eq_fns);
             }
         }
-        if (eq_fns.empty()) return false;
-        PickResult eq_pick = pick_best(eq_fns, args, st, scope);
-        if (const Declaration* picked = materialise_pick(
-                eq_pick, st, registry, diagnostics)) {
+        if (eq_fns.empty()) return nullptr;
+        PickResult eq_pick = pick_best(eq_fns, eq_args, st, scope);
+        return materialise_pick(eq_pick, st, registry, diagnostics);
+    };
+
+    auto try_ne_rewrite = [&]() -> bool {
+        if (op_node.punct_id != PunctuatorId::NotEqual) return false;
+        if (args.size() != 2) return false;
+        if (!operand_is_class_typed(*args[0], st, scope)) return false;
+        if (const Declaration* picked = find_eq_target(args)) {
             op_node.resolved_decl = picked;
             op_node.is_rewritten_eq = true;
+            return true;
+        }
+        return false;
+    };
+
+    // C++20 [over.match.oper]/3.4 — synthesised REVERSED candidate for
+    // the equality operators. For `x == y` the candidate set also holds
+    // every `==` candidate with the operands reversed, so
+    // `struct S { bool operator==(int) const; }; 5 == s;` selects
+    // `S::operator==` with `s` as the implicit object argument. Without
+    // this, `5 == s` found no user candidate at all and silently
+    // degraded to a primitive struct compare that is always "unequal"
+    // (`5 == s` → false, `5 != s` → true, regardless of `s`). #404.
+    //
+    // Runs only after the in-order candidates came up empty, which is
+    // the observable part of [over.match.best]'s tie-break rule that a
+    // rewritten candidate loses to an otherwise-equal non-rewritten one.
+    auto try_reversed_eq = [&]() -> bool {
+        const PunctuatorId p = op_node.punct_id;
+        if (p != PunctuatorId::Equal
+            && p != PunctuatorId::NotEqual) return false;
+        if (args.size() != 2) return false;
+        // The reversed candidate only exists when the RIGHT operand is
+        // the class-typed one; a class-typed left operand was already
+        // offered to the in-order search above.
+        if (!operand_is_class_typed(*args[1], st, scope)) return false;
+        std::vector<const Node*> rev = {args[1], args[0]};
+        if (const Declaration* picked = find_eq_target(rev)) {
+            op_node.resolved_decl = picked;
+            op_node.is_reversed_operands = true;
+            // `x != y` reversed is `!(y == x)` — both marks apply.
+            if (p == PunctuatorId::NotEqual) op_node.is_rewritten_eq = true;
             return true;
         }
         return false;
@@ -4909,19 +4953,20 @@ void resolve_operator(SymbolTable& st,
     };
 
     if (functions.empty()) {
-        if (!try_ne_rewrite()) try_relational_rewrite();
+        if (!try_ne_rewrite() && !try_reversed_eq()) try_relational_rewrite();
         return;
     }
     PickResult pick = pick_best(functions, args, st, scope);
     if (const Declaration* picked = materialise_pick(pick, st, registry, diagnostics)) {
         op_node.resolved_decl = picked;
+        op_node.is_reversed_operands = false;  // in-order wins (#404)
         return;
     }
     // No viable user-defined operator from the picked set. Try the
-    // `!=` → `==` and relational → `<=>` rewrites as a fallback so an
-    // unrelated template that ranked incompat doesn't suppress the
-    // synthesised path.
-    if (!try_ne_rewrite()) try_relational_rewrite();
+    // `!=` → `==`, reversed-`==` and relational → `<=>` rewrites as a
+    // fallback so an unrelated template that ranked incompat doesn't
+    // suppress the synthesised path.
+    if (!try_ne_rewrite() && !try_reversed_eq()) try_relational_rewrite();
 }
 
 // `42_kg` / `"hi"_str` / `3.14_pi` resolution: the literal carries a
