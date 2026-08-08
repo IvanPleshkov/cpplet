@@ -5,6 +5,14 @@ using namespace rules;
 
 namespace {
 
+// True when slot `i` of a `ParenGroup` can only ever hold an argument:
+// it is the first live slot, or the live slot before it is a `,`.
+bool in_argument_slot(const Node& p, std::size_t i) {
+    const Node* left = i > 0 ? peek(p, i, -1) : nullptr;
+    if (!left) return is_punct(peek(p, i, 1), PunctuatorId::Comma);
+    return is_punct(left, PunctuatorId::Comma);
+}
+
 // `(a, b, c)` in expression position → ParenExpr(CommaExpr(a, b, c)).
 // Disambiguated from a call's argument list by priority + position:
 // arg-list builds an `ArgList` first; the rule below runs ONE LEVEL
@@ -32,13 +40,27 @@ namespace {
 // level further up (whose `pg->children[0]` is a ParenGroup, not an
 // ArgList). Without the exception the whole statement never folds —
 // `int r = f((g(), h()));` left `r` undeclared (#242).
+//
+// The same deadlock hits a comma expression that shares the argument
+// list with other arguments — `f((1, 2), 3)`. There the outer
+// `ParenGroup` has three children, so the size-1 exception above does
+// not apply, and `arg-list` cannot fold either because its first slot
+// is a bare `ParenGroup`, not an expression. Fire in that case too,
+// but only when the inner group sits in an unambiguous ARGUMENT SLOT
+// (index 0, or right after a `,`): a callee would occupy that slot
+// otherwise, and shapes like `(f)(a, b)` / `int (*g)(int, int)` keep
+// their `ParenGroup` left sibling and stay untouched (#274).
 class CommaExprRule : public Rule {
 public:
     std::string_view name() const override { return "comma-expr"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
     std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind == NodeKind::ParenGroup && p.children.size() != 1) return {};
+        const bool in_paren = p.kind == NodeKind::ParenGroup;
+        // CB-178 — a declarator's param list is never a call-arg list;
+        // its `(a, b)` groups are param types, not comma expressions.
+        if (in_paren && p.is_pack) return {};
+        if (in_paren && p.children.size() != 1 && !in_argument_slot(p, i)) return {};
         const Node* pg = peek(p, i);
         if (!pg || pg->kind != NodeKind::ParenGroup) return {};
         if (pg->children.size() != 1) return {};
@@ -49,6 +71,14 @@ public:
         if (i > 0) {
             const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) return {};
+        }
+        // A comma expression's operands are all expressions. A type in
+        // any slot means this `(...)` is a parameter/type list that
+        // some declarator rule still has to claim (`int (*)(int, int)`).
+        if (in_paren && p.children.size() != 1) {
+            for (const auto& c : arg->children) {
+                if (!c || !is_expr_kind(c->kind)) return {};
+            }
         }
 
         auto comma = fresh(NodeKind::CommaExpr, *arg, *arg);

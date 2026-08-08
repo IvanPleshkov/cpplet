@@ -116,6 +116,13 @@ public:
             }
             if (!in_class_init) return {};
         }
+        // Never inside an `ArgList`. `arg-list` only fires once the
+        // whole `( … )` folds into complete `Expr , Expr` elements, so
+        // two adjacent ArgList children are two separate ARGUMENTS,
+        // never a callee and its argument list. Without this,
+        // `f(a, (b))` reads the second argument as a call `a(b)` and
+        // the outer call loses an argument (#274).
+        if (p.kind == NodeKind::ArgList) return {};
         const Node* callee = peek(p, i);
         const Node* tail = peek(p, i, 1);
         if (!callee || !is_expr_kind(callee->kind)) return {};

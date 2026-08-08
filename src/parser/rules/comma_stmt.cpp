@@ -1,0 +1,79 @@
+#include "parser/rules/all.h"
+#include "parser/rule_helpers.h"
+
+#include <vector>
+
+using namespace rules;
+
+namespace {
+
+// `Expr , Expr [, Expr]* ;` in a Block → ExprStmt(CommaExpr(...)).
+//
+// The comma operator in DISCARDED-VALUE position: `a = 1, b = 2;`.
+// `comma-expr` only ever sees a parenthesised comma list (an
+// `ArgList` inside a `ParenGroup`); at statement level there are no
+// parentheses, so nothing folded the commas and `expr-stmt` grabbed
+// the LAST operand alone — leaving `a = 1` and the `,` loose in the
+// Block, which lower to a Placeholder statement (#274).
+//
+// The dangerous look-alike is a multi-declarator declaration
+// (`int a = 1, b = 2;`, `MyType x, y;`), whose comma is a separator,
+// not an operator. Two things keep us off it: `multi-decl` / `var-decl`
+// are registered ahead of this rule, and the statement-boundary guard
+// below refuses to start anywhere except right after a completed
+// statement — a declaration's leading type spec is an expr- or
+// type-shaped sibling, never a statement, so the shape never matches.
+class CommaStmtRule : public Rule {
+public:
+    std::string_view name() const override { return "comma-stmt"; }
+    // Block = ordinary statement context. ParenGroup = a for-header's
+    // init/cond slots, which also end in `;` — same shape, same rule
+    // (`for (i = 0, j = 10; …)`). A call's argument ParenGroup has no
+    // `;` in it, so it can never match.
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::Block || k == NodeKind::ParenGroup;
+    }
+    bool accepts_first_kind(NodeKind k) const override { return is_expr_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_second_punct_id(PunctuatorId pid) const override {
+        return pid == PunctuatorId::Comma;
+    }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* first = peek(p, i);
+        if (!first || !is_expr_kind(first->kind)) return {};
+        if (!is_punct(peek(p, i, 1), PunctuatorId::Comma)) return {};
+        // Statement boundary: the previous live sibling must be a
+        // finished statement (or nothing at all). Anything else means
+        // we are looking at the tail of a declaration or of a
+        // not-yet-folded construct that owns these commas.
+        if (i > 0) {
+            const Node* prev = peek(p, i, -1);
+            if (prev && !is_stmt_kind(prev->kind)) return {};
+        }
+
+        // Operand offsets, as live-sibling deltas from `i`.
+        std::vector<long> at{0};
+        long d = 1;
+        while (is_punct(peek(p, i, d), PunctuatorId::Comma)) {
+            const Node* e = peek(p, i, d + 1);
+            if (!e || !is_expr_kind(e->kind)) return {};
+            at.push_back(d + 1);
+            d += 2;
+        }
+        if (at.size() < 2) return {};
+        const Node* semi = peek(p, i, d);
+        if (!is_punct(semi, PunctuatorId::Semicolon)) return {};
+
+        auto comma = fresh(NodeKind::CommaExpr, *first, *peek(p, i, at.back()));
+        for (long off : at) {
+            comma->children.push_back(std::move(p.children[index_alive_offset(p, i, off)]));
+        }
+        auto stmt = fresh(NodeKind::ExprStmt, *comma, *semi);
+        stmt->children.push_back(std::move(comma));
+        return {index_alive_offset(p, i, d) + 1 - i, std::move(stmt)};
+    }
+};
+
+}  // namespace
+
+RulePtr make_comma_stmt_rule() { return std::make_unique<CommaStmtRule>(); }

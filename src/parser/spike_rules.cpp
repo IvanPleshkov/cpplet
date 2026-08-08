@@ -342,6 +342,10 @@ std::vector<RulePtr> all_rules() {
     // operand and can't see through an ExprStmt wrapper.
     rules.push_back(make_static_assert_decl_rule());
     rules.push_back(make_contract_assert_stmt_rule());
+    // `comma-stmt` must precede `expr-stmt`: otherwise expr-stmt
+    // claims the last operand of `a = 1, b = 2;` on its own and
+    // strands the rest of the comma chain in the Block.
+    rules.push_back(make_comma_stmt_rule());
     rules.push_back(make_expr_stmt_rule());
 
     // `enum-decl` outranks `class-decl` because `enum class Name { … }`
