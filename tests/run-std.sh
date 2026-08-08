@@ -25,6 +25,12 @@
 # runs cpplet as a separate process, so concurrency is bounded only by
 # CPU — no shared state.
 #
+# Timeout: 60s per test by default; override with TIMEOUT=N (seconds).
+# A timed-out test FAILs and its process group is SIGKILLed, so one
+# infinite loop can neither stall the suite nor leak an orphan (#465).
+# The default is generous on purpose — the slowest std test takes ~7s
+# under full parallel load, and CI machines are slower than that.
+#
 set -u
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -35,6 +41,8 @@ CPPLET="${CPPLET:-${REPO_ROOT}/cpplet}"
 cd "${REPO_ROOT}"
 STD_DIR="tests/std"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
+TIMEOUT="${TIMEOUT:-60}"
+source "${REPO_ROOT}/tests/lib/timeout.sh"
 
 if [[ ! -x "${CPPLET}" ]]; then
     echo "cpplet binary not found at ${CPPLET}; run \`make\` first." >&2
@@ -65,8 +73,17 @@ run_one() {
     fi
 
     local actual_file="$(mktemp)"
-    "${CPPLET}" --execute -I std "${in_file}" > "${actual_file}" 2>&1
+    run_with_timeout "${TIMEOUT}" \
+        "${CPPLET}" --execute -I std "${in_file}" > "${actual_file}" 2>&1
     local actual_exit=$?
+
+    # A timeout is always a FAIL, never a golden match: checking it here
+    # keeps a hypothetical `.exit` of 124 from reading as a pass.
+    if [[ ${actual_exit} -eq 124 ]]; then
+        echo "FAIL ${rel} (TIMEOUT after ${TIMEOUT}s)" > "${res_file}"
+        rm -f "${actual_file}"
+        return
+    fi
 
     local expected_exit=0
     if [[ -f "${exit_file}" ]]; then
@@ -106,8 +123,8 @@ run_one() {
 # xargs invokes `bash -c '...'` per item; the worker function and the
 # few variables it references have to cross the process boundary via
 # `export`.
-export -f run_one
-export CPPLET STD_DIR RESULTS_DIR
+export -f run_one run_with_timeout
+export CPPLET STD_DIR RESULTS_DIR TIMEOUT
 
 # Drive the workers. `-print0 | xargs -0` survives spaces in paths.
 find "${STD_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print0 \

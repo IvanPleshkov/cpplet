@@ -24,6 +24,7 @@ REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 CPPLET="${CPPLET:-${REPO_ROOT}/cpplet}"
 cd "${REPO_ROOT}"
 TIMEOUT="${TIMEOUT:-20}"
+source "${REPO_ROOT}/tests/lib/timeout.sh"
 
 die() { echo "run-one: $*" >&2; exit 2; }
 
@@ -119,18 +120,10 @@ if [[ "${mode}" == "cmd" ]]; then
     exit 0
 fi
 
-# ---- run under a timeout (portable: perl alarm, present on macOS) ---------
+# ---- run under a timeout (shared wrapper, see tests/lib/timeout.sh) -------
 actual_file="$(mktemp)"
 trap 'rm -f "${actual_file}"' EXIT
-perl -e '
-    my $t = shift @ARGV;
-    my $pid = fork // exit 127;
-    if ($pid == 0) { setpgrp(0, 0); exec @ARGV; exit 127; }
-    $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; exit 124 };
-    alarm $t;
-    waitpid $pid, 0;
-    exit(($? & 127) ? 128 + ($? & 127) : ($? >> 8));
-' "${TIMEOUT}" "${cmd[@]}" > "${actual_file}" 2>&1
+run_with_timeout "${TIMEOUT}" "${cmd[@]}" > "${actual_file}" 2>&1
 actual_exit=$?
 
 if [[ ${actual_exit} -eq 124 ]]; then

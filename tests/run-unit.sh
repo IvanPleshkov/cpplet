@@ -17,6 +17,10 @@
 # Parallelism: workers run via `xargs -P`. Override with
 # `JOBS=N tests/run-unit.sh` (default: hw.ncpu / nproc).
 #
+# Timeout: 60s per test by default; override with TIMEOUT=N (seconds).
+# A timed-out test FAILs and its process group is SIGKILLed, so one
+# infinite loop can neither stall the suite nor leak an orphan (#465).
+#
 set -u
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -26,6 +30,8 @@ CPPLET="${REPO_ROOT}/cpplet"
 cd "${REPO_ROOT}"
 UNIT_DIR="tests/unit"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
+TIMEOUT="${TIMEOUT:-60}"
+source "${REPO_ROOT}/tests/lib/timeout.sh"
 
 if [[ ! -x "${CPPLET}" ]]; then
     echo "cpplet binary not found at ${CPPLET}; run \`make\` first." >&2
@@ -73,7 +79,8 @@ run_dump_for() {
         return 2
     fi
     read_extra_args "${input}"
-    "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} "${flag}" "${input}" 2>&1
+    run_with_timeout "${TIMEOUT}" \
+        "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} "${flag}" "${input}" 2>&1
 }
 
 check_dump() {
@@ -96,6 +103,14 @@ check_dump() {
     local actual_file
     actual_file="$(mktemp)"
     run_dump_for "${kind}" "${input}" > "${actual_file}"
+    local dump_exit=$?
+    if [[ ${dump_exit} -eq 124 ]]; then
+        # Report the hang rather than a truncated-dump diff, which says
+        # nothing about why the test failed (#465).
+        echo "FAIL ${rel} (TIMEOUT after ${TIMEOUT}s)"
+        rm -f "${actual_file}"
+        return 1
+    fi
     if diff -u "${expected}" "${actual_file}" > /dev/null; then
         echo "PASS ${rel}"
         rm -f "${actual_file}"
@@ -117,9 +132,18 @@ check_tree_interp() {
     read_extra_args "${input}"
     local actual_file
     actual_file="$(mktemp)"
-    "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --execute "${input}" \
+    run_with_timeout "${TIMEOUT}" \
+        "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --execute "${input}" \
         > "${actual_file}" 2>&1
     local actual_exit=$?
+
+    # A timeout is always a FAIL, never a golden match: checking it here
+    # keeps a hypothetical `.exit` of 124 from reading as a pass.
+    if [[ ${actual_exit} -eq 124 ]]; then
+        echo "FAIL ${rel} (TIMEOUT after ${TIMEOUT}s)"
+        rm -f "${actual_file}"
+        return 1
+    fi
 
     local expected_exit=0
     if [[ -f "${exit_file}" ]]; then
@@ -181,8 +205,8 @@ run_one() {
 # xargs invokes `bash -c '...'` per item; the worker helpers and the
 # few env-vars they reference cross the process boundary via `export`.
 export -f run_one check_dump check_tree_interp run_dump_for dump_flag_for \
-          read_extra_args
-export CPPLET UNIT_DIR RESULTS_DIR
+          read_extra_args run_with_timeout
+export CPPLET UNIT_DIR RESULTS_DIR TIMEOUT
 
 find "${UNIT_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print0 \
     | xargs -0 -n 1 -P "${JOBS}" -I {} bash -c 'run_one "$@"' _ {}

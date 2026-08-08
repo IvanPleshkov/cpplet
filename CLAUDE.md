@@ -18,6 +18,11 @@ tests/run-unit.sh        # 997 unit goldens   (~fast)
 tests/run-std.sh         # 762 std tests      (~40 core-min! avoid full runs)
 ```
 
+Both suites also honour `TIMEOUT=N` (default 60s per test; a hung test
+FAILs with `(TIMEOUT after Ns)` and its process group is SIGKILLed, so
+one infinite loop can neither stall the suite nor leak an orphan). The
+wrapper is shared: `tests/lib/timeout.sh`.
+
 Prefer `run-one.sh` / a single directory over full suites. The std suite is
 expensive because every test re-lexes and re-instantiates std/ headers.
 CI (GitHub Actions): unit suite on every push, std suite nightly.
