@@ -1580,6 +1580,11 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
 // recursive `rewrite` descent (growing shapes like
 // `x<N> = x<N> + 0`). On cap hit the node is left unfolded — the
 // interpreter then reports it instead of the compiler hanging.
+// #480: `inline_depth` gates EVERY inline path in `rewrite`, not
+// only the variable-template one — a recursive CLASS template
+// (`R<N>::v = R<N-1>::v + 1`, `R<N>::type = typename R<N-1>::type`)
+// folds through paths 2/2b/2c and is self-feeding in exactly the
+// same way; ungated it grew the tree until the stack blew.
 constexpr int kMaxSlotRetries = 64;
 constexpr int kMaxInlineDepth = 64;
 
@@ -1687,11 +1692,20 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
             changed = false;
             Node* child = n.children[i].get();
             if (!child) break;
+            // #480: the depth cap gates EVERY inline path, not just
+            // the variable-template one. All of them can synthesise a
+            // fresh use of the same template into the slot, which the
+            // `rewrite` descent below then folds again — a recursive
+            // class template (`R<N>::v = R<N-1>::v + 1`, `R<N>::type
+            // = typename R<N-1>::type`) grows the tree without bound
+            // and blows the stack. Marking `slot_inlined` for each
+            // path is what makes `inline_depth` actually count those
+            // chains.
+            if (inline_depth >= kMaxInlineDepth) break;
             // 1) Variable-template inline expansion (with
             // specialisation dispatch — see the helper).
             if (child->kind == NodeKind::TemplateId
-                && child->children.size() >= 2
-                && inline_depth < kMaxInlineDepth) {
+                && child->children.size() >= 2) {
                 if (auto inlined =
                         try_inline_var_template(*child, maps, child_prefix)) {
                     n.children[i] = std::move(inlined);
@@ -1710,6 +1724,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 if (auto inlined = try_inline_alias_template(*child, maps)) {
                     n.children[i] = std::move(inlined);
                     changed = true;
+                    slot_inlined = true;
                     continue;
                 }
             }
@@ -1720,6 +1735,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 if (auto inlined = try_inline_value_alias(*child, maps)) {
                     n.children[i] = std::move(inlined);
                     changed = true;
+                    slot_inlined = true;
                     continue;
                 }
             }
@@ -1730,6 +1746,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 if (auto inlined = try_inline_type_alias(*child, maps)) {
                     n.children[i] = std::move(inlined);
                     changed = true;
+                    slot_inlined = true;
                     continue;
                 }
             }
@@ -1743,6 +1760,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                 if (auto inlined = try_inline_class_member(*child, maps)) {
                     n.children[i] = std::move(inlined);
                     changed = true;
+                    slot_inlined = true;
                     continue;
                 }
             }
@@ -1753,6 +1771,7 @@ void rewrite(Node& n, const TargetMaps& maps, int inline_depth = 0,
                         try_inline_value_alias_default_ctor(*child, maps)) {
                     n.children[i] = std::move(inlined);
                     changed = true;
+                    slot_inlined = true;
                     continue;
                 }
             }

@@ -1,0 +1,18 @@
+// #480 — a recursive CLASS template read through a static data
+// member (`R<N>::v = R<N-1>::v + 1`) with no base case used to
+// crash the compiler with SIGSEGV: `fold_variable_templates`
+// inlined the member value, the inlined body contained a fresh
+// `R<N-1>::v`, and the `rewrite` descent folded that again without
+// ever incrementing `inline_depth` — only the variable-template
+// path (#365) was gated by the cap.
+//
+// Expected: the fold stops at the cap, the unfolded chain reaches
+// `instantiate_all`, and that reports the depth overflow. A clean
+// diagnostic + exit 1, not a stack overflow.
+template<int N> struct R {
+    static const int v = R<N - 1>::v + 1;
+};
+
+int main() {
+    return R<5>::v;
+}

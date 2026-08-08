@@ -1,0 +1,19 @@
+// #480 counterpart — the depth cap added to the class-member fold
+// paths must not truncate a recursive class template that DOES
+// terminate. `R<N>::v` chains 100 deep through
+// `try_inline_class_member`; the explicit `R<0>` specialisation
+// ends it and every level must still fold to the right value.
+template<int N> struct R {
+    static const int v = R<N - 1>::v + 1;
+};
+template<> struct R<0> {
+    static const int v = 0;
+};
+
+int main() {
+    if (R<0>::v != 0) return 1;
+    if (R<1>::v != 1) return 2;
+    if (R<7>::v != 7) return 3;
+    if (R<100>::v != 100) return 4;
+    return 0;
+}
