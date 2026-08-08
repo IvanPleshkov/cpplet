@@ -1,0 +1,408 @@
+#include "semantics/validate_ambiguous_calls.h"
+
+#include "diagnostics/diagnostics.h"
+#include "lexer/token.h"
+#include "parser/ast.h"
+#include "semantics/declaration.h"
+#include "semantics/lookup.h"
+#include "semantics/scope.h"
+#include "semantics/symbol_table.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace {
+
+DiagnosticLocation loc_of(const Node& n) {
+    DiagnosticLocation loc;
+    loc.line = static_cast<std::uint32_t>(n.start_loc.line);
+    loc.column = static_cast<std::uint32_t>(n.start_loc.column);
+    return loc;
+}
+
+// The fundamental arithmetic types this pass is willing to rank. Each
+// entry is a distinct C++ type, so "same enumerator" *is* "same type" —
+// which keeps `long` and `long long` (identical widths on the LP64 target
+// the interpreter models) from collapsing into one.
+//
+// `char8_t` / `char16_t` / `char32_t` / `wchar_t`, `long double` and the
+// extended floating types are deliberately absent: their promotion targets
+// do not follow the simple rules below, and mis-ranking a promotion would
+// turn a well-formed call into a false ambiguity report.
+enum class Arith {
+    Bool,
+    Char, SChar, UChar,
+    Short, UShort,
+    Int, UInt,
+    Long, ULong,
+    LongLong, ULongLong,
+    Float, Double,
+};
+
+bool is_floating(Arith a) { return a == Arith::Float || a == Arith::Double; }
+
+// `bool` is deliberately *not* unsigned here: `overload.cpp`'s
+// `is_unsigned_int` keys off the `unsigned` modifier bit, which `bool`
+// never carries, and this pass must agree with the picker it reports on.
+bool is_unsigned(Arith a) {
+    switch (a) {
+        case Arith::UChar:
+        case Arith::UShort:
+        case Arith::UInt:
+        case Arith::ULong:
+        case Arith::ULongLong:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// `arg -> param` is an integral promotion ([conv.prom]): everything
+// narrower than `int` promotes to plain (signed) `int`.
+bool integral_promotion(Arith src, Arith dst) {
+    if (dst != Arith::Int) return false;
+    switch (src) {
+        case Arith::Bool:
+        case Arith::Char:
+        case Arith::SChar:
+        case Arith::UChar:
+        case Arith::Short:
+        case Arith::UShort:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Conversion-sequence rank, mirroring `overload.cpp`'s ladder (exact 0,
+// promotion 20, conversion 30 plus a sub-band). The absolute values do not
+// matter — only the ordering, and that it matches what the picker uses, so
+// this pass never calls a set ambiguous that the picker orders (or the
+// other way round).
+constexpr int kExact          = 0;
+constexpr int kPromotion      = 20;
+constexpr int kConversion     = 30;
+constexpr int kSubSignSame    = 0;   // `int -> long`
+constexpr int kSubSignChanges = 1;   // `int -> unsigned`
+constexpr int kSubCrossFamily = 2;   // `int -> float`
+constexpr int kSubBoolean     = 4;   // numeric -> `bool` ([over.ics.rank]/3.3)
+
+int ics_rank(Arith src, Arith dst) {
+    if (src == dst) return kExact;
+    if (dst == Arith::Bool) return kConversion + kSubBoolean;
+    if (integral_promotion(src, dst)) return kPromotion;
+    if (src == Arith::Float && dst == Arith::Double) return kPromotion;
+    if (!is_floating(src) && !is_floating(dst)) {
+        return kConversion + (is_unsigned(src) == is_unsigned(dst)
+                                  ? kSubSignSame : kSubSignChanges);
+    }
+    return kConversion + kSubCrossFamily;
+}
+
+// A `BuiltinType` node reduced to an `Arith`, or "not one of ours".
+// An explicit `signed` on the `int` family is rejected rather than folded
+// into the plain type: `overload.cpp` compares modifier bits, so `signed
+// int` and `int` rank differently there, and this pass must not disagree.
+bool classify_arith(const Node* t, Arith& out) {
+    if (!t || t->kind != NodeKind::BuiltinType) return false;
+    const std::uint8_t m = t->type_modifiers;
+    const bool uns = (m & kTypeModUnsigned) != 0;
+    const bool sgn = (m & kTypeModSigned) != 0;
+    const bool shrt = (m & kTypeModShort) != 0;
+    const bool lng = (m & kTypeModLong) != 0;
+    const bool llng = (m & kTypeModLongLong) != 0;
+    if (uns && sgn) return false;
+
+    switch (t->keyword_id) {
+        case KeywordId::Bool:
+            if (m != 0) return false;
+            out = Arith::Bool;
+            return true;
+        case KeywordId::Char:
+            if (shrt || lng || llng) return false;
+            out = uns ? Arith::UChar : (sgn ? Arith::SChar : Arith::Char);
+            return true;
+        case KeywordId::Int: {
+            if (sgn) return false;
+            if (shrt && (lng || llng)) return false;
+            if (lng && llng) return false;
+            if (shrt) out = uns ? Arith::UShort : Arith::Short;
+            else if (llng) out = uns ? Arith::ULongLong : Arith::LongLong;
+            else if (lng) out = uns ? Arith::ULong : Arith::Long;
+            else out = uns ? Arith::UInt : Arith::Int;
+            return true;
+        }
+        case KeywordId::Float:
+            if (m != 0) return false;
+            out = Arith::Float;
+            return true;
+        case KeywordId::Double:
+            if (m != 0) return false;   // `long double` is out of scope
+            out = Arith::Double;
+            return true;
+        default:
+            return false;
+    }
+}
+
+const Node* peel_parens(const Node* e) {
+    while (e && e->kind == NodeKind::ParenExpr && !e->children.empty()
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    return e;
+}
+
+// Top-level cv-qualification on a by-value parameter is not part of the
+// function's signature ([dcl.fct]/5), so `const int` ranks as `int`.
+const Node* peel_cv(const Node* t) {
+    while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+        t = t->children[0].get();
+    }
+    return t;
+}
+
+bool fits_int(std::int64_t v) {
+    return v >= -(std::int64_t{1} << 31) && v <= (std::int64_t{1} << 31) - 1;
+}
+
+// The type of an argument expression, when the pass can name it exactly.
+// Literals carry their suffix in `type_modifiers` / `keyword_id`; a plain
+// identifier must resolve to exactly one variable or parameter whose
+// declared type is one of the accepted fundamental types.
+bool arg_type(const Node* e, Scope* from, const SymbolTable& st, Arith& out) {
+    e = peel_parens(e);
+    if (!e) return false;
+    switch (e->kind) {
+        case NodeKind::IntegerLit: {
+            if (!e->ud_suffix.empty()) return false;
+            const std::uint8_t m = e->type_modifiers;
+            const bool uns = (m & kTypeModUnsigned) != 0;
+            if (m & kTypeModLongLong) {
+                out = uns ? Arith::ULongLong : Arith::LongLong;
+            } else if (m & kTypeModLong) {
+                out = uns ? Arith::ULong : Arith::Long;
+            } else {
+                // A decimal literal too wide for `int` takes the next type
+                // that holds it ([lex.icon]) — a rule the picker does not
+                // model, so such a literal is simply not judged.
+                if (!fits_int(e->int_value)) return false;
+                out = uns ? Arith::UInt : Arith::Int;
+            }
+            return true;
+        }
+        case NodeKind::FloatLit:
+            if (!e->ud_suffix.empty()) return false;
+            if (e->keyword_id == KeywordId::Float) {
+                out = Arith::Float;
+                return true;
+            }
+            if (e->keyword_id == KeywordId::Double && e->type_modifiers == 0) {
+                out = Arith::Double;
+                return true;
+            }
+            return false;   // `long double`
+        case NodeKind::CharLit:
+            if (!e->ud_suffix.empty()) return false;
+            if (e->keyword_id != KeywordId::Char) return false;
+            out = Arith::Char;
+            return true;
+        case NodeKind::BoolLit:
+            out = Arith::Bool;
+            return true;
+        case NodeKind::NameRef: {
+            if (e->text.empty()) return false;
+            LookupRequest req;
+            req.path.push_back(e->text);
+            req.from_scope = from;
+            req.kind = LookupKind::Ordinary;
+            LookupResult res = lookup(st, req);
+            if (!res.found_any() || res.is_ambiguous) return false;
+            if (res.candidates.size() != 1) return false;
+            const Declaration* var = res.candidates[0];
+            if (!var || var->kind != DeclKind::Variable) return false;
+            if (var->is_dependent || var->is_template) return false;
+            const Node* d = var->ast_node;
+            if (!d) return false;
+            if (d->kind != NodeKind::VarDecl && d->kind != NodeKind::ParamDecl) {
+                return false;
+            }
+            if (d->children.empty()) return false;
+            return classify_arith(peel_cv(d->children[0].get()), out);
+        }
+        default:
+            return false;
+    }
+}
+
+enum class ParamScan {
+    Ok,          // parameter types recovered, arity matches
+    NotViable,   // well-formed but cannot take `argc` arguments
+    Bail,        // a shape this pass refuses to reason about
+};
+
+ParamScan param_types(const Node& plist, std::size_t argc,
+                      std::vector<Arith>& out) {
+    out.clear();
+    for (const auto& c : plist.children) {
+        if (!c) return ParamScan::Bail;
+        // `...` and default arguments both decouple the parameter count
+        // from the argument count; neither is judged.
+        if (c->kind == NodeKind::VariadicEllipsis) return ParamScan::Bail;
+        if (c->kind != NodeKind::ParamDecl) return ParamScan::Bail;
+        if (c->is_pack) return ParamScan::Bail;
+        if (c->children.empty() || c->children.size() > 2) {
+            return ParamScan::Bail;
+        }
+        if (c->children.size() == 2
+            && (!c->children[1]
+                || c->children[1]->kind != NodeKind::NameRef)) {
+            return ParamScan::Bail;   // second child is a default argument
+        }
+        Arith a;
+        if (!classify_arith(peel_cv(c->children[0].get()), a)) {
+            return ParamScan::Bail;
+        }
+        out.push_back(a);
+    }
+    return out.size() == argc ? ParamScan::Ok : ParamScan::NotViable;
+}
+
+struct Candidate {
+    const Node* ast_node = nullptr;
+    std::vector<Arith> params;
+    std::vector<int> ranks;
+};
+
+// [over.match.best]/2: `a` is a better function than `b` when its
+// conversion sequence is not worse for any argument and strictly better
+// for at least one.
+bool better(const Candidate& a, const Candidate& b) {
+    bool strictly_better = false;
+    for (std::size_t i = 0; i < a.ranks.size(); ++i) {
+        if (a.ranks[i] > b.ranks[i]) return false;
+        if (a.ranks[i] < b.ranks[i]) strictly_better = true;
+    }
+    return strictly_better;
+}
+
+void check_call(const Node& call, Scope* s, const SymbolTable& st,
+                Diagnostics& diag) {
+    if (call.children.size() < 2) return;
+    const Node* callee = call.children[0].get();
+    const Node* arglist = call.children[1].get();
+    if (!callee || !arglist) return;
+    if (callee->kind != NodeKind::NameRef || callee->text.empty()) return;
+    if (arglist->kind != NodeKind::ArgList) return;
+
+    // Argument types first: `lookup` hands back a view into a thread_local
+    // buffer, so the callee's overload set must be read out after the last
+    // per-argument lookup, not before it.
+    std::vector<Arith> args;
+    for (const auto& a : arglist->children) {
+        if (!a) return;
+        Arith t;
+        if (!arg_type(a.get(), s, st, t)) return;
+        args.push_back(t);
+    }
+    if (args.empty()) return;   // no conversions to disagree about
+
+    LookupRequest req;
+    req.path.push_back(callee->text);
+    req.from_scope = s;
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return;
+
+    std::vector<Candidate> cands;
+    for (const Declaration* d : res.candidates) {
+        if (!d || d->kind != DeclKind::Function) return;
+        if (d->is_template || d->is_dependent || d->is_specialization) return;
+        if (d->is_deleted || d->is_static_member) return;
+        // A member function reached by unqualified lookup brings an
+        // implicit object argument and access control into the ranking.
+        if (d->access != Declaration::Access::Unspecified) return;
+        if (!d->owning_scope
+            || (d->owning_scope->kind != ScopeKind::Namespace
+                && d->owning_scope->kind != ScopeKind::Global)) {
+            return;
+        }
+        const Node* n = d->ast_node;
+        if (!n) return;
+        if (n->kind != NodeKind::FuncDef && n->kind != NodeKind::FuncDecl) {
+            return;
+        }
+        const Node* plist = nullptr;
+        for (const auto& c : n->children) {
+            if (c && c->kind == NodeKind::ParamList) {
+                plist = c.get();
+                break;
+            }
+        }
+        if (!plist) return;
+
+        Candidate cand;
+        cand.ast_node = n;
+        switch (param_types(*plist, args.size(), cand.params)) {
+            case ParamScan::Bail:      return;
+            case ParamScan::NotViable: continue;
+            case ParamScan::Ok:        break;
+        }
+        // A redeclaration of a candidate already collected — the same AST
+        // node (the symbol table also registers a bare-name shadow decl)
+        // or the same signature — is not a second overload.
+        bool duplicate = false;
+        for (const Candidate& seen : cands) {
+            if (seen.ast_node == cand.ast_node || seen.params == cand.params) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) continue;
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            cand.ranks.push_back(ics_rank(args[i], cand.params[i]));
+        }
+        cands.push_back(std::move(cand));
+    }
+    if (cands.size() < 2) return;
+
+    std::size_t winners = 0;
+    for (std::size_t i = 0; i < cands.size(); ++i) {
+        bool beats_all = true;
+        for (std::size_t j = 0; j < cands.size(); ++j) {
+            if (i != j && !better(cands[i], cands[j])) {
+                beats_all = false;
+                break;
+            }
+        }
+        if (beats_all) ++winners;
+    }
+    if (winners == 1) return;
+
+    diag.error(loc_of(*callee),
+               "call to '" + std::string(callee->text) + "' is ambiguous");
+}
+
+void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag) {
+    // Inside a template the same call would be judged here and again on
+    // every instantiation, and two-phase lookup can widen the candidate
+    // set at instantiation time. Left alone entirely.
+    if (n.kind == NodeKind::TemplateDecl) return;
+
+    Scope* child_scope = current;
+    if (Scope* s = st.scope_for(&n)) child_scope = s;
+
+    if (n.kind == NodeKind::CallExpr) check_call(n, child_scope, st, diag);
+
+    for (auto& c : n.children) {
+        if (c) walk(*c, child_scope, st, diag);
+    }
+}
+
+}  // namespace
+
+void validate_ambiguous_calls(SymbolTable& st, Diagnostics& diag, Node& root) {
+    walk(root, &st.root(), st, diag);
+}

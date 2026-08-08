@@ -30,6 +30,7 @@
 #include "semantics/scope_builder.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+#include "semantics/validate_ambiguous_calls.h"
 #include "semantics/validate_const_correctness.h"
 #include "semantics/validate_designated_inits.h"
 #include "semantics/validate_member_access.h"
@@ -716,6 +717,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("validate_narrowing", validate_narrowing(st, diagnostics_, *root));
     STEP("validate_member_access", validate_member_access(st, diagnostics_, *root));
     STEP("validate_const_correctness", validate_const_correctness(st, diagnostics_, *root));
+    STEP("validate_ambiguous_calls", validate_ambiguous_calls(st, diagnostics_, *root));
 
     // --dump-symbols: snapshot the symbol table after scope build. It runs an
     // early `resolve_coroutine_promise_types` (the CORO head) so coroutine

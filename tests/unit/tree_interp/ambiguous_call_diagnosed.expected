@@ -1,0 +1,5 @@
+<unknown>:25:5: error: call to 'pick' is ambiguous
+<unknown>:28:13: error: call to 'pick' is ambiguous
+<unknown>:33:13: error: call to 'both' is ambiguous
+<unknown>:37:13: error: call to 'fam' is ambiguous
+<unknown>:41:13: error: call to 'three' is ambiguous

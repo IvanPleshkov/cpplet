@@ -1,0 +1,44 @@
+// #263 — a call whose overload set has no unique *best viable function*
+// is ill-formed ([over.match.best]/2): the winner's conversion sequence
+// must be no worse in every argument and strictly better in at least one.
+// Before `validate_ambiguous_calls`, a call like `pick(1.0)` with its
+// result discarded ran to completion and exited 0; using the result
+// exited 1 with an empty stderr. Every call below is rejected by g++
+// with "call of overloaded ... is ambiguous".
+
+int pick(int x) { return 1; }
+int pick(long x) { return 2; }
+
+int both(int a, long b) { return 1; }
+int both(long a, int b) { return 2; }
+
+int fam(float x) { return 1; }
+int fam(double x) { return 2; }
+
+int three(int x) { return 1; }
+int three(char x) { return 2; }
+int three(double x) { return 3; }
+
+int main() {
+    // 1 — the issue's own shape: result discarded, `double` argument
+    // converts equally badly to `int` and to `long`.
+    pick(1.0);
+
+    // 2 — same set, result used.
+    int a = pick(1.0);
+
+    // 3 — neither candidate is better in *both* arguments: `char -> int`
+    // is a promotion but `int -> long` is a conversion, and vice versa.
+    char c = 'a';
+    int b = both(c, 1);
+
+    // 4 — `int` crosses into the floating family either way.
+    int n = 7;
+    int d = fam(n);
+
+    // 5 — three candidates, two of which tie at the same rank.
+    long m = 9;
+    int e = three(m);
+
+    return a + b + d + e;
+}

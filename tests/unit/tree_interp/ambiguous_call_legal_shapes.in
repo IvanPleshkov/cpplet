@@ -1,0 +1,83 @@
+// #263 companion — every call below has a unique best viable function (or
+// a shape `validate_ambiguous_calls` must refuse to judge), so the pass has
+// to stay silent. The asserts double as a check that the calls still
+// resolve the way they used to. Exit 0 = all good, exit N = block N is
+// wrong. Verified against g++ -std=c++17: this file compiles clean there.
+
+int f(int x) { return 1; }
+int f(double x) { return 2; }
+
+int g(long x) { return 1; }
+int g(int x) { return 2; }
+
+int h(int a, int b) { return 1; }
+int h(double a, double b) { return 2; }
+
+int only(int x) { return x + 1; }
+
+int arity(int a) { return 1; }
+int arity(int a, int b) { return 2; }
+
+int defaulted(int a) { return 1; }
+int defaulted(long a, long b = 0) { return 2; }
+
+struct Box {
+    int v;
+    int take(int x) { return 1; }
+    int take(double x) { return 2; }
+};
+
+int cls(Box b) { return 1; }
+int cls(int b) { return 2; }
+
+template <typename T>
+int tpl(T x) { return 1; }
+int tpl(int x) { return 2; }
+
+int main() {
+    // 1 — exact match beats a conversion, in both directions.
+    if (f(1) != 1) return 1;
+    if (f(1.0) != 2) return 1;
+
+    // 2 — an integral promotion beats a cross-family conversion.
+    char c = 'a';
+    if (f(c) != 1) return 2;
+
+    // 3 — `short -> int` promotes; `short -> long` only converts.
+    short s = 2;
+    if (g(s) != 2) return 3;
+
+    // 4 — one candidate wins on both arguments at once.
+    float fl = 1.0f;
+    if (h(fl, 1.0) != 2) return 4;
+    if (h(1, 1) != 1) return 4;
+
+    // 5 — a single candidate is never ambiguous, however bad the
+    // conversion.
+    unsigned u = 3;
+    if (only(u) != 4) return 5;
+    if (only(1.5) != 2) return 5;
+
+    // 6 — overloads that differ in arity do not compete.
+    if (arity(1) != 1) return 6;
+    if (arity(1, 2) != 2) return 6;
+
+    // 7 — a default argument makes the arity filter unsound, so the whole
+    // set is left unjudged rather than mis-ranked.
+    if (defaulted(1) != 1) return 7;
+
+    // 8 — a class-typed parameter is outside the pass's vocabulary.
+    if (cls(1) != 2) return 8;
+
+    // 9 — a template in the set is left alone.
+    if (tpl(1) != 2) return 9;
+    if (tpl(1.5) != 1) return 9;
+
+    // 10 — a member call is not an unqualified name lookup.
+    Box b;
+    b.v = 0;
+    if (b.take(1) != 1) return 10;
+    if (b.take(1.0) != 2) return 10;
+
+    return 0;
+}
