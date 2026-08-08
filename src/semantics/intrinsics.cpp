@@ -2616,6 +2616,16 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             !any_in_hierarchy(cf.decl, body_makes_nonempty), call);
     }
     if (name == "__is_aggregate") {
+        // [dcl.init.aggr]/1 — an array is an aggregate whatever its
+        // element type is (`is_aggregate<NotAnAggregate[3]>` is still
+        // true). `classify` reports every array as `None`, so this arm
+        // has to run before the class analysis or arrays answer a
+        // wrong `false`.
+        const Node* arr = strip_cv(args.children[0].get());
+        if (arr && (arr->kind == NodeKind::ArrayType
+                     || subscript_array_element(arr) != nullptr)) {
+            return make_bool_lit(true, call);
+        }
         ClassFlavour cf = classify_arg0();
         if (cf.kind != ClassFlavour::ClassOrStruct) {
             return make_bool_lit(false, call);
@@ -2751,11 +2761,55 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         return make_bool_lit(ok, call);
     }
-    // C++23 reference-binding traits — not yet probed; conservative
-    // `true` keeps std headers compiling.
-    if (name == "__reference_constructs_from_temporary"
-        || name == "__reference_converts_from_temporary") {
-        return make_bool_lit(true, call);
+    // [meta.unary.prop] C++23 reference-binding traits. True when
+    // initialising the reference `T` from a `U` operand binds it to a
+    // materialised temporary — the shape `static_assert(!...)` guards
+    // against, so an unconditional `true` (what this used to answer)
+    // reports every well-behaved binding as dangling.
+    //
+    // The model: `T` must be a reference; a non-const lvalue reference
+    // never binds to a temporary at all; a prvalue operand (`U` not a
+    // reference) always materialises one; a glvalue operand binds
+    // directly when the referenced types are identical or the operand
+    // derives from the referenced type, and through a converted
+    // temporary otherwise. `__reference_converts_from_temporary`
+    // differs only in direct- vs copy-initialisation, which we don't
+    // distinguish.
+    if ((name == "__reference_constructs_from_temporary"
+         || name == "__reference_converts_from_temporary")
+        && args.children.size() >= 2) {
+        const Node* t = peel_type_alias(args.children[0].get());
+        if (!t || t->kind != NodeKind::ReferenceType || t->children.empty()) {
+            return make_bool_lit(false, call);
+        }
+        const bool rvalue_ref = (t->punct_id == PunctuatorId::LogicalAnd);
+        const Node* refd_q = peel_type_alias(t->children[0].get());
+        const bool const_ref = refd_q
+            && refd_q->kind == NodeKind::QualifiedType
+            && refd_q->keyword_id == KeywordId::Const;
+        if (!rvalue_ref && !const_ref) return make_bool_lit(false, call);
+        const Node* refd = unwrap_type(refd_q);
+        const Node* u = peel_type_alias(args.children[1].get());
+        const bool u_is_glvalue = u
+            && u->kind == NodeKind::ReferenceType
+            && !u->children.empty();
+        if (!u_is_glvalue) return make_bool_lit(true, call);
+        const Node* uref =
+            unwrap_type(peel_type_alias(u->children[0].get()));
+        if (!refd || !uref) return make_bool_lit(true, call);
+        const Declaration* rd = resolve_type_name(*refd, st, nullptr);
+        const Declaration* ud = resolve_type_name(*uref, st, nullptr);
+        if (rd && ud) {
+            return make_bool_lit(rd != ud && !is_derived_from(ud, rd), call);
+        }
+        if (refd->kind == NodeKind::BuiltinType
+            && uref->kind == NodeKind::BuiltinType) {
+            return make_bool_lit(
+                refd->keyword_id != uref->keyword_id
+                || refd->type_modifiers != uref->type_modifiers,
+                call);
+        }
+        return make_bool_lit(!types_equal(*refd, *uref), call);
     }
     // [meta.rel] layout compat / pointer-interconvertible — true when
     // the two type names resolve to the same Declaration. Approximate
@@ -2809,14 +2863,81 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         from = unwrap_type(from);
         const Node* to = peel_type_alias_global(args.children[1].get());
         to = unwrap_type(to);
+        // cv-qualifier mask of a (possibly alias-spelled) type node —
+        // `const volatile int` nests two QualifiedType layers.
+        const unsigned kCvConst = 1u, kCvVolatile = 2u;
+        auto cv_mask = [&](const Node* t) {
+            unsigned m = 0;
+            for (int d = 0; t && d < 8; ++d) {
+                t = peel_type_alias_global(t);
+                if (!t || t->kind != NodeKind::QualifiedType
+                    || t->children.empty()) {
+                    break;
+                }
+                if (t->keyword_id == KeywordId::Const) m |= kCvConst;
+                if (t->keyword_id == KeywordId::Volatile) m |= kCvVolatile;
+                t = t->children[0].get();
+            }
+            return m;
+        };
+        // Reference-to-reference binding — `X&` → `Y&` follows the same
+        // identity / derived→base rule as the pointer case
+        // ([dcl.init.ref]/5), so peel one reference level off both
+        // sides and reuse the class analysis below. `ref_peeled`
+        // suppresses the arithmetic fallback: `int&` → `long&` is NOT
+        // convertible (the converted temporary a `const long&` /
+        // `long&&` destination would bind to is a value-category
+        // distinction we don't model here), so only the identity
+        // answer is safe for a peeled reference pair.
+        bool ref_peeled = false;
+        if (from && to
+            && from->kind == NodeKind::ReferenceType
+            && to->kind == NodeKind::ReferenceType
+            && !from->children.empty() && !to->children.empty()) {
+            const bool from_rvalue = from->punct_id == PunctuatorId::LogicalAnd;
+            const bool to_rvalue = to->punct_id == PunctuatorId::LogicalAnd;
+            const Node* fq = from->children[0].get();
+            const Node* tq = to->children[0].get();
+            const unsigned fcv = cv_mask(fq), tcv = cv_mask(tq);
+            // An lvalue never binds to an rvalue reference; an rvalue
+            // binds to an lvalue reference only when it is `const`;
+            // and the destination must be at least as cv-qualified as
+            // the source ([dcl.init.ref]/5).
+            if (!from_rvalue && to_rvalue) return make_bool_lit(false, call);
+            if (from_rvalue && !to_rvalue && !(tcv & kCvConst)) {
+                return make_bool_lit(false, call);
+            }
+            if (fcv & ~tcv) return make_bool_lit(false, call);
+            from = unwrap_type(peel_type_alias_global(fq));
+            to = unwrap_type(peel_type_alias_global(tq));
+            ref_peeled = true;
+        }
+        bool ptr_peeled = false;
+        unsigned from_pointee_cv = 0, to_pointee_cv = 0;
         if (from && to
             && from->kind == NodeKind::PointerType
             && to->kind == NodeKind::PointerType
             && !from->children.empty() && !to->children.empty()) {
+            from_pointee_cv = cv_mask(from->children[0].get());
+            to_pointee_cv = cv_mask(to->children[0].get());
             from = unwrap_type(from->children[0].get());
             to = unwrap_type(to->children[0].get());
+            ptr_peeled = true;
         }
         if (!from || !to) return make_bool_lit(false, call);
+        // [conv.ptr]/2 — a pointer to any object type converts to
+        // `void*` / `const void*`, provided the destination pointee is
+        // at least as cv-qualified ([conv.qual]). Checked after the
+        // pointee peel, so `to` here is the destination pointee.
+        // Function pointers are excluded: `void(*)()` → `void*` needs
+        // a reinterpret_cast.
+        if (ptr_peeled
+            && !(from_pointee_cv & ~to_pointee_cv)
+            && to->kind == NodeKind::BuiltinType
+            && to->keyword_id == KeywordId::Void
+            && from->kind != NodeKind::FunctionType) {
+            return make_bool_lit(true, call);
+        }
         const Declaration* fd = resolve_type_name(*from, st, nullptr);
         const Declaration* td = resolve_type_name(*to, st, nullptr);
         if (!fd || !td) {
@@ -2855,6 +2976,13 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             };
             if (from->kind == NodeKind::BuiltinType
                 && to->kind == NodeKind::BuiltinType) {
+                if (from->keyword_id == to->keyword_id
+                    && from->type_modifiers == to->type_modifiers) {
+                    return make_bool_lit(true, call);
+                }
+                // Reference destination: no arithmetic conversion, see
+                // the `ref_peeled` note above.
+                if (ref_peeled) return make_bool_lit(false, call);
                 if (from->keyword_id == to->keyword_id) {
                     return make_bool_lit(true, call);
                 }

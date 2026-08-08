@@ -1,0 +1,93 @@
+// Three trait intrinsics that answered a flat wrong constant (#403).
+//
+//  * `__is_convertible_to` knew same-type and derived→base only, so
+//    `int* -> void*` ([conv.ptr]/2) and reference-to-reference binding
+//    ([dcl.init.ref]/5) both came back false.
+//  * `__is_aggregate` classified arrays as "not a class" and answered
+//    false; [dcl.init.aggr]/1 makes every array an aggregate.
+//  * `__reference_constructs_from_temporary` returned an unconditional
+//    `true`, i.e. it reported every well-behaved reference binding as
+//    dangling — the exact inverse of what `static_assert(!...)` guards
+//    want.
+//
+// Every expectation below was cross-checked against g++ -std=c++23.
+// The checks are RUN, not `static_assert`ed: a `static_assert` on
+// `std::is_convertible<...>::value` currently folds to a silent pass
+// whatever the trait answers, so it would not guard anything.
+// Exit code = the number of the first check that fails.
+
+#include <type_traits>
+
+struct B { virtual void f(); };
+struct D : B {};
+struct U { int a; };
+
+int main() {
+    // ---- [conv.ptr] pointer conversions ---------------------------
+    if (!std::is_convertible<int*, void*>::value) return 1;
+    if (!std::is_convertible<D*, void*>::value) return 2;
+    if (!std::is_convertible<int*, const void*>::value) return 3;
+    // The destination pointee must be at least as cv-qualified.
+    if (std::is_convertible<const int*, void*>::value) return 4;
+    if (!std::is_convertible<const int*, const void*>::value) return 5;
+    // void* -> T* is a static_cast, not an implicit conversion.
+    if (std::is_convertible<void*, int*>::value) return 6;
+    // Pre-existing derived→base pointer behaviour must not regress.
+    if (!std::is_convertible<D*, B*>::value) return 7;
+    if (std::is_convertible<B*, D*>::value) return 8;
+    if (std::is_convertible<int*, U*>::value) return 9;
+
+    // ---- [dcl.init.ref] reference binding --------------------------
+    if (!std::is_convertible<D&, B&>::value) return 10;
+    if (!std::is_convertible<D&, const B&>::value) return 11;
+    if (std::is_convertible<B&, D&>::value) return 12;
+    if (std::is_convertible<U&, B&>::value) return 13;
+    if (!std::is_convertible<int&, int&>::value) return 14;
+    if (!std::is_convertible<int&, const int&>::value) return 15;
+    // No arithmetic conversion through a reference, and no dropping
+    // const off the source.
+    if (std::is_convertible<int&, long&>::value) return 16;
+    if (std::is_convertible<const int&, int&>::value) return 17;
+    // An lvalue never binds to an rvalue reference and vice versa.
+    if (std::is_convertible<int&, int&&>::value) return 18;
+    if (std::is_convertible<int&&, int&>::value) return 19;
+    if (!std::is_convertible<int&&, int&&>::value) return 20;
+    if (!std::is_convertible<int&&, const int&>::value) return 21;
+
+    // ---- arithmetic conversions must not regress -------------------
+    if (!std::is_convertible<int, long>::value) return 22;
+    if (!std::is_convertible<double, int>::value) return 23;
+    if (!std::is_convertible<int, int>::value) return 24;
+    if (std::is_convertible<int, U>::value) return 25;
+
+    // ---- [dcl.init.aggr] -------------------------------------------
+    if (!std::is_aggregate<int[3]>::value) return 30;
+    // The element kind is irrelevant — an array of a non-aggregate is
+    // still an aggregate.
+    if (!std::is_aggregate<B[2]>::value) return 31;
+    if (!std::is_aggregate<U>::value) return 32;
+    if (std::is_aggregate<int>::value) return 33;
+    if (std::is_aggregate<B>::value) return 34;   // has a virtual member
+
+    // ---- [meta.unary.prop] reference_constructs_from_temporary -----
+    // A reference that binds directly to an existing object: no
+    // temporary is materialised.
+    if (std::reference_constructs_from_temporary<int&, int&>::value) return 40;
+    if (std::reference_constructs_from_temporary<const int&, int&>::value) return 41;
+    if (std::reference_constructs_from_temporary<const B&, D&>::value) return 42;
+    if (std::reference_constructs_from_temporary<int&&, int&&>::value) return 43;
+    // A non-reference operand is a prvalue — always materialised.
+    if (!std::reference_constructs_from_temporary<const int&, int>::value) return 44;
+    if (!std::reference_constructs_from_temporary<int&&, int>::value) return 45;
+    // A converted glvalue operand binds through a temporary.
+    if (!std::reference_constructs_from_temporary<const int&, long&>::value) return 46;
+    if (!std::reference_constructs_from_temporary<const long&, int&>::value) return 47;
+    // A non-reference T is never "constructed from a temporary".
+    if (std::reference_constructs_from_temporary<int, int>::value) return 48;
+
+    // The conversion also has to work, not just be reported.
+    int* ip = nullptr;
+    void* vp = ip;
+    if (vp != nullptr) return 50;
+    return 0;
+}
