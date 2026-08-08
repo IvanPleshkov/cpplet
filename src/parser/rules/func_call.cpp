@@ -1,4 +1,6 @@
 #include "parser/rules/all.h"
+
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -157,41 +159,15 @@ public:
                  || p.kind == NodeKind::NamespaceBody
                  || p.kind == NodeKind::Block
                  || p.kind == NodeKind::ClassBody)) {
-            int depth = 1;
-            long k = static_cast<long>(i) - 2;
-            while (k >= 0) {
-                const Node* x = peek(p, static_cast<std::size_t>(k));
-                if (!x) { --k; continue; }
-                if (is_punct(x, PunctuatorId::Greater)) {
-                    ++depth;
-                } else if (is_punct(x, PunctuatorId::RightShift)) {
-                    depth += 2;
-                } else if (is_punct(x, PunctuatorId::Less)) {
-                    if (--depth == 0) {
-                        // Found matching `<`. Slot before should be
-                        // the template-name head.
-                        long j = k - 1;
-                        while (j >= 0
-                               && !peek(p, static_cast<std::size_t>(j))) {
-                            --j;
-                        }
-                        if (j >= 0) {
-                            const Node* head =
-                                peek(p, static_cast<std::size_t>(j));
-                            if (head
-                                && (head->kind == NodeKind::NameRef
-                                     || head->kind == NodeKind::QualifiedName)) {
-                                return {};
-                            }
-                        }
-                        break;
-                    }
-                } else if (is_punct(x, PunctuatorId::Semicolon)
-                            || is_punct(x, PunctuatorId::LeftBrace)
-                            || is_punct(x, PunctuatorId::RightBrace)) {
-                    break;
-                }
-                --k;
+            // Walk W4 of #318 — the shared angle walk starting from
+            // the `>` at our left (start_depth 1: find ITS partner),
+            // stopping at `;` / `{` / `}`, counting `>>` as two, and
+            // requiring a NameRef / QualifiedName head.
+            const angle::Enclosing e = angle::find_enclosing_angle(
+                p, i - 1, angle::kBackFuncCallDeclarator);
+            if (e.found
+                && angle::head_matches(e.head, angle::kHeadNameOrQualified)) {
+                return {};
             }
         }
         // CB-169 — partial-spec head `class C<R(A)>` has its
