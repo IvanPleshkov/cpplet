@@ -1,0 +1,8 @@
+// #233 — a using-declaration at global scope introduces the name:
+// `using N::f;` / `using N::v;` make unqualified f()/v resolve. The
+// audited bug left the NameRef unresolved (Placeholder at runtime)
+// while qualified N::f() worked.
+namespace N { int f() { return 3; } int v = 17; }
+using N::f;
+using N::v;
+int main() { if (v != 17) return 90; return f(); }

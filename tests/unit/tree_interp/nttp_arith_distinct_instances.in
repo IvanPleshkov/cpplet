@@ -1,0 +1,7 @@
+// #231 — arithmetic NTTP arguments in a dependent context must key
+// DISTINCT instances: Wrap<3>/Wrap<7> need Box<4> and Box<8>, not one
+// shared Box<<expr>>. The audited bug collapsed them (canonical key
+// '<expr>') and the program died on a Placeholder.
+template<int N> struct Box { int size() { return N; } };
+template<int M> struct Wrap { Box<M + 1> b; int v() { return b.size(); } };
+int main() { Wrap<3> w3; Wrap<7> w7; return w3.v()*10 + w7.v(); }
