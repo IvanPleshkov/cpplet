@@ -1,0 +1,46 @@
+// #240 — [expr.ass]/6: the LHS lvalue of `a OP= b` is evaluated
+// exactly ONCE. The audited bug lowered the LHS twice (store target
+// and read operand as independent lowerings), so a side-effecting
+// LHS ran its effect twice and could read a DIFFERENT object than it
+// wrote (`*nextp() += 5` read storage[1] and wrote storage[0]).
+// Fixed by the compound-assign ExprBlock builder (209ac68 era,
+// lower_operators.cpp); this test pins all three audited shapes.
+
+int p_calls = 0;
+int storage[2];
+int* nextp() { p_calls = p_calls + 1; return &storage[p_calls - 1]; }
+
+int idx_calls = 0;
+int idx() { idx_calls = idx_calls + 1; return 0; }
+
+struct S { int v; };
+S g0, g1; int picks = 0;
+S* pick() { picks = picks + 1; return picks == 1 ? &g0 : &g1; }
+
+int main() {
+    // 1-2: deref of a side-effecting call.
+    storage[0] = 100; storage[1] = 200;
+    *nextp() += 5;
+    if (p_calls != 1) return 1;
+    if (storage[0] != 105 || storage[1] != 200) return 2;
+
+    // 3-4: side-effecting subscript.
+    int arr[2]; arr[0] = 10; arr[1] = 20;
+    arr[idx()] += 5;
+    if (idx_calls != 1) return 3;
+    if (arr[0] != 15 || arr[1] != 20) return 4;
+
+    // 5-6: member access through a side-effecting call.
+    g0.v = 7; g1.v = 100;
+    pick()->v *= 2;
+    if (picks != 1) return 5;
+    if (g0.v != 14 || g1.v != 100) return 6;
+
+    // 7: post-increment in the LHS index.
+    int i = 0;
+    int b[2]; b[0] = 1; b[1] = 2;
+    b[i++] += 10;
+    if (i != 1 || b[0] != 11 || b[1] != 2) return 7;
+
+    return 0;
+}
