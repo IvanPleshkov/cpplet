@@ -1,0 +1,68 @@
+// #364 — `basic_string` had no `string_view` interop surface: the
+// StringViewLike constructors were `throw 0;` stubs and there were
+// no view-taking `append` / `assign` / `starts_with` overloads, so
+// `std::string s(view);` died with "FieldAccess index out of range"
+// (the picker passed the 2-field view object straight into a
+// 4-field `basic_string`, and the field-layout overlap made the
+// other operations silently "work" by reading `data_` / `size_`
+// out of the wrong object).
+//
+// Fix in std/string: forward-declare `basic_string_view`, spell the
+// view constructors concretely, add the view overloads and the
+// standard conversion operator.
+
+#include "string"
+#include "string_view"
+
+int main() {
+    std::string_view v = "cde";
+
+    // Construct from a view.
+    std::string a(v);
+    if (a.size() != 3) return 1;
+    if (a[0] != 'c' || a[1] != 'd' || a[2] != 'e') return 2;
+
+    // Construct from a subrange of a view.
+    std::string_view long_v = "abcdefg";
+    std::string b(long_v, 2, 3);
+    if (b.size() != 3) return 3;
+    if (b[0] != 'c' || b[2] != 'e') return 4;
+    std::string c(long_v, 5, 100);
+    if (c.size() != 2) return 5;
+    if (c[0] != 'f' || c[1] != 'g') return 6;
+
+    // append / operator+=
+    std::string d = "ab";
+    d.append(v);
+    if (d.size() != 5) return 7;
+    if (d[2] != 'c' || d[4] != 'e') return 8;
+    d += v;
+    if (d.size() != 8) return 9;
+    if (d[5] != 'c' || d[7] != 'e') return 10;
+
+    // assign / operator=
+    std::string e = "xyzw";
+    e.assign(v);
+    if (e.size() != 3) return 11;
+    if (e[0] != 'c' || e[2] != 'e') return 12;
+    e = long_v;
+    if (e.size() != 7) return 13;
+    if (e[0] != 'a' || e[6] != 'g') return 14;
+
+    // find / starts_with / ends_with / contains
+    std::string f = "abcde";
+    if (f.find(v) != 2) return 15;
+    if (f.find(std::string_view("zz")) != std::string::npos) return 16;
+    if (!f.starts_with(std::string_view("abc"))) return 17;
+    if (f.starts_with(v)) return 18;
+    if (!f.ends_with(v)) return 19;
+    if (!f.contains(v)) return 20;
+    if (f.contains(std::string_view("zz"))) return 21;
+
+    // Conversion back to a view.
+    std::string_view w = f;
+    if (w.size() != 5) return 22;
+    if (w[0] != 'a' || w[4] != 'e') return 23;
+
+    return 0;
+}
