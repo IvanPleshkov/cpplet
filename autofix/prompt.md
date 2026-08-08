@@ -38,7 +38,6 @@ bisect by phase with the dump flags, read the relevant docs/maps/*.md
 before opening sources.
 
 HARD RULES for tonight:
-- NEVER run tests/run-std.sh — nightly CI covers the std suite.
 - NEVER regenerate goldens with --bless. If the correct fix changes the
   expected output of EXISTING goldens, report BLOCKED instead.
 - If the fix grows beyond ~5 source files, report BLOCKED.
@@ -53,6 +52,12 @@ HARD RULES for tonight:
 - tests/run-one.sh <your repro> passes.
 - The affected tests/unit/<kind> directory passes (run each test in it
   with tests/run-one.sh, or tests/run-unit.sh if the fix is central).
+- FULL `tests/run-std.sh` before the commit, every iteration — it
+  catches real regressions and is cheap in this container. Compare
+  failures against `git stash`-ed state when unsure, but remember the
+  branch already carries tonight's earlier commits: "fails identically
+  on the unmodified tree" is only meaningful against origin/main. A
+  regression you introduced = fix it or revert and report BLOCKED.
 - If verification fails and a clean fix is out of reach: revert
   everything (`git reset --hard`, `git clean -fd -e build -e cpplet`)
   and report BLOCKED.
