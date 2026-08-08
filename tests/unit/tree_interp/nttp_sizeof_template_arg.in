@@ -1,0 +1,24 @@
+// #486 — `sizeof(T)` / `alignof(T)` as a non-type template argument.
+// The canonical NTTP folder only knew literals and operator trees, so a
+// sizeof arg spelled the instance key '<expr>'; lower_type then failed
+// to match the registered class and the variable's type lowered to
+// nothing ("member-access on non-class type" Placeholder). Covers the
+// explicit form, the post-substitution `sizeof(T)` form (which parses
+// as SizeofExpr), alignof, and sizeof inside an arithmetic arg.
+template <int N> struct Buf { int size = N; };
+
+template <typename T> int width() { Buf<sizeof(T)> b; return b.size; }
+
+int main() {
+    Buf<sizeof(int)> a;
+    Buf<sizeof(double)> b;
+    Buf<alignof(int)> c;
+    Buf<sizeof(char) * 3> d;
+    if (a.size != 4) return 1;
+    if (b.size != 8) return 2;
+    if (c.size != 4) return 3;
+    if (d.size != 3) return 4;
+    if (width<int>() != 4) return 5;
+    if (width<double>() != 8) return 6;
+    return 0;
+}

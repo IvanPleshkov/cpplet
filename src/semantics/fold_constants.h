@@ -2,6 +2,8 @@
 
 #include "parser/ast.h"
 
+#include <cstdint>
+
 class Diagnostics;
 class SymbolTable;
 
@@ -25,6 +27,15 @@ namespace semantics {
 //     diagnostics that name the folded position still point at the
 //     original spelling.
 NodePtr try_fold_constant(const Node& expr);
+
+// Byte size of a type-shape AST node, or -1 when the layout isn't
+// computable from the AST alone (class types, unpeeled aliases,
+// arrays of those, …). Mirrors the IR's `sizeof_of_type`
+// (lower_type.cpp:36) widths — the two MUST agree, because a
+// `sizeof` that ends up in a canonical template-instance key and the
+// `sizeof` the interpreter later evaluates in that instance's body
+// have to see the same number.
+std::int64_t sizeof_of_type_ast(const Node& t);
 
 // Walks the AST and replaces each non-literal TemplateArgList entry
 // with its folded literal form when foldable. Run BEFORE

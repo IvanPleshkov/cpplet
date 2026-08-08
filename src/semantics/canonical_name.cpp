@@ -1,6 +1,9 @@
 #include "semantics/canonical_name.h"
 
 #include "semantics/declaration.h"
+#include "semantics/fold_constants.h"
+
+#include <cstdint>
 
 namespace canonical {
 
@@ -166,6 +169,24 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
         case NodeKind::ParenExpr:
             if (n.children.size() != 1 || !n.children[0]) return false;
             return eval_const_nttp(*n.children[0], out);
+        case NodeKind::SizeofType:
+        case NodeKind::SizeofExpr: {
+            // `sizeof(int)` / `alignof(int)` as an NTTP argument, and
+            // the post-substitution `sizeof(T)` → `sizeof(int)` form
+            // (which parses as SizeofExpr because `(T)` folds to a
+            // ParenGroup with a NameRef inside). Without this the
+            // canonical key degrades to `<expr>` and the class
+            // instance registered by instantiate.cpp is never found
+            // again by lower_type.cpp, so the variable's type lowers
+            // to nothing. Uses the SAME width table the IR uses for
+            // `sizeof` so key and runtime value agree.
+            if (n.children.size() != 1 || !n.children[0]) return false;
+            const std::int64_t sz =
+                semantics::sizeof_of_type_ast(*n.children[0]);
+            if (sz < 0) return false;
+            out = sz;
+            return true;
+        }
         case NodeKind::UnaryOp: {
             if (n.children.size() != 1 || !n.children[0]) return false;
             std::int64_t v;
@@ -391,7 +412,9 @@ bool spell_impl(const Node& n, std::string& out,
             return true;
         case NodeKind::UnaryOp:
         case NodeKind::BinaryOp:
-        case NodeKind::ParenExpr: {
+        case NodeKind::ParenExpr:
+        case NodeKind::SizeofType:
+        case NodeKind::SizeofExpr: {
             // A constant arithmetic NTTP arg (post-substitution `I - 1`
             // → `4 - 1`). Fold to its value so recursive instances get
             // distinct canonical keys (`Sum<3>`, `Sum<2>`, …) instead of

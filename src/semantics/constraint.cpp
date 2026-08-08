@@ -1192,48 +1192,10 @@ ConstraintResult eval_requires_expr(const Node& re,
     return {true, nullptr};
 }
 
-// Byte size of a type-shape AST node, or -1 when the layout isn't
-// computable here (class types, aliases, arrays of those, …).
-// Mirrors the IR's `sizeof_of_type` (lower_type.cpp:36) widths — the
-// two must agree, because a constraint that gates an overload and the
-// `sizeof` the interpreter later evaluates in that overload's body
-// have to see the same number.
-std::int64_t sizeof_of_type_ast(const Node& t) {
-    switch (t.kind) {
-        case NodeKind::QualifiedType:
-            return t.children.empty() ? -1
-                                       : sizeof_of_type_ast(*t.children[0]);
-        case NodeKind::PointerType:
-        case NodeKind::ReferenceType:
-            return 8;
-        case NodeKind::BuiltinType:
-            break;
-        default:
-            return -1;
-    }
-    const bool is_short = (t.type_modifiers & kTypeModShort) != 0;
-    const bool is_long = (t.type_modifiers
-                          & (kTypeModLong | kTypeModLongLong)) != 0;
-    switch (t.keyword_id) {
-        case KeywordId::Bool:     return 1;
-        case KeywordId::Char:     return 1;
-        case KeywordId::Char8T:   return 1;
-        case KeywordId::Char16T:  return 2;
-        case KeywordId::Char32T:  return 4;
-        case KeywordId::WCharT:   return 4;
-        case KeywordId::Short:    return 2;
-        case KeywordId::Int:      return is_short ? 2 : (is_long ? 8 : 4);
-        case KeywordId::Long:     return 8;
-        case KeywordId::Float:    return is_long ? 16 : 4;
-        case KeywordId::Double:   return is_long ? 16 : 8;
-        case KeywordId::Float16:  return 2;
-        case KeywordId::BFloat16: return 2;
-        case KeywordId::Float32:  return 4;
-        case KeywordId::Float64:  return 8;
-        case KeywordId::Float128: return 16;
-        default:                  return -1;
-    }
-}
+// Byte size of a type-shape AST node — see
+// `semantics::sizeof_of_type_ast` (fold_constants.h), which is the
+// single definition shared with the canonical-name NTTP folder.
+using semantics::sizeof_of_type_ast;
 
 // Rewrite every `sizeof(<builtin-type-shape>)` inside an already
 // substituted atom into its IntegerLit value, in place. `sizeof(T)`
