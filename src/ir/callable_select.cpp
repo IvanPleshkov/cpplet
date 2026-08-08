@@ -526,6 +526,19 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             // overload's win condition). References to
             // the same pointee count as exact.
             const Type* at = arg_types[i];
+            // #441 — peel a Reference off the ARG the same way we
+            // peel it off the param below. An lvalue reached
+            // through a reference (`int& r = …; c.insert(p, r)`,
+            // or the `T&` an `operator[]` returns) lowers with
+            // type `Reference(Int)`, and every scoring arm below
+            // keys on `at->kind`: unpeeled it matches no arm at
+            // all, so EVERY candidate scores 0 on that slot and
+            // the set ties. That is how `vector::insert(pos,
+            // v[2])` ambig'd between `(pos, const T&)` and
+            // `(pos, initializer_list<T>)`.
+            if (at && at->kind == TypeKind::Reference && at->pointee) {
+                at = at->pointee;
+            }
             const Type* pt = pv ? pv->type : nullptr;
             const Type* pt_peeled = pt;
             if (pt_peeled

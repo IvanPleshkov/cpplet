@@ -1,0 +1,31 @@
+#include <vector>
+
+// #441 — the IR-side member-call picker scored a reference-typed
+// argument against nothing: an lvalue reached through a reference
+// (`int& r`, or the `T&` an `operator[]` returns) lowers with type
+// `Reference(Int)`, which matched none of the type-shape arms, so
+// every `insert` overload tied and the call was rejected as
+// "ambiguous member 'insert'".
+int main() {
+    std::vector<int> v;
+    v.push_back(10);
+    v.push_back(20);
+
+    int a = 30;
+    int& r = a;
+    v.insert(v.begin(), r);          // 1: insert 30 at the front
+    if (v.size() != 3) return 1;
+    if (v[0] != 30) return 2;
+    if (v[1] != 10) return 3;
+    if (v[2] != 20) return 4;
+
+    std::vector<int> w;
+    w.push_back(40);
+    v.insert(v.begin() + 1, w[0]);   // 5: subscript result is `T&` too
+    if (v.size() != 4) return 5;
+    if (v[0] != 30) return 6;
+    if (v[1] != 40) return 7;
+    if (v[2] != 10) return 8;
+    if (v[3] != 20) return 9;
+    return 0;
+}
