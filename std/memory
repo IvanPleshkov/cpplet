@@ -310,9 +310,17 @@ struct allocator_traits {
     //     the user's chosen ctor runs.
     //   * `a.construct(p, args...)` opt-in (when Alloc provides it)
     //     is deferred — currently we always use the default body.
+    //
+    // Because the cell is ALIVE on entry, the old object has to be
+    // destroyed before the placement-new — otherwise its resources
+    // leak and the cell's ctor/dtor counts never balance. This is
+    // the compensating half of the `allocate == new T[n]` model:
+    // `allocate`/`deallocate` own one ctor/dtor per cell, and each
+    // `construct`/`destroy` pair owns exactly one more. See #334.
     template<class T, class... Args>
     static constexpr void construct(Alloc& a, T* p, Args&&... args) {
         (void)a;
+        p->~T();
         ::new ((void*)p) T(static_cast<Args&&>(args)...);
     }
     // https://en.cppreference.com/w/cpp/memory/allocator_traits/destroy
@@ -320,6 +328,14 @@ struct allocator_traits {
     // Standard wording ([allocator.traits.members]/6):
     //   `template<class T> static constexpr void destroy(Alloc&, T* p);`
     // — calls `p->~T()` (or `Alloc::destroy(p)` if Alloc provides it).
+    //
+    // Stays the plain standard body: unlike `construct`, `destroy` is
+    // routinely called on storage the allocator never handed out (an
+    // automatic object, a member), so it must not assume the cell is
+    // one of `allocate`'s. A container whose cells DID come from
+    // `allocate` owes the block a live T afterwards — `delete[]` in
+    // `deallocate` destroys every cell — so it is the container that
+    // re-establishes the fresh-cell state (see `vector::_reset_cell`).
     template<class T>
     static constexpr void destroy(Alloc& a, T* p) {
         (void)a;
