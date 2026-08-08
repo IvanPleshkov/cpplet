@@ -45,14 +45,16 @@ which assert failed; read the numbered comment in the .in file.
 `--dump-resolved-ast` `--dump-instantiations` `--dump-instance-symbols`
 `--dump-tree-ir` · `--dump-after=<pass>` (dump the AST after a named
 run_pipeline pass — e.g. `build_scopes`, `instantiate_all` — in any mode,
-then stop) · `--max-instantiation-depth=N` · `-std=c++23|c++26` ·
-`-fcontracts=ignore|observe|enforce|quick_enforce`
+then stop) · `--max-instantiation-depth=N` ·
+`--max-overload-hops=N` / `--max-resolve-rounds=N` (runaway backstops for
+run_pipeline's two resolve fixpoints, default 32 / 8; reaching one is a hard
+error, and lowering the flag is how a test reaches that path — #446) ·
+`-std=c++23|c++26` · `-fcontracts=ignore|observe|enforce|quick_enforce`
 
 Undocumented trace env vars: `CPPLET_PHASE_TIMING=1` (per-phase timing,
-compiler.cpp), `CPPLET_DBG_CHAIN=1` (resolve-chain debug: CB-200 round
-trace + one-line cap-hit warnings for the 3-hop resolve chain / 8-round
-CB-200 loop; silent by default because the golden protocol asserts on
-combined stdout+stderr, compiler.cpp),
+compiler.cpp), `CPPLET_DBG_CHAIN=1` (resolve-chain debug: CB-200 per-round
+`round=N inst_created=M` trace; silent by default because the golden protocol
+asserts on combined stdout+stderr, compiler.cpp),
 `CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
 pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·
 `CPPLET_TRACE=1` (write `<input>.trace` parser step-trace next to the

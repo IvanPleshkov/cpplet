@@ -19,8 +19,8 @@ The pipeline factors into ordered segments. Each mode selects a subset.
 | **PRE** | parse_tokens_spike · parser_rescue · lower_lambdas · derive_comparison_ops · abbreviate_function_templates · fold_noexcept_operator · desugar_range_for_loops · expand_template_for · synth_coroutine_frames · build_scopes · bind_capture_types · **expand_structured_binding_packs** · desugar_tuple_like_bindings · validate_designated_inits · validate_void_usage · validate_undeclared_names · validate_narrowing · validate_member_access · validate_const_correctness · validate_ambiguous_calls |
 | **PRELUDE** | resolve_ambiguous · mark_dependent_names · fold_reflection_operator · fold_splicer · mark_dependent_names · (complete_aggregates → mark_dependent_names) |
 | **INST** | fold_variable_templates · rebind_constraint_exprs · fold_intrinsics · expand_template_for · expand_template_for_tuple_like · mark_dependent_names · apply_ctad · fold_intrinsics · fold_template_arg_constants · instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · evaluate_if_constexpr |
-| **CHAIN** | resolve_auto_types_with_instances · [resolve_overloads / sync_closure_init_resolutions / resolve_auto]×≤3 (3-hop cap) |
-| **CB200** | (instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · resolve_overloads · resolve_auto)×≤8 (8-round cap) |
+| **CHAIN** | resolve_auto_types_with_instances · [resolve_overloads / sync_closure_init_resolutions / resolve_auto]× to fixpoint (`--max-overload-hops`, default 32; hitting it = error) |
+| **CB200** | (instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · resolve_overloads · resolve_auto)× to fixpoint (`--max-resolve-rounds`, default 8; hitting it = error) |
 | **CORO** | resolve_coroutine_promise_types · lower_coroutines · resolve_auto_types_with_instances |
 | **FINAL** | mark_dependent_names · fold_intrinsics |
 | **LOWER** | lower_to_ir · compile_module · second-wave (fold_template_arg_constants_with_backend · enforce_consteval_calls · re-instantiate/lower/compile if folded) · evaluate_static_asserts |
@@ -95,21 +95,24 @@ The pipeline factors into ordered segments. Each mode selects a subset.
    these calls silently). Verified: unit 997/0 and the vector/thread/algorithm
    std smoke set 181/0 stay green.
 
-### Missing cap diagnostics (issue #446 groundwork; opt-in behavior)
+### Cap diagnostics (issue #446 — CLOSED)
 
-7. The 3-hop CHAIN cap and the 8-round CB200 cap both proceed silently into
-   lowering when hit without convergence. Unification adds a one-line warning
-   at each cap, **gated behind `CPPLET_DBG_CHAIN=1`** (the existing
-   chain-debug channel). It cannot be default-on: the golden protocol asserts
-   on combined stdout+stderr, and hitting the 3-hop cap with residual
-   progress is ROUTINE on template-heavy std TUs. Measured on the
-   pre-refactor baseline via instrumentation: on
-   tests/std/ranges/cpo_rbegin_rend baseline's three nested
-   resolve_overloads calls all return progress=1 — the baseline was already
-   silently capped there, and the program still runs correctly because the
-   CB200 loop downstream finishes the residual work (DBG-CHAIN shows it
-   creating 483+393 further instances). Default behavior is therefore
-   unchanged from baseline; the diagnostic is opt-in.
+7. The CHAIN and CB200 caps used to proceed silently into lowering when hit
+   without convergence; the only signal was a warning gated behind
+   `CPPLET_DBG_CHAIN=1`. Both are now real fixpoints with a runaway backstop
+   (`--max-overload-hops=N`, default 32 / `--max-resolve-rounds=N`, default
+   8) and reaching a backstop with work still outstanding is a hard
+   `Diagnostics` error — `run_pipeline` stops there rather than handing an
+   unresolved AST to lowering.
+
+   The CHAIN default moved from 3 to 32 because the old 3 was a budget, not a
+   backstop: measured across all 1969 test inputs, exactly one
+   (tests/std/ranges/cpo_rbegin_rend) exhausted it with residual progress and
+   only ran correctly because the CB200 loop downstream mopped up. It now
+   converges inside CHAIN. The CB200 8-round cap is hit by zero inputs and
+   keeps its default. `CPPLET_DBG_CHAIN=1` still prints the per-round
+   `round=N inst_created=M` trace; only the cap warnings moved out from
+   behind it.
 
 ## Notes
 

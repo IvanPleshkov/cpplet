@@ -1,0 +1,14 @@
+// #446 — the auto/overload chain and the residual instantiation loop must
+// both reach a fixpoint on their own. Each `auto` here can only be deduced
+// after the previous one's `unwrap` callsite is pinned, so the driver needs
+// more than one residual round to settle. Expected exit: 6 (4 -> 5 -> 6).
+template <class T> struct Box { T v; };
+template <class T> Box<T> make(T x) { Box<T> b; b.v = x; return b; }
+template <class T> T unwrap(Box<T> b) { return b.v; }
+
+int main() {
+    auto a = make(4);
+    auto b = make(unwrap(a) + 1);
+    auto c = make(unwrap(b) + 1);
+    return unwrap(c);
+}

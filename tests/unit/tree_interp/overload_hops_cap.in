@@ -1,0 +1,8 @@
+// #446 — the other fixpoint: `.args` sets `--max-overload-hops=1`, so the
+// auto-deduction / overload-resolution chain is cut off while the picker is
+// still making progress. That must be reported, not silently handed on.
+int add(int a, int b) { return a + b; }
+
+int main() {
+    return add(2, 3);
+}

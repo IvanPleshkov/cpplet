@@ -78,6 +78,15 @@ public:
     // that need a small, predictable cutoff.
     void set_max_instantiation_depth(int d) { max_instantiation_depth_ = d; }
 
+    // Override the convergence caps of the two resolve fixpoints in
+    // `run_pipeline` (#446). Both are safety nets: reaching one means
+    // resolution did NOT settle, which is now a hard error rather than a
+    // silent hand-off of an under-resolved AST to lowering. Backed by the
+    // CLI flags `--max-overload-hops=N` / `--max-resolve-rounds=N`, whose
+    // real purpose is letting a test force the non-convergence path.
+    void set_max_overload_hops(int n) { max_overload_hops_ = n; }
+    void set_max_resolve_rounds(int n) { max_resolve_rounds_ = n; }
+
     // Select the C++ standard version. Backs the CLI `-std=c++{23,26}`
     // flag. Default is `c++26` (the latest). Gates `^^` lexing,
     // reflection / pack-indexing / `template for` / etc. parser rules,
@@ -128,6 +137,8 @@ private:
     // returning, and the exit code reflects `has_errors()`.
     Diagnostics diagnostics_;
     int max_instantiation_depth_ = 1024;
+    int max_overload_hops_ = 32;
+    int max_resolve_rounds_ = 8;
     CppStandard cpp_standard_ = CppStandard::Cpp26;
     ContractsSemantic contracts_semantic_ = ContractsSemantic::Enforce;
     std::string dump_after_pass_;

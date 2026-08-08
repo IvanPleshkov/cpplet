@@ -26,6 +26,8 @@ int main(int argc, char** argv) {
     bool dump_tree_ir = false;
     bool execute = false;
     int max_instantiation_depth = 1024;
+    int max_overload_hops = 32;
+    int max_resolve_rounds = 8;
     CppStandard cpp_standard = CppStandard::Cpp26;
     ContractsSemantic contracts_semantic = ContractsSemantic::Enforce;
     std::string dump_after;
@@ -75,6 +77,14 @@ int main(int argc, char** argv) {
             // the original `argv[i]` past the prefix safely.
             max_instantiation_depth = std::atoi(argv[i] + 26);
             if (max_instantiation_depth < 1) max_instantiation_depth = 1;
+        } else if (arg.size() > 20 && arg.substr(0, 20) == "--max-overload-hops=") {
+            // Runaway backstop for the auto/overload chain fixpoint (#446).
+            // Lowering it is how a test reaches the non-convergence error.
+            max_overload_hops = std::atoi(argv[i] + 20);
+            if (max_overload_hops < 1) max_overload_hops = 1;
+        } else if (arg.size() > 21 && arg.substr(0, 21) == "--max-resolve-rounds=") {
+            max_resolve_rounds = std::atoi(argv[i] + 21);
+            if (max_resolve_rounds < 1) max_resolve_rounds = 1;
         } else if (arg == "-std=c++23") {
             cpp_standard = CppStandard::Cpp23;
         } else if (arg == "-std=c++26") {
@@ -138,6 +148,8 @@ int main(int argc, char** argv) {
             "  -fcontracts=<ignore|observe|enforce|quick_enforce>\n"
             "                                TU-level contract semantic (default enforce)\n"
             "  --max-instantiation-depth=N   template instantiation depth cap (default 1024)\n"
+            "  --max-overload-hops=N         auto/overload fixpoint backstop (default 32)\n"
+            "  --max-resolve-rounds=N        residual instantiation fixpoint backstop (default 8)\n"
             "  --dump-after=<pass>           dump the AST after the named pipeline pass and stop\n",
             stderr);
         return 2;
@@ -146,6 +158,8 @@ int main(int argc, char** argv) {
     DiskFileSystem file_system(std::move(include_paths));
     Compiler compiler(std::move(input), std::move(output), file_system);
     compiler.set_max_instantiation_depth(max_instantiation_depth);
+    compiler.set_max_overload_hops(max_overload_hops);
+    compiler.set_max_resolve_rounds(max_resolve_rounds);
     compiler.set_cpp_standard(cpp_standard);
     compiler.set_contracts_semantic(contracts_semantic);
     compiler.set_dump_after(std::move(dump_after));

@@ -1,0 +1,16 @@
+// #446 — same program as resolve_fixpoint_converges.in, but `.args` squeezes
+// the residual instantiation/resolution loop down to a single round with
+// `--max-resolve-rounds=1`. Non-convergence used to be silent (an env-var
+// warning at most): the under-resolved AST went straight to lowering and
+// resurfaced later as an unrelated interpreter error. It is now a hard
+// diagnostic and the program never runs.
+template <class T> struct Box { T v; };
+template <class T> Box<T> make(T x) { Box<T> b; b.v = x; return b; }
+template <class T> T unwrap(Box<T> b) { return b.v; }
+
+int main() {
+    auto a = make(4);
+    auto b = make(unwrap(a) + 1);
+    auto c = make(unwrap(b) + 1);
+    return unwrap(c);
+}

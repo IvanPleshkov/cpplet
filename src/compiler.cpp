@@ -645,14 +645,11 @@ int Compiler::run_pipeline(Stage stop) {
     // across every mode (previously only dump_tree_ir/execute); when the
     // env var is unset the cost is a single probe per pass.
     const bool dbg_timing = std::getenv("CPPLET_PHASE_TIMING") != nullptr;
-    // Chain diagnostics — the CB-200 round trace AND the cap-hit warnings —
-    // are opt-in via `CPPLET_DBG_CHAIN=1`. The cap warnings must NOT go to
-    // stderr by default: the golden protocol treats any combined
-    // stdout+stderr output as failure, and template-heavy std TUs routinely
-    // leave the 3-hop chain with residual progress (measured on baseline:
-    // tests/std/ranges/cpo_rbegin_rend hits hop 3 with progress=1 and still
-    // runs correctly — the CB-200 loop below is the real safety net), so a
-    // default-on warning would spuriously fail passing tests (#446).
+    // The CB-200 per-round instantiation trace is opt-in via
+    // `CPPLET_DBG_CHAIN=1` (it prints on every run, so it must stay off by
+    // default: the golden protocol treats any combined stdout+stderr output
+    // as failure). Non-convergence itself is NOT gated on the env var any
+    // more — both fixpoints below now raise a real diagnostic (#446).
     const char* dbg_chain_env = std::getenv("CPPLET_DBG_CHAIN");
     const bool dbg_chain = dbg_chain_env && *dbg_chain_env == '1';
     using Clock = std::chrono::steady_clock;
@@ -810,37 +807,53 @@ int Compiler::run_pipeline(Stage stop) {
         STEP("evaluate_if_constexpr", semantics::evaluate_if_constexpr(*root));
     }
 
-    // ---- CHAIN: auto deduction + overload resolution (3-hop cap) ------------
+    // ---- CHAIN: auto deduction + overload resolution (iterate to fixpoint) --
     // Each (resolve_overloads, resolve_auto) pair makes one hop along the
     // auto-deduction chain; the picker's bool return says whether it made
     // progress. `sync_closure_init_resolutions` mirrors the first pass's
-    // capture-init pins onto hoisted closure fields. Cap at 3 hops.
+    // capture-init pins onto hoisted closure fields. The loop runs until the
+    // picker reports no progress; `max_overload_hops_` is a runaway backstop,
+    // not a budget (#446 — it used to be a hard 3 and template-heavy std TUs
+    // exceeded it, handing an under-resolved AST to the CB-200 loop below).
     STEP("resolve_auto_types#1", resolve_auto_types_with_instances(st, *root, registry));
     {
+        // Hops 0-2 keep their historical STEP labels so `--dump-after=` and
+        // CPPLET_PHASE_TIMING output stay stable; later hops get `#hopN`
+        // labels (NOT `#chainN` — the CB-200 loop below already owns those).
         const char* ro_labels[3]   = {"resolve_overloads", "resolve_overloads#chain", "resolve_overloads#chain2"};
         const char* auto_labels[3] = {"resolve_auto_types#2", "resolve_auto_types#chain", "resolve_auto_types#chain2"};
         bool progress = false;
         int hop = 0;
-        for (; hop < 3; ++hop) {
-            STEP(ro_labels[hop], progress = resolve_overloads(st, registry, diagnostics_, *root));
+        for (; hop < max_overload_hops_; ++hop) {
+            const std::string ro_name =
+                hop < 3 ? std::string(ro_labels[hop])
+                        : "resolve_overloads#hop" + std::to_string(hop);
+            const std::string auto_name =
+                hop < 3 ? std::string(auto_labels[hop])
+                        : "resolve_auto_types#hop" + std::to_string(hop);
+            STEP(ro_name.c_str(), progress = resolve_overloads(st, registry, diagnostics_, *root));
             if (!progress) break;
             if (hop == 0)
                 STEP("sync_closure_init_resolutions", sync_closure_init_resolutions(st, *root));
-            STEP(auto_labels[hop], resolve_auto_types_with_instances(st, *root, registry));
+            STEP(auto_name.c_str(), resolve_auto_types_with_instances(st, *root, registry));
         }
-        if (hop == 3 && progress && dbg_chain)
-            std::fprintf(stderr,
-                         "cpplet: warning: overload-resolution chain hit its "
-                         "3-hop cap with residual progress (%s)\n",
-                         input_path_.c_str());
+        if (hop == max_overload_hops_ && progress) {
+            diagnostics_.error({},
+                "overload resolution did not converge after "
+                + std::to_string(max_overload_hops_)
+                + " hops (--max-overload-hops); refusing to continue with an"
+                  " unresolved AST");
+            diagnostics_.emit_to(std::cerr);
+            return 1;
+        }
     }
 
-    // ---- CB200: transitive residual instantiation loop (8-round cap) --------
+    // ---- CB200: transitive residual instantiation loop (fixpoint) -----------
     // Full pipeline only. Iterate (instantiate, mark, fold, resolve_overloads,
     // resolve_auto) until no new instances AND no new callsite resolutions.
     if (full_pipeline) {
         int chain_round = 0;
-        for (; chain_round < 8; ++chain_round) {
+        for (; chain_round < max_resolve_rounds_; ++chain_round) {
             const std::size_t entries_before = registry.entries().size();
             const std::string suffix = (chain_round > 0) ? std::to_string(chain_round + 1) : std::string();
             int inst_created = 0;
@@ -866,11 +879,15 @@ int Compiler::run_pipeline(Stage stop) {
             const std::size_t entries_after = registry.entries().size();
             if (entries_after == entries_before && !ro_progress) break;
         }
-        if (chain_round == 8 && dbg_chain)
-            std::fprintf(stderr,
-                         "cpplet: warning: CB-200 residual instantiation loop "
-                         "hit its 8-round cap without converging (%s)\n",
-                         input_path_.c_str());
+        if (chain_round == max_resolve_rounds_) {
+            diagnostics_.error({},
+                "residual instantiation/resolution loop did not converge after "
+                + std::to_string(max_resolve_rounds_)
+                + " rounds (--max-resolve-rounds); refusing to continue with an"
+                  " unresolved AST");
+            diagnostics_.emit_to(std::cerr);
+            return 1;
+        }
     }
 
     // ---- CORO: coroutine promise resolution + lowering ----------------------
