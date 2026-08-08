@@ -1,0 +1,72 @@
+// #259 companion — every mutation here is well-formed and must draw no
+// diagnostic from `validate_const_correctness`. g++ accepts the file as
+// written; asserts are numbered so a failing exit code names the line.
+
+// Shapes cpplet cannot yet run (a `mutable` data member lowers to a
+// Placeholder) still have to survive the pass, so they live in a class
+// that is declared and never instantiated.
+struct NeverUsed {
+    mutable int cache = 0;
+    static int shared;
+    int v = 0;
+    void ok() const { cache = 5; shared = 6; ++cache; shared++; }
+};
+int NeverUsed::shared = 0;
+
+struct Counter {
+    int n = 0;
+    static int total;
+    void bump() { n = n + 1; ++n; }
+    void account() const { total = total + 1; }
+    int read() const { return n; }
+};
+int Counter::total = 0;
+
+int fetch() { return 3; }
+
+int main() {
+    int a = 1;
+    a = 2;
+    ++a;
+    a--;
+    a += 3;
+    if (a != 5) return 1;
+
+    const int c = 10;
+    const int* pc = &c;          // pointee const
+    int* const cp = &a;          // const pointer, mutable pointee
+    const int& rc = c;           // const reference to a const object
+    int& ra = a;                 // non-const reference to a mutable object
+    ra = 5;
+    if (*pc != 10) return 2;
+    if (*cp != 5) return 3;
+    if (rc != 10) return 4;
+    if (a != 5) return 5;
+
+    // `auto` deduces the qualifier, so none of these is a const violation.
+    auto& dr = c;
+    auto* dp = &c;
+    if (dr != 10) return 6;
+    if (*dp != 10) return 7;
+
+    Counter k;
+    k.bump();
+    k.account();
+    k.n = 9;
+    if (k.read() != 9) return 8;
+    if (Counter::total != 1) return 9;
+
+    int arr[3] = {0, 0, 0};
+    arr[0] = 7;
+    if (arr[0] != 7) return 10;
+
+    int* q = &a;
+    *q = 6;
+    if (a != 6) return 11;
+
+    int shadow = 0;
+    shadow = fetch();
+    if (shadow != 3) return 12;
+
+    return 0;
+}

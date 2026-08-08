@@ -1,0 +1,13 @@
+<unknown>:7:31: error: cannot assign to member 'v' from a const member function
+<unknown>:8:35: error: cannot assign to member 'v' from a const member function
+<unknown>:9:30: error: cannot modify member 'v' from a const member function
+<unknown>:10:29: error: cannot modify member 'v' from a const member function
+<unknown>:11:33: error: cannot assign to member 'v' from a const member function
+<unknown>:16:5: error: cannot assign to const variable 'c'
+<unknown>:17:5: error: cannot assign to const variable 'c'
+<unknown>:18:7: error: cannot modify const variable 'c'
+<unknown>:19:5: error: cannot modify const variable 'c'
+<unknown>:22:15: error: cannot bind pointer to non-const to const variable 'c'
+<unknown>:23:14: error: cannot bind non-const reference to const variable 'c'
+<unknown>:26:15: error: cannot bind pointer to non-const to const variable 'other'
+<unknown>:30:5: error: cannot assign to const variable 'n'

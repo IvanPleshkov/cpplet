@@ -1,0 +1,34 @@
+// #259 — const-correctness must be enforced. Every mutation below is
+// ill-formed; g++ rejects the same 13 lines (4, 5, 6, 7, 8, 14, 15, 16,
+// 17, 21, 22, 25, 29), differing only in the column it anchors on:
+// cpplet points at the mutated name, g++ at the operator / the `&`.
+struct S {
+    int v = 1;
+    void bad_assign() const { v = 9; }
+    void bad_this() const { this->v = 9; }
+    void bad_inc() const { ++v; }
+    void bad_post() const { v++; }
+    void bad_compound() const { v += 2; }
+};
+
+void free_fn() {
+    const int c = 5;
+    c = 10;
+    c += 1;
+    ++c;
+    c--;
+
+    const int* legal = &c;   // legal — the pointee slot is const
+    int* p = &c;
+    int& r = c;
+
+    const int other = 0;
+    int* q = &other;
+}
+
+void params(const int n, int m) {
+    n = 1;
+    m = 2;                   // legal — a by-value parameter is mutable
+}
+
+int main() { return 0; }
