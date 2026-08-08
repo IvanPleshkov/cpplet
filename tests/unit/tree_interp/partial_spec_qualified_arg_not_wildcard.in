@@ -1,0 +1,44 @@
+// #351: a partial specialization whose argument is a *concrete*
+// qualified name (`ns::Foo`) used to match every argument, because
+// deduce_pattern accepted any QualifiedName pattern as a wildcard.
+// Only genuinely dependent qualified names (`typename W<T>::type`)
+// are non-deduced contexts.
+
+namespace ns {
+struct Foo { };
+struct Bar { };
+
+// Same shape, but the spec argument is written unqualified from
+// inside the namespace — that spelling always worked (NameRef, not
+// QualifiedName); pin it so the two paths stay in agreement.
+template<class A, class B> struct Q { static int f() { return 1; } };
+template<class T> struct Q<T, Foo> { static int f() { return 2; } };
+}  // namespace ns
+
+template<class A, class B> struct P { static int f() { return 1; } };
+template<class T> struct P<T, ns::Foo> { static int f() { return 2; } };
+
+// Ordinary call deduction (non-strict) through a qualified param type
+// must keep working.
+template<class T> int g(T a, ns::Foo) { return a + 5; }
+
+// A dependent qualified pattern stays a wildcard: `typename W<T>::type`
+// is a non-deduced context, the call still deduces T from the first arg.
+template<class T> struct W { using type = T; };
+template<class T> int h(T a, typename W<T>::type b) { return a + b; }
+
+int main() {
+    // 1: ns::Bar must fall back to the primary template.
+    if (P<int, ns::Bar>::f() != 1) return 1;
+    // 2: ns::Foo must select the partial specialization.
+    if (P<int, ns::Foo>::f() != 2) return 2;
+    // 3/4: same, spelled unqualified inside the namespace.
+    if (ns::Q<int, ns::Bar>::f() != 1) return 3;
+    if (ns::Q<int, ns::Foo>::f() != 2) return 4;
+    // 5: qualified parameter type in ordinary call deduction.
+    ns::Foo fo;
+    if (g(3, fo) != 8) return 5;
+    // 6: dependent qualified parameter type is still a wildcard.
+    if (h(4, 5) != 9) return 6;
+    return 0;
+}

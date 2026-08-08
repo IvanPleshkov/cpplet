@@ -1993,6 +1993,48 @@ bool denotes_arithmetic(const Node& n) {
     }
 }
 
+// The resolver-pinned Declaration behind a type-name leaf, if any. The
+// pin lands on the QualifiedName itself when the whole path resolves;
+// the trailing NameRef may stay unpinned (its bare name is ambiguous
+// outside the qualified context), so fall back to it.
+const Declaration* pinned_leaf_decl(const Node& n) {
+    if (n.kind == NodeKind::NameRef) return n.resolved_decl;
+    if (n.kind == NodeKind::QualifiedName) {
+        if (n.resolved_decl) return n.resolved_decl;
+        if (!n.children.empty() && n.children.back()) {
+            return n.children.back()->resolved_decl;
+        }
+    }
+    return nullptr;
+}
+
+// Does this qualified-name pattern name a DEPENDENT type — `typename
+// T::type` / `typename Cls<T>::type` — i.e. a genuine non-deduced
+// context ([temp.deduct.type]/5)? A concrete path such as `ns::Foo`
+// is not: it names one specific type and has to be matched like any
+// other concrete type. Treating it as a wildcard made every partial
+// specialization written with a qualified argument match every
+// argument (#351).
+//
+// Deliberately conservative: a template-parameter name anywhere in the
+// path, an `is_dependent` mark, or an unresolved leaf all count as
+// dependent, so anything we cannot prove concrete keeps the historical
+// wildcard behaviour.
+bool qualified_pattern_is_dependent(
+    const Node& n,
+    const std::unordered_set<std::string_view>& type_param_names) {
+    if (n.is_dependent) return true;
+    if (n.kind == NodeKind::NameRef && type_param_names.count(n.text)) {
+        return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && qualified_pattern_is_dependent(*c, type_param_names)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Recursively match a parameter-type *pattern* against an inferred
 // argument type, populating `mapping` whenever a template parameter
 // appears in the pattern. Supported shapes:
@@ -2700,8 +2742,18 @@ bool deduce_pattern(const Node& pattern,
     // `rank_template_candidate` substitutes and `conversion_rank`
     // does the actual compatibility check on the resolved type.
     // CB-55.
+    //
+    // Partial ordering and partial-specialization matching
+    // (`strict_partial_spec`) have no such downstream rank step — the
+    // wildcard IS the answer there — so a pattern we can prove
+    // concrete (`ns::Foo`: no dependent name in the path, resolver pin
+    // present) falls through to the structural / same-declaration
+    // checks below instead. #351.
     if (pattern.kind == NodeKind::QualifiedName) {
-        return true;
+        const bool concrete = strict_partial_spec
+            && !qualified_pattern_is_dependent(pattern, type_param_names)
+            && pinned_leaf_decl(pattern) != nullptr;
+        if (!concrete) return true;
     }
     // Non-template-param NameRef pattern that names a `using` /
     // `typedef` alias to a structural type — peel the alias and
@@ -2731,22 +2783,12 @@ bool deduce_pattern(const Node& pattern,
     // this check the picker falls through to literal-kind
     // `types_equal` and rejects every same-name-different-spelling
     // pair (NameRef vs QualifiedName).
-    auto leaf_decl = [](const Node& n) -> const Declaration* {
-        if (n.kind == NodeKind::NameRef) return n.resolved_decl;
-        if (n.kind == NodeKind::QualifiedName) {
-            if (n.resolved_decl) return n.resolved_decl;
-            if (!n.children.empty() && n.children.back()) {
-                return n.children.back()->resolved_decl;
-            }
-        }
-        return nullptr;
-    };
     if ((pattern.kind == NodeKind::NameRef
           || pattern.kind == NodeKind::QualifiedName)
         && (arg.kind == NodeKind::NameRef
              || arg.kind == NodeKind::QualifiedName)) {
-        const Declaration* pd = leaf_decl(pattern);
-        const Declaration* ad = leaf_decl(arg);
+        const Declaration* pd = pinned_leaf_decl(pattern);
+        const Declaration* ad = pinned_leaf_decl(arg);
         if (pd && ad) {
             if (pd == ad) return true;
             if (pd->ast_node && pd->ast_node == ad->ast_node) return true;
