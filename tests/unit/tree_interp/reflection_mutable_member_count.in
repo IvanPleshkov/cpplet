@@ -1,0 +1,31 @@
+// `nonstatic_data_members_count` must count `mutable` data members: a
+// modified member parses as DeclModifierList(<keywords>, VarDecl), and
+// the member walk used to look only at bare `VarDecl` body children, so
+// every `mutable` field was invisible while `static` ones were skipped
+// only by that same accident (issue #403).
+//
+// S has three non-static data members (a, m, b); `s` is static.
+
+#include "meta"
+
+struct S {
+    int a;
+    mutable int m;
+    static int s;
+    int b;
+};
+
+int main() {
+    if (std::meta::nonstatic_data_members_count(^^S) != 3) return 1;
+    // The mutable member is reachable by index, in declaration order.
+    if (!std::meta::is_variable(
+            std::meta::nonstatic_data_member_at(^^S, 1))) return 2;
+    if (!std::meta::is_mutable_member(
+            std::meta::nonstatic_data_member_at(^^S, 1))) return 3;
+    if (std::meta::is_mutable_member(
+            std::meta::nonstatic_data_member_at(^^S, 0))) return 4;
+    // The static member is not one of them.
+    if (std::meta::is_static_member(
+            std::meta::nonstatic_data_member_at(^^S, 2))) return 5;
+    return 0;
+}

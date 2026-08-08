@@ -1,0 +1,30 @@
+// `__is_abstract` must respect override DIRECTION: a pure-virtual
+// declaration is only overridden by a declaration in a class DERIVED
+// from the one that declared it ([class.abstract]/4). The old
+// hierarchy scan gathered every pure name and every non-pure name into
+// two flat sets, so a base's ordinary definition wrongly "overrode" a
+// derived class's `= 0` re-declaration (issue #403).
+//
+// Exit code = the number of the first failing assertion, 0 on success.
+
+struct B { virtual void f() {} };
+// Re-declaring an inherited non-pure virtual as pure makes D abstract.
+struct D : B { virtual void f() = 0; };
+
+struct P { virtual void g() = 0; };
+struct Q : P { void g() override {} };   // overrides downwards -> concrete
+struct R : Q { };                        // inherits the override
+
+struct A2 { virtual void h() = 0; virtual void k() = 0; };
+struct C2 : A2 { void h() override {} }; // k() still pure -> abstract
+
+int main() {
+    if (!__is_abstract(D)) return 1;
+    if (__is_abstract(B)) return 2;
+    if (!__is_abstract(P)) return 3;
+    if (__is_abstract(Q)) return 4;
+    if (__is_abstract(R)) return 5;
+    if (!__is_abstract(A2)) return 6;
+    if (!__is_abstract(C2)) return 7;
+    return 0;
+}

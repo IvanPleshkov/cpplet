@@ -472,34 +472,49 @@ void gather_func_names(const Node& body, bool pure,
     }
 }
 
-void gather_abstract_sets(const Declaration* d,
-                          std::vector<std::string_view>& pure,
-                          std::vector<std::string_view>& overriders) {
-    if (!d) return;
-    if (const Node* body = class_body_of(d)) {
-        gather_func_names(*body, /*pure=*/true, pure);
-        gather_func_names(*body, /*pure=*/false, overriders);
+// name → "is still pure-virtual here", folded over one hierarchy.
+using AbstractStates = std::vector<std::pair<std::string_view, bool>>;
+
+void set_abstract_state(AbstractStates& states,
+                        std::string_view name, bool pure) {
+    for (auto& e : states) {
+        if (e.first == name) { e.second = pure; return; }
     }
+    states.emplace_back(name, pure);
+}
+
+// Fold the hierarchy's virtual member functions into one name → is-pure
+// map. Bases are folded BEFORE the class's own body so the most-derived
+// declaration of a name wins: overriding only ever happens downwards
+// ([class.abstract]/4), so a derived class re-declaring an inherited
+// function `= 0` becomes abstract again, and a base's non-pure
+// definition never "un-pures" a derived class's pure declaration.
+// Within one body the pure declarations are applied last, so a
+// same-named non-pure overload can't mask a pure one.
+void collect_abstract_states(const Declaration* d, AbstractStates& states) {
+    if (!d) return;
     for (const Declaration* base : d->bases) {
-        gather_abstract_sets(base, pure, overriders);
+        collect_abstract_states(base, states);
+    }
+    if (const Node* body = class_body_of(d)) {
+        std::vector<std::string_view> pure, plain;
+        gather_func_names(*body, /*pure=*/true, pure);
+        gather_func_names(*body, /*pure=*/false, plain);
+        for (std::string_view n : plain) set_abstract_state(states, n, false);
+        for (std::string_view n : pure) set_abstract_state(states, n, true);
     }
 }
 
 // A class is abstract if some pure-virtual function — declared here or
-// inherited — is not overridden by a non-pure declaration anywhere in
-// the hierarchy ([class.abstract]). Override detection is name-based;
+// inherited — is not overridden by a non-pure declaration in a MORE
+// DERIVED class ([class.abstract]). Override detection is name-based;
 // cpplet's traits don't model full signatures, which is adequate for
-// the common one-override-per-name case (and strictly better than the
-// previous own-body-only scan that missed inherited pure-virtuals).
+// the common one-override-per-name case.
 bool hierarchy_is_abstract(const Declaration* d) {
-    std::vector<std::string_view> pure, overriders;
-    gather_abstract_sets(d, pure, overriders);
-    for (std::string_view p : pure) {
-        bool overridden = false;
-        for (std::string_view o : overriders) {
-            if (o == p) { overridden = true; break; }
-        }
-        if (!overridden) return true;
+    AbstractStates states;
+    collect_abstract_states(d, states);
+    for (const auto& e : states) {
+        if (e.second) return true;
     }
     return false;
 }
@@ -533,11 +548,15 @@ NodePtr make_float_lit(double value, const Node& src) {
 // Walk a class Declaration's own non-static data members in
 // declaration order. Looks at the `ClassDecl`'s `ClassBody`
 // children and pairs each `VarDecl` with its Declaration via the
-// class's `introduced_scope` ordinary lookup. Skipping static
-// members is deferred — the scope-builder doesn't yet hoist the
-// `static` modifier onto the Declaration record, so every
-// `VarDecl` in the body is counted as non-static for now (the
-// common-case behaviour; tighten when modifier flags back-fill).
+// class's `introduced_scope` ordinary lookup. A modified member
+// (`mutable int m;`, `static int s;`) parses as
+// DeclModifierList(<keywords>, VarDecl), so the body child is
+// peeled down to the inner declaration — which is also the node
+// the member's `Declaration::ast_node` points at. `static` members
+// are then dropped on the back-filled `is_static_member` flag
+// (scope_builder.cpp hoists the modifier keywords onto the
+// Declaration); `mutable` ones are non-static data members and
+// count.
 //
 // Used by `nonstatic_data_members_count` / `nonstatic_data_member_at`
 // metafunctions in the C1-Tier-4 fold path.
@@ -559,19 +578,25 @@ std::vector<const Declaration*> own_data_members(
     if (!body || !cls->introduced_scope) return out;
     for (const auto& m : body->children) {
         if (!m) continue;
-        if (m->kind != NodeKind::VarDecl
-            && m->kind != NodeKind::BitFieldDecl
-            && m->kind != NodeKind::FieldDecl) continue;
+        const Node* member = m.get();
+        if (member->kind == NodeKind::DeclModifierList
+            && !member->children.empty()) {
+            member = member->children.back().get();
+        }
+        if (!member) continue;
+        if (member->kind != NodeKind::VarDecl
+            && member->kind != NodeKind::BitFieldDecl
+            && member->kind != NodeKind::FieldDecl) continue;
         // Field name is at `children[1]` (Type / Name / [Init]).
-        if (m->children.size() < 2) continue;
-        const Node& name_n = *m->children[1];
+        if (member->children.size() < 2 || !member->children[1]) continue;
+        const Node& name_n = *member->children[1];
         if (name_n.kind != NodeKind::NameRef) continue;
         const auto* hit = cls->introduced_scope->find_direct(name_n.text);
         if (!hit) continue;
         for (const Declaration* d : *hit) {
             if (d && d->kind == DeclKind::Variable
-                && d->ast_node == m.get()) {
-                out.push_back(d);
+                && d->ast_node == member) {
+                if (!d->is_static_member) out.push_back(d);
                 break;
             }
         }
