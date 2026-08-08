@@ -2128,6 +2128,51 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     const auto peeled_arg = [&peel_type_alias](const Node& a) {
         return peel_type_alias(a.children[0].get());
     };
+    // `T[N]` in a trait-intrinsic argument position parses as
+    // `SubscriptExpr(NameRef T, IntegerLit N)` because the parser
+    // can't tell the array-type shape from `arr[i]` index access.
+    // Yields the element node when the receiver names a type, else
+    // null (a real subscript expression).
+    const auto subscript_array_element = [](const Node* t) -> const Node* {
+        if (!t || t->kind != NodeKind::SubscriptExpr
+            || t->children.size() != 2 || !t->children[0]) {
+            return nullptr;
+        }
+        const Node* base = t->children[0].get();
+        // BuiltinType base — `int[3]` — always a type form.
+        if (base->kind == NodeKind::BuiltinType) return base;
+        const Declaration* d = base->resolved_decl;
+        if (!d && base->kind == NodeKind::QualifiedName
+            && !base->children.empty()
+            && base->children.back()) {
+            d = base->children.back()->resolved_decl;
+        }
+        if (d && (d->kind == DeclKind::Type
+                   || d->kind == DeclKind::TypeAlias)) {
+            return base;
+        }
+        return nullptr;
+    };
+    // [basic.type.qualifier]/3: an array type is cv-qualified when its
+    // ELEMENT type is, and `const int[3]` parses here as
+    // `ArrayType(QualifiedType const (BuiltinType int), 3)` — the
+    // qualifier sits on the element, never on top. So the cv traits
+    // descend through every array level (peeling an alias at each one)
+    // before looking for the QualifiedType (#252).
+    const auto peel_array_levels =
+        [&peel_type_alias, &subscript_array_element](const Node* t) {
+        while (t) {
+            const Node* elem = nullptr;
+            if (t->kind == NodeKind::ArrayType && !t->children.empty()) {
+                elem = t->children[0].get();
+            } else {
+                elem = subscript_array_element(t);
+            }
+            if (!elem) break;
+            t = peel_type_alias(elem);
+        }
+        return t;
+    };
     if (name == "__is_const") {
         // [meta.unary.cat] / [meta.unary.prop]: const at top level
         // (after stripping a leading reference per the standard's
@@ -2136,6 +2181,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         if (a0 && a0->kind == NodeKind::ReferenceType) {
             return make_bool_lit(false, call);
         }
+        a0 = peel_array_levels(a0);
         bool is_c = a0 && a0->kind == NodeKind::QualifiedType
                     && a0->keyword_id == KeywordId::Const;
         return make_bool_lit(is_c, call);
@@ -2145,6 +2191,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         if (a0 && a0->kind == NodeKind::ReferenceType) {
             return make_bool_lit(false, call);
         }
+        a0 = peel_array_levels(a0);
         bool is_v = a0 && a0->kind == NodeKind::QualifiedType
                     && a0->keyword_id == KeywordId::Volatile;
         return make_bool_lit(is_v, call);
@@ -2173,33 +2220,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     }
     if (name == "__is_array") {
         const Node* t = strip_cv(args.children[0].get());
-        // `T[N]` in a trait-intrinsic argument position parses as
-        // `SubscriptExpr(NameRef T, IntegerLit N)` because the
-        // parser can't tell the array-type shape from `arr[i]`
-        // index access. When the receiver names a Type, treat the
-        // shape as an array type for the trait's purposes.
-        bool is_subscript_array = false;
-        if (t && t->kind == NodeKind::SubscriptExpr
-            && t->children.size() == 2
-            && t->children[0]) {
-            const Node* base = t->children[0].get();
-            const Declaration* d = base->resolved_decl;
-            if (!d && base->kind == NodeKind::QualifiedName
-                && !base->children.empty()
-                && base->children.back()) {
-                d = base->children.back()->resolved_decl;
-            }
-            if (d && (d->kind == DeclKind::Type
-                       || d->kind == DeclKind::TypeAlias)) {
-                is_subscript_array = true;
-            }
-            // BuiltinType base — `int[3]` — always a type form.
-            if (base->kind == NodeKind::BuiltinType) {
-                is_subscript_array = true;
-            }
-        }
         bool is_a = t
-            && (t->kind == NodeKind::ArrayType || is_subscript_array);
+            && (t->kind == NodeKind::ArrayType
+                 || subscript_array_element(t) != nullptr);
         return make_bool_lit(is_a, call);
     }
     if (name == "__is_function") {

@@ -1,0 +1,52 @@
+// [basic.type.qualifier]/3: an array type is cv-qualified when its
+// element type is, so `is_const_v<const int[3]>` must be true. cpplet
+// parses `const int[3]` as `ArrayType(QualifiedType const int, 3)` —
+// the qualifier sits on the ELEMENT, never on top — so `__is_const` /
+// `__is_volatile` used to look at the ArrayType node and report false
+// (#252). They now descend through every array level first, peeling a
+// type alias at each one, which also covers the alias-array form
+// `CI[3]` that parses as `SubscriptExpr(NameRef CI, 3)`.
+
+#include <type_traits>
+
+using CI = const int;
+using VI = volatile int;
+struct Cls { int a; };
+
+// The bug: const on the element makes the whole array type const.
+static_assert(std::is_const_v<const int[3]>);
+static_assert(!std::is_const_v<int[3]>);
+// Every level of a multidimensional array carries the qualifier down.
+static_assert(std::is_const_v<const int[2][3]>);
+// Class element type, same rule.
+static_assert(std::is_const_v<const Cls[3]>);
+// `volatile` goes through the identical path.
+static_assert(std::is_volatile_v<volatile int[3]>);
+static_assert(!std::is_volatile_v<int[3]>);
+
+// Alias-typed element: `CI[3]` parses as a SubscriptExpr, so the
+// array descent has to accept that shape and peel the alias.
+static_assert(std::is_const_v<CI[3]>);
+static_assert(std::is_volatile_v<VI[3]>);
+
+// A reference to a const array is NOT const ([meta.unary.prop]:
+// `is_const<T&>` is always false), and the array descent must not
+// undo that — the reference is rejected before the descent runs.
+static_assert(!std::is_const_v<const int (&)[3]>);
+
+// Non-array cv shapes still behave (guards the shared helper against
+// regressing the plain paths).
+static_assert(std::is_const_v<const int>);
+static_assert(!std::is_const_v<int>);
+static_assert(std::is_const_v<int * const>);
+static_assert(!std::is_const_v<const int *>);
+
+// `__is_array` now shares the SubscriptExpr type-form helper with the
+// cv traits; keep its verdicts pinned here too.
+static_assert(std::is_array_v<int[3]>);
+static_assert(std::is_array_v<Cls[5]>);
+static_assert(std::is_array_v<CI[3]>);
+static_assert(!std::is_array_v<int>);
+static_assert(!std::is_array_v<int*>);
+
+int main() { return 0; }
