@@ -1,0 +1,30 @@
+// CB-97 (#99): `typedef typename Trait<T>::type Name;` must fold into a
+// TypedefDecl. Before the fix the `typename` keyword sat between the
+// `typedef` keyword and the folded VarDecl, so the typedef-decl rule's
+// 2-slot window missed it: the member alias never became a type name and
+// a value-init `T()` through it lowered to a Placeholder.
+struct MyIt {
+    typedef int value_type;
+};
+
+template<class It>
+struct Traits {
+    typedef typename It::value_type value_type;
+};
+
+template<class It>
+int value_init_through_alias() {
+    using T = typename Traits<It>::value_type;
+    return T() + 5;
+}
+
+int direct_member_alias() {
+    Traits<MyIt>::value_type x = 37;
+    return x;
+}
+
+int main() {
+    if (value_init_through_alias<MyIt>() != 5) return 1;
+    if (direct_member_alias() != 37) return 2;
+    return 0;
+}

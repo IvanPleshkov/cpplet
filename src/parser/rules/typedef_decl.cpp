@@ -28,15 +28,25 @@ public:
     std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
-        const Node* v = peek(p, i, 1);
         if (!is_kw(k, KeywordId::Typedef)) return {};
+        // `typedef typename Trait<T>::type Name;` — the disambiguating
+        // `typename` sits between the keyword and the VarDecl that the
+        // var-decl rule folded, so the plain `[typedef, VarDecl]`
+        // window misses it and the whole declaration stays as loose
+        // `TokenKw typedef / TokenKw typename / VarDecl` siblings —
+        // invisible to lookup, so the alias never names a type. The
+        // keyword carries no semantic weight here (the slot after it
+        // is already type-shaped), so just skip over it. CB-97.
+        const long v_off = is_kw(peek(p, i, 1), KeywordId::Typename) ? 2 : 1;
+        const Node* v = peek(p, i, v_off);
         if (!v || v->kind != NodeKind::VarDecl) return {};
         if (v->children.size() < 2) return {};
 
         auto rep = fresh(NodeKind::TypedefDecl, *k, *v);
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[1]));
-        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+        const std::size_t v_idx = index_alive_offset(p, i, v_off);
+        rep->children.push_back(std::move(p.children[v_idx]->children[0]));
+        rep->children.push_back(std::move(p.children[v_idx]->children[1]));
+        return {v_idx + 1 - i, std::move(rep)};
     }
 };
 
