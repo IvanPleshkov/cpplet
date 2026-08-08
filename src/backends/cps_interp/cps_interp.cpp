@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -254,15 +253,6 @@ struct Shared {
     std::unordered_map<std::size_t, std::vector<std::size_t>> heap_free;
     std::vector<std::unique_ptr<std::vector<Value>>> string_pool;
     std::unordered_map<const IrNode*, Value*> string_pool_index;
-    // Issue #452 — extent of every contiguous block the interpreter
-    // hands the guest a pointer into (heap allocations and string-
-    // literal cells): base -> element count. Ordered by address so a
-    // pointer can be mapped back to its block in O(log n) with
-    // `upper_bound` (std::less<Value*> is a total order over all
-    // pointers, unlike raw `<`). Blocks are never released (see
-    // `free_block`), so an entry stays valid for the whole run and a
-    // recycled block re-registers the same base/count.
-    std::map<Value*, std::size_t> block_extent;
     // CB-145 — `static T x;` inside a function body. The slot lives in
     // a stable cell on Shared instead of the call-frame env so `&x`
     // stays the same across calls, and the initializer runs exactly
@@ -1212,7 +1202,6 @@ private:
         Value term; term.type = char_t; term.payload = std::int64_t{0};
         cells->push_back(std::move(term));
         Value* base = cells->data();
-        shared_->block_extent[base] = count + 1;   // + the NUL cell
         shared_->string_pool.push_back(std::move(cells));
         shared_->string_pool_index.emplace(&n, base);
         return ptr_val(n.type, base);
@@ -1407,7 +1396,6 @@ private:
             for (std::size_t i = 0; i < n; ++i) blk[i] = default_value(pointee);
             Value* base = blk.data();
             shared_->heap_index[base] = idx;
-            shared_->block_extent[base] = n;
             return base;
         }
         auto block = std::make_unique<std::vector<Value>>();
@@ -1417,65 +1405,7 @@ private:
         Value* base = block->data();
         shared_->heap.push_back(std::move(block));
         shared_->heap_index[base] = shared_->heap.size() - 1;
-        shared_->block_extent[base] = n;
         return base;
-    }
-
-    // Issue #452 — guest pointer arithmetic used to index straight off
-    // the host `Value*` with no guard, so an out-of-bounds subscript or
-    // deref read/wrote past the block's buffer: host UB that silently
-    // corrupted unrelated interpreter state instead of failing loudly.
-    // Map the pointer back to its block (if it points into one at all)
-    // and refuse an offset that leaves it.
-    //
-    // Two deliberate gaps, both on the permissive side so a legal
-    // program can never trap:
-    //   * one-past-the-end is allowed, because the place formed here
-    //     may only be address-taken (`&p[n]` is well-formed); the
-    //     dereference itself is not distinguishable at this point.
-    //   * a pointer that lies in no registered block (a stack slot, a
-    //     struct field, a global) is unchecked — those have no extent
-    //     the interpreter can see.
-    void check_block_bounds(Value* p, std::int64_t idx, const char* what) {
-        if (!p) return;
-        auto& ext = shared_->block_extent;
-        auto it = ext.upper_bound(p);
-        if (it == ext.begin()) return;
-        --it;
-        Value* base = it->first;
-        const std::size_t n = it->second;
-        const std::size_t off = static_cast<std::size_t>(p - base);
-        if (off > n) return;             // not inside this block
-        // Bound `idx` against the block rather than comparing
-        // `off + idx`: the guest is free to hand us any int64, and the
-        // sum would overflow before the comparison could reject it.
-        const std::int64_t noff = static_cast<std::int64_t>(off);
-        if (idx < -noff || idx > static_cast<std::int64_t>(n) - noff) {
-            const std::int64_t target = static_cast<std::int64_t>(
-                static_cast<std::uint64_t>(noff)
-                + static_cast<std::uint64_t>(idx));   // wraps, message only
-            boom(std::string(what) + ": index " + std::to_string(target)
-                 + " is out of bounds for a block of " + std::to_string(n)
-                 + " element" + (n == 1 ? "" : "s"));
-        }
-    }
-
-    // Issue #452 — the pointer + integer / pointer - integer forms of
-    // `apply_bin_op`. Pointer difference and the comparisons are left
-    // alone: they produce no new pointer.
-    void check_ptr_arith(BinOp op, const Value& l, const Value& r) {
-        if (op != BinOp::Add && op != BinOp::Sub) return;
-        auto* lp = std::get_if<Value*>(&l.payload);
-        auto* rp = std::get_if<Value*>(&r.payload);
-        if (lp && !rp) {
-            const std::uint64_t k = static_cast<std::uint64_t>(to_int(r));
-            check_block_bounds(
-                *lp,
-                static_cast<std::int64_t>(op == BinOp::Sub ? 0u - k : k),
-                "pointer arithmetic");
-        } else if (rp && !lp && op == BinOp::Add) {
-            check_block_bounds(*rp, to_int(l), "pointer arithmetic");
-        }
     }
     // Issue #451 — return a `delete`d block to the free list. `base`
     // that isn't a block base (a stack address, an interior pointer, a
@@ -1730,7 +1660,6 @@ private:
                     } else {
                         auto* tgt = std::get_if<Value*>(&reg_.payload);
                         if (!tgt || !*tgt) boom("Subscript on null pointer");
-                        check_block_bounds(*tgt, idx, "Subscript");
                         reg_place_.slot = *tgt + idx;
                     }
                     break;
@@ -1894,12 +1823,6 @@ private:
                     break;
                 }
                 case Ctrl::KBinComb:
-                    // Issue #452 — `p + n` / `p - n` may not walk out of
-                    // the block `p` points into ([expr.add]/4). Catching
-                    // it here is what makes `*(p + 100)` a diagnostic:
-                    // once the wild pointer exists, the deref site can no
-                    // longer tell which block it came from.
-                    check_ptr_arith(c.binop, c.held, reg_);
                     reg_ = apply_bin_op(c.binop, c.held, reg_, c.type, fail);
                     break;
                 case Ctrl::KAndRhs:

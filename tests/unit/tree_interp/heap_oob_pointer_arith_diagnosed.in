@@ -1,9 +1,0 @@
-// Issue #452 — the wild pointer has to be caught where it is formed:
-// once `p + 100` exists, the dereference site can no longer tell which
-// block it came from ([expr.add]/4 makes the addition itself the
-// undefined step).
-int main() {
-    int* p = new int[3];
-    int* q = p + 100;            // out of bounds -> diagnosed
-    return *q;
-}
