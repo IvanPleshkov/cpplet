@@ -210,6 +210,21 @@ public:
             && my_prec <= 10) {  // assignment / compound-assign tier
             return {};
         }
+        // #229 — right-associativity guard for the assignment tier.
+        // The higher-precedence defer below only fires on a *strictly*
+        // tighter follower, so a same-tier `=` further right would
+        // otherwise lose the race and produce a left-leaning
+        // `(a = b) = c`. C++ assignment is right-associative
+        // (`a = (b = c)`), and the shape matters: the left-leaning tree
+        // makes the outer LHS an rvalue Assign, which the interpreter
+        // rejects outright ("lvalue kind not yet supported: Assign").
+        // Defer so the RIGHTMOST assignment folds first. Mirrors the
+        // arith-band guard above, but looks forward instead of back.
+        if (is_assign_punct(o->punct_id) && next
+            && next->kind == NodeKind::TokenPunct
+            && is_assign_punct(next->punct_id)) {
+            return {};
+        }
         if (next && next->kind == NodeKind::TokenPunct
             && op_precedence(next->punct_id) > my_prec) {
             // `>` after the right operand is normally a comparison

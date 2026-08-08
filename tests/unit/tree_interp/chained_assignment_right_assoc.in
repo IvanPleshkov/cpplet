@@ -1,0 +1,52 @@
+// Assignment is right-associative ([expr.ass]/1): `a = b = c` is
+// `a = (b = c)`. The parser used to left-fold the whole binary tier,
+// producing `(a = b) = c`, whose outer LHS is an rvalue Assign — the
+// interpreter rejected it with "lvalue kind not yet supported: Assign".
+// #229.
+
+int calls = 0;
+int& probe(int* p) { ++calls; return *p; }
+
+int main() {
+    int a = 0, b = 0, c = 7;
+    a = b = c;
+    if (a != 7) return 1;
+    if (b != 7) return 2;
+
+    // Three deep: every link takes the innermost value.
+    int x = 0, y = 0, z = 0;
+    x = y = z = 4;
+    if (x + y + z != 12) return 3;
+
+    // Compound-assign shares the tier: `a += (b += c)`, not
+    // `(a += b) += c`.
+    int p = 1, q = 2, r = 3;
+    p += q += r;                // q = 5, p = 1 + 5 = 6
+    if (q != 5) return 4;
+    if (p != 6) return 5;
+
+    // A tighter operator on the right still binds first.
+    int m = 0, n = 3;
+    m = n = 4 + 1;
+    if (m != 5) return 6;
+    if (n != 5) return 7;
+
+    // The ternary defer survives: `m = (n = (1 ? 2 : 3))`.
+    m = n = 1 ? 2 : 3;
+    if (m != 2) return 8;
+    if (n != 2) return 9;
+
+    // Subscript targets chain too.
+    int v[3] = {0, 0, 0};
+    v[0] = v[1] = v[2] = 5;
+    if (v[0] + v[1] + v[2] != 15) return 10;
+
+    // Each link's LHS is evaluated exactly once.
+    int s = 0, t = 0;
+    probe(&s) = probe(&t) = 9;
+    if (calls != 2) return 11;
+    if (s != 9) return 12;
+    if (t != 9) return 13;
+
+    return 0;
+}

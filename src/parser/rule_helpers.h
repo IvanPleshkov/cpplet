@@ -632,9 +632,9 @@ inline int op_precedence(PunctuatorId p) {
         case PunctuatorId::LogicalAnd:   return 30;
         case PunctuatorId::LogicalOr:    return 20;
         // Assignment and compound-assignment share the lowest binary
-        // precedence. Right-associativity is technically wrong with
-        // our left-fold (see step-8 plan, R3) — acceptable until a
-        // real input depends on the tree shape.
+        // precedence. They are right-associative — binary-op defers
+        // when the operator after its right operand is also
+        // assignment-tier, see `is_assign_punct` (#229).
         case PunctuatorId::Assign:
         case PunctuatorId::PlusAssign:
         case PunctuatorId::MinusAssign:
@@ -647,6 +647,26 @@ inline int op_precedence(PunctuatorId p) {
         case PunctuatorId::LeftShiftAssign:
         case PunctuatorId::RightShiftAssign: return 10;
         default:                         return 0;
+    }
+}
+
+// Simple-assignment or any compound-assignment punctuator — the one
+// right-associative binary tier. Kept next to `op_precedence` so the
+// two stay in sync (both list the same eleven punctuators).
+inline bool is_assign_punct(PunctuatorId p) {
+    switch (p) {
+        case PunctuatorId::Assign:
+        case PunctuatorId::PlusAssign:
+        case PunctuatorId::MinusAssign:
+        case PunctuatorId::StarAssign:
+        case PunctuatorId::SlashAssign:
+        case PunctuatorId::PercentAssign:
+        case PunctuatorId::AmpAssign:
+        case PunctuatorId::PipeAssign:
+        case PunctuatorId::CaretAssign:
+        case PunctuatorId::LeftShiftAssign:
+        case PunctuatorId::RightShiftAssign: return true;
+        default:                             return false;
     }
 }
 
