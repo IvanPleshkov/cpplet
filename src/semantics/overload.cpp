@@ -1763,6 +1763,32 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // param) and copy-assign / member-call dispatch rejects
         // every candidate whose param carries the fully-spelled
         // form. CB-40.
+        //
+        // This IS the "identity through default template arguments"
+        // criterion #364 asks for (`string_view` →
+        // `basic_string_view<char>` vs a parameter spelled
+        // `basic_string_view<char, char_traits<char>>`), and every
+        // one of its four conditions is load-bearing against SILENT
+        // OVER-MERGE — dropping any of them makes two distinct types
+        // compare equal and no existing test would notice:
+        //   (a) both heads must resolve to the SAME primary, by
+        //       pointer identity of the decl (`da->ast_node ==
+        //       dp->ast_node` at the call site below), never by name;
+        //   (b) the shorter list must be a PREFIX — positions are
+        //       compared element-wise, not as a set;
+        //   (c) each extra trailing argument must equal the
+        //       primary's OWN default for that position AFTER
+        //       substituting the earlier bindings, so `char_traits
+        //       <CharT>` with CharT=char has to come out as
+        //       `char_traits<char>` and a non-default trailing
+        //       argument (`View<char, Other>`) can never match;
+        //   (d) the comparison is structural (`types_equal`) and
+        //       every step that cannot be answered structurally —
+        //       no `template_decl_node`, no default at that
+        //       position, a substitution that fails — returns
+        //       false, i.e. "not identical", never "probably".
+        // Behavioural canary for both directions:
+        // tests/unit/tree_interp/template_default_arg_identity.in.
         auto args_equal_with_defaults = [&](const Node& la,
                                               const Node& lp,
                                               const Declaration* primary) -> bool {
