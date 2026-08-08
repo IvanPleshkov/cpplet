@@ -164,6 +164,32 @@ NodePtr walk(const Node& subtree,
              bool parent_is_type_shape,
              bool& ok);
 
+// True when `child_kind` occupies the *body* slot of the function
+// definition `parent_kind` (a plain Block, or a TryStmt for the
+// function-try-block form).
+//
+// [temp.deduct]/8 scopes SFINAE to the immediate context — the
+// signature. An ill-formed construct that only appears in a function
+// BODY is a hard error at the point of use, never a deduction
+// failure, so it must not prune the enclosing instance: a class
+// template with one member that cannot substitute for this `T` still
+// has a perfectly good class instance for every other member (#363).
+bool is_function_body_slot(NodeKind parent_kind, NodeKind child_kind) {
+    if (child_kind != NodeKind::Block
+        && child_kind != NodeKind::TryStmt) {
+        return false;
+    }
+    switch (parent_kind) {
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDef:
+        case NodeKind::OutOfLineDtorDef:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // Local deep-copy that replaces every NameRef whose text matches
 // `var_name` with a deep-copy of `replacement`. Used by the
 // template-for pack-unroll path to splice the per-iteration
@@ -467,9 +493,16 @@ NodePtr walk(const Node& subtree,
         const bool child_parent_is_type_shape =
             subtree_is_type_shape
             || (subtree_is_decl_type_slot && i == 0);
+        // Route a function body through a throwaway `ok` so its
+        // shape detectors can't SFINAE-prune the whole entity —
+        // see `is_function_body_slot`.
+        bool body_ok = true;
+        bool& child_ok =
+            is_function_body_slot(subtree.kind, c.kind) ? body_ok : ok;
         out->children.push_back(walk(c, mapping, pack_mapping, injected,
                                       child_in_id_head,
-                                      child_parent_is_type_shape, ok));
+                                      child_parent_is_type_shape,
+                                      child_ok));
     }
 
     // Fold constant arithmetic NTTP arguments after substitution. A

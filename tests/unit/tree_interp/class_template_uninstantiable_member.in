@@ -1,0 +1,36 @@
+// #363 — an un-instantiable MEMBER must not prune the whole class
+// instance.
+//
+// [temp.deduct]/8 scopes SFINAE to the *immediate context* — the
+// signature. A construct that is ill-formed only inside a member's
+// BODY is a hard error at the point of use, never a deduction
+// failure, and `bad()` / the bad ctor branch are never used here.
+//
+// Before the fix, substitute()'s QualifiedName shape detector fired on
+// `T::nope` (which becomes `int::nope` for T=int) no matter where it
+// sat, so `Box<int>` was pruned wholesale: `b.get()` had no instance
+// to bind to and the interpreter died with
+// "cps-interp: lvalue kind not yet supported: Placeholder".
+//
+// Genuine signature-level SFINAE still prunes — see
+// sfinae_silent_prune.in.
+//
+// Exit code 6 = get() (1) + v (5).
+
+template <class T>
+struct Box {
+    T v;
+
+    Box() { v = 0; }
+
+    int get() { return 1; }
+
+    // Ill-formed for T = int, but never called.
+    void bad() { T::nope(); }
+};
+
+int main() {
+    Box<int> b;
+    b.v = 5;
+    return b.get() + b.v;
+}
