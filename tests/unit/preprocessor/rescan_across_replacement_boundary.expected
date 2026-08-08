@@ -1,0 +1,11 @@
+PreprocessingNumber "1" 7:3
+Identifier "f" 1:11
+Punctuator "+" 8:3
+PreprocessingNumber "2" 8:5
+PreprocessingNumber "4" 9:7
+PreprocessingNumber "5" 10:7
+Identifier "self" 6:17
+Punctuator "(" 11:8
+PreprocessingNumber "7" 11:9
+Punctuator ")" 11:10
+EndOfFile "" 12:1

@@ -139,6 +139,25 @@ private:
         std::unordered_set<std::string_view>& disabled,
         std::vector<PreprocessingToken>& out);
 
+    // [cpp.rescan]: rescanning a replacement list may consume tokens that
+    // follow the *invocation*. `expand_at_to_pp` rescans each replacement in
+    // isolation, so a replacement that ends in a function-like macro name
+    // (`#define g f` with `#define f(x) x`, used as `g(1)`) would leave that
+    // name unexpanded. This splices the pending trailing name together with
+    // the argument list taken from `tokens[position]` and re-expands, looping
+    // while the result again ends in a pending function-like name.
+    // `out_base` is the index in `out` where the replacement's own output
+    // starts (tokens before it belong to the caller and are never touched);
+    // `just_expanded` is the macro whose replacement produced `out`, which
+    // must not be re-entered.
+    void splice_trailing_invocation(
+        const std::vector<PreprocessingToken>& tokens,
+        std::size_t& position,
+        std::unordered_set<std::string_view>& disabled,
+        std::vector<PreprocessingToken>& out,
+        std::size_t out_base,
+        std::string_view just_expanded);
+
     // Same as above but converts each emitted token into a PreprocessedToken
     // for the final output stream. Used by the main loop.
     void expand_at_to_preprocessed(

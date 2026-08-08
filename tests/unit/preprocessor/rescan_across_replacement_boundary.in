@@ -1,0 +1,11 @@
+#define g f
+#define f(x) x
+#define h(y) y
+#define fh(x) h
+#define fl(a) f
+#define self(x) self
+g(1)
+g + 2
+fh(3)(4)
+fl(0)(5)
+self(6)(7)

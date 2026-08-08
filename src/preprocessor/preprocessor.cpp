@@ -1455,6 +1455,7 @@ void Preprocessor::expand_at_to_pp(
         // — otherwise `#define GLUE a ## b` rescans three tokens `a`, `##`,
         // `b` and the stray `##` reaches the lexer (#306).
         ++position;
+        const std::size_t out_base = out.size();
         disabled.insert(trigger.lexeme);
         std::vector<PreprocessingToken> pasted_body;
         if (definition.body_has_paste) {
@@ -1467,6 +1468,11 @@ void Preprocessor::expand_at_to_pp(
             expand_at_to_pp(body, bp, disabled, out);
         }
         disabled.erase(trigger.lexeme);
+        // The body was rescanned in isolation; if it ends in a function-like
+        // macro name the `(` that follows the *invocation* still belongs to
+        // it ([cpp.rescan]).
+        splice_trailing_invocation(tokens, position, disabled, out, out_base,
+                                   trigger.lexeme);
         return;
     }
 
@@ -1715,6 +1721,7 @@ void Preprocessor::expand_at_to_pp(
         apply_pastes(substituted);
 
     // Rescan with the macro's name in the hide set.
+    const std::size_t out_base = out.size();
     disabled.insert(trigger.lexeme);
     std::size_t sp = 0;
     while (sp < pasted_result.size()) {
@@ -1723,6 +1730,74 @@ void Preprocessor::expand_at_to_pp(
     disabled.erase(trigger.lexeme);
 
     position = arg_cursor;  // past the closing `)`
+    // Same isolated-rescan gap as the object-like path: `#define g(a) f`
+    // with `#define f(x) x` used as `g(0)(1)`.
+    splice_trailing_invocation(tokens, position, disabled, out, out_base,
+                               trigger.lexeme);
+}
+
+void Preprocessor::splice_trailing_invocation(
+    const std::vector<PreprocessingToken>& tokens,
+    std::size_t& position,
+    std::unordered_set<std::string_view>& disabled,
+    std::vector<PreprocessingToken>& out,
+    std::size_t out_base,
+    std::string_view just_expanded) {
+    while (out.size() > out_base) {
+        const PreprocessingToken pending = out.back();
+        if (pending.kind != PreprocessingTokenKind::Identifier) return;
+        // Blue paint survives the splice: a name the inner rescan emitted
+        // verbatim because it was hidden must stay hidden. `just_expanded`
+        // was erased from `disabled` by the caller, so test it separately —
+        // otherwise `#define f(x) f` would re-enter itself on `f(1)(2)`.
+        if (pending.lexeme == just_expanded) return;
+        if (disabled.find(pending.lexeme) != disabled.end()) return;
+        const auto it = macros_.find(pending.lexeme);
+        if (it == macros_.end() || !it->second.is_function_like) return;
+
+        std::size_t open = position;
+        while (open < tokens.size()
+               && tokens[open].kind == PreprocessingTokenKind::Newline) {
+            ++open;
+        }
+        if (open >= tokens.size()
+            || tokens[open].kind != PreprocessingTokenKind::Punctuator
+            || tokens[open].lexeme != "(") {
+            return;
+        }
+        // Copy only the balanced argument list, not the whole remaining
+        // stream — this runs inside the main token loop and `tokens` can be
+        // a whole translation unit.
+        std::size_t depth = 0;
+        std::size_t after = open;
+        for (; after < tokens.size(); ++after) {
+            if (tokens[after].kind != PreprocessingTokenKind::Punctuator) {
+                continue;
+            }
+            if (tokens[after].lexeme == "(") {
+                ++depth;
+            } else if (tokens[after].lexeme == ")") {
+                if (--depth == 0) { ++after; break; }
+            }
+        }
+        if (depth != 0) return;  // unterminated invocation — leave as written
+
+        std::vector<PreprocessingToken> splice;
+        splice.reserve(1 + (after - open));
+        splice.push_back(pending);
+        splice.insert(splice.end(), tokens.begin() + open,
+                      tokens.begin() + after);
+        out.pop_back();
+        std::size_t sp = 0;
+        while (sp < splice.size()) {
+            expand_at_to_pp(splice, sp, disabled, out);
+        }
+        position = after;
+        // The spliced expansion may itself end in a pending name
+        // (`#define g f`, `#define f(x) h`, `#define h(y) y`, `g(1)(2)`);
+        // the name we must not re-enter is now the one just spliced.
+        just_expanded = pending.lexeme;
+    }
 }
 
 void Preprocessor::expand_at_to_preprocessed(
