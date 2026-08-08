@@ -358,6 +358,23 @@ public:
     int  sched_spawn(const Function& fn, const std::vector<Value>& args);
     bool sched_thread_done(int tid) const;
 
+    // [basic.start.dynamic] (#483) — materialise every namespace-scope
+    // global once, in declaration order, before the entry point runs.
+    // `global_slot` alone is lazy-on-first-READ, which diverges twice
+    // from C++: a global nobody reads never runs its ctor at all (the
+    // registrar pattern `Reg r;` whose whole point is the side effect),
+    // and cross-global init order becomes access order. Touching each
+    // slot here fixes both; the lazy path stays as-is and simply finds
+    // the cell already present. `thread_local` globals are deliberately
+    // skipped — their dynamic init is per-thread on first use.
+    void init_globals_eagerly() {
+        if (!module_) return;
+        for (const auto& g : module_->globals) {
+            if (!g || g->is_thread_local) continue;
+            global_slot(g.get());
+        }
+    }
+
     // Evaluate a standalone rvalue expression to completion (used for
     // global initializers). No activation/return — the trampoline ends
     // when the single expression's konts drain.
@@ -2720,6 +2737,17 @@ public:
         shared_->runtime_host = host;
     }
 
+    // Run dynamic initialisation for all namespace-scope globals before
+    // any guest thread starts (#483). It runs on an ALREADY-SPAWNED
+    // thread's Machine (the caller passes tid 0, i.e. main) rather than
+    // a throwaway one: global initialisers may write `thread_local`s,
+    // whose cells live on the Machine, so a throwaway host would drop
+    // them the moment it died (the #450 landmine).
+    void init_globals_on(int tid) {
+        if (tid < 0 || tid >= static_cast<int>(threads_.size())) return;
+        threads_[tid]->machine->init_globals_eagerly();
+    }
+
     int spawn(const Function& fn, const std::vector<Value>& args) {
         auto t = std::make_unique<Thread>();
         t->machine = std::make_unique<Machine>(
@@ -2820,7 +2848,11 @@ void CpsInterpBackend::compile_module(const Module& m) { module_ = &m; }
 Value CpsInterpBackend::evaluate(const Function& fn,
                                  const std::vector<Value>& args) {
     Scheduler sched(module_, symbols_, runtime_host_);
-    sched.spawn(fn, args);     // main thread = tid 0
+    const int main_tid = sched.spawn(fn, args);   // main thread = tid 0
+    // [basic.start.dynamic] (#483) — `spawn` only pushes main's entry
+    // activation, it does not run it, so this still happens before the
+    // first statement of main.
+    sched.init_globals_on(main_tid);
     sched.run();
     return sched.main_result();
 }

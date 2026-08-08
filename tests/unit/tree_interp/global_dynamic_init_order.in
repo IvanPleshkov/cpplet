@@ -1,0 +1,48 @@
+// [basic.start.dynamic] — namespace-scope globals are dynamically
+// initialised before main, in declaration order (#483). Global slots
+// used to be lazy-on-first-READ, so a global nobody reads never ran
+// its ctor at all (the registrar pattern below) and the relative
+// order of two globals' initialisers was access order, not
+// declaration order.
+
+int log_pos = 0;
+int trace[8];
+
+int note(int id) {
+    trace[log_pos] = id;
+    log_pos = log_pos + 1;
+    return id;
+}
+
+struct Tag {
+    int id;
+    Tag(int i) : id(i) { note(i); }
+};
+
+// Read by main (so it would have been initialised even when lazy),
+// but only AFTER the two registrars below — declaration order must
+// still put it first.
+Tag first(1);
+
+// Registrars: never named again anywhere in the program. Their whole
+// point is the ctor side effect.
+Tag second(2);
+Tag third(3);
+
+// A plain (non-class) global initialised by a call, also never read.
+int fourth = note(4);
+
+int main() {
+    // 1: every global's initialiser ran, none twice.
+    if (log_pos != 4) return 1;
+    // 2-5: they ran in declaration order.
+    if (trace[0] != 1) return 2;
+    if (trace[1] != 2) return 3;
+    if (trace[2] != 3) return 4;
+    if (trace[3] != 4) return 5;
+    // 6: reading a global after the eager pass sees the initialised
+    // value, not a re-run of the initialiser.
+    if (first.id != 1) return 6;
+    if (log_pos != 4) return 7;
+    return 0;
+}
