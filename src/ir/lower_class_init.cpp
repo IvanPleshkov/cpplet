@@ -77,24 +77,13 @@ static bool ctor_defaults_cover(const Function* m, std::size_t argc) {
         m->params.size() >= 1 ? m->params.size() - 1 : 0;
     if (argc == user_params) return true;
     if (argc > user_params) return false;
-    const Node* ab = m->ast_back;
-    if (!ab) return false;
-    if (ab->kind != NodeKind::CtorDef && ab->kind != NodeKind::CtorDecl) {
-        return false;
-    }
-    if (ab->children.size() < 2 || !ab->children[1]) return false;
-    const Node& pl = *ab->children[1];
-    if (pl.kind != NodeKind::ParamList) return false;
-    std::vector<const Node*> param_decls;
-    for (const auto& c : pl.children) {
-        if (c && c->kind == NodeKind::ParamDecl) param_decls.push_back(c.get());
-    }
-    if (param_decls.size() < user_params) return false;
-    for (std::size_t k = argc; k < user_params; ++k) {
-        const Node* pd = param_decls[k];
-        if (!pd || pd->children.size() < 3 || !pd->children[2]) return false;
-    }
-    return true;
+    // The unsupplied positions are exactly the trailing run
+    // [argc, user_params) — covered iff the defaulted suffix
+    // callable_select counts ([P9], second derivation) reaches
+    // back to argc. Delegating keeps this the engine's ONE
+    // trailing-defaults derivation in src/ir (#478).
+    return user_params - argc
+        <= callable_select::ctor_trailing_defaults(*m);
 }
 
 // A brace list initialising a class-typed member picks a real
