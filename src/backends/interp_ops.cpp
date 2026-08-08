@@ -78,6 +78,40 @@ static std::int64_t narrow_int(std::int64_t raw, const Type* t) {
     return narrow_bits(raw, bits, sgn);
 }
 
+// Width and signedness of the *common type* of two integer operands under the
+// usual arithmetic conversions ([expr.arith.conv]/1.5). Both operands promote
+// first, so anything narrower than `int` is already a signed 32-bit `int` by
+// the time we get here; only then does signedness matter. Conversion rank is
+// modelled by width, which is exact for the fundamental integer types the
+// interpreter sees.
+//
+// This is what decides whether a comparison or a division is signed — NOT
+// "either operand is unsigned" (#245). That old heuristic got two shapes
+// wrong: a promoted narrow unsigned operand (`unsigned char(0) > int(-1)` is
+// a *signed* compare, so true), and a lower-rank unsigned operand meeting a
+// wider signed one (`unsigned int(1) > (long long)-1` is signed, so true).
+static void common_int_shape(const Type* lt, const Type* rt,
+                             unsigned& bits, bool& sgn) {
+    unsigned lb = 0, rb = 0;
+    bool ls = true, rs = true;
+    promoted_int_shape(lt, lb, ls);
+    promoted_int_shape(rt, rb, rs);
+    if (ls == rs) {                    // same signedness: the higher rank wins
+        bits = lb > rb ? lb : rb;
+        sgn = ls;
+        return;
+    }
+    const unsigned ub = ls ? rb : lb;  // width of the unsigned operand
+    const unsigned sb = ls ? lb : rb;  // width of the signed operand
+    // Unsigned rank >= signed rank -> the unsigned type wins. Otherwise the
+    // signed type is strictly wider and represents every value of the
+    // unsigned one, so it wins. (The standard's third case — the unsigned
+    // counterpart of the signed type — needs a same-width-but-higher-rank
+    // pair, which cannot arise once rank is modelled by width.)
+    bits = ub >= sb ? ub : sb;
+    sgn = ub < sb;
+}
+
 Value apply_bin_op(BinOp op, const Value& l, const Value& r,
                    TypePtr result_type, const FailFn& fail) {
     // Function-pointer equality (`fp == nullptr` / `fp == gp`).
@@ -165,32 +199,38 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
     // Integer path (signed/unsigned aware).
     const std::int64_t li = to_int(l);
     const std::int64_t ri = to_int(r);
-    const auto is_unsigned = [](const Value& v) {
-        return v.type && v.type->kind == TypeKind::Int && !v.type->int_.sgn;
-    };
-    const bool unsigned_cmp = is_unsigned(l) || is_unsigned(r);
-    const std::uint64_t lu = static_cast<std::uint64_t>(li);
-    const std::uint64_t ru = static_cast<std::uint64_t>(ri);
+    // Usual arithmetic conversions: convert BOTH operands to their common
+    // type, then let that type decide signed vs. unsigned (#245).
+    unsigned cbits = 0;
+    bool csgn = true;
+    common_int_shape(l.type, r.type, cbits, csgn);
+    const std::int64_t lc = narrow_bits(li, cbits, csgn);
+    const std::int64_t rc = narrow_bits(ri, cbits, csgn);
+    const bool unsigned_cmp = !csgn;
+    const std::uint64_t lu = static_cast<std::uint64_t>(lc);
+    const std::uint64_t ru = static_cast<std::uint64_t>(rc);
     switch (op) {
         case BinOp::Add: out.payload = narrow_int(li + ri, result_type); return out;
         case BinOp::Sub: out.payload = narrow_int(li - ri, result_type); return out;
         case BinOp::Mul: out.payload = narrow_int(li * ri, result_type); return out;
         case BinOp::Div:
-            if (ri == 0) { fail("division by zero"); return out; }
+            if (rc == 0) { fail("division by zero"); return out; }
             out.payload = narrow_int(unsigned_cmp
-                ? static_cast<std::int64_t>(lu / ru) : (li / ri), result_type);
+                ? static_cast<std::int64_t>(lu / ru) : (lc / rc), result_type);
             return out;
         case BinOp::Mod:
-            if (ri == 0) { fail("modulo by zero"); return out; }
+            if (rc == 0) { fail("modulo by zero"); return out; }
             out.payload = narrow_int(unsigned_cmp
-                ? static_cast<std::int64_t>(lu % ru) : (li % ri), result_type);
+                ? static_cast<std::int64_t>(lu % ru) : (lc % rc), result_type);
             return out;
-        case BinOp::Lt: out.payload = unsigned_cmp ? (lu <  ru) : (li <  ri); return out;
-        case BinOp::Le: out.payload = unsigned_cmp ? (lu <= ru) : (li <= ri); return out;
-        case BinOp::Gt: out.payload = unsigned_cmp ? (lu >  ru) : (li >  ri); return out;
-        case BinOp::Ge: out.payload = unsigned_cmp ? (lu >= ru) : (li >= ri); return out;
-        case BinOp::Eq: out.payload = (li == ri); return out;
-        case BinOp::Ne: out.payload = (li != ri); return out;
+        case BinOp::Lt: out.payload = unsigned_cmp ? (lu <  ru) : (lc <  rc); return out;
+        case BinOp::Le: out.payload = unsigned_cmp ? (lu <= ru) : (lc <= rc); return out;
+        case BinOp::Gt: out.payload = unsigned_cmp ? (lu >  ru) : (lc >  rc); return out;
+        case BinOp::Ge: out.payload = unsigned_cmp ? (lu >= ru) : (lc >= rc); return out;
+        // Equality obeys the same conversions: `int(-1) == 4294967295u` is
+        // true, because -1 converts to the unsigned common type.
+        case BinOp::Eq: out.payload = (lc == rc); return out;
+        case BinOp::Ne: out.payload = (lc != rc); return out;
         case BinOp::BitAnd: out.payload = narrow_int(li & ri, result_type); return out;
         case BinOp::BitOr:  out.payload = narrow_int(li | ri, result_type); return out;
         case BinOp::BitXor: out.payload = narrow_int(li ^ ri, result_type); return out;

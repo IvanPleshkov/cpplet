@@ -1,0 +1,85 @@
+// #245 — comparison and division picked signed vs. unsigned with the
+// heuristic `is_unsigned(l) || is_unsigned(r)`, keyed on each operand's
+// raw declared type. That skips the integer promotions and the usual
+// arithmetic conversions ([conv.prom], [expr.arith.conv]), so it got two
+// shapes wrong: a narrow unsigned operand (which promotes to signed
+// `int`), and a low-rank unsigned operand meeting a wider signed one.
+// The operands are now converted to their common type first, and that
+// type decides the signedness.
+//
+// Cross-checked against g++ -std=c++20 (exit 0).
+
+int main() {
+    // 1-2: the issue's own two repros.
+    unsigned char a = 0;
+    int b = -1;
+    if (!(a > b)) return 1;             // promotes to int: 0 > -1 is true
+    unsigned int c = 1u;
+    long long d = -1;
+    if (!(c > d)) return 2;             // common type long long: signed
+
+    // 3: unsigned short promotes to int too.
+    unsigned short e = 0;
+    if (!(e > b)) return 3;
+
+    // 4: same rank, mixed signedness -> the unsigned type still wins, so
+    //    -1 converts to a huge value and the comparison flips.
+    unsigned int f = 1u;
+    int g = -1;
+    if (f > g) return 4;
+    if (!(f < g)) return 5;
+
+    // 6: unsigned long long beats long long at equal rank.
+    unsigned long long h = 1ull;
+    long long i = -1;
+    if (h > i) return 6;
+
+    // 7-8: equality obeys the same conversions.
+    int j = -1;
+    unsigned int k = 4294967295u;
+    if (!(j == k)) return 7;
+    if (j != k) return 8;
+
+    // 9: a narrow unsigned operand compares signed, so it is NOT equal to
+    //    the wrapped value the old heuristic would have produced.
+    unsigned char l = 255;
+    int m = -1;
+    if (l == m) return 9;
+    if (!(l > m)) return 10;
+
+    // 11: division after promotion is signed.
+    unsigned short n = 3;
+    int o = -2;
+    if (n / o != -1) return 11;
+
+    // 12: division where the common type really is unsigned.
+    unsigned int p = 6u;
+    int q = 4;
+    if (p / q != 1u) return 12;
+
+    // 13: a low-rank unsigned numerator against a wider signed divisor
+    //     divides signed.
+    unsigned int r = 6u;
+    long long s = -2;
+    if (r / s != -3) return 13;
+
+    // 14: modulo follows division.
+    unsigned short t = 7;
+    int u = -3;
+    if (t % u != 1) return 14;
+
+    // 15-16: plain signed and plain unsigned pairs are unchanged.
+    int v = -7;
+    int w = 2;
+    if (v / w != -3) return 15;
+    unsigned int x = 7u;
+    unsigned int y = 2u;
+    if (x / y != 3u) return 16;
+
+    // 17: char and bool promote to int as well.
+    bool z = true;
+    int aa = -1;
+    if (!(z > aa)) return 17;
+
+    return 0;
+}
