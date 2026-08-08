@@ -1,0 +1,45 @@
+// #353 — [temp.deduct.call]/2: a reference parameter suppresses the
+// string literal's array-to-pointer decay, so `"hello"` deduces
+// `const char (&)[6]` against a `const T (&)[N]` parameter — the
+// shape `std::size` / `std::begin` / `std::end` are spelled with.
+//
+// Before the fix `infer_type` reported the decayed `const char*` at
+// every deduction and ranking site, so:
+//   * the array-ref candidate was dropped and the call lowered to a
+//     Placeholder (hard failure, checks 1-3 below), and
+//   * once ONE instance existed, the decayed pointer ranked
+//     compatible against every extent, so a second literal of a
+//     different length reused it (checks 4-6).
+//
+// Assert-chain: the exit code names the failing check.
+
+template <class T> struct ElemTag { static int v() { return 0; } };
+template <> struct ElemTag<char> { static int v() { return 1; } };
+template <> struct ElemTag<wchar_t> { static int v() { return 2; } };
+
+template <class T, unsigned long N>
+unsigned long lit_size(const T (&)[N]) { return N; }
+
+template <class T, unsigned long N>
+int lit_elem(const T (&)[N]) { return ElemTag<T>::v(); }
+
+int main() {
+    // 1-2: extent = code units + terminator, empty literal included.
+    if (lit_size("hello") != 6) return 1;
+    if (lit_size("") != 1) return 2;
+    // 3: element type deduces as the literal's char type, not a
+    //    pointer.
+    if (lit_elem("hi") != 1) return 3;
+    // 4-5: the encoding prefix picks the element type and the
+    //      code-unit width (`L"ab"` is 2 wide units + terminator).
+    if (lit_size(L"ab") != 3) return 4;
+    if (lit_elem(L"ab") != 2) return 5;
+    // 6: a named array still deduces the same way, and gets its own
+    //    instance rather than reusing one of the literals'.
+    const char arr[4] = "abc";
+    if (lit_size(arr) != 4) return 6;
+    // 7: two literal call sites of different lengths each get their
+    //    own instance.
+    if (lit_size("abcd") - lit_size("ab") != 2) return 7;
+    return 0;
+}

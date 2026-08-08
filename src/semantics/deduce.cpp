@@ -2766,6 +2766,61 @@ bool deduce_pattern(const Node& pattern,
 
 }  // namespace
 
+// Declared in deduce.h, which carries the rule and the scope note.
+NodePtr undecayed_string_literal_arg(const Node& arg,
+                                      const Node& param_type) {
+    if (arg.kind != NodeKind::StringLit) return nullptr;
+    // `T (&)[N]` — written (`const T (&)[N]`, cv on the element) or
+    // substituted (`const char (&)[6]`). Anything else keeps the
+    // decayed pointer; see the header for why a bare `const T&` is
+    // deliberately excluded.
+    if (param_type.kind != NodeKind::ReferenceType
+        || param_type.children.empty()) {
+        return nullptr;
+    }
+    const Node* inner = param_type.children[0].get();
+    while (inner && inner->kind == NodeKind::QualifiedType
+           && !inner->children.empty()) {
+        inner = inner->children[0].get();
+    }
+    if (!inner || inner->kind != NodeKind::ArrayType) return nullptr;
+
+    // The encoding prefix is stashed on `keyword_id`; `text` holds the
+    // lex-decoded bytes (escapes resolved, adjacent literals
+    // concatenated), so the element count is bytes / code-unit width.
+    // Same mapping as the IR's StringConst case (lower_expr.cpp).
+    KeywordId elem_kw = arg.keyword_id;
+    std::size_t unit_bytes = 1;
+    switch (elem_kw) {
+        case KeywordId::WCharT:
+        case KeywordId::Char32T: unit_bytes = 4; break;
+        case KeywordId::Char16T: unit_bytes = 2; break;
+        case KeywordId::Char8T:  unit_bytes = 1; break;
+        default: elem_kw = KeywordId::Char; unit_bytes = 1; break;
+    }
+    auto cv = std::make_unique<Node>();
+    cv->kind = NodeKind::QualifiedType;
+    cv->keyword_id = KeywordId::Const;
+    cv->start_loc = arg.start_loc;
+    cv->end_loc = arg.end_loc;
+    cv->children.push_back(make_builtin(elem_kw, arg));
+
+    auto size = std::make_unique<Node>();
+    size->kind = NodeKind::IntegerLit;
+    size->start_loc = arg.start_loc;
+    size->end_loc = arg.end_loc;
+    size->int_value =
+        static_cast<std::int64_t>(arg.text.size() / unit_bytes) + 1;
+
+    auto arr = std::make_unique<Node>();
+    arr->kind = NodeKind::ArrayType;
+    arr->start_loc = arg.start_loc;
+    arr->end_loc = arg.end_loc;
+    arr->children.push_back(std::move(cv));
+    arr->children.push_back(std::move(size));
+    return arr;
+}
+
 // [temp.deduct.call]/2 argument-type adjustment, applied ONCE at the
 // top level of each function parameter / argument pair before
 // structural deduction. When the parameter P is NOT a reference type:
@@ -2777,11 +2832,22 @@ bool deduce_pattern(const Node& pattern,
 // sizeof(T)). The adjustment is top-level only — nested template
 // arguments such as `reference_wrapper<const int>` keep their cv, so
 // `cref(reference_wrapper<const int>)` still deduces `T = const int`.
-// Reference parameters are returned unchanged; their deduce_pattern
-// branch performs the reference-collapsing / cv handling.
-static NodePtr adjust_arg_for_param(NodePtr inferred,
-                                    bool param_is_reference) {
-    if (param_is_reference || !inferred) return inferred;
+//
+// Reference parameters are returned unchanged apart from the
+// string-literal un-decay (`undecayed_string_literal_arg`, documented
+// in deduce.h); their deduce_pattern branch performs the
+// reference-collapsing / cv handling.
+static NodePtr adjust_arg_for_param(const Node& arg,
+                                    NodePtr inferred,
+                                    const Node* param_type) {
+    if (param_type && param_type->kind == NodeKind::ReferenceType) {
+        if (NodePtr undecayed =
+                undecayed_string_literal_arg(arg, *param_type)) {
+            return undecayed;
+        }
+        return inferred;
+    }
+    if (!inferred) return inferred;
     if (inferred->kind == NodeKind::ReferenceType
         && !inferred->children.empty() && inferred->children[0]) {
         inferred = deep_copy(*inferred->children[0]);
@@ -2949,8 +3015,7 @@ bool deduce_template_args(const Node& template_decl,
         NodePtr inferred = infer_type(*call_args.children[i], st, scope);
         if (!inferred) return false;
         inferred = adjust_arg_for_param(
-            std::move(inferred),
-            param_type.kind == NodeKind::ReferenceType);
+            *call_args.children[i], std::move(inferred), &param_type);
         const bool arg_is_lvalue =
             is_lvalue_arg(*call_args.children[i]);
         if (!deduce_pattern(param_type, *inferred, type_param_names,
@@ -2976,8 +3041,8 @@ bool deduce_template_args(const Node& template_decl,
                 infer_type(*call_args.children[tail_arg_base + k], st, scope);
             if (!inferred) return false;
             inferred = adjust_arg_for_param(
-                std::move(inferred),
-                param_type.kind == NodeKind::ReferenceType);
+                *call_args.children[tail_arg_base + k], std::move(inferred),
+                &param_type);
             if (!deduce_pattern(param_type, *inferred, type_param_names,
                                  out_mapping, owned_storage,
                                  /*arg_is_lvalue=*/false,
@@ -3035,7 +3100,15 @@ bool deduce_template_args(const Node& template_decl,
         for (std::size_t i = head_count; i < pack_end; ++i) {
             NodePtr inferred = infer_type(*call_args.children[i], st, scope);
             if (!inferred) return false;
-            inferred = adjust_arg_for_param(std::move(inferred), pack_via_ref);
+            // `pd.children[0]` is the pack's written parameter type —
+            // `Args...` / `Args&&...` / `const Args&...`. Its referent
+            // is always the pack's template NameRef, never an array
+            // pattern, so the string-literal un-decay never fires here;
+            // the reference forms keep the arg type as-is and the bare
+            // form takes the by-value adjustment, exactly as before.
+            inferred = adjust_arg_for_param(*call_args.children[i],
+                                            std::move(inferred),
+                                            pd.children[0].get());
             owned_storage.push_back(std::move(inferred));
             pack_list.push_back(owned_storage.back().get());
         }

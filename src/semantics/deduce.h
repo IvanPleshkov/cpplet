@@ -28,6 +28,25 @@ NodePtr infer_type(const Node& expr,
 // don't match the inferred arg types.
 bool types_equal(const Node& a, const Node& b);
 
+// [temp.deduct.call]/2 — array-to-pointer decay is suppressed when the
+// parameter is a reference type, so a string-literal argument has type
+// `const charT[N]` (N = code units + terminator), not the
+// `const charT*` that `infer_type` always reports (the decayed pointer
+// is the right answer everywhere else). Returns the un-decayed array
+// type when `arg` is a string literal AND `param_type` is an
+// array-reference pattern (`T (&)[N]`, cv on the element allowed, in
+// either its written or substituted form); nullptr otherwise, meaning
+// the caller keeps `infer_type`'s answer.
+//
+// Scope note: a bare `const T&` parameter deduces `T = charT[N]` under
+// the same rule, but substituting an array into a bare T yields the
+// `const (charT[N]) &` spelling, and cv-on-array is not yet normalised
+// to `const charT (&)[N]` downstream — such calls then lower to a
+// Placeholder. Widening this to every reference parameter is gated on
+// that normalisation, not on the deduction rule. #353.
+NodePtr undecayed_string_literal_arg(const Node& arg,
+                                      const Node& param_type);
+
 // Try to deduce a SubstitutionMap for `template_decl` from the
 // argument list of a CallExpr. `call_args` is the `ArgList` child of
 // the CallExpr. `owned_storage` keeps the synthesised type subtrees

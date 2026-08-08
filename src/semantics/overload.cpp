@@ -2059,10 +2059,23 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         }
         const bool param_is_rvalue_ref =
             p.punct_id == PunctuatorId::LogicalAnd;
+        // [basic.type.qualifier]/2 — cv on an array applies to the
+        // ELEMENT type, so `const char (&)[N]` carries its const under
+        // the ArrayType rather than on top. Without looking through
+        // the array the binding read as a plain `T&` and every
+        // non-lvalue-classified argument (a string literal, a
+        // materialised temporary array) took the invalid-bind penalty
+        // below. #353.
+        const Node* const_probe = &pointee;
+        if (const_probe->kind == NodeKind::ArrayType
+            && !const_probe->children.empty()
+            && const_probe->children[0]) {
+            const_probe = const_probe->children[0].get();
+        }
         const bool param_const_lvalue_ref =
             !param_is_rvalue_ref
-            && pointee.kind == NodeKind::QualifiedType
-            && pointee.keyword_id == KeywordId::Const;
+            && const_probe->kind == NodeKind::QualifiedType
+            && const_probe->keyword_id == KeywordId::Const;
         int penalty = 0;
         if (param_is_rvalue_ref && arg_is_lvalue) {
             // `T&&` doesn't bind to lvalue args ([dcl.init.ref]/5).
@@ -2093,6 +2106,29 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         // rejecting here broke the ranges transform-closure
         // `operator()<R>(R&&)` path.
         if (inner == kRankIncompat) {
+            // An array referent of KNOWN extent can never bind an
+            // array of a different known extent — `const char (&)[6]`
+            // does not accept a `const char[4]` lvalue. Reject
+            // outright: `inner + penalty` would otherwise turn the
+            // -1 sentinel into a small, viable-looking rank, and an
+            // already-materialised `f<char, 6>` instance would swallow
+            // every later `f("abc")` call site so the correct
+            // `f<char, 4>` instance was never requested. Both extents
+            // must be concrete IntegerLits — a still-dependent
+            // `T (&)[N]` pattern keeps the penalty-not-reject
+            // behaviour below. #353.
+            auto literal_extent = [](const Node& t) -> const Node* {
+                if (t.kind != NodeKind::ArrayType || t.children.size() < 2) {
+                    return nullptr;
+                }
+                const Node* sz = t.children[1].get();
+                return (sz && sz->kind == NodeKind::IntegerLit) ? sz : nullptr;
+            };
+            const Node* a_ext = literal_extent(a);
+            const Node* p_ext = literal_extent(pointee);
+            if (a_ext && p_ext && a_ext->int_value != p_ext->int_value) {
+                return kRankIncompat;
+            }
             auto strip_cvq = [](const Node* x) {
                 while (x && x->kind == NodeKind::QualifiedType
                        && !x->children.empty()) {
@@ -2215,6 +2251,16 @@ int rank_args_vec(const Declaration& cand,
         }
         const Node* param_type = param_type_at(cand, static_cast<int>(i));
         if (!param_type) return kRankIncompat;
+        // [temp.deduct.call]/2 — an array-reference parameter
+        // suppresses the string literal's array-to-pointer decay. This
+        // also keeps an already-materialised `f<char, 6>` instance
+        // from swallowing a `f("abc")` call: ranked as `const char*`
+        // the decayed arg looks compatible with EVERY extent, so the
+        // first instance would win every later call site. #353.
+        if (NodePtr undecayed =
+                undecayed_string_literal_arg(*args[i], *param_type)) {
+            inferred = std::move(undecayed);
+        }
         const bool lv = is_lvalue_arg(*args[i]);
         int r = conversion_rank(*inferred, *param_type, st, scope, param_scope,
                                   /*allow_udc=*/true, lv);
@@ -2470,6 +2516,17 @@ int rank_template_candidate(const Declaration& cand,
         if (!sub.ok || !sub.tree) return kRankIncompat;
 
         NodePtr inferred = infer_type(*args[arg_i], st, scope);
+        // [temp.deduct.call]/2 — an array-reference parameter
+        // suppresses the string literal's array-to-pointer decay.
+        // Deduction already binds `N` from the literal's length; rank
+        // against the same un-decayed `const char[N]` or the
+        // substituted `const char (&)[N]` param looks incompatible and
+        // the candidate is dropped, leaving the call with no instance
+        // at all. #353.
+        if (NodePtr undecayed =
+                undecayed_string_literal_arg(*args[arg_i], *sub.tree)) {
+            inferred = std::move(undecayed);
+        }
         int r = 0;
         if (inferred) {
             const bool lv = is_lvalue_arg(*args[arg_i]);
