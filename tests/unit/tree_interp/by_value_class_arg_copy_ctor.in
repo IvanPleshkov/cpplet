@@ -1,0 +1,69 @@
+// #469 — a by-value class parameter must be copy-constructed from the
+// argument, not bound to a raw copy of the caller's object: mutating
+// the parameter inside the callee must not be visible to the caller.
+
+int copies = 0;
+int moves = 0;
+
+struct S {
+    int* p;
+    S() { p = new int(7); }
+    S(const S& o) { p = new int(*o.p); ++copies; }
+};
+
+struct P {
+    S s;
+    P() : s() {}
+    P(const P& o) : s(o.s) {}
+};
+
+int poke(P q) { *q.s.p = 99; return *q.s.p; }
+
+struct Q { int v; };
+int bump(Q q) { q.v = 5; return q.v; }
+
+struct M {
+    int v;
+    M(int x) : v(x) {}
+    M(const M& o) : v(o.v) { ++copies; }
+    M(M&& o) : v(o.v) { ++moves; }
+};
+int take(M m) { return m.v; }
+
+template<class T> int gen(T t) { return t.v; }
+
+int main() {
+    P a;
+    // 1) the callee sees its own copy
+    if (poke(a) != 99) return 1;
+    // 2) the caller's object is untouched
+    if (*a.s.p != 7) return 2;
+    // 3) exactly one copy ctor ran (P's implicit copy ctor -> S's)
+    if (copies != 1) return 3;
+    // 4) a second call copies again from the still-pristine original
+    if (poke(a) != 99) return 4;
+    if (*a.s.p != 7) return 5;
+    if (copies != 2) return 6;
+    // 5) an implicitly-copyable aggregate behaves the same way
+    Q z; z.v = 1;
+    if (bump(z) != 5) return 7;
+    if (z.v != 1) return 8;
+    // 6) an lvalue argument picks the COPY ctor, not the move ctor
+    copies = 0;
+    M m(5);
+    if (take(m) != 5) return 9;
+    if (copies != 1) return 10;
+    if (moves != 0) return 11;
+    // 7) an xvalue argument picks the move ctor
+    if (take(static_cast<M&&>(m)) != 5) return 12;
+    if (moves != 1) return 13;
+    if (copies != 1) return 14;
+    // 8) a prvalue argument is not copied at all
+    if (take(M(6)) != 6) return 15;
+    if (copies != 1) return 16;
+    if (moves != 1) return 17;
+    // 9) the same holds through a deduced template parameter
+    if (gen(m) != 5) return 18;
+    if (copies != 2) return 19;
+    return 0;
+}

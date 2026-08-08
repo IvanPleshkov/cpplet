@@ -2411,6 +2411,106 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     return placeholder(n, "call callee shape not yet lowered");
 }
 
+// #469 — `f(P q)` called with a `P` lvalue used to bind the callee's
+// parameter to a raw `Value` copy of the caller's object: every
+// heap-owned member was shared, so `*q.s.p = 99` inside the callee
+// was visible through the caller's `a`. Materialise a temp, run the
+// copy/move ctor into it (user-written or the memberwise one #466
+// synthesizes), and pass the temp.
+//
+// Deliberately narrow:
+//   - only when the argument is an lvalue of exactly the parameter's
+//     class. A prvalue argument (`f(P{1,2})`, `f(make_p())`) already
+//     initialises the parameter directly — copying it would be an
+//     extra copy C++17 forbids — and a different-class argument is a
+//     converting-ctor / user-conversion case the paths above own.
+//   - only when a concrete copy ctor with a BODY is picked; a
+//     declared-only ctor would trip "function has no body" in the
+//     interp, so those keep the old raw-copy behaviour.
+// The temp joins the enclosing block's locals, so it is destroyed
+// exactly once, by the caller — by-value params are not destroyed in
+// the callee today.
+bool Lowerer::copy_construct_by_value_arg(IrNodePtr& arg, TypePtr param_t,
+                                          const Node& src) {
+    if (!arg || !arg->type || !param_t || !current_fn_) return false;
+    if (param_t->kind != TypeKind::Struct || !param_t->class_def) return false;
+    if (arg->type->kind != TypeKind::Struct
+        || arg->type->class_def != param_t->class_def) return false;
+    switch (arg->kind) {
+        case IrKind::VarRef:
+        case IrKind::GlobalRef:
+        case IrKind::FieldAccess:
+        case IrKind::Subscript:
+            break;
+        case IrKind::UnaryOp:
+            if (arg->un_op != UnOp::Deref) return false;
+            break;
+        default:
+            return false;
+    }
+    Class* cls = param_t->class_def;
+    // `pick_constructor`'s value-category convention: a bare Struct
+    // arg type reads as an lvalue (→ `C(const C&)`), a Reference one
+    // as an xvalue (→ `C(C&&)`). `ctor_pick_arg_type` applies that
+    // mapping from the argument AST, so `f(a)` copies while
+    // `f(static_cast<C&&>(a))` moves.
+    std::vector<TypePtr> probe_args{
+        ctor_pick_arg_type(src, module_->types.reference_to(param_t))};
+    Function* ctor = pick_constructor(cls, probe_args);
+    if (!ctor || !ctor->ast_back || !ctor->body) return false;
+
+    auto var = std::make_unique<Variable>();
+    std::string nm = "__tmp_";
+    nm.append(std::to_string(temp_counter_++));
+    var->name = st_.intern(nm);
+    var->type = param_t;
+    var->start_loc = src.start_loc;
+    var->ast_back = &src;
+    Variable* tmp = var.get();
+    current_fn_->locals.push_back(std::move(var));
+
+    auto block = make_node(IrKind::ExprBlock, src);
+    block->type = param_t;
+    auto vd = make_node(IrKind::VarDecl, src);
+    vd->var_ref = tmp;
+    block->children.push_back(std::move(vd));
+
+    auto tmp_ref = make_node(IrKind::VarRef, src);
+    tmp_ref->var_ref = tmp;
+    tmp_ref->type = param_t;
+    auto this_addr = make_node(IrKind::UnaryOp, src);
+    this_addr->un_op = UnOp::AddrOf;
+    this_addr->type = module_->types.pointer_to(param_t);
+    this_addr->children.push_back(std::move(tmp_ref));
+    auto call = make_node(IrKind::Call, src);
+    call->callee = ctor;
+    call->type = ctor->return_type;
+    call->children.push_back(std::move(this_addr));
+    TypePtr ctor_param_t = ctor->params.size() > 1 && ctor->params[1]
+                               ? ctor->params[1]->type
+                               : TypePtr{};
+    if (ctor_param_t && ctor_param_t->kind == TypeKind::Reference) {
+        call->children.push_back(
+            bind_ref(std::move(arg), ctor_param_t, src));
+    } else {
+        call->children.push_back(to_rvalue(std::move(arg)));
+    }
+    auto stmt = make_node(IrKind::ExprStmt, src);
+    stmt->children.push_back(std::move(call));
+    block->children.push_back(std::move(stmt));
+
+    // Only now is the temp really constructed — register it for
+    // scope-exit destruction after the ctor call is committed.
+    if (!block_locals_.empty()) block_locals_.back().push_back(tmp);
+
+    auto result = make_node(IrKind::VarRef, src);
+    result->var_ref = tmp;
+    result->type = param_t;
+    block->children.push_back(std::move(result));
+    arg = std::move(block);
+    return true;
+}
+
 void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                       IrNodePtr /*this_arg*/) {
     if (call_ast.children.size() < 2) return;
@@ -2684,6 +2784,8 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                 && lowered->children[0]) {
                 lowered = std::move(lowered->children[0]);
             }
+            // #469 — class-typed by-value parameter: copy-construct.
+            copy_construct_by_value_arg(lowered, pt, *a);
             call_out.children.push_back(to_rvalue(std::move(lowered)));
         }
         ++i;

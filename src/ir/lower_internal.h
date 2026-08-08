@@ -1061,6 +1061,16 @@ private:
 
     void lower_call_args(const Node& call_ast, IrNode& call_out, IrNodePtr this_arg);
 
+    // #469 — by-value class parameter: copy-construct a temp from the
+    // argument lvalue and pass that, instead of handing the callee a
+    // raw `Value` copy of the caller's object (which aliases every
+    // heap-owned member, so a mutation inside the callee leaks back).
+    // Returns true when it rewrote `arg` into an `ExprBlock` yielding
+    // the freshly copy-constructed temp; false leaves `arg` untouched
+    // and the caller keeps the existing `to_rvalue` behaviour.
+    bool copy_construct_by_value_arg(IrNodePtr& arg, TypePtr param_t,
+                                     const Node& src);
+
     // =========================================================================
     // Helpers
     // =========================================================================
