@@ -6,7 +6,6 @@
 #include "semantics/scope.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
-#include "semantics/value_category.h"
 
 #include <algorithm>
 #include <functional>
@@ -14,12 +13,33 @@
 
 namespace {
 
-// Value category of a call argument, for [temp.deduct.call]/3's
-// forwarding-reference rule. Shared with `overload.cpp` via
-// `value_category.h` — this used to be a private copy that answered
-// "prvalue" for call results and casts, so `f(g())` with `int& g()`
-// deduced `T = int` instead of `T = int&` (#347).
-bool is_lvalue_arg(const Node& e) { return is_lvalue_expr_shape(e); }
+// Local copy of `resolve_auto.cpp`'s `is_lvalue_expr` — kept here to
+// avoid exporting an internal helper for one caller. Mirrors the
+// classification used by `decltype(auto)` value-category preservation:
+// any obviously-named source (NameRef, member-access, subscript,
+// `*p`, prefix `++`/`--`, parens around an lvalue) is an lvalue;
+// everything else (literals, BinaryOp, function-call results in
+// fold context, etc.) is a prvalue. Used to feed forwarding-ref
+// deduction the right value category for [temp.deduct.call]/3.
+bool is_lvalue_arg(const Node& e) {
+    switch (e.kind) {
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::SubscriptExpr:
+        case NodeKind::ThisExpr:
+        case NodeKind::MemberAccess:
+            return true;
+        case NodeKind::UnaryOp:
+            if (e.punct_id == PunctuatorId::Star) return true;
+            if (e.punct_id == PunctuatorId::PlusPlus
+                || e.punct_id == PunctuatorId::MinusMinus) return true;
+            return false;
+        case NodeKind::ParenExpr:
+            return !e.children.empty() && is_lvalue_arg(*e.children[0]);
+        default:
+            return false;
+    }
+}
 
 NodePtr make_builtin(KeywordId kw, const Node& loc_src) {
     auto n = std::make_unique<Node>();
