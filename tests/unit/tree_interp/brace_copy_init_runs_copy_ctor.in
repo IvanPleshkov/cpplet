@@ -1,0 +1,37 @@
+// #469 — `S b{a}` (single-element brace init from a same-class
+// operand) is copy-initialisation: the copy ctor must run, exactly
+// as it does for `S b = a;` and `S b(a)`. It used to lower to a raw
+// bitwise Value copy, so a counting copy ctor never fired and the
+// heap-owning member ended up shared with the source.
+int copies = 0;
+
+struct S {
+    int* p;
+    S(int x) { p = new int(x); }
+    S(const S& o) { p = new int(*o.p); copies = copies + 1; }
+};
+
+int main() {
+    S a(3);
+
+    // 1 — brace copy-init runs the copy ctor exactly once.
+    S b{a};
+    if (copies != 1) return 1;
+    // 2 — and it copied the value.
+    if (*b.p != 3) return 2;
+    // 3 — the copy owns its own buffer: writing through it must not
+    //     be visible through the source.
+    *b.p = 42;
+    if (*a.p != 3) return 3;
+
+    // 4 — parity with the two other spellings of the same init.
+    S c = a;
+    if (copies != 2) return 4;
+    if (*c.p != 3) return 5;
+
+    S d(a);
+    if (copies != 3) return 6;
+    if (*d.p != 3) return 7;
+
+    return 0;
+}

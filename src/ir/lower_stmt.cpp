@@ -1254,9 +1254,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         // guard we'd try to assign the Pair element to field 0
         // (an int) and silently produce wrong IR. Probe the
         // element by lowering it: its type is the most reliable
-        // signal we have. If it matches the variable's class, fall
-        // through to the generic init path so the value flows
-        // through `to_rvalue` and copy-constructs `p`.
+        // signal we have. If it matches the variable's class, this
+        // is copy-init from a same-class operand.
         bool copy_init_single = false;
         const Node& il = *n.children[2];
         if (il.children.size() == 1 && il.children[0]) {
@@ -1265,6 +1264,32 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 && probe->type->kind == TypeKind::Struct
                 && probe->type->class_def == v_ptr->type->class_def) {
                 copy_init_single = true;
+            }
+        }
+        if (copy_init_single) {
+            // #469 — `S b{a}` is direct-init from a same-class
+            // operand, i.e. the copy/move ctor must run. Falling
+            // through to the generic init path lowers it as a raw
+            // `to_rvalue` of the source: a bitwise Value copy that
+            // skips the ctor entirely, so heap-owning members end
+            // up shared (and a counting copy ctor never fires),
+            // while the equivalent `S b = a;` / `S b(a)` spellings
+            // both go through the picker. Route this shape through
+            // the same `build_class_ctor_call_block` they use; the
+            // gate mirrors the CB-126 NameRef copy-init path below
+            // (a callable same-class ctor must exist), so classes
+            // without one keep the bitwise fallback.
+            std::vector<TypePtr> probe_args{
+                module_->types.reference_to(v_ptr->type)};
+            Function* ctor =
+                pick_constructor(v_ptr->type->class_def, probe_args);
+            if (ctor && ctor->ast_back) {
+                if (auto block = build_class_ctor_call_block(n, v_ptr, il)) {
+                    if (!block_locals_.empty()) {
+                        block_locals_.back().push_back(v_ptr);
+                    }
+                    return block;
+                }
             }
         }
         if (!copy_init_single) {
