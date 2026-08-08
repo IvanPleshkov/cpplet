@@ -1,6 +1,7 @@
 #include "semantics/parser_rescue.h"
 
 #include "parser/ast.h"
+#include "parser/rule_helpers.h"
 
 namespace semantics {
 
@@ -215,7 +216,67 @@ bool try_fold_var_decl(std::vector<NodePtr>& children, std::size_t i) {
     return false;
 }
 
+// ---- `new T{a, b}` — brace-init payload normalisation (#118) ----
+//
+// `new-expr` accepts the trailing brace group as its init slot, but
+// by the time it fires the group is still a raw `Block`: `init-list`
+// only reclassifies a Block whose LEFT sibling marks an init context
+// (`=`, `return`, `,`, `(` …), and a new-type is none of those. The
+// two rules also race — `new-expr` consumes the Block into a NewExpr
+// child, where `init-list` (which only fires inside sequence-shaped
+// parents) can never reach it again.
+//
+// The Block that survives still carries the separating `,`
+// TokenPuncts, a shape no downstream consumer models, so every
+// `new T{a, b}` reached the lowerer as an unrecognised init and was
+// dropped: the slot came back default-constructed with the
+// initialisers silently lost. Reclassify it here, exactly as
+// `init-list` would have: commas removed, nested brace groups
+// converted too (aggregate elements).
+//
+// One-sided like the rest of this pass — a Block holding anything
+// that isn't an expression or a nested brace group is left alone.
+bool is_init_shaped_block(const Node& b) {
+    for (const auto& c : b.children) {
+        if (!c) return false;
+        if (c->kind == NodeKind::TokenPunct
+            && c->punct_id == PunctuatorId::Comma) continue;
+        if (!rules::is_expr_kind(c->kind) && c->kind != NodeKind::Block) {
+            return false;
+        }
+    }
+    return true;
+}
+
+NodePtr brace_block_to_init_list(NodePtr b) {
+    if (!b || b->kind != NodeKind::Block || !is_init_shaped_block(*b)) {
+        return b;
+    }
+    auto il = make_node(NodeKind::InitList, *b);
+    for (auto& c : b->children) {
+        if (c->kind == NodeKind::TokenPunct
+            && c->punct_id == PunctuatorId::Comma) continue;
+        il->children.push_back(brace_block_to_init_list(std::move(c)));
+    }
+    return il;
+}
+
+// The init slot of a NewExpr is its LAST child — `[Type, init]` for
+// the ordinary form, `[place, Type, init]` for placement-new. A
+// 2-child placement NewExpr with no init ends on the type, which is
+// never a Block, so "last child is a Block" identifies the init
+// unambiguously.
+void rescue_new_brace_init(Node& n) {
+    if (n.kind != NodeKind::NewExpr || n.children.size() < 2) return;
+    const std::size_t last = n.children.size() - 1;
+    Node* init = n.children[last].get();
+    if (!init || init->kind != NodeKind::Block) return;
+    n.children[last] = brace_block_to_init_list(std::move(n.children[last]));
+    n.children.refresh_kind(last);
+}
+
 void walk(Node& node) {
+    rescue_new_brace_init(node);
     // Rewrite orphan patterns at this container's level before
     // descending — once we fold, the children list shrinks and we
     // re-process the same index. Recursion happens after the

@@ -1,0 +1,132 @@
+// #118 — brace-init on a new-expression (`new T{a, b}`).
+//
+// The parser folds the trailing brace group into the NewExpr's init
+// slot while it is still a raw `Block` (the `init-list` rule only
+// reclassifies a Block whose LEFT sibling marks an init context, and
+// a new-type is none of those). That Block still carried the
+// separating `,` TokenPuncts, a shape no lowering path modelled, so
+// every braced `new` silently dropped its initialisers and handed
+// back a default-constructed slot:
+//
+//     new int{9}        -> *p == 0
+//     new Plain{6, 7}   -> {0, 0}
+//     new Cell{3, 4}    -> ctor never ran
+//
+// `parser_rescue` now normalises that Block into an `InitList`
+// (commas dropped, nested brace groups converted for aggregate
+// elements) and `lower_new_expr` treats the InitList like the
+// existing ArgList init: ctor overloads first, aggregate init as the
+// fallback. Exit codes are the assert numbers below; g++ agrees on 0.
+
+struct Plain { int v; int w; };
+struct Cell  { int v; int w; Cell(int a, int b) : v(a), w(b) {} };
+template<class T> struct Wrap { T v; };
+struct Inner { int a; int b; };
+struct Outer { Inner in; int c; };
+
+int scalars() {
+    int* a = new int{9};
+    if (*a != 9) return 1;
+    delete a;
+    // Value-init: the empty brace form zeroes the slot. The paren
+    // form `new int()` shares the fix — it used to lower to a
+    // Placeholder the interpreter refused to run.
+    int* b = new int{};
+    if (*b != 0) return 2;
+    delete b;
+    int* c = new int();
+    if (*c != 0) return 3;
+    delete c;
+    double* d = new double{2.5};
+    if (*d != 2.5) return 4;
+    delete d;
+    double* e = new double{};
+    if (*e != 0.0) return 5;
+    delete e;
+    return 0;
+}
+
+int aggregates() {
+    Plain* p = new Plain{6, 7};
+    if (p->v != 6) return 10;
+    if (p->w != 7) return 11;
+    delete p;
+    // Short init list — the unmentioned member is value-initialised.
+    Plain* q = new Plain{5};
+    if (q->v != 5) return 12;
+    if (q->w != 0) return 13;
+    delete q;
+    Plain* r = new Plain{};
+    if (r->v != 0) return 14;
+    if (r->w != 0) return 15;
+    delete r;
+    return 0;
+}
+
+int with_ctor() {
+    // Brace-init picks the two-arg ctor, same as `new Cell(3, 4)`.
+    Cell* c = new Cell{3, 4};
+    if (c->v != 3) return 20;
+    if (c->w != 4) return 21;
+    delete c;
+    return 0;
+}
+
+int templated() {
+    Wrap<int>* w = new Wrap<int>{8};
+    if (w->v != 8) return 30;
+    delete w;
+    return 0;
+}
+
+int nested() {
+    // Nested brace group as an aggregate element.
+    Outer* o = new Outer{{1, 2}, 3};
+    if (o->in.a != 1) return 40;
+    if (o->in.b != 2) return 41;
+    if (o->c != 3) return 42;
+    delete o;
+    return 0;
+}
+
+int placement() {
+    char b1[64];
+    int* a = ::new ((void*)b1) int{9};
+    if (*a != 9) return 50;
+
+    char b2[64];
+    Plain* p = ::new ((void*)b2) Plain{6, 7};
+    if (p->v != 6) return 51;
+    if (p->w != 7) return 52;
+
+    char b3[64];
+    Cell* c = new (b3) Cell{3, 4};   // unqualified placement form
+    if (c->v != 3) return 53;
+    if (c->w != 4) return 54;
+
+    char b4[64];
+    Wrap<int>* w = ::new ((void*)b4) Wrap<int>{8};
+    if (w->v != 8) return 55;
+
+    // Empty brace list still means value-init, not "drop the init".
+    char b5[64];
+    Plain* z = ::new ((void*)b5) Plain{};
+    if (z->v != 0) return 56;
+    if (z->w != 0) return 57;
+
+    char b6[64];
+    int* y = ::new ((void*)b6) int{};
+    if (*y != 0) return 58;
+    return 0;
+}
+
+int main() {
+    int r;
+    r = scalars();    if (r) return r;
+    r = aggregates(); if (r) return r;
+    r = with_ctor();  if (r) return r;
+    r = templated();  if (r) return r;
+    r = nested();     if (r) return r;
+    r = placement();  if (r) return r;
+    return 0;
+}

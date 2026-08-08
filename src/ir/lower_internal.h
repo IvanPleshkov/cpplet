@@ -1081,6 +1081,11 @@ private:
 
     IrNodePtr lower_new_expr(const Node& n);
 
+    // Value-init constant for a scalar / pointer type (`T()` / `T{}`),
+    // or null when `t` has no zero constant of its own. Shared by the
+    // placement and non-placement `new` value-init paths.
+    IrNodePtr zero_init_const(const TypePtr& t, const Node& site);
+
     IrNodePtr lower_delete_expr(const Node& n);
 
     void emit_ambiguous_member(const Node& src, const Class& cls, std::string_view name);

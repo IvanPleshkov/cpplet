@@ -52,6 +52,26 @@ bool is_pure_lvalue_ref(const IrNode& n) {
 
 }  // namespace
 
+IrNodePtr Lowerer::zero_init_const(const TypePtr& t, const Node& site) {
+    if (!t) return nullptr;
+    IrNodePtr zero;
+    if (t->kind == TypeKind::Int) {
+        zero = make_node(IrKind::IntConst, site);
+        zero->int_value = 0;
+    } else if (t->kind == TypeKind::Bool) {
+        zero = make_node(IrKind::BoolConst, site);
+        zero->bool_value = false;
+    } else if (t->kind == TypeKind::Float) {
+        zero = make_node(IrKind::FloatConst, site);
+        zero->float_value = 0.0;
+    } else if (t->kind == TypeKind::Pointer) {
+        zero = make_node(IrKind::IntConst, site);
+        zero->int_value = 0;
+    }
+    if (zero) zero->type = t;
+    return zero;
+}
+
 IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     if (n.children.empty()) return placeholder(n, "new missing type");
     // Placement-new: `::new ((void*)p) T(args)` — parser flagged
@@ -154,10 +174,16 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // placement pointer, leaving the storage as raw bytes
             // ("FieldAccess parent is not a struct value" on the
             // first member read). CB-136.
+            // #118: a NON-empty brace list (`::new (p) T{1, 2}`) is a
+            // real initialiser, not the value-init shape — it used to
+            // be swallowed here, so every braced placement-new
+            // default-constructed the slot and dropped its arguments.
             const bool empty_init = !args_holder
                 || args_holder->kind == NodeKind::ParenGroup
-                || args_holder->kind == NodeKind::Block
-                || args_holder->kind == NodeKind::InitList
+                || (args_holder->kind == NodeKind::Block
+                     && args_holder->children.empty())
+                || (args_holder->kind == NodeKind::InitList
+                     && args_holder->children.empty())
                 || (args_holder->kind == NodeKind::ArgList
                      && args_holder->children.empty())
                 || (args_holder->kind == NodeKind::ParenExpr
@@ -166,7 +192,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             std::vector<TypePtr>   arg_types;
             bool ok = true;
             if (!empty_init && args_holder
-                && args_holder->kind == NodeKind::ArgList) {
+                && (args_holder->kind == NodeKind::ArgList
+                     || args_holder->kind == NodeKind::InitList)) {
                 for (const auto& c : args_holder->children) {
                     if (!c) continue;
                     IrNodePtr ir = lower_expr(*c);
@@ -215,6 +242,32 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 if (arg_t && arg_t->kind == TypeKind::Struct
                     && arg_t->class_def == cls) {
                     auto init_rv = to_rvalue(std::move(arg_irs[0]));
+                    auto deref = make_node(IrKind::UnaryOp, n);
+                    deref->un_op = UnOp::Deref;
+                    deref->type = pointee;
+                    deref->children.push_back(std::move(place_ir));
+                    auto assign = make_node(IrKind::Assign, n);
+                    assign->type = pointee;
+                    assign->children.push_back(std::move(deref));
+                    assign->children.push_back(std::move(init_rv));
+                    IrNodePtr place_ret = place_again();
+                    auto wrap = make_node(IrKind::ExprStmt, n);
+                    wrap->children.push_back(std::move(assign));
+                    auto eb = make_node(IrKind::ExprBlock, n);
+                    eb->type = ptr_t;
+                    eb->children.push_back(std::move(wrap));
+                    eb->children.push_back(std::move(place_ret));
+                    return eb;
+                }
+            }
+            // #118 — aggregate brace-init: `::new (p) T{1, 2}` where
+            // `T` has no matching ctor. Build the aggregate prvalue
+            // with the shared class-init builder and assign it into
+            // the slot, same shape as the implicit-copy branch above.
+            if (ok && !ctor && args_holder
+                && args_holder->kind == NodeKind::InitList) {
+                if (auto init_rv = to_rvalue(build_class_init_prvalue(
+                        n, *args_holder, pointee))) {
                     auto deref = make_node(IrKind::UnaryOp, n);
                     deref->un_op = UnOp::Deref;
                     deref->type = pointee;
@@ -289,7 +342,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // lowered init expression.
             const bool empty_init =
                 (place_init->kind == NodeKind::ParenGroup)
-                || (place_init->kind == NodeKind::Block)
+                || (place_init->kind == NodeKind::Block
+                     && place_init->children.empty())
                 || (place_init->kind == NodeKind::InitList
                      && place_init->children.empty())
                 || (place_init->kind == NodeKind::ArgList
@@ -297,24 +351,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 || (place_init->kind == NodeKind::ParenExpr
                      && place_init->children.empty());
             if (empty_init) {
-                IrNodePtr zero;
-                if (pointee->kind == TypeKind::Int) {
-                    zero = make_node(IrKind::IntConst, n);
-                    zero->int_value = 0;
-                    zero->type = pointee;
-                } else if (pointee->kind == TypeKind::Bool) {
-                    zero = make_node(IrKind::BoolConst, n);
-                    zero->bool_value = false;
-                    zero->type = pointee;
-                } else if (pointee->kind == TypeKind::Float) {
-                    zero = make_node(IrKind::FloatConst, n);
-                    zero->float_value = 0.0;
-                    zero->type = pointee;
-                } else if (pointee->kind == TypeKind::Pointer) {
-                    zero = make_node(IrKind::IntConst, n);
-                    zero->int_value = 0;
-                    zero->type = pointee;
-                }
+                IrNodePtr zero = zero_init_const(pointee, n);
                 if (!zero) return place_ir;
                 auto deref = make_node(IrKind::UnaryOp, n);
                 deref->un_op = UnOp::Deref;
@@ -338,9 +375,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 && !place_init->children.empty()
                 && place_init->children[0]) {
                 init_expr = place_init->children[0].get();
-            } else if (place_init->kind == NodeKind::ArgList
+            } else if ((place_init->kind == NodeKind::ArgList
+                         || place_init->kind == NodeKind::InitList)
                        && !place_init->children.empty()
                        && place_init->children[0]) {
+                // #118 — `::new (p) int{9}`: the brace form reaches
+                // here as a single-element InitList.
                 init_expr = place_init->children[0].get();
             }
             IrNodePtr init_ir = to_rvalue(lower_expr(*init_expr));
@@ -424,10 +464,30 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             && !init_n.children.empty()
             && init_n.children[0]) {
             init_expr = init_n.children[0].get();
-        } else if (init_n.kind == NodeKind::ArgList
+        } else if ((init_n.kind == NodeKind::ArgList
+                     || init_n.kind == NodeKind::InitList)
                    && !init_n.children.empty()
                    && init_n.children[0]) {
+            // #118 — `new int{9}` carries the init in an InitList,
+            // same slot as the `new int(9)` ArgList form.
             init_expr = init_n.children[0].get();
+        }
+        // `new T{}` / `new T()` for a scalar is value-initialisation:
+        // the slot is zeroed, not left indeterminate. Without this the
+        // empty init fell through to `lower_expr` (which can't lower
+        // an empty brace / paren group), leaving a Placeholder that
+        // the interpreter refuses to run. The placement form already
+        // had this (CB-136); the plain form did not.
+        if (init_expr == &init_n && init_n.children.empty()
+            && (init_n.kind == NodeKind::InitList
+                 || init_n.kind == NodeKind::ArgList
+                 || init_n.kind == NodeKind::ParenGroup
+                 || init_n.kind == NodeKind::ParenExpr)) {
+            if (auto zero = zero_init_const(pointee, n)) {
+                out->int_value = 2;  // scalar-with-init marker
+                out->children.push_back(std::move(zero));
+                return out;
+            }
         }
         if (auto init_ir = to_rvalue(lower_expr(*init_expr))) {
             // Perfect-forwarding-through-pack: the init was a
@@ -462,8 +522,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         const Node& args_n = *n.children[1];
         Class* cls = pointee->class_def;
         // Accept ArgList directly or a ParenExpr-wrapped single arg.
+        // #118 — the brace form `new T{a, b}` arrives as an InitList
+        // and takes the same route: try the ctor overloads first,
+        // then the aggregate fallback below.
         const Node* args_holder = nullptr;
-        if (args_n.kind == NodeKind::ArgList) {
+        if (args_n.kind == NodeKind::ArgList
+            || args_n.kind == NodeKind::InitList) {
             args_holder = &args_n;
         } else if (args_n.kind == NodeKind::ParenExpr
                    && !args_n.children.empty()) {
@@ -508,6 +572,19 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     out->class_ref = cls;
                     out->children.push_back(
                         to_rvalue(std::move(arg_irs[0])));
+                    return out;
+                }
+            }
+            // #118 — aggregate brace-init `new T{1, 2}` with no
+            // matching ctor. Build the aggregate prvalue and reuse
+            // the implicit-copy marker: eval_new allocates the slot
+            // and copies the built value in.
+            if (!ctor && ok && args_n.kind == NodeKind::InitList) {
+                if (auto agg = to_rvalue(build_class_init_prvalue(
+                        n, args_n, pointee))) {
+                    out->int_value = 5;   // class-implicit-copy marker
+                    out->class_ref = cls;
+                    out->children.push_back(std::move(agg));
                     return out;
                 }
             }
