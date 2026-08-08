@@ -1,0 +1,94 @@
+// #475 — binding a `Derived` object to a `Base` BY VALUE must slice to
+// the base subobject. The IR stores a base as a nested subobject slot,
+// so handing the whole `Derived` Value over left the callee/local
+// reading Base's layout against Derived's storage: field 0 of a `B` is
+// `x`, field 0 of a `D` is the `B` subobject, so every base field read
+// as 0. Covers the three by-value binding sites — call argument,
+// copy-init of a local, and return-by-value — plus a multi-level
+// hierarchy, a polymorphic base (slicing must NOT keep the override),
+// and the by-reference path, which stays non-slicing.
+//
+// Exit code is an assert index: 0 = all good.
+
+int copies = 0;
+
+struct B {
+    int x;
+    B() { x = 0; }
+    B(const B& o) { x = o.x; ++copies; }
+};
+
+struct D : B {
+    int y;
+    D() { y = 0; }
+};
+
+struct A2 { int a; };
+struct B2 : A2 { int b; };
+struct C2 : B2 { int c; };
+
+struct P {
+    int x;
+    virtual int who() { return 1; }
+};
+
+struct Q : P {
+    int y;
+    int who() { return 2; }
+};
+
+int take_by_value(B b) { return b.x; }
+int take_by_ref(B& b) { return b.x; }
+
+B make_base() {
+    D d;
+    d.x = 7;
+    d.y = 1;
+    return d;
+}
+
+int take_a2(A2 v) { return v.a; }
+int take_b2(B2 v) { return v.a * 10 + v.b; }
+
+int slice_poly(P p) { return p.who() * 10 + p.x; }
+int keep_poly(P& p) { return p.who() * 10 + p.x; }
+
+int main() {
+    D d;
+    d.x = 5;
+    d.y = 9;
+
+    // 1 — call argument.
+    if (take_by_value(d) != 5) return 1;
+    // 2 — the base's copy ctor runs exactly once for that argument.
+    if (copies != 1) return 2;
+    // 3 — the reference path is unchanged.
+    if (take_by_ref(d) != 5) return 3;
+    // 4 — copy-init of a local.
+    B b = d;
+    if (b.x != 5) return 4;
+    // 5 — writing through the slice must not reach the original.
+    b.x = 42;
+    if (d.x != 5) return 5;
+    // 6 — return-by-value of a derived local as its base.
+    B m = make_base();
+    if (m.x != 7) return 6;
+
+    // 7/8 — multi-level: slicing one and two levels up.
+    C2 c;
+    c.a = 4;
+    c.b = 5;
+    c.c = 6;
+    if (take_a2(c) != 4) return 7;
+    if (take_b2(c) != 45) return 8;
+
+    // 9 — a sliced polymorphic base is a `P`, so `who()` is P's.
+    Q q;
+    q.x = 3;
+    q.y = 4;
+    if (slice_poly(q) != 13) return 9;
+    // 10 — through a reference the override still wins.
+    if (keep_poly(q) != 23) return 10;
+
+    return 0;
+}

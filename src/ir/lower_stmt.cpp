@@ -769,6 +769,14 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             // the call result is used as an lvalue.
             out->children.push_back(bind_ref(std::move(expr), ret_t, n));
         } else {
+            // #475 — `B mk() { D d; return d; }` slices. Run it
+            // BEFORE the NRVO stamp below: a slice is a real copy of
+            // a subobject, so the local is NOT elided and must keep
+            // its scope-exit dtor. The `#469` copy-ctor leg that
+            // follows then sees a same-class FieldAccess operand.
+            if (ret_t && ret_t->kind == TypeKind::Struct) {
+                slice_to_base_subobject(expr, ret_t, n);
+            }
             // NRVO-style elision (#460): `return local;` of a class
             // type hands the local's value out without a copy-ctor
             // call, so the local's scope-exit dtor must NOT run on
@@ -1806,6 +1814,13 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                                          v_ptr->type, n);
             const bool is_ref = v_ptr->type
                 && v_ptr->type->kind == TypeKind::Reference;
+            // #475 — `B b = d;` with `d` a `D`: narrow to the base
+            // subobject so the local holds a real `B`, not a `D`
+            // Value relabelled `B`. Reference locals bind the whole
+            // object and are remapped at access time instead.
+            if (!is_ref) {
+                slice_to_base_subobject(init, v_ptr->type, n);
+            }
             if (is_ref) {
                 out->children.push_back(
                     bind_ref(std::move(init), v_ptr->type, n));

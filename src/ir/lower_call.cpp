@@ -2914,6 +2914,11 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                 && lowered->children[0]) {
                 lowered = std::move(lowered->children[0]);
             }
+            // #475 — a `D` argument at a `B` by-value parameter slices
+            // to the base subobject FIRST, so the copy below sees a
+            // real `B` (and `copy_construct_by_value_arg` picks B's
+            // copy ctor against a same-class operand).
+            slice_to_base_subobject(lowered, pt, *a);
             // #469 — class-typed by-value parameter: copy-construct.
             copy_construct_by_value_arg(lowered, pt, *a);
             call_out.children.push_back(to_rvalue(std::move(lowered)));

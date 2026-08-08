@@ -940,6 +940,14 @@ private:
     // subobject Values were built with.
     IrNodePtr build_field_chain(IrNodePtr obj, Class* cls, const std::vector<std::size_t>& path, bool subobj_after_first, const Node& src);
 
+    // Derived → base by-value binding ([class.copy] slicing). Rewrites
+    // a `Derived` lvalue into a FieldAccess chain naming its `Base`
+    // subobject, so the copy that follows copies a real `Base`.
+    // Returns false (leaving `expr` untouched) when the adjustment
+    // doesn't apply — same class, unrelated classes, an ambiguous base,
+    // or a non-lvalue operand.
+    bool slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t, const Node& src);
+
     // Build a `Call` to `target` for the operator-overload form of a
     // BinaryOp. Member operators consume LHS as `this` and RHS as the
     // single parameter; free operators take both sides as call args.

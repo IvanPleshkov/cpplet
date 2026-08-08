@@ -85,6 +85,84 @@ IrNodePtr Lowerer::build_field_chain(IrNodePtr obj, Class* cls,
     return obj;
 }
 
+// #475 — derived → base by-value binding sliced nothing: `f(B b)`
+// called with a `D` handed the callee the whole `D` Value, and
+// `enter_function` then stamped the parameter's declared type onto
+// it. A base is a NESTED subobject slot in this IR, so `FieldAccess
+// B.x` (field index 0 in B's layout) then indexed slot 0 of the `D`
+// value — the base subobject itself — and every base field read as
+// 0. The by-ref path escapes this because the parent Value keeps its
+// `D` type and the interpreter remaps static→dynamic; a by-value
+// copy has no derived type left to remap against.
+//
+// Narrow the expression to its base subobject up front, so what the
+// copy copies is a real `Base`. Deliberately lvalue-only: FieldAccess
+// needs a place to index into, and a class prvalue of a DERIVED type
+// at a base-typed slot is not a shape the front end produces today.
+bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
+                                      const Node& src) {
+    if (!expr || !expr->type || !target_t) return false;
+    if (target_t->kind != TypeKind::Struct || !target_t->class_def)
+        return false;
+    if (expr->type->kind != TypeKind::Struct || !expr->type->class_def)
+        return false;
+    Class* from = expr->type->class_def;
+    Class* to = target_t->class_def;
+    if (from == to) return false;
+    switch (expr->kind) {
+        case IrKind::VarRef:
+        case IrKind::GlobalRef:
+        case IrKind::FieldAccess:
+        case IrKind::Subscript:
+        case IrKind::Materialize:
+            break;
+        case IrKind::UnaryOp:
+            if (expr->un_op != UnOp::Deref) return false;
+            break;
+        default:
+            return false;
+    }
+    // Virtual bases opt out. A class with a virtual ancestor is stored
+    // as a nested subobject WITHOUT the shared vbase part (that copy
+    // lives once, at the most-derived level), so there is no
+    // self-contained `to` to slice to; and `build_field_chain` indexes
+    // `fields` at every step while nested subobjects carry the
+    // `nv_fields` shape — the two coincide only when the class has no
+    // virtual ancestry. Slicing TO a plain vbase (`takeV(x)`) is fine
+    // and stays enabled: that reads the most-derived vbase slot.
+    if (!to->virtual_subobjects.empty()) return false;
+    std::vector<std::size_t> path;
+    bool ambiguous = false;
+    // An ambiguous base is ill-formed in C++; leaving the expression
+    // alone keeps today's behaviour rather than picking a path.
+    if (!path_to_subobject(from, to, path, ambiguous)
+        || ambiguous || path.empty()) {
+        return false;
+    }
+    // Every class the chain steps THROUGH is indexed as a nested
+    // subobject too, so it needs the same no-virtual-ancestry property.
+    Class* walk = from;
+    for (std::size_t step = 0; step + 1 < path.size(); ++step) {
+        if (path[step] >= walk->fields.size()) return false;
+        TypePtr step_t = walk->fields[path[step]].type;
+        walk = (step_t && step_t->kind == TypeKind::Struct)
+                   ? step_t->class_def : nullptr;
+        if (!walk || !walk->virtual_subobjects.empty()) return false;
+    }
+    IrNodePtr sliced = build_field_chain(std::move(expr), from, path,
+                                         /*subobj_after_first=*/true, src);
+    if (!sliced || !sliced->type
+        || sliced->type->kind != TypeKind::Struct
+        || sliced->type->class_def != to) {
+        // `build_field_chain` bails mid-walk on an out-of-range slot;
+        // don't hand a half-navigated chain downstream.
+        expr = std::move(sliced);
+        return false;
+    }
+    expr = std::move(sliced);
+    return true;
+}
+
 // Build a `Call` to `target` for the operator-overload form of a
 // BinaryOp. Member operators consume LHS as `this` and RHS as the
 // single parameter; free operators take both sides as call args.
