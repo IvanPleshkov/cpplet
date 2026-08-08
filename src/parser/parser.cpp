@@ -1,5 +1,6 @@
 #include "parser/parser.h"
 
+#include "parser/angle_disambig.h"
 #include "parser/driver.h"
 #include "parser/pipeline.h"
 #include "parser/rule.h"
@@ -101,21 +102,21 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
                 || pid == PunctuatorId::Ellipsis) {
                 continue;
             }
-            // Skip back over a matched `<…>` template-arg span.
+            // Skip back over a matched `<…>` template-arg span (S5 of
+            // #318). The raw-token overload of the shared matcher:
+            // prefold has no alive/tombstone notion and no folded node
+            // kinds, so it shares the depth arithmetic and nothing
+            // else. An unclosed span falls through to `break` below —
+            // the opposite of what the four rule-level walks do with
+            // an unmatched `<`.
             if (pid == PunctuatorId::Greater
                 || pid == PunctuatorId::RightShift) {
-                int depth = (pid == PunctuatorId::RightShift) ? 2 : 1;
-                std::size_t back = scan;
-                while (back > 0 && depth > 0) {
-                    --back;
-                    const Node* y = siblings[back].get();
-                    if (!y || y->kind != NodeKind::TokenPunct) continue;
-                    const PunctuatorId yp = y->punct_id;
-                    if (yp == PunctuatorId::Greater) ++depth;
-                    else if (yp == PunctuatorId::RightShift) depth += 2;
-                    else if (yp == PunctuatorId::Less) --depth;
+                const std::size_t back =
+                    angle::skip_angle_span_back(siblings, scan);
+                if (back != static_cast<std::size_t>(-1)) {
+                    scan = back;
+                    continue;
                 }
-                if (depth == 0) { scan = back; continue; }
             }
         }
         break;
