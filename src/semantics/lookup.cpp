@@ -425,6 +425,36 @@ void collect_from_bases(const Declaration* cls,
     }
 }
 
+// [namespace.qual]: qualified lookup of `N::name` searches N's own
+// declarations first and, on a miss, the namespaces nominated by the
+// using-directives in N — transitively, since a nominated namespace's
+// own using-directives are considered in turn. `seen` guards against
+// a using-directive cycle (`namespace A { using namespace B; }` +
+// `namespace B { using namespace A; }`) and against reaching one
+// namespace through two paths. `out` is appended in declaration order
+// and deduplicated by Declaration identity, matching the shape
+// `walk_chain` builds for the unqualified case.
+void collect_from_using_directives(const Scope* ns,
+                                   std::string_view name,
+                                   std::vector<Declaration*>& out,
+                                   std::unordered_set<const Scope*>& seen) {
+    if (!ns) return;
+    for (const Scope* ud : ns->using_directives) {
+        if (!ud) continue;
+        if (!seen.insert(ud).second) continue;
+        if (const auto* hit = ud->find_direct(name)) {
+            for (Declaration* d : *hit) {
+                bool dup = false;
+                for (Declaration* e : out) {
+                    if (e == d) { dup = true; break; }
+                }
+                if (!dup) out.push_back(d);
+            }
+        }
+        collect_from_using_directives(ud, name, out, seen);
+    }
+}
+
 // Walk the scope chain upward, returning a union of direct hits,
 // using-directive hits, and (for class scopes) hits in the
 // transitive base-class chain. First level with any match stops the
@@ -662,6 +692,19 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
                 return result;
             }
             if (!base_hits.empty()) hit = &base_hits;
+        }
+        // Qualified lookup into a namespace follows its using-directives
+        // ([namespace.qual]): `M::g` finds `g` when M contains
+        // `using namespace N;` and N declares g. The own-scope hit hides
+        // the nominated ones, so this only runs when `find_direct` missed.
+        std::vector<Declaration*> ud_hits;
+        if (!hit && (current->kind == ScopeKind::Namespace
+                     || current->kind == ScopeKind::Global)
+            && !current->using_directives.empty()) {
+            std::unordered_set<const Scope*> seen_ns;
+            collect_from_using_directives(current, req.path[i], ud_hits,
+                                          seen_ns);
+            if (!ud_hits.empty()) hit = &ud_hits;
         }
         if (!hit) return {};
         if (i + 1 == req.path.size()) {
