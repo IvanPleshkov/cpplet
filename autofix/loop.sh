@@ -16,7 +16,9 @@ set -uo pipefail
 
 WORK=/home/ubuntu/work
 SKIPLIST=/home/ubuntu/skiplist.txt
-BRANCH="autofix/$(date +%Y-%m-%d)"
+# Date+time: two sweeps on one UTC day must not collide on the branch
+# (a stale same-name remote branch rejects every push as non-ff).
+BRANCH="autofix/$(date +%Y-%m-%d-%H%M)"
 
 say() { echo "[$(date +%H:%M:%S)] $*"; }
 
