@@ -45,6 +45,14 @@ struct PrefoldFrame {
     // unambiguous param-lists without false positives on direct-
     // init shapes like `S_long c(a);` at function-body scope.
     bool is_decl_body = false;
+    // #484 — narrower than `is_decl_body`: set only for a class /
+    // struct / union body, together with the class name as spelled in
+    // the head. A constructor declarator has no return-type slot, so
+    // the CB-194 `Type Name (` silhouette below can't see it; the
+    // ctor-head silhouette matches `<ClassName> (` instead and needs
+    // both facts to stay off namespace bodies and off member calls.
+    bool is_class_body = false;
+    std::string_view class_name;
 };
 
 // Walk leftward through `siblings` (already-accumulated children of
@@ -54,10 +62,13 @@ struct PrefoldFrame {
 // `enum` overrides class — `enum class Foo { … }` is an enum body,
 // not a class body.
 bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
-                           KeywordId& out_class_kw) {
+                           KeywordId& out_class_kw,
+                           std::string_view* out_class_name = nullptr) {
     out_class_kw = KeywordId::Invalid;
+    if (out_class_name) *out_class_name = {};
     bool found_class = false;
     KeywordId class_kw = KeywordId::Invalid;
+    std::size_t kw_index = 0;
     std::size_t walked = 0;
     constexpr std::size_t kMaxLookback = 32;
     for (std::size_t scan = siblings.size(); scan > 0 && walked < kMaxLookback;) {
@@ -72,6 +83,7 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
             if (x->keyword_id == KeywordId::Class
                 || x->keyword_id == KeywordId::Struct
                 || x->keyword_id == KeywordId::Union) {
+                if (!found_class) kw_index = scan;
                 found_class = true;
                 class_kw = x->keyword_id;
                 continue;
@@ -122,6 +134,25 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
         break;
     }
     if (found_class) out_class_kw = class_kw;
+    // The class name is the first identifier to the RIGHT of the
+    // nearest class keyword (`struct alignas(8) X : B` — the folded
+    // `alignas(...)` ParenGroup is skipped, the base `B` comes after
+    // `X` so the first hit is the name). Used by the ctor-head
+    // silhouette in `close_frame` (#484).
+    if (found_class && out_class_name) {
+        for (std::size_t k = kw_index + 1; k < siblings.size(); ++k) {
+            const Node* x = siblings[k].get();
+            if (!x) continue;
+            if (x->kind == NodeKind::TokenId) {
+                *out_class_name = x->text;
+                break;
+            }
+            if (x->kind == NodeKind::ParenGroup
+                || x->kind == NodeKind::BracketGroup) continue;
+            if (x->kind == NodeKind::TokenKw) continue;
+            break;
+        }
+    }
     return found_class;
 }
 
@@ -387,6 +418,81 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                     decl_context = true;
                 }
             }
+            // #484 — CONSTRUCTOR head `ClassName (` inside a class
+            // body. CB-194 above anchors on the return-type slot, and
+            // a constructor has none, so its param ParenGroup stayed
+            // unmarked: `<`-disambiguation then read a by-value
+            // `Tmpl<A, B> p` parameter as the comparison pair
+            // `(P < T, T > p)` and no CtorDef ever formed (the same
+            // parameter type in an ordinary member function, which
+            // does have a return-type slot, parses fine).
+            //
+            // Kept deliberately narrow: the identifier must equal the
+            // enclosing class's name AND sit at a member-declaration
+            // boundary (body start, `;`, a previously folded member
+            // body, an access-specifier `public:`, or a decl keyword
+            // like `explicit` / `constexpr`). In particular a
+            // mem-init `: n(x)` is NOT a boundary — its `:` is
+            // preceded by the ctor's `)`, not by an access keyword —
+            // so mem-init parens stay expression context.
+            if (!decl_context && stack.back().is_class_body
+                && !stack.back().class_name.empty()
+                && (prev->kind == NodeKind::TokenId
+                     || prev->kind == NodeKind::NameRef)
+                && prev->text == stack.back().class_name) {
+                const auto& sibs2 = stack.back().children;
+                const Node* before = nullptr;
+                std::size_t before_idx = 0;
+                for (std::size_t k = sibs2.size(); k-- > 0;) {
+                    if (!sibs2[k]) continue;
+                    if (sibs2[k].get() == prev) {
+                        for (std::size_t z = k; z-- > 0;) {
+                            if (!sibs2[z]) continue;
+                            before = sibs2[z].get();
+                            before_idx = z;
+                            break;
+                        }
+                    }
+                    break;
+                }
+                auto is_member_boundary = [&](const Node* n) {
+                    if (!n) return true;  // first member in the body
+                    switch (n->kind) {
+                        case NodeKind::Block:
+                        case NodeKind::ClassBody:
+                            return true;   // previous member's body
+                        case NodeKind::TokenPunct:
+                            if (n->punct_id == PunctuatorId::Semicolon) {
+                                return true;
+                            }
+                            if (n->punct_id != PunctuatorId::Colon) {
+                                return false;
+                            }
+                            {   // `public:` / `private:` / `protected:`
+                                const Node* acc = nullptr;
+                                for (std::size_t z = before_idx; z-- > 0;) {
+                                    if (!sibs2[z]) continue;
+                                    acc = sibs2[z].get();
+                                    break;
+                                }
+                                return acc
+                                    && acc->kind == NodeKind::TokenKw
+                                    && (acc->keyword_id == KeywordId::Public
+                                        || acc->keyword_id == KeywordId::Private
+                                        || acc->keyword_id
+                                            == KeywordId::Protected);
+                            }
+                        case NodeKind::TokenKw:
+                            return n->keyword_id == KeywordId::Explicit
+                                || n->keyword_id == KeywordId::Constexpr
+                                || n->keyword_id == KeywordId::Consteval
+                                || n->keyword_id == KeywordId::Inline;
+                        default:
+                            return false;
+                    }
+                };
+                if (is_member_boundary(before)) decl_context = true;
+            }
         }
         if (decl_context) group->is_pack = true;
     }
@@ -429,8 +535,12 @@ void prefold_groups(Node& root) {
                 // they're at decl scope vs function-body scope.
                 {
                     KeywordId dummy = KeywordId::Invalid;
-                    if (detect_class_head_raw(stack.back().children, dummy)) {
+                    std::string_view cls_name;
+                    if (detect_class_head_raw(stack.back().children, dummy,
+                                              &cls_name)) {
                         f.is_decl_body = true;
+                        f.is_class_body = true;
+                        f.class_name = cls_name;
                     } else {
                         // Walk left over transparent tokens looking
                         // for a `namespace` keyword. Identifiers /

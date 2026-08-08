@@ -1,0 +1,88 @@
+// #484 — a CONSTRUCTOR parameter typed `Tmpl<A, B>` whose first and
+// last template arguments are bare identifiers used to fold into a
+// comparison chain (`P < T , T > p`) instead of a ParamList, so no
+// CtorDef ever formed. The call then fell back to a copy, which
+// "worked" only when the two classes' field layouts happened to line
+// up. The same parameter type in an ordinary member function always
+// parsed, because a function declarator has a return-type slot that
+// anchors the param list and a constructor has none.
+//
+// Each `return N` names the assert that failed.
+
+template<class A, class B> struct P { int a; int b; };
+
+// 1 — class template, dependent args.
+template<class T> struct Wrap {
+    int n;
+    Wrap(P<T, T> p) : n(p.a * 10 + p.b) {}
+};
+
+using X = int;
+
+// 2 — plain (non-template) class, alias args.
+struct Plain {
+    int n;
+    Plain(P<X, X> p) : n(p.a + p.b * 100) {}
+};
+
+// 3 — further parameters after the mis-folded one.
+struct Multi {
+    int n;
+    Multi(P<X, X> p, int k) : n(p.a + k) {}
+};
+
+// 4 — decl-keyword boundary before the ctor name.
+struct Explicitly {
+    int n;
+    explicit Explicitly(P<X, X> p) : n(p.b) {}
+};
+
+// 5 — access-specifier boundary before the ctor name.
+struct Access {
+private:
+    int n;
+public:
+    Access(P<X, X> p) : n(p.a - p.b) {}
+    int get() { return n; }
+};
+
+// 6 — a mem-init `: n(x)` is NOT a ctor head: its parens must stay
+// expression context, or the initializer folds into a param list.
+struct MemInit {
+    int n;
+    MemInit(int x) : n(x + 1) {}
+};
+
+// 7 — the shape that always worked (member function, return-type slot).
+template<class T> struct Member {
+    int take(P<T, T> p) { return p.a - p.b; }
+};
+
+int main() {
+    P<int, int> p;
+    p.a = 3;
+    p.b = 4;
+
+    Wrap<int> w(p);
+    if (w.n != 34) return 1;
+
+    Plain pl(p);
+    if (pl.n != 403) return 2;
+
+    Multi m(p, 5);
+    if (m.n != 8) return 3;
+
+    Explicitly e(p);
+    if (e.n != 4) return 4;
+
+    Access a(p);
+    if (a.get() != -1) return 5;
+
+    MemInit mi(7);
+    if (mi.n != 8) return 6;
+
+    Member<int> mem;
+    if (mem.take(p) != -1) return 7;
+
+    return 0;
+}
