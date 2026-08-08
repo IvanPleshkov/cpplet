@@ -1,0 +1,49 @@
+// Issue #275 — a lambda invoked in a constant expression.
+//
+// `static_assert` is collected out of the function body and evaluated
+// outside main()'s runtime flow, so `substitute_constexpr_locals`
+// pre-folds every constexpr local the condition names. It matched on
+// `NameRef::resolved_decl` being a `DeclKind::Variable` — but for a
+// call through a closure object the resolver pins the callee NameRef
+// to the closure's `operator()`, not to the variable holding it. The
+// substitution was skipped and the eval died with "use of unbound
+// variable". The callee case now looks the spelled name back up in
+// the enclosing scope to recover the variable, so the call folds to
+// `CallExpr(LambdaExpr, args)` — the shape a directly-invoked lambda
+// already lowered fine.
+//
+// A capture-less lambda is also accepted without an explicit
+// `constexpr` on the variable: the closure has no state, no
+// assignment operator, and an implicitly constexpr call operator.
+
+struct Twice {
+    constexpr int operator()(int x) const { return x * 2; }
+};
+
+int main() {
+    // The issue's repro: constexpr closure, constexpr result.
+    constexpr auto f = [](int x) { return x * 2; };
+    constexpr int v = f(21);
+    static_assert(v == 42, "");
+
+    // Direct use of the call inside the condition.
+    static_assert(f(50) == 100, "");
+
+    // Nullary closure.
+    constexpr auto g = []() { return 42; };
+    static_assert(g() == 42, "");
+
+    // Capture-less lambda without an explicit `constexpr`.
+    auto h = [](int x) { return x + 1; };
+    static_assert(h(41) == 42, "");
+
+    // A hand-written functor object takes the same path.
+    constexpr Twice t{};
+    static_assert(t(21) == 42, "");
+
+    // The runtime call still works after the substitution.
+    int total = f(1) + g() + h(0) + t(2);
+    if (total != 2 + 42 + 1 + 4) return 1;
+    if (v != 42) return 2;
+    return 0;
+}

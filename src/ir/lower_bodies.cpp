@@ -881,6 +881,28 @@ void Lowerer::substitute_constexpr_locals_impl(
     if (cond.kind != NodeKind::NameRef) return;
     const Declaration* d = cond.resolved_decl;
     if (!d) return;
+    // Call through a callable object — `constexpr auto f = [](int x)
+    // { return x * 2; }; static_assert(f(21) == 42);`. The resolver
+    // pins the callee NameRef to the closure's `operator()`, not to
+    // the variable that holds the closure, so the Variable test below
+    // would skip it and the eval would hit an unbound `f`. Recover the
+    // variable by looking the spelled name back up in the enclosing
+    // scope; substituting its initializer turns the call into
+    // `CallExpr(LambdaExpr, args)`, which lowers through the
+    // prvalue-callable path (#275).
+    if (d->kind == DeclKind::Function && d->name == "operator()"
+        && cond.text != "operator()" && current_scope_) {
+        LookupRequest req;
+        req.path.push_back(cond.text);
+        req.from_scope = current_scope_;
+        LookupResult res = lookup(st_, req);
+        const Declaration* obj = nullptr;
+        for (const Declaration* c : res.candidates) {
+            if (c->kind == DeclKind::Variable) { obj = c; break; }
+        }
+        if (!obj) return;
+        d = obj;
+    }
     if (d->kind != DeclKind::Variable) return;
     if (!d->ast_node) return;
     if (in_progress.count(d)) return;
@@ -904,7 +926,23 @@ void Lowerer::substitute_constexpr_locals_impl(
     // init refers to. Without this, in-body `const X x{…};
     // static_assert(x == …);` patterns trip the interpreter's
     // "uninitialised variable" guard.
-    if (!d->is_constexpr) {
+    // A capture-less lambda is a third accepted shape: the closure
+    // object has no state, closure types have no assignment operator,
+    // and the call operator is implicitly `constexpr`, so `auto f =
+    // [](int x){ return x * 2; }; static_assert(f(21) == 42);` is a
+    // constant expression even though `f` is not spelled `constexpr`
+    // (#275). Anything with a capture (explicit or defaulted) reads
+    // enclosing locals and stays out.
+    bool is_captureless_lambda = false;
+    if (init->kind == NodeKind::LambdaExpr && !init->children.empty()
+        && init->children[0]
+        && init->children[0]->kind == NodeKind::CaptureList
+        && init->children[0]->children.empty()
+        && init->children[0]->punct_id != PunctuatorId::Assign
+        && init->children[0]->punct_id != PunctuatorId::Amp) {
+        is_captureless_lambda = true;
+    }
+    if (!d->is_constexpr && !is_captureless_lambda) {
         const Node* ty = vd->children.empty() ? nullptr
                                               : vd->children[0].get();
         bool type_is_const = false;
