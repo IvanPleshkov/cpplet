@@ -1,0 +1,192 @@
+#include "parser/angle_disambig.h"
+
+#include "parser/rule_helpers.h"
+
+namespace angle {
+
+namespace {
+
+using rules::is_punct;
+using rules::peek;
+using rules::peek_prev_alive;
+
+bool at_boundary(const Node* x, Boundary b) {
+    if (b == Boundary::None) return false;
+    if (is_punct(x, PunctuatorId::Semicolon)) return true;
+    if (is_punct(x, PunctuatorId::LeftBrace)) return true;
+    return b == Boundary::FullStmt
+        && is_punct(x, PunctuatorId::RightBrace);
+}
+
+}  // namespace
+
+Match match_forward(const Node& p, std::size_t lt_idx,
+                    const FwdPolicy& pol) {
+    Match m;
+    if (lt_idx == static_cast<std::size_t>(-1)) return m;
+    int depth = 1;
+    for (std::size_t k = lt_idx + 1; k < p.children.size(); ++k) {
+        const Node* x = peek(p, k);
+        if (!x) continue;  // tombstone from a prior firing
+        if (is_punct(x, PunctuatorId::Less)) {
+            ++depth;
+        } else if (is_punct(x, PunctuatorId::Greater)) {
+            if (--depth == 0) {
+                m.matched = true;
+                m.close_idx = k;
+                return m;
+            }
+        } else if (is_punct(x, PunctuatorId::RightShift)) {
+            depth -= 2;
+            if (depth <= 0) {
+                switch (pol.shift) {
+                    case Shift::Split:
+                        m.matched = true;
+                        m.close_idx = k;
+                        m.split_close = (depth < 0);
+                        return m;
+                    case Shift::Close:
+                        m.matched = true;
+                        m.close_idx = k;
+                        return m;
+                    default:  // Shift::Abandon
+                        return m;
+                }
+            }
+        } else if (is_punct(x, PunctuatorId::Comma)) {
+            if (depth == 1) m.saw_top_comma = true;
+        } else if (at_boundary(x, pol.boundary)) {
+            return m;
+        }
+    }
+    return m;
+}
+
+Enclosing find_enclosing_angle(const Node& p, std::size_t from,
+                               const BackPolicy& pol) {
+    Enclosing r;
+    int depth = pol.start_depth;
+    // start_depth > 0 means we walked left off a `>` and are hunting
+    // ITS partner, so reaching depth 0 IS the hit. start_depth == 0
+    // means we want a `<` that nothing matched, i.e. one seen while
+    // the pending-`>` count is already 0.
+    const bool stop_on_match = pol.start_depth > 0;
+
+    auto record = [&](std::size_t k, const Node* head_raw_prev,
+                      const Node* head_alive_prev) {
+        r.found = true;
+        r.lt_idx = k;
+        switch (pol.head) {
+            case HeadLookup::None:  r.head = nullptr; break;
+            case HeadLookup::Raw:   r.head = head_raw_prev; break;
+            case HeadLookup::Alive: r.head = head_alive_prev; break;
+        }
+    };
+
+    if (pol.step == Step::Raw) {
+        for (long k = static_cast<long>(from) - 1; k >= 0; --k) {
+            const std::size_t idx = static_cast<std::size_t>(k);
+            const Node* x = peek(p, idx);
+            if (!x) continue;
+            if (at_boundary(x, pol.boundary)) break;
+            if (is_punct(x, PunctuatorId::Greater)) {
+                ++depth;
+                continue;
+            }
+            if (is_punct(x, PunctuatorId::RightShift)) {
+                if (pol.shift == Shift::Count) depth += 2;
+                continue;  // Shift::Ignore — see POLICY note, table B
+            }
+            if (is_punct(x, PunctuatorId::Less)) {
+                if (depth > 0) {
+                    --depth;
+                    if (!(stop_on_match && depth == 0)) continue;
+                }
+                record(idx, idx > 0 ? peek(p, idx - 1) : nullptr,
+                       peek_prev_alive(p, idx));
+                return r;
+            }
+        }
+        return r;
+    }
+
+    // Step::PrevAlive — binary-op's closer walk. The counter is a raw
+    // index but every read goes through the alive-relative peek, so a
+    // tombstone makes the same node show up twice.
+    for (std::size_t k = from; k > 0; --k) {
+        const Node* x = peek(p, k, -1);
+        if (!x) continue;
+        if (at_boundary(x, pol.boundary)) break;
+        if (is_punct(x, PunctuatorId::Greater)) {
+            ++depth;
+            continue;
+        }
+        if (is_punct(x, PunctuatorId::RightShift)) {
+            if (pol.shift == Shift::Count) depth += 2;
+            continue;
+        }
+        if (is_punct(x, PunctuatorId::Less)) {
+            if (depth > 0) {
+                --depth;
+                if (!(stop_on_match && depth == 0)) continue;
+            }
+            const Node* prev = (k >= 2) ? peek(p, k - 1, -1) : nullptr;
+            record(k, prev, prev);
+            return r;
+        }
+    }
+    return r;
+}
+
+bool head_matches(const Node* head, const HeadMask& mask) {
+    if (!head) return false;
+    switch (head->kind) {
+        case NodeKind::NameRef:       return mask.name_ref;
+        case NodeKind::QualifiedName: return mask.qualified_name;
+        case NodeKind::TemplateId:    return mask.template_id;
+        case NodeKind::SpliceExpr:    return mask.splice_expr;
+        case NodeKind::TokenKw:
+            if (mask.template_kw
+                && head->keyword_id == KeywordId::Template) {
+                return true;
+            }
+            if (mask.named_cast_kw
+                && (head->keyword_id == KeywordId::StaticCast
+                     || head->keyword_id == KeywordId::DynamicCast
+                     || head->keyword_id == KeywordId::ConstCast
+                     || head->keyword_id == KeywordId::ReinterpretCast)) {
+                return true;
+            }
+            return false;
+        default:                      return false;
+    }
+}
+
+std::size_t skip_angle_span_back(const std::vector<NodePtr>& sibs,
+                                 std::size_t at) {
+    const Node* opener = at < sibs.size() ? sibs[at].get() : nullptr;
+    if (!opener || opener->kind != NodeKind::TokenPunct) {
+        return static_cast<std::size_t>(-1);
+    }
+    int depth;
+    if (opener->punct_id == PunctuatorId::RightShift) {
+        depth = 2;
+    } else if (opener->punct_id == PunctuatorId::Greater) {
+        depth = 1;
+    } else {
+        return static_cast<std::size_t>(-1);
+    }
+    std::size_t back = at;
+    while (back > 0 && depth > 0) {
+        --back;
+        const Node* y = sibs[back].get();
+        if (!y || y->kind != NodeKind::TokenPunct) continue;
+        const PunctuatorId yp = y->punct_id;
+        if (yp == PunctuatorId::Greater) ++depth;
+        else if (yp == PunctuatorId::RightShift) depth += 2;
+        else if (yp == PunctuatorId::Less) --depth;
+    }
+    return depth == 0 ? back : static_cast<std::size_t>(-1);
+}
+
+}  // namespace angle

@@ -5,12 +5,12 @@
 //  decision, shared by every rule that has to make it (#318).
 // ============================================================
 //
-// STATUS: stage 1 (characterization) — this header currently carries
-// the decision table only. Nothing includes it yet; the five sites
-// still run their private copies. Stage 2 extracts the primitives
-// declared at the bottom and makes each site delegate, keeping its
-// current quirks as NAMED POLICY constants. Do not "simplify" a
-// policy away without re-reading the evidence line attached to it.
+// STATUS: stage 2 (behaviour-preserving consolidation). The angle
+// arithmetic now lives here once; each of the five sites calls it with
+// its OWN named policy constant, so every quirk documented below is
+// still in force, bit for bit. Do not "simplify" a policy away without
+// re-reading the evidence line attached to it — stage 3 is where the
+// divergences get resolved, one commit and one full suite run each.
 //
 // ------------------------------------------------------------
 //  Why one module
@@ -268,23 +268,28 @@
 //      unrecoverable: no later rule is given the chance to disagree.
 //
 // ------------------------------------------------------------
-//  Stage-2 API sketch (implemented in angle_disambig.cpp)
+//  API
 // ------------------------------------------------------------
-//  Boundary        — which tokens terminate a scan (D1)
-//  Shift           — how `>>` is counted (D2)
-//  HeadMask        — which node kinds count as a template-name head (D3)
-//  match_forward() — F1/F2/F3
-//  find_enclosing_angle() — W1..W5
-//  Each caller passes its OWN policy triple, so stage 2 is a pure
-//  refactor; stage 3 changes the policies, one commit per divergence.
+//  Boundary / Shift / Step / HeadLookup / HeadMask — the policy
+//  dimensions the five sites disagree on (D1..D5).
+//  match_forward()        — F1, F2, F3
+//  find_enclosing_angle() — W1, W2, W3, W4
+//  skip_angle_span_back() — S5 (raw prefold tokens)
+//  Each caller passes its OWN named policy constant (kFwd* / kBack*
+//  below), so the consolidation is a pure refactor.
+
+#include "parser/ast.h"
+
+#include <cstddef>
+#include <vector>
 
 namespace angle {
 
 // What terminates a scan. See DECISION TABLE A/B row "stops at".
 enum class Boundary {
-    None,       // scan the whole sibling list         (F1)
-    OpenStmt,   // stop at `;` or `{`                   (W1, W2, W5)
-    FullStmt,   // stop at `;`, `{` or `}`              (F2, F3, W3, W4)
+    None,       // scan the whole sibling list          (F1)
+    OpenStmt,   // stop at `;` or `{`                    (W1, W2, W5)
+    FullStmt,   // stop at `;`, `{` or `}`               (F2, F3, W3, W4)
 };
 
 // How a `>>` token is counted. See DECISION TABLE A/B row "`>>`".
@@ -293,10 +298,27 @@ enum class Shift {
     Abandon,    // closing on a `>>` gives up the scan      (F2)
     Close,      // closing on a `>>` is a clean close       (F3)
     Ignore,     // not counted at all                       (W1, W2, W5)
-    Count,      // counted exactly (+=2 backward)           (W3, W4, S5)
+    Count,      // counted exactly (+= 2 backward)          (W3, W4, S5)
 };
 
-// Which node kinds in front of a `<` count as a template-name head.
+// How a backward walk steps through the sibling list (D4).
+enum class Step {
+    Raw,          // raw index `--k`, tombstones skipped     (W1, W2, W4, W5)
+    PrevAlive,    // raw counter, but each read is
+                  // `peek(p, k, -1)` — bug-compatible with
+                  // binary-op's closer walk, which revisits
+                  // an alive node once per tombstone in
+                  // front of it and double-counts its `>`   (W3)
+};
+
+// How the node in front of the located `<` is fetched (D4).
+enum class HeadLookup {
+    None,   // don't look                                    (W5)
+    Raw,    // `peek(p, k - 1)` — nullptr on a tombstone      (W1)
+    Alive,  // nearest alive predecessor                      (W2, W3, W4)
+};
+
+// Which node kinds in front of a `<` count as a template-name head (D3).
 struct HeadMask {
     bool name_ref = false;
     bool qualified_name = false;
@@ -304,7 +326,98 @@ struct HeadMask {
     bool splice_expr = false;
     bool template_kw = false;    // `template < … <`
     bool named_cast_kw = false;  // static_cast / dynamic_cast / …
-    bool any = false;            // W5: no head check at all
 };
+
+struct FwdPolicy {
+    Boundary boundary;
+    Shift shift;
+};
+
+struct BackPolicy {
+    // 0 — look for an `<` that nothing to our right matched.
+    // 1 — we just stepped left off a `>`; look for ITS partner.
+    int start_depth;
+    Boundary boundary;
+    Shift shift;
+    Step step;
+    HeadLookup head;
+};
+
+// ---- per-site policies (names match the decision tables) ----
+
+// F1 — template-id-typed's own close search. Boundary::None: the scan
+// deliberately runs past `;` / `{`; see the POLICY note in table A.
+inline constexpr FwdPolicy kFwdTemplateIdClose{Boundary::None, Shift::Split};
+// F2 — binary-op's `>::` lookahead. A `>>` abandons the scan.
+inline constexpr FwdPolicy kFwdBinaryOpScopeAhead{Boundary::FullStmt,
+                                                  Shift::Abandon};
+// F3 — binary-op's CB-44 comma / CB-48 call-paren probe. A `>>` counts
+// as a clean close (no split awareness).
+inline constexpr FwdPolicy kFwdBinaryOpArgList{Boundary::FullStmt,
+                                               Shift::Close};
+
+// W1 — template-id-typed's `unambig_leading` walk.
+inline constexpr BackPolicy kBackTemplateIdLeading{
+    0, Boundary::OpenStmt, Shift::Ignore, Step::Raw, HeadLookup::Raw};
+// W2 — binary-op's higher-precedence-defer escape hatch.
+inline constexpr BackPolicy kBackBinaryOpPrecedence{
+    0, Boundary::OpenStmt, Shift::Ignore, Step::Raw, HeadLookup::Alive};
+// W3 — binary-op's template-call-closer defer (starts from a `>`).
+inline constexpr BackPolicy kBackBinaryOpCloser{
+    1, Boundary::FullStmt, Shift::Count, Step::PrevAlive, HeadLookup::Alive};
+// W4 — func-call's `Tmpl<args> name(args)` declarator defer.
+inline constexpr BackPolicy kBackFuncCallDeclarator{
+    1, Boundary::FullStmt, Shift::Count, Step::Raw, HeadLookup::Alive};
+// W5 — pointer-type's "inside an unfolded template-arg list?" gate.
+inline constexpr BackPolicy kBackPointerTypeInTemplate{
+    0, Boundary::OpenStmt, Shift::Ignore, Step::Raw, HeadLookup::None};
+
+// ---- head-kind masks (D3) ----
+
+inline constexpr HeadMask kHeadTemplateIdLeading{
+    /*name_ref=*/true, /*qualified_name=*/true, /*template_id=*/false,
+    /*splice_expr=*/true, /*template_kw=*/true, /*named_cast_kw=*/true};
+inline constexpr HeadMask kHeadNameOrQualified{
+    true, true, false, false, false, false};
+inline constexpr HeadMask kHeadNameQualifiedOrTemplateId{
+    true, true, true, false, false, false};
+
+// ---- primitives ----
+
+struct Match {
+    bool matched = false;
+    std::size_t close_idx = 0;   // raw index of the closing `>` / `>>`
+    bool split_close = false;    // closer was `>>`, one `>` left over
+    bool saw_top_comma = false;  // a `,` at the outermost arg level
+};
+
+// Forward scan for the `>` that closes the `<` at raw index `lt_idx`.
+// The scan starts one slot past `lt_idx` at depth 1 and skips
+// tombstones.
+Match match_forward(const Node& p, std::size_t lt_idx, const FwdPolicy& pol);
+
+struct Enclosing {
+    bool found = false;
+    std::size_t lt_idx = 0;      // raw index of the `<` we stopped on
+                                 // (Step::PrevAlive: the loop counter)
+    const Node* head = nullptr;  // node in front of it, per HeadLookup
+};
+
+// Backward walk from `from` (exclusive) for the `<` described by
+// `pol.start_depth`. See DECISION TABLE B.
+Enclosing find_enclosing_angle(const Node& p, std::size_t from,
+                               const BackPolicy& pol);
+
+// Does `head` name a template per `mask`? Null head → false.
+bool head_matches(const Node* head, const HeadMask& mask);
+
+// S5 — prefold. `at` is the index of a `>` / `>>` in a RAW token
+// vector; returns the index of the matching `<`, or SIZE_MAX when the
+// span doesn't close. This is the only matcher that counts `>>`
+// correctly, and it is deliberately NOT expressed through the
+// Node-based helpers above: at prefold time there is no alive/tombstone
+// notion and no folded node kinds.
+std::size_t skip_angle_span_back(const std::vector<NodePtr>& sibs,
+                                 std::size_t at);
 
 }  // namespace angle
