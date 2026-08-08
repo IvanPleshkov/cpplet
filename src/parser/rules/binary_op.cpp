@@ -1,4 +1,6 @@
 #include "parser/rules/all.h"
+
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
@@ -96,34 +98,15 @@ public:
         if ((r->kind == NodeKind::NameRef
              || r->kind == NodeKind::QualifiedName)
             && is_punct(peek(p, i, 3), PunctuatorId::Less)) {
-            int depth = 0;
-            for (std::size_t k = index_alive_offset(p, i, 3);
-                 k < p.children.size(); ++k) {
-                const Node* x = peek(p, k);
-                if (!x) continue;
-                if (is_punct(x, PunctuatorId::Less)) {
-                    ++depth;
-                } else if (is_punct(x, PunctuatorId::Greater)) {
-                    if (--depth == 0) {
-                        const Node* after = nullptr;
-                        for (std::size_t m = k + 1;
-                             m < p.children.size(); ++m) {
-                            if ((after = peek(p, m))) break;
-                        }
-                        if (is_punct(after, PunctuatorId::ScopeResolution)) {
-                            return {};
-                        }
-                        break;
-                    }
-                } else if (is_punct(x, PunctuatorId::RightShift)) {
-                    // `>>` closes two levels — not our single `> ::`.
-                    depth -= 2;
-                    if (depth <= 0) break;
-                } else if (is_punct(x, PunctuatorId::Semicolon)
-                           || is_punct(x, PunctuatorId::LeftBrace)
-                           || is_punct(x, PunctuatorId::RightBrace)) {
-                    break;
-                }
+            // Matcher F2 of #318 — a `>>` abandons the scan, since it
+            // closes two levels and can't be our single `> ::`.
+            const angle::Match m = angle::match_forward(
+                p, index_alive_offset(p, i, 3),
+                angle::kFwdBinaryOpScopeAhead);
+            if (m.matched
+                && is_punct(peek_next_alive(p, m.close_idx + 1),
+                            PunctuatorId::ScopeResolution)) {
+                return {};
             }
         }
         // `using Name = …` — defer to using-alias so RHS isn't
@@ -240,39 +223,14 @@ public:
             if (next->punct_id != PunctuatorId::Greater) {
                 return {};
             }
-            bool template_context = false;
-            int lt_depth = 0;
-            for (long k = static_cast<long>(i) - 1; k >= 0; --k) {
-                const Node* prev = peek(p, static_cast<std::size_t>(k));
-                if (!prev) continue;
-                if (is_punct(prev, PunctuatorId::Semicolon)
-                    || is_punct(prev, PunctuatorId::LeftBrace)) {
-                    break;
-                }
-                if (is_punct(prev, PunctuatorId::Greater)) {
-                    ++lt_depth;
-                    continue;
-                }
-                if (is_punct(prev, PunctuatorId::Less)) {
-                    if (lt_depth > 0) { --lt_depth; continue; }
-                    long pk = k - 1;
-                    while (pk >= 0
-                            && !peek(p, static_cast<std::size_t>(pk))) {
-                        --pk;
-                    }
-                    if (pk >= 0) {
-                        const Node* before_lt =
-                            peek(p, static_cast<std::size_t>(pk));
-                        if (before_lt
-                            && (before_lt->kind == NodeKind::NameRef
-                                 || before_lt->kind == NodeKind::QualifiedName)) {
-                            template_context = true;
-                        }
-                    }
-                    break;
-                }
-            }
-            if (!template_context) {
+            // Walk W2 of #318 — any unmatched `<` to our left fronted
+            // by a NameRef / QualifiedName. Stops at `;` / `{` only,
+            // and does not count `>>`.
+            const angle::Enclosing e = angle::find_enclosing_angle(
+                p, i, angle::kBackBinaryOpPrecedence);
+            if (!(e.found
+                  && angle::head_matches(e.head,
+                                         angle::kHeadNameOrQualified))) {
                 return {};
             }
         }
@@ -308,34 +266,15 @@ public:
         if (o->punct_id == PunctuatorId::Less
             && (l->kind == NodeKind::NameRef
                  || l->kind == NodeKind::QualifiedName)) {
-            int depth = 1;
-            bool saw_comma = false;
-            bool closed = false;
-            std::size_t close_idx = 0;
-            for (std::size_t k = index_alive_offset(p, i, 2);
-                 k < p.children.size(); ++k) {
-                const Node* x = peek(p, k);
-                if (!x) continue;
-                if (is_punct(x, PunctuatorId::Less)) {
-                    ++depth;
-                } else if (is_punct(x, PunctuatorId::Greater)) {
-                    if (--depth == 0) {
-                        closed = true; close_idx = k; break;
-                    }
-                } else if (is_punct(x, PunctuatorId::RightShift)) {
-                    depth -= 2;
-                    if (depth <= 0) {
-                        closed = true; close_idx = k; break;
-                    }
-                } else if (is_punct(x, PunctuatorId::Comma)
-                            && depth == 1) {
-                    saw_comma = true;
-                } else if (is_punct(x, PunctuatorId::Semicolon)
-                            || is_punct(x, PunctuatorId::LeftBrace)
-                            || is_punct(x, PunctuatorId::RightBrace)) {
-                    break;
-                }
-            }
+            // Matcher F3 of #318 — unlike template-id-typed's own
+            // close search this one has no `>>`-split awareness: a
+            // `>>` counts as a clean close.
+            const angle::Match m = angle::match_forward(
+                p, index_alive_offset(p, i, 1),
+                angle::kFwdBinaryOpArgList);
+            const bool closed = m.matched;
+            const bool saw_comma = m.saw_top_comma;
+            const std::size_t close_idx = m.close_idx;
             if (closed && saw_comma) return {};
             // Single-arg template call disambiguator: when the `<…>`
             // chain closes cleanly and is immediately followed by
@@ -376,38 +315,18 @@ public:
         if (o->punct_id == PunctuatorId::Greater
             && (r->kind == NodeKind::ParenExpr
                  || r->kind == NodeKind::ParenGroup)) {
-            // Walk back from this `>` looking for a matching `<` at
-            // depth 0. Bail on `;`/`{`/`}` (statement boundaries).
-            int depth = 1;
-            for (std::size_t k = i; k > 0; --k) {
-                const Node* x = peek(p, k, -1);
-                if (!x) continue;
-                if (is_punct(x, PunctuatorId::Greater)) {
-                    ++depth;
-                } else if (is_punct(x, PunctuatorId::Less)) {
-                    if (--depth == 0) {
-                        // Found the matching `<`. The slot two
-                        // positions before that `<` should be a
-                        // NameRef / QualifiedName / TemplateId for
-                        // this to be a template-call shape.
-                        if (k >= 2) {
-                            const Node* head = peek(p, k - 1, -1);
-                            if (head
-                                && (head->kind == NodeKind::NameRef
-                                     || head->kind == NodeKind::QualifiedName
-                                     || head->kind == NodeKind::TemplateId)) {
-                                return {};
-                            }
-                        }
-                        break;
-                    }
-                } else if (is_punct(x, PunctuatorId::RightShift)) {
-                    depth += 2;
-                } else if (is_punct(x, PunctuatorId::Semicolon)
-                            || is_punct(x, PunctuatorId::LeftBrace)
-                            || is_punct(x, PunctuatorId::RightBrace)) {
-                    break;
-                }
+            // Walk W3 of #318 — back from this `>` for its matching
+            // `<`, then require a template-name head. Uses
+            // Step::PrevAlive, which is bug-compatible with the
+            // hand-rolled loop this replaced: the counter is a raw
+            // index but each read is alive-relative, so a tombstone
+            // makes a node show up twice. Documented, not fixed here.
+            const angle::Enclosing e = angle::find_enclosing_angle(
+                p, i, angle::kBackBinaryOpCloser);
+            if (e.found
+                && angle::head_matches(
+                       e.head, angle::kHeadNameQualifiedOrTemplateId)) {
+                return {};
             }
         }
         // `lhs OP rhs {…}` / `lhs OP rhs (…)` — the right operand is
