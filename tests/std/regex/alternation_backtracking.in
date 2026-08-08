@@ -1,0 +1,48 @@
+// regex_match must backtrack into a longer alternative (#360), and
+// {n,m} expansion must rebase a copied body's jump targets correctly
+// when the body itself contains an alternation.
+//
+// Every expectation below was cross-checked against libstdc++ (g++).
+
+#include <regex>
+
+int main() {
+    // regex_match is a FULL match: the engine may not stop at the
+    // first accept it reaches ("a"), it has to try the longer branch.
+    if (!std::regex_match("aa", std::regex("a|aa"))) return 1;
+    // The first alternative still wins when it can complete the match.
+    if (!std::regex_match("a", std::regex("a|aa"))) return 2;
+    // ...and neither branch may over-accept.
+    if (std::regex_match("aaa", std::regex("a|aa"))) return 3;
+
+    // {n,m} over an alternation body: the copies carry absolute jump
+    // targets, so each one has to be shifted by its own offset.
+    if (!std::regex_match("abcad", std::regex("(a|bc){2,3}d"))) return 4;
+    if (!std::regex_match("aad", std::regex("(a|bc){2,3}d"))) return 5;
+    if (!std::regex_match("abcbcd", std::regex("(a|bc){2,3}d"))) return 6;
+    // Below the minimum repeat count.
+    if (std::regex_match("ad", std::regex("(a|bc){2,3}d"))) return 7;
+    // Above the maximum repeat count.
+    if (std::regex_match("aaaad", std::regex("(a|bc){2,3}d"))) return 8;
+    // Open-ended {n,} and exact {n} take the other two copy paths.
+    if (!std::regex_match("abcaad", std::regex("(a|bc){2,}d"))) return 9;
+    if (!std::regex_match("bca", std::regex("(a|bc){2}"))) return 10;
+    // Nested alternation under a repeat.
+    if (!std::regex_match("xyxz", std::regex("(x(y|z)){2}"))) return 11;
+    // Non-repeated alternation in a group still works.
+    if (!std::regex_match("abcd", std::regex("(ab|abc)d"))) return 12;
+
+    // The capture reflects the alternative that actually matched.
+    std::regex r("(a|aa)");
+    std::cmatch m;
+    if (!std::regex_match("aa", m, r)) return 13;
+    if (m[1].length() != 2) return 14;
+
+    // regex_search is unchanged: leftmost-FIRST, not leftmost-longest.
+    std::regex rs("a|aa");
+    std::cmatch s;
+    if (!std::regex_search("aab", s, rs)) return 15;
+    if (s[0].length() != 1) return 16;
+
+    return 0;
+}

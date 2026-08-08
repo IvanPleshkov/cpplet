@@ -349,7 +349,7 @@ public:
 
         // Emit n exact copies
         for (int rep = 0; rep < n; ++rep) {
-            __emit_body_copy(body, term_start + rep * body_len);
+            __emit_body_copy(body, term_start, term_start + rep * body_len);
         }
         if (open_m) {
             // After n copies, emit `body*` shape:
@@ -359,7 +359,7 @@ public:
             // We can't know end target yet — emit placeholder.
             emit(OP_SPLIT, target_body, 0);
             int body_start = pos();
-            __emit_body_copy(body, body_start);
+            __emit_body_copy(body, term_start, body_start);
             int jmp_idx = pos();
             emit(OP_JMP, split_at, 0);
             // End is here.
@@ -370,24 +370,30 @@ public:
                 int split_at = pos();
                 emit(OP_SPLIT, split_at + 1, 0);  // arg2 patched below
                 int body_start = pos();
-                __emit_body_copy(body, body_start);
+                __emit_body_copy(body, term_start, body_start);
                 out->code[split_at].arg2 = pos();
             }
         }
     }
 
-    // Copy body instructions at `dest_start`; rewrites internal jump
-    // targets (assumed contiguous from 0..body.size()-1) to absolute.
-    void __emit_body_copy(const vector<Instr>& body, int dest_start) {
+    // Copy body instructions to `dest_start`; rewrites internal jump
+    // targets. `origin` is the index the body was lifted FROM: the
+    // captured instructions carry ABSOLUTE targets (into `out->code`),
+    // not body-relative ones, so a copy has to be shifted by
+    // `dest_start - origin`. Targets one past the body end (the JMP an
+    // alternative uses to leave the group) shift the same way, which is
+    // right because the copies are laid down contiguously.
+    void __emit_body_copy(const vector<Instr>& body, int origin, int dest_start) {
         int body_len = (int)body.size();
+        int delta = dest_start - origin;
         for (int k = 0; k < body_len; ++k) {
             Instr in = body[k];
-            // Rebase jump targets that are within body range.
+            // Rebase jump targets (OP_SAVE's arg1 is a slot, not a pc).
             if (in.op == OP_JMP) {
-                in.arg1 = (in.arg1 - 0) + dest_start;
+                in.arg1 = in.arg1 + delta;
             } else if (in.op == OP_SPLIT) {
-                in.arg1 = (in.arg1 - 0) + dest_start;
-                in.arg2 = (in.arg2 - 0) + dest_start;
+                in.arg1 = in.arg1 + delta;
+                in.arg2 = in.arg2 + delta;
             }
             out->code.push_back(in);
         }
@@ -586,12 +592,22 @@ inline bool __is_word_char(int c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
 
-inline int __run(const Compiled& re, int pc, const char* text, int sp, int tlen, vector<int>& caps) {
+inline int __run(const Compiled& re, int pc, const char* text, int sp, int tlen, vector<int>& caps,
+                 int require_end) {
     // Returns -1 on fail, final sp on success.
+    // `require_end` is the position an accept must land on (regex_match
+    // passes tlen), or -1 to accept wherever OP_MATCH is reached. It has
+    // to be checked HERE rather than by the caller: this is a
+    // backtracking VM, so a short accept that the caller rejects has
+    // already thrown away every longer alternative. Failing the accept
+    // instead unwinds into the pending OP_SPLIT and tries them.
     while (true) {
         const Instr& in = re.code[pc];
         int op = in.op;
-        if (op == OP_MATCH) return sp;
+        if (op == OP_MATCH) {
+            if (require_end >= 0 && sp != require_end) return -1;
+            return sp;
+        }
         if (op == OP_CHAR) {
             if (sp >= tlen) return -1;
             int got = (unsigned char)text[sp];
@@ -633,7 +649,7 @@ inline int __run(const Compiled& re, int pc, const char* text, int sp, int tlen,
             int snap_size = (int)caps.size();
             vector<int> snap;
             for (int i = 0; i < snap_size; ++i) snap.push_back(caps[i]);
-            int r = __run(re, in.arg1, text, sp, tlen, caps);
+            int r = __run(re, in.arg1, text, sp, tlen, caps, require_end);
             if (r >= 0) return r;
             // Restore: shrink to snap_size, copy snap values back.
             while ((int)caps.size() > snap_size) caps.pop_back();
@@ -644,7 +660,7 @@ inline int __run(const Compiled& re, int pc, const char* text, int sp, int tlen,
             while ((int)caps.size() <= slot) caps.push_back(-1);
             int prev = caps[slot];
             caps[slot] = sp;
-            int r = __run(re, pc + 1, text, sp, tlen, caps);
+            int r = __run(re, pc + 1, text, sp, tlen, caps, require_end);
             if (r >= 0) return r;
             caps[slot] = prev;
             return -1;
@@ -657,7 +673,7 @@ inline int __run(const Compiled& re, int pc, const char* text, int sp, int tlen,
 inline bool __match_at(const Compiled& re, const char* text, int sp, int tlen,
                        vector<int>& caps, bool require_full) {
     caps.clear();
-    int r = __run(re, 0, text, sp, tlen, caps);
+    int r = __run(re, 0, text, sp, tlen, caps, require_full ? tlen : -1);
     if (r < 0) return false;
     if (require_full && r != tlen) return false;
     return true;
