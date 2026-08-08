@@ -1,0 +1,33 @@
+// #268 — `auto v = f<T>(...)` where `f` is an OVERLOADED function
+// template returning a class type. Before the fix, `resolve_auto`
+// (which runs before overload resolution) saw an unpinned TemplateId
+// head, assumed it named a TYPE, and spliced the callee's own
+// template-id (`mk<S>`) into the `auto` slot — so the variable ended
+// up typed `mk<S>` and every member access below it lowered to a
+// Placeholder. This is the shape `std::make_unique` / `std::make_shared`
+// use (a constrained overload set), which is why they crashed.
+
+struct S {
+    int a;
+    S() : a(7) {}
+    S(int x, int y) : a(x + y) {}
+};
+
+template <class T>
+struct Box {
+    T* q;
+    Box(T* x) : q(x) {}
+    T* get() { return q; }
+};
+
+template <class T, class... A>
+Box<T> mk(A&&... args) { return Box<T>(new T(static_cast<A&&>(args)...)); }
+
+template <class T>
+Box<T> mk(unsigned long n) { return Box<T>(new T()); }
+
+int main() {
+    auto p = mk<S>();       // p is Box<S>, p.get()->a == 7
+    auto q = mk<S>(2, 3);   // q is Box<S>, q.get()->a == 5
+    return p.get()->a + q.get()->a;   // 12
+}

@@ -7,6 +7,7 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 
+#include <algorithm>
 #include <functional>
 #include <unordered_set>
 
@@ -855,11 +856,47 @@ NodePtr infer_type(const Node& expr,
                         return head.resolved_decl->kind == DeclKind::Type
                             || head.resolved_decl->kind == DeclKind::TypeAlias;
                     }
-                    // Fallback: when the head's resolved_decl
-                    // hasn't been pinned (first resolver pass on
-                    // a freshly-formed call site), assume type —
-                    // matches the historic behaviour before
-                    // the function-template case got disambig'd.
+                    // Head not pinned yet. An OVERLOADED function
+                    // template never gets a `resolved_decl` before
+                    // overload resolution runs, and `resolve_auto`
+                    // runs first — so falling back to "assume type"
+                    // there wrote the callee's own template-id
+                    // (`make_unique<S>`) into the `auto` slot, which
+                    // no later pass can undo. Ask lookup directly:
+                    // if every candidate for the head name is a
+                    // function, this is a call, not a value-init
+                    // shape. #268.
+                    std::vector<std::string_view> head_path;
+                    if (head.kind == NodeKind::NameRef) {
+                        head_path.push_back(head.text);
+                    } else if (head.kind == NodeKind::QualifiedName) {
+                        for (const auto& seg : head.children) {
+                            if (!seg || seg->kind != NodeKind::NameRef) {
+                                head_path.clear();
+                                break;
+                            }
+                            head_path.push_back(seg->text);
+                        }
+                    }
+                    if (!head_path.empty()) {
+                        LookupRequest req;
+                        req.path = std::move(head_path);
+                        req.from_scope = const_cast<Scope*>(scope);
+                        req.kind = LookupKind::Ordinary;
+                        LookupResult res = lookup(st, req);
+                        if (res.found_any()
+                            && std::all_of(res.candidates.begin(),
+                                           res.candidates.end(),
+                                           [](const Declaration* d) {
+                                               return d && d->kind
+                                                   == DeclKind::Function;
+                                           })) {
+                            return false;
+                        }
+                    }
+                    // Otherwise assume type — matches the historic
+                    // behaviour before the function-template case
+                    // got disambig'd.
                     return true;
                 };
                 const bool callee_is_type =
