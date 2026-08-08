@@ -65,6 +65,60 @@ TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
     return ir_type;
 }
 
+// A brace list initialising a class-typed member picks a real
+// constructor when the member's class has a user-declared ctor of
+// matching arity ([dcl.init.aggr]/4.2 copy-initialises the member, it
+// does not decompose it) — no builder emits a ctor call on a member
+// lvalue yet, so those shapes have to bail rather than silently
+// bypass the ctor. The implicit copy/move ctors #466 synthesizes take
+// the class itself and must not count: counting them would reject
+// every single-element nested brace.
+static bool class_needs_ctor_call(Class* c, std::size_t argc) {
+    for (Function* m : c->methods) {
+        if (!m->is_constructor || m->owning_class != c) continue;
+        if (m->params.size() != argc + 1) continue;
+        if (argc == 1) {
+            TypePtr pt = m->params[1] ? m->params[1]->type : nullptr;
+            while (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+            if (pt && pt->kind == TypeKind::Struct
+                && pt->class_def == c) continue;        // copy / move ctor
+        }
+        return true;
+    }
+    return false;
+}
+
+// Lower ONE element of an aggregate initialiser against the
+// destination member's type. A nested brace list needs that type in
+// hand — plain `lower_expr` on an `InitList` has no target type and
+// yields the "multi-element brace-init not yet supported"
+// placeholder (#272).
+IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
+                                    TypePtr target) {
+    if (val_ast.kind == NodeKind::InitList && target) {
+        if (target->kind == TypeKind::Struct && target->class_def) {
+            if (class_needs_ctor_call(target->class_def,
+                                      val_ast.children.size())) {
+                return nullptr;
+            }
+            return lower_class_construct(val_ast, target->class_def, target);
+        }
+        if (target->kind == TypeKind::Array) {
+            auto arr = make_node(IrKind::Construct, val_ast);
+            arr->type = target;
+            arr->class_ref = nullptr;
+            for (const auto& e : val_ast.children) {
+                if (!e) continue;
+                auto ev = lower_aggregate_element(*e, target->array.elem);
+                if (!ev) return nullptr;
+                arr->children.push_back(std::move(ev));
+            }
+            return arr;
+        }
+    }
+    return to_rvalue(lower_expr(val_ast));
+}
+
 // Lower `{e0, e1, …}` / `{.a = e0, .b = e1, …}` against the class
 // type `cls` into an `IrKind::Construct` node — children are the
 // arg values in the class's own-field declaration order; the
@@ -78,9 +132,11 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     // Index args by own-field position.
     std::size_t own_count = 0;
     TypePtr single_field_type = nullptr;
+    std::vector<TypePtr> own_types;
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         if (i < cls->field_origin.size() && cls->field_origin[i] == cls) {
             if (own_count == 0) single_field_type = cls->fields[i].type;
+            own_types.push_back(cls->fields[i].type);
             ++own_count;
         }
     }
@@ -143,7 +199,8 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
         }
         if (slot >= own_count) return nullptr;
         if (!val_ast) return nullptr;
-        arg_irs[slot] = to_rvalue(lower_expr(*val_ast));
+        arg_irs[slot] = lower_aggregate_element(
+            *val_ast, slot < own_types.size() ? own_types[slot] : nullptr);
         if (!arg_irs[slot]) return nullptr;
     }
     auto out = make_node(IrKind::Construct, init_list);
@@ -1377,13 +1434,55 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     return block;
 }
 
+IrNodePtr Lowerer::clone_lvalue_ir(const IrNode& n, const Node& src) {
+    auto out = make_node(n.kind, src);
+    out->type = n.type;
+    out->var_ref = n.var_ref;
+    out->global_ref = n.global_ref;
+    out->callee = n.callee;
+    out->class_ref = n.class_ref;
+    out->field_index = n.field_index;
+    out->int_value = n.int_value;
+    out->float_value = n.float_value;
+    out->un_op = n.un_op;
+    out->bin_op = n.bin_op;
+    for (const auto& c : n.children) {
+        if (c) out->children.push_back(clone_lvalue_ir(*c, src));
+    }
+    return out;
+}
+
 IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
                                          Variable* v_ptr,
                                          const Node& init_list) {
     Class* cls = v_ptr->type ? v_ptr->type->class_def : nullptr;
     if (!cls) return nullptr;
 
-    // Compute the local's own-field index → field type map by
+    auto block = make_node(IrKind::Block, var_decl_ast);
+    block->type = nullptr;
+
+    // 1) Bare VarDecl for the local — interp's default_value will
+    // construct the class instance.
+    auto vd_node = make_node(IrKind::VarDecl, var_decl_ast);
+    vd_node->var_ref = v_ptr;
+    block->children.push_back(std::move(vd_node));
+
+    // 2) Per-member Assigns against the local's own lvalue.
+    auto base = make_node(IrKind::VarRef, var_decl_ast);
+    base->var_ref = v_ptr;
+    base->type = v_ptr->type;
+    if (!emit_class_aggregate_assigns(*block, cls, *base, init_list)) {
+        return nullptr;
+    }
+    return block;
+}
+
+bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
+                                           const IrNode& base_lvalue,
+                                           const Node& init_list) {
+    if (!cls) return false;
+
+    // Compute the object's own-field index → field type map by
     // walking `cls->fields` and skipping vbase / base-subobject
     // slots. cpplet stores virtual bases first, then non-virtual
     // base subobjects, then own data members; the
@@ -1440,15 +1539,6 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
         ++own_field_count;
     }
 
-    auto block = make_node(IrKind::Block, var_decl_ast);
-    block->type = nullptr;
-
-    // 1) Bare VarDecl for the local — interp's default_value will
-    // construct the class instance.
-    auto vd_node = make_node(IrKind::VarDecl, var_decl_ast);
-    vd_node->var_ref = v_ptr;
-    block->children.push_back(std::move(vd_node));
-
     // Brace-elision: own_field_count == 1, the single field is
     // an array, and the init-list has more than one element (the
     // already-canonical `array{ {1, 2, 3} }` form has a single
@@ -1470,15 +1560,12 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
              k < init_list.children.size() && k < arr_len; ++k) {
             const Node* elem = init_list.children[k].get();
             if (!elem) continue;
-            auto var_ref = make_node(IrKind::VarRef, *elem);
-            var_ref->var_ref = v_ptr;
-            var_ref->type = v_ptr->type;
             auto fa = make_node(IrKind::FieldAccess, *elem);
             fa->class_ref = cls;
             fa->field_index =
                 static_cast<std::uint32_t>(elision_field_idx);
             fa->type = elision_field_type;
-            fa->children.push_back(std::move(var_ref));
+            fa->children.push_back(clone_lvalue_ir(base_lvalue, *elem));
             auto subscript = make_node(IrKind::Subscript, *elem);
             subscript->type = elem_type;
             subscript->children.push_back(std::move(fa));
@@ -1489,16 +1576,16 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
                 subscript->children.push_back(std::move(idx_const));
             }
             auto value_ir = to_rvalue(lower_expr(*elem));
-            if (!value_ir) return nullptr;
+            if (!value_ir) return false;
             auto assign = make_node(IrKind::Assign, *elem);
             assign->type = elem_type;
             assign->children.push_back(std::move(subscript));
             assign->children.push_back(std::move(value_ir));
             auto stmt = make_node(IrKind::ExprStmt, *elem);
             stmt->children.push_back(std::move(assign));
-            block->children.push_back(std::move(stmt));
+            block.children.push_back(std::move(stmt));
         }
-        return block;
+        return true;
     }
 
     // 2) Per-element Assigns.
@@ -1509,30 +1596,26 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
         TypePtr field_type = nullptr;
         const Node* value_ast = elem;
         if (elem->kind == NodeKind::DesignatedInit) {
-            if (elem->children.size() < 2) return nullptr;
+            if (elem->children.size() < 2) return false;
             const Node& fname = *elem->children[0];
-            if (fname.kind != NodeKind::NameRef) return nullptr;
+            if (fname.kind != NodeKind::NameRef) return false;
             if (!own_field_index(fname.text, field_idx, field_type)) {
-                return nullptr;
+                return false;
             }
             value_ast = elem->children[1].get();
         } else {
             if (!positional_field_at(k, field_idx, field_type)) {
-                return nullptr;
+                return false;
             }
         }
-        if (!value_ast) return nullptr;
+        if (!value_ast) return false;
 
-        // Build `FieldAccess(VarRef(v), field_idx)` lvalue.
-        auto var_ref = make_node(IrKind::VarRef, *elem);
-        var_ref->var_ref = v_ptr;
-        var_ref->type = v_ptr->type;
-
+        // Build `FieldAccess(<base lvalue>, field_idx)`.
         auto fa = make_node(IrKind::FieldAccess, *elem);
         fa->class_ref = cls;
         fa->field_index = static_cast<std::uint32_t>(field_idx);
         fa->type = field_type;
-        fa->children.push_back(std::move(var_ref));
+        fa->children.push_back(clone_lvalue_ir(base_lvalue, *elem));
 
         // Nested array-field init: `T xs[N]` field with an
         // `InitList` value. Expand element-wise as
@@ -1549,37 +1632,68 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
                  ++kk) {
                 const Node* el = value_ast->children[kk].get();
                 if (!el) continue;
-                auto vr2 = make_node(IrKind::VarRef, *el);
-                vr2->var_ref = v_ptr;
-                vr2->type = v_ptr->type;
-                auto fa2 = make_node(IrKind::FieldAccess, *el);
-                fa2->class_ref = cls;
-                fa2->field_index =
-                    static_cast<std::uint32_t>(field_idx);
-                fa2->type = field_type;
-                fa2->children.push_back(std::move(vr2));
                 auto subs = make_node(IrKind::Subscript, *el);
                 subs->type = arr_elem_type;
-                subs->children.push_back(std::move(fa2));
+                subs->children.push_back(clone_lvalue_ir(*fa, *el));
                 auto idx_const = make_node(IrKind::IntConst, *el);
                 idx_const->int_value = static_cast<std::int64_t>(kk);
                 idx_const->type = module_->types.int_t(32, true);
                 subs->children.push_back(std::move(idx_const));
+                // An array of aggregates (`Inner xs[2] = {{1,2},…}`)
+                // decomposes one more level (#272).
+                if (el->kind == NodeKind::InitList
+                    && arr_elem_type
+                    && arr_elem_type->kind == TypeKind::Struct
+                    && arr_elem_type->class_def) {
+                    if (class_needs_ctor_call(arr_elem_type->class_def,
+                                               el->children.size())) {
+                        return false;
+                    }
+                    if (!emit_class_aggregate_assigns(
+                            block, arr_elem_type->class_def, *subs, *el)) {
+                        return false;
+                    }
+                    continue;
+                }
                 auto val_ir = to_rvalue(lower_expr(*el));
-                if (!val_ir) return nullptr;
+                if (!val_ir) return false;
                 auto assn = make_node(IrKind::Assign, *el);
                 assn->type = arr_elem_type;
                 assn->children.push_back(std::move(subs));
                 assn->children.push_back(std::move(val_ir));
                 auto st = make_node(IrKind::ExprStmt, *el);
                 st->children.push_back(std::move(assn));
-                block->children.push_back(std::move(st));
+                block.children.push_back(std::move(st));
+            }
+            continue;
+        }
+
+        // Nested struct-field init: `Inner a` field with its own
+        // `InitList` value — `Outer o{{1,2}, 3}` / the designated
+        // `Outer o{.a = {.p = 1}, .b = 3}` (#272). Recurse with the
+        // field access as the new base lvalue; the IR has no
+        // class-level aggregate Assign, so the leaves must be
+        // scalar assignments into `FieldAccess(FieldAccess(v, a), p)`.
+        // Trailing members left out of the nested list keep the
+        // zero-fill the enclosing `VarDecl` already gave them
+        // ([dcl.init.aggr]/5).
+        if (value_ast->kind == NodeKind::InitList
+            && field_type
+            && field_type->kind == TypeKind::Struct
+            && field_type->class_def) {
+            if (class_needs_ctor_call(field_type->class_def,
+                                       value_ast->children.size())) {
+                return false;
+            }
+            if (!emit_class_aggregate_assigns(block, field_type->class_def,
+                                              *fa, *value_ast)) {
+                return false;
             }
             continue;
         }
 
         auto value_ir = to_rvalue(lower_expr(*value_ast));
-        if (!value_ir) return nullptr;
+        if (!value_ir) return false;
 
         auto assign = make_node(IrKind::Assign, *elem);
         assign->type = field_type;
@@ -1588,10 +1702,10 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
 
         auto stmt = make_node(IrKind::ExprStmt, *elem);
         stmt->children.push_back(std::move(assign));
-        block->children.push_back(std::move(stmt));
+        block.children.push_back(std::move(stmt));
     }
 
-    return block;
+    return true;
 }
 
 }  // namespace detail

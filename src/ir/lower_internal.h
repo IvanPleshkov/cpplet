@@ -826,6 +826,28 @@ private:
 
     IrNodePtr build_class_brace_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
 
+    // Append the per-member `Assign` statements of an aggregate
+    // brace-init into `block`. `base_lvalue` is the lvalue IR of the
+    // object being initialised (a `VarRef` at the top level, a
+    // `FieldAccess` for a nested struct member) and is CLONED once per
+    // member — the caller keeps ownership. Nested `InitList`s for
+    // array- and struct-typed members recurse (#272). Returns false
+    // when the shape is unhandled, in which case the caller must drop
+    // the whole block and fall back to its other init paths.
+    bool emit_class_aggregate_assigns(IrNode& block, Class* cls, const IrNode& base_lvalue, const Node& init_list);
+
+    // Lower ONE element of an aggregate initialiser against the
+    // destination member's type `target` — a nested `InitList` needs
+    // that type to build its own `Construct` (#272). Falls back to
+    // `to_rvalue(lower_expr(...))` for ordinary element expressions.
+    IrNodePtr lower_aggregate_element(const Node& val_ast, TypePtr target);
+
+    // Structural deep-clone of an already-lowered lvalue chain
+    // (VarRef / FieldAccess / Subscript / Deref). Tree-IR nodes own
+    // their children, so an initialiser that needs the same base
+    // lvalue once per member has to rebuild it each time.
+    IrNodePtr clone_lvalue_ir(const IrNode& n, const Node& src);
+
     // Lower `auto [a, b, …] = init;` per [dcl.struct.bind]. The
     // produced IR is a Block:
     //   1. A hidden `__sb_N` local of the initializer's type — copies

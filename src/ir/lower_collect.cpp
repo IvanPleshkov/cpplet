@@ -1501,60 +1501,21 @@ void Lowerer::lower_global_initializers() {
         const Node& init_ast = *vd.children[2];
         // Class-type aggregate init via brace-init list: emit a
         // `Construct` with each element as a child so the interp
-        // materialises a ValueList directly. Same trick we use
-        // inside the in-body class brace-init path.
+        // materialises a ValueList directly. `lower_class_construct`
+        // is the shared builder — it owns the brace-elision rule
+        // ([dcl.init.aggr]/16, a single own array member swallows a
+        // flat list), designated-initializer slotting and the nested
+        // brace-list recursion (#272). It returns null when a member
+        // needs a real ctor call, in which case the global keeps its
+        // zero value, same as the generic fallback below.
         if (gv->type
             && gv->type->kind == TypeKind::Struct
             && gv->type->class_def
             && init_ast.kind == NodeKind::InitList) {
-            Class* cls = gv->type->class_def;
-            // Brace-elision ([dcl.init.aggr]/16): if the class
-            // has exactly one own data member of array type and
-            // the init list isn't already wrapped in a nested
-            // brace, wrap the elements as the array's init.
-            // Mirrors the local-VarDecl path.
-            std::size_t own_count = 0;
-            TypePtr single_field_type = nullptr;
-            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
-                if (i < cls->field_origin.size()
-                    && cls->field_origin[i] == cls) {
-                    if (own_count == 0) {
-                        single_field_type = cls->fields[i].type;
-                    }
-                    ++own_count;
-                }
+            if (auto out = lower_class_construct(
+                    init_ast, gv->type->class_def, gv->type)) {
+                gv->init = std::move(out);
             }
-            const bool elision =
-                own_count == 1
-                && single_field_type
-                && single_field_type->kind == TypeKind::Array
-                && init_ast.children.size() >= 1
-                && (init_ast.children.size() > 1
-                     || (init_ast.children[0]
-                          && init_ast.children[0]->kind
-                              != NodeKind::InitList));
-            auto out = make_node(IrKind::Construct, init_ast);
-            out->class_ref = cls;
-            out->type = gv->type;
-            if (elision) {
-                auto inner = make_node(IrKind::Construct, init_ast);
-                inner->type = single_field_type;
-                for (const auto& e : init_ast.children) {
-                    if (!e) continue;
-                    auto ir = to_rvalue(lower_expr(*e));
-                    if (!ir) continue;
-                    inner->children.push_back(std::move(ir));
-                }
-                out->children.push_back(std::move(inner));
-            } else {
-                for (const auto& e : init_ast.children) {
-                    if (!e) continue;
-                    auto ir = to_rvalue(lower_expr(*e));
-                    if (!ir) continue;
-                    out->children.push_back(std::move(ir));
-                }
-            }
-            gv->init = std::move(out);
             continue;
         }
         // Array-type aggregate init via brace-init list: same
