@@ -1,0 +1,53 @@
+// #357: `collect_templates` indexed the whole TU by the BARE template
+// name, so two same-named class templates in different namespaces
+// collided — every request resolved to whichever was collected first
+// and silently ran the wrong body (`B::X<int>::f()` returned A's 1).
+// The instance key had the same problem: both spelled `X<int>`, so the
+// second instance overwrote the first in the registry's by-name view.
+namespace A {
+template <class T> struct X { T v; int f() { return 1; } };
+template <class T> struct Y { int g() { return 7; } };
+template <class T> struct Z { int f() { return 5; } };
+}
+namespace B {
+template <class T> struct X { T v; int f() { return 2; } };
+template <class T> struct Y { int h() { return 8; } };
+template <class T> struct Z { int f() { return 6; } };
+}
+namespace N {
+namespace M {
+template <class T> struct X { int f() { return 3; } };
+}
+}
+
+int main() {
+    A::X<int> a;
+    B::X<int> b;
+    if (a.f() != 1) return 1;
+    if (b.f() != 2) return 2;
+    // Distinct storage, not one shared instance.
+    a.v = 10;
+    b.v = 20;
+    if (a.v != 10) return 3;
+    if (b.v != 20) return 4;
+    // Nested namespace path.
+    N::M::X<int> c;
+    if (c.f() != 3) return 5;
+    // Disjoint member sets: picking the wrong declaration here does
+    // not merely return the wrong value, the member is not found.
+    A::Y<int> ya;
+    B::Y<int> yb;
+    if (ya.g() != 7) return 6;
+    if (yb.h() != 8) return 7;
+    // Only the SECOND declaration is ever requested — the first-seen
+    // one used to win by default even when it was never named.
+    B::Z<int> zb;
+    if (zb.f() != 6) return 8;
+    // Same template, second argument type: the per-namespace split
+    // must hold for every instantiation, not just the first.
+    A::X<char> a2;
+    B::X<char> b2;
+    if (a2.f() != 1) return 9;
+    if (b2.f() != 2) return 10;
+    return 0;
+}

@@ -162,6 +162,24 @@ bool class_template_has_body(const Node& wrapped) {
     return false;
 }
 
+// Name of the declaration a TemplateDecl wraps — the key both
+// `collect_templates` and the namespaced index below use.
+std::string_view template_decl_name(const Node& wrapped) {
+    if (wrapped.kind == NodeKind::FuncDef
+        || wrapped.kind == NodeKind::FuncDecl) {
+        if (wrapped.children.size() >= 2
+            && wrapped.children[1]->kind == NodeKind::NameRef) {
+            return wrapped.children[1]->text;
+        }
+    } else if (wrapped.kind == NodeKind::ClassDecl) {
+        if (!wrapped.children.empty()
+            && wrapped.children[0]->kind == NodeKind::NameRef) {
+            return wrapped.children[0]->text;
+        }
+    }
+    return {};
+}
+
 void collect_templates(const Node& n,
                         std::unordered_map<std::string_view, const Node*>& out) {
     if (n.kind == NodeKind::TemplateDecl && n.children.size() >= 2) {
@@ -171,19 +189,7 @@ void collect_templates(const Node& n,
             return;
         }
         const Node& wrapped = *wrapped_p;
-        std::string_view nm;
-        if (wrapped.kind == NodeKind::FuncDef
-            || wrapped.kind == NodeKind::FuncDecl) {
-            if (wrapped.children.size() >= 2
-                && wrapped.children[1]->kind == NodeKind::NameRef) {
-                nm = wrapped.children[1]->text;
-            }
-        } else if (wrapped.kind == NodeKind::ClassDecl) {
-            if (!wrapped.children.empty()
-                && wrapped.children[0]->kind == NodeKind::NameRef) {
-                nm = wrapped.children[0]->text;
-            }
-        }
+        std::string_view nm = template_decl_name(wrapped);
         // Prefer body-bearing class templates over forward declarations.
         // `template<class T, class A> class deque;` (forward decl)
         // shouldn't beat `template<class T, class A = allocator<T>>
@@ -210,6 +216,139 @@ void collect_templates(const Node& n,
         }
     }
     for (const auto& c : n.children) collect_templates(*c, out);
+}
+
+// #357 — `collect_templates` above keys the whole TU by the BARE
+// template name, so `A::X` and `B::X` collide and every request for
+// either resolves to whichever was collected first (silently running
+// the wrong body). This index keeps the enclosing namespace path
+// alongside each class template so a qualified use site can pick its
+// own namespace's declaration, and so the instance key can be
+// namespace-qualified when — and only when — the bare name really is
+// ambiguous. Function templates are deliberately excluded: two
+// function-template overloads legitimately share one canonical name
+// and are already disambiguated by `find_for_template`.
+struct NamespacedTemplate {
+    std::string_view name;
+    std::string prefix;  // "A" / "N::M"; empty at global scope
+    const Node* decl;
+};
+
+struct NsTemplateIndex {
+    std::vector<NamespacedTemplate> entries;
+    // Names carried by class templates in two DIFFERENT namespaces.
+    // Everything below is gated on membership here, so a TU without a
+    // clash behaves — and keys its registry — exactly as before.
+    std::unordered_set<std::string_view> ambiguous;
+};
+
+void collect_namespaced_templates(const Node& n, const std::string& prefix,
+                                   std::vector<NamespacedTemplate>& out) {
+    if (n.kind == NodeKind::NamespaceDecl) {
+        std::string inner = prefix;
+        if (!n.children.empty() && n.children[0]
+            && n.children[0]->kind == NodeKind::NameRef
+            && !n.children[0]->text.empty()) {
+            if (!inner.empty()) inner += "::";
+            inner.append(n.children[0]->text.data(), n.children[0]->text.size());
+        }
+        for (const auto& c : n.children) {
+            if (c) collect_namespaced_templates(*c, inner, out);
+        }
+        return;
+    }
+    if (n.kind == NodeKind::TemplateDecl && n.children.size() >= 2) {
+        const Node* wrapped = template_wrapped_decl(n);
+        if (wrapped && wrapped->kind == NodeKind::ClassDecl
+            && class_template_has_body(*wrapped)) {
+            const std::string_view nm = template_decl_name(*wrapped);
+            if (!nm.empty()) out.push_back({nm, prefix, &n});
+        }
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_namespaced_templates(*c, prefix, out);
+    }
+}
+
+NsTemplateIndex build_ns_template_index(const Node& root) {
+    NsTemplateIndex idx;
+    collect_namespaced_templates(root, std::string(), idx.entries);
+    for (std::size_t i = 0; i < idx.entries.size(); ++i) {
+        for (std::size_t j = i + 1; j < idx.entries.size(); ++j) {
+            if (idx.entries[i].name == idx.entries[j].name
+                && idx.entries[i].prefix != idx.entries[j].prefix) {
+                idx.ambiguous.insert(idx.entries[i].name);
+                break;
+            }
+        }
+    }
+    return idx;
+}
+
+// Set for the duration of `instantiate_all`. A parameter would have
+// to thread through every recursive `scan_for_requests` call and
+// every on-demand entry point; the pass is single-threaded per
+// compilation and the pointer is restored on the way out.
+thread_local const NsTemplateIndex* g_ns_templates = nullptr;
+
+struct NsTemplateScope {
+    const NsTemplateIndex* saved;
+    explicit NsTemplateScope(const NsTemplateIndex* v)
+        : saved(g_ns_templates) { g_ns_templates = v; }
+    ~NsTemplateScope() { g_ns_templates = saved; }
+};
+
+bool template_name_is_ambiguous(std::string_view nm) {
+    return g_ns_templates && g_ns_templates->ambiguous.count(nm) != 0;
+}
+
+// Namespace path a template was declared in, or empty when it is
+// unknown / global.
+std::string namespace_prefix_of(const Node* decl) {
+    if (!g_ns_templates || !decl) return {};
+    for (const auto& e : g_ns_templates->entries) {
+        if (e.decl == decl) return e.prefix;
+    }
+    return {};
+}
+
+// The qualifier written at a use site: `B::X` -> "B", `N::M::X` ->
+// "N::M". Empty when the head is unqualified or carries a shape
+// (nested TemplateId) this cheap join can't spell.
+bool use_site_qualifier(const Node& head, std::string& out) {
+    if (head.kind != NodeKind::QualifiedName || head.children.size() < 2) {
+        return false;
+    }
+    for (std::size_t i = 0; i + 1 < head.children.size(); ++i) {
+        const Node* c = head.children[i].get();
+        if (!c || c->kind != NodeKind::NameRef) return false;
+        if (i) out += "::";
+        out.append(c->text.data(), c->text.size());
+    }
+    return !out.empty();
+}
+
+// Pick the declaration a qualified TemplateId head names, when the
+// bare name is ambiguous. Returns null to leave the existing
+// bare-name behaviour untouched.
+const Node* pick_namespaced_template(const Node& head, std::string_view nm) {
+    if (!template_name_is_ambiguous(nm)) return nullptr;
+    std::string qual;
+    if (!use_site_qualifier(head, qual)) return nullptr;
+    const Node* suffix_hit = nullptr;
+    for (const auto& e : g_ns_templates->entries) {
+        if (e.name != nm) continue;
+        if (e.prefix == qual) return e.decl;
+        // `B::X` written from inside namespace `N` names `N::B::X`.
+        if (e.prefix.size() > qual.size() + 2
+            && e.prefix.compare(e.prefix.size() - qual.size(), qual.size(),
+                                 qual) == 0
+            && e.prefix.compare(e.prefix.size() - qual.size() - 2, 2, "::")
+                 == 0) {
+            suffix_hit = e.decl;
+        }
+    }
+    return suffix_hit;
 }
 
 // Collect alias-template declarations keyed by the alias name.
@@ -809,8 +948,14 @@ void scan_for_requests(const Node& n,
                         == NodeKind::TemplateId) {
                     outer_use_site = n.children[0]->children[0].get();
                 }
-                queue.push_back(Request{it->second, &n, nullptr,
-                                         depth, outer_use_site});
+                // #357: `templates` is keyed by the bare name, so a
+                // qualified `B::X<int>` would instantiate whichever
+                // same-named template was collected first. When the
+                // name really is ambiguous, follow the qualifier.
+                const Node* picked = pick_namespaced_template(*n.children[0],
+                                                               nm);
+                queue.push_back(Request{picked ? picked : it->second, &n,
+                                         nullptr, depth, outer_use_site});
             }
         } else if (alias_templates) {
             // Alias-template expansion. `bool_constant<false>` is
@@ -2227,6 +2372,27 @@ Instance* materialize_one(const Node& template_decl,
             }
         }
     }
+    // #357 — namespace disambiguation. `spell_canonical` names the
+    // instance after the template's own leaf name, so `A::X<int>` and
+    // `B::X<int>` both key as `X<int>`: the second `add` overwrites the
+    // by-name view and every later name-only consumer (member-call
+    // resolution, IR class lookup) reuses the wrong body. When the bare
+    // key is already held by an instance of a DIFFERENT template_decl,
+    // qualify this one with its enclosing namespace — that is exactly
+    // the spelling `canonical::spell` produces for a qualified use site
+    // (`B::X<int>`), which consumers try before falling back to the
+    // bare name. Gated on a real cross-namespace clash so an
+    // unambiguous TU keys (and dumps) byte-identically to before, and
+    // so the function-template overloads that intentionally share a
+    // canonical name (see the dedup note below) keep sharing it.
+    if (const Node* ns_wrapped = template_wrapped_decl(template_decl)) {
+        if (template_name_is_ambiguous(template_decl_name(*ns_wrapped))
+            && registry.find(canonical)
+            && !registry.find_for_template(&template_decl, canonical)) {
+            const std::string ns = namespace_prefix_of(&template_decl);
+            if (!ns.empty()) canonical = ns + "::" + canonical;
+        }
+    }
     // Function-template overload-aware dedup. Two function-template
     // primaries can share a name AND produce the same canonical
     // for the same args: `mismatch(I1,I1,I2)` and
@@ -3001,6 +3167,10 @@ int instantiate_all(SymbolTable& st,
     registry.set_root_ast(&root);
     std::unordered_map<std::string_view, const Node*> templates;
     collect_templates(root, templates);
+    // #357 — the namespace-aware view of the same declarations. Owned
+    // here; `g_ns_templates` points at it for the duration of the pass.
+    const NsTemplateIndex ns_templates = build_ns_template_index(root);
+    NsTemplateScope ns_scope(&ns_templates);
     std::unordered_map<std::string_view, const Node*> alias_templates;
     collect_alias_templates(root, alias_templates);
     // Storage for substituted alias-template bodies — keeps the
