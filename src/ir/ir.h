@@ -333,7 +333,18 @@ enum class UnOp {
     PreInc, PreDec, PostInc, PostDec,
 };
 
-struct IrNode {
+// #477: every field an IrNode copy must carry, split out of `IrNode`
+// into its own base (the #472 NodePayload pattern, IR edition) so
+// that copying the payload is one implicit assignment — complete for
+// every field BY CONSTRUCTION. Adding a field here updates every
+// copier at once; a field in `IrNode` proper stays out of copies,
+// also by construction. Every member must stay cheaply
+// copy-assignable; anything owning children-like structure belongs
+// in `IrNode`. Copier: `copy_ir_payload` (below); the one current
+// call site is `Lowerer::clone_lvalue_ir`, which re-stamps
+// `start_loc`/`ast_back` to the CLONE's source context after the
+// blanket copy.
+struct IrNodePayload {
     IrKind kind = IrKind::Placeholder;
     // Every value-producing node carries its type. Statement nodes
     // leave it null.
@@ -342,18 +353,6 @@ struct IrNode {
     // Optional back-pointer to the source AST. Always set for
     // `Placeholder`; best-effort elsewhere.
     const ::Node* ast_back = nullptr;
-    std::vector<IrNodePtr> children;
-
-    // Scope-exit destructor calls for a `Block` (and for the synthetic
-    // wrap-Block that `lower_for` builds around for-init). Populated by
-    // the lowerer in reverse-construction order: index 0 fires first.
-    // The interpreter runs `cleanup` on *every* exit from the Block —
-    // normal completion, Return, Break, Continue, (and Throw / Goto
-    // once those land) — so RAII unwinding is uniform across all flow
-    // statuses. Empty for Block-like IR that owns no class-typed
-    // locals.
-    std::vector<IrNodePtr> cleanup;
-
     // ----- Per-kind payloads -----
     std::int64_t  int_value = 0;          // IntConst
     double        float_value = 0.0;      // FloatConst
@@ -375,6 +374,30 @@ struct IrNode {
     // `true` on the base-ctor calls it emits.
     bool ctor_subobject_call = false;
 };
+
+struct IrNode : IrNodePayload {
+    // Structural fields a copy must NOT blanket-carry — each copier
+    // owns its recursion (#477; the [E3]-style exclusion from #472).
+    std::vector<IrNodePtr> children;
+
+    // Scope-exit destructor calls for a `Block` (and for the synthetic
+    // wrap-Block that `lower_for` builds around for-init). Populated by
+    // the lowerer in reverse-construction order: index 0 fires first.
+    // The interpreter runs `cleanup` on *every* exit from the Block —
+    // normal completion, Return, Break, Continue, (and Throw / Goto
+    // once those land) — so RAII unwinding is uniform across all flow
+    // statuses. Empty for Block-like IR that owns no class-typed
+    // locals.
+    std::vector<IrNodePtr> cleanup;
+};
+
+// #477 — THE IrNode payload copy: every scalar field, by one implicit
+// base assignment, so a new payload field can never be silently
+// dropped by a copier. Callers that clone into a NEW source context
+// (clone_lvalue_ir) re-stamp `start_loc` / `ast_back` afterwards.
+inline void copy_ir_payload(IrNode& dst, const IrNode& src) {
+    static_cast<IrNodePayload&>(dst) = static_cast<const IrNodePayload&>(src);
+}
 
 // =============================================================================
 // Variables, fields, classes, functions, globals

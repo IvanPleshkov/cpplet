@@ -1457,16 +1457,14 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
 
 IrNodePtr Lowerer::clone_lvalue_ir(const IrNode& n, const Node& src) {
     auto out = make_node(n.kind, src);
-    out->type = n.type;
-    out->var_ref = n.var_ref;
-    out->global_ref = n.global_ref;
-    out->callee = n.callee;
-    out->class_ref = n.class_ref;
-    out->field_index = n.field_index;
-    out->int_value = n.int_value;
-    out->float_value = n.float_value;
-    out->un_op = n.un_op;
-    out->bin_op = n.bin_op;
+    // #477 — whole payload in one assignment (copy_ir_payload, ir.h);
+    // the clone belongs to the NEW site, so keep make_node's
+    // start_loc / ast_back stamps rather than the original's.
+    const SourceLocation clone_loc = out->start_loc;
+    const ::Node* clone_back = out->ast_back;
+    copy_ir_payload(*out, n);
+    out->start_loc = clone_loc;
+    out->ast_back = clone_back;
     for (const auto& c : n.children) {
         if (c) out->children.push_back(clone_lvalue_ir(*c, src));
     }

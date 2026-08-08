@@ -115,6 +115,8 @@ docs/pipeline-inventory.md.
   put a payload field in `Node` by mistake and all four sites drop it
   silently. `resolved_decl` is the one site-dependent field
   (`CopyResolvedDecl::No` + walk()'s DeclKind re-pin policy).
+  The same contract exists for IR nodes: `IrNodePayload` / `IrNode`
+  (ir.h, #477) with `copy_ir_payload` as the one copier.
 - **Node flags are overloaded per kind**: `is_pack` = variadic (params) /
   by-ref (captures) / array-form (delete) / placement (new); `int_value` on
   IR `New` encodes mode 0–5; `punct_id` doubles as capture-default marker.
