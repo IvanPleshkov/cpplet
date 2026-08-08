@@ -377,6 +377,22 @@ NodePtr infer_type(const Node& expr,
             // and the shift goes through signed semantics.
             NodePtr n = make_builtin(KeywordId::Int, expr);
             n->type_modifiers = expr.type_modifiers;
+            // [lex.icon]: a value the 32-bit candidate can't hold
+            // takes the next type in the list — `5000000000u` is
+            // unsigned LONG, suffix notwithstanding. The IR side
+            // already widens (const_int_bits, lower_expr.cpp:55);
+            // without the same rule here `auto`/deduction typed the
+            // literal as a 32-bit unsigned, and the #245 width-honest
+            // compares then clamp its payload to 705032704.
+            if (!(n->type_modifiers & (kTypeModLong | kTypeModLongLong))) {
+                const std::int64_t v = expr.int_value;
+                const bool fits32 =
+                    (expr.type_modifiers & kTypeModUnsigned)
+                        ? (v >= 0 && v <= std::int64_t{4294967295})
+                        : (v >= std::int64_t{-2147483648}
+                           && v <= std::int64_t{2147483647});
+                if (!fits32) n->type_modifiers |= kTypeModLong;
+            }
             return n;
         }
         case NodeKind::BoolLit:
