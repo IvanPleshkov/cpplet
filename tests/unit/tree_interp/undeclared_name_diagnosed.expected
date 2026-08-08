@@ -1,0 +1,4 @@
+<unknown>:11:9: error: use of undeclared identifier 'undeclared_thing'
+<unknown>:18:5: error: use of undeclared identifier 'NotAType'
+<unknown>:19:10: error: use of undeclared identifier 'also_undeclared'
+<unknown>:20:12: error: use of undeclared identifier 'undefined_variable'

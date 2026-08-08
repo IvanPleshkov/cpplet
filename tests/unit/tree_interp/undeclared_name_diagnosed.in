@@ -1,0 +1,21 @@
+// #257 — using a name the translation unit never declares is
+// ill-formed ([basic.lookup]/1). cpplet used to accept it silently
+// (exit 0) on a non-runtime path, and to fail only incidentally with a
+// location-less `Placeholder` interpreter error on a runtime path. The
+// `validate_undeclared_names` pass now rejects it before lowering.
+//
+// Four diagnostics are expected, in source order: a namespace-scope
+// initializer, an undeclared type in a block-scope object declaration,
+// a return operand, and a call argument.
+
+int g = undeclared_thing;
+
+int take(int v) {
+    return v;
+}
+
+int main() {
+    NotAType x;
+    take(also_undeclared);
+    return undefined_variable;
+}

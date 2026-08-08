@@ -1,0 +1,40 @@
+#pragma once
+
+struct Node;
+class SymbolTable;
+class Diagnostics;
+
+// Undeclared-name diagnostics (#257). Walks the AST after build_scopes
+// and rejects uses of a name that the translation unit declares NOWHERE
+// ([basic.lookup]/1):
+//
+//   - an unqualified `NameRef` in a value position (`return undef;`,
+//     `int g = undef;`, `f(undef)`, `a + undef`, …);
+//   - an unqualified `NameRef` in the type slot of an object
+//     declaration at namespace or block scope (`NotAType x;`).
+//
+// Two independent gates keep it one-sided:
+//
+//   1. Descent is whitelisted, not blacklisted. `decl` / `stmt` / `expr`
+//      recognise a fixed set of node kinds and index positions and walk
+//      nothing else, so name slots resolved by some mechanism other than
+//      ordinary unqualified lookup — member-access right-hand sides,
+//      qualified-name components, designated-initializer fields, `goto`
+//      labels, mem-initializer names, capture names, base specifiers,
+//      call callees (ADL, #258) — are never reached, and neither is the
+//      orphaned parse debris the parser leaves behind when it gives up
+//      on a declaration.
+//   2. A name is reported only if it is absent from `SymbolTable::
+//      all_decls()` entirely, not merely invisible from the scope the
+//      AST suggests. That covers the shapes whose declaring scope is off
+//      the apparent lookup chain (template parameters of a head the
+//      parser failed to attach, closure captures rewritten by
+//      `lower_lambdas`, members reached through an instantiated base).
+//
+// Templates, concepts, `requires`, lambdas, enums, aliases, classes with
+// base classes, and data-member type slots are skipped wholesale.
+//
+// Consequence: coverage is partial by construction — a typo colliding
+// with an unrelated declaration elsewhere in the TU stays silent — but a
+// diagnostic implies a genuinely ill-formed program.
+void validate_undeclared_names(SymbolTable& st, Diagnostics& diag, Node& root);
