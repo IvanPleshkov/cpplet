@@ -1,0 +1,25 @@
+// #260 — a narrowing conversion inside a braced-init-list is
+// ill-formed ([dcl.init.list]/7). cpplet used to accept every one of
+// these silently (`int x{3.5};` ran and returned 3). The
+// `validate_narrowing` pass now rejects them through the Diagnostics
+// channel, so the driver exits 1 before lowering.
+//
+// Eight diagnostics are expected, in source order. Line/column and the
+// set of flagged initializers match g++ 1:1 (g++ demotes the last three
+// — the non-constant sources — to warnings; cpplet reports all eight as
+// errors, as the standard requires).
+
+int a{3.5};             // 7.1  floating -> integer, no constant carve-out
+int b{4000000000};      // 7.4  constant that does not fit in `int`
+unsigned c{-1};         // 7.4  negative constant into an unsigned type
+char d{300};            // 7.4  constant outside the `char` range
+short e{70000};         // 7.4  constant outside the `short` range
+
+int main() {
+    double x = 1.5;
+    int f{x};           // 7.1  double -> int, source not constant
+    float g{x};         // 7.2  double -> float, source not constant
+    long long h = 1;
+    int i{h};           // 7.4  64-bit -> 32-bit, source not constant
+    return f + g + i;
+}

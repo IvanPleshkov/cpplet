@@ -1,0 +1,72 @@
+// #260 companion — the one-sidedness half. Every brace below is a
+// legal (non-narrowing, or unjudgeable) initializer, so
+// `validate_narrowing` must stay silent and the program must run to
+// exit 0. g++ compiles this file with no -Wnarrowing diagnostic.
+//
+// The interesting rows are the carve-outs the pass leans on:
+//   - a `const` / `constexpr` source is a constant expression, so the
+//     "value survives the conversion" exception of [dcl.init.list]/7.4
+//     applies and no diagnostic is due;
+//   - an explicit cast makes the conversion non-narrowing;
+//   - a floating literal into a floating destination is skipped
+//     wholesale, because the literal's `f` / `L` suffix is not on the
+//     AST node and `float f{1.1f}` must not be misread as
+//     `float f{1.1}`.
+
+int widen_ok{3};
+unsigned unsigned_from_unsigned_literal{7u};
+long long_from_int_literal{5};
+short short_in_range{-30000};
+char char_in_range{100};
+unsigned char uchar_at_max{255};
+signed char schar_at_min{-128};
+double double_from_int_literal{2};
+float float_from_int_literal{1};
+int value_initialized{};
+
+const int kconst = 5;
+char char_from_const_int{kconst};       // constant expression, fits
+constexpr long kconstexpr = 7;
+char char_from_constexpr{kconstexpr};   // constant expression, fits
+
+float float_from_float_literal{1.1f};   // suffix invisible -> skipped
+float float_from_double_literal{1.0};   // exact -> not narrowing anyway
+
+struct S {
+    int m;
+};
+S aggregate{3};                          // not a scalar destination
+
+int arr[3] = {1, 2, 3};                  // not a single-element brace
+
+int main() {
+    int i = 2;
+    long widened{i};                     // int -> long is a promotion
+    double d = 1.5;
+    int cast_away{static_cast<int>(d)};  // cast: no longer narrowing
+    unsigned u = 3;
+    unsigned long long promoted{u};      // unsigned -> wider unsigned
+    bool b = true;
+    int from_bool{b};                    // bool -> int always fits
+
+    if (widen_ok != 3) return 1;
+    if (unsigned_from_unsigned_literal != 7u) return 2;
+    if (long_from_int_literal != 5) return 3;
+    if (short_in_range != -30000) return 4;
+    if (char_in_range != 100) return 5;
+    if (uchar_at_max != 255) return 6;
+    if (schar_at_min != -128) return 7;
+    if (double_from_int_literal != 2.0) return 8;
+    if (float_from_int_literal != 1.0) return 9;
+    if (value_initialized != 0) return 10;
+    if (char_from_const_int != 5) return 11;
+    if (char_from_constexpr != 7) return 12;
+    if (float_from_double_literal != 1.0) return 13;
+    if (aggregate.m != 3) return 14;
+    if (arr[2] != 3) return 15;
+    if (widened != 2) return 16;
+    if (cast_away != 1) return 17;
+    if (promoted != 3) return 18;
+    if (from_bool != 1) return 19;
+    return 0;
+}

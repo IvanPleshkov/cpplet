@@ -1,0 +1,8 @@
+<unknown>:12:7: error: narrowing conversion from 'double' to 'int' in a braced initializer
+<unknown>:13:7: error: narrowing conversion from 'long int' to 'int' in a braced initializer
+<unknown>:14:12: error: narrowing conversion from 'int' to 'unsigned int' in a braced initializer
+<unknown>:15:8: error: narrowing conversion from 'int' to 'char' in a braced initializer
+<unknown>:16:9: error: narrowing conversion from 'int' to 'short int' in a braced initializer
+<unknown>:20:11: error: narrowing conversion from 'double' to 'int' in a braced initializer
+<unknown>:21:13: error: narrowing conversion from 'double' to 'float' in a braced initializer
+<unknown>:23:11: error: narrowing conversion from 'long long int' to 'int' in a braced initializer
