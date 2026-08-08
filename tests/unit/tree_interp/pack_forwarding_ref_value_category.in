@@ -1,0 +1,45 @@
+// Template-argument deduction — forwarding-reference PARAMETER PACK
+// (`Ts&&...`), per-element value category (#353).
+//
+// [temp.deduct.call]/3 applies to each element of a pack on its own:
+// for `template<class... Ts> f(Ts&&... ts)`, an lvalue argument deduces
+// `Ts_i = arg&` (the resulting `arg& &&` collapses to `arg&` per
+// [dcl.ref]/6) and an rvalue argument deduces the bare `Ts_i = arg`.
+//
+// `deduce_from_call`'s pack branch used to bind every element to the
+// bare argument type, so a `static_cast<Ts&&>(ts)...` forward turned
+// every lvalue into an rvalue. The scalar `T&&` case
+// (template_deduce_forward_ref) was already right; only the pack path
+// skipped the rule.
+
+int g(int&) { return 1; }
+int g(int&&) { return 2; }
+int g(const int&) { return 4; }
+
+template<class... Ts>
+int fwd(Ts&&... ts) { return g(static_cast<Ts&&>(ts)...); }
+
+// Two elements with OPPOSITE categories: the rule has to be applied
+// per element, not decided once for the whole pack.
+int h(int&, int&&) { return 5; }
+int h(int&&, int&) { return 6; }
+
+template<class... Ts>
+int fwd2(Ts&&... ts) { return h(static_cast<Ts&&>(ts)...); }
+
+int main() {
+    int x = 1;
+    const int c = 1;
+
+    // lvalue       → Ts = {int&}       → g(int&)       → 1
+    // rvalue       → Ts = {int}        → g(int&&)      → 2
+    // const lvalue → Ts = {const int&} → g(const int&) → 4
+    int s = fwd(x) * 100 + fwd(7) * 10 + fwd(c);   // 124
+
+    // {int&, int} → h(int&, int&&) → 5
+    s = s + fwd2(x, 7);                            // 129
+    // {int, int&} → h(int&&, int&) → 6
+    s = s + fwd2(7, x) * 2;                        // 141
+
+    return s;   // 141
+}

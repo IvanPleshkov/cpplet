@@ -3064,13 +3064,11 @@ bool deduce_template_args(const Node& template_decl,
         // `Args&&... args` / `Args&... args` (forwarding /
         // lvalue-reference pack). For the reference forms, peel the
         // outer `ReferenceType` to land on the inner pack template
-        // name. The per-element binding still goes through
-        // `infer_type` on the call arg — for forwarding-ref packs
-        // we don't yet apply the per-arg `T = T&` / `T = T`
-        // reference-collapsing rule from [temp.deduct.call]/3; that
-        // matters for proper preservation of value categories
-        // (move vs. copy) but doesn't change which overload is
-        // viable.
+        // name. A forwarding-ref pack (`Args&&...` with the bare pack
+        // name as referent) additionally takes the per-element
+        // [temp.deduct.call]/3 rule below — the same `T = T&` for an
+        // lvalue arg / `T = T` for an rvalue that the scalar `T&&`
+        // branch of `deduce_pattern` applies (#353).
         // Peel reference + cv wrappers to reach the pack's template
         // name: `Args...` (bare NameRef), `Args&&...` / `Args&...`
         // (ReferenceType), and `const Args&...` — which lands on a
@@ -3093,12 +3091,23 @@ bool deduce_template_args(const Node& template_decl,
         (void)pack_via_ref;
         const std::string_view pack_name = pack_param_type->text;
         if (!pack_template_names.count(pack_name)) return false;
+        // Forwarding-reference pack: the written type is exactly
+        // `Args&&...` — an rvalue `ReferenceType` directly over the
+        // pack's template name. `const Args&...` and `Args&...` are
+        // NOT forwarding references and keep the plain binding.
+        const Node& written_pack_type = *pd.children[0];
+        const bool pack_is_forwarding_ref =
+            written_pack_type.kind == NodeKind::ReferenceType
+            && written_pack_type.punct_id == PunctuatorId::LogicalAnd
+            && !written_pack_type.children.empty()
+            && written_pack_type.children[0].get() == pack_param_type;
 
         std::vector<const Node*>& pack_list = out_pack_mapping[pack_name];
         const std::size_t pack_end =
             call_args.children.size() - tail_count;
         for (std::size_t i = head_count; i < pack_end; ++i) {
-            NodePtr inferred = infer_type(*call_args.children[i], st, scope);
+            const Node& call_arg = *call_args.children[i];
+            NodePtr inferred = infer_type(call_arg, st, scope);
             if (!inferred) return false;
             // `pd.children[0]` is the pack's written parameter type —
             // `Args...` / `Args&&...` / `const Args&...`. Its referent
@@ -3106,9 +3115,38 @@ bool deduce_template_args(const Node& template_decl,
             // pattern, so the string-literal un-decay never fires here;
             // the reference forms keep the arg type as-is and the bare
             // form takes the by-value adjustment, exactly as before.
-            inferred = adjust_arg_for_param(*call_args.children[i],
-                                            std::move(inferred),
+            inferred = adjust_arg_for_param(call_arg, std::move(inferred),
                                             pd.children[0].get());
+            if (pack_is_forwarding_ref && inferred) {
+                // [temp.deduct.call]/3, per element: an lvalue argument
+                // binds `Args_i = arg&` (`arg& &&` collapses to `arg&`
+                // at substitution); an rvalue binds the bare type. The
+                // declared reference-ness of the arg itself is absorbed
+                // by P's reference binding, so peel it first — mirrors
+                // the CB-204 peel in the scalar `T&&` branch. Without
+                // this every element deduced bare, so a
+                // `static_cast<Args&&>(args)...` forward turned every
+                // lvalue into an rvalue.
+                const Node* arg_for_bound = inferred.get();
+                if (arg_for_bound->kind == NodeKind::ReferenceType
+                    && !arg_for_bound->children.empty()
+                    && arg_for_bound->children[0]) {
+                    arg_for_bound = arg_for_bound->children[0].get();
+                }
+                NodePtr bound;
+                if (is_lvalue_arg(call_arg)) {
+                    auto rt = std::make_unique<Node>();
+                    rt->kind = NodeKind::ReferenceType;
+                    rt->punct_id = PunctuatorId::Amp;
+                    rt->start_loc = arg_for_bound->start_loc;
+                    rt->end_loc = arg_for_bound->end_loc;
+                    rt->children.push_back(deep_copy(*arg_for_bound));
+                    bound = std::move(rt);
+                } else {
+                    bound = deep_copy(*arg_for_bound);
+                }
+                inferred = std::move(bound);
+            }
             owned_storage.push_back(std::move(inferred));
             pack_list.push_back(owned_storage.back().get());
         }
