@@ -2305,6 +2305,7 @@ void inject_compiler_builtins(SymbolTable& st) {
     inject_fn("__cpplet_coro_resume");        // handle.resume() dispatcher
     inject_fn("__cpplet_coro_done");          // handle.done() reader
     inject_fn("__cpplet_coro_destroy");       // handle.destroy(): force state=-1
+    inject_fn("__cpplet_coro_promise");       // handle.promise(): frame slot ptr
     // T4 — Standard I/O. Single byte-write hatch per stream; the
     // rest of std::cout / std::cerr lives in [`std/iostream`](../std/iostream)
     // as a regular C++ implementation (operator<< overloads, manual

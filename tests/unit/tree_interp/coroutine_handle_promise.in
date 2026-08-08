@@ -1,0 +1,46 @@
+// #276 — `std::coroutine_handle<Promise>::promise()` used to be a
+// `throw 0;` stub, so every generator that publishes its yielded
+// value through the promise terminated at runtime. It now routes
+// through `__cpplet_coro_promise`, which hands back a pointer to the
+// frame's `promise` slot; the header derefs it and returns a real
+// reference, so reads AND writes hit the live frame.
+//
+// Exit code is 143 = 40 (written through the reference) + 1 + 2
+// (two yielded values read back) + 100 (the handle is not done()
+// while suspended at the second yield). Cross-checked with g++.
+
+#include <coroutine>
+
+struct gen {
+    struct promise_type {
+        int val = 0;
+        int seed = 0;
+        gen get_return_object() {
+            return gen{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_always initial_suspend() { return {}; }
+        std::suspend_always final_suspend() noexcept { return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+        std::suspend_always yield_value(int v) { val = v; return {}; }
+    };
+    std::coroutine_handle<promise_type> h;
+};
+
+gen counter() {
+    co_yield 1;
+    co_yield 2;
+}
+
+int main() {
+    gen g = counter();
+    g.h.resume();
+    g.h.promise().seed = 40;          // write through the reference
+    int s = g.h.promise().seed;
+    int a = g.h.promise().val;
+    g.h.resume();
+    int b = g.h.promise().val;
+    bool d = g.h.done();
+    g.h.destroy();
+    return s + a + b + (d ? 0 : 100);
+}

@@ -781,6 +781,33 @@ private:
             }
             out = Value{}; out.payload = done; return true;
         }
+        if (nm == "__cpplet_coro_promise") {
+            // #276 — `coroutine_handle<Promise>::promise()`. The frame
+            // stores the promise object in its `promise` field (see
+            // lower_coroutines' frame layout), so hand back a pointer
+            // TO that slot: the std header derefs it and returns the
+            // result by reference, which is what makes
+            // `h.promise().x = 1` write through to the live frame.
+            out = Value{};
+            if (args.empty()
+                || !std::holds_alternative<Value*>(args[0].payload))
+                return true;
+            Value* fp = std::get<Value*>(args[0].payload);
+            if (!fp || !fp->type || fp->type->kind != TypeKind::Struct
+                || !fp->type->class_def
+                || !std::holds_alternative<ValueList>(fp->payload))
+                return true;
+            Class* fc = fp->type->class_def;
+            auto& f = std::get<ValueList>(fp->payload);
+            for (std::size_t i = 0;
+                 i < fc->fields.size() && i < f.size(); ++i) {
+                if (fc->fields[i].name == "promise") {
+                    out.payload = &f[i];
+                    break;
+                }
+            }
+            return true;
+        }
         if (nm == "__cpplet_coro_destroy") {
             if (!args.empty()
                 && std::holds_alternative<Value*>(args[0].payload)) {

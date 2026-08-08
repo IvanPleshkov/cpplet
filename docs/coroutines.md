@@ -73,12 +73,15 @@ disturb the existing tiers.
    in `build_suspend_protocol` to inspect the picked
    `await_suspend`'s return type and emit the right post-call IR.
 
-5. **`coroutine_handle<P>::promise()` standard offsetof path** — the
-   std header's body is `throw 0`; we sidestep it by capturing
-   `&promise.current` in `get_return_object` directly. Standard
-   `from_promise(p)` / `promise()` interconvert via offsetof. Fix:
-   a `__cpplet_coro_promise_addr(void*)` intrinsic that returns
-   the field's address (we have the frame layout statically).
+5. **`from_promise(p)` standard offsetof path** — `promise()` itself
+   now works (#276): the std header calls `__cpplet_coro_promise(ptr_)`,
+   which the interpreter answers with a pointer to the frame's
+   `promise` slot, and derefs it into the returned `Promise&`. Only
+   the reverse direction is still a shortcut — `from_promise` ignores
+   its argument and reads `__cpplet_current_frame()` instead of doing
+   `&p - offsetof(Frame, promise)`, so it is correct only when called
+   from inside the coroutine (which is where `get_return_object`
+   calls it).
 
 6. **Member-function coroutines** (`struct S { Task f(); }`) — the
    synth pass plants the frame class at namespace scope, which
@@ -852,8 +855,11 @@ backed by the frame layout.
   emit a literal `IntConst` of the offset; lowering knows the Frame
   layout per-coroutine but `from_promise` is called from generic
   code, so we resolve at instantiation time.)
-- [ ] **`coroutine_handle<P>::promise()`** → reverse: load from
-  `*((Promise*)((char*)frame + offsetof(Frame, promise)))`.
+- [x] **`coroutine_handle<P>::promise()`** (#276) — the interpreter
+  intrinsic `__cpplet_coro_promise(frame)` finds the frame class's
+  `promise` field by name and returns a pointer to that slot; the std
+  header derefs it, so the reference aliases the live frame (writes
+  through `h.promise().x` are visible to the coroutine body).
 - [ ] **`noop_coroutine_handle`**: the standard's special handle
   whose resume / destroy are no-ops. Lower to a singleton frame
   with resume/destroy = no-op function pointers, state always 0.

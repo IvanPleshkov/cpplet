@@ -69,7 +69,13 @@ struct coroutine_handle {
     void resume() const { __cpplet_coro_resume(ptr_); }
     void destroy() const { __cpplet_coro_destroy(ptr_); }
     // https://en.cppreference.com/w/cpp/coroutine/coroutine_handle/promise
-    Promise& promise() const { throw 0; }
+    // The intrinsic below hands back a pointer to the frame's
+    // `promise` slot, so the reference we return aliases the live
+    // frame — writes through it are visible to the coroutine body.
+    Promise& promise() const {
+        Promise* p = __cpplet_coro_promise(ptr_);
+        return *p;
+    }
 protected:
     void* ptr_ = nullptr;
 };
