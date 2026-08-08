@@ -16,7 +16,7 @@ The pipeline factors into ordered segments. Each mode selects a subset.
 | Segment | Passes (in canonical `execute()` order) |
 |---|---|
 | **LEX** | read source · Preprocessor · LiteralEscapeResolver · StringLiteralConcatenator · TokenLexer |
-| **PRE** | parse_tokens_spike · parser_rescue · lower_lambdas · derive_comparison_ops · abbreviate_function_templates · fold_noexcept_operator · desugar_range_for_loops · expand_template_for · synth_coroutine_frames · build_scopes · bind_capture_types · **expand_structured_binding_packs** · desugar_tuple_like_bindings · validate_designated_inits |
+| **PRE** | parse_tokens_spike · parser_rescue · lower_lambdas · derive_comparison_ops · abbreviate_function_templates · fold_noexcept_operator · desugar_range_for_loops · expand_template_for · synth_coroutine_frames · build_scopes · bind_capture_types · **expand_structured_binding_packs** · desugar_tuple_like_bindings · validate_designated_inits · validate_void_usage |
 | **PRELUDE** | resolve_ambiguous · mark_dependent_names · fold_reflection_operator · fold_splicer · mark_dependent_names · (complete_aggregates → mark_dependent_names) |
 | **INST** | fold_variable_templates · rebind_constraint_exprs · fold_intrinsics · expand_template_for · expand_template_for_tuple_like · mark_dependent_names · apply_ctad · fold_intrinsics · fold_template_arg_constants · instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · evaluate_if_constexpr |
 | **CHAIN** | resolve_auto_types_with_instances · [resolve_overloads / sync_closure_init_resolutions / resolve_auto]×≤3 (3-hop cap) |

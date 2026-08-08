@@ -31,6 +31,7 @@
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
 #include "semantics/validate_designated_inits.h"
+#include "semantics/validate_void_usage.h"
 
 #include "backends/cps_interp/cps_interp.h"
 #include "ir/constexpr_eval.h"
@@ -706,6 +707,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("expand_structured_binding_packs", expand_structured_binding_packs(st, *root));
     STEP("desugar_tuple_like_bindings", desugar_tuple_like_bindings(st, *root));
     STEP("validate_designated_inits", validate_designated_inits(st, diagnostics_, *root));
+    STEP("validate_void_usage", validate_void_usage(st, diagnostics_, *root));
 
     // --dump-symbols: snapshot the symbol table after scope build. It runs an
     // early `resolve_coroutine_promise_types` (the CORO head) so coroutine

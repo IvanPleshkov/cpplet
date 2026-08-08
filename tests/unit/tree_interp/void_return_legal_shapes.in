@@ -1,0 +1,55 @@
+// #261 companion — every legal way to spell a `return` in a void
+// function must stay silent. `validate_void_usage` only fires on
+// expressions it can PROVE are non-void, so `return void_call();`,
+// `return (void)x;`, the cast forms, a lambda body inside a void
+// member function, and `void*` returns all pass through untouched.
+
+void sink() {
+}
+
+void forwards() {
+    return sink();
+}
+
+void plain() {
+    return;
+}
+
+void c_cast(int x) {
+    return (void)x;
+}
+
+void named_cast(int x) {
+    return static_cast<void>(x);
+}
+
+void* null_pointer() {
+    return 0;
+}
+
+template <class T>
+void generic(T x) {
+    return sink();
+}
+
+struct Holder {
+    int n = 7;
+    // The lambda's `return 1;` belongs to the closure's `operator()`,
+    // not to this void member function.
+    int run() {
+        auto inc = [this]() { return n + 1; };
+        return inc();
+    }
+};
+
+int main() {
+    forwards();
+    plain();
+    c_cast(1);
+    named_cast(1);
+    generic(1);
+    if (null_pointer() != 0) return 1;
+    Holder h;
+    if (h.run() != 8) return 2;
+    return 0;
+}

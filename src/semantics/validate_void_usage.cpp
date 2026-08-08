@@ -1,0 +1,246 @@
+#include "semantics/validate_void_usage.h"
+
+#include "diagnostics/diagnostics.h"
+#include "parser/ast.h"
+#include "semantics/declaration.h"
+#include "semantics/lookup.h"
+#include "semantics/scope.h"
+#include "semantics/symbol_table.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace {
+
+DiagnosticLocation loc_of(const Node& n) {
+    DiagnosticLocation loc;
+    loc.line = static_cast<std::uint32_t>(n.start_loc.line);
+    loc.column = static_cast<std::uint32_t>(n.start_loc.column);
+    return loc;
+}
+
+// `void` spelled bare. `void*` parses as PointerType(BuiltinType void)
+// and is therefore *not* void-typed — the PointerType wrapper keeps
+// this predicate honest without an extra guard.
+bool is_void_type(const Node* t) {
+    return t != nullptr
+        && t->kind == NodeKind::BuiltinType
+        && t->keyword_id == KeywordId::Void;
+}
+
+// A builtin type that is definitely neither `void` nor a placeholder
+// (`auto` / `decltype(auto)`), i.e. one whose value can never be void.
+bool is_concrete_non_void_builtin(const Node* t) {
+    return t != nullptr
+        && t->kind == NodeKind::BuiltinType
+        && t->keyword_id != KeywordId::Void
+        && t->keyword_id != KeywordId::Auto;
+}
+
+// Best-effort spelling for a declared type, for diagnostic text only.
+std::string spell_type(const Node* t) {
+    if (!t) return "<type>";
+    switch (t->kind) {
+        case NodeKind::BuiltinType:
+            return std::string(keyword_spelling(t->keyword_id));
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+            return t->text.empty() ? std::string("<type>")
+                                   : std::string(t->text);
+        default:
+            return "<type>";
+    }
+}
+
+// Strip parentheses so `return (5);` reads like `return 5;`.
+const Node* peel_parens(const Node* e) {
+    while (e && e->kind == NodeKind::ParenExpr && !e->children.empty()
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    return e;
+}
+
+// The return-type slot of a function definition/declaration node.
+// FuncDef/FuncDecl children are (ReturnType, Name, ParamList[, Block]).
+const Node* declared_return_type(const Node& fn) {
+    if (fn.kind != NodeKind::FuncDef && fn.kind != NodeKind::FuncDecl) {
+        return nullptr;
+    }
+    if (fn.children.empty()) return nullptr;
+    return fn.children[0].get();
+}
+
+// Resolve an unqualified/qualified name to the single non-template
+// function declaration it denotes. Returns null for overload sets,
+// templates, dependent contexts and anything the symbol table cannot
+// pin down — the callers treat "null" as "stay silent".
+const Declaration* sole_function_decl(const Node& name, Scope* from,
+                                       const SymbolTable& st) {
+    std::vector<std::string_view> path;
+    if (name.kind == NodeKind::NameRef) {
+        if (name.text.empty()) return nullptr;
+        path.push_back(name.text);
+    } else if (name.kind == NodeKind::QualifiedName) {
+        for (const auto& c : name.children) {
+            if (!c || c->kind != NodeKind::NameRef) return nullptr;
+            path.push_back(c->text);
+        }
+    } else {
+        return nullptr;
+    }
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = from;
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return nullptr;
+    const Declaration* found = nullptr;
+    for (const Declaration* d : res.candidates) {
+        if (d->kind != DeclKind::Function) return nullptr;  // mixed result
+        if (found) return nullptr;                          // overload set
+        found = d;
+    }
+    if (!found) return nullptr;
+    if (found->is_template || found->is_dependent) return nullptr;
+    if (!found->ast_node) return nullptr;
+    if (found->ast_node->kind != NodeKind::FuncDef
+        && found->ast_node->kind != NodeKind::FuncDecl) {
+        return nullptr;
+    }
+    return found;
+}
+
+// Does `e` provably have a non-void type? Everything this returns
+// false for — calls we cannot resolve, casts, dependent names,
+// operators, `co_await`, ... — is left alone on purpose.
+bool definitely_non_void(const Node* e, Scope* from, const SymbolTable& st) {
+    e = peel_parens(e);
+    if (!e) return false;
+    switch (e->kind) {
+        // A value literal is never void.
+        case NodeKind::IntegerLit:
+        case NodeKind::FloatLit:
+        case NodeKind::CharLit:
+        case NodeKind::StringLit:
+        case NodeKind::BoolLit:
+        case NodeKind::NullPtrLit:
+            return true;
+        // A name that denotes an *object*: objects cannot have type
+        // void, so this holds even inside a template.
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            std::vector<std::string_view> path;
+            if (e->kind == NodeKind::NameRef) {
+                if (e->text.empty()) return false;
+                path.push_back(e->text);
+            } else {
+                for (const auto& c : e->children) {
+                    if (!c || c->kind != NodeKind::NameRef) return false;
+                    path.push_back(c->text);
+                }
+            }
+            LookupRequest req;
+            req.path = std::move(path);
+            req.from_scope = from;
+            req.kind = LookupKind::Ordinary;
+            LookupResult res = lookup(st, req);
+            if (!res.found_any() || res.is_ambiguous) return false;
+            for (const Declaration* d : res.candidates) {
+                if (d->kind != DeclKind::Variable) return false;
+            }
+            return true;
+        }
+        // A call whose callee resolves to exactly one ordinary
+        // function with a concrete non-void builtin return type.
+        case NodeKind::CallExpr: {
+            if (e->children.empty() || !e->children[0]) return false;
+            const Declaration* fd =
+                sole_function_decl(*e->children[0], from, st);
+            if (!fd) return false;
+            return is_concrete_non_void_builtin(
+                declared_return_type(*fd->ast_node));
+        }
+        default:
+            return false;
+    }
+}
+
+// `f()` where `f` is a single non-template function declared `void`.
+bool is_void_call(const Node* e, Scope* from, const SymbolTable& st) {
+    e = peel_parens(e);
+    if (!e || e->kind != NodeKind::CallExpr) return false;
+    if (e->children.empty() || !e->children[0]) return false;
+    const Declaration* fd = sole_function_decl(*e->children[0], from, st);
+    if (!fd) return false;
+    return is_void_type(declared_return_type(*fd->ast_node));
+}
+
+// `void_ret` is the enclosing function's return-type slot when that
+// function is declared `void`, else null. Reset on every nested
+// function definition so a helper inside a class body inside a void
+// function is judged by its own signature.
+void walk(Node& n, Scope* current, bool in_void_fn, SymbolTable& st,
+          Diagnostics& diag) {
+    bool child_in_void_fn = in_void_fn;
+    switch (n.kind) {
+        case NodeKind::FuncDef:
+        case NodeKind::FuncDecl:
+            child_in_void_fn = is_void_type(declared_return_type(n));
+            break;
+        // Every other body-introducing shape gets its own (non-void or
+        // deduced) return type, so the enclosing function's `void` must
+        // not leak into it. `LambdaExpr` matters in practice:
+        // `lower_lambdas` copies the body into a synthesised
+        // `operator()` but LEAVES the original LambdaExpr in place, so a
+        // `[]{ return 1; }` inside a void member function would
+        // otherwise be flagged.
+        case NodeKind::LambdaExpr:
+        case NodeKind::CtorDef:
+        case NodeKind::CtorDecl:
+        case NodeKind::DtorDef:
+        case NodeKind::DtorDecl:
+        case NodeKind::OutOfLineDtorDef:
+        case NodeKind::RequiresExpr:
+            child_in_void_fn = false;
+            break;
+        default:
+            break;
+    }
+
+    Scope* child_scope = current;
+    if (Scope* s = st.scope_for(&n)) child_scope = s;
+
+    // [stmt.return]/2 — `return expr;` in a void function.
+    if (in_void_fn && n.kind == NodeKind::ReturnStmt && !n.children.empty()
+        && n.children[0]
+        && definitely_non_void(n.children[0].get(), current, st)) {
+        diag.error(loc_of(n),
+                   "returning a value from a function with return type 'void'");
+    }
+
+    // [dcl.init] — `T y = f();` where `f()` is void.
+    // VarDecl children are (Type, Name, Init?).
+    if (n.kind == NodeKind::VarDecl && n.children.size() >= 3) {
+        const Node* type_n = n.children[0].get();
+        const Node* init = n.children[2].get();
+        if (type_n && !is_void_type(type_n)
+            && is_void_call(init, current, st)) {
+            diag.error(loc_of(*init),
+                       "cannot initialize a variable of type '"
+                           + spell_type(type_n)
+                           + "' with an expression of type 'void'");
+        }
+    }
+
+    for (auto& c : n.children) {
+        if (c) walk(*c, child_scope, child_in_void_fn, st, diag);
+    }
+}
+
+}  // namespace
+
+void validate_void_usage(SymbolTable& st, Diagnostics& diag, Node& root) {
+    walk(root, &st.root(), /*in_void_fn=*/false, st, diag);
+}

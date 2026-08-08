@@ -1,0 +1,2 @@
+<unknown>:12:5: error: returning a value from a function with return type 'void'
+<unknown>:16:13: error: cannot initialize a variable of type 'int' with an expression of type 'void'
