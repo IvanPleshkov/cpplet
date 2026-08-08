@@ -93,11 +93,19 @@ public:
     // Spec: destroys the held value (if any) then constructs a new T
     // in-place with the forwarded args. Post-CB-128/CB-136 we use
     // placement-new directly so the user's chosen ctor runs against
-    // the slot. cpplet's `T storage_` member means there's already a
-    // default-constructed T sitting there; we skip its dtor (departure
-    // — would-be leak in a freestanding allocator model, no-op in
-    // cpplet's tagged model).
+    // the slot. cpplet's `T storage_` member means the slot is always
+    // alive, so the destroy step is conditioned on `has_value_` (#358):
+    //   - engaged: the value we are about to overwrite is a value the
+    //     standard would also destroy here, so run `~T()`;
+    //   - disengaged: the slot holds a default-constructed T that the
+    //     standard never created — destroying it would be a dtor call
+    //     the program never asked for.
+    // The T built here is ended by the optional's own member-destruction
+    // sequence, so every emplaced value is destroyed exactly once.
     template<class... Args> constexpr T& emplace(Args&&... args) {
+        if (has_value_) {
+            storage_.~T();
+        }
         ::new ((void*)&storage_) T(static_cast<Args&&>(args)...);
         has_value_ = true;
         return storage_;

@@ -1,0 +1,76 @@
+// Issue #358 — `std::optional::emplace` placement-new'd the new value
+// over the slot without ever destroying the value already held there,
+// so re-emplacing an engaged optional leaked the previous T (its dtor
+// simply never ran).
+//
+// cpplet stores `T storage_` as a direct member rather than in an
+// aligned buffer, so the slot is alive whether or not the optional is
+// engaged. `emplace` therefore destroys CONDITIONALLY: `~T()` when
+// engaged (that value is one the standard destroys here too), and
+// nothing when disengaged (the slot holds a default-constructed T the
+// standard never created). Over the whole lifetime each emplaced value
+// is then destroyed exactly once, matching g++.
+//
+// Assert-chain: exit code names the failing check, 0 = all good.
+
+#include <optional>
+
+int dtors = 0;
+
+struct Tracked {
+    int v;
+    Tracked() : v(0) {}
+    Tracked(int x) : v(x) {}
+    Tracked(const Tracked& o) : v(o.v) {}
+    ~Tracked() { ++dtors; }
+};
+
+int main() {
+    // 1/2 — emplace into a DISENGAGED optional destroys nothing.
+    {
+        std::optional<Tracked> o;
+        dtors = 0;
+        o.emplace(1);
+        if (dtors != 0) return 1;
+        if (o->v != 1) return 2;
+    }
+
+    // 3/4 — emplace over an ENGAGED optional destroys the held value
+    // first, then builds the new one.
+    {
+        std::optional<Tracked> o;
+        o.emplace(1);
+        dtors = 0;
+        o.emplace(2);
+        if (dtors != 1) return 3;
+        if (o->v != 2) return 4;
+    }
+
+    // 5 — lifetime balance: two emplaced values, two destructions.
+    dtors = 0;
+    {
+        std::optional<Tracked> o;
+        o.emplace(1);
+        o.emplace(2);
+    }
+    if (dtors != 2) return 5;
+
+    // 6 — a trivially destructible T still emplaces: the destroy step
+    // is a pseudo-destructor call and must be a no-op.
+    {
+        std::optional<int> n;
+        n.emplace(7);
+        n.emplace(9);
+        if (*n != 9) return 6;
+    }
+
+    // 7 — emplace hands back a reference to the freshly built value.
+    {
+        std::optional<Tracked> o;
+        Tracked& r = o.emplace(5);
+        r.v = 6;
+        if (o->v != 6) return 7;
+    }
+
+    return 0;
+}
