@@ -215,16 +215,6 @@ template<> struct char_traits<char32_t> {
 
 #undef _STD_CHAR_TRAITS_DIRECT_BODIES
 
-// <string_view> is the header that DEFINES this template, and it
-// includes <string> for `char_traits` — so the dependency only runs
-// one way and the interop members below are declared against this
-// forward declaration. Their bodies are instantiated on use, by
-// which point a caller that mentions a `string_view` has necessarily
-// included <string_view>. The default argument (`Traits =
-// char_traits<CharT>`) stays on the definition, so every mention
-// here spells both parameters.
-template<class CharT, class Traits> class basic_string_view;
-
 // https://en.cppreference.com/w/cpp/string/basic_string
 //
 // Heap-backed contiguous CharT buffer + size + capacity. No SBO —
@@ -382,28 +372,8 @@ public:
         : _data(nullptr), _size(0), _cap(0), _alloc(a) {
         _init_copy(il.begin(), il.size());
     }
-    // The standard spells the next two as a StringViewLike template
-    // (`template<class T> explicit basic_string(const T& t, ...)`,
-    // constrained on convertibility to `basic_string_view`). cpplet
-    // does not evaluate that constraint, and an UNconstrained
-    // `const T&` ctor template is viable for every single-argument
-    // construction, so the string_view case is spelled concretely
-    // here. Types that merely convert to `string_view` are not
-    // modelled — construct through `string_view` explicitly.
-    constexpr explicit basic_string(basic_string_view<CharT, Traits> sv,
-                                    const Allocator& a = Allocator())
-        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
-        _init_copy(sv.data(), sv.size());
-    }
-    constexpr explicit basic_string(basic_string_view<CharT, Traits> sv,
-                                    size_type pos, size_type n,
-                                    const Allocator& a = Allocator())
-        : _data(nullptr), _size(0), _cap(0), _alloc(a) {
-        if (pos > sv.size()) throw out_of_range("basic_string");
-        size_type avail = sv.size() - pos;
-        size_type take = n < avail ? n : avail;
-        _init_copy(sv.data() + pos, take);
-    }
+    template<class T> constexpr explicit basic_string(const T&, size_type, size_type, const Allocator& = Allocator()) { throw 0; }
+    template<class T> constexpr explicit basic_string(const T&, const Allocator& = Allocator()) { throw 0; }
     constexpr ~basic_string() { if (_data) delete[] _data; }
 
     constexpr basic_string& operator=(const basic_string& other) {
@@ -449,9 +419,6 @@ public:
         _data[n] = CharT();
         _size = n;
         return *this;
-    }
-    constexpr basic_string& operator=(basic_string_view<CharT, Traits> sv) {
-        return assign(sv.data(), sv.size());
     }
     constexpr basic_string& operator=(nullptr_t) = delete;
 
@@ -517,9 +484,6 @@ public:
     constexpr basic_string& operator+=(const basic_string& s) { return append(s); }
     constexpr basic_string& operator+=(const CharT* s) { return append(s); }
     constexpr basic_string& operator+=(CharT c) { push_back(c); return *this; }
-    constexpr basic_string& operator+=(basic_string_view<CharT, Traits> sv) {
-        return append(sv);
-    }
 
     // append overloads. The InputIt+InputIt template form and the
     // initializer_list form are dropped — picker treats them as
@@ -546,9 +510,6 @@ public:
     }
     constexpr basic_string& append(const CharT* s) {
         return append(s, Traits::length(s));
-    }
-    constexpr basic_string& append(basic_string_view<CharT, Traits> sv) {
-        return append(sv.data(), sv.size());
     }
     constexpr basic_string& append(size_type n, CharT c) {
         if (n == 0) return *this;
@@ -581,9 +542,6 @@ public:
         return *this;
     }
     constexpr basic_string& assign(const CharT* s) { return assign(s, Traits::length(s)); }
-    constexpr basic_string& assign(basic_string_view<CharT, Traits> sv) {
-        return assign(sv.data(), sv.size());
-    }
     constexpr basic_string& assign(size_type n, CharT c) {
         _ensure_cap(n);
         for (size_type i = 0; i < n; ++i) _data[i] = c;
@@ -772,13 +730,6 @@ public:
     constexpr CharT* data() noexcept { return _data; }
     constexpr allocator_type get_allocator() const noexcept { return _alloc; }
 
-    // The standard conversion to a view over this string's buffer.
-    // Without it `string_view sv = s;` only worked by accident,
-    // through `basic_string_view`'s unconstrained range constructor.
-    constexpr operator basic_string_view<CharT, Traits>() const noexcept {
-        return basic_string_view<CharT, Traits>(_data, _size);
-    }
-
     constexpr size_type find(const basic_string& s, size_type pos = 0) const noexcept {
         return find(s._data, pos, s._size);
     }
@@ -796,9 +747,6 @@ public:
     }
     constexpr size_type find(const CharT* s, size_type pos = 0) const {
         return find(s, pos, Traits::length(s));
-    }
-    constexpr size_type find(basic_string_view<CharT, Traits> sv, size_type pos = 0) const noexcept {
-        return find(sv.data(), pos, sv.size());
     }
     constexpr size_type find(CharT c, size_type pos = 0) const noexcept {
         for (size_type i = pos; i < _size; ++i) {
@@ -946,24 +894,6 @@ public:
         return 0;
     }
 
-    // No `compare(basic_string_view)` overload: with the
-    // `(const CharT*)` form already dropped above, a cstring
-    // argument reaches `compare` through a conversion either way,
-    // and adding the view form makes `str().compare(p)` ambiguous
-    // inside a dependent-CharT template (std/regex sub_match).
-    // Compare a view with `s.compare(basic_string(sv))`.
-
-    constexpr bool starts_with(basic_string_view<CharT, Traits> sv) const noexcept {
-        if (sv.size() > _size) return false;
-        return Traits::compare(_data, sv.data(), sv.size()) == 0;
-    }
-    constexpr bool ends_with(basic_string_view<CharT, Traits> sv) const noexcept {
-        if (sv.size() > _size) return false;
-        return Traits::compare(_data + (_size - sv.size()), sv.data(), sv.size()) == 0;
-    }
-    constexpr bool contains(basic_string_view<CharT, Traits> sv) const noexcept {
-        return find(sv) != npos;
-    }
     constexpr bool starts_with(CharT c) const noexcept {
         return _size > 0 && Traits::eq(_data[0], c);
     }
