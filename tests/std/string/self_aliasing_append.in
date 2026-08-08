@@ -1,0 +1,67 @@
+// #332 — `basic_string` mutators whose source points into the
+// string's OWN buffer (`s.append(s)`, `s += s`, `s.insert(k, s)`,
+// `s.append(s.c_str())`). Both `_ensure_cap` (which frees the buffer
+// the source points into) and `insert`'s right-shift (which
+// overwrites it) used to run before the source was read.
+//
+// The `insert` cases below are observable as plain wrong content;
+// the `append` cases are a use-after-free that only trips under
+// CPPLET_HEAP_POISON=1, so they are kept here as content asserts.
+// Cross-checked against g++ -std=c++17 (exit 0).
+
+#include <string>
+
+int main() {
+    // 1-2: append to itself, reallocating.
+    std::string s = "abc";
+    s.append(s);
+    if (s.size() != 6) return 1;
+    if (s[0] != 'a' || s[1] != 'b' || s[2] != 'c'
+        || s[3] != 'a' || s[4] != 'b' || s[5] != 'c') return 2;
+
+    // 3-4: append to itself with spare capacity (no reallocation).
+    std::string a = "xy";
+    a.reserve(32);
+    a.append(a);
+    if (a.size() != 4) return 3;
+    if (a[0] != 'x' || a[1] != 'y' || a[2] != 'x' || a[3] != 'y') return 4;
+
+    // 5-6: `operator+=` routes through append.
+    std::string b = "pq";
+    b += b;
+    if (b.size() != 4) return 5;
+    if (b[0] != 'p' || b[1] != 'q' || b[2] != 'p' || b[3] != 'q') return 6;
+
+    // 7-8: self-insert in the middle WITH spare capacity — the shift
+    // alone corrupts the source, so this is the observable half.
+    std::string t = "hello";
+    t.reserve(32);
+    t.insert(2, t);
+    if (t.size() != 10) return 7;
+    if (t[0] != 'h' || t[1] != 'e' || t[2] != 'h' || t[3] != 'e'
+        || t[4] != 'l' || t[5] != 'l' || t[6] != 'o' || t[7] != 'l'
+        || t[8] != 'l' || t[9] != 'o') return 8;
+
+    // 9-10: same, forcing a reallocation as well.
+    std::string u = "hello";
+    u.insert(2, u);
+    if (u.size() != 10) return 9;
+    if (u[0] != 'h' || u[1] != 'e' || u[2] != 'h' || u[3] != 'e'
+        || u[4] != 'l' || u[5] != 'l' || u[6] != 'o' || u[7] != 'l'
+        || u[8] != 'l' || u[9] != 'o') return 10;
+
+    // 11-12: source spelled as a raw pointer into the own buffer.
+    std::string c = "mn";
+    c.append(c.c_str());
+    if (c.size() != 4) return 11;
+    if (c[0] != 'm' || c[1] != 'n' || c[2] != 'm' || c[3] != 'n') return 12;
+
+    // 13-14: a non-aliasing source must still work unchanged.
+    std::string d = "12";
+    std::string e = "34";
+    d.insert(1, e);
+    if (d.size() != 4) return 13;
+    if (d[0] != '1' || d[1] != '3' || d[2] != '4' || d[3] != '2') return 14;
+
+    return 0;
+}

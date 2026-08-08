@@ -18,8 +18,8 @@
 
 ## Invariants & landmines
 - `std/memory:1127-1130` — `weak_ptr::_release` deletes `ctrl_` on `weak==0` without checking `strong==0`: last `weak_ptr` after a `make_shared` combined block can free the control block under a still-live object, or skip the object dtor.
-- `std/vector:460-468` + insert family `:497-527` — grow/realloc reads/shifts *before* the caller's same-container reference is read: `v.push_back(v[0])` at capacity, or self-insert, is use-after-free.
-- `std/string:483-493` (`append`) + `:553-561` (`insert`) — same shape: `_ensure_cap` reallocates before reading `s[i]`, so `s.append(s)`/`s.insert(k, s)` UAFs on realloc.
+- ~~`std/vector:460-468` + insert family `:497-527`; `std/string:483-493`/`:553-561` — grow/shift before the same-container source is read~~ **fixed (#332)**: both `vector::push_back` overloads copy the argument out before `_grow_storage`, all three `vector::insert` forms copy it before the `reserve` and the right-shift, and `basic_string::append`/`insert` route a source pointing into their own buffer through `_alias_copy` (`std/string:283`). The invariant to preserve: **read the caller's argument before any step that frees or shifts `_data`** — the shift is the observable half (self-insert with spare capacity yields the post-shift value), the realloc half is a UAF that only shows under `CPPLET_HEAP_POISON=1`. Regression: `tests/std/vector/self_aliasing_insert.in`, `tests/std/string/self_aliasing_append.in`.
+- `std/vector` `emplace_back` (`:447-462`) and `emplace` (`:509-521`) — still have the pre-#332 ordering, deliberately. The standard fix is to build the element into a local `T tmp(args...)` first, but neither spelling survives cpplet: relocating via `static_cast<T&&>` loses state for class `T`s (CB-116 family, regresses `tests/std/vector/emplace_back*.in`), and even a copy-assigned local reads indeterminate for a variadic-constructed class element. `v.emplace_back(v[k])` / `v.emplace(it, v[k])` do not lower at all today, so both holes are currently unreachable. See the **CB-LATER** notes at the call sites.
 - ~~`std/map:395-400` / `std/set:148-156,369-376` (pre-fix anchors) — post-erase return vs `end()` sentinel mismatch~~ **fixed (#336)**: all four `erase(const_iterator)` overloads now `return end()` for the past-the-last case, `map` gained the `erase(const_iterator)` it never had, and both `erase_if` stubs in `std/map` are implemented. The invariant to preserve: **any iterator a container hands back must be spelled by calling `end()`**, never `&_data[0] + size` — these containers report `end() == nullptr` when empty, so the two differ exactly in the erase-to-empty case. Regression: `tests/std/{set,map}/erase_iterator.in`.
 - `std/unordered_map` ctor block `~142-155` and `std/unordered_set` `~154-172` (+ multi- variants) — own `_buckets`/nodes via raw pointer + deleting dtor, no copy/move ctor or assignment declared: compiler-synthesized shallow copy double-frees on first copy/pass-by-value.
 - `std/forward_list:428-451` — `splice_after(pos, other[, before_it])` doesn't special-case `pos`/`before_it == before_begin()`: spliced nodes go invisible while still linked into `other` → double free on destruction.
@@ -37,8 +37,8 @@
 
 ## Hotspots
 - `std/memory:862-890` (`shared_ptr::_release`) + `:1127-1130` (`weak_ptr::_release`) — combined control-block refcounting; every `*_pointer_cast`/aliasing ctor routes through here.
-- `std/vector:460-527` — push_back/insert/emplace; grow-then-read-arg ordering.
-- `std/string:483-561` — append/insert; same grow-then-read-arg ordering as vector.
+- `std/vector:447-570` — emplace_back/push_back/insert/emplace; argument-vs-grow/shift ordering (#332).
+- `std/string:283` (`_alias_copy`) + `:497-510` (`append`) / `:570-586` (`insert`) — same-buffer source guard (#332).
 - `std/map:211-230,305-317,407-427,484-496` + `std/set:141-158,244-256,361-379` — erase family (`erase(key)`, `erase(const_iterator)`, `erase_if`); `end()`-agreement rule above (#336).
 - `std/unordered_map:~135-155`, `std/unordered_set:~140-172` (+ multi- variants) — missing copy/move; value-semantics use is unsafe.
 - `std/forward_list:428-451` — `splice_after` before_begin() edge cases.

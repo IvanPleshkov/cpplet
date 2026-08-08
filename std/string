@@ -276,6 +276,17 @@ private:
         while (new_cap < n) new_cap = new_cap * 2;
         _grow(new_cap);
     }
+    // #332 — self-aliasing source guard. Returns a freshly allocated
+    // copy of `s[0, n)` when `s` points into our own buffer (the
+    // caller is about to reallocate or shift over it), else null so
+    // the caller can use `s` directly. Caller owns the result.
+    CharT* _alias_copy(const CharT* s, size_type n) const {
+        if (!_data || !s) return nullptr;
+        if (s < _data || s > _data + _size) return nullptr;
+        CharT* owned = new CharT[n];
+        for (size_type i = 0; i < n; ++i) owned[i] = s[i];
+        return owned;
+    }
     void _init_empty() {
         _data = new CharT[1];
         _data[0] = CharT();
@@ -485,10 +496,16 @@ public:
     }
     constexpr basic_string& append(const CharT* s, size_type n) {
         if (n == 0) return *this;
+        // #332: `s` may point into our own buffer (`s.append(s)`,
+        // `s += s`, `s.append(s.c_str())`). `_ensure_cap` may grow,
+        // which frees that buffer, so copy the source out first.
+        CharT* owned = _alias_copy(s, n);
+        if (owned) s = owned;
         _ensure_cap(_size + n);
         for (size_type i = 0; i < n; ++i) _data[_size + i] = s[i];
         _size += n;
         _data[_size] = CharT();
+        if (owned) delete[] owned;
         return *this;
     }
     constexpr basic_string& append(const CharT* s) {
@@ -553,11 +570,17 @@ public:
     constexpr basic_string& insert(size_type pos, const CharT* s, size_type n) {
         if (pos > _size) throw out_of_range("basic_string::insert");
         if (n == 0) return *this;
+        // #332: for a source that points into our own buffer
+        // (`s.insert(k, s)`) both the grow (frees it) and the
+        // right-shift below (overwrites it) destroy the source.
+        CharT* owned = _alias_copy(s, n);
+        if (owned) s = owned;
         _ensure_cap(_size + n);
         for (size_type i = _size; i > pos; --i) _data[i + n - 1] = _data[i - 1];
         for (size_type i = 0; i < n; ++i) _data[pos + i] = s[i];
         _size += n;
         _data[_size] = CharT();
+        if (owned) delete[] owned;
         return *this;
     }
     constexpr basic_string& insert(size_type pos, const CharT* s) {

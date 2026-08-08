@@ -445,6 +445,15 @@ public:
     constexpr const T* data() const noexcept { return _data; }
 
     // https://en.cppreference.com/w/cpp/container/vector/emplace_back
+    // **CB-LATER** (#332): an argument naming an element of this very
+    // vector (`v.emplace_back(v[0])`) is read after `_grow_storage`
+    // has freed the buffer it points into. The standard fix — build
+    // the element into a temporary first, then relocate it — cannot
+    // be used here: routing the element through a move loses state
+    // for class Ts under cpplet (same CB-116 family the `push_back`
+    // note below describes), and it regresses
+    // tests/std/vector/emplace_back*.  `emplace_back(v[k])` does not
+    // lower at all today, so the hole is unreachable in practice.
     template<class... Args> constexpr reference emplace_back(Args&&... args) {
         if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
         allocator_traits<Allocator>::construct(_alloc, _data + _size, args...);
@@ -457,13 +466,28 @@ public:
     // is skipped under copy-init-from-temp (CB-116 family). For T =
     // `shared_ptr` etc., the temp would land with zero state and
     // the assign would propagate it.
+    // `x` may refer into this vector (`v.push_back(v[0])`), and
+    // `_grow_storage` frees the buffer it points into — copy it out
+    // first on the reallocating path (#332).
     constexpr void push_back(const T& x) {
-        if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
+        if (_size == _cap) {
+            T tmp = x;
+            _grow_storage(_cap == 0 ? 1 : _cap * 2);
+            _data[_size] = tmp;
+            ++_size;
+            return;
+        }
         _data[_size] = x;
         ++_size;
     }
     constexpr void push_back(T&& x) {
-        if (_size == _cap) _grow_storage(_cap == 0 ? 1 : _cap * 2);
+        if (_size == _cap) {
+            T tmp = static_cast<T&&>(x);
+            _grow_storage(_cap == 0 ? 1 : _cap * 2);
+            _data[_size] = static_cast<T&&>(tmp);
+            ++_size;
+            return;
+        }
         _data[_size] = static_cast<T&&>(x);
         ++_size;
     }
@@ -485,6 +509,12 @@ public:
     // misses the picker, so the overload takes plain `iterator`.
     template<class... Args> constexpr iterator emplace(iterator pos, Args&&... args) {
         size_type idx = pos - _data;
+        // **CB-LATER** (#332): same hole as `emplace_back` — the
+        // element is built after `reserve` has freed the old buffer
+        // and after the shift has overwritten the slots `args` may
+        // name. Hoisting it into a local `T tmp(args...)` is the
+        // standard fix but does not survive cpplet: a variadic-
+        // constructed local of class type reads indeterminate here.
         if (_size == _cap) reserve(_cap == 0 ? 1 : _cap * 2);
         for (size_type i = _size; i > idx; --i) _data[i] = _data[i - 1];
         _data[idx] = T(static_cast<Args&&>(args)...);
@@ -494,26 +524,33 @@ public:
     // https://en.cppreference.com/w/cpp/container/vector/insert
     // Insert single element by const-ref before pos; return iterator to
     // the inserted element.
+    // `x` is allowed to name an element of this very vector
+    // ([sequence.reqmts]) — `v.insert(it, v[k])`. Both the `reserve`
+    // (frees the buffer) and the right-shift (overwrites the slot)
+    // invalidate it, so take a copy up front (#332).
     constexpr iterator insert(const_iterator pos, const T& x) {
         size_type idx = pos - _data;
+        T tmp = x;
         if (_size == _cap) reserve(_cap == 0 ? 1 : _cap * 2);
         // Shift [idx, _size) right by 1.
         for (size_type i = _size; i > idx; --i) _data[i] = _data[i - 1];
-        _data[idx] = x;
+        _data[idx] = tmp;
         ++_size;
         return _data + idx;
     }
     constexpr iterator insert(const_iterator pos, T&& x) {
         size_type idx = pos - _data;
+        T tmp = static_cast<T&&>(x);
         if (_size == _cap) reserve(_cap == 0 ? 1 : _cap * 2);
         for (size_type i = _size; i > idx; --i) _data[i] = _data[i - 1];
-        _data[idx] = static_cast<T&&>(x);
+        _data[idx] = static_cast<T&&>(tmp);
         ++_size;
         return _data + idx;
     }
     constexpr iterator insert(const_iterator pos, size_type n, const T& x) {
         size_type idx = pos - _data;
         if (n == 0) return _data + idx;
+        T tmp = x;
         if (_size + n > _cap) {
             size_type new_cap = _cap;
             if (new_cap == 0) new_cap = 1;
@@ -521,7 +558,7 @@ public:
             reserve(new_cap);
         }
         for (size_type i = _size; i > idx; --i) _data[i + n - 1] = _data[i - 1];
-        for (size_type i = 0; i < n; ++i) _data[idx + i] = x;
+        for (size_type i = 0; i < n; ++i) _data[idx + i] = tmp;
         _size += n;
         return _data + idx;
     }

@@ -1,0 +1,71 @@
+// #332 — a `vector` mutator whose argument names an element of the
+// SAME vector. [sequence.reqmts] explicitly allows this, but both of
+// cpplet's invalidating steps used to run before the argument was
+// read:
+//
+//   * `push_back` / `insert` grow first, and `_grow_storage` frees
+//     the buffer the reference points into (use-after-free — only
+//     visible under CPPLET_HEAP_POISON=1, since the interpreter
+//     otherwise serves the recycled cell);
+//   * `insert` then shifts [idx, _size) right by one, overwriting
+//     the very slot the reference names — that one IS observable,
+//     and is what the numbered asserts below pin down.
+//
+// Cross-checked against g++ -std=c++17 (exit 0).
+
+#include <vector>
+
+int main() {
+    // 1-2: insert with spare capacity — no reallocation, so the
+    // right-shift alone corrupts the source. Pre-fix v[0] came out
+    // as 10 (the post-shift content of slot 1) instead of 20.
+    std::vector<int> v;
+    v.reserve(8);
+    v.push_back(10);
+    v.push_back(20);
+    v.push_back(30);
+    v.insert(v.begin(), v[1]);
+    if (v.size() != 4) return 1;
+    if (v[0] != 20 || v[1] != 10 || v[2] != 20 || v[3] != 30) return 2;
+
+    // 3-4: insert exactly at capacity — reallocation AND shift.
+    std::vector<int> w;
+    w.reserve(2);
+    w.push_back(10);
+    w.push_back(20);
+    w.insert(w.begin(), w[1]);
+    if (w.size() != 3) return 3;
+    if (w[0] != 20 || w[1] != 10 || w[2] != 20) return 4;
+
+    // 5-6: push_back at capacity from an own element (the audit's
+    // headline repro).
+    std::vector<int> u;
+    u.reserve(2);
+    u.push_back(10);
+    u.push_back(20);
+    u.push_back(u[0]);
+    if (u.size() != 3) return 5;
+    if (u[0] != 10 || u[1] != 20 || u[2] != 10) return 6;
+
+    // 7-8: fill-insert `insert(pos, n, x)` with x naming an element
+    // that the shift moves.
+    std::vector<int> q;
+    q.reserve(8);
+    q.push_back(1);
+    q.push_back(2);
+    q.insert(q.begin(), 3, q[1]);
+    if (q.size() != 5) return 7;
+    if (q[0] != 2 || q[1] != 2 || q[2] != 2 || q[3] != 1 || q[4] != 2) return 8;
+
+    // 9-10: insert at the end position — the shift is empty, so this
+    // guards against the temporary-copy fix breaking the plain case.
+    std::vector<int> r;
+    r.reserve(8);
+    r.push_back(4);
+    r.push_back(5);
+    r.insert(r.end(), r[0]);
+    if (r.size() != 3) return 9;
+    if (r[0] != 4 || r[1] != 5 || r[2] != 4) return 10;
+
+    return 0;
+}
