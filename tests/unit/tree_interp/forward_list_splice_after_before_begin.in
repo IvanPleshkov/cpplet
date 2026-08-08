@@ -1,0 +1,92 @@
+#include <forward_list>
+
+// Regression: forward_list::splice_after must special-case the
+// before_begin() sentinel on BOTH sides (#340).
+int main() {
+    // 1. whole-list splice after before_begin(): destination head must move.
+    {
+        std::forward_list<int> a;
+        a.push_front(3);
+        a.push_front(2);            // a = 2,3
+        std::forward_list<int> b;
+        b.push_front(9);
+        b.push_front(8);            // b = 8,9
+        a.splice_after(a.before_begin(), b);   // a = 8,9,2,3 ; b empty
+        int n = 0, sum = 0;
+        for (auto it = a.begin(); it != a.end(); ++it) { ++n; sum += *it; }
+        if (n != 4) return 1;
+        if (sum != 22) return 2;
+        if (a.front() != 8) return 3;
+        if (!b.empty()) return 4;
+    }
+    // 2. single element out of the SOURCE's before_begin(): the node
+    //    must leave `other` (otherwise both lists own it -> double free).
+    {
+        std::forward_list<int> a;
+        a.push_front(3);
+        a.push_front(2);            // a = 2,3
+        std::forward_list<int> b;
+        b.push_front(9);
+        b.push_front(8);            // b = 8,9
+        a.splice_after(a.begin(), b, b.before_begin());  // a = 2,8,3 ; b = 9
+        int n = 0, sum = 0;
+        for (auto it = a.begin(); it != a.end(); ++it) { ++n; sum += *it; }
+        if (n != 3) return 5;
+        if (sum != 13) return 6;
+        int bn = 0, bsum = 0;
+        for (auto it = b.begin(); it != b.end(); ++it) { ++bn; bsum += *it; }
+        if (bn != 1) return 7;
+        if (bsum != 9) return 8;
+        if (b.front() != 9) return 9;
+    }
+    // 3. single element INTO the destination's before_begin().
+    {
+        std::forward_list<int> a;
+        a.push_front(3);
+        a.push_front(2);            // a = 2,3
+        std::forward_list<int> b;
+        b.push_front(9);
+        b.push_front(8);            // b = 8,9
+        a.splice_after(a.before_begin(), b, b.begin());  // a = 9,2,3 ; b = 8
+        if (a.front() != 9) return 10;
+        int n = 0, sum = 0;
+        for (auto it = a.begin(); it != a.end(); ++it) { ++n; sum += *it; }
+        if (n != 3) return 11;
+        if (sum != 14) return 12;
+        int bn = 0;
+        for (auto it = b.begin(); it != b.end(); ++it) { ++bn; }
+        if (bn != 1) return 13;
+        if (b.front() != 8) return 14;
+    }
+    // 4. splice a whole list into an EMPTY destination.
+    {
+        std::forward_list<int> a;
+        std::forward_list<int> b;
+        b.push_front(5);
+        b.push_front(4);            // b = 4,5
+        a.splice_after(a.before_begin(), b);
+        if (a.empty()) return 15;
+        if (a.front() != 4) return 16;
+        int n = 0, sum = 0;
+        for (auto it = a.begin(); it != a.end(); ++it) { ++n; sum += *it; }
+        if (n != 2) return 17;
+        if (sum != 9) return 18;
+        if (!b.empty()) return 19;
+    }
+    // 5. the non-sentinel paths still work.
+    {
+        std::forward_list<int> a;
+        a.push_front(2);
+        a.push_front(1);            // a = 1,2
+        std::forward_list<int> b;
+        b.push_front(4);
+        b.push_front(3);            // b = 3,4
+        a.splice_after(a.begin(), b);          // a = 1,3,4,2
+        int n = 0, sum = 0;
+        for (auto it = a.begin(); it != a.end(); ++it) { ++n; sum += *it; }
+        if (n != 4) return 20;
+        if (sum != 10) return 21;
+        if (a.front() != 1) return 22;
+    }
+    return 0;
+}

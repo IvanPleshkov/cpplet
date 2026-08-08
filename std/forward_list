@@ -425,6 +425,13 @@ public:
 
     // splice_after: move elements from `other` after `pos`.
     // O(1) for the full-list form (just relink head pointers).
+    //
+    // Both forms must special-case the lazy `before_` sentinel the
+    // same way insert_after / erase_after do: writing through
+    // `before_->next` only touches the sentinel, not head_, so the
+    // relink would be invisible on the destination and — for the
+    // single-element form — would leave the node owned by BOTH lists
+    // (double free on destruction).
     void splice_after(const_iterator pos, forward_list& other) {
         if (this == &other || other.empty()) return;
         __node* at = const_cast<__node*>(pos.n);
@@ -432,9 +439,16 @@ public:
         __node* tail = other.head_;
         while (tail->next) tail = tail->next;
         // Splice in.
-        tail->next = at->next;
-        at->next = other.head_;
+        if (before_ && at == before_) {
+            tail->next = head_;
+            head_ = other.head_;
+            before_->next = head_;
+        } else {
+            tail->next = at->next;
+            at->next = other.head_;
+        }
         other.head_ = nullptr;
+        if (other.before_) other.before_->next = nullptr;
     }
     void splice_after(const_iterator pos, forward_list&& other) {
         splice_after(pos, other);
@@ -443,11 +457,27 @@ public:
     void splice_after(const_iterator pos, forward_list& other, const_iterator before_it) {
         __node* at = const_cast<__node*>(pos.n);
         __node* bef = const_cast<__node*>(before_it.n);
-        __node* moved = bef->next;
+        // Unlink from `other`. Through the sentinel the element to
+        // move is other.head_ (head_ is authoritative — a mutation
+        // since before_begin() may have left before_->next stale).
+        bool bef_is_before = (other.before_ != nullptr && bef == other.before_);
+        __node* moved = bef_is_before ? other.head_ : bef->next;
         if (!moved) return;
-        bef->next = moved->next;
-        moved->next = at->next;
-        at->next = moved;
+        if (bef_is_before) {
+            other.head_ = moved->next;
+            other.before_->next = other.head_;
+        } else {
+            bef->next = moved->next;
+        }
+        // Link into `*this`.
+        if (before_ != nullptr && at == before_) {
+            moved->next = head_;
+            head_ = moved;
+            before_->next = head_;
+        } else {
+            moved->next = at->next;
+            at->next = moved;
+        }
     }
     void splice_after(const_iterator pos, forward_list&& other, const_iterator before_it) {
         splice_after(pos, other, before_it);
