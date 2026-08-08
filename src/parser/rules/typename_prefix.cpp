@@ -46,7 +46,8 @@ public:
         // is a var-decl, not a type-requirement. Recognise this by
         // requiring the slot after the Type to be a NameRef (the
         // declarator name) — type-requirements are followed by a
-        // terminator instead.
+        // terminator instead. `in_block_targs` below adds the second
+        // Block exception (statement-position template-arg lists).
         const bool in_block_var_decl =
             p.kind == NodeKind::Block
             && peek(p, i, 2)
@@ -67,9 +68,8 @@ public:
         // `struct alloc_pointer<A, void_t<typename A::pointer>>`,
         // which surfaces previously-inactive SFINAE specs that the
         // picker can't yet reject for ill-formed substitutions.
-        const bool in_unfolded_targs = [&] {
+        const long outer_lt = [&]() -> long {
             int depth = 0;
-            long outer_lt = -1;
             for (long k = static_cast<long>(i) - 1; k >= 0; --k) {
                 const Node* prev = peek(p, static_cast<std::size_t>(k));
                 if (!prev) continue;
@@ -80,25 +80,26 @@ public:
                         long j = k - 1;
                         while (j >= 0
                                 && !peek(p, static_cast<std::size_t>(j))) --j;
-                        if (j < 0) return false;
+                        if (j < 0) return -1;
                         const Node* head =
                             peek(p, static_cast<std::size_t>(j));
                         if (!head
                             || (head->kind != NodeKind::NameRef
                                 && head->kind != NodeKind::QualifiedName)) {
-                            return false;
+                            return -1;
                         }
-                        outer_lt = k;
-                        break;
+                        return k;
                     }
                     --depth;
                 } else if (is_punct(prev, PunctuatorId::Semicolon)
                             || is_punct(prev, PunctuatorId::LeftBrace)
                             || is_punct(prev, PunctuatorId::RightBrace)) {
-                    return false;
+                    return -1;
                 }
             }
-            if (outer_lt < 0) return false;
+            return -1;
+        }();
+        const bool in_unfolded_targs = outer_lt >= 0 && [&] {
             // Continue walking back from outer_lt-1 looking for an
             // `=` (template-parameter default-arg separator) before
             // any class/struct/union keyword, `;`, `{`, `}`, or `>`
@@ -128,12 +129,63 @@ public:
             }
             return false;
         }();
+        // Same shape but in STATEMENT position — an unfolded
+        // template-arg-list inside a function-body `Block`:
+        //   `return Box<typename decay_<A>::type>::n;`
+        //   `Box<typename decay_<A>::type> b;`
+        // The `=` guard above exists to keep the rule out of class
+        // partial-specialisation arg-lists (`struct alloc_pointer<A,
+        // void_t<typename A::pointer>>`). Those live at namespace
+        // scope, which is `Block`-shaped too, so `p.kind == Block`
+        // alone is NOT enough to tell the two apart — an earlier
+        // attempt that stopped there re-activated the SFINAE specs in
+        // std/iterator + std/memory and broke 8 std tests. Walk back
+        // past the enclosing `<`'s head instead and stand down when it
+        // belongs to a class-declaration head; a statement boundary
+        // (or the start of the block) means genuine statement
+        // position.
+        // Requires-expression bodies are also Block-shaped, but their
+        // type-requirement `typename T::nested;` has no enclosing
+        // `<`, so `outer_lt` stays -1 there and the requirement
+        // survives intact.
+        const bool in_block_targs = outer_lt >= 0
+            && p.kind == NodeKind::Block && [&] {
+            int outer_depth = 0;
+            for (long k = outer_lt - 1; k >= 0; --k) {
+                const Node* prev = peek(p, static_cast<std::size_t>(k));
+                if (!prev) continue;
+                if (is_punct(prev, PunctuatorId::Greater)) ++outer_depth;
+                else if (is_punct(prev, PunctuatorId::RightShift)) outer_depth += 2;
+                else if (is_punct(prev, PunctuatorId::Less)) {
+                    if (outer_depth == 0) return false;
+                    --outer_depth;
+                } else if (outer_depth == 0) {
+                    // Class-declaration head — the `<` we found opens a
+                    // partial-specialisation arg list, not an
+                    // expression's template-id.
+                    if (is_kw(prev, KeywordId::Class)
+                        || is_kw(prev, KeywordId::Struct)
+                        || is_kw(prev, KeywordId::Union)
+                        || is_kw(prev, KeywordId::Template)
+                        || prev->kind == NodeKind::TemplateParamList) {
+                        return false;
+                    }
+                    if (is_punct(prev, PunctuatorId::Semicolon)
+                        || is_punct(prev, PunctuatorId::LeftBrace)
+                        || is_punct(prev, PunctuatorId::RightBrace)) {
+                        return true;
+                    }
+                }
+            }
+            return true;
+        }();
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && p.kind != NodeKind::ArgList
             && p.kind != NodeKind::TemplateArgList
             && !in_block_var_decl
-            && !in_unfolded_targs) {
+            && !in_unfolded_targs
+            && !in_block_targs) {
             return {};
         }
         if (i > 0 && !in_block_var_decl) {

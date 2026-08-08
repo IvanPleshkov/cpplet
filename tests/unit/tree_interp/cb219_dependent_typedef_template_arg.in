@@ -1,0 +1,77 @@
+// CB-219 (#209): a BARE dependent member typedef used as a template
+// argument in statement position — `Box<typename Trait<A>::type>` —
+// and its pack form `Box<typename Trait<A>::type...>`.
+//
+// Two parser gaps combined here:
+//   1. `typename-prefix` only stripped the disambiguator inside an
+//      already-folded arg list or a template-parameter default arg,
+//      so in a statement's still-unfolded `<…>` the keyword stayed a
+//      raw token and the whole expression never folded.
+//   2. `pack-expansion` grabbed just the trailing `type` out of
+//      `Trait<A> :: type ...`, stranding the `::` before
+//      `qualified-name` could close it.
+//
+// Exit 0 on success; each check has its own non-zero code.
+
+template<class T> struct trait { using type = T; };
+template<> struct trait<char> { using type = int; };
+
+template<class U> struct Box { static constexpr int n = 7; };
+template<class... U> struct VBox { static constexpr int n = sizeof...(U); };
+
+template<class A> struct probe { static constexpr int n = 1; };
+template<> struct probe<int> { static constexpr int n = 5; };
+
+template<class... U> struct sum_probe {
+    static constexpr int n = (probe<U>::n + ... + 0);
+};
+
+// (1) statement position, non-pack, dependent argument
+template<class A> int in_return() { return Box<typename trait<A>::type>::n; }
+
+// (2) pack expansion of a bare dependent member typedef
+template<class... A> int pack_arity() {
+    return VBox<typename trait<A>::type...>::n;
+}
+
+// (3) the reduced type is the one the trait names, not the raw
+//     argument — `trait<char>::type` is `int`, so `probe<int>` wins
+template<class A> int picks_specialization() {
+    return probe<typename trait<A>::type>::n;
+}
+
+// (4) same, per element of the pack: char->int (5) plus long (1)
+template<class... A> int pack_elementwise() {
+    return sum_probe<typename trait<A>::type...>::n;
+}
+
+// (5) non-dependent (concrete) argument in statement position
+int concrete() { return Box<typename trait<int>::type>::n; }
+
+// (6) COUNTER-CASE for the statement-position widening above.
+//     Namespace scope is `Block`-shaped too, so the widening must not
+//     reach a class partial-specialisation's arg list — stripping the
+//     `typename` there folds the spec and re-activates the SFINAE
+//     specs in std/iterator + std/memory (8 std tests died the first
+//     time this landed). `alloc_pointer` mirrors that std/memory
+//     shape: with no `pointer` member the PRIMARY must stay selected.
+//     (The other direction — the spec winning for a type that does
+//     have `pointer` — is a separate, still-open picker gap, so it is
+//     deliberately not asserted here.)
+template<class...> using void_t_ = void;
+template<class A, class = void> struct alloc_pointer { static constexpr int tag = 1; };
+template<class A> struct alloc_pointer<A, void_t_<typename A::pointer>> {
+    static constexpr int tag = 2;
+};
+struct no_pointer { };
+
+int main() {
+    if (in_return<int>() != 7) return 1;
+    if (pack_arity<int, long, char>() != 3) return 2;
+    if (picks_specialization<char>() != 5) return 3;
+    if (picks_specialization<long>() != 1) return 4;
+    if (pack_elementwise<char, long>() != 6) return 5;
+    if (concrete() != 7) return 6;
+    if (alloc_pointer<no_pointer>::tag != 1) return 7;
+    return 0;
+}
