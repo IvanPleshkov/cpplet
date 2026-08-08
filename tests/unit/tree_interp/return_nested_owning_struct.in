@@ -1,0 +1,40 @@
+// #468 — returning by value a struct whose MEMBER is itself a struct
+// that owns a new[] buffer used to die with "Subscript on null
+// pointer" in the interpreter (the return slot never carried the
+// nested member's buffer). Fixed by the copy-semantics stack (#466
+// memberwise implicit ctors + the return-copy fix); this pins the
+// nested shape, which the flat #469 test does not cover.
+struct Inner {
+    char* p;
+    int n;
+    Inner() { n = 3; p = new char[3]; p[0] = 'a'; p[1] = 'b'; p[2] = 0; }
+    Inner(const Inner& o) {
+        n = o.n;
+        p = new char[o.n];
+        for (int k = 0; k < o.n; ++k) p[k] = o.p[k];
+    }
+    ~Inner() { delete[] p; }
+};
+struct Mid { Inner a; Inner b; };
+struct Outer { Mid m; int tag; };
+Outer make() {                            // NRVO-shaped: named local
+    Outer o;
+    o.tag = 5;
+    o.m.a.p[0] = 'z';
+    return o;
+}
+struct Flat { Inner i; };
+Flat make_temp() { return Flat(); }       // return of a ctor temp
+int main() {
+    Outer x = make();
+    if (x.tag != 5) return 1;
+    if (x.m.a.p[0] != 'z') return 2;      // buffer written before the return
+    if (x.m.b.p[0] != 'a') return 3;      // untouched sibling still owns its own
+    Outer y = x;                          // implicit copy runs Inner's copy ctor
+    if (y.m.a.p[0] != 'z') return 4;
+    y.m.a.p[0] = 'q';
+    if (x.m.a.p[0] != 'z') return 5;      // aliased with the source
+    Flat f = make_temp();
+    if (f.i.p[1] != 'b') return 6;
+    return 0;
+}
