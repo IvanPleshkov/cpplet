@@ -1375,63 +1375,63 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
             call->children.push_back(to_rvalue(std::move(arg_irs[i])));
         }
     }
-    // Fill in trailing default arguments — `pick_constructor`
-    // accepts a ctor with more params than supplied args when the
-    // trailing params carry default-init expressions. Lower each
-    // missing param's default from the ctor's AST. CB-46:
-    // `complex<T>(T r = 0, T i = 0)` called as `complex<double>(5.0)`
-    // — without this `im_` defaulted to zero-init of the struct
-    // (which happened to be 0) rather than the explicit `= 0`
-    // initialiser, and any non-zero default (`T i = 77`) would
-    // silently bind 0.
-    const std::size_t user_params = ctor->params.size() >= 1
-                                      ? ctor->params.size() - 1
-                                      : 0;
-    if (arg_irs.size() < user_params && ctor->ast_back
-        && (ctor->ast_back->kind == NodeKind::CtorDef
-            || ctor->ast_back->kind == NodeKind::CtorDecl)
-        && ctor->ast_back->children.size() >= 2
-        && ctor->ast_back->children[1]) {
-        const Node& pl = *ctor->ast_back->children[1];
-        if (pl.kind == NodeKind::ParamList) {
-            std::vector<const Node*> param_decls;
-            for (const auto& c : pl.children) {
-                if (c && c->kind == NodeKind::ParamDecl) {
-                    param_decls.push_back(c.get());
-                }
-            }
-            for (std::size_t k = arg_irs.size();
-                 k < param_decls.size(); ++k) {
-                const Node* pd = param_decls[k];
-                if (!pd || pd->children.size() < 3 || !pd->children[2]) {
-                    break;
-                }
-                const Node& init_ast = *pd->children[2];
-                auto lowered = lower_expr(init_ast);
-                if (!lowered) break;
-                TypePtr ref_type = nullptr;
-                const std::size_t pidx = k + 1;
-                if (pidx < ctor->params.size()) {
-                    const Variable* p = ctor->params[pidx].get();
-                    if (p && p->type
-                        && p->type->kind == TypeKind::Reference) {
-                        ref_type = p->type;
-                    }
-                }
-                if (ref_type) {
-                    call->children.push_back(
-                        bind_ref(std::move(lowered), ref_type,
-                                  init_ast));
-                } else {
-                    call->children.push_back(to_rvalue(std::move(lowered)));
-                }
-            }
-        }
-    }
+    append_ctor_default_args(*call, *ctor, arg_irs.size());
     auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
     stmt->children.push_back(std::move(call));
     block->children.push_back(std::move(stmt));
     return block;
+}
+
+// Fill in trailing default arguments — `pick_constructor` accepts a
+// ctor with more params than supplied args when the trailing params
+// carry default-init expressions. Lower each missing param's default
+// from the ctor's AST. CB-46: `complex<T>(T r = 0, T i = 0)` called as
+// `complex<double>(5.0)` — without this `im_` defaulted to zero-init
+// of the struct (which happened to be 0) rather than the explicit
+// `= 0` initialiser, and any non-zero default (`T i = 77`) would
+// silently bind 0. Every hand-built ctor `Call` needs it: a missing
+// `const Allocator& a = Allocator()` slot leaves the ctor body reading
+// an uninitialised reference (#267).
+void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
+                                       std::size_t supplied) {
+    const std::size_t user_params = ctor.params.size() >= 1
+                                      ? ctor.params.size() - 1
+                                      : 0;
+    if (supplied >= user_params) return;
+    if (!ctor.ast_back) return;
+    if (ctor.ast_back->kind != NodeKind::CtorDef
+        && ctor.ast_back->kind != NodeKind::CtorDecl) return;
+    if (ctor.ast_back->children.size() < 2
+        || !ctor.ast_back->children[1]) return;
+    const Node& pl = *ctor.ast_back->children[1];
+    if (pl.kind != NodeKind::ParamList) return;
+    std::vector<const Node*> param_decls;
+    for (const auto& c : pl.children) {
+        if (c && c->kind == NodeKind::ParamDecl) {
+            param_decls.push_back(c.get());
+        }
+    }
+    for (std::size_t k = supplied; k < param_decls.size(); ++k) {
+        const Node* pd = param_decls[k];
+        if (!pd || pd->children.size() < 3 || !pd->children[2]) break;
+        const Node& init_ast = *pd->children[2];
+        auto lowered = lower_expr(init_ast);
+        if (!lowered) break;
+        TypePtr ref_type = nullptr;
+        const std::size_t pidx = k + 1;
+        if (pidx < ctor.params.size()) {
+            const Variable* p = ctor.params[pidx].get();
+            if (p && p->type && p->type->kind == TypeKind::Reference) {
+                ref_type = p->type;
+            }
+        }
+        if (ref_type) {
+            call.children.push_back(
+                bind_ref(std::move(lowered), ref_type, init_ast));
+        } else {
+            call.children.push_back(to_rvalue(std::move(lowered)));
+        }
+    }
 }
 
 IrNodePtr Lowerer::clone_lvalue_ir(const IrNode& n, const Node& src) {

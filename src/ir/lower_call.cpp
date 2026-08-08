@@ -2511,6 +2511,128 @@ bool Lowerer::copy_construct_by_value_arg(IrNodePtr& arg, TypePtr param_t,
     return true;
 }
 
+// #267 — `std::unordered_map<std::string, int> m; m["a"] = 7;` died
+// with "FieldAccess parent is not a struct value". `operator[](Key k)`
+// takes the key BY VALUE, and the `const char*` literal reached the
+// callee's frame as a raw pointer Value: the hasher's `s.size()` then
+// read a field off a scalar. `lower_call_args` only ever converted in
+// the class → builtin direction (`apply_user_conversion`, CB-54 /
+// CB-159); the builtin → class direction had no hook at all, so an
+// argument that needs a converting constructor was passed unconverted
+// — a crash at best, a silently wrong parameter at worst.
+//
+// Materialise a temp, run the converting ctor into it and pass that.
+// Deliberately narrow — the argument must be a NON-class value (`int`,
+// `const char*`, an array that decays to one, …):
+//   - a same-class argument belongs to `copy_construct_by_value_arg`;
+//   - a different-class argument is a user-conversion / derived-to-
+//     base case owned by the paths above.
+// Ctors with no runtime body are skipped: calling one would trip
+// "function has no body" in the interp, which is worse than the raw
+// pass-through it would replace. `explicit` is NOT consulted (the IR
+// has no such flag today), so this also fires for a conversion C++
+// would reject — cpplet diagnoses no ill-formed program anyway, and
+// the shape it replaces is broken either way.
+//
+// The temp joins the enclosing block's locals, so it lives until block
+// exit — long enough for a `const S&` parameter to keep pointing at it.
+bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
+                                   TypePtr ref_type, const Node& src) {
+    if (!arg || !arg->type || !class_t || !current_fn_) return false;
+    if (class_t->kind != TypeKind::Struct || !class_t->class_def) return false;
+    TypePtr probe_t = arg->type;
+    switch (probe_t->kind) {
+        case TypeKind::Int:
+        case TypeKind::Bool:
+        case TypeKind::Float:
+        case TypeKind::Pointer:
+            break;
+        case TypeKind::Array:
+            // Array-to-pointer decay ([conv.array]) — `char buf[8]`
+            // matches `S(const char*)`, and `to_rvalue` emits the
+            // decay for the actual ctor argument below.
+            if (!probe_t->array.elem) return false;
+            probe_t = module_->types.pointer_to(probe_t->array.elem);
+            break;
+        default:
+            return false;
+    }
+    Function* ctor = pick_constructor(class_t->class_def, {probe_t});
+    if (!ctor || !callable_select::ctor_has_runtime_body(ctor)) return false;
+    TypePtr ctor_param_t = ctor->params.size() > 1 && ctor->params[1]
+                               ? ctor->params[1]->type
+                               : TypePtr{};
+    // A pointer argument only feeds a ctor taking that EXACT pointer
+    // type (`const char*` → `basic_string(const CharT*)`). Pointer
+    // conversions are excluded, so a catch-all `C(void*)` ctor can't
+    // swallow every unrelated pointer: cpplet's coroutine desugaring
+    // hands `await_suspend(coroutine_handle<>)` the raw frame pointer,
+    // and turning that into a real handle here is a separate,
+    // Tree-IR-golden-visible change.
+    if (probe_t->kind == TypeKind::Pointer && ctor_param_t != probe_t) {
+        return false;
+    }
+
+    auto var = std::make_unique<Variable>();
+    std::string nm = "__tmp_";
+    nm.append(std::to_string(temp_counter_++));
+    var->name = st_.intern(nm);
+    var->type = class_t;
+    var->start_loc = src.start_loc;
+    var->ast_back = &src;
+    Variable* tmp = var.get();
+    current_fn_->locals.push_back(std::move(var));
+
+    auto block = make_node(IrKind::ExprBlock, src);
+    block->type = ref_type ? ref_type : class_t;
+    auto vd = make_node(IrKind::VarDecl, src);
+    vd->var_ref = tmp;
+    block->children.push_back(std::move(vd));
+
+    auto tmp_ref = make_node(IrKind::VarRef, src);
+    tmp_ref->var_ref = tmp;
+    tmp_ref->type = class_t;
+    auto this_addr = make_node(IrKind::UnaryOp, src);
+    this_addr->un_op = UnOp::AddrOf;
+    this_addr->type = module_->types.pointer_to(class_t);
+    this_addr->children.push_back(std::move(tmp_ref));
+    auto call = make_node(IrKind::Call, src);
+    call->callee = ctor;
+    call->type = ctor->return_type;
+    call->children.push_back(std::move(this_addr));
+    if (ctor_param_t && ctor_param_t->kind == TypeKind::Reference) {
+        call->children.push_back(bind_ref(std::move(arg), ctor_param_t, src));
+    } else {
+        call->children.push_back(to_rvalue(std::move(arg)));
+    }
+    // `basic_string(const CharT*, const Allocator& = Allocator())` is
+    // the shape that motivated this: the picker accepts it for a
+    // one-argument conversion, so the allocator slot must be filled.
+    append_ctor_default_args(*call, *ctor, /*supplied=*/1);
+    auto stmt = make_node(IrKind::ExprStmt, src);
+    stmt->children.push_back(std::move(call));
+    block->children.push_back(std::move(stmt));
+
+    // Only now is the temp really constructed — register it for
+    // scope-exit destruction after the ctor call is committed.
+    if (!block_locals_.empty()) block_locals_.back().push_back(tmp);
+
+    auto result = make_node(IrKind::VarRef, src);
+    result->var_ref = tmp;
+    result->type = class_t;
+    if (ref_type) {
+        auto addr = make_node(IrKind::UnaryOp, src);
+        addr->un_op = UnOp::AddrOf;
+        addr->type = ref_type;
+        addr->children.push_back(std::move(result));
+        block->children.push_back(std::move(addr));
+    } else {
+        block->children.push_back(std::move(result));
+    }
+    arg = std::move(block);
+    return true;
+}
+
 void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                       IrNodePtr /*this_arg*/) {
     if (call_ast.children.size() < 2) return;
@@ -2764,6 +2886,14 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // doesn't do yet.
         if (!ref_type && pt) {
             lowered = apply_user_conversion(std::move(lowered), pt, *a);
+        }
+        // #267 — the mirror direction: a non-class argument at a
+        // class-typed parameter runs that class's converting ctor.
+        if (maybe_convert_arg_via_ctor(lowered, pt, *a,
+                                        /*bind_reference=*/true)) {
+            call_out.children.push_back(std::move(lowered));
+            ++i;
+            continue;
         }
         if (ref_type) {
             call_out.children.push_back(

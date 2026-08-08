@@ -1,0 +1,72 @@
+// #267 — a non-class argument at a class-typed parameter must run the
+// class's converting constructor. Without it the callee's parameter
+// held the raw scalar, so any member access on it died with
+// "FieldAccess parent is not a struct value".
+
+int ctor_calls = 0;
+
+struct Str {
+    int n;
+    Str() : n(0) {}
+    Str(const char* s) : n(1) { ++ctor_calls; }
+    int tag() const { return n; }
+};
+
+struct Num {
+    int v;
+    int extra;
+    Num() : v(0), extra(0) {}
+    // A trailing default argument: the ctor Call built at the argument
+    // site has to fill the missing slot, otherwise the body reads an
+    // uninitialised parameter (this is `basic_string(const CharT*,
+    // const Allocator& = Allocator())` in miniature).
+    Num(int x, int bonus = 40) : v(x), extra(bonus) { ++ctor_calls; }
+    int sum() const { return v + extra; }
+};
+
+int by_value(Num n) { return n.sum(); }
+int by_ref(const Num& n) { return n.sum(); }
+int str_by_value(Str s) { return s.tag(); }
+int str_by_ref(const Str& s) { return s.tag(); }
+
+struct Table {
+    int base;
+    Table() : base(10) {}
+    // The shape `unordered_map::operator[](Key k)` has: a class-typed
+    // index parameter reached by a `const char*` literal.
+    int operator[](Str key) { return base + key.tag(); }
+};
+
+int main() {
+    // 1) by-value parameter, integer argument (+ defaulted 2nd param)
+    if (by_value(2) != 42) return 1;
+    // 2) by-reference parameter binds to the converted temp
+    if (by_ref(3) != 43) return 2;
+    // 3) the argument may be a variable, not just a literal
+    int k = 5;
+    if (by_value(k) != 45) return 3;
+    // 4) pointer argument -> `Str(const char*)`
+    if (str_by_value("abc") != 1) return 4;
+    if (str_by_ref("abc") != 1) return 5;
+    // 5) an already-class argument does NOT run the converting ctor
+    ctor_calls = 0;
+    Num already(7, 1);
+    if (ctor_calls != 1) return 6;
+    if (by_value(already) != 8) return 7;
+    if (ctor_calls != 1) return 8;
+    // 6) each conversion runs the ctor exactly once
+    ctor_calls = 0;
+    if (by_value(1) != 41) return 9;
+    if (ctor_calls != 1) return 10;
+    if (by_ref(1) != 41) return 11;
+    if (ctor_calls != 2) return 12;
+    // 7) a class-typed subscript index converts too
+    Table t;
+    if (t["key"] != 11) return 13;
+    // 8) the converted temp is independent of the caller's expression
+    Str s;
+    if (s.tag() != 0) return 14;
+    if (str_by_value("x") != 1) return 15;
+    if (s.tag() != 0) return 16;
+    return 0;
+}

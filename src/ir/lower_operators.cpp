@@ -1568,6 +1568,14 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             return placeholder(n, "subscript: child didn't lower");
         }
         recv = materialize_if_class_prvalue(std::move(recv), n);
+        // #267 — `m["a"]` on an `operator[](std::string)`: convert the
+        // index through the key class's converting ctor, the same rule
+        // `lower_call_args` applies to an ordinary by-value argument.
+        // Without it the callee's key parameter holds a raw `const
+        // char*` and any member call on it reads a field off a scalar.
+        maybe_convert_arg_via_ctor(arg, subscript_index_param_type(*method),
+                                    *n.children[1],
+                                    /*bind_reference=*/false);
         auto this_addr = make_node(IrKind::UnaryOp, n);
         this_addr->un_op = UnOp::AddrOf;
         if (recv->type) {
@@ -1615,6 +1623,11 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                 find_method(probe->class_def, "operator[]", ambig,
                              operand_receiver_is_const(n))) {
             base = materialize_if_class_prvalue(std::move(base), n);
+            // #267 — see the resolved-target path above.
+            maybe_convert_arg_via_ctor(idx,
+                                        subscript_index_param_type(*method),
+                                        *n.children[1],
+                                        /*bind_reference=*/false);
             auto this_addr = make_node(IrKind::UnaryOp, n);
             this_addr->un_op = UnOp::AddrOf;
             if (base->type) {

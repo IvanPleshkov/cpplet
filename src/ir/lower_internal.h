@@ -1071,6 +1071,52 @@ private:
     bool copy_construct_by_value_arg(IrNodePtr& arg, TypePtr param_t,
                                      const Node& src);
 
+    // #267 — converting constructor at a class-typed parameter:
+    // `f(S s)` / `f(const S& s)` called with a non-class argument the
+    // class knows how to build from (`S(int)`, `basic_string(const
+    // char*)`). Materialise a temp, run that ctor into it and pass the
+    // temp. `ref_type` is the parameter's Reference type when it has
+    // one (the block then yields the temp's address), null for a
+    // by-value parameter. Returns true when it rewrote `arg`; false
+    // leaves it untouched.
+    bool convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
+                              TypePtr ref_type, const Node& src);
+
+    // Append the ctor's trailing default arguments to a hand-built
+    // ctor `Call` that supplied only `supplied` of them.
+    void append_ctor_default_args(IrNode& call, const Function& ctor,
+                                  std::size_t supplied);
+
+    // The index parameter of a class `operator[]` — `params[0]` is
+    // `this`. Null when the method is a no-argument shape.
+    static TypePtr subscript_index_param_type(const Function& method) {
+        if (method.params.size() < 2 || !method.params[1]) return nullptr;
+        return method.params[1]->type;
+    }
+
+    // Guarded entry point for `convert_arg_via_ctor`, taking the
+    // parameter's declared type (possibly a Reference). Fires only for a
+    // class-typed parameter reached by a non-class argument, so it is
+    // safe to call unconditionally at any argument site.
+    // `bind_reference` = false makes a Reference parameter opt out
+    // entirely — the subscript sites hand even reference parameters a
+    // plain value today, and turning that into an address here would
+    // change how the callee reads unrelated, working arguments.
+    bool maybe_convert_arg_via_ctor(IrNodePtr& arg, TypePtr param_t,
+                                    const Node& src, bool bind_reference) {
+        if (!param_t || !arg || !arg->type) return false;
+        if (arg->type->kind == TypeKind::Struct) return false;
+        TypePtr ref_type = nullptr;
+        TypePtr class_t = param_t;
+        if (param_t->kind == TypeKind::Reference) {
+            if (!bind_reference || !param_t->pointee) return false;
+            ref_type = param_t;
+            class_t = param_t->pointee;
+        }
+        if (class_t->kind != TypeKind::Struct) return false;
+        return convert_arg_via_ctor(arg, class_t, ref_type, src);
+    }
+
     // =========================================================================
     // Helpers
     // =========================================================================

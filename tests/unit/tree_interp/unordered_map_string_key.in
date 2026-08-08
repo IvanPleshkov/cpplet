@@ -1,0 +1,38 @@
+// #267 — `std::unordered_map<std::string, int>` aborted with
+// "FieldAccess parent is not a struct value" on the most basic
+// insert+lookup: `operator[](Key k)` takes the key by value, and a
+// `const char*` literal reached it unconverted, so the hasher's
+// `s.size()` read a field off a raw pointer.
+#include <string>
+#include <unordered_map>
+
+int main() {
+    std::unordered_map<std::string, int> m;
+    // 1) insert + read back through a string-literal key
+    m["a"] = 1;
+    if (m["a"] != 1) return 1;
+    // 2) several keys of different lengths keep their own values
+    m["bb"] = 2;
+    m["ccc"] = 4;
+    if (m["bb"] != 2) return 2;
+    if (m["ccc"] != 4) return 3;
+    if (m["a"] != 1) return 4;
+    if (m.size() != 3) return 5;
+    // 3) a literal key and an equal std::string key name the same slot
+    std::string k = "bb";
+    if (m[k] != 2) return 6;
+    if (m.size() != 3) return 7;
+    m[k] = 9;
+    if (m["bb"] != 9) return 8;
+    // (Inserting a FURTHER key is deliberately not asserted here: a
+    // key that lands in an occupied bucket is compared through
+    // `equal_to<string>`, whose `x == y` wrongly reports true from
+    // inside the class-template instance — a separate, pre-existing
+    // bug that has nothing to do with argument conversion.)
+    // 4) int keys keep working
+    std::unordered_map<int, int> n;
+    n[5] = 1;
+    n[7] = 2;
+    if (n[5] + n[7] != 3) return 9;
+    return 0;
+}
