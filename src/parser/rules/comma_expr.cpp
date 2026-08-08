@@ -22,13 +22,23 @@ namespace {
 // `ParenGroup` — there's an outer level still in play, and acting
 // here too early would re-introduce the depth-first interference
 // that this rule's positioning is designed to avoid.
+//
+// The one exception is a parent `ParenGroup` whose ONLY child is the
+// `ParenGroup{ArgList}` we are looking at (`f((a, b))`, `((a, b))`).
+// There is no callee slot at that level and never will be, so the
+// "outer level still in play" never materialises: the outer
+// `ParenGroup{ParenGroup{ArgList}}` shape matches neither func-call
+// (which wants `ParenGroup{ArgList}` / `ParenExpr`) nor this rule one
+// level further up (whose `pg->children[0]` is a ParenGroup, not an
+// ArgList). Without the exception the whole statement never folds —
+// `int r = f((g(), h()));` left `r` undeclared (#242).
 class CommaExprRule : public Rule {
 public:
     std::string_view name() const override { return "comma-expr"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
     std::size_t lookforward() const override { return 2; }
     RuleResult apply(Node& p, std::size_t i) const override {
-        if (p.kind == NodeKind::ParenGroup) return {};
+        if (p.kind == NodeKind::ParenGroup && p.children.size() != 1) return {};
         const Node* pg = peek(p, i);
         if (!pg || pg->kind != NodeKind::ParenGroup) return {};
         if (pg->children.size() != 1) return {};
