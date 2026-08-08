@@ -23,6 +23,17 @@
 // implementation limit for nested parentheses is 256.
 inline constexpr std::size_t kMaxParseDepth = 2000;
 
+// Runaway backstop for the rule fixpoint's OUTER loop (#316), i.e. the
+// number of whole-tree passes `TreeRewriter::run` will make before it
+// gives up. Each pass already runs a level-local fixpoint inside
+// `step`, so the outer loop only carries cross-level effects and real
+// input converges in a handful of passes; a run that burns all 100 is
+// an oscillating or non-monotone rule set, not a big input. Unlike
+// `kMaxParseDepth` this is not a stack-safety bound — it is purely a
+// defect detector, and reaching it is reported as a fatal because the
+// tree handed back is only partially reduced.
+inline constexpr std::size_t kDefaultMaxParsePasses = 100;
+
 // Parser options threaded through the spike entry point. Defaults
 // match production behaviour — pass `{}` to get them.
 struct ParserOptions {
@@ -32,13 +43,18 @@ struct ParserOptions {
     // for spotting grammar hotspots without polluting stderr / the
     // golden-test output stream.
     std::FILE* step_trace = nullptr;
-    // Optional sink for the ONE diagnostic the parser can emit: the
-    // `kMaxParseDepth` fatal. Null = the depth guard still stops the
-    // walk (no segfault) but the caller learns nothing; every
-    // production caller passes the compiler's Diagnostics so the run
-    // fails loudly. Callers MUST check `has_fatal()` after parsing and
-    // stop — the returned tree is deliberately unfinished.
+    // Optional sink for the two diagnostics the parser can emit: the
+    // `kMaxParseDepth` fatal (#298) and the rule-fixpoint
+    // non-convergence fatal (#316). Null = both guards still stop the
+    // walk (no segfault, no runaway) but the caller learns nothing;
+    // every production caller passes the compiler's Diagnostics so the
+    // run fails loudly. Callers MUST check `has_fatal()` after parsing
+    // and stop — the returned tree is deliberately unfinished.
     Diagnostics* diagnostics = nullptr;
+    // Outer-pass cap for the rule fixpoint (#316). 0 = use
+    // `kDefaultMaxParsePasses`; `--max-parse-passes=N` lowers it so a
+    // test can reach the non-convergence path on ordinary input.
+    std::size_t max_parse_passes = 0;
     // Path reported in that diagnostic's location. Purely cosmetic.
     std::string input_path;
 };

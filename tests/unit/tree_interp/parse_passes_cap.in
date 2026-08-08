@@ -1,0 +1,10 @@
+// #316 — the parser's own fixpoint. `.args` sets `--max-parse-passes=1`,
+// so `TreeRewriter::run` is cut off while the previous pass was still
+// rewriting the tree. It used to return the partially reduced AST
+// silently and let every downstream phase walk the stump; now it is a
+// fatal, like the #298 depth guard it sits next to.
+int add(int a, int b) { return a + b; }
+
+int main() {
+    return add(2, 3);
+}

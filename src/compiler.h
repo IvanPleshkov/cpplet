@@ -87,6 +87,10 @@ public:
     void set_max_overload_hops(int n) { max_overload_hops_ = n; }
     void set_max_resolve_rounds(int n) { max_resolve_rounds_ = n; }
 
+    // Same for the parser's own fixpoint, one phase earlier (#316).
+    // 0 keeps `kDefaultMaxParsePasses`. Backed by `--max-parse-passes=N`.
+    void set_max_parse_passes(int n) { max_parse_passes_ = n; }
+
     // Select the C++ standard version. Backs the CLI `-std=c++{23,26}`
     // flag. Default is `c++26` (the latest). Gates `^^` lexing,
     // reflection / pack-indexing / `template for` / etc. parser rules,
@@ -139,6 +143,7 @@ private:
     int max_instantiation_depth_ = 1024;
     int max_overload_hops_ = 32;
     int max_resolve_rounds_ = 8;
+    int max_parse_passes_ = 0;
     CppStandard cpp_standard_ = CppStandard::Cpp26;
     ContractsSemantic contracts_semantic_ = ContractsSemantic::Enforce;
     std::string dump_after_pass_;

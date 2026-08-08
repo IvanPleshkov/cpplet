@@ -145,15 +145,19 @@ struct StepTraceFile {
 };
 
 // One spelling of the parser options for both `parse_tokens_spike` call
-// sites, so the diagnostics sink (which carries the #298 nesting fatal)
-// can't be wired up in one and forgotten in the other.
+// sites, so the diagnostics sink (which carries the #298 nesting fatal
+// and the #316 non-convergence fatal) can't be wired up in one and
+// forgotten in the other.
 ParserOptions parser_options(std::FILE* step_trace,
                              Diagnostics& diagnostics,
-                             const std::string& input_path) {
+                             const std::string& input_path,
+                             int max_parse_passes) {
     ParserOptions opts;
     opts.step_trace = step_trace;
     opts.diagnostics = &diagnostics;
     opts.input_path = input_path;
+    if (max_parse_passes > 0)
+        opts.max_parse_passes = static_cast<std::size_t>(max_parse_passes);
     return opts;
 }
 
@@ -594,7 +598,7 @@ int Compiler::dump_ast() {
     const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     StepTraceFile step_trace(input_path_);
-    NodePtr root = parse_tokens_spike(tokens, parser_options(step_trace.get(), diagnostics_, input_path_));
+    NodePtr root = parse_tokens_spike(tokens, parser_options(step_trace.get(), diagnostics_, input_path_, max_parse_passes_));
     // Over-nested input (#298): the tree is deliberately unfinished and
     // `print_ast` is itself recursive — don't walk it.
     if (diagnostics_.has_fatal()) {
@@ -686,7 +690,7 @@ int Compiler::run_pipeline(Stage stop) {
         } while (0)
 
     // ---- PRE: parse + pre-scope desugars + scope build ----------------------
-    STEP("parse_tokens_spike", root = parse_tokens_spike(tokens, parser_options(step_trace.get(), diagnostics_, input_path_)));
+    STEP("parse_tokens_spike", root = parse_tokens_spike(tokens, parser_options(step_trace.get(), diagnostics_, input_path_, max_parse_passes_)));
     // Over-nested input (#298). Every pass below this line recurses on
     // the native stack, so the only safe move is to stop here.
     if (diagnostics_.has_fatal()) {

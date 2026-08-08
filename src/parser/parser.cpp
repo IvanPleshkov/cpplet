@@ -704,6 +704,22 @@ void report_too_deep(const ParserOptions& opts,
             + " levels; the front end would overflow its stack");
 }
 
+// #316 — the rule fixpoint burned its whole pass budget with the last
+// pass still changing the tree. No-op without a Diagnostics sink.
+void report_no_convergence(const ParserOptions& opts,
+                           const SourceLocation& loc,
+                           std::size_t max_passes) {
+    if (!opts.diagnostics) return;
+    opts.diagnostics->fatal(
+        DiagnosticLocation{opts.input_path,
+                           static_cast<std::uint32_t>(loc.line),
+                           static_cast<std::uint32_t>(loc.column)},
+        "the parser's rule fixpoint did not converge after "
+            + std::to_string(max_passes)
+            + " passes (--max-parse-passes); refusing to continue with a"
+              " partially reduced AST");
+}
+
 }  // namespace
 
 NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
@@ -751,6 +767,7 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
     auto rfp = std::make_unique<RuleFixpointPhase>(spike_rules(),
                                                     "main-fixpoint");
     rfp->set_step_trace(opts.step_trace);
+    if (opts.max_parse_passes) rfp->rewriter().set_max_passes(opts.max_parse_passes);
     RuleFixpointPhase* rfp_ptr = rfp.get();
     pipeline.add(std::move(rfp));
     pipeline.run(*root);
@@ -764,6 +781,13 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
     // caller stops before any downstream pass walks the spine.
     if (rewriter.depth_exceeded()) {
         report_too_deep(opts, rewriter.depth_location(), "expression");
+    }
+    // #316 — the rule fixpoint ran out of passes while still rewriting.
+    // The tree is partially reduced, so this is the same kind of "stop
+    // now" as the depth fatal: reported at the same sink, checked by
+    // the same `has_fatal()` gate in every caller.
+    if (rewriter.passes_exhausted()) {
+        report_no_convergence(opts, root->start_loc, rewriter.max_passes());
     }
     if (const char* s = std::getenv("CPPLET_PARSER_STATS"); s && s[0] == '1') {
         std::fprintf(stderr,

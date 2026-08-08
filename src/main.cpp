@@ -28,6 +28,7 @@ int main(int argc, char** argv) {
     int max_instantiation_depth = 1024;
     int max_overload_hops = 32;
     int max_resolve_rounds = 8;
+    int max_parse_passes = 0;  // 0 = kDefaultMaxParsePasses
     CppStandard cpp_standard = CppStandard::Cpp26;
     ContractsSemantic contracts_semantic = ContractsSemantic::Enforce;
     std::string dump_after;
@@ -85,6 +86,12 @@ int main(int argc, char** argv) {
         } else if (arg.size() > 21 && arg.substr(0, 21) == "--max-resolve-rounds=") {
             max_resolve_rounds = std::atoi(argv[i] + 21);
             if (max_resolve_rounds < 1) max_resolve_rounds = 1;
+        } else if (arg.size() > 19 && arg.substr(0, 19) == "--max-parse-passes=") {
+            // Same idea one phase earlier (#316): the parser's outer rule
+            // fixpoint. Lowering it is how a test reaches its
+            // non-convergence fatal.
+            max_parse_passes = std::atoi(argv[i] + 19);
+            if (max_parse_passes < 1) max_parse_passes = 1;
         } else if (arg == "-std=c++23") {
             cpp_standard = CppStandard::Cpp23;
         } else if (arg == "-std=c++26") {
@@ -160,6 +167,7 @@ int main(int argc, char** argv) {
     compiler.set_max_instantiation_depth(max_instantiation_depth);
     compiler.set_max_overload_hops(max_overload_hops);
     compiler.set_max_resolve_rounds(max_resolve_rounds);
+    compiler.set_max_parse_passes(max_parse_passes);
     compiler.set_cpp_standard(cpp_standard);
     compiler.set_contracts_semantic(contracts_semantic);
     compiler.set_dump_after(std::move(dump_after));

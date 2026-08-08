@@ -49,6 +49,9 @@ then stop) · `--max-instantiation-depth=N` ·
 `--max-overload-hops=N` / `--max-resolve-rounds=N` (runaway backstops for
 run_pipeline's two resolve fixpoints, default 32 / 8; reaching one is a hard
 error, and lowering the flag is how a test reaches that path — #446) ·
+`--max-parse-passes=N` (same idea one phase earlier: the parser's outer rule
+fixpoint, default 100 — real input converges in 2–4 — and non-convergence is
+now a parser fatal instead of a silent partially-reduced AST — #316) ·
 `-std=c++23|c++26` · `-fcontracts=ignore|observe|enforce|quick_enforce`
 
 Undocumented trace env vars: `CPPLET_PHASE_TIMING=1` (per-phase timing,
@@ -102,8 +105,10 @@ docs/pipeline-inventory.md.
    void misuse, brace narrowing, access control, const violations,
    ambiguous calls, redefinitions/case-labels/arity — each deliberately
    one-sided (fires only on provably-pinned shapes; SILENCE IS NOT
-   VALIDITY). The parser still emits only the #298 depth fatal (syntax
-   errors exit 0 silently — check --dump-ast for unfolded tokens); the
+   VALIDITY). The parser emits only two fatals — the #298 depth one and
+   the #316 fixpoint-non-convergence one, both meaning "the tree is
+   unfinished" rather than "your code is wrong" (syntax errors still
+   exit 0 silently — check --dump-ast for unfolded tokens); the
    interpreter throws bare `line:col` runtime_errors. Absence of an
    error message still means nothing.
 

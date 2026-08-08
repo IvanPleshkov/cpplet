@@ -75,9 +75,9 @@ struct RuleDispatch {
 // Fixed-point tree rewriter. Walks the tree post-order; at each node it
 // scans the children left-to-right and tries each rule in priority order
 // at every position. First match wins. The pass returns whether anything
-// changed. `run` repeats passes until a pass makes no change (or a safety
-// cap is reached — meaningful only as a sanity check; cyclic rule sets
-// would be a bug).
+// changed. `run` repeats passes until a pass makes no change (or the
+// pass cap is reached — a runaway backstop, not a budget; reaching it
+// means the rule set oscillates, which is a defect).
 class TreeRewriter {
 public:
     explicit TreeRewriter(std::vector<RulePtr> rules);
@@ -88,12 +88,25 @@ public:
     // the FILE*; null disables tracing.
     void set_step_trace(std::FILE* f) { step_trace_ = f; }
 
+    // Runaway backstop for the outer fixpoint (#316). Defaults to
+    // `kDefaultMaxParsePasses`; `--max-parse-passes=N` lowers it, which
+    // is how a test reaches the non-convergence path.
+    void set_max_passes(std::size_t n) { max_passes_ = n ? n : 1; }
+    std::size_t max_passes() const { return max_passes_; }
+
     // Run one pass over the subtree rooted at `node`. Returns true iff
     // some rule fired anywhere in the subtree.
     bool step(Node& node);
 
     // Run passes until a step makes no change.
     void run(Node& root);
+
+    // True once `run` burned `max_passes()` passes with the last one
+    // still changing the tree (#316). The tree is then only partially
+    // reduced — every kind a later phase expects may still be a raw
+    // `TokenId`/`ParenGroup` — so `parse_tokens_spike` turns this into
+    // a fatal diagnostic instead of handing the stump downstream.
+    bool passes_exhausted() const { return passes_exhausted_; }
 
     // True once `step` refused to descend below `kMaxParseDepth` (#298).
     // The tree is then only partially reduced and MUST NOT be walked by
@@ -137,6 +150,12 @@ private:
     std::size_t depth_ = 0;
     bool depth_exceeded_ = false;
     SourceLocation depth_loc_{};
+    // Outer-fixpoint pass cap and the sticky "we ran out of passes"
+    // flag (#316). Initialised to `kDefaultMaxParsePasses` in the
+    // constructor — the constant lives in parser.h next to
+    // `kMaxParseDepth`, the front end's other structural bound.
+    std::size_t max_passes_ = 0;
+    bool passes_exhausted_ = false;
     std::size_t kind_count_ = 0;
     // Per-instance epoch for `Node::parse_clean_epoch`. Each
     // TreeRewriter gets a unique value from a process-wide counter

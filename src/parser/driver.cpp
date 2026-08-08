@@ -57,6 +57,7 @@ static void fill_punct_filter(PositionDispatch& slot, Predicate accepts) {
 }
 
 TreeRewriter::TreeRewriter(std::vector<RulePtr> rules) : rules_(std::move(rules)) {
+    max_passes_ = kDefaultMaxParsePasses;
     // Process-wide epoch counter. Starts at 1 so that nodes with the
     // default `parse_clean_epoch == 0` are always treated as having a
     // stale clean mark on first encounter. 32 bits = 4B distinct
@@ -959,10 +960,10 @@ void TreeRewriter::run(Node& root) {
     // fixpoint inside step() handles all same-level interactions in
     // one walk. A small cap is plenty since each pass does a full
     // tree's worth of work, not just one firing.
-    constexpr std::size_t kSafetyCap = 100;
     pass_count = 0;
     total_applications = 0;
-    while (pass_count < kSafetyCap) {
+    passes_exhausted_ = false;
+    while (pass_count < max_passes_) {
         ++pass_count;
         if (!step(root)) return;
         // Over-deep tree (#298): further passes would only re-walk the
@@ -970,6 +971,12 @@ void TreeRewriter::run(Node& root) {
         // caller reports the fatal.
         if (depth_exceeded_) return;
     }
-    // We hit the safety cap. The caller should treat this as a defect
-    // in the rule set (oscillation or non-monotone rules).
+    // We burned every pass and the last one was still rewriting the
+    // tree: the rule set oscillates or is non-monotone on this input
+    // (#316). Convergence is what the whole phase promises, so say so
+    // — `parse_tokens_spike` turns this into a fatal. Silently
+    // returning the stump is what used to send an under-folded tree
+    // (raw TokenId / ParenGroup where a FuncDecl belongs) through
+    // every downstream phase.
+    passes_exhausted_ = true;
 }
