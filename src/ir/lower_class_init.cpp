@@ -65,19 +65,51 @@ TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
     return ir_type;
 }
 
+// Can `argc` supplied args reach every one of `m`'s params — either
+// because the arity is exact, or because each unsupplied trailing
+// param carries a default argument? The defaults live on the ctor's
+// AST ParamDecls, which is also the only place
+// `append_ctor_default_args` can read them back from, so the two
+// agree by construction: whenever this says yes, the call it builds
+// is complete.
+static bool ctor_defaults_cover(const Function* m, std::size_t argc) {
+    const std::size_t user_params =
+        m->params.size() >= 1 ? m->params.size() - 1 : 0;
+    if (argc == user_params) return true;
+    if (argc > user_params) return false;
+    const Node* ab = m->ast_back;
+    if (!ab) return false;
+    if (ab->kind != NodeKind::CtorDef && ab->kind != NodeKind::CtorDecl) {
+        return false;
+    }
+    if (ab->children.size() < 2 || !ab->children[1]) return false;
+    const Node& pl = *ab->children[1];
+    if (pl.kind != NodeKind::ParamList) return false;
+    std::vector<const Node*> param_decls;
+    for (const auto& c : pl.children) {
+        if (c && c->kind == NodeKind::ParamDecl) param_decls.push_back(c.get());
+    }
+    if (param_decls.size() < user_params) return false;
+    for (std::size_t k = argc; k < user_params; ++k) {
+        const Node* pd = param_decls[k];
+        if (!pd || pd->children.size() < 3 || !pd->children[2]) return false;
+    }
+    return true;
+}
+
 // A brace list initialising a class-typed member picks a real
-// constructor when the member's class has a user-declared ctor of
-// matching arity ([dcl.init.aggr]/4.2 copy-initialises the member, it
-// does not decompose it) — no builder emits a ctor call on a member
-// lvalue yet, so those shapes have to bail rather than silently
-// bypass the ctor. The implicit copy/move ctors #466 synthesizes take
-// the class itself and must not count: counting them would reject
-// every single-element nested brace.
+// constructor when the member's class has a user-declared ctor the
+// list's element count can reach ([dcl.init.aggr]/4.2 copy-initialises
+// the member, it does not decompose it). The block builders answer
+// that with `emit_member_ctor_call`; the rvalue `Construct` path has
+// no place to put a call statement, so it still bails. The implicit
+// copy/move ctors #466 synthesizes take the class itself and must not
+// count: counting them would reject every single-element nested brace.
 static bool class_needs_ctor_call(Class* c, std::size_t argc) {
     for (Function* m : c->methods) {
         if (!m->is_constructor || m->owning_class != c) continue;
-        if (m->params.size() != argc + 1) continue;
-        if (argc == 1) {
+        if (!ctor_defaults_cover(m, argc)) continue;
+        if (argc == 1 && m->params.size() == 2) {
             TypePtr pt = m->params[1] ? m->params[1]->type : nullptr;
             while (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
             if (pt && pt->kind == TypeKind::Struct
@@ -1477,6 +1509,81 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
     return block;
 }
 
+// Copy-initialise ONE subobject through its own constructor:
+//
+//   ExprStmt(Call(ctor, AddrOf(<member lvalue>), args…))
+//
+// The enclosing `VarDecl` has already default-initialised the whole
+// object, so the member's storage exists and only needs the ctor run
+// over it — the same shape `build_class_ctor_call_block` emits for a
+// base subobject, with a `FieldAccess` / `Subscript` lvalue in place
+// of the whole-variable `VarRef`.
+bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
+                                    const IrNode& member_lvalue,
+                                    const Node& init_list) {
+    if (!member_cls) return false;
+    // Designators name the MEMBER's fields, i.e. aggregate semantics;
+    // a class with a user-declared ctor is not an aggregate, so this
+    // shape is ill-formed rather than something to route into a call.
+    for (const auto& c : init_list.children) {
+        if (c && c->kind == NodeKind::DesignatedInit) return false;
+    }
+    // Lower the args once, un-decayed, so they can both rank the
+    // candidate ctors and be reused as the call's arguments — same
+    // order of operations as `build_class_ctor_call_block`.
+    std::vector<IrNodePtr> arg_irs;
+    std::vector<TypePtr>   arg_types;
+    for (const auto& c : init_list.children) {
+        if (!c) continue;
+        IrNodePtr ir = lower_expr(*c);
+        if (!ir) return false;
+        arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
+        arg_irs.push_back(std::move(ir));
+    }
+    Function* ctor = pick_constructor(member_cls, arg_types);
+    if (!ctor && member_cls->ast_back) {
+        ctor = try_instantiate_ctor_template(member_cls, init_list,
+                                              init_list);
+    }
+    // Declared-only / body-less defaulted ctors would trip "function
+    // has no body" in the interp — bail so the caller falls back.
+    if (!ctor || !ctor->body) return false;
+
+    TypePtr obj_type = module_->types.struct_of(member_cls);
+    auto addr = make_node(IrKind::UnaryOp, init_list);
+    addr->un_op = UnOp::AddrOf;
+    addr->type = module_->types.pointer_to(obj_type);
+    addr->children.push_back(clone_lvalue_ir(member_lvalue, init_list));
+
+    auto call = make_node(IrKind::Call, init_list);
+    call->callee = ctor;
+    call->type = ctor->return_type;
+    call->children.push_back(std::move(addr));
+    for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+        TypePtr ref_type = nullptr;
+        const std::size_t pidx = i + 1;  // +1 for synth `this`
+        if (pidx < ctor->params.size()) {
+            const Variable* p = ctor->params[pidx].get();
+            if (p && p->type
+                && p->type->kind == TypeKind::Reference) {
+                ref_type = p->type;
+            }
+        }
+        if (ref_type) {
+            call->children.push_back(
+                bind_ref(std::move(arg_irs[i]), ref_type, init_list));
+        } else {
+            call->children.push_back(to_rvalue(std::move(arg_irs[i])));
+        }
+    }
+    append_ctor_default_args(*call, *ctor, arg_irs.size());
+
+    auto stmt = make_node(IrKind::ExprStmt, init_list);
+    stmt->children.push_back(std::move(call));
+    block.children.push_back(std::move(stmt));
+    return true;
+}
+
 bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            const IrNode& base_lvalue,
                                            const Node& init_list) {
@@ -1647,7 +1754,11 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                     && arr_elem_type->class_def) {
                     if (class_needs_ctor_call(arr_elem_type->class_def,
                                                el->children.size())) {
-                        return false;
+                        if (!emit_member_ctor_call(
+                                block, arr_elem_type->class_def, *subs, *el)) {
+                            return false;
+                        }
+                        continue;
                     }
                     if (!emit_class_aggregate_assigns(
                             block, arr_elem_type->class_def, *subs, *el)) {
@@ -1676,14 +1787,20 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         // scalar assignments into `FieldAccess(FieldAccess(v, a), p)`.
         // Trailing members left out of the nested list keep the
         // zero-fill the enclosing `VarDecl` already gave them
-        // ([dcl.init.aggr]/5).
+        // ([dcl.init.aggr]/5). A member class that has a ctor the
+        // list can reach is NOT an aggregate — it gets the call
+        // instead of the decomposition.
         if (value_ast->kind == NodeKind::InitList
             && field_type
             && field_type->kind == TypeKind::Struct
             && field_type->class_def) {
             if (class_needs_ctor_call(field_type->class_def,
                                        value_ast->children.size())) {
-                return false;
+                if (!emit_member_ctor_call(block, field_type->class_def,
+                                            *fa, *value_ast)) {
+                    return false;
+                }
+                continue;
             }
             if (!emit_class_aggregate_assigns(block, field_type->class_def,
                                               *fa, *value_ast)) {

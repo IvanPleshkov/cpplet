@@ -842,6 +842,15 @@ private:
     // `to_rvalue(lower_expr(...))` for ordinary element expressions.
     IrNodePtr lower_aggregate_element(const Node& val_ast, TypePtr target);
 
+    // Emit `ExprStmt(Call(ctor, &<member lvalue>, args…))` into
+    // `block` for a nested brace list whose destination subobject has
+    // a user-declared ctor — `[dcl.init.aggr]/4.2` copy-initialises
+    // that member, it does not decompose it (#272). `member_lvalue` is
+    // CLONED (the caller keeps ownership). Returns false when no
+    // callable ctor matches, in which case the caller drops the block
+    // and falls back to its other init paths.
+    bool emit_member_ctor_call(IrNode& block, Class* member_cls, const IrNode& member_lvalue, const Node& init_list);
+
     // Structural deep-clone of an already-lowered lvalue chain
     // (VarRef / FieldAccess / Subscript / Deref). Tree-IR nodes own
     // their children, so an initialiser that needs the same base
