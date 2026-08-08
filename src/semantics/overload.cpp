@@ -1306,6 +1306,56 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 if (r != kRankIncompat) return r;
             }
         }
+        // Same peel, but fed the cv-STRIPPED node. `alias_target_type`
+        // only recognises a bare NameRef / QualifiedName, so a
+        // cv-qualified alias (`const S&` parameter over `using S =
+        // Str`) reaches the peels above wrapped in a `QualifiedType`
+        // and neither of them fires — the candidate then scores
+        // kRankIncompat and `x == y` on two `const S&` parameters
+        // silently degrades to a bitwise BinaryOp on structs (#267,
+        // the `equal_to<string>` shape). The unqualified spellings
+        // already worked, which is why only the const-reference form
+        // was broken.
+        //
+        // GATE (the a8bd5e4 lesson): these stripped-side re-ranks
+        // compare the peeled node against the OTHER side's full
+        // spelling — cv/ref information is asymmetrically lost. That
+        // is sound only for proving IDENTITY through an alias
+        // (Exact / CvAdjust), never for enabling a conversion: the
+        // peel turned `seconds` (NameRef) into `duration<…>`
+        // (TemplateId), whose shape-mismatch comparison against
+        // `const weekday&` fell into the lenient kRankConversion
+        // fallback — and chrono's weekday operator- won the pick for
+        // two duration operands (the reverted first landing broke
+        // the whole chrono/duration_* std cluster this way). An
+        // alias peel may reveal that two spellings name one type; it
+        // must not manufacture a conversion path.
+        if (&a != &arg_type) {
+            if (const Node* peeled_a = alias_target_type(a, st, scope)) {
+                if (progressed(a, *peeled_a)) {
+                    ++peel_depth;
+                    int r = conversion_rank(*peeled_a, param_type, st, scope,
+                                              param_scope, allow_udc,
+                                              arg_is_lvalue);
+                    --peel_depth;
+                    if (r != kRankIncompat && r < kRankConversion) return r;
+                }
+            }
+        }
+        if (&p != &param_type) {
+            if (const Node* peeled_p =
+                    alias_target_type(p, st,
+                                        param_scope ? param_scope : scope)) {
+                if (progressed(p, *peeled_p)) {
+                    ++peel_depth;
+                    int r = conversion_rank(arg_type, *peeled_p, st, scope,
+                                              param_scope, allow_udc,
+                                              arg_is_lvalue);
+                    --peel_depth;
+                    if (r != kRankIncompat && r < kRankConversion) return r;
+                }
+            }
+        }
         // Alias-template TemplateId peel: `remove_reference_t<int&>`
         // resolves to the alias body `typename
         // remove_reference<int&>::type` after binding the alias's

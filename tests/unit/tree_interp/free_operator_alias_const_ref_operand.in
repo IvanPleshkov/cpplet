@@ -1,0 +1,36 @@
+// #267 — a free `operator==` must still bind when the operand's type
+// is spelled through a `using` alias and the operand is a `const&`
+// parameter. `conversion_rank`'s alias peel only recognised a bare
+// NameRef, so `const S&` (a `QualifiedType(const)` wrapper around the
+// alias) never got peeled, every candidate scored incompatible, and
+// `x == y` silently degraded to a bitwise struct compare that
+// answered true for unequal operands. This is the shape behind
+// `std::equal_to<std::string>` — hence every string-keyed
+// unordered_map lookup aliasing onto the first bucket entry.
+
+struct Plain { int v; };
+bool operator==(const Plain& a, const Plain& b) { return a.v == b.v; }
+using PlainAlias = Plain;
+
+template <class T>
+struct Boxed { int v; };
+template <class T>
+bool operator==(const Boxed<T>& a, const Boxed<T>& b) { return a.v == b.v; }
+using BoxedAlias = Boxed<char>;
+
+bool plain_eq(const PlainAlias& x, const PlainAlias& y) { return x == y; }
+bool boxed_eq(const BoxedAlias& x, const BoxedAlias& y) { return x == y; }
+
+int main() {
+    PlainAlias p1; p1.v = 1;
+    PlainAlias p2; p2.v = 2;
+    if (plain_eq(p1, p2)) return 1;   // 1: unequal Plain reported equal
+    if (!plain_eq(p1, p1)) return 2;  // 2: equal Plain reported unequal
+
+    BoxedAlias b1; b1.v = 1;
+    BoxedAlias b2; b2.v = 2;
+    if (boxed_eq(b1, b2)) return 3;   // 3: unequal Boxed reported equal
+    if (!boxed_eq(b1, b1)) return 4;  // 4: equal Boxed reported unequal
+
+    return 0;
+}
