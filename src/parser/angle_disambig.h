@@ -411,6 +411,32 @@ Enclosing find_enclosing_angle(const Node& p, std::size_t from,
 // Does `head` name a template per `mask`? Null head → false.
 bool head_matches(const Node* head, const HeadMask& mask);
 
+// Is `p` a parenthesised EXPRESSION context — a call-argument list —
+// rather than a declarator param-list? Inside one, a top-level `,`
+// between a `<` and a `>` may be the ARGUMENT separator, so it is not
+// evidence of a template-arg list (#228; signal C2 in table C).
+//
+// The discriminator is prefold's `is_pack` flag, which close_frame
+// (parser.cpp) sets exactly on the declarator silhouettes — `Type Name
+// (`, `operator@(`, `operator()(` — at decl scope (CB-104 / CB-191 /
+// CB-194). A ParenGroup without it is a call, an `if` / `while`
+// condition, a `for` header or a plain grouping paren.
+bool in_expression_paren(const Node& p);
+
+// #228 — given a `<…>` span in `p` closing at `close_idx`, is its
+// top-level comma the ARGUMENT separator of a call rather than a
+// template-argument separator? True only when both readings actually
+// parse: an expression paren (in_expression_paren) AND a
+// declarator-shaped slot after the `>`, so the span reads either as
+// `Tmpl<A,B> name` or as `(x < A), (B > name)`.
+//
+// A `(` after the `>` does NOT qualify — `scale<sec, milli>(2)` has no
+// comparison reading (CB-48) — and neither does `&` / `*` / `::` / `;`.
+// template-id-typed and binary-op MUST agree on this predicate: one
+// declines to fold the template-id and the other has to be willing to
+// fold the two comparisons, or nothing folds at all.
+bool comma_is_call_separator(const Node& p, std::size_t close_idx);
+
 // S5 — prefold. `at` is the index of a `>` / `>>` in a RAW token
 // vector; returns the index of the matching `<`, or SIZE_MAX when the
 // span doesn't close. This is the only matcher that counts `>>`

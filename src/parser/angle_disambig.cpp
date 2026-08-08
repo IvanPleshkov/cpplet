@@ -8,6 +8,7 @@ namespace {
 
 using rules::is_punct;
 using rules::peek;
+using rules::peek_next_alive;
 using rules::peek_prev_alive;
 
 bool at_boundary(const Node* x, Boundary b) {
@@ -160,6 +161,18 @@ bool head_matches(const Node* head, const HeadMask& mask) {
             return false;
         default:                      return false;
     }
+}
+
+bool in_expression_paren(const Node& p) {
+    return p.kind == NodeKind::ParenGroup && !p.is_pack;
+}
+
+bool comma_is_call_separator(const Node& p, std::size_t close_idx) {
+    if (!in_expression_paren(p)) return false;
+    const Node* after = peek_next_alive(p, close_idx + 1);
+    return after
+        && (after->kind == NodeKind::NameRef
+             || after->kind == NodeKind::QualifiedName);
 }
 
 std::size_t skip_angle_span_back(const std::vector<NodePtr>& sibs,

@@ -1,0 +1,31 @@
+// #228 / #318 — inside a call-argument list the top-level comma
+// between `<` and `>` is the ARGUMENT separator, not a template-arg
+// separator: `cmp(a < b, c > d)` is the two arguments `(a < b)` and
+// `(c > d)`. `template-id-typed` used to read the comma as proof of a
+// template-arg list and produce `TemplateId(a, <b, c>)`, stranding the
+// `d` and the whole call; binary-op agreed with it and deferred, so
+// nothing folded at all.
+//
+// Exit codes cross-checked against g++ -std=c++17.
+
+struct S {};
+struct T {};
+
+int cmp(bool x, bool y) { return (x ? 1 : 0) + (y ? 2 : 0); }
+
+template <class A, class B> int pick(int n) { return n + 9; }
+
+int main() {
+    int a = 1, b = 2, c = 5, d = 3;
+    // 1 — (1 < 2) is true, (5 > 3) is true  →  1 + 2 == 3
+    if (cmp(a < b, c > d) != 3) return 1;
+    // 2 — (2 < 1) is false, (3 > 5) is false  →  0
+    if (cmp(b < a, d > c) != 0) return 2;
+    // 3 — mixed: false, true  →  2
+    if (cmp(b < a, c > d) != 2) return 3;
+    // 4 — a genuine two-type-argument call in the same position must
+    //     still parse. The `(` after the `>` rules out the comparison
+    //     reading, so the template-arg comma stays decisive (CB-48).
+    if (pick<S, T>(1) != 10) return 4;
+    return 0;
+}

@@ -254,10 +254,73 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                         || n->punct_id == PunctuatorId::Amp
                         || n->punct_id == PunctuatorId::LogicalAnd;
                 };
+                std::size_t pre_prev_idx = 0;
+                bool have_pre_prev = false;
+                bool hopped_ptr_ref = false;
                 for (std::size_t k = sibs.size() - 1; k-- > 0;) {
                     if (!sibs[k]) continue;
-                    if (is_ptr_ref_punct(sibs[k].get())) continue;
-                    pre_prev = sibs[k].get(); break;
+                    if (is_ptr_ref_punct(sibs[k].get())) {
+                        hopped_ptr_ref = true;
+                        continue;
+                    }
+                    pre_prev = sibs[k].get();
+                    pre_prev_idx = k;
+                    have_pre_prev = true;
+                    break;
+                }
+                // #318 — a TEMPLATE-ID return type (`duration<Rep,
+                // Period> abs(d)`) is still raw here, so the slot
+                // before the declarator name is the closing `>` of its
+                // argument list, which fails `is_type_shape` and hides
+                // the CB-194 silhouette. Skip back over the matched
+                // span (shared matcher, S5) and test the template NAME
+                // instead. Without this the ParenGroup isn't marked as
+                // a param list, and the `<`-disambiguation downstream
+                // reads a by-value `Tmpl<A, B> name` parameter as a
+                // pair of comparison arguments (#228).
+                //
+                // Only when the `>` is the IMMEDIATE left neighbour of
+                // the declarator name. If we hopped a `*` / `&` / `&&`
+                // to get here the shape is ambiguous with an
+                // expression: `Cls<T> && __is_empty(T)` in a concept
+                // body hops the `&&`, lands on the `>` of `Cls<T>`,
+                // and would be mis-marked as a param list — turning
+                // the intrinsic call into a ParamList and dropping the
+                // whole ConceptDecl.
+                //
+                // POLICY, not a principle: the new silhouette is held
+                // back from parens that carry a default argument (a
+                // top-level `=`). Those are exactly the shapes CB-194
+                // was written for, and widening the silhouette to them
+                // makes std/regex's four-parameter `regex_replace`
+                // overloads (`… match_flag_type = match_default`) fold
+                // for the first time — which then fails downstream in
+                // the defaulted-parameter path with a Placeholder, a
+                // bug outside src/parser/. Recorded on #318; drop this
+                // clause once that is fixed.
+                bool paren_has_default_arg = false;
+                for (const auto& c : group->children) {
+                    if (c && c->kind == NodeKind::TokenPunct
+                        && c->punct_id == PunctuatorId::Assign) {
+                        paren_has_default_arg = true;
+                        break;
+                    }
+                }
+                if (have_pre_prev && !hopped_ptr_ref
+                    && !paren_has_default_arg && pre_prev
+                    && pre_prev->kind == NodeKind::TokenPunct
+                    && (pre_prev->punct_id == PunctuatorId::Greater
+                         || pre_prev->punct_id == PunctuatorId::RightShift)) {
+                    const std::size_t lt =
+                        angle::skip_angle_span_back(sibs, pre_prev_idx);
+                    pre_prev = nullptr;
+                    if (lt != static_cast<std::size_t>(-1)) {
+                        for (std::size_t k = lt; k-- > 0;) {
+                            if (!sibs[k]) continue;
+                            pre_prev = sibs[k].get();
+                            break;
+                        }
+                    }
                 }
                 // At prefold time, identifiers are still raw
                 // TokenId (NameRef-fold runs later) and builtin-type

@@ -173,14 +173,40 @@ public:
         // Placeholder in the lowerer. #143.
         const bool empty_args = args.empty();
 
-        const bool multiple_args = args.size() >= 2;
+        // #228 / #318 signal C2 — a top-level comma between `<` and
+        // `>` normally proves the `<` opened a template-arg list,
+        // because `(T < A) , B` is not a binary expression. That
+        // reasoning holds at statement and declaration level, but NOT
+        // inside a call-argument list, where the comma is the argument
+        // separator: `cmp(a < b, c > d)` is the two arguments
+        // `(a < b)` and `(c > d)`. Telling the two apart needs to know
+        // whether `a` names a template ([temp.names]/3), which this
+        // phase cannot do — so inside an expression paren the comma
+        // proves nothing, and neither does the declarator-shaped
+        // trailing context (the `d` of `c > d` looks exactly like a
+        // declarator name). Decline and let binary-op fold the two
+        // comparisons; arg-list and func-call then form the call.
+        // Narrow on purpose. The comma only becomes ambiguous when the
+        // slot after the closing `>` is ALSO declarator-shaped — i.e.
+        // when the span reads either as `Tmpl<A,B> name` or as
+        // `(x < A), (B > name)`. If a `(` follows instead, the
+        // template-call reading is the only one that parses
+        // (`scale<sec, milli>(2)` inside an `if (…)`, CB-48), and if a
+        // `&` / `*` / `::` / `;` follows, no comparison reading exists
+        // at all. Those keep the old behaviour.
+        const bool comma_is_arg_separator =
+            args.size() >= 2
+            && angle::comma_is_call_separator(p, gt_idx);
+        const bool multiple_args =
+            args.size() >= 2 && !comma_is_arg_separator;
 
         // Look at what follows `>`. NameRef / `::` / declarator-
         // terminators / `*` / `&` mean type position.
         bool unambig_trailing = false;
         // See `expr_only_leading_context` — vetoes the two
         // declarator-shaped trailing signals only (#227).
-        const bool expr_only = expr_only_leading_context(p, i);
+        const bool expr_only = expr_only_leading_context(p, i)
+            || comma_is_arg_separator;
         const Node* after = peek(p, gt_idx, 1);
         // Being the final alive child of a `ParenGroup` /
         // `ParenExpr` is itself an unambiguous trailing context

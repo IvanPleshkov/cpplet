@@ -275,7 +275,16 @@ public:
             const bool closed = m.matched;
             const bool saw_comma = m.saw_top_comma;
             const std::size_t close_idx = m.close_idx;
-            if (closed && saw_comma) return {};
+            // …except inside a call-argument list, where that comma is
+            // the argument separator and the `<` really is a
+            // less-than. template-id-typed declines there for the same
+            // reason (#228), so deferring here would leave the whole
+            // call unfolded. The two sites must agree — see signal C2
+            // in angle_disambig.h.
+            if (closed && saw_comma
+                && !angle::comma_is_call_separator(p, close_idx)) {
+                return {};
+            }
             // Single-arg template call disambiguator: when the `<…>`
             // chain closes cleanly and is immediately followed by
             // `(` / ParenGroup / ParenExpr, this is `T<X>(arg)` /
