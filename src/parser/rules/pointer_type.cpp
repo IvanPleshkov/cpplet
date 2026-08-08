@@ -80,6 +80,16 @@ public:
                     // fire inside template-arg `<T**>` brackets where
                     // the immediate left is `<` (op_precedence > 0).
                     if (is_expr_kind(prev->kind)) return {};
+                    // ...but a `*` to the LEFT is never declarator
+                    // context: a multi-star declarator consumes its
+                    // stars left-to-right from the type at the head,
+                    // so the type slot never has a star before it.
+                    // `n = *p * *q` does — the deref's star sits left
+                    // of `p` and the two stars right of it are the
+                    // multiply and the second deref. Firing here
+                    // folded `p *` into `PointerType(p)` and stranded
+                    // the whole statement as unfolded tokens (#230).
+                    if (is_punct(prev, PunctuatorId::Star)) return {};
                 }
             }
             auto rep = fresh(NodeKind::PointerType, *t, *star);

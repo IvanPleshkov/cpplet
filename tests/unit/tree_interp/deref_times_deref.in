@@ -1,0 +1,54 @@
+// #230 (initializer form): `*p * *q` is a product of two derefs, not
+// a declarator. pointer-type's multi-star branch matched `[NameRef p,
+// *, *]` and folded `p *` into `PointerType(p)`, stranding the whole
+// statement as unfolded tokens (`= * PointerType(p)` + a leftover
+// `ExprStmt(*q)`) — a Placeholder at run time. A `*` immediately left
+// of the type slot is never declarator context: a multi-star
+// declarator consumes its stars left-to-right from the type at the
+// head, so the type never has a star before it.
+
+int dot(int* a, int* b, int n) {
+    int s = 0;
+    for (int i = 0; i < n; ++i) {
+        s += *a * *b;
+        ++a;
+        ++b;
+    }
+    return s;
+}
+
+int main() {
+    int x = 3, y = 4, z = 5;
+    int* p = &x;
+    int* q = &y;
+    int* r = &z;
+
+    // 1: initializer form — the shape that mis-folded.
+    int n1 = *p * *q;
+    if (n1 != 12) return 1;
+
+    // 2: assignment form.
+    int n2 = 0;
+    n2 = *p * *q;
+    if (n2 != 12) return 2;
+
+    // 3: three factors in a row.
+    int n3 = *p * *q * *r;
+    if (n3 != 60) return 3;
+
+    // 4: as an operand of a wider expression / a return.
+    if (*p * *q + *r != 17) return 4;
+
+    // 5: inside a loop body, through parameters.
+    int a[3] = {1, 2, 3};
+    int b[3] = {4, 5, 6};
+    if (dot(a, b, 3) != 32) return 5;
+
+    // 6: real multi-star declarators still parse as declarations.
+    int* * pp = &p;
+    if (**pp != 3) return 6;
+    int** qq = &q;
+    if (**qq != 4) return 7;
+
+    return 0;
+}
