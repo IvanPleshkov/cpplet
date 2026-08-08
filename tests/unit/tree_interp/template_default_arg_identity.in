@@ -1,0 +1,92 @@
+// #364 / #267 — identity through DEFAULT template arguments.
+//
+// A template instance spelled with the template's own default
+// arguments filled in names the same type as the shorter spelling:
+// `View<char>` IS `View<char, Tr<char>>`. Overload resolution and
+// lowering must treat that pair as one type, whichever side is
+// spelled short and whichever side the alias sits on.
+//
+// The second half is the OVER-MERGE CANARY, and it is the reason
+// this file exists: an instance that differs in a trailing
+// NON-default argument (`View<char, Other>`) must stay a distinct
+// type. Nothing else in the suite pins that direction, so a future
+// "make the spellings equal" shortcut that ignores what the trailing
+// argument actually is would merge distinct types silently.
+//
+// Note for whoever changes `conversion_rank`: today this test still
+// passes with overload.cpp's `args_equal_with_defaults` branch
+// (CB-40) forced off — the surviving discrimination comes from
+// instance keying below the AST, which normalises both spellings to
+// the single instance `View<char, Tr<char>>`. The test therefore
+// guards the OBSERVABLE contract at every layer, not one branch.
+//
+// Expected values cross-checked against g++ -std=c++23.
+
+template<class C> struct Tr { int tag; };
+struct Other { int tag; };
+template<class C, class T = Tr<C>> struct View { int n; };
+
+using ShortV = View<char>;
+using FullV  = View<char, Tr<char>>;
+
+// 1. short-spelled argument, fully-spelled parameter.
+int f1(View<char, Tr<char>> v) { return v.n; }
+int f1(int x) { return -1; }
+
+// 2. fully-spelled argument, short-spelled parameter.
+int f2(View<char> v) { return v.n; }
+int f2(int x) { return -1; }
+
+// 3. the same identity, seen through a const-reference parameter.
+int f3(const View<char, Tr<char>>& v) { return v.n; }
+int f3(int x) { return -1; }
+
+// 4. CANARY: the default-filled spelling and a non-default trailing
+//    argument are DIFFERENT types and must select different
+//    overloads.
+int f4(View<char, Tr<char>> v) { return 11; }
+int f4(View<char, Other> v)    { return 22; }
+
+// 5. the same pair with the declarations in the opposite order — the
+//    pick must not be "whichever was declared first".
+int f5(View<char, Other> v)    { return 22; }
+int f5(View<char, Tr<char>> v) { return 11; }
+
+// 6. the identity must also hold for a parameter type produced by
+//    SUBSTITUTION inside a class-template instance, which is the
+//    shape std/string's view overloads have
+//    (`basic_string_view<CharT, Traits>` inside `basic_string`).
+template<class C, class T = Tr<C>> struct Box {
+    int take(View<C, T> v) { return v.n; }
+};
+
+int main() {
+    ShortV s; s.n = 7;
+    FullV  g; g.n = 9;
+    View<char, Other> o; o.n = 5;
+
+    if (f1(s) != 7) return 1;
+    if (f1(g) != 9) return 2;
+    if (f2(s) != 7) return 3;
+    if (f2(g) != 9) return 4;
+    if (f3(s) != 7) return 5;
+    if (f3(g) != 9) return 6;
+
+    if (f4(s) != 11) return 7;
+    if (f4(g) != 11) return 8;
+    if (f4(o) != 22) return 9;
+    if (f5(s) != 11) return 10;
+    if (f5(g) != 11) return 11;
+    if (f5(o) != 22) return 12;
+
+    Box<char> b;
+    if (b.take(s) != 7) return 13;
+    if (b.take(g) != 9) return 14;
+
+    // A class-template instance with a non-default trailing argument
+    // is likewise its own instance, with its own `take`.
+    Box<char, Other> bo;
+    if (bo.take(o) != 5) return 15;
+
+    return 0;
+}
