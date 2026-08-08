@@ -12,17 +12,6 @@
 
 namespace {
 
-// True when `t` is an lvalue-reference type node (`T&`, not `T&&`).
-// The parser copies the folded punctuator into `punct_id`
-// (parser/rules/reference_type.cpp), so `&&` reads back as
-// `LogicalAnd`. Synthesised ReferenceTypes that leave `punct_id`
-// unset answer false — the conservative direction, since the only
-// caller uses this to UPGRADE an argument to lvalue.
-bool is_lvalue_ref_type(const Node* t) {
-    return t && t->kind == NodeKind::ReferenceType
-        && t->punct_id == PunctuatorId::Amp;
-}
-
 // Local copy of `resolve_auto.cpp`'s `is_lvalue_expr` — kept here to
 // avoid exporting an internal helper for one caller. Mirrors the
 // classification used by `decltype(auto)` value-category preservation:
@@ -39,32 +28,6 @@ bool is_lvalue_arg(const Node& e) {
         case NodeKind::ThisExpr:
         case NodeKind::MemberAccess:
             return true;
-        case NodeKind::CallExpr:
-            // A call is an lvalue exactly when the callee's declared
-            // return type is an lvalue reference ([expr.call]/14).
-            // Without this, `f(g())` with `int& g()` fed forwarding-ref
-            // deduction a prvalue and deduced `T = int` instead of
-            // `T = int&` (#347). `resolved_decl` is set by the time
-            // deduction runs on an enclosing call — the resolver walks
-            // arguments before the call that contains them; when it is
-            // not (unresolved / builtin callee) we keep the old
-            // prvalue answer rather than guess.
-            if (e.resolved_decl && e.resolved_decl->ast_node) {
-                const Node& fn = *e.resolved_decl->ast_node;
-                if ((fn.kind == NodeKind::FuncDef
-                     || fn.kind == NodeKind::FuncDecl)
-                    && !fn.children.empty()) {
-                    return is_lvalue_ref_type(fn.children[0].get());
-                }
-            }
-            return false;
-        case NodeKind::NamedCast:
-        case NodeKind::CastExpr:
-            // `static_cast<T&>(x)` is an lvalue; `static_cast<T&&>(x)`
-            // is an xvalue and `static_cast<T>(x)` a prvalue — neither
-            // binds a forwarding ref as `T&`.
-            return !e.children.empty()
-                && is_lvalue_ref_type(e.children[0].get());
         case NodeKind::UnaryOp:
             if (e.punct_id == PunctuatorId::Star) return true;
             if (e.punct_id == PunctuatorId::PlusPlus
