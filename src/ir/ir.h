@@ -648,6 +648,13 @@ struct Module {
     std::vector<std::unique_ptr<Function>>  functions;
     std::vector<std::unique_ptr<Class>>     classes;
     std::vector<std::unique_ptr<GlobalVar>> globals;
+    // Temp `Variable`s that belong to no function — the receiver
+    // slots of the ctor-running `Construct` nodes a namespace-scope
+    // initializer lowers to. A `Construct` that runs a ctor needs a
+    // `var_ref` the interpreter can key the receiver by, and a
+    // global's init is lowered outside any function body, so the
+    // Module owns these instead of `Function::locals`.
+    std::vector<std::unique_ptr<Variable>> init_temps;
     // Compile-time assertions to be checked by the constexpr pass.
     // Populated by lowering; consumed by `evaluate_static_asserts`.
     std::vector<StaticAssert>               static_asserts;

@@ -390,6 +390,17 @@ private:
     // store the InitList as `Construct` if the type is a class).
     void lower_global_initializers();
 
+    // Ctor-running initializer for a class-typed namespace-scope
+    // variable: picks a ctor for `args` and returns the `Construct`
+    // shape the interpreter executes (`class_ref` + `callee` +
+    // `var_ref` receiver slot). Returns null when no ctor with a
+    // body matches, or when the initializer is a same-class prvalue
+    // whose copy is elided — the caller then keeps the aggregate /
+    // generic-expression lowering.
+    IrNodePtr build_global_ctor_construct(
+        const Node& site, GlobalVar& gv,
+        const std::vector<const Node*>& args);
+
     void synthesize_implicit_destructors();
 
     // #466 — memberwise ctor synthesis. Implicit and `= default`

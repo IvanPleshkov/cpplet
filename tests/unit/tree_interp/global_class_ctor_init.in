@@ -1,0 +1,115 @@
+// #479 — a class-typed variable at NAMESPACE scope must run its
+// constructor. `lower_global_initializers` used to know only two
+// shapes: an aggregate `Construct` for a brace list and "lower the
+// init as a plain expression". Neither picks a ctor, and a missing
+// initializer was skipped outright, so:
+//
+//   S a(5);   stored the raw `IntConst 5` in the struct's global cell
+//             -> `cps-interp: FieldAccess parent is not a struct value`
+//   S b{5};   filled the fields positionally, straight past the ctor
+//   S c = 7;  same crash as the paren form
+//   A d;      left a user default ctor unrun (silently zero)
+//
+// The same declarations inside a function body were always correct,
+// which is what pinned this to the global path rather than to ctor
+// selection.
+//
+// Every assert reads a value the ctor BODY computes (`x * 2`, `+ 1`,
+// a member's own ctor), so an aggregate fill or a zero-filled cell
+// cannot pass by coincidence.
+
+int copies = 0;
+
+struct S {
+    int v;
+    S(int x) : v(x * 2) {}
+    S(const S& o) : v(o.v + 1) { ++copies; }
+};
+
+// Paren-init: the shape that used to crash.
+S paren(5);
+
+// Brace-init: `lower_class_construct` aggregate-filled `v` with 5.
+S brace{4};
+
+// Copy-init through a converting ctor: crashed like the paren form.
+S convert = 3;
+
+// Copy-init from an lvalue must run the copy ctor, exactly as it does
+// for a local `S b = a;`.
+S copied = paren;
+
+// ... but a same-class prvalue initializer is constructed IN PLACE
+// ([dcl.init]/16.6.1) — no copy ctor, so `copies` must not move.
+// Both spellings of a prvalue: an explicit temporary and a call.
+S elided = S(6);
+S made() { return S(2); }
+S from_call = made();
+
+// Trailing default arguments still get filled in.
+struct D {
+    int v;
+    int w;
+    D(int x, int y = 7) : v(x), w(y) {}
+};
+D defaulted(2);
+
+// No initializer at all: a user-written default ctor never ran.
+struct U {
+    int a;
+    U() { a = 9; }
+};
+U plain;
+
+// ... and neither did a MEMBER's ctor, reached through the implicit
+// default ctor of the enclosing class (#466 memberwise bodies).
+struct Member {
+    int b;
+    Member() { b = 3; }
+};
+struct Holder {
+    Member m;
+};
+Holder holder;
+
+// Aggregates keep the aggregate path — no ctor matches, and the
+// default-member-init / zero-fill answers were already right.
+struct Agg {
+    int a;
+    int b = 8;
+};
+Agg agg{1};
+Agg agg_default;
+
+int main() {
+    if (paren.v != 10) return 11;
+    if (brace.v != 8) return 12;
+    if (convert.v != 6) return 13;
+
+    if (copied.v != 11) return 14;      // paren.v + 1, via the copy ctor
+    if (elided.v != 12) return 15;      // 6 * 2, constructed in place
+    if (from_call.v != 4) return 16;    // 2 * 2, likewise
+    if (copies != 1) return 17;         // `copied` only
+
+    if (defaulted.v != 2) return 18;
+    if (defaulted.w != 7) return 19;
+
+    if (plain.a != 9) return 20;
+    if (holder.m.b != 3) return 21;
+
+    if (agg.a != 1) return 22;
+    if (agg.b != 8) return 23;
+    if (agg_default.a != 0) return 24;
+    if (agg_default.b != 8) return 25;
+
+    // A local with each of the same shapes — these always worked and
+    // must keep working.
+    S l_paren(5);
+    S l_brace{4};
+    U l_plain;
+    if (l_paren.v != 10) return 26;
+    if (l_brace.v != 8) return 27;
+    if (l_plain.a != 9) return 28;
+
+    return 0;
+}

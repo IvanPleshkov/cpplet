@@ -1487,6 +1487,106 @@ void Lowerer::collect_static_data_members(const Node& root) {
     }
 }
 
+// Ctor-running initializer for a class-typed namespace-scope
+// variable — `S g;` / `S g(5);` / `S g{5};` / `S g = 7;`.
+// A global's init is an EXPRESSION (the interp evaluates it with a
+// nested machine on first access), so the statement-shaped
+// `build_class_ctor_call_block` used for in-body var-decls doesn't
+// fit; the ctor-running `Construct` shape does — `class_ref` +
+// `callee` + a `var_ref` receiver slot makes the interp default-init
+// the slot, run the ctor against `&slot` and yield it.
+//
+// Any ctor with an executable body is a candidate, matching the
+// in-body rule — implicit and `= default` ctors carry memberwise
+// bodies since #466, and those bodies are what makes a member's own
+// ctor run (`struct A { B x; }; A g;` must construct `x`). Classes
+// with no matching ctor (plain aggregates, declared-only ctors) fall
+// back to the aggregate / generic-expression paths below.
+IrNodePtr Lowerer::build_global_ctor_construct(
+        const Node& site, GlobalVar& gv,
+        const std::vector<const Node*>& args) {
+    Class* cls = gv.type ? gv.type->class_def : nullptr;
+    if (!cls) return nullptr;
+    // Designated init keeps aggregate semantics ([dcl.init.aggr]/3).
+    for (const Node* a : args) {
+        if (a && a->kind == NodeKind::DesignatedInit) return nullptr;
+    }
+    std::vector<IrNodePtr> arg_irs;
+    std::vector<TypePtr>   arg_types;
+    for (const Node* a : args) {
+        if (!a) return nullptr;
+        IrNodePtr ir = lower_expr(*a);
+        if (!ir || ir->kind == IrKind::Placeholder) return nullptr;
+        arg_types.push_back(ctor_pick_arg_type(*a, ir->type));
+        arg_irs.push_back(std::move(ir));
+    }
+    // `S g = S(6);` / `S g = make();` — a same-class PRVALUE
+    // initializer. [dcl.init]/16.6.1 constructs the object directly
+    // in the variable, so the ctor that runs is the one inside the
+    // initializer; routing it through a copy ctor here would undo
+    // that guaranteed elision (and run a user copy ctor the standard
+    // says never runs). An LVALUE source (`S g = other;`) does copy,
+    // so keep those on the ctor path — the split is exactly the
+    // lvalue-shaped IR kinds.
+    if (arg_irs.size() == 1 && arg_irs[0]
+        && arg_types[0] && arg_types[0]->kind == TypeKind::Struct
+        && arg_types[0]->class_def == cls) {
+        switch (arg_irs[0]->kind) {
+            case IrKind::VarRef:
+            case IrKind::GlobalRef:
+            case IrKind::FieldAccess:
+            case IrKind::Subscript:
+                break;                  // lvalue — copy-construct
+            case IrKind::UnaryOp:
+                if (arg_irs[0]->un_op == UnOp::Deref) break;
+                return nullptr;
+            default:
+                return nullptr;         // prvalue — elide
+        }
+    }
+    Function* ctor = pick_constructor(cls, arg_types);
+    // A body is the callability signal (#466): user `CtorDef`s,
+    // filled `= default`s and synthesized implicit ctors all carry
+    // one; declared-only and deleted ctors never do. Without a body
+    // the interp would trap on the call, so those shapes stay on the
+    // default-init paths below.
+    if (!ctor || !ctor->body) return nullptr;
+    if (ctor->ast_back && ctor->ast_back->is_deleted) return nullptr;
+    auto var = std::make_unique<Variable>();
+    std::string nm = "__ginit_";
+    nm.append(std::to_string(temp_counter_++));
+    var->name = st_.intern(nm);
+    var->type = gv.type;
+    var->start_loc = site.start_loc;
+    var->ast_back = &site;
+    Variable* tmp = var.get();
+    module_->init_temps.push_back(std::move(var));
+
+    auto cn = make_node(IrKind::Construct, site);
+    cn->class_ref = cls;
+    cn->callee = ctor;
+    cn->var_ref = tmp;
+    cn->type = gv.type;
+    for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+        TypePtr ref_type = nullptr;
+        const std::size_t pidx = i + 1;   // +1 for the synth `this`
+        if (pidx < ctor->params.size()) {
+            const Variable* p = ctor->params[pidx].get();
+            if (p && p->type && p->type->kind == TypeKind::Reference) {
+                ref_type = p->type;
+            }
+        }
+        if (ref_type) {
+            cn->children.push_back(
+                bind_ref(std::move(arg_irs[i]), ref_type, site));
+        } else {
+            cn->children.push_back(to_rvalue(std::move(arg_irs[i])));
+        }
+    }
+    append_ctor_default_args(*cn, *ctor, arg_irs.size());
+    return cn;
+}
+
 // After bodies are lowered, walk the namespace-scope VarDecls
 // again and lower their initializer expressions. Class-typed
 // brace-init reuses the same machinery as in-body var-decls
@@ -1497,6 +1597,50 @@ void Lowerer::lower_global_initializers() {
     for (auto& gv : module_->globals) {
         if (!gv || !gv->ast_back) continue;
         const Node& vd = *gv->ast_back;
+        // Class-typed globals get first refusal on the ctor path —
+        // including the no-initializer form, which the generic
+        // paths below skip entirely (`S g;` used to leave a
+        // user-written default ctor unrun).
+        if (gv->type && gv->type->kind == TypeKind::Struct
+            && gv->type->class_def) {
+            const Node* init = (vd.children.size() >= 3 && vd.children[2])
+                                 ? vd.children[2].get() : nullptr;
+            std::vector<const Node*> args;
+            bool try_ctor = true;
+            if (init) {
+                switch (init->kind) {
+                    case NodeKind::InitList:
+                    case NodeKind::ParenExpr:
+                        for (const auto& c : init->children) {
+                            if (c) args.push_back(c.get());
+                        }
+                        break;
+                    case NodeKind::ParenGroup:
+                        // `S g(1, 2)` folds its args under an ArgList.
+                        for (const auto& c : init->children) {
+                            if (!c) continue;
+                            if (c->kind != NodeKind::ArgList) {
+                                try_ctor = false;
+                                break;
+                            }
+                            for (const auto& a : c->children) {
+                                if (a) args.push_back(a.get());
+                            }
+                        }
+                        break;
+                    default:
+                        args.push_back(init);   // copy-init `S g = e;`
+                        break;
+                }
+            }
+            if (try_ctor) {
+                if (auto out = build_global_ctor_construct(
+                        init ? *init : vd, *gv, args)) {
+                    gv->init = std::move(out);
+                    continue;
+                }
+            }
+        }
         if (vd.children.size() < 3 || !vd.children[2]) continue;
         const Node& init_ast = *vd.children[2];
         // Class-type aggregate init via brace-init list: emit a
