@@ -2,118 +2,128 @@
 
 Branch: `refactor/318-angle`. Hand-off log; read this first.
 
-## Stage status
+## Stage status — ALL FOUR STAGES DONE (session 1)
 
 | Stage | What | State |
 |---|---|---|
-| 1 | Characterization doc (`src/parser/angle_disambig.h`) | **done** (session 1) |
-| 2 | Behavior-preserving consolidation | **done** (session 1, 5 slices) |
-| 3 | Divergence fixes (#227, #228) | in progress |
-| 4 | docs/maps/parser.md | not started |
+| 1 | Characterization doc (`src/parser/angle_disambig.h`) | done — `f3c05c1` |
+| 2 | Behavior-preserving consolidation, 5 slices | done |
+| 3 | Divergence fixes: #227 `8aed0d5`, #228 `5ac4bf8` | done |
+| 4 | docs/maps/parser.md + header sync | done |
 
-Stage-2 slices (each: build + unit 1148 + full std 780 + stats-identical,
-zero golden changes):
-`b248e90` pointer-type W5 · `19fbf81` func-call W4 ·
-`b48e326` binary-op F2/W2/F3/W3 · `74a2f7f` template-id-typed F1/W1 ·
-`062c14f` prefold S5.
+Final state: `make -j8` clean, `tests/run-unit.sh` **1150 pass / 0 fail**,
+full `tests/run-std.sh` **780 pass / 0 fail**, no pre-existing golden
+modified in any commit. Both acceptance repros now match g++.
 
-There is no hand-rolled angle depth walk left in any of the five sites
-(`grep -n 'PunctuatorId::Less\|depth' src/parser/rules/{template_id_typed,
-binary_op,func_call,pointer_type}.cpp src/parser/parser.cpp` shows only
-policy callsites and comments). binary_op.cpp lost 121 lines, gained 40.
+## Commits
+
+```
+f3c05c1 stage 1 — characterization doc (five decision tables, D1-D6)
+b248e90 stage 2 — shared matcher + pointer-type (W5)
+19fbf81 stage 2 — func-call (W4)
+b48e326 stage 2 — binary-op (F2, W2, F3, W3); -121/+40 lines
+74a2f7f stage 2 — template-id-typed (F1, W1)
+062c14f stage 2 — prefold (S5)
+0b1b7c7 progress log
+8aed0d5 fix #227 — `a < b > c` after `return`
+5ac4bf8 fix #228 — `f(a < b, c > d)` as two call arguments
+c202cb1 docs — parser map hotspots + landmines
+847d365 docs — refresh drifted file:line anchors
+1483096 docs — sync the header's decision tables with what landed
+```
+
+## What the module looks like now
+
+`src/parser/angle_disambig.{h,cpp}` — the header comment IS the
+reference document (tables A–D, divergences D1–D6, Remaining R1–R4).
+Three primitives: `match_forward` (F1/F2/F3), `find_enclosing_angle`
+(W1–W4), `skip_angle_span_back` (S5, raw prefold tokens), plus the two
+#228 predicates `in_expression_paren` / `comma_is_call_separator`.
+Each site passes a named policy constant (`kFwd*`, `kBack*`, `kHead*`).
+
+No hand-rolled angle depth walk remains in any of the five sites —
+check with:
+`grep -n 'PunctuatorId::Less\|depth' src/parser/rules/{template_id_typed,binary_op,func_call,pointer_type}.cpp src/parser/parser.cpp`
+
+## Behavioural differences between the old copies (the expensive part)
+
+Full tables live in the header. Summary — **do not re-derive this**:
+
+- **D1** statement-boundary set differed three ways: none (F1) /
+  `;` `{` (W1, W2, W5) / `;` `{` `}` (F2, F3, W3, W4). All preserved.
+- **D2** `>>` handling differed four ways: split (F1) / abandon (F2) /
+  clean-close (F3) / ignored (W1, W2, W5). Only S5 (prefold) is
+  arithmetically correct. All preserved as `Shift::*` policies.
+- **D3** accepted template-head kinds differed five ways. Only W1 knows
+  about `SpliceExpr`, the `template` keyword and the named casts.
+- **D4** tombstone discipline: W1's head lookup is RAW (null on a
+  tombstone → signal silently dropped); W3 mixes a raw counter with an
+  alive-relative read and can double-count a `>` (`Step::PrevAlive`
+  exists only to reproduce that); F3's after-close read is raw.
+  W2/W4 are correct. All preserved — see R3.
+- **D5** only W4 has a parent-kind gate (CB-129; without it func-call
+  declines every call in `if (y < 0 && x > f())`); only S5 has a
+  32-slot lookback cap. Both stayed at their callsites.
+- **D6** template-id-typed is the ONLY site that commits; the other
+  four only defer. That is why an unsound committing signal was
+  unrecoverable by any later rule.
+
+## Stage-3 findings (read before touching this again)
+
+1. **`is_pack` is the only local signal that separates a call-argument
+   list from a param list**, and it was incomplete: a template-id
+   return type (`duration<Rep, Period> abs(duration<Rep, Period> d)`)
+   leaves a raw `>` where close_frame's CB-194 check expected a type.
+   Fixed by skipping the matched span (shared matcher). There is NO
+   information inside the ParenGroup that distinguishes
+   `cmp(a<b, c>d)` from `abs(duration<Rep,Period> d)` — their child
+   lists are token-for-token the same shape. Any future attempt to do
+   this without prefold context is wasted effort.
+2. **Two guards keep that prefold widening safe**, both with evidence:
+   - no `*`/`&`/`&&` hop before the `>` — otherwise a concept body's
+     `Cls<T> && __is_empty(T)` hops the `&&`, lands on `Cls<T>`'s `>`,
+     and the intrinsic call becomes a ParamList, dropping the whole
+     ConceptDecl (breaks tree_interp/constraint_concept_id_subsumption);
+   - no default argument in the paren — otherwise std/regex's
+     four-parameter `regex_replace` overloads fold for the first time
+     and the call then Placeholders in the defaulted-parameter path
+     (breaks std/regex/replace_basic). That is a bug OUTSIDE
+     src/parser/; the clause should be dropped once it is fixed (R4).
+3. **The `=` leading-context veto does not work** (R1): it fixes
+   `int x = a < b > c;` but regresses tree_interp/var_template_recursive
+   (`constexpr int fact = fact<(N-1)> * N;` needs the trailing-`*`
+   signal after an `=`) and rewrites parser/ambig_template_id_vs_compare.
+   Tried, measured, reverted — do not retry as-is.
+4. **binary-op and template-id-typed must agree** about a comma inside
+   `<…>`. If only one withdraws, nothing folds and the statement
+   Placeholders. Both call `angle::comma_is_call_separator`.
+
+## Unrelated bugs found on the way (not fixed — no drive-bys)
+
+- `int c = 0, *pc = &c;` — a pointer declarator after a plain one in a
+  multi-declarator statement folds as an ExprStmt `*pc = &c` with a
+  stray `,`, and Placeholders. Pre-existing (reproduces on the stage-1
+  binary). Reported on #318.
+- std/regex's four-parameter `regex_replace` overloads Placeholder once
+  they fold (R4 above). Reported on #318.
 
 ## Verification harness (reuse it)
 
-- Reference binary: `/tmp/a318/cpplet-base` (built from the stage-1
-  commit). Rebuild after stage 3 lands if you want a new baseline.
-- `/tmp/a318/statdiff.sh` — runs `CPPLET_PARSER_STATS=1` over 40 std +
-  40 parser-golden inputs with both binaries and diffs the counts.
-  Printed `STATS IDENTICAL` for all five stage-2 slices.
+- `/tmp/a318/cpplet-base` — binary built from the stage-1 commit.
+  Rebuild via `git stash -u && make -j8 && cp cpplet <path> && git stash pop`.
+- `/tmp/a318/statdiff.sh` — `CPPLET_PARSER_STATS=1` over 40 std + 40
+  parser-golden inputs with both binaries, diffed. Printed
+  `STATS IDENTICAL` for all five stage-2 slices. After stage 3 it shows
+  a uniform +3 apps / −2.5k apply_calls per std input — the newly
+  recognised declarators folding one pass earlier, which is the
+  intended effect.
 - Timings on this box (8 cores): `make -j8` ~25s, `tests/run-unit.sh`
-  ~11s, full `tests/run-std.sh` ~2m35s. The std suite is CHEAP here —
-  run it on every slice as the task requires.
+  ~11s, full `tests/run-std.sh` ~2m35s. The std suite is CHEAP here.
 
-## Baselines (verified session 1, 2026-08-08)
+## If there is a next session
 
-Both acceptance repros still reproduce exactly as filed:
-
-```
-/tmp repro 227:  int main(){int a=5,b=2,c=0; return a<b>c;}
-  --dump-ast → VarDecl(TemplateId(a,<b>), NameRef c)   [after `return`]
-  --execute  → "statement kind not yet supported: Placeholder", exit 1
-  g++        → exit 0
-
-/tmp repro 228:  int cmp(bool,bool); ... return cmp(a<b,c>d);
-  --dump-ast → NameRef cmp, ParenGroup(ParamList(ParamDecl(
-                 TemplateId(a,<b,c>), NameRef d)))   — no CallExpr
-  --execute  → Placeholder, exit 1
-  g++        → exit 3
-```
-
-## Where the five copies live (verified file:line, session 1)
-
-| Site | File | Angle logic |
-|---|---|---|
-| S1 | rules/template_id_typed.cpp | F1 forward matcher (66-84), arg loop (94-143), signals (161-245 / 253-378), W1 back-walk (318-377) |
-| S2 | rules/binary_op.cpp | F2 `>::` lookahead (99-127), W2 (245-274), F3 CB-44 (311-367), W3 (382-411) |
-| S3 | rules/func_call.cpp | W4 (160-195) |
-| S4 | rules/pointer_type.cpp | W5 (279-295) |
-| S5 | parser.cpp | `detect_class_head_raw` backward span skip (104-119); feeds `is_pack` at 327 |
-
-Rule priority (array index in `all_rules()`, spike_rules.cpp):
-pointer-type 93 · template-id-typed 160 · template-id-ambig 164 ·
-func-call 204 · binary-op 295. **Lower index fires first**, so S1 gets
-first refusal on nearly every `<` and the later sites only ever see the
-ones it declined.
-
-## Behavioural differences between the copies
-
-The full decision tables (A: forward matchers, B: backward walks,
-C: S1's committing signals, D: the prefold detector) are the header
-comment of `src/parser/angle_disambig.h`. Summary of what diverges —
-**this is the expensive knowledge, do not re-derive it**:
-
-- **D1** statement-boundary set differs three ways: none (F1) /
-  `;` `{` (W1, W2, W5) / `;` `{` `}` (F2, F3, W3, W4).
-- **D2** `>>` handling differs four ways: split (F1) / abandon (F2) /
-  clean-close (F3) / ignored (W1, W2, W5). Only S5 (prefold) is
-  arithmetically correct (`+= 2`).
-- **D3** accepted template-head kinds differ five ways. Only W1 knows
-  about `SpliceExpr`, the `template` keyword and the named-cast
-  keywords, so a nested template-id inside `static_cast<vector<int>>`
-  is "unambiguous" to S1 and invisible to S2/S3/S4.
-- **D4** tombstone discipline differs: W1 head lookup is RAW
-  (`peek(p, k-1)` → null on a tombstone, silently drops the signal);
-  W3 mixes a raw loop counter with an alive-relative read and can
-  double-count a `>`; F3's after-close read is raw. W2/W4 are correct.
-- **D5** only W4 has a parent-kind gate (Root/NamespaceBody/Block/
-  ClassBody, CB-129 — needed so `if (y < 0 && x > foo())` still folds
-  its call); only S5 has a lookback cap (32 raw slots).
-- **D6** S1 is the ONLY site that ever commits to a TemplateId. The
-  other four only defer. That is why every unsound signal in table C
-  is unrecoverable — no later rule gets a chance to disagree.
-
-Unsound committing signals (stage-3 targets):
-- **C2** `multiple_args` → #228. binary-op's F3 encodes the same
-  belief (`closed && saw_comma → defer`), so a fix must touch both.
-- **C4(b)** trailing NameRef/QualifiedName → #227.
-- **C4(e)** trailing `*` / `&` → #227's `a < b > *c` form.
-- The sound model to copy is **C4(d)** (CB-48): commit on a trailing
-  ParenGroup/ParenExpr only for a `QualifiedName` head, and leave
-  `NameRef` heads to `template-id-ambig`.
-
-## Next session
-
-Stage 2. Add `src/parser/angle_disambig.cpp` implementing
-`match_forward()` / `find_enclosing_angle()` against the
-`Boundary` / `Shift` / `HeadMask` policy triple already declared in
-the header, then convert the sites one slice at a time, in this order
-(cheapest blast radius first): S4 (W5) → S3 (W4) → S2 (W2, W3, F2, F3)
-→ S1 (W1, F1). S5 needs a raw-token overload (it walks
-`std::vector<NodePtr>` prefold frames, not a Node child list) — do it
-last or leave it sharing only the depth arithmetic.
-
-Gates per slice: `make -j8`, `tests/run-unit.sh` (ZERO golden changes),
-full `tests/run-std.sh`. Also diff `CPPLET_PARSER_STATS=1` rule-firing
-counts before/after on a template-heavy input — a count shift on an
-unchanged input is a red flag even when tests pass.
+The task's four stages are complete. Remaining work is R1–R4 in
+`src/parser/angle_disambig.h`, all recorded as a comment on #318. R1
+and R2 need the `Ambiguous`-node route (record both readings, let the
+resolver pick) rather than another leading-context heuristic; R4 is a
+defaulted-parameter bug outside the parser.
