@@ -1,0 +1,96 @@
+// #336 — `map` had no `erase(const_iterator)` at all (so `m.erase(it)`
+// fell through to `erase(const Key&)` and died in the interpreter) and
+// its `erase_if` was a `throw 0;` stub. `multimap::erase(const_iterator)`
+// existed but returned nullptr for the past-the-last case, which only
+// equals `end()` when the container went empty — so erasing the last of
+// several elements produced an iterator that never compared equal to
+// `end()` and the canonical erase loop never terminated.
+
+#include <map>
+
+static bool value_is_even(const std::pair<const int, int>& kv) {
+    return kv.second % 2 == 0;
+}
+static bool always(const std::pair<const int, int>&) { return true; }
+
+int main() {
+    // map::erase(pos) on an interior element returns the following one.
+    std::map<int, int> m;
+    m[1] = 10;
+    m[2] = 20;
+    m[3] = 30;
+    std::map<int, int>::const_iterator mid = m.find(2);
+    std::map<int, int>::iterator nxt = m.erase(mid);
+    if (nxt == m.end()) return 1;
+    if (nxt->first != 3) return 2;
+    if (m.size() != 2) return 3;
+
+    // Erasing the last element yields exactly end().
+    std::map<int, int>::const_iterator last = m.find(3);
+    std::map<int, int>::iterator after = m.erase(last);
+    if (after != m.end()) return 4;
+    if (m.size() != 1) return 5;
+
+    // erase(key) still resolves to the key overload.
+    if (m.erase(1) != 1) return 6;
+    if (!m.empty()) return 7;
+
+    // Erase-to-empty in the canonical loop must terminate.
+    std::map<int, int> t;
+    t[1] = 1;
+    t[2] = 2;
+    t[3] = 3;
+    std::map<int, int>::const_iterator it = t.begin();
+    int rounds = 0;
+    while (it != t.end()) {
+        it = t.erase(it);
+        ++rounds;
+        if (rounds > 8) return 8;  // non-termination guard
+    }
+    if (rounds != 3) return 9;
+    if (!t.empty()) return 10;
+
+    // erase_if over a map — partial then total removal.
+    std::map<int, int> v;
+    v[1] = 11;
+    v[2] = 22;
+    v[3] = 33;
+    v[4] = 44;
+    if (std::erase_if(v, value_is_even) != 2) return 11;
+    if (v.size() != 2) return 12;
+    if (!v.contains(1)) return 13;
+    if (v.contains(4)) return 14;
+    if (std::erase_if(v, always) != 2) return 15;
+    if (!v.empty()) return 16;
+
+    // multimap: erasing the last of several must land on end().
+    std::multimap<int, int> mm;
+    mm.insert(std::pair<int, int>(1, 10));
+    mm.insert(std::pair<int, int>(1, 11));
+    mm.insert(std::pair<int, int>(2, 20));
+    std::multimap<int, int>::const_iterator mlast = mm.find(2);
+    std::multimap<int, int>::iterator mafter = mm.erase(mlast);
+    if (mafter != mm.end()) return 17;
+    if (mm.size() != 2) return 18;
+
+    std::multimap<int, int>::const_iterator mit = mm.begin();
+    int mrounds = 0;
+    while (mit != mm.end()) {
+        mit = mm.erase(mit);
+        ++mrounds;
+        if (mrounds > 8) return 19;
+    }
+    if (mrounds != 2) return 20;
+    if (!mm.empty()) return 21;
+
+    std::multimap<int, int> w;
+    w.insert(std::pair<int, int>(1, 1));
+    w.insert(std::pair<int, int>(1, 2));
+    w.insert(std::pair<int, int>(2, 4));
+    if (std::erase_if(w, value_is_even) != 2) return 22;
+    if (w.size() != 1) return 23;
+    if (std::erase_if(w, always) != 1) return 24;
+    if (!w.empty()) return 25;
+
+    return 0;
+}

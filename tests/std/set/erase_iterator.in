@@ -1,0 +1,89 @@
+// #336 — `erase(const_iterator)` must return exactly what `end()`
+// returns once the erased element was the last one. cpplet's
+// sorted-vector set reports `end() == nullptr` when empty, so the
+// old `&_data[0] + size` result never compared equal to `end()` and
+// every `while (it != c.end()) it = c.erase(it);` loop (including
+// the header's own `erase_if`) ran forever / read released storage.
+
+#include <set>
+
+static bool is_even(int v) { return v % 2 == 0; }
+static bool always(int) { return true; }
+
+int main() {
+    // set: erase the last element of a two-element set — the result
+    // must be end(), not a dangling one-past pointer.
+    std::set<int> s;
+    s.insert(1);
+    s.insert(2);
+    std::set<int>::const_iterator last = s.find(2);
+    std::set<int>::const_iterator after = s.erase(last);
+    if (after != s.end()) return 1;
+    if (s.size() != 1) return 2;
+
+    // set: erase-to-empty in the canonical loop must terminate.
+    std::set<int> t;
+    t.insert(10);
+    t.insert(20);
+    t.insert(30);
+    std::set<int>::const_iterator it = t.begin();
+    int rounds = 0;
+    while (it != t.end()) {
+        it = t.erase(it);
+        ++rounds;
+        if (rounds > 8) return 3;  // non-termination guard
+    }
+    if (rounds != 3) return 4;
+    if (!t.empty()) return 5;
+
+    // erase(pos) on an interior element returns the following one.
+    std::set<int> u;
+    u.insert(1);
+    u.insert(2);
+    u.insert(3);
+    std::set<int>::const_iterator mid = u.find(2);
+    std::set<int>::const_iterator nxt = u.erase(mid);
+    if (nxt == u.end()) return 6;
+    if (*nxt != 3) return 7;
+    if (u.size() != 2) return 8;
+
+    // erase_if over a set — partial and total removal.
+    std::set<int> v;
+    v.insert(1);
+    v.insert(2);
+    v.insert(3);
+    v.insert(4);
+    if (std::erase_if(v, is_even) != 2) return 9;
+    if (v.size() != 2) return 10;
+    if (!v.contains(1)) return 11;
+    if (v.contains(4)) return 12;
+    if (std::erase_if(v, always) != 2) return 13;
+    if (!v.empty()) return 14;
+
+    // multiset: same contract, duplicates included.
+    std::multiset<int> m;
+    m.insert(5);
+    m.insert(5);
+    m.insert(6);
+    std::multiset<int>::const_iterator mit = m.begin();
+    int mrounds = 0;
+    while (mit != m.end()) {
+        mit = m.erase(mit);
+        ++mrounds;
+        if (mrounds > 8) return 15;
+    }
+    if (mrounds != 3) return 16;
+    if (!m.empty()) return 17;
+
+    std::multiset<int> w;
+    w.insert(1);
+    w.insert(2);
+    w.insert(2);
+    w.insert(3);
+    if (std::erase_if(w, is_even) != 2) return 18;
+    if (w.size() != 2) return 19;
+    if (std::erase_if(w, always) != 2) return 20;
+    if (!w.empty()) return 21;
+
+    return 0;
+}

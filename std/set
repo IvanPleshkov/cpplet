@@ -149,10 +149,13 @@ public:
         size_t idx = pos - &_data[0];
         for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
         _data.pop_back();
-        // Return end() (data + size) for the past-the-last case so
-        // callers loop-comparing against end() terminate cleanly;
-        // returning nullptr breaks the `it != c.end()` invariant.
-        return &_data[0] + (idx < _data.size() ? idx : _data.size());
+        // Past-the-last (and erase-to-empty) must return exactly what
+        // `end()` returns, or `it != c.end()` loops such as `erase_if`
+        // never terminate (#336). `end()` is nullptr on an empty
+        // container, so `&_data[0] + 0` is NOT a valid stand-in —
+        // it also reads an element that pop_back just released.
+        if (idx >= _data.size()) return end();
+        return &_data[0] + idx;
     }
     void clear() noexcept { _data.clear(); }
     void swap(set& other) noexcept {
@@ -370,9 +373,9 @@ public:
         size_t idx = pos - &_data[0];
         for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
         _data.pop_back();
-        // Return end() rather than nullptr in the past-the-last
-        // case so `it != c.end()` callers (e.g. erase_if) terminate.
-        return &_data[0] + (idx < _data.size() ? idx : _data.size());
+        // Same end()-agreement rule as set::erase above (#336).
+        if (idx >= _data.size()) return end();
+        return &_data[0] + idx;
     }
     void clear() noexcept { _data.clear(); }
     void swap(multiset& other) noexcept {

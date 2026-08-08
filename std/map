@@ -215,6 +215,17 @@ public:
         _data.pop_back();
         return 1;
     }
+    // erase(pos) returns the iterator following the erased element.
+    // The past-the-last result must be exactly what `end()` returns
+    // (nullptr on an empty map), or `it != c.end()` loops such as
+    // `erase_if` never terminate (#336).
+    iterator erase(const_iterator pos) {
+        size_t idx = reinterpret_cast<const pair<Key, T>*>(pos) - &_data[0];
+        for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
+        _data.pop_back();
+        if (idx >= _data.size()) return end();
+        return reinterpret_cast<iterator>(&_data[0] + idx);
+    }
     void clear() noexcept { _data.clear(); }
     void swap(map& other) noexcept {
         _data.swap(other._data);
@@ -291,7 +302,19 @@ auto operator<=>(const map<Key, T, Compare, Allocator>&, const map<Key, T, Compa
 template<class Key, class T, class Compare, class Allocator>
 void swap(map<Key, T, Compare, Allocator>& x, map<Key, T, Compare, Allocator>& y) noexcept(noexcept(x.swap(y))) { x.swap(y); }
 template<class Key, class T, class Compare, class Allocator, class Predicate>
-typename map<Key, T, Compare, Allocator>::size_type erase_if(map<Key, T, Compare, Allocator>&, Predicate) { throw 0; }
+typename map<Key, T, Compare, Allocator>::size_type erase_if(map<Key, T, Compare, Allocator>& c, Predicate pred) {
+    typename map<Key, T, Compare, Allocator>::size_type removed = 0;
+    typename map<Key, T, Compare, Allocator>::const_iterator it = c.begin();
+    while (it != c.end()) {
+        if (pred(*it)) {
+            it = c.erase(it);
+            ++removed;
+        } else {
+            ++it;
+        }
+    }
+    return removed;
+}
 
 // https://en.cppreference.com/w/cpp/container/multimap
 //
@@ -396,7 +419,11 @@ public:
         size_t idx = reinterpret_cast<const pair<Key, T>*>(pos) - &_data[0];
         for (size_t i = idx; i + 1 < _data.size(); ++i) _data[i] = _data[i + 1];
         _data.pop_back();
-        return _data.size() && idx < _data.size() ? reinterpret_cast<iterator>(&_data[0] + idx) : nullptr;
+        // Past-the-last must agree with `end()` (= _data + size), not
+        // nullptr — nullptr is only `end()` for an empty multimap, so
+        // erasing the last of several left `it != end()` true (#336).
+        if (idx >= _data.size()) return end();
+        return reinterpret_cast<iterator>(&_data[0] + idx);
     }
     void clear() noexcept { _data.clear(); }
     void swap(multimap& other) noexcept {
@@ -454,7 +481,19 @@ auto operator<=>(const multimap<Key, T, Compare, Allocator>&, const multimap<Key
 template<class Key, class T, class Compare, class Allocator>
 void swap(multimap<Key, T, Compare, Allocator>& x, multimap<Key, T, Compare, Allocator>& y) noexcept { x.swap(y); }
 template<class Key, class T, class Compare, class Allocator, class Predicate>
-typename multimap<Key, T, Compare, Allocator>::size_type erase_if(multimap<Key, T, Compare, Allocator>&, Predicate) { throw 0; }
+typename multimap<Key, T, Compare, Allocator>::size_type erase_if(multimap<Key, T, Compare, Allocator>& c, Predicate pred) {
+    typename multimap<Key, T, Compare, Allocator>::size_type removed = 0;
+    typename multimap<Key, T, Compare, Allocator>::const_iterator it = c.begin();
+    while (it != c.end()) {
+        if (pred(*it)) {
+            it = c.erase(it);
+            ++removed;
+        } else {
+            ++it;
+        }
+    }
+    return removed;
+}
 
 namespace pmr {
 template<class Key, class T, class Compare = less<Key>> using map = std::map<Key, T, Compare, polymorphic_allocator<pair<const Key, T>>>;
