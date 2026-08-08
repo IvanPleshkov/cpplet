@@ -1,0 +1,46 @@
+// #269 — `std::span<int> s(arr, 5)` over a stack C array aborted with
+// "cps-interp: invalid pointer subtraction".
+//
+// Root cause: `deduce_pattern`'s final fallback required a NON-deduced
+// parameter position to match the argument type structurally, so
+// `span(It first, size_type count)` failed to deduce for an `int`
+// count (`int` != `unsigned long`). Only the sentinel ctor
+// `span(It first, End last)` stayed viable, and it evaluates
+// `last - first` — i.e. `5 - arr`. Spelling the count `(unsigned
+// long)5` (as tests/std/span/basic.in does) dodged the bug, which is
+// why the std span suite stayed green.
+//
+// Fix: an arithmetic non-deduced parameter accepts any arithmetic
+// argument ([temp.deduct.call]/4 only asks for convertibility there).
+// Both ctors then deduce and partial ordering picks the more
+// specialised `(It, size_type)` one.
+
+#include <span>
+
+int main() {
+    int arr[5] = {10, 20, 30, 40, 50};
+
+    // (1) the issue's repro: int count, stack array.
+    std::span<int> s(arr, 5);
+    if ((int)s.size() != 5) return 1;
+    if (s[0] != 10) return 2;
+    if (s[4] != 50) return 3;
+
+    // (2) brace-init form of the same call.
+    std::span<int> b{arr, 5};
+    if ((int)b.size() != 5) return 4;
+    if (b[2] != 30) return 5;
+
+    // (3) the count form spelled with an exact size_t still works.
+    std::span<int> u(arr, (unsigned long)5);
+    if ((int)u.size() != 5) return 6;
+
+    // (4) the (iterator, sentinel) ctor must NOT be disturbed — a
+    //     genuine pointer pair still deduces `End` and subtracts.
+    int* p = arr;
+    std::span<int> t(p, arr + 3);
+    if ((int)t.size() != 3) return 7;
+    if (t[2] != 30) return 8;
+
+    return 0;
+}

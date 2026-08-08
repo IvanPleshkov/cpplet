@@ -1,0 +1,39 @@
+// #269, std-free — deduction of a NON-deduced arithmetic parameter.
+//
+// `Box(It first, Count count)` where `Count` is the concrete
+// `size_type` alias must stay viable for an `int` argument: nothing is
+// deduced at that position, so [temp.deduct.call]/4 only wants the
+// argument to be convertible. Before the fix `deduce_pattern` demanded
+// structural type equality there, the (It, size_type) ctor dropped out
+// of the candidate set, and the overlapping (It, End) ctor — whose
+// `End` deduces to `int` exactly — won and subtracted a pointer from
+// an int.
+
+using size_type = unsigned long;
+
+template<class T>
+struct Box {
+    T* p;
+    size_type n;
+    template<class It> Box(It first, size_type count)
+        : p(first), n(count) {}
+    template<class It, class End> Box(It first, End last)
+        : p(first), n((size_type)(last - first)) {}
+};
+
+int main() {
+    int arr[4] = {7, 8, 9, 10};
+
+    Box<int> a(arr, 4);              // int count -> (It, size_type)
+    if (a.n != 4) return 1;
+    if (a.p[0] != 7) return 2;
+
+    Box<int> b(arr, (size_type)4);   // exact count -> (It, size_type)
+    if (b.n != 4) return 3;
+
+    Box<int> c(arr, arr + 2);        // pointer pair -> (It, End)
+    if (c.n != 2) return 4;
+    if (c.p[1] != 8) return 5;
+
+    return 0;
+}

@@ -1949,6 +1949,34 @@ bool denotes_size_t(const Node& n) {
         && (u->type_modifiers & kTypeModLongLong) == 0;
 }
 
+// Is `n` a builtin arithmetic type (integral or floating), reached
+// through any alias chain? `decltype(sizeof(0))` counts — that is how
+// `size_t` bottoms out. `void` does not.
+bool denotes_arithmetic(const Node& n) {
+    const Node* u = unwrap_alias(&n);
+    if (!u) return false;
+    if (is_sizeof_decltype(*u)) return true;
+    if (u->kind != NodeKind::BuiltinType) return false;
+    switch (u->keyword_id) {
+        case KeywordId::Bool:
+        case KeywordId::Char:
+        case KeywordId::Char8T:
+        case KeywordId::Char16T:
+        case KeywordId::Char32T:
+        case KeywordId::WCharT:
+        case KeywordId::Short:
+        case KeywordId::Int:
+        case KeywordId::Long:
+        case KeywordId::Signed:
+        case KeywordId::Unsigned:
+        case KeywordId::Float:
+        case KeywordId::Double:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // Recursively match a parameter-type *pattern* against an inferred
 // argument type, populating `mapping` whenever a template parameter
 // appears in the pattern. Supported shapes:
@@ -2714,6 +2742,24 @@ bool deduce_pattern(const Node& pattern,
     // are the same type; without this a `(It, size_type)` ctor fails to
     // deduce against a builtin-typed count. CB-143.
     if (denotes_size_t(pattern) && denotes_size_t(arg)) return true;
+    // A non-deduced parameter position of builtin arithmetic type is
+    // not a deduction constraint at all — [temp.deduct.call]/4 only
+    // requires the argument to be *convertible* there, and every
+    // arithmetic type converts to every other. Requiring structural
+    // equality dropped `span<T>(It, size_type)` for an `int` count, so
+    // only the `(It, End)` sentinel ctor stayed viable and `span<int>
+    // s(arr, 5)` evaluated `5 - arr` (#269). CB-143 above covered just
+    // the size_t/`unsigned long` pair of this same rule.
+    //
+    // NOT in `strict_partial_spec` mode: partial ordering
+    // ([temp.func.order]/4) and partial-specialization matching treat
+    // the other side's parameters as unique synthesized types and need
+    // exact identity, which is what makes `(It, size_type)` come out
+    // more specialised than `(It, End)` once both deduce.
+    if (!strict_partial_spec
+        && denotes_arithmetic(pattern) && denotes_arithmetic(arg)) {
+        return true;
+    }
     // Pattern is a non-template type — match must be structural.
     return types_equal(pattern, arg);
 }
