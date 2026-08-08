@@ -1,0 +1,3 @@
+<unknown>:17:13: error: use of undeclared identifier 'nonexistent_func'
+<unknown>:18:5: error: use of undeclared identifier 'other_missing'
+<unknown>:19:21: error: use of undeclared identifier 'still_missing'

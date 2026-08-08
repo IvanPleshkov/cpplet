@@ -4,14 +4,17 @@ struct Node;
 class SymbolTable;
 class Diagnostics;
 
-// Undeclared-name diagnostics (#257). Walks the AST after build_scopes
-// and rejects uses of a name that the translation unit declares NOWHERE
-// ([basic.lookup]/1):
+// Undeclared-name diagnostics (#257, #258). Walks the AST after
+// build_scopes and rejects uses of a name that the translation unit
+// declares NOWHERE ([basic.lookup]/1):
 //
 //   - an unqualified `NameRef` in a value position (`return undef;`,
 //     `int g = undef;`, `f(undef)`, `a + undef`, …);
 //   - an unqualified `NameRef` in the type slot of an object
-//     declaration at namespace or block scope (`NotAType x;`).
+//     declaration at namespace or block scope (`NotAType x;`);
+//   - an unqualified `NameRef` in the callee slot of a call
+//     (`undef(3);`), unless it is spelled `__name` — every compiler
+//     intrinsic is, and none of them is declared anywhere.
 //
 // Two independent gates keep it one-sided:
 //
@@ -20,10 +23,12 @@ class Diagnostics;
 //      nothing else, so name slots resolved by some mechanism other than
 //      ordinary unqualified lookup — member-access right-hand sides,
 //      qualified-name components, designated-initializer fields, `goto`
-//      labels, mem-initializer names, capture names, base specifiers,
-//      call callees (ADL, #258) — are never reached, and neither is the
-//      orphaned parse debris the parser leaves behind when it gives up
-//      on a declaration.
+//      labels, mem-initializer names, capture names, base specifiers —
+//      are never reached, and neither is the orphaned parse debris the
+//      parser leaves behind when it gives up on a declaration. The
+//      callee slot IS reached, but gate 2 is what makes that safe: an
+//      ADL-found or member callee is invisible to `lookup` from the call
+//      site's scope, yet it is always declared somewhere in the TU.
 //   2. A name is reported only if it is absent from `SymbolTable::
 //      all_decls()` entirely, not merely invisible from the scope the
 //      AST suggests. That covers the shapes whose declaring scope is off

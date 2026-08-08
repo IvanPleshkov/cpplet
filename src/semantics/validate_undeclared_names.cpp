@@ -56,6 +56,17 @@ struct Checker {
                                   + std::string(n.text) + "'");
     }
 
+    // The callee slot of `f(args)` written as a bare identifier. Same
+    // two gates as `report`, plus one more: every compiler intrinsic is
+    // spelled `__name` and is backed by no declaration anywhere
+    // (`try_fold_intrinsic_call` bails on any name without the `__`
+    // prefix, intrinsics.cpp), so reserved-identifier callees are the
+    // one shape this pass must not claim is undeclared.
+    void callee(const Node& n, Scope* s) {
+        if (n.text.size() >= 2 && n.text[0] == '_' && n.text[1] == '_') return;
+        report(n, s);
+    }
+
     Scope* scope_in(Node& n, Scope* outer) const {
         Scope* s = st.scope_for(&n);
         return s ? s : outer;
@@ -124,11 +135,13 @@ struct Checker {
                 for (auto& c : n->children) expr(c.get(), inner);
                 return;
             // Children = (callee, ArgList). A bare-NameRef callee is
-            // left alone: function names also come from ADL and from
-            // overload sets this pass does not model (#258).
+            // checked through `callee` rather than `expr`: it has its own
+            // exemption for compiler intrinsics, which no declaration
+            // backs (#258).
             case NodeKind::CallExpr:
-                if (Node* callee = child(*n, 0)) {
-                    if (callee->kind != NodeKind::NameRef) expr(callee, inner);
+                if (Node* c0 = child(*n, 0)) {
+                    if (c0->kind == NodeKind::NameRef) callee(*c0, inner);
+                    else expr(c0, inner);
                 }
                 for (std::size_t i = 1; i < n->children.size(); ++i) {
                     expr(child(*n, i), inner);

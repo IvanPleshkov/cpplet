@@ -1,0 +1,20 @@
+// #258 — calling a function the translation unit never declares is
+// ill-formed ([basic.lookup]/1, [expr.call]). cpplet used to accept the
+// call through semantics and fail only incidentally at run time with a
+// location-less `cps-interp: expression kind not yet supported:
+// Placeholder`. #257's `validate_undeclared_names` deliberately skipped
+// the callee slot; it now checks it too.
+//
+// Three diagnostics are expected, in source order: a call in an
+// initializer, a discarded-value call statement, and a callee inside a
+// nested argument list.
+
+int take(int v) {
+    return v;
+}
+
+int main() {
+    int a = nonexistent_func(3);
+    other_missing();
+    return a + take(still_missing(2));
+}
