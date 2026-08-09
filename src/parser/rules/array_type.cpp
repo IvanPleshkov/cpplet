@@ -161,6 +161,25 @@ public:
             }
         }
         if (!term && p.kind == NodeKind::ParenGroup) term_ok = true;
+        // #537: direct-list-init — `int s[2] {1, 2};` terminates the
+        // declarator with a raw brace Block (or an already-folded
+        // InitList), not a punctuator. Accept it only in declaration
+        // scopes and only for the named form: an anonymous `[2] {…}`
+        // has no declarator to init, and expression contexts
+        // (`arr[i] {…}` cannot occur — a subscript is never followed
+        // by a brace in a valid expression statement, and the
+        // decl-scope gate keeps `if (a[i]) {…}` heads out because
+        // there the BracketGroup's parent is the ParenGroup head.
+        if (!term_ok && term
+            && (term->kind == NodeKind::Block
+                || term->kind == NodeKind::InitList)
+            && (p.kind == NodeKind::Root
+                || p.kind == NodeKind::NamespaceBody
+                || p.kind == NodeKind::ClassBody
+                || p.kind == NodeKind::Block)
+            && !anon) {
+            term_ok = true;
+        }
         if (!term_ok) return {};
 
         // Validate each BracketGroup's contents: empty (incomplete) or
