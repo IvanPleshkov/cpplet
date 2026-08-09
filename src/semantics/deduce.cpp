@@ -1106,13 +1106,25 @@ NodePtr infer_type(const Node& expr,
             // `auto` element-type deduction off raw arrays.
             if (expr.kind == NodeKind::SubscriptExpr
                 && expr.children.size() == 2) {
-                NodePtr base = infer_type(*expr.children[0], st, scope);
-                if (!base) return nullptr;
-                if (base->kind == NodeKind::ArrayType
-                    && !base->children.empty()) {
-                    return deep_copy(*base->children[0]);
+                NodePtr base_owner = infer_type(*expr.children[0], st, scope);
+                if (!base_owner) return nullptr;
+                // Peel ReferenceType / QualifiedType wrappers before
+                // asking for the element type — a reference bound to
+                // an array (`auto& r = arr; r[0]`, which is exactly
+                // what the range-for desugaring produces) infers as
+                // `Reference(ArrayType …)`, and without the peel the
+                // subscript reported "no type" and the surrounding
+                // `auto` slot stayed unresolved.
+                const Node* base = base_owner.get();
+                while (base
+                       && (base->kind == NodeKind::ReferenceType
+                           || base->kind == NodeKind::QualifiedType)) {
+                    if (base->children.empty()) break;
+                    base = base->children[0].get();
                 }
-                if (base->kind == NodeKind::PointerType
+                if (!base) return nullptr;
+                if ((base->kind == NodeKind::ArrayType
+                     || base->kind == NodeKind::PointerType)
                     && !base->children.empty()) {
                     return deep_copy(*base->children[0]);
                 }

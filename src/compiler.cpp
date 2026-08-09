@@ -716,6 +716,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("expand_template_for", semantics::expand_template_for(*root));
     STEP("synth_coroutine_frames", synth_coroutine_frames(st, *root));
     STEP("build_scopes", build_scopes(st, *root));
+    STEP("rewrite_array_range_fors", rewrite_array_range_fors(st, *root));
     STEP("bind_capture_types", bind_capture_types(st, *root));
     STEP("expand_structured_binding_packs", expand_structured_binding_packs(st, *root));
     STEP("desugar_tuple_like_bindings", desugar_tuple_like_bindings(st, *root));

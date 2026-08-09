@@ -1,8 +1,13 @@
 #include "semantics/desugar_range_for.h"
 
 #include "parser/ast.h"
+#include "semantics/declaration.h"
+#include "semantics/deduce.h"
+#include "semantics/lookup.h"
+#include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
+#include <cstdint>
 #include <string>
 
 namespace {
@@ -202,9 +207,182 @@ void walk(SymbolTable& st, Node& n) {
     }
 }
 
+// ---------------------------------------------------------------
+// Array half of the desugaring — runs after `build_scopes`.
+// ---------------------------------------------------------------
+
+bool has_prefix(std::string_view s, std::string_view p) {
+    return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
+}
+
+// Declared name of a VarDecl (children = Type, NameRef, [init]).
+std::string_view var_decl_name(const Node& vd) {
+    if (vd.kind != NodeKind::VarDecl || vd.children.size() < 2) return {};
+    const Node* n = vd.children[1].get();
+    return (n && n->kind == NodeKind::NameRef) ? n->text : std::string_view{};
+}
+
+// The `NameRef __range_K` inside a synthesised `__range_K.<member>()`
+// initialiser, or null when `vd` isn't that shape. Used both as the
+// recogniser and as the donor of an already-bound `resolved_decl`.
+const Node* member_call_receiver(const Node& vd, std::string_view member) {
+    if (vd.kind != NodeKind::VarDecl || vd.children.size() < 3) return nullptr;
+    const Node* init = vd.children[2].get();
+    if (!init || init->kind != NodeKind::CallExpr || init->children.empty()) {
+        return nullptr;
+    }
+    const Node* callee = init->children[0].get();
+    if (!callee || callee->kind != NodeKind::MemberAccess
+        || callee->children.size() < 2) {
+        return nullptr;
+    }
+    const Node* recv = callee->children[0].get();
+    const Node* name = callee->children[1].get();
+    if (!recv || !name || recv->kind != NodeKind::NameRef
+        || name->kind != NodeKind::NameRef) {
+        return nullptr;
+    }
+    if (name->text != member) return nullptr;
+    return recv;
+}
+
+NodePtr make_int_lit(std::int64_t v, const Node& src) {
+    auto n = make_node(NodeKind::IntegerLit, src);
+    n->int_value = v;
+    return n;
+}
+
+// Peel reference / cv wrappers and report the ArrayType underneath.
+Node* as_array_type(Node& t) {
+    Node* p = &t;
+    while (p && (p->kind == NodeKind::ReferenceType
+                 || p->kind == NodeKind::QualifiedType)) {
+        if (p->children.empty()) return nullptr;
+        p = p->children[0].get();
+    }
+    return (p && p->kind == NodeKind::ArrayType && !p->children.empty())
+               ? p : nullptr;
+}
+
+// The declaration `range_expr` names, or null. Re-looked-up rather
+// than read off `range_expr.resolved_decl` — this pass runs right
+// after `build_scopes` and NameRef pins are only planted later by
+// the resolver.
+Node* named_decl(const Node& range_expr, const SymbolTable& st,
+                 const Scope* scope) {
+    if (range_expr.kind != NodeKind::NameRef || !scope) return nullptr;
+    LookupRequest req;
+    req.path.push_back(range_expr.text);
+    req.from_scope = const_cast<Scope*>(scope);
+    LookupResult res = lookup(st, req);
+    if (res.candidates.size() != 1 || !res.candidates[0]->ast_node) {
+        return nullptr;
+    }
+    return const_cast<Node*>(res.candidates[0]->ast_node);
+}
+
+// Element count of the array `range_expr` denotes, or -1 when it
+// can't be established as a constant here.
+//
+// The bound normally sits in the ArrayType's second child. The
+// `int a[] = {…}` spelling never gets one — the parser omits it and
+// nothing writes it back, so only the IR lowerer recovers it, from
+// the initialiser. That is too late here: `auto& __range_K` would
+// then be a reference to an unbounded array, which has no IR type
+// at all. So complete the declaration's own ArrayType from the
+// braced initialiser ([dcl.array]/7 — the bound IS the element
+// count) and use that.
+std::int64_t array_extent(Node& array_ty, const Node& range_expr,
+                          const SymbolTable& st, const Scope* scope) {
+    if (array_ty.children.size() >= 2 && array_ty.children[1]
+        && array_ty.children[1]->kind == NodeKind::IntegerLit) {
+        return array_ty.children[1]->int_value;
+    }
+    if (array_ty.children.size() != 1) return -1;
+    Node* decl = named_decl(range_expr, st, scope);
+    if (!decl || decl->kind != NodeKind::VarDecl || decl->children.size() < 3) {
+        return -1;
+    }
+    if (!decl->children[2] || decl->children[2]->kind != NodeKind::InitList) {
+        return -1;
+    }
+    Node* decl_array = decl->children[0] ? as_array_type(*decl->children[0])
+                                          : nullptr;
+    if (!decl_array || decl_array->children.size() != 1) return -1;
+    auto n = static_cast<std::int64_t>(decl->children[2]->children.size());
+    decl_array->children.push_back(make_int_lit(n, *decl_array));
+    return n;
+}
+
+// `&<range_name>[0]`, carrying `donor`'s binding on the receiver so
+// the fresh NameRef is resolved like the one it replaces (this pass
+// runs after `build_scopes`, which won't revisit it).
+NodePtr make_first_elem_addr(const Node& donor, const Node& src) {
+    auto recv = make_name_ref(donor.text, src);
+    recv->resolved_decl = donor.resolved_decl;
+    auto sub = make_node(NodeKind::SubscriptExpr, src);
+    sub->children.push_back(std::move(recv));
+    sub->children.push_back(make_int_lit(0, src));
+    auto addr = make_node(NodeKind::UnaryOp, src);
+    addr->punct_id = PunctuatorId::Amp;
+    addr->children.push_back(std::move(sub));
+    return addr;
+}
+
+// Rewrite the `__it_K` / `__end_K` initialisers of one desugared
+// range-for triple when its range is a bounded array. Returns true
+// when the rewrite fired.
+bool rewrite_triple(SymbolTable& st, const Scope* scope, Node& range_vd,
+                    Node& it_vd, Node& end_vd) {
+    if (range_vd.children.size() < 3 || !range_vd.children[2]) return false;
+    const Node* it_recv = member_call_receiver(it_vd, "begin");
+    const Node* end_recv = member_call_receiver(end_vd, "end");
+    if (!it_recv || !end_recv) return false;
+
+    const Node& range_expr = *range_vd.children[2];
+    NodePtr inferred = infer_type(range_expr, st, scope);
+    if (!inferred) return false;
+    Node* array_ty = as_array_type(*inferred);
+    if (!array_ty) return false;
+    std::int64_t n = array_extent(*array_ty, range_expr, st, scope);
+    if (n < 0) return false;
+
+    // auto __it_K = &__range_K[0];
+    it_vd.children[2] = make_first_elem_addr(*it_recv, it_vd);
+    // auto __end_K = &__range_K[0] + N;
+    auto plus = make_node(NodeKind::BinaryOp, end_vd);
+    plus->punct_id = PunctuatorId::Plus;
+    plus->children.push_back(make_first_elem_addr(*end_recv, end_vd));
+    plus->children.push_back(make_int_lit(n, end_vd));
+    end_vd.children[2] = std::move(plus);
+    return true;
+}
+
+void array_walk(SymbolTable& st, Node& n, const Scope* scope) {
+    const Scope* inner = scope;
+    if (const Scope* s = st.scope_for(&n)) inner = s;
+    for (std::size_t i = 0; i + 2 < n.children.size(); ++i) {
+        Node* range_vd = n.children[i].get();
+        Node* it_vd = n.children[i + 1].get();
+        Node* end_vd = n.children[i + 2].get();
+        if (!range_vd || !it_vd || !end_vd) continue;
+        if (!has_prefix(var_decl_name(*range_vd), "__range_")) continue;
+        if (!has_prefix(var_decl_name(*it_vd), "__it_")) continue;
+        if (!has_prefix(var_decl_name(*end_vd), "__end_")) continue;
+        rewrite_triple(st, inner, *range_vd, *it_vd, *end_vd);
+    }
+    for (auto& c : n.children) {
+        if (c) array_walk(st, *c, inner);
+    }
+}
+
 }  // namespace
 
 void desugar_range_for_loops(SymbolTable& st, Node& root) {
     range_for_counter = 0;
     walk(st, root);
+}
+
+void rewrite_array_range_fors(SymbolTable& st, Node& root) {
+    array_walk(st, root, nullptr);
 }
