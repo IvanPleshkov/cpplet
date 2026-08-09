@@ -1,0 +1,30 @@
+// #543: `struct Menu : std::vector<int>` calling inherited members
+// WITHOUT `this->`. This is the corpus shape the issue names; it hit
+// three separate gaps at once — unqualified lookup stopping at the
+// primary template's TemplateParams scope, the IR failing to map the
+// primary's pinned FuncDef onto the instantiated method, and the
+// implicit `this` never being narrowed to the base subobject (it was
+// not passed at all, so the callee saw a null receiver).
+#include <vector>
+
+struct Menu : std::vector<int> {
+    // 1: mutating inherited member, unqualified.
+    void add(int v) { push_back(v); }
+    // 2: inherited member from a CONST member, unqualified.
+    int count() const { return static_cast<int>(size()); }
+    // 3: two inherited members in one expression.
+    int total() const { return empty() ? 0 : static_cast<int>(size()); }
+};
+
+int main() {
+    Menu m;
+    if (m.count() != 0) return 1;   // 1
+    if (m.total() != 0) return 2;   // 2
+    m.add(4);
+    m.add(5);
+    if (m.count() != 2) return 3;   // 3
+    if (m.total() != 2) return 4;   // 4
+    if (m[0] != 4) return 5;        // 5
+    if (m[1] != 5) return 6;        // 6
+    return 0;
+}

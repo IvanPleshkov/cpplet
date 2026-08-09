@@ -1,0 +1,125 @@
+// #543: an UNQUALIFIED call to an inherited member from a derived
+// member body must bind the implicit `this` — it means exactly
+// `this->m()`.
+//
+// lower_call_expr's implicit-`this` branch gated on
+// `target->owning_class == current_class_`. For an inherited member
+// the owning class is a BASE, so the gate missed and the call went
+// out as a bare `Call(method, args)` with no receiver — the interp
+// left `this` null and the callee died with "null pointer deref" the
+// moment it touched a field. Spelling `this->push(x)` worked, which
+// is what made this look like an overload-ranking problem in #541.
+//
+// The receiver also needs the nested-subobject narrowing the
+// explicit-receiver path does: an inherited method expects `this` to
+// point at ITS owning class's subobject, except when the enclosing
+// class is polymorphic (there the most-derived pointer must survive
+// so virtual dispatch still sees the override — case 2 below).
+
+struct B {
+    int n = 0;
+    void push(const int& v) { n += 1; }
+    int get() const { return n; }
+};
+struct D : B {
+    void add(int x) { push(x); }        // no `this->`
+};
+
+// 1: two inheritance hops, and a base method reached through an
+//    intermediate that declares nothing.
+struct A2 { int a = 0; void bump() { a += 1; } };
+struct M2 : A2 { };
+struct C2 : M2 { void go() { bump(); } };
+
+// 2: virtual dispatch survives. `call_f` is inherited by W, so the
+//    receiver must stay the most-derived pointer or `f()` would
+//    reach V::f instead of the override.
+struct V {
+    int v = 0;
+    virtual void f() { v = 1; }
+    void call_f() { f(); }
+};
+struct W : V {
+    void f() override { v = 2; }
+    void go() { call_f(); }
+};
+
+// 3: an inherited STATIC member still takes no receiver — prepending
+//    one would shift every source param by a slot (#219 / CB-230).
+struct S { static int add(int x, int y) { return x + y; } };
+struct TS : S { int go() { return add(2, 3); } };
+
+// 4: multiple inheritance — the second base's subobject is not at
+//    offset 0, so a wrong receiver writes over the first base.
+struct L { int l = 0; void hitl() { l = 7; } };
+struct R { int r = 0; void hitr() { r = 9; } };
+struct LR : L, R { void go() { hitl(); hitr(); } };
+
+// 5: a const enclosing method calling an inherited const method.
+struct CD : B { int go() const { return get(); } };
+
+// 6: the base is a class-template INSTANCE — the shape every
+//    derived-from-std-container snippet takes. Three separate gaps
+//    line up here: unqualified lookup has to descend past the
+//    primary's TemplateParams wrapper scope to see the member
+//    (lookup.cpp), the IR has to map the primary's pinned FuncDef
+//    onto the instantiated method (bind_callsites.cpp), and the
+//    receiver has to reach the base subobject (above).
+template <class T>
+struct TBase {
+    int sum = 0;
+    void feed(T v) { sum += 1; }
+};
+struct TD : TBase<int> {
+    void go() { feed(3); feed(4); }
+};
+
+// 7: …and the same with an OVERLOAD SET in the template base, which
+//    is what `push_back(const T&)` / `push_back(T&&)` looks like.
+//    find_method ties on the pair, so the recovery re-pick #541 added
+//    for the explicit-receiver path has to run here too.
+template <class T>
+struct OBase {
+    int hits = 0;
+    void take(const T& v) { hits += 1; }
+    void take(T&& v) { hits += 10; }
+};
+struct OD : OBase<int> {
+    void go() { int x = 1; take(x); take(2); }
+};
+
+int main() {
+    D d;
+    d.add(1);
+    if (d.n != 1) return 1;
+
+    C2 c;
+    c.go();
+    if (c.a != 1) return 2;
+
+    W w;
+    w.go();
+    if (w.v != 2) return 3;
+
+    TS ts;
+    if (ts.go() != 5) return 4;
+
+    LR lr;
+    lr.go();
+    if (lr.l != 7) return 5;
+    if (lr.r != 9) return 6;
+
+    CD cd;
+    cd.n = 5;
+    if (cd.go() != 5) return 7;
+
+    TD td;
+    td.go();
+    if (td.sum != 2) return 8;
+
+    OD od;
+    od.go();
+    if (od.hits != 11) return 9;
+
+    return 0;
+}

@@ -403,8 +403,44 @@ void collect_from_bases(const Declaration* cls,
         // inherited overload set exactly like a diamond conflict (#386).
         const bool prior_path_hit = !out.empty();
         if (Scope* base_scope = base->introduced_scope) {
+            // A class-template base (`struct TD : TBase<int>`) is
+            // recorded as the PRIMARY template's Declaration
+            // (scope_builder's CB-211 base lambda), whose
+            // `introduced_scope` is the TemplateParams wrapper — the
+            // members live one level down, in its Class child. Without
+            // this descent an unqualified use of an inherited member
+            // resolves to nothing and the call lowers to a Placeholder
+            // ("call target unresolved"), which is what blocked every
+            // `struct M : std::vector<int>` snippet that calls a base
+            // member without `this->` (#543).
+            //
+            // FUNCTIONS ONLY. What the primary's scope holds is the
+            // UNSUBSTITUTED member; for a method that is harmless
+            // because the IR re-pins the call onto the instantiated
+            // method through the derived class's flattened method
+            // list. A data member has no such remap: pinning
+            // `S::value` to `IC<T, v>::value` hands the lowerer a
+            // dependent initialiser that Placeholders, and it also
+            // shadows the CB-222 instance-side fallback in
+            // `lower_qualified_name`, which fires only on an
+            // unresolved name (regression test
+            // tree_interp/static_member_from_template_base).
+            bool primary_scope = false;
+            if (base_scope->kind == ScopeKind::TemplateParams) {
+                for (Scope* c : base_scope->children) {
+                    if (c && c->kind == ScopeKind::Class) {
+                        base_scope = c;
+                        primary_scope = true;
+                        break;
+                    }
+                }
+            }
             if (const auto* hit = base_scope->find_direct(name)) {
                 for (Declaration* d : *hit) {
+                    if (primary_scope
+                        && (!d || d->kind != DeclKind::Function)) {
+                        continue;
+                    }
                     bool dup = false;
                     for (Declaration* e : out) {
                         if (e == d) { dup = true; break; }

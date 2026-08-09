@@ -1066,6 +1066,59 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             }
         }
     }
+    // #543 — a member inherited from a CLASS-TEMPLATE base, called
+    // unqualified from a derived member body (`struct M :
+    // std::vector<int> { void go() { push_back(1); } }`). Unqualified
+    // lookup pins the PRIMARY template's FuncDef — that is where the
+    // member is declared — while `fn_ast_to_ir_` is keyed on the
+    // INSTANTIATED member's AST, so every map above misses and the
+    // call lowered to a "call target unresolved" Placeholder. The
+    // enclosing class's flattened method list already carries the
+    // instantiated member; re-pick there by name. Gated on the pin
+    // naming a Function — or nothing at all, which is what an
+    // overload set in a template base leaves behind — so a
+    // function-pointer variable or a callable-object receiver
+    // (both bound to a `DeclKind::Variable`, #444) never reaches
+    // this path.
+    if (!target && current_class_ && name_node
+        && name_node->kind == NodeKind::NameRef
+        && callee.kind != NodeKind::TemplateId
+        && (!resolved || resolved->kind == DeclKind::Function)) {
+        int call_arg_count = -1;
+        if (n.children.size() >= 2 && n.children[1]
+            && n.children[1]->kind == NodeKind::ArgList) {
+            call_arg_count = static_cast<int>(
+                n.children[1]->children.size());
+        }
+        bool ambig = false;
+        Function* m = find_method(current_class_, name_node->text, ambig,
+                                  /*receiver_is_const=*/false,
+                                  call_arg_count);
+        if (m && !ambig) {
+            target = m;
+        } else if (ambig && n.children.size() >= 2 && n.children[1]
+                   && n.children[1]->kind == NodeKind::ArgList) {
+            // A base-declared overload set ties in find_method exactly
+            // as it does for an explicit receiver — run the same
+            // ambiguity-recovery re-pick `lower_member_call` uses
+            // (#541) rather than giving up. `push_back(const T&)` /
+            // `push_back(T&&)` is the shape that makes this the norm,
+            // not the exception, for a std-container base.
+            const Node& args_ast = *n.children[1];
+            std::vector<Function*> hits =
+                callable_select::repick_candidates(current_class_,
+                                                   name_node->text);
+            std::vector<TypePtr> arg_types;
+            arg_types.reserve(args_ast.children.size());
+            for (const auto& a : args_ast.children) {
+                if (!a) { arg_types.push_back(nullptr); continue; }
+                IrNodePtr lowered = lower_expr(*a);
+                arg_types.push_back(lowered ? lowered->type : nullptr);
+            }
+            target = callable_select::repick_method_by_score(
+                hits, args_ast, arg_types);
+        }
+    }
     return prefer_definition_over_declaration(target);
 }
 

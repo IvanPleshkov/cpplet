@@ -1653,9 +1653,31 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // param synthesis for statics, so prepending a receiver
             // here shifts every source param by one slot (#219 /
             // CB-230).
+            //
+            // #543 — the contract is the same for an INHERITED
+            // member: `push(x)` inside `D::add`, where `push` is
+            // `B::push`, means `this->push(x)`. `owning_class` is
+            // then a BASE of the enclosing class, so an equality
+            // test misses it and the call went out receiver-less —
+            // a null deref the moment the callee touched a field.
+            // Accept any unambiguous base and narrow the receiver
+            // to that base's subobject below, exactly as the
+            // explicit-receiver path does.
+            const bool implicit_owner_ok =
+                target->owning_class
+                && current_class_
+                && (target->owning_class == current_class_
+                    || [&] {
+                          std::vector<std::size_t> probe;
+                          bool ambig = false;
+                          return path_to_subobject(current_class_,
+                                                   target->owning_class,
+                                                   probe, ambig)
+                                 && !ambig && !probe.empty();
+                      }());
             if (this_var_ && current_class_
                 && !target->is_static
-                && target->owning_class == current_class_) {
+                && implicit_owner_ok) {
                 // Re-pick when the resolved target has a const
                 // sibling and our enclosing method is const —
                 // the implicit `this` is `const T*` in that
@@ -1676,9 +1698,50 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         }
                     }
                 }
-                auto var_ref = make_node(IrKind::VarRef, n);
-                var_ref->var_ref = this_var_;
-                var_ref->type = this_var_->type;
+                // An inherited target expects `this` to point at
+                // ITS owning class's subobject inside the enclosing
+                // object — except when the enclosing class is
+                // polymorphic, where narrowing to the base erases
+                // the derived identity virtual dispatch runs on.
+                // Same rule, same test, as the explicit-receiver
+                // path in `lower_member_call` (#543).
+                IrNodePtr recv;
+                if (target->owning_class != current_class_) {
+                    const bool keep_most_derived = [&] {
+                        if (!current_class_->vtable.empty()) return true;
+                        for (Function* m : current_class_->methods) {
+                            if (m && m->is_virtual) return true;
+                        }
+                        return false;
+                    }();
+                    std::vector<std::size_t> base_path;
+                    bool base_ambig = false;
+                    if (!keep_most_derived
+                        && path_to_subobject(current_class_,
+                                             target->owning_class,
+                                             base_path, base_ambig)
+                        && !base_ambig && !base_path.empty()) {
+                        IrNodePtr sub =
+                            synthesize_this_field_access(n, base_path);
+                        if (sub && sub->type
+                            && sub->type->kind == TypeKind::Struct
+                            && sub->type->class_def
+                                   == target->owning_class) {
+                            auto addr = make_node(IrKind::UnaryOp, n);
+                            addr->un_op = UnOp::AddrOf;
+                            addr->type =
+                                module_->types.pointer_to(sub->type);
+                            addr->children.push_back(std::move(sub));
+                            recv = std::move(addr);
+                        }
+                    }
+                }
+                if (!recv) {
+                    auto var_ref = make_node(IrKind::VarRef, n);
+                    var_ref->var_ref = this_var_;
+                    var_ref->type = this_var_->type;
+                    recv = to_rvalue(std::move(var_ref));
+                }
                 // A virtual target still dispatches on the dynamic
                 // type of `*this` — `m()` is `this->m()`, and an
                 // override in a derived class must win. Emit the
@@ -1707,7 +1770,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                             static_cast<std::uint32_t>(slot);
                     }
                 }
-                out->children.push_back(to_rvalue(std::move(var_ref)));
+                out->children.push_back(std::move(recv));
                 lower_call_args(n, *out, /*this_arg=*/nullptr);
                 return out;
             }
