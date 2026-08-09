@@ -166,6 +166,23 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                 ++type_consume;
             }
             const Node* name = peek(p, k + type_consume);
+            // CB-74 shape, non-type side: when the head has a further param
+            // after this one, `N = <expr>` is folded into a BinaryOp by an
+            // earlier-priority assignment rule before this rule ever runs.
+            if (name && name->kind == NodeKind::BinaryOp
+                && name->punct_id == PunctuatorId::Assign
+                && name->children.size() == 2
+                && name->children[0]
+                && name->children[0]->kind == NodeKind::NameRef
+                && name->children[1]
+                && is_expr_kind(name->children[1]->kind)) {
+                s.name_idx = k + type_consume;
+                s.binary_assign_slot = true;
+                slots.push_back(s);
+                k += type_consume + 1;
+                expect_param = false;
+                continue;
+            }
             if (!name || name->kind != NodeKind::NameRef) return std::nullopt;
             s.name_idx = k + type_consume;
             std::size_t consume = type_consume + 1;
@@ -237,6 +254,15 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                                   *p.children[s.name_idx]);
                 ntp->is_pack = s.is_pack;
                 ntp->children.push_back(std::move(p.children[s.type_or_inner_idx]));
+                if (s.binary_assign_slot) {
+                    NodePtr bop = std::move(p.children[s.name_idx]);
+                    if (bop && bop->children.size() == 2) {
+                        ntp->children.push_back(std::move(bop->children[0]));
+                        ntp->children.push_back(std::move(bop->children[1]));
+                    }
+                    param_list->children.push_back(std::move(ntp));
+                    break;
+                }
                 ntp->children.push_back(std::move(p.children[s.name_idx]));
                 if (s.default_idx != SIZE_MAX) {
                     ntp->children.push_back(std::move(p.children[s.default_idx]));

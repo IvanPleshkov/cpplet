@@ -1,0 +1,19 @@
+// A non-type template parameter whose default is a compound expression,
+// followed by another parameter: the `N = <expr>` folds into a BinaryOp
+// before the template-param-list rule runs, so the head must accept the
+// pre-folded assign shape (the CB-74 form on the non-type side).
+template <int N = 2 + 5, typename T = int>
+struct S { T v = N; };
+
+template <int M = sizeof(int), typename U = int>
+struct Q { U w = M; };
+
+template <int K = -1, typename V = int>
+struct R { V z = K; };
+
+int main() {
+    S<> s;    // 7
+    Q<> q;    // 4
+    R<> r;    // -1
+    return s.v + q.w - r.z;   // 7 + 4 + 1 = 12
+}
