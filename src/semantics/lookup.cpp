@@ -434,6 +434,16 @@ void collect_from_bases(const Declaration* cls,
 // namespace through two paths. `out` is appended in declaration order
 // and deduplicated by Declaration identity, matching the shape
 // `walk_chain` builds for the unqualified case.
+//
+// The recursion is per-directive gated (#513): [namespace.qual] defines
+// S(X, m) as X's OWN declaration set whenever that set is non-empty, and
+// only otherwise as the union of S(Ni, m) over the namespaces Ni that X
+// nominates. So a nominated namespace that declares the name itself
+// HIDES whatever its own using-directives would have contributed —
+// descending unconditionally leaks the hidden declarations back into the
+// candidate set, where overload ranking can prefer one of them. Sibling
+// directives are still independent: `using namespace A; using namespace B;`
+// unions S(A) and S(B), and B's subtree is searched even when A hit.
 void collect_from_using_directives(const Scope* ns,
                                    std::string_view name,
                                    std::vector<Declaration*>& out,
@@ -442,7 +452,8 @@ void collect_from_using_directives(const Scope* ns,
     for (const Scope* ud : ns->using_directives) {
         if (!ud) continue;
         if (!seen.insert(ud).second) continue;
-        if (const auto* hit = ud->find_direct(name)) {
+        const auto* hit = ud->find_direct(name);
+        if (hit && !hit->empty()) {
             for (Declaration* d : *hit) {
                 bool dup = false;
                 for (Declaration* e : out) {
@@ -450,6 +461,7 @@ void collect_from_using_directives(const Scope* ns,
                 }
                 if (!dup) out.push_back(d);
             }
+            continue;  // ud's own declarations hide its nominees
         }
         collect_from_using_directives(ud, name, out, seen);
     }

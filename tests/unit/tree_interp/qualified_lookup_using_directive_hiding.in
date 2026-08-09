@@ -1,0 +1,49 @@
+// [namespace.qual] — the using-directive recursion is per-directive
+// gated (#513). S(X, m) is X's OWN declaration set whenever that set is
+// non-empty, and only otherwise the union of S(Ni, m) over the
+// namespaces Ni that X nominates. A nominated namespace that declares
+// the name itself therefore HIDES what its own using-directives would
+// have contributed; before the fix those hidden declarations leaked
+// back into the candidate set and overload ranking preferred one of
+// them (`top::f(5)` returned base's 100 instead of mid's 2).
+
+namespace base_ns { int f(int) { return 100; } }
+namespace mid_ns  { using namespace base_ns; long f(long) { return 2; } }
+namespace top_ns  { using namespace mid_ns; }
+
+// Hiding still applies when the hiding level is reached through a
+// longer chain of directives: deep -> c -> b, and b hides a.
+namespace a_ns { int g() { return 100; } }
+namespace b_ns { using namespace a_ns; int g() { return 3; } }
+namespace c_ns { using namespace b_ns; }
+namespace deep_ns { using namespace c_ns; }
+
+// Gating is PER DIRECTIVE, not global: `sib_ns` nominates both
+// `hit_ns` (which declares `nine` directly) and `pass_ns` (which
+// declares nothing and only nominates `far_ns`). A direct hit through
+// the first directive must not stop the second directive's subtree
+// from being searched.
+namespace hit_ns  { int nine() { return 9; } }
+namespace far_ns  { int seven() { return 7; } }
+namespace pass_ns { using namespace far_ns; }
+namespace sib_ns  { using namespace hit_ns; using namespace pass_ns; }
+
+// Pass-through with no hiding anywhere in the chain still reaches the
+// bottom (the #388 behaviour this must not regress).
+namespace bottom_ns { int five() { return 5; } }
+namespace relay_ns  { using namespace bottom_ns; }
+namespace entry_ns  { using namespace relay_ns; }
+
+int main() {
+    // 1: the issue repro — mid_ns::f(long) hides base_ns::f(int).
+    if ((int)top_ns::f(5) != 2) return 1;
+    // 2: hiding survives a two-directive chain above the hiding level.
+    if (deep_ns::g() != 3) return 2;
+    // 3: the directly-hit sibling directive resolves.
+    if (sib_ns::nine() != 9) return 3;
+    // 4: the sibling that only forwards is still searched.
+    if (sib_ns::seven() != 7) return 4;
+    // 5: an unhidden chain still passes through to the bottom.
+    if (entry_ns::five() != 5) return 5;
+    return 0;
+}
