@@ -63,6 +63,23 @@ public:
             if (!global_scope_qualifier) return {};
         }
 
+        // Left-context guard #2: a PARENTHESISED pattern whose left
+        // neighbour is an expression is the ARGUMENT LIST of a call,
+        // not a pattern — `f(g(ts)...)`, `f(obj.m(ts)...)`. `paren-expr`
+        // lifts a single-argument `( ts )` into a ParenExpr long before
+        // `func-call` (registered much later) can close `g(ts)`, so
+        // without this guard the rule claims the argument list and
+        // strands the callee: `[NameRef g, PackExpansion(ParenExpr ts)]`
+        // — silently one element too many in an init-list, Placeholder
+        // in an argument slot. Stand down so `func-call` folds first;
+        // the rule then re-fires on the resulting CallExpr pattern.
+        // Only single-argument calls need this: `g()...` / `g(a, b)...`
+        // leave a ParenGroup, which is not an Expr pattern at all.
+        if (pattern->kind == NodeKind::ParenExpr) {
+            const Node* head = peek(p, i, -1);
+            if (head && is_expr_kind(head->kind)) return {};
+        }
+
         const Node* next = peek(p, i, 2);
         if (next) {
             if (next->kind != NodeKind::TokenPunct) return {};

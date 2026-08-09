@@ -1,0 +1,106 @@
+// #506 — a pack expansion whose pattern is a SINGLE-ARGUMENT call
+// (`g(ts)...`) lost the callee.
+//
+// `paren-expr` lifts `( ts )` into a ParenExpr long before `func-call`
+// (registered ~90 rules later) can close `g(ts)`, so `pack-expansion`
+// — which only needs `[Expr, ...]` — claimed the argument list and
+// left the callee stranded beside it:
+//
+//   (InitList (NameRef g) (PackExpansion (ParenExpr (NameRef ts))))
+//
+// In an init-list that silently yields N+1 elements (`{&g, t0, t1}`,
+// element 0 lowering to a FuncAddr); in an argument slot it
+// Placeholders. Neither form diagnosed anything — the classic
+// `f(forward<Ts>(args)...)` shape computed wrong values in silence.
+//
+// Only the one-argument form was affected: `g()...` / `g(a, b)...`
+// leave a ParenGroup, which is not an Expr pattern at all, so
+// `func-call` always won there. The controls below pin that the fix
+// (a left-context guard) did not disturb the shapes that worked.
+
+long g(long x) { return x * 10; }
+long g2(long x, long y) { return x * 10 + y; }
+long add2(long a, long b) { return a + b; }
+long add3(long a, long b, long c) { return a + b + c; }
+
+template <typename T> long id(T x) { return (long)x + 100; }
+
+struct scaler {
+    long k;
+    long apply(long x) const { return x * k; }
+};
+
+// The broken shape #1: a call pattern in an init-list.
+template <typename... Ts>
+long sum_via_array(Ts... ts) {
+    long xs[] = { g(ts)... };
+    long n = sizeof...(ts);
+    long s = 0;
+    for (long i = 0; i < n; ++i) s = s + xs[i];
+    return s;
+}
+
+// The broken shape #2: a call pattern in an argument slot.
+template <typename... Ts>
+long sum_via_args(Ts... ts) {
+    return add3(g(ts)...);
+}
+
+// The broken shape #3: the callee is a member access, not a bare name.
+template <typename... Ts>
+long sum_via_member(const scaler& s, Ts... ts) {
+    return add2(s.apply(ts)...);
+}
+
+// Control: a bare parenthesised pattern is NOT a call — the guard must
+// not stand down here (nothing to its left but `{`).
+template <typename... Ts>
+long sum_paren_pattern(Ts... ts) {
+    long xs[] = { (ts)... };
+    long n = sizeof...(ts);
+    long s = 0;
+    for (long i = 0; i < n; ++i) s = s + xs[i];
+    return s;
+}
+
+// Control: a two-argument call pattern folds through ParenGroup.
+template <typename... Ts>
+long sum_multi_arg(Ts... ts) {
+    return add2(g2(ts, 1)...);
+}
+
+// Control: a template-id callee (the `forward<T>(t)` silhouette).
+template <typename... Ts>
+long sum_tmpl_callee(Ts... ts) {
+    return add2(id<Ts>(ts)...);
+}
+
+int main() {
+    long acc = 0;
+
+    if (sum_via_array(1L, 2L, 3L) != 60) return 11;
+    acc += 1;
+
+    // One element: the stranded-callee bug produced 2 elements here too.
+    if (sum_via_array(7L) != 70) return 12;
+    acc += 1;
+
+    if (sum_via_args(1L, 2L, 3L) != 60) return 13;
+    acc += 1;
+
+    scaler sc;
+    sc.k = 3;
+    if (sum_via_member(sc, 2L, 5L) != 21) return 14;
+    acc += 1;
+
+    if (sum_paren_pattern(3L, 4L) != 7) return 15;
+    acc += 1;
+
+    if (sum_multi_arg(1L, 2L) != 32) return 16;
+    acc += 1;
+
+    if (sum_tmpl_callee(1L, 2L) != 203) return 17;
+    acc += 1;
+
+    return (int)acc;
+}
