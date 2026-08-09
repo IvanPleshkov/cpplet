@@ -330,11 +330,115 @@ const Node* type_slot_of_enumerator(Declaration& d) {
     return d.synthesized_type.get();
 }
 
+// The declared return type of the function `decl` names, re-qualified
+// for use OUTSIDE the namespace the function was written in. Shared by
+// `infer_type`'s call/operator inference and its literal-operator
+// inference (a `ud_suffix` literal is a call to its literal operator,
+// [lex.ext]/2). `fn` must be `decl`'s FuncDef/FuncDecl AST node.
+NodePtr resolved_return_type(const Declaration& decl, const Node& fn) {
+    NodePtr ret = deep_copy(*fn.children[0]);
+    // CB-160 — narrow qualification: only when the return type is a
+    // QualifiedName whose FIRST segment names one of the function's
+    // enclosing namespaces, prepend that namespace's parents. Catches
+    // `chrono::year` written inside `namespace std::chrono { }` and
+    // rewrites it to `std::chrono::year` for use sites outside that
+    // namespace, without touching anything else.
+    if (ret && ret->kind == NodeKind::QualifiedName
+        && !ret->children.empty()
+        && ret->children[0]
+        && ret->children[0]->kind == NodeKind::NameRef) {
+        std::string_view first_seg = ret->children[0]->text;
+        // The match is against the innermost enclosing namespace
+        // NAMED `first_seg`, not strictly the innermost namespace:
+        // std/chrono's literal operators sit in
+        // `std::chrono::literals::chrono_literals` yet still spell
+        // their return types `chrono::day`, so stopping at the first
+        // NamespaceDecl ancestor left them unqualifiable outside
+        // `std::chrono` (#498). For the original CB-160 shape — the
+        // return type written directly in the namespace it names —
+        // the innermost ancestor IS the match and nothing changes.
+        const Scope* s = decl.owning_scope;
+        const Scope* inner_ns_scope = nullptr;
+        while (s) {
+            if (s->ast_node
+                && s->ast_node->kind == NodeKind::NamespaceDecl
+                && !s->ast_node->children.empty()
+                && s->ast_node->children[0]
+                && s->ast_node->children[0]->kind == NodeKind::NameRef
+                && s->ast_node->children[0]->text == first_seg) {
+                inner_ns_scope = s;
+                break;
+            }
+            s = s->parent;
+        }
+        if (inner_ns_scope) {
+            std::vector<std::string_view> outers;
+            const Scope* p = inner_ns_scope->parent;
+            while (p) {
+                if (p->ast_node
+                    && p->ast_node->kind == NodeKind::NamespaceDecl
+                    && !p->ast_node->children.empty()
+                    && p->ast_node->children[0]
+                    && p->ast_node->children[0]->kind
+                           == NodeKind::NameRef) {
+                    outers.push_back(
+                        p->ast_node->children[0]->text);
+                }
+                p = p->parent;
+            }
+            if (!outers.empty()) {
+                auto qn = std::make_unique<Node>();
+                qn->kind = NodeKind::QualifiedName;
+                qn->start_loc = ret->start_loc;
+                qn->end_loc = ret->end_loc;
+                for (auto it = outers.rbegin();
+                     it != outers.rend(); ++it) {
+                    auto nr = std::make_unique<Node>();
+                    nr->kind = NodeKind::NameRef;
+                    nr->text = *it;
+                    nr->start_loc = ret->start_loc;
+                    nr->end_loc = ret->end_loc;
+                    qn->children.push_back(std::move(nr));
+                }
+                for (auto& c : ret->children) {
+                    if (c) qn->children.push_back(std::move(c));
+                }
+                ret = std::move(qn);
+            }
+        }
+    }
+    return ret;
+}
+
 }  // namespace
 
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
                     const Scope* scope) {
+    // A literal carrying a `ud_suffix` IS a call to the matching
+    // literal operator ([lex.ext]/2), so its value type is that
+    // operator's RETURN type, not the constant's own. `resolve_udl`
+    // (overload.cpp) pins the operator on the literal node. Without
+    // this, `13d` reported `int`, `resolve_operator` found no class
+    // `operator==` for `day{13} == 13d`, and the comparison silently
+    // fell back to a builtin `==` between a struct and an int (#498).
+    if (!expr.ud_suffix.empty()
+        && expr.resolved_decl
+        && expr.resolved_decl->ast_node
+        && (expr.kind == NodeKind::IntegerLit
+            || expr.kind == NodeKind::FloatLit
+            || expr.kind == NodeKind::CharLit
+            || expr.kind == NodeKind::StringLit)) {
+        const Node& fn = *expr.resolved_decl->ast_node;
+        if ((fn.kind == NodeKind::FuncDef
+             || fn.kind == NodeKind::FuncDecl)
+            && !fn.children.empty() && fn.children[0]) {
+            if (NodePtr ret =
+                    resolved_return_type(*expr.resolved_decl, fn)) {
+                return ret;
+            }
+        }
+    }
     switch (expr.kind) {
         case NodeKind::ThisExpr: {
             // `this` in a non-static member function — its type is
@@ -650,73 +754,7 @@ NodePtr infer_type(const Node& expr,
                 if ((fn.kind == NodeKind::FuncDef
                      || fn.kind == NodeKind::FuncDecl)
                     && !fn.children.empty()) {
-                    NodePtr ret = deep_copy(*fn.children[0]);
-                    // CB-160 — narrow qualification: only when the
-                    // return type is a QualifiedName whose FIRST
-                    // segment matches the function's INNERMOST
-                    // enclosing namespace name, prepend the outer
-                    // parent namespaces. Catches `chrono::year`
-                    // written inside `namespace std::chrono { }`
-                    // and rewrites it to `std::chrono::year` for
-                    // use sites outside that namespace, without
-                    // touching anything else.
-                    if (ret && ret->kind == NodeKind::QualifiedName
-                        && !ret->children.empty()
-                        && ret->children[0]
-                        && ret->children[0]->kind == NodeKind::NameRef) {
-                        std::string_view first_seg = ret->children[0]->text;
-                        const Scope* s = expr.resolved_decl->owning_scope;
-                        const Scope* inner_ns_scope = nullptr;
-                        while (s) {
-                            if (s->ast_node
-                                && s->ast_node->kind == NodeKind::NamespaceDecl) {
-                                inner_ns_scope = s;
-                                break;
-                            }
-                            s = s->parent;
-                        }
-                        if (inner_ns_scope
-                            && inner_ns_scope->ast_node
-                            && !inner_ns_scope->ast_node->children.empty()
-                            && inner_ns_scope->ast_node->children[0]
-                            && inner_ns_scope->ast_node->children[0]->kind
-                                   == NodeKind::NameRef
-                            && inner_ns_scope->ast_node->children[0]->text == first_seg) {
-                            std::vector<std::string_view> outers;
-                            const Scope* p = inner_ns_scope->parent;
-                            while (p) {
-                                if (p->ast_node
-                                    && p->ast_node->kind == NodeKind::NamespaceDecl
-                                    && !p->ast_node->children.empty()
-                                    && p->ast_node->children[0]
-                                    && p->ast_node->children[0]->kind
-                                           == NodeKind::NameRef) {
-                                    outers.push_back(
-                                        p->ast_node->children[0]->text);
-                                }
-                                p = p->parent;
-                            }
-                            if (!outers.empty()) {
-                                auto qn = std::make_unique<Node>();
-                                qn->kind = NodeKind::QualifiedName;
-                                qn->start_loc = ret->start_loc;
-                                qn->end_loc = ret->end_loc;
-                                for (auto it = outers.rbegin();
-                                     it != outers.rend(); ++it) {
-                                    auto nr = std::make_unique<Node>();
-                                    nr->kind = NodeKind::NameRef;
-                                    nr->text = *it;
-                                    nr->start_loc = ret->start_loc;
-                                    nr->end_loc = ret->end_loc;
-                                    qn->children.push_back(std::move(nr));
-                                }
-                                for (auto& c : ret->children) {
-                                    if (c) qn->children.push_back(std::move(c));
-                                }
-                                ret = std::move(qn);
-                            }
-                        }
-                    }
+                    NodePtr ret = resolved_return_type(*expr.resolved_decl, fn);
                     // When the callee is a function template, the
                     // raw return type still mentions the template's
                     // params (`T&&` for `std::move<T>`, etc.). Run

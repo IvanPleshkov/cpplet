@@ -55,7 +55,60 @@ static std::uint8_t const_int_bits(std::int64_t value, bool is_unsigned) {
              && value <= std::int64_t{2147483647}) ? 32 : 64;
 }
 
+// A literal with a `ud_suffix` is a *call* to the matching literal
+// operator ([lex.ext]/2), not the constant it is spelled with.
+// `resolve_udl` (semantics/overload.cpp) already looks the operator up
+// and pins it on the literal node; until this expansion existed the
+// lowerer emitted the bare constant and the operator never ran, so
+// `13d` reached the interpreter as a plain `13` — which is why
+// `chrono::day{13} == 13d` was false while `day{13} == day{13}` was
+// true (#498).
+//
+// Only the cooked single-parameter form is expanded. The raw form
+// (`operator""_x(const char*)`) and the two-parameter string form
+// (`operator""_s(const char*, size_t)`) need the literal's spelling /
+// length, which the lowered constant no longer carries; `resolve_udl`
+// picks by arity as well, so those normally never get pinned here, and
+// bailing keeps today's raw-constant behaviour for them.
+IrNodePtr Lowerer::try_lower_udl(const Node& n) {
+    if (n.ud_suffix.empty()) return nullptr;
+    if (udl_expanding_ == &n) return nullptr;
+    if (!n.resolved_decl || !n.resolved_decl->ast_node) return nullptr;
+    auto it = fn_ast_to_ir_.find(NodeKey{n.resolved_decl->ast_node});
+    if (it == fn_ast_to_ir_.end() || !it->second) return nullptr;
+    Function* target = it->second;
+    if (target->params.size() != 1 || !target->params[0]) return nullptr;
+
+    const Node* prev = udl_expanding_;
+    udl_expanding_ = &n;
+    IrNodePtr arg = lower_expr(n);
+    udl_expanding_ = prev;
+    if (!arg || arg->kind == IrKind::Placeholder) return nullptr;
+
+    // The literal operator's parameter is the widest type of its
+    // category (`unsigned long long` / `long double`), while the
+    // constant we just lowered carries the literal's own type — wrap
+    // so the callee's slot holds a payload of the declared width.
+    TypePtr pt = target->params[0]->type;
+    const auto is_arith = [](TypePtr t) {
+        return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Float);
+    };
+    if (pt != arg->type && is_arith(pt) && is_arith(arg->type)) {
+        auto cv = make_node(IrKind::Convert, n);
+        cv->type = pt;
+        cv->children.push_back(std::move(arg));
+        arg = std::move(cv);
+    }
+
+    auto call = make_node(IrKind::Call, n);
+    call->callee = target;
+    call->type = target->return_type;
+    call->children.push_back(std::move(arg));
+    return call;
+}
+
 IrNodePtr Lowerer::lower_expr(const Node& n) {
+    if (IrNodePtr udl = try_lower_udl(n)) return udl;
     switch (n.kind) {
         case NodeKind::IntegerLit: {
             auto out = make_node(IrKind::IntConst, n);

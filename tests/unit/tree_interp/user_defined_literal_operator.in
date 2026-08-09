@@ -1,0 +1,57 @@
+// #498 — a literal with a ud-suffix IS a call to the matching literal
+// operator ([lex.ext]/2). `resolve_udl` pinned the operator on the
+// literal node, but the IR lowerer emitted the bare constant and the
+// operator never ran: `13_k` reached the interpreter as a plain `13`.
+// A literal operator whose return type is a QUALIFIED name was worse
+// still — `collect_one_function` mistook it for a conversion operator,
+// failed to spell a name from the qualified return type, and dropped
+// the whole function from the IR.
+//
+// Exit codes: 0 = every assert held; N = the N-th assert failed.
+
+namespace ns {
+struct D {
+    int v;
+    constexpr explicit D(int x) noexcept : v(x) {}
+};
+}  // namespace ns
+
+// Global-scope literal operator, builtin return type.
+constexpr int operator""_k(unsigned long long x) noexcept {
+    return (int)x * 2;
+}
+
+// Floating-point literal operator.
+constexpr int operator""_h(long double x) noexcept {
+    return (int)(x * 4.0);
+}
+
+namespace lits {
+// Namespace-scoped, and the return type is a QUALIFIED name — the
+// shape every std/chrono literal operator has.
+constexpr ns::D operator""_d(unsigned long long x) noexcept {
+    return ns::D{(int)x + 100};
+}
+}  // namespace lits
+
+using namespace lits;
+
+int main() {
+    if (13_k != 26) return 1;
+    // The operator runs at each spelling, not once.
+    if (0_k != 0) return 2;
+    if (7_k != 14) return 3;
+    if (2.5_h != 10) return 4;
+
+    ns::D a = 13_d;
+    if (a.v != 113) return 5;
+
+    // A UDL as an operand of a binary expression is the case that
+    // originally failed: the temporary compared as a raw `13`.
+    ns::D b{113};
+    if (b.v != (13_d).v) return 6;
+
+    // Explicit call spelling and suffixed spelling agree.
+    if ((5_k) + (5_k) != 20) return 7;
+    return 0;
+}

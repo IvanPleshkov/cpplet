@@ -890,6 +890,14 @@ private:
 
     IrNodePtr lower_expr(const Node& n);
 
+    // `42_kg` / `3.14_pi` / `'c'_ch` — a literal carrying a
+    // `ud_suffix` IS a call to `operator""_kg(42ULL)`
+    // ([lex.ext]/2), not the bare literal. Returns that Call, or
+    // null when the literal is not a UDL (or its operator was never
+    // pinned / collected), in which case `lower_expr` lowers the
+    // plain constant as before.
+    IrNodePtr try_lower_udl(const Node& n);
+
     // Recursive AST constexpr evaluator for integral expressions.
     // Used by `fold_constexpr_init` to evaluate trait-style class
     // member initializers like `ratio<N, D>::num` whose substituted
@@ -1765,6 +1773,12 @@ private:
     // within a function; collisions across functions are fine since
     // names are diagnostic-only at this point.
     std::size_t temp_counter_ = 0;
+
+    // Re-entry guard for `try_lower_udl`: while the literal operand of
+    // `operator""_kg(...)` is being lowered, the literal node itself is
+    // parked here so the recursive `lower_expr` yields the plain
+    // constant instead of expanding the same UDL again.
+    const Node* udl_expanding_ = nullptr;
 };
 
 }  // namespace detail

@@ -799,6 +799,23 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             case PunctuatorId::LeftParen:    buf += "()";  break;
             case PunctuatorId::LeftBracket:  buf += "[]";  break;
             default:
+                // Literal operator (`operator""_kg`) — the parser
+                // marks it by stashing the suffix in `ud_suffix` and
+                // leaving `punct_id` invalid, which lands it here.
+                // The conversion-operator spelling below gives up
+                // (`return`, i.e. the function is never collected at
+                // all) when the return type is neither a BuiltinType
+                // nor a bare NameRef; every literal operator in
+                // std/chrono returns a `chrono::day`-style
+                // QualifiedName, so the whole `chrono_literals` set
+                // was silently missing from the IR. Spell it the way
+                // `scope_builder` does (#498).
+                if (!name_n.ud_suffix.empty()) {
+                    buf += "\"\"";
+                    buf.append(name_n.ud_suffix.data(),
+                                name_n.ud_suffix.size());
+                    break;
+                }
                 // Conversion operator — `operator bool() const`,
                 // `operator int()`, `operator MyClass()`, …
                 // Synthesised by `conversion-op-decl` with a

@@ -1,0 +1,52 @@
+// #498 — `std::chrono_literals`' `13d` / `2021y` / `30s` are calls to
+// the literal operators in `inline namespace chrono_literals`, but two
+// bugs made them evaluate to the bare integer instead:
+//   * the IR lowerer dropped the resolved literal operator and emitted
+//     the raw constant, and
+//   * every chrono literal operator returns a QUALIFIED type
+//     (`chrono::day`), which `collect_one_function` mistook for a
+//     conversion operator and never collected at all.
+// So `day{13} == 13d` compared a `day` against a plain `13` and was
+// false — the sample repro in #494's chrono cluster.
+//
+// Exit codes: 0 = every assert held; N = the N-th assert failed.
+
+#include <chrono>
+
+using namespace std::chrono_literals;
+
+int main() {
+    std::chrono::day d13{13};
+    if (!(d13 == 13d)) return 1;
+    if (d13 == 42d) return 2;
+
+    // The zero case passed even with the bug (both sides were 0), so
+    // it only guards against over-correcting.
+    std::chrono::day d0{0};
+    if (!(d0 == 0d)) return 3;
+
+    if (!(13d).ok()) return 4;
+    if ((42d).ok()) return 5;
+    if ((0d).ok()) return 6;
+
+    std::chrono::year y2021{2021};
+    if (!(y2021 == 2021y)) return 7;
+
+    std::chrono::seconds s30{30};
+    if (!(s30 == 30s)) return 8;
+
+    std::chrono::minutes m90{90};
+    if (!(m90 == 90min)) return 9;
+
+    std::chrono::hours h2{2};
+    if (!(h2 == 2h)) return 10;
+
+    // The full assert chain from issue #494's report.
+    std::chrono::day a{0};
+    std::chrono::day b{13};
+    std::chrono::day c{42};
+    if (!(a == 0d && !a.ok() && b == 13d && b.ok() && c == 42d && !c.ok())) {
+        return 11;
+    }
+    return 0;
+}
