@@ -92,7 +92,8 @@ constexpr bool operator!=(const __list_const_iterator<T>& a, const __list_const_
 }
 // Mixed comparisons, both orders — the standard reaches these through
 // the iterator -> const_iterator conversion, which cpplet's picker does
-// not apply to call arguments, so they are spelled out.
+// not apply to call arguments (#516), so they are spelled out.
+// Collapse back to the converting pair once #516 is fixed.
 template<class T>
 constexpr bool operator==(const __list_iterator<T>& a, const __list_const_iterator<T>& b) {
     return a._node == b._node;
