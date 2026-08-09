@@ -711,11 +711,42 @@ inline bool is_func_param_paren(const Node* pg) {
 //   - one ParamList child  → consume that ParamList
 //   - one Type-shape child → synthesise a ParamList of one unnamed
 //                            ParamDecl
+// …plus one shape that `is_func_param_paren` deliberately does NOT
+// accept but the two ungated function-pointer declarator callers
+// (func-pointer-decl / -type / -param, and the template-head fn-ptr
+// non-type parameter slot) do reach — see the ArgList branch below.
 inline NodePtr take_param_list_from(Node& pg_node) {
     auto pl = fresh(NodeKind::ParamList, pg_node, pg_node);
     if (pg_node.children.empty()) return pl;
     auto& only = pg_node.children[0];
     if (only->kind == NodeKind::ParamList) return std::move(only);
+    // #519 — an all-unnamed param list whose FIRST type is a bare
+    // NameRef (`int (*F)(MyC, int)`) folds into an ArgList, not a
+    // ParamList: `arg-list` accepts type-shaped elements too and wins
+    // on priority, and the declarator's trailing `(` carries no
+    // `is_pack` param-list hint (its left sibling is the `(*F)`
+    // ParenExpr, which none of close_frame's silhouettes match). The
+    // callers above are the only ones that can reach this shape —
+    // every other caller gates on `is_func_param_paren`, which
+    // rejects an ArgList child — and dropping it silently synthesised
+    // a ZERO-parameter FunctionType, losing the arity of the whole
+    // list. Rebuild the parameters from the ArgList when every
+    // element is type-shaped; a non-type element means the group
+    // really is an expression list, so leave it alone.
+    if (only->kind == NodeKind::ArgList && !only->children.empty()) {
+        bool all_types = true;
+        for (const auto& a : only->children) {
+            if (!a || !is_type_kind(a->kind)) { all_types = false; break; }
+        }
+        if (all_types) {
+            for (auto& a : only->children) {
+                auto pd = fresh(NodeKind::ParamDecl, *a, *a);
+                pd->children.push_back(std::move(a));
+                pl->children.push_back(std::move(pd));
+            }
+            return pl;
+        }
+    }
     if (is_type_kind(only->kind)) {
         auto pd = fresh(NodeKind::ParamDecl, *only, *only);
         pd->children.push_back(std::move(only));
