@@ -1,0 +1,35 @@
+// `std::print` / `std::println` smoke test (#491): both render through
+// the same `format` engine and push the bytes out via the tree-interp
+// write hatch, so this test asserts on STDOUT rather than an exit code.
+// Fixed-arity overloads 0..8 mirror `format`'s own arities.
+
+#include <print>
+#include <string>
+
+int main() {
+    // Zero args, no trailing newline of its own.
+    std::print("hello\n");
+
+    // println appends the newline.
+    std::println("bare");
+
+    // One arg, two args, mixed kinds.
+    std::println("v={}", 42);
+    std::println("{} {}", 1, 2);
+    std::println("{}-{}", "a", 3);
+
+    // A std::string argument goes through formatter<string>.
+    std::string s("world");
+    std::println("hi {}!", s);
+
+    // Spec parsing (width/align) and brace escapes still apply.
+    std::println("[{:>5}]", 42);
+    std::println("{{literal}} {}", 7);
+
+    // Eight args — the widest overload.
+    std::println("{}{}{}{}{}{}{}{}", 1, 2, 3, 4, 5, 6, 7, 8);
+
+    // Argument-less println is just a newline.
+    std::println();
+    return 0;
+}

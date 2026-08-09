@@ -8,26 +8,134 @@
 
 namespace std {
 
-// cpplet V1: print/println would compose `format` + `fputs/putc`,
-// but cpplet's runtime stdio (`fputs`, `putc`, `stdout` etc.) is all
-// `throw 0` stubs — there's no working output channel from tree-
-// interp programs. Until the runtime grows real I/O, print/println
-// stay stubbed.
-template<class... Args>
-void print(format_string<Args...> fmt, Args&&... args) { throw 0; }
+// The byte-write hatches the tree-interp intercepts. Declared here
+// rather than pulled in from `<iostream>` so `<print>` stays free of
+// the `__ostream` surface; the signatures mirror the `<iostream>`
+// declaration exactly (same pattern as `<contracts>`).
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+extern "C" void __cpplet_write_stderr(const char* bytes, long count);
+
+inline void __print_out(const string& s) {
+    __cpplet_write_stdout(s.c_str(), (long)s.size());
+}
+
+// cpplet V1 print/println: `format(fmt, args...)` rendered into a
+// string and pushed through `__cpplet_write_stdout`. The standard's
+// variadic `print(format_string<Args...>, Args&&...)` shape is not
+// spelled here for the same reason `format` itself isn't (see the
+// comment above `format`): the fixed-arity 0..8 overloads mirror the
+// arities `format` actually implements, and forwarding a pack into
+// them would need a variadic `format` to forward to. `std::print` /
+// `std::println` therefore take `const char* fmt` like `format`.
+inline void print(const char* fmt) {
+    __print_out(format(fmt));
+}
+template<class A1>
+void print(const char* fmt, A1 a1) {
+    __print_out(format(fmt, a1));
+}
+template<class A1, class A2>
+void print(const char* fmt, A1 a1, A2 a2) {
+    __print_out(format(fmt, a1, a2));
+}
+template<class A1, class A2, class A3>
+void print(const char* fmt, A1 a1, A2 a2, A3 a3) {
+    __print_out(format(fmt, a1, a2, a3));
+}
+template<class A1, class A2, class A3, class A4>
+void print(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4) {
+    __print_out(format(fmt, a1, a2, a3, a4));
+}
+template<class A1, class A2, class A3, class A4, class A5>
+void print(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5) {
+    __print_out(format(fmt, a1, a2, a3, a4, a5));
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6>
+void print(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6) {
+    __print_out(format(fmt, a1, a2, a3, a4, a5, a6));
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6, class A7>
+void print(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7) {
+    __print_out(format(fmt, a1, a2, a3, a4, a5, a6, a7));
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6, class A7, class A8>
+void print(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 a8) {
+    __print_out(format(fmt, a1, a2, a3, a4, a5, a6, a7, a8));
+}
+
+// The `FILE*` / `ostream&` targeted forms stay stubbed: `stdout` and
+// `stderr` are `extern FILE*` with no definition (`<cstdio>` is a
+// throw-0 stub surface), and `ostream` is the real
+// `basic_ostream<char>` typedef, which does not bind to cpplet's
+// `__ostream`-based `cout`. Both need a runtime that does not exist
+// yet, so the signatures are kept as loud stubs.
 template<class... Args>
 void print(FILE* stream, format_string<Args...> fmt, Args&&... args) { throw 0; }
 template<class... Args>
 void print(ostream& os, format_string<Args...> fmt, Args&&... args) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/io/println
-template<class... Args>
-void println(format_string<Args...> fmt, Args&&... args) { throw 0; }
+inline void println() {
+    __cpplet_write_stdout("\n", 1);
+}
+inline void println(const char* fmt) {
+    string s = format(fmt);
+    s.push_back('\n');
+    __print_out(s);
+}
+template<class A1>
+void println(const char* fmt, A1 a1) {
+    string s = format(fmt, a1);
+    s.push_back('\n');
+    __print_out(s);
+}
+template<class A1, class A2>
+void println(const char* fmt, A1 a1, A2 a2) {
+    string s = format(fmt, a1, a2);
+    s.push_back('\n');
+    __print_out(s);
+}
+template<class A1, class A2, class A3>
+void println(const char* fmt, A1 a1, A2 a2, A3 a3) {
+    string s = format(fmt, a1, a2, a3);
+    s.push_back('\n');
+    __print_out(s);
+}
+template<class A1, class A2, class A3, class A4>
+void println(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4) {
+    string s = format(fmt, a1, a2, a3, a4);
+    s.push_back('\n');
+    __print_out(s);
+}
+template<class A1, class A2, class A3, class A4, class A5>
+void println(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5) {
+    string s = format(fmt, a1, a2, a3, a4, a5);
+    s.push_back('\n');
+    __print_out(s);
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6>
+void println(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6) {
+    string s = format(fmt, a1, a2, a3, a4, a5, a6);
+    s.push_back('\n');
+    __print_out(s);
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6, class A7>
+void println(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7) {
+    string s = format(fmt, a1, a2, a3, a4, a5, a6, a7);
+    s.push_back('\n');
+    __print_out(s);
+}
+template<class A1, class A2, class A3, class A4, class A5, class A6, class A7, class A8>
+void println(const char* fmt, A1 a1, A2 a2, A3 a3, A4 a4, A5 a5, A6 a6, A7 a7, A8 a8) {
+    string s = format(fmt, a1, a2, a3, a4, a5, a6, a7, a8);
+    s.push_back('\n');
+    __print_out(s);
+}
+
 template<class... Args>
 void println(FILE* stream, format_string<Args...> fmt, Args&&... args) { throw 0; }
 template<class... Args>
 void println(ostream& os, format_string<Args...> fmt, Args&&... args) { throw 0; }
-inline void println() { throw 0; }
 inline void println(FILE* stream) { throw 0; }
 inline void println(ostream& os) { throw 0; }
 
