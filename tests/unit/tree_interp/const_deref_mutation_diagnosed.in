@@ -1,0 +1,30 @@
+// #518 — writing through an `operator*` that returns `const T&` is
+// ill-formed, and used to run silently (the const_iterator mutation the
+// std containers hand out). g++ rejects the same four statements.
+int storage = 1;
+
+struct ConstIt {
+    using reference = const int&;
+    reference operator*() const { return storage; }
+};
+
+template <class T>
+struct Box {
+    using const_iterator = ConstIt;
+    const_iterator begin() const { ConstIt i; return i; }
+};
+
+void through_a_variable() {
+    ConstIt it;
+    *it = 9;
+    *it += 1;
+    ++*it;
+}
+
+void through_a_const_receiver() {
+    Box<int> b;
+    const Box<int>& cb = b;
+    *cb.begin() = 9;
+}
+
+int main() { return 0; }

@@ -1,0 +1,13 @@
+// #518 — the acceptance criterion #346 left open: a `const_iterator`
+// handed out by a const container must not permit element mutation.
+// `__list_const_iterator::operator*` returns `reference`, aliased to
+// `const T&`, so line 8 is ill-formed and used to run and return 9.
+#include <list>
+
+int main() {
+    std::list<int> l;
+    l.push_back(1);
+    const std::list<int>& cl = l;
+    *cl.begin() = 9;
+    return l.front();
+}

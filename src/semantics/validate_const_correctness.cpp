@@ -5,6 +5,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
+#include "semantics/object_class.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -99,6 +100,39 @@ bool is_data_member(const Declaration& d) {
            && d.owning_scope->kind == ScopeKind::Class
            && !d.is_static_member && !d.is_mutable_member;
 }
+
+// A member function whose shape this pass can read off the AST at face
+// value: `(FuncDef|FuncDecl <ret> <name> (ParamList) …)` with an empty
+// parameter list. Anything the parser folded differently is refused.
+const Node* nullary_member_return_type(const Declaration& d) {
+    if (d.kind != DeclKind::Function) return nullptr;
+    const Node* fn = d.ast_node;
+    if (!fn) return nullptr;
+    if (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl) {
+        return nullptr;
+    }
+    const Node* params = child_at(*fn, 2);
+    if (!params || params->kind != NodeKind::ParamList) return nullptr;
+    if (!params->children.empty()) return nullptr;
+    return child_at(*fn, 0);
+}
+
+// `using X = …;` / `typedef … X;` — the type the alias stands for.
+const Node* alias_target(const Declaration& d) {
+    const Node* n = d.ast_node;
+    if (!n) return nullptr;
+    if (n->kind == NodeKind::UsingAliasDecl) return child_at(*n, 1);
+    if (n->kind == NodeKind::TypedefDecl) return child_at(*n, 0);
+    return nullptr;
+}
+
+// A written type slot together with the scope its spelling is read in.
+struct WrittenType {
+    const Node* type = nullptr;
+    Scope* from = nullptr;
+};
+
+constexpr int kMaxAliasHops = 8;
 
 struct Checker {
     SymbolTable& st;
@@ -200,6 +234,139 @@ struct Checker {
                        + "'");
     }
 
+    // ---- #518: mutation through a `const T&`-returning `operator*` -----
+    //
+    // The PRE segment has no types, so the whole chain below is name
+    // lookup over WRITTEN spellings and bails at the first step that is
+    // not pinned to exactly one declaration. That keeps the rule
+    // one-sided: a `const_iterator` whose `reference` alias spells out
+    // `const T&` is caught, and everything the pass cannot read exactly
+    // — dependent receivers, deduced types, inherited or overloaded
+    // `operator*`, a non-const receiver with two viable overloads —
+    // stays silent.
+
+    // Follow `using` / `typedef` hops while the slot is still a bare type
+    // name that resolves to exactly one alias. The target is spelled where
+    // the alias was declared, so the reading scope moves with it.
+    WrittenType peel_aliases(const Node* type, Scope* from) const {
+        for (int hop = 0; type && hop < kMaxAliasHops; ++hop) {
+            const Node* bare = type;
+            while (bare && bare->kind == NodeKind::QualifiedType) {
+                bare = child_at(*bare, 0);
+            }
+            if (!bare || bare->kind != NodeKind::NameRef) break;
+            const Declaration* d = sole(bare->text, from);
+            if (!d || d->kind != DeclKind::Type) break;
+            const Node* target = alias_target(*d);
+            if (!target) break;
+            type = target;
+            if (d->owning_scope) from = d->owning_scope;
+        }
+        return {type, from};
+    }
+
+    // The slot is (after alias hops) a reference whose referent is
+    // written `const`. `const T&` counts even with a dependent `T`:
+    // the qualifier is on the spelling, not on the argument.
+    bool provably_const_ref(const Node* type, Scope* from) const {
+        WrittenType t = peel_aliases(type, from);
+        const Node* n = t.type;
+        while (n && n->kind == NodeKind::QualifiedType) n = child_at(*n, 0);
+        if (!n || n->kind != NodeKind::ReferenceType) return false;
+        return declared_const(n);
+    }
+
+    // Every `operator*()` `cls` declares directly returns a provably
+    // const reference. An empty set (including an inherited operator,
+    // which `find_direct` cannot see) is not a proof and returns false.
+    bool deref_yields_const_ref(const Declaration& cls) const {
+        const Scope* body = class_scope_of(cls);
+        if (!body) return false;
+        const auto* found = body->find_direct("operator*");
+        if (!found || found->empty()) return false;
+        for (const Declaration* d : *found) {
+            if (!d) return false;
+            const Node* ret = nullary_member_return_type(*d);
+            if (!ret) return false;
+            if (!provably_const_ref(ret, const_cast<Scope*>(body))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The class of the value `*` is applied to, for the two shapes the
+    // pass can pin down: a bare variable, and `c.m()` on a variable
+    // declared const — where const-ness is what selects the overload.
+    const Declaration* deref_operand_class(const Node& e, Scope* s) const {
+        if (e.kind == NodeKind::NameRef) {
+            return object_class_or_template(st, e, s, /*arrow=*/false);
+        }
+        if (e.kind != NodeKind::CallExpr) return nullptr;
+        const Node* callee = child_at(e, 0);
+        const Node* args = child_at(e, 1);
+        if (!callee || callee->kind != NodeKind::MemberAccess) return nullptr;
+        if (callee->punct_id != PunctuatorId::Dot) return nullptr;
+        if (!args || args->kind != NodeKind::ArgList
+            || !args->children.empty()) {
+            return nullptr;
+        }
+        const Node* obj = child_at(*callee, 0);
+        const Node* member = child_at(*callee, 1);
+        if (!obj || obj->kind != NodeKind::NameRef) return nullptr;
+        if (!member || member->kind != NodeKind::NameRef
+            || member->text.empty()) {
+            return nullptr;
+        }
+        const Declaration* var = sole(obj->text, s);
+        if (!var || var->kind != DeclKind::Variable) return nullptr;
+        const bool recv_const = declared_const(declared_type_of(*var));
+
+        const Declaration* recv =
+            object_class_or_template(st, *obj, s, /*arrow=*/false);
+        if (!recv) return nullptr;
+        const Scope* body = class_scope_of(*recv);
+        if (!body) return nullptr;
+        const auto* found = body->find_direct(member->text);
+        if (!found || found->empty()) return nullptr;
+        // Nullary member functions differ only in cv-qualification, so
+        // "exactly one viable candidate" is the whole of overload
+        // resolution here. A const receiver drops the non-const
+        // overloads; a mutable one keeps both `begin()` and
+        // `begin() const` viable, and ranking those is not this pass's
+        // job — two survivors means "not pinned down".
+        const Node* ret = nullptr;
+        for (const Declaration* d : *found) {
+            if (!d || d->kind != DeclKind::Function) return nullptr;
+            if (recv_const && !d->is_const_method) continue;
+            const Node* r = nullary_member_return_type(*d);
+            if (!r) return nullptr;
+            if (ret) return nullptr;
+            ret = r;
+        }
+        if (!ret) return nullptr;
+        WrittenType t = peel_aliases(ret, const_cast<Scope*>(body));
+        if (!t.type) return nullptr;
+        return class_named_by_type(st, *t.type, t.from);
+    }
+
+    void check_deref_mutation(const Node& op, Scope* s,
+                              const char* verb) const {
+        const Node* target = child_at(op, 0);
+        if (!target || target->kind != NodeKind::UnaryOp
+            || target->punct_id != PunctuatorId::Star) {
+            return;
+        }
+        const Node* operand = child_at(*target, 0);
+        if (!operand) return;
+        const Declaration* cls = deref_operand_class(*operand, s);
+        if (!cls || !deref_yields_const_ref(*cls)) return;
+        diag.error(loc_of(*target),
+                   "cannot " + std::string(verb)
+                       + " the const reference returned by '"
+                       + std::string(cls->name) + "::operator*'");
+    }
+
     void walk(Node& n, Scope* outer, bool in_const_method) const {
         Scope* s = st.scope_for(&n);
         if (!s) s = outer;
@@ -221,8 +388,10 @@ struct Checker {
             default:
                 if (is_assignment(n)) {
                     check_mutation(n, s, in_const_method, "assign to");
+                    check_deref_mutation(n, s, "assign to");
                 } else if (is_inc_dec(n)) {
                     check_mutation(n, s, in_const_method, "modify");
+                    check_deref_mutation(n, s, "modify");
                 }
                 break;
         }

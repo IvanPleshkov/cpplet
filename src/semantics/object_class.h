@@ -41,6 +41,16 @@ const Declaration* object_class(SymbolTable& st, const Node& obj,
 const Declaration* object_class_or_template(SymbolTable& st, const Node& obj,
                                             Scope* from, bool arrow);
 
+// The class named by a WRITTEN type slot (`It`, `ns::It`, `Tmpl<int>`),
+// read from `from`. Same pinned-down standard as `object_class`: at most a
+// cv-qualifier and one reference in front, exactly one non-dependent class
+// *definition* behind the name, and a template-id resolves to the PRIMARY
+// class template. Type aliases are NOT followed — a caller that wants
+// `using const_iterator = …` peeled has to do that itself. Null for
+// everything else. #518.
+const Declaration* class_named_by_type(SymbolTable& st, const Node& type,
+                                       Scope* from);
+
 // The scope holding `cls`'s members. For a plain class that is the
 // Declaration's own `introduced_scope`; for a class TEMPLATE the
 // Declaration introduces the template-PARAMETER scope and the members

@@ -1,0 +1,4 @@
+<unknown>:19:5: error: cannot assign to the const reference returned by 'ConstIt::operator*'
+<unknown>:20:5: error: cannot assign to the const reference returned by 'ConstIt::operator*'
+<unknown>:21:7: error: cannot modify the const reference returned by 'ConstIt::operator*'
+<unknown>:27:5: error: cannot assign to the const reference returned by 'ConstIt::operator*'
