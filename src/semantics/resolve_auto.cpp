@@ -195,6 +195,26 @@ void collect_returns(const Node& body, std::vector<const Node*>& out) {
     }
 }
 
+// True when the inferred type still mentions a name the
+// instantiator has marked dependent (an un-substituted template
+// parameter, e.g. `transform_view<vector<int>, F>` inferred from the
+// PRIMARY `__transform_closure<F>::operator()`'s return type before
+// the picker re-pinned the call to the `<__lambda_19>` instance).
+//
+// Writing that into the `auto` slot is permanent: the slot stops
+// being `auto`, so the later resolve hops — which do have the
+// substituted instance — never get to correct it, and the lowerer
+// ends up with a type it cannot spell a canonical name for
+// (`(Local tv ?)` → "member-call on non-class type"). Leaving the
+// `auto` in place costs one more hop and keeps the slot open. #268.
+bool mentions_dependent_name(const Node& n) {
+    if (n.is_dependent) return true;
+    for (const auto& c : n.children) {
+        if (c && mentions_dependent_name(*c)) return true;
+    }
+    return false;
+}
+
 void resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
     if (vd.children.size() < 3) return;
     Node& type = *vd.children[0];
@@ -202,6 +222,7 @@ void resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
     const Node& init = *vd.children[2];
     NodePtr inferred = infer_type(init, st, scope);
     if (!inferred) return;
+    if (mentions_dependent_name(*inferred)) return;
     // Template-style deduction per [dcl.spec.auto.deduct]:
     //   - bare `auto` / non-reference wrapper (`const auto`): full
     //     decay — strip top-level ref + cv, decay arrays / functions.

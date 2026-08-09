@@ -226,9 +226,14 @@
 //        `requires` kw, `!`, struct/class/union kw, `:`,
 //        public/private/protected/virtual kw, `.` / `->`
 //        ([temp.names]/3 makes the member case genuinely
-//        unambiguous, CB-138), or W1 reporting an enclosing
-//        template-arg list. All SOUND — each is a position where the
-//        grammar admits no expression.
+//        unambiguous, CB-138), `&&` / `||` whose left operand chain
+//        walks back to a `requires` kw (#490 — the right operand of
+//        a constraint-expression's conjunction; the walk over
+//        constraint operators + operands lives in
+//        `constraint_expr_leading_context`, template_id_typed.cpp,
+//        and is what keeps a plain `x && a < b` out), or W1
+//        reporting an enclosing template-arg list. All SOUND — each
+//        is a position where the grammar admits no expression.
 //
 //  C4(b), C4(e for `*`/`&`) and C2 were the three unsound signals.
 //  C4(b)+C4(e) → #227, C2 → #228; both fixed, both narrowly.

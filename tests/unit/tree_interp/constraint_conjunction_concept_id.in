@@ -1,0 +1,74 @@
+// #490 — a concept-id in the RIGHT operand of a requires-clause's
+// `&&` / `||` must fold as a template-id.
+//
+// `template-id-typed` treated a leading `requires` keyword (and a
+// leading `!`) as an unambiguous `<`, but not a leading `&&` / `||`.
+// So in `requires (!A<T>) && B<T>` the second concept-id folded as the
+// comparison `B < T`, the requires-clause never became the single
+// expression `template-decl` wants, and the whole member was left as a
+// bare `FuncDef` carrying NO constraint. The unconstrained overload
+// then won picks it should have lost — this is `std::ranges::begin`'s
+// ADL fallback being selected for a type that HAS `.begin()`, calling
+// itself until the interpreter ran out of memory.
+//
+// Exit codes cross-checked against g++ -std=c++20: it exits 0.
+
+template<class T> concept has_begin = requires(T&& t) {
+    static_cast<T&&>(t).begin();
+};
+template<class T> concept has_zzz = requires(T&& t) {
+    static_cast<T&&>(t).zzz();
+};
+
+struct S {
+    int v;
+    int* begin() { return &v; }
+};
+
+struct beg_fn {
+    template<class T> requires has_begin<T>
+    int operator()(T&& t) const { return 1; }
+    // The right operand of the `&&`. `has_zzz<S>` is false, so this
+    // overload is never viable for `S`.
+    template<class T> requires (!has_begin<T>) && has_zzz<T>
+    int operator()(T&& t) const { return 2; }
+};
+
+struct alt_fn {
+    // Same shape through `||`, and with the concept-id leading the
+    // clause on the left instead.
+    template<class T> requires has_zzz<T> || has_begin<T>
+    int operator()(T&& t) const { return 3; }
+};
+
+beg_fn beg{};
+alt_fn alt{};
+
+S& id(S& s) { return s; }
+
+int main() {
+    S s;
+    s.v = 7;
+
+    // 1 — plain lvalue argument: the constrained-in overload wins.
+    if (beg(s) != 1) return 1;
+
+    // 2 — call-result argument. This is the shape that regressed:
+    // the deduced parameter ranks worse here, so the (wrongly)
+    // unconstrained second overload used to outrank the right one.
+    if (beg(id(s)) != 1) return 2;
+
+    // 3 — the `||` form, right operand again.
+    if (alt(s) != 3) return 3;
+    if (alt(id(s)) != 3) return 4;
+
+    // 4 — an ordinary expression is still a comparison chain: the
+    // new leading-context signal must not escape the requires-clause.
+    int a = 1;
+    int b = 2;
+    int c = 3;
+    if (!(a && b < c)) return 5;
+    if (a && c < b) return 6;
+
+    return 0;
+}

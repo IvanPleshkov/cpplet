@@ -35,6 +35,74 @@ bool expr_only_leading_context(const Node& p, std::size_t i) {
         || is_kw(before, KeywordId::CoYield);
 }
 
+// How far left the constraint-expression walk below looks before
+// giving up. A requires-clause that long does not occur in practice;
+// the cap only keeps the walk off the front of a large ClassBody.
+constexpr int kMaxConstraintLookback = 64;
+
+// #490 — a concept-id in the RIGHT operand of a constraint
+// expression's `&&` / `||`.
+//
+// C5 (angle_disambig.h) already treats a leading `requires` keyword as
+// unambiguous, so `requires Concept<T>` folds. But in
+// `requires (!A<T>) && B<T>` the second concept-id's left neighbour is
+// the `&&`, and no other signal fires either — the node after its
+// closing `>` is the declaration's type slot, which C4 doesn't
+// recognise. binary-op then folds `B < T` as a comparison, the
+// requires-clause never becomes the single Expr that template-decl
+// wants, and the whole member is left as a bare FuncDef carrying NO
+// constraint at all. That unconstrained overload then wins picks it
+// should have lost: it is how `std::ranges::begin`'s ADL fallback
+// (constrained `(!__member_begin<T>) && __adl_begin<T>`) got selected
+// for a type that HAS `.begin()`, calling itself until the
+// interpreter ran out of memory.
+//
+// `&&` / `||` is an unambiguous lead only when the expression it
+// continues is a constraint-expression, so walk left across the
+// constraint operators and their operands looking for the introducing
+// `requires`. Anything that cannot appear inside a
+// constraint-expression ends the walk, which keeps ordinary
+// `x && a < b` comparisons out.
+bool constraint_expr_leading_context(const Node& p, std::size_t i) {
+    if (i == 0) return false;
+    const Node* before = peek(p, i, -1);
+    if (!is_punct(before, PunctuatorId::LogicalAnd)
+        && !is_punct(before, PunctuatorId::LogicalOr)) {
+        return false;
+    }
+    for (int back = 2; back <= kMaxConstraintLookback; ++back) {
+        const Node* n = peek(p, i, -back);
+        if (!n) return false;
+        if (is_kw(n, KeywordId::Requires)) return true;
+        switch (n->kind) {
+            case NodeKind::TokenPunct:
+                // Only the constraint operators themselves may sit
+                // between us and the `requires`.
+                if (n->punct_id != PunctuatorId::LogicalAnd
+                    && n->punct_id != PunctuatorId::LogicalOr
+                    && n->punct_id != PunctuatorId::LogicalNot) {
+                    return false;
+                }
+                break;
+            // Operand shapes a constraint-expression can be built
+            // from, folded or not.
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName:
+            case NodeKind::TemplateId:
+            case NodeKind::ParenExpr:
+            case NodeKind::ParenGroup:
+            case NodeKind::RequiresExpr:
+            case NodeKind::BoolLit:
+            case NodeKind::BinaryOp:
+            case NodeKind::UnaryOp:
+                break;
+            default:
+                return false;
+        }
+    }
+    return false;
+}
+
 // `[NameRef|QualifiedName, <, args, >]` → TemplateId. The
 // unambiguous half of the `<` ambiguity: we fire when the surrounding
 // shape leaves no room for a comparison-chain interpretation.
@@ -309,6 +377,12 @@ public:
             // comparison-chain `P < T > foo` either, so the
             // template-id reading is unambiguous.
             if (is_punct(before, PunctuatorId::LogicalNot)) {
+                unambig_leading = true;
+            }
+            // `requires … && P<T>` / `… || P<T>` — same reasoning one
+            // operand to the right. See
+            // `constraint_expr_leading_context` (#490).
+            if (constraint_expr_leading_context(p, i)) {
                 unambig_leading = true;
             }
             // Class-head position: `struct Foo<args>` /
