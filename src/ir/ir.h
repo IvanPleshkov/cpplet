@@ -159,10 +159,12 @@ struct Value {
     //
     // Provenance travels with the pointer, not with the address: the
     // ordinary whole-Value copy every assignment / argument pass /
-    // field store performs carries it for free, and the two paths that
-    // rewrite a pointer payload in place (`p ± n` in `apply_bin_op`,
-    // `++p` in `inc_dec`) copy it explicitly, so an interior pointer
-    // still names the block it came from. A pointer with a null
+    // field store performs carries it for free, and the three paths
+    // that build a fresh Value around a pointer payload (`p ± n` in
+    // `apply_bin_op`, `++p` in `inc_dec`, and an IR `Convert` — the
+    // placement-new `void* -> T*` adjust, #525) copy it explicitly, so
+    // an interior or retyped pointer still names the block it came
+    // from. A pointer with a null
     // `prov_base` carries NO provenance and is never bounds-checked —
     // the permissive default for stack slots, struct fields, globals
     // and anything a cast rebuilt, none of which the interpreter has

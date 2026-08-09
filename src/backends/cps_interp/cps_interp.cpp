@@ -681,7 +681,20 @@ private:
             }
             out.payload = i; return out;
         }
-        out.payload = v.payload; return out;
+        out.payload = v.payload;
+        // #525 — provenance is a property of the pointer VALUE, not of
+        // its static type, so a pointer routed through an IR Convert
+        // (the placement-new `void* -> T*` adjust is the live one, see
+        // lower_call.cpp) must keep the block it came from. Dropping it
+        // here silently disabled the bounds check for everything built
+        // through placement new. Carrying it is safe even for a cast
+        // that moved the payload elsewhere: check_ptr_bounds only fires
+        // on a pointer still inside its own recorded extent.
+        if (std::holds_alternative<Value*>(out.payload)) {
+            out.prov_base = v.prov_base;
+            out.prov_count = v.prov_count;
+        }
+        return out;
     }
 
     // Land an arithmetic value in a slot whose DECLARED type is narrower
@@ -2284,15 +2297,24 @@ private:
             auto* curr = std::get_if<Value*>(&p.slot->payload);
             if (!curr) boom("inc/dec of pointer cell with non-pointer payload");
             Value* before = *curr;
+            // #525 — `++p` is pointer arithmetic like any other
+            // ([expr.pre.incr]/1 defines it as `p += 1`), so it has to be
+            // bounds-checked here too. Without this, a loop that steps
+            // past the end never forms a `p + n` and the escape reached
+            // the host silently: the earlier claim that the check at
+            // `p + n` / `p[i]` covers observability is false for a pointer
+            // that is only ever STEPPED. Stepping TO one-past-the-end
+            // stays legal — check_ptr_bounds accepts offset == count —
+            // so the ordinary `for (it = p; it != e; ++it)` walk is
+            // untouched and only the step BEYOND that traps.
+            const auto fail = [](const std::string& m) { boom(m); };
+            check_ptr_bounds(*p.slot, before, delta, "pointer arithmetic", fail);
             Value* after = before + delta;
             p.slot->payload = after;   // in-place: the slot keeps its provenance
             Value out; out.type = resultType;
             out.payload = is_pre ? after : before;
             // #452 — `++p` stays inside the same block, so the stepped
-            // pointer inherits the slot's provenance. Not bounds-checked
-            // here: stepping is how a loop legitimately reaches the
-            // one-past-the-end value, and the check at `p + n` / `p[i]`
-            // is where an escape actually becomes observable.
+            // pointer inherits the slot's provenance.
             out.prov_base = p.slot->prov_base;
             out.prov_count = p.slot->prov_count;
             return out;

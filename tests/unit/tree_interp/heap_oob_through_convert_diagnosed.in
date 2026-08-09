@@ -1,0 +1,12 @@
+// Issue #525 — provenance is a property of the pointer VALUE, not of
+// its static type, so it has to survive an IR `Convert`. The live
+// producer of a pointer-typed Convert is placement new's `void* -> T*`
+// adjust (lower_call.cpp), i.e. every container that builds elements in
+// raw storage: routing the pointer through it used to strip the block
+// extent and disable the bounds check from there on, silently.
+int main() {
+    int* buf = new int[3];
+    void* raw = buf;
+    int* q = ::new (raw) int(7);
+    return q[100];               // out of bounds -> diagnosed
+}

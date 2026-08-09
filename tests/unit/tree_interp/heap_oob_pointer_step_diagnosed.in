@@ -1,0 +1,14 @@
+// Issue #525 — `++p` is pointer arithmetic ([expr.pre.incr]/1 defines
+// it as `p += 1`), so it has to be bounds-checked like `p + n`. Before
+// this, a pointer that was only ever STEPPED never formed a `p + n`
+// expression, so it walked off the block into host memory in silence.
+// Stepping TO one-past-the-end stays legal (that is `++it` at the last
+// element); this traps on the step BEYOND it.
+int main() {
+    int* p = new int[3];
+    ++p;                         // offset 1
+    ++p;                         // offset 2
+    ++p;                         // offset 3 == one-past-the-end: legal
+    ++p;                         // offset 4: out of bounds -> diagnosed
+    return *p;
+}

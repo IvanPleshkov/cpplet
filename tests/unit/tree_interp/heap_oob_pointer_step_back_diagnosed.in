@@ -1,0 +1,8 @@
+// Issue #525 — the other edge of the stepped-pointer check: `--p` at
+// the base leaves the block downward. `p[-1]` and `p - 1` were already
+// diagnosed; the stepped form reached host memory silently.
+int main() {
+    int* p = new int[3];
+    --p;                         // offset -1: out of bounds -> diagnosed
+    return *p;
+}

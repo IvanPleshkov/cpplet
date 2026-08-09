@@ -1,0 +1,1 @@
+cpplet: cps-interp: pointer arithmetic: index -1 is out of bounds for a block of 3 elements

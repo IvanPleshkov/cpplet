@@ -1,8 +1,10 @@
 // Issue #452 — companion to heap_oob_subscript_diagnosed /
-// heap_oob_pointer_arith_diagnosed: every shape here is well-defined
-// and must stay silent. One-past-the-end is the interesting one — it
-// is a legal pointer value, so the bounds check has to admit offset
-// == count while still rejecting count + 1.
+// heap_oob_pointer_arith_diagnosed: every shape here must stay silent.
+// One-past-the-end is the interesting one — it is a legal pointer
+// value, so the bounds check has to admit offset == count while still
+// rejecting count + 1. All shapes are well-defined C++ except the
+// stale-pointer one at the end, which is here deliberately (see the
+// comment there) to pin that the check cannot trap on it either.
 int walk(const char* s) {
     int n = 0;
     while (*s) { ++n; ++s; }     // stops on the NUL cell of the block
@@ -39,5 +41,38 @@ int main() {
     delete[] c;
 
     if (walk("abcd") != 4) return 8;
+
+    // #525 — `++`/`--` on a pointer are bounds-checked now, so the legal
+    // step sequences need pinning: stepping UP to one-past-the-end and
+    // back DOWN to the base is well-defined, and only the step beyond
+    // either edge is not (heap_oob_pointer_step_diagnosed).
+    int* w = new int[2];
+    w[0] = 1; w[1] = 2;
+    int* it = w;
+    ++it; ++it;                  // exactly one-past-the-end: legal
+    --it; --it;                  // back to the base: legal
+    if (*it != 1) return 9;
+    if (*it++ != 1) return 10;   // post-inc yields the pre-step value
+    if (*it != 2) return 11;
+    if (*it-- != 2) return 12;
+    if (it != w) return 13;
+    delete[] w;
+
+    // #525 — arithmetic through a pointer that OUTLIVED its block. Not
+    // well-defined C++, but it is the scenario the FIRST #452 attempt
+    // flaked on, so the argument that it is now deterministic deserves a
+    // pin: the free list is keyed by element count, so a same-size `new`
+    // recycles the very cells `t` pointed at and the stale pointer's
+    // recorded extent is exactly the live block's. The check can
+    // therefore neither trap here nor mis-attribute, whatever the host
+    // allocator did — which is what proximity-based attribution could
+    // not promise.
+    int* t = new int[4];
+    delete[] t;
+    int* t2 = new int[4];        // same element count: recycles t's cells
+    if (t + 4 == 0) return 14;   // stale-pointer arithmetic: stays silent
+    t2[3] = 6;
+    if (t2[3] != 6) return 15;
+    delete[] t2;
     return 0;
 }
