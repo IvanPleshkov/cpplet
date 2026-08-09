@@ -1,0 +1,34 @@
+// #514 — a default argument spelled on the in-class declaration of an
+// out-of-line class-template member must survive the splice that
+// replaces that FuncDecl with the FuncDef.
+template <class T> struct Box {
+    int g(int a, int b = 2);
+    int h(int a, int b = 3, int c = 4);
+};
+template <class T> int Box<T>::g(int a, int b) { return a + b; }
+// Definition free to respell the template parameter — the carried
+// default is copied AFTER the rename, so it stays in the primary's
+// spelling.
+template <class U> int Box<U>::h(int a, int b, int c) {
+    return a + b * 10 + c * 100;
+}
+
+// A default whose expression mentions the class template parameter.
+template <class T> struct Pair {
+    T lo;
+    T sum(T extra = T(5));
+};
+template <class T> T Pair<T>::sum(T extra) { return lo + extra; }
+
+int main() {
+    Box<int> x;
+    if (x.g(40) != 42) return 1;        // 1: default b == 2 lost
+    if (x.g(40, 1) != 41) return 2;     // 2: explicit arg must still win
+    if (x.h(1) != 431) return 3;        // 3: two carried defaults
+    if (x.h(1, 2, 3) != 321) return 4;  // 4: all three explicit
+    Pair<int> p;
+    p.lo = 7;
+    if (p.sum() != 12) return 5;        // 5: dependent default T(5)
+    if (p.sum(1) != 8) return 6;        // 6: explicit dependent arg
+    return 0;
+}

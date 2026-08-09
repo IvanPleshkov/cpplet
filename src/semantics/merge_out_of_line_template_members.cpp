@@ -164,13 +164,15 @@ void rename_template_params(
     }
 }
 
-// Splice `def` (a FuncDef whose name has already been reduced to a
-// plain NameRef) over the matching bodiless FuncDecl in `body`.
-// Returns false when there is no unique match.
-bool splice_into_class_body(Node& body, NodePtr& def) {
-    const std::string_view name = def->children[1]->text;
-    const std::size_t nparams = param_count(*def);
-    Slot target;
+// The bodiless `FuncDecl` in `body` that the out-of-line definition of
+// `name`/`nparams` belongs to. Reported through `out`; false when there
+// is no unique match. Deliberately mutation-free: the caller only
+// rewrites the definition once a target is known, so a definition we
+// can't place is left exactly as the parser produced it (#514) — a
+// half-rewritten put-back used to register its bare name as a
+// namespace-scope function template.
+bool find_splice_target(Node& body, std::string_view name,
+                        std::size_t nparams, Slot& out) {
     bool have_target = false;
     for (std::size_t i = 0; i < body.children.size(); ++i) {
         Slot slot;
@@ -182,15 +184,43 @@ bool splice_into_class_body(Node& body, NodePtr& def) {
         if (fn->children[1]->text != name) continue;
         if (param_count(*fn) != nparams) continue;
         if (have_target) return false;   // overload set we can't tell apart
-        target = slot;
+        out = slot;
         have_target = true;
     }
-    if (!have_target) return false;
-    // erase + insert, not assign: `ChildList` caches each child's kind.
-    ChildList& list = *target.list;
-    auto pos = list.erase(list.begin() + static_cast<std::ptrdiff_t>(target.idx));
-    list.insert(pos, std::move(def));
-    return true;
+    return have_target;
+}
+
+// The `ParamDecl` children of a function's ParamList, in order.
+std::vector<Node*> param_decls(Node& fn) {
+    std::vector<Node*> out;
+    if (fn.children.size() < 3 || !fn.children[2]) return out;
+    if (fn.children[2]->kind != NodeKind::ParamList) return out;
+    for (auto& p : fn.children[2]->children) {
+        if (p && p->kind == NodeKind::ParamDecl) out.push_back(p.get());
+    }
+    return out;
+}
+
+// A default argument spelled on the in-class declaration belongs to the
+// function, not to that one declaration — but the splice REPLACES the
+// FuncDecl with the FuncDef, so the default has to travel with it or it
+// is silently lost (#514). Same append-in-place contract instantiation
+// uses: `ParamDecl` grows a third child holding the default expression.
+// Run this AFTER `rename_template_params`: the copied expression is
+// already spelled in the primary template's parameter names.
+void carry_default_args(Node& decl, Node& def) {
+    std::vector<Node*> from = param_decls(decl);
+    std::vector<Node*> to = param_decls(def);
+    if (from.size() != to.size()) return;
+    for (std::size_t i = 0; i < from.size(); ++i) {
+        const bool decl_has = from[i]->children.size() >= 3
+                              && from[i]->children[2];
+        const bool def_has = to[i]->children.size() >= 3
+                             && to[i]->children[2];
+        if (!decl_has || def_has) continue;
+        if (to[i]->children.size() != 2) continue;   // unexpected shape
+        to[i]->children.push_back(deep_copy(*from[i]->children[2]));
+    }
 }
 
 // One declaration list (Root or a NamespaceBody).
@@ -221,6 +251,14 @@ void process_decl_list(ChildList& decls) {
                                              class_names);
         if (!body) continue;
 
+        // Pick the target BEFORE touching the definition — a miss must
+        // leave the TemplateDecl exactly as it was (#514).
+        Slot target;
+        if (!find_splice_target(*body, qn.children[1]->text,
+                                param_count(def), target)) {
+            continue;
+        }
+
         // `C<T>::f` → `f`, then move the whole FuncDef (its `const` /
         // `noexcept` / return type / params / body payload intact) into
         // the class.
@@ -237,14 +275,13 @@ void process_decl_list(ChildList& decls) {
                 rename_template_params(*fn->children[k], names, class_names);
             }
         }
-        if (splice_into_class_body(*body, fn)) {
-            merged.push_back(i);
-        } else {
-            // Put it back untouched-in-spirit: the name is now a bare
-            // NameRef, which is what an unmatched definition would have
-            // looked like anyway, and the old path ignores it either way.
-            d->children[1] = std::move(fn);
-        }
+        carry_default_args(*target.node(), *fn);
+        // erase + insert, not assign: `ChildList` caches each child's kind.
+        ChildList& list = *target.list;
+        auto pos =
+            list.erase(list.begin() + static_cast<std::ptrdiff_t>(target.idx));
+        list.insert(pos, std::move(fn));
+        merged.push_back(i);
     }
     for (std::size_t k = merged.size(); k-- > 0;) {
         decls.erase(decls.begin() + static_cast<std::ptrdiff_t>(merged[k]));

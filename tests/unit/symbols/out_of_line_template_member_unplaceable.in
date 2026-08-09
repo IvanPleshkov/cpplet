@@ -1,0 +1,14 @@
+// #514 leg (b) — the out-of-line definition below cannot be placed:
+// the two in-class overloads share the member's name AND its arity, so
+// the splice has no unique target. It must then be left exactly as the
+// parser produced it. Renaming `Box<T>::f` to a bare `f` before the
+// match was attempted used to register a namespace-scope function
+// template `f` that could compete in unrelated free-call overload
+// resolution. The Global scope below must hold no `Decl Function f`.
+template <class T> struct Box {
+    int f(int a);
+    int f(double a);
+};
+template <class T> int Box<T>::f(int a) { return a + 1; }
+
+int main() { return 0; }
