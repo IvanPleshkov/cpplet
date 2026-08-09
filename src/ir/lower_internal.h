@@ -1083,6 +1083,15 @@ private:
 
     IrNodePtr lower_member_access(const Node& n);
 
+    // [expr.ref]/3 — `obj.static_member` yields the static, but the
+    // object expression is still evaluated and discarded. Sequences
+    // `discarded` ahead of `value` in an ExprBlock (which keeps
+    // `value`'s value category, so an assignable static stays an
+    // lvalue); returns `value` untouched when `discarded` provably
+    // has no side effects. #522.
+    IrNodePtr sequence_discarded(IrNodePtr discarded, IrNodePtr value,
+                                 const Node& n);
+
     Function* resolve_member_call_target_pinned(const Node& method_ast);
 
     Function* resolve_subscript_target(const Node& n);

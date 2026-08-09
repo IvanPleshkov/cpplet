@@ -1,0 +1,84 @@
+// [expr.ref]/3 — naming a static data member through an OBJECT
+// designates the static variable, but the object expression is still
+// EVALUATED (as a discarded-value expression). #522.
+//
+// `lower_member_access`'s static-member exits (the GlobalRef arm from
+// #485 and the older static-constexpr literal fold) both returned the
+// static's node and dropped the already-lowered object IR on the
+// floor, so `f().c` never called `f`. They now hand the object to
+// `sequence_discarded`, which sequences it ahead of the value in an
+// ExprBlock — whose trailing child keeps the value category, so an
+// assignable static reached through a call stays an lvalue.
+//
+// A provably side-effect-free object (a plain variable, a field
+// chain, a deref of one) is still dropped: evaluating and discarding
+// it is a no-op, and the common `a.c` shape keeps its plain IR.
+//
+// Cross-checked against g++ -std=c++17: exit 0.
+
+struct A {
+    static int c;
+    static const int k = 3;
+    int f;
+};
+int A::c = 10;
+
+template<class T> struct W {
+    static int n;
+    T v;
+};
+template<class T> int W<T>::n = 4;
+
+int calls = 0;
+
+A make() { calls = calls + 1; return A{}; }
+
+A* addr() {
+    calls = calls + 100;
+    static A slot;
+    return &slot;
+}
+
+W<int> make_w() { calls = calls + 10000; return W<int>{}; }
+
+int main() {
+    // 1. Read of a static-with-storage through a call result: the
+    //    call runs, exactly once, and the value is the static's.
+    if (make().c != 10) return 1;
+    if (calls != 1) return 2;
+
+    // 2. The static-constexpr literal-fold exit evaluates the object
+    //    too — the value still folds to the in-class literal.
+    if (make().k != 3) return 3;
+    if (calls != 2) return 4;
+
+    // 3. Same through `->` on a pointer-returning call.
+    if (addr()->c != 10) return 5;
+    if (calls != 102) return 6;
+
+    // 4. The result is still an lvalue: writing through a discarded
+    //    object lands in the one static cell.
+    make().c = 20;
+    if (calls != 103) return 7;
+    if (A::c != 20) return 8;
+    addr()->c = 30;
+    if (calls != 203) return 9;
+    if (A::c != 30) return 10;
+
+    // 5. Class-template instantiation reached through a call.
+    if (make_w().n != 4) return 11;
+    if (calls != 10203) return 12;
+
+    // 6. Side-effect-free objects are unaffected — no evaluation to
+    //    observe, values unchanged.
+    A a;
+    a.f = 7;
+    A* p = &a;
+    if (a.c != 30) return 13;
+    if (p->c != 30) return 14;
+    if (a.k != 3) return 15;
+    if (a.f != 7) return 16;
+    if (calls != 10203) return 17;
+
+    return 0;
+}
