@@ -1,0 +1,116 @@
+// [stmt.cont] — `continue` in a range-based for jumps to the loop's
+// iteration-expression, i.e. the iterator still advances. The old
+// desugaring parked `++__it_K` at the tail of a `while` body, so a
+// `continue` skipped it and the loop spun forever (#512); the shape
+// is now `for (; __it_K != __end_K; ++__it_K)`.
+// Assert chain: exit code N tells you which check failed.
+
+// Minimal iterator + range, so the class-range half of the
+// desugaring (member `begin()` / `end()`) is exercised without std/.
+struct It {
+    int* p;
+    int& operator*() { return *p; }
+    It& operator++() { ++p; return *this; }
+    bool operator!=(const It& o) const { return p != o.p; }
+};
+
+struct R {
+    int a[4];
+    It begin() { return It{&a[0]}; }
+    It end() { return It{&a[0] + 4}; }
+};
+
+int main() {
+    // 1 — bounded-array form, one `continue`.
+    int a[5] = {1, 2, 3, 4, 5};
+    int t = 0;
+    for (int e : a) {
+        if (e == 2) continue;
+        t += e;
+    }
+    if (t != 13) return 1;
+
+    // 2 — bounded-array form, `continue` on every element (the
+    // shape that used to hang outright).
+    t = 0;
+    for (int e : a) {
+        continue;
+    }
+    if (t != 0) return 2;
+
+    // 3 — class-range form (member begin/end), one `continue`.
+    R r;
+    r.a[0] = 1;
+    r.a[1] = 2;
+    r.a[2] = 3;
+    r.a[3] = 4;
+    t = 0;
+    for (int e : r) {
+        if (e == 2) continue;
+        t += e;
+    }
+    if (t != 8) return 3;
+
+    // 4 — `continue` and `break` in the same body: continue skips
+    // 2, break stops before 4.
+    t = 0;
+    for (int e : r) {
+        if (e == 2) continue;
+        if (e == 4) break;
+        t += e;
+    }
+    if (t != 4) return 4;
+
+    // 5 — non-Block body: the `continue` sits inside an `if` that is
+    // spliced in as the whole loop body.
+    t = 0;
+    for (int e : a) if (e != 3) t += e; else continue;
+    if (t != 12) return 5;
+
+    // 6 — the element binding is re-initialised each iteration after
+    // a `continue`, i.e. the loop variable tracks the advanced
+    // iterator rather than sticking at the skipped element.
+    int seen = 0;
+    for (int e : a) {
+        if (e < 3) continue;
+        seen = seen * 10 + e;
+    }
+    if (seen != 345) return 6;
+
+    // 7 — `continue` in a plain `while` nested inside a range-for
+    // belongs to the `while`, not to the range-for.
+    t = 0;
+    for (int e : a) {
+        int i = 0;
+        while (i < 3) {
+            ++i;
+            if (i == 2) continue;
+            t += e;
+        }
+    }
+    if (t != 30) return 7;
+
+    // 8 — nested range-fors, `continue` in the inner one.
+    t = 0;
+    for (int x : r) {
+        for (int y : a) {
+            if (y == 5) continue;
+            t += y;
+        }
+        if (x == 3) continue;
+        t += 100;
+    }
+    if (t != 340) return 8;
+
+    // 9 — `continue` in a range-for nested inside an ordinary for.
+    t = 0;
+    for (int i = 0; i < 2; ++i) {
+        for (int e : a) {
+            if (e == 1) continue;
+            t += e;
+        }
+    }
+    if (t != 28) return 9;
+
+    return 0;
+}

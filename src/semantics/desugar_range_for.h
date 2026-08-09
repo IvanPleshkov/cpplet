@@ -7,15 +7,19 @@ class SymbolTable;
 // the standard pre-iteration form:
 //
 //   {
-//       auto __range_K = range;
+//       auto& __range_K = range;
 //       auto __it_K = __range_K.begin();
 //       auto __end_K = __range_K.end();
-//       while (__it_K != __end_K) {
+//       for (; __it_K != __end_K; ++__it_K) {
 //           T x = *__it_K;
 //           body;
-//           ++__it_K;
 //       }
 //   }
+//
+// The increment lives in the for-header's iteration slot, NOT at
+// the tail of the body: `continue` in `body` must still advance the
+// iterator ([stmt.cont]), and the older while-shaped desugaring
+// looped forever instead (#512).
 //
 // Runs before `build_scopes` so the synthesised VarDecls / NameRefs
 // participate in normal scope-binding and name resolution.
@@ -23,11 +27,9 @@ class SymbolTable;
 // desugar pass just plants the syntactic shape.
 //
 // Notes:
-//   * `auto` (by-value) is used for `__range_K` rather than `auto&&`
-//     since cpplet's reference-binding semantics for prvalues are
-//     less battle-tested; this copies the range, which is fine for
-//     shallow-copyable iterables (coroutine `Gen` shapes, simple
-//     containers).
+//   * `auto&` is used for `__range_K` rather than `auto&&` — see the
+//     comment on `make_auto_ref_type` in the .cpp for why binding a
+//     reference (not a copy) is load-bearing.
 //   * The synthesised names are interned via `SymbolTable` for
 //     stability.
 //   * Stops recursion at nested function-shaped boundaries.

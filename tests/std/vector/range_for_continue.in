@@ -1,0 +1,52 @@
+// [stmt.cont] over a real container — `continue` inside
+// `for (T e : v)` must still advance the iterator. The range-for
+// desugaring used to park `++__it_K` at the tail of a `while` body,
+// so a `continue` skipped it and the loop never terminated (#512).
+// Assert chain: exit code N tells you which check failed.
+
+#include <vector>
+
+int main() {
+    std::vector<int> v;
+    v.push_back(1);
+    v.push_back(2);
+    v.push_back(3);
+    v.push_back(4);
+
+    // 1 — skip one element.
+    int t = 0;
+    for (int e : v) {
+        if (e == 2) continue;
+        t += e;
+    }
+    if (t != 8) return 1;
+
+    // 2 — `continue` on every element: the loop must still finish.
+    int n = 0;
+    for (int e : v) {
+        ++n;
+        continue;
+    }
+    if (n != 4) return 2;
+
+    // 3 — `continue` alongside `break`.
+    t = 0;
+    for (int e : v) {
+        if (e == 1) continue;
+        if (e == 4) break;
+        t += e;
+    }
+    if (t != 5) return 3;
+
+    // 4 — by-reference element binding survives a `continue`.
+    for (int& e : v) {
+        if (e == 3) continue;
+        e = e * 10;
+    }
+    if (v[0] != 10) return 4;
+    if (v[1] != 20) return 5;
+    if (v[2] != 3) return 6;
+    if (v[3] != 40) return 7;
+
+    return 0;
+}

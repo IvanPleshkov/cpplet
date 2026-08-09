@@ -49,12 +49,6 @@ NodePtr make_call(NodePtr callee, const Node& src) {
     return n;
 }
 
-NodePtr make_expr_stmt(NodePtr expr, const Node& src) {
-    auto n = make_node(NodeKind::ExprStmt, src);
-    n->children.push_back(std::move(expr));
-    return n;
-}
-
 NodePtr make_var_decl(NodePtr type, std::string_view name,
                         NodePtr init, const Node& src) {
     auto n = make_node(NodeKind::VarDecl, src);
@@ -150,25 +144,33 @@ NodePtr desugar(SymbolTable& st, Node& rf) {
                                        "end", rf), rf),
         rf));
 
-    // while (__it_K != __end_K) { T x = *__it_K; body; ++__it_K; }
-    auto while_body = make_block(rf);
+    // for (; __it_K != __end_K; ++__it_K) { T x = *__it_K; body; }
+    //
+    // The increment MUST sit in the for-header's iteration slot, not
+    // at the tail of the body: `continue` inside the body jumps to
+    // the loop's iteration-expression per [stmt.cont], and with the
+    // increment spliced into the body it was skipped instead — the
+    // iterator never advanced and the loop spun forever (#512).
+    auto for_body = make_block(rf);
     // Element binding: T x = *__it_K;
     if (decl_type) {
-        while_body->children.push_back(make_var_decl(std::move(decl_type),
+        for_body->children.push_back(make_var_decl(std::move(decl_type),
             (decl_name && decl_name->kind == NodeKind::NameRef)
                 ? decl_name->text : std::string_view{},
             make_deref(it_name, rf), rf));
     }
     // body — splice as-is (Block stays a Block).
-    if (body) while_body->children.push_back(std::move(body));
-    // ++__it_K;
-    while_body->children.push_back(make_expr_stmt(
-        make_pre_inc(it_name, rf), rf));
+    if (body) for_body->children.push_back(std::move(body));
 
-    auto while_stmt = make_node(NodeKind::WhileStmt, rf);
-    while_stmt->children.push_back(make_neq(it_name, end_name, rf));
-    while_stmt->children.push_back(std::move(while_body));
-    out->children.push_back(std::move(while_stmt));
+    auto for_stmt = make_node(NodeKind::ForStmt, rf);
+    // Empty init slot — `__range_K` / `__it_K` / `__end_K` stay
+    // siblings in the enclosing Block so `rewrite_array_range_fors`
+    // still finds the triple.
+    for_stmt->children.push_back(make_node(NodeKind::EmptyStmt, rf));
+    for_stmt->children.push_back(make_neq(it_name, end_name, rf));
+    for_stmt->children.push_back(make_pre_inc(it_name, rf));
+    for_stmt->children.push_back(std::move(for_body));
+    out->children.push_back(std::move(for_stmt));
 
     return out;
 }

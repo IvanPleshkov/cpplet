@@ -67,11 +67,10 @@ int main() {
     int p[3] = {1, 2, 5};
     if (total(p) != 8) return 8;
 
-    // 9 — `break` out of the loop body. (`continue` is deliberately
-    // not exercised: the desugaring parks `++__it_K` at the end of
-    // the while body, so `continue` skips it and spins forever —
-    // a pre-existing defect of the shared desugaring, not of the
-    // array form, and it hangs the same way over a container.)
+    // 9 — `break` out of the loop body. (`continue` used to hang
+    // here — the shared desugaring parked `++__it_K` at the end of
+    // a `while` body; fixed in #512, and covered by
+    // `range_for_continue.in`.)
     t = 0;
     for (int e : b) {
         if (e == 8) break;
