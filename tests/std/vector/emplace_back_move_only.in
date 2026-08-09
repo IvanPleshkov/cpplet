@@ -1,0 +1,41 @@
+// issue #493: a move-only element type in `std::vector`.
+//
+// `vector<T>::push_back(const T&)` copies its argument into a local
+// (`T tmp = x;`, the #332 self-aliasing guard), which is ill-formed for
+// a T whose copy constructor is deleted. cpplet instantiates every
+// member body of a class template eagerly, so that body used to raise a
+// hard "call to deleted constructor" error for ANY `vector<move-only>`
+// — even a program that only ever calls `emplace_back`. [temp.inst]/2
+// says the definition is instantiated on odr-use, so an uncalled
+// `push_back` must not reject the program.
+
+#include <vector>
+
+struct MoveOnly {
+    int v;
+    MoveOnly(int a, int b) : v(a + b) {}
+    MoveOnly(const MoveOnly&) = delete;
+    MoveOnly& operator=(const MoveOnly&) = delete;
+    MoveOnly(MoveOnly&& o) : v(o.v) { o.v = 0; }
+};
+
+// NOTE: `_grow_storage` relocates elements with `new_data[i] = _data[i];`
+// (a copy assign), so a reallocation with live move-only elements is
+// still ill-formed under cpplet's std/vector — reserve up front.
+int main() {
+    std::vector<MoveOnly> v;
+    v.reserve(4);
+
+    // 1: emplace constructs in place from the ctor args — no copy.
+    v.emplace_back(1, 2);
+    if (v.size() != 1) return 1;
+    if (v[0].v != 3) return 2;
+
+    // 3: a second element, still within the reserved capacity.
+    v.emplace_back(10, 20);
+    if (v.size() != 2) return 3;
+    if (v[0].v != 3) return 4;
+    if (v[1].v != 30) return 5;
+
+    return 0;
+}

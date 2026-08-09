@@ -210,6 +210,8 @@ public:
                 break;
             }
         }
+        // Needs `module_->entry` — see `report_deleted_use`.
+        flush_deferred_deleted_diags();
         return std::move(module_);
     }
 
@@ -1544,6 +1546,84 @@ private:
     }
 
     // =========================================================================
+    // C8 / P2573 — deleted-use diagnostics
+    // =========================================================================
+
+    // Implicit instantiation of a class template instantiates member
+    // DECLARATIONS only; a member function's DEFINITION is instantiated
+    // when it is odr-used ([temp.inst]/2,3). cpplet materialises every
+    // member body eagerly, so a body a conforming compiler never
+    // instantiates still reaches the lowerer — e.g.
+    // `vector<T>::push_back(const T&)`'s `T tmp = x;` for a move-only T.
+    // Raising the deleted-use error there rejects programs that only
+    // ever call `emplace_back` (#493).
+    //
+    // So: a deleted-use diagnostic raised while lowering a template-
+    // instance member body is deferred and re-checked in
+    // `flush_deferred_deleted_diags` once the whole module exists. Non-
+    // instance contexts (ordinary functions, `main`, plain classes) are
+    // reported immediately, as before.
+    void report_deleted_use(const DiagnosticLocation& loc, std::string msg) {
+        // Instance classes are named by the canonical speller, so a
+        // '<' in the owning class's name is the template-instance tell
+        // (same test as `lower_collect` / `lower_expr` use).
+        if (current_fn_ && current_fn_->owning_class
+            && current_fn_->owning_class->name.find('<')
+                   != std::string_view::npos) {
+            deferred_deleted_diags_[current_fn_].push_back(
+                DeferredDiag{loc, std::move(msg)});
+            return;
+        }
+        diag_.error(loc, std::move(msg));
+    }
+
+    static void collect_callees(const IrNode& n,
+                                std::vector<Function*>& out) {
+        if (n.callee) out.push_back(n.callee);
+        for (const auto& c : n.children) {
+            if (c) collect_callees(*c, out);
+        }
+    }
+
+    // Emit the deferred diagnostics whose member is actually called.
+    // The walk follows direct callee edges (`Call` / `VirtualCall` /
+    // `FuncAddr`) from `main` plus the global initialisers, so it
+    // UNDER-approximates: a member reached only through a virtual
+    // override stays silent. That is the one-sided direction — cpplet
+    // diagnostics never claim silence means validity.
+    void flush_deferred_deleted_diags() {
+        if (deferred_deleted_diags_.empty()) return;
+        std::unordered_set<const Function*> reached;
+        std::vector<Function*> work;
+        std::vector<Function*> callees;
+        auto push = [&](Function* f) {
+            if (f && reached.insert(f).second) work.push_back(f);
+        };
+        push(module_->entry);
+        for (const auto& g : module_->globals) {
+            if (!g || !g->init) continue;
+            callees.clear();
+            collect_callees(*g->init, callees);
+            for (Function* c : callees) push(c);
+        }
+        while (!work.empty()) {
+            Function* f = work.back();
+            work.pop_back();
+            if (!f->body) continue;
+            callees.clear();
+            collect_callees(*f->body, callees);
+            for (Function* c : callees) push(c);
+        }
+        // Module order keeps the output deterministic.
+        for (const auto& f : module_->functions) {
+            if (!f || !reached.count(f.get())) continue;
+            auto it = deferred_deleted_diags_.find(f.get());
+            if (it == deferred_deleted_diags_.end()) continue;
+            for (auto& d : it->second) diag_.error(d.loc, std::move(d.msg));
+        }
+    }
+
+    // =========================================================================
     // State
     // =========================================================================
 
@@ -1646,6 +1726,16 @@ private:
     // across the (potentially multiple) lowering passes for the
     // same call-site CallExpr node.
     NodeKeySet deleted_call_reported_;
+    // #493 — deleted-use diagnostics raised while lowering the body of
+    // a template-instance member, keyed by that member. Emitted at the
+    // end of `lower()` only for members reachable from the entry point.
+    // See `report_deleted_use`.
+    struct DeferredDiag {
+        DiagnosticLocation loc;
+        std::string msg;
+    };
+    std::unordered_map<const Function*, std::vector<DeferredDiag>>
+        deferred_deleted_diags_;
     // C11 / P2748 — dedupe "return reference to temporary /
     // local" diagnostic per ReturnStmt across lowering passes.
     NodeKeySet returns_to_temp_reported_;

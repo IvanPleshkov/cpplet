@@ -1,0 +1,25 @@
+// issue #493: implicit instantiation of a class template instantiates
+// member DECLARATIONS only ([temp.inst]/2) — the definition follows on
+// odr-use. cpplet materialises every member body eagerly, so a body a
+// conforming compiler never instantiates still reaches the lowerer.
+// `never_called` copies its argument, which is ill-formed for the
+// move-only `MO`; a program that never calls it must still compile.
+// (The std shape behind this: `vector<T>::push_back(const T&)` made
+// `vector<thread>` / `vector<unique_ptr<T>>` unusable via emplace.)
+struct MO {
+    int v;
+    MO(int a, int b) : v(a + b) {}
+    MO(const MO&) = delete;
+    MO(MO&& o) : v(o.v) { o.v = 0; }
+};
+
+template <typename T>
+struct Box {
+    void never_called(const T& x) { T tmp = x; (void)tmp; }
+    int get() { return 7; }
+};
+
+int main() {
+    Box<MO> b;
+    return b.get();
+}

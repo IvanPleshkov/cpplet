@@ -1,0 +1,21 @@
+// issue #493 companion: deferring the deleted-use diagnostic out of
+// template-instance member bodies must not lose it. `copy_it` IS
+// called, so the reachability walk in `flush_deferred_deleted_diags`
+// finds it and the error is reported as before.
+struct MO {
+    int v;
+    MO() : v(1) {}
+    MO(const MO&) = delete;
+};
+
+template <typename T>
+struct Box {
+    void copy_it(const T& x) { T tmp = x; (void)tmp; }
+};
+
+int main() {
+    Box<MO> b;
+    MO m;
+    b.copy_it(m);
+    return 0;
+}
