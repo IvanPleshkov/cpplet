@@ -1,0 +1,79 @@
+// #236 — a member call with the wrong argument count used to be accepted
+// silently: `d.f(10)` where `Derived::f()` hides `Base::f(int)` ran
+// `Derived::f()` and dropped the `10`. Member lookup stops at the first
+// class that declares the name ([class.member.lookup]/4), so the hidden
+// base overload cannot rescue the argument count and the call is
+// ill-formed. The free-function half of this rule ([expr.call]/1) was
+// already diagnosed; this is the `obj.f(…)` / `p->f(…)` half.
+//
+// g++ rejects every numbered case below; the unnumbered shapes between
+// them are legal and must stay silent (any extra diagnostic fails this
+// test).
+
+struct Base {
+    int f(int x) { return x + 1; }
+};
+
+struct Derived : Base {
+    int f() { return 99; }
+};
+
+struct Defaults {
+    int g(int a, int b = 2, int c = 3) { return a + b + c; }
+    int v(int a, ...) { return a; }
+    int n(void) { return 0; }
+};
+
+// legal: a member using-declaration merges the base overload back into
+// the derived class's set ([namespace.udecl]), so the class's own
+// declarations are no longer the whole candidate set.
+struct Unhidden : Base {
+    using Base::f;
+    int f() { return 99; }
+};
+
+// legal: an overload set is never judged by this pass — the candidates
+// have different arities by construction.
+struct Overloaded {
+    int h() { return 0; }
+    int h(int a) { return a; }
+};
+
+int main() {
+    Derived d;
+    // 1 — the derived declaration hides the whole base overload set.
+    d.f(10);
+
+    Defaults df;
+    // 2 — too few, counting the defaulted parameters.
+    df.g();
+    // 3 — one past the last defaulted parameter.
+    df.g(1, 2, 3, 4);
+
+    // legal: every argument count the defaults allow.
+    df.g(1);
+    df.g(1, 2);
+    df.g(1, 2, 3);
+
+    // legal: `...` accepts any number of trailing arguments, and
+    // `(void)` means "no parameters", not "one void parameter".
+    df.v(1);
+    df.v(1, 2, 3);
+    df.n();
+
+    // legal: the un-hidden base overload takes the argument.
+    Unhidden u;
+    u.f(10);
+    u.f();
+
+    // legal: two candidates, one of which matches.
+    Overloaded o;
+    o.h();
+    o.h(1);
+
+    // 4 — the `->` form of the same call.
+    Derived* p = &d;
+    p->f(11);
+
+    return 0;
+}

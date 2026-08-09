@@ -4,14 +4,13 @@
 #include "lexer/token.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
-#include "semantics/lookup.h"
+#include "semantics/object_class.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <string_view>
 
 namespace {
 
@@ -53,31 +52,6 @@ bool plain_class_definition(const Node& cls) {
     return true;
 }
 
-const Node* peel_cv(const Node* type) {
-    while (type && type->kind == NodeKind::QualifiedType) {
-        type = child_at(*type, 0);
-    }
-    return type;
-}
-
-// The identifier naming the class behind a declared type slot, for the
-// access form in hand: `.` wants the class itself (possibly behind a
-// reference), `->` wants exactly one pointer level. Everything else —
-// arrays, template-ids, member pointers, `auto`, two pointer levels —
-// returns null.
-const Node* class_name_of_type(const Node* type, bool arrow) {
-    type = peel_cv(type);
-    if (type && type->kind == NodeKind::ReferenceType) {
-        type = peel_cv(child_at(*type, 0));
-    }
-    if (arrow) {
-        if (!type || type->kind != NodeKind::PointerType) return nullptr;
-        type = peel_cv(child_at(*type, 0));
-    }
-    if (!type || type->kind != NodeKind::NameRef) return nullptr;
-    return type;
-}
-
 // An out-of-line member definition (`void C::f() {…}`, `C::C() {…}`) is
 // inside the class for access purposes even though it sits at namespace
 // scope. Its declarator name is a QualifiedName; anything with one in a
@@ -95,59 +69,13 @@ struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
 
-    // Exactly one declaration for `name` as seen from `s`, or null.
-    // Ambiguity and overload sets both mean "not pinned down".
-    const Declaration* sole(std::string_view name, Scope* s) const {
-        if (name.empty()) return nullptr;
-        LookupRequest req;
-        req.path.push_back(name);
-        req.from_scope = s;
-        req.kind = LookupKind::Ordinary;
-        LookupResult res = lookup(st, req);
-        if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
-        return res.candidates[0];
-    }
-
-    // The class the object of a member access belongs to, when the object
-    // is a bare identifier naming a variable or parameter whose declared
-    // type is a bare class-type identifier (behind at most a
-    // cv-qualifier, one reference, and — for `->` — one pointer level).
-    // Every other shape returns null.
-    const Declaration* object_class(const Node& obj, Scope* s,
-                                    bool arrow) const {
-        if (obj.kind != NodeKind::NameRef) return nullptr;
-        // `lookup` hands back pointers into a thread_local buffer that
-        // the next call invalidates, so the type's spelling is copied
-        // out of the first result before the second lookup runs.
-        std::string_view type_name;
-        Scope* type_scope = s;
-        {
-            const Declaration* var = sole(obj.text, s);
-            if (!var || var->kind != DeclKind::Variable) return nullptr;
-            if (var->is_dependent) return nullptr;
-            const Node* decl = var->ast_node;
-            if (!decl) return nullptr;
-            if (decl->kind != NodeKind::VarDecl
-                && decl->kind != NodeKind::ParamDecl) {
-                return nullptr;
-            }
-            const Node* type = class_name_of_type(child_at(*decl, 0), arrow);
-            if (!type) return nullptr;
-            type_name = type->text;
-            // The type name is spelled where the object was declared, not
-            // where it is used — a different `C` may be visible here.
-            if (var->owning_scope) type_scope = var->owning_scope;
-        }
-        const Declaration* cls = sole(type_name, type_scope);
-        if (!cls || cls->kind != DeclKind::Type) return nullptr;
-        if (cls->is_template || cls->is_dependent) return nullptr;
-        if (!cls->introduced_scope
-            || cls->introduced_scope->kind != ScopeKind::Class) {
-            return nullptr;
-        }
-        if (!cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl) {
-            return nullptr;
-        }
+    // The class the object of a member access belongs to (see
+    // `object_class`), narrowed further to a class whose access levels can
+    // be trusted at face value.
+    const Declaration* access_checkable_class(const Node& obj, Scope* s,
+                                              bool arrow) const {
+        const Declaration* cls = ::object_class(st, obj, s, arrow);
+        if (!cls) return nullptr;
         if (!plain_class_definition(*cls->ast_node)) return nullptr;
         return cls;
     }
@@ -160,7 +88,7 @@ struct Checker {
         if (!obj || !member) return;
         if (member->kind != NodeKind::NameRef || member->text.empty()) return;
 
-        const Declaration* cls = object_class(*obj, s, arrow);
+        const Declaration* cls = access_checkable_class(*obj, s, arrow);
         if (!cls) return;
         const auto* found = cls->introduced_scope->find_direct(member->text);
         if (!found || found->empty()) return;

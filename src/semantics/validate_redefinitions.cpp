@@ -4,6 +4,7 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
+#include "semantics/object_class.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
@@ -301,22 +302,120 @@ struct Checker {
 
     // ---- [expr.call]/1 — argument count -----------------------------
 
+    // The argument count is not a property of the call alone: a pack
+    // expansion stands for an unknown number of arguments.
+    static bool arg_count_is_known(const Node& args) {
+        for (const auto& a : args.children) {
+            if (!a || a->kind == NodeKind::PackExpansion) return false;
+        }
+        return true;
+    }
+
+    void report_arity(const Node& call, const std::string& callee_name,
+                      const Arity& a, std::size_t argc, const char* what) {
+        if (argc < a.required) {
+            diag.error(loc_of(call),
+                       "too few arguments to " + std::string(what) + " '"
+                           + callee_name + "': expected "
+                           + std::to_string(a.required) + ", have "
+                           + std::to_string(argc));
+        } else if (!a.variadic && argc > a.total) {
+            diag.error(loc_of(call),
+                       "too many arguments to " + std::string(what) + " '"
+                           + callee_name + "': expected "
+                           + std::to_string(a.total) + ", have "
+                           + std::to_string(argc));
+        }
+    }
+
+    // A class body that redirects the name lookup this check relies on:
+    // a member using-declaration ([namespace.udecl]) merges base-class
+    // overloads into the derived class's own overload set, so the class's
+    // direct declarations are no longer the whole candidate set. The
+    // parser spells both `using B::f;` and `using namespace N;` as
+    // UsingDirective, and neither is worth telling apart here.
+    static bool body_has_using_declaration(const Node& cls) {
+        for (const auto& c : cls.children) {
+            if (!c || c->kind != NodeKind::ClassBody) continue;
+            for (const auto& m : c->children) {
+                if (!m) continue;
+                const Node* inner = m.get();
+                while (inner->kind == NodeKind::DeclModifierList
+                       && !inner->children.empty()
+                       && inner->children.back()) {
+                    inner = inner->children.back().get();
+                }
+                if (inner->kind == NodeKind::UsingDirective) return true;
+            }
+        }
+        return false;
+    }
+
+    // `obj.f(args)` / `p->f(args)`. Name lookup for a member call stops at
+    // the first class that declares the name ([class.member.lookup]/4):
+    // when the receiver's own class declares `f`, the bases are not
+    // searched at all, so a hidden base overload can never rescue an
+    // argument count the derived declaration rejects (#236) — the call is
+    // ill-formed even though a base `f` with a matching arity exists.
+    void check_member_call_arity(const Node& call, const Node& access,
+                                 const Node& args, Scope* from) {
+        const bool arrow = access.punct_id == PunctuatorId::Arrow;
+        if (!arrow && access.punct_id != PunctuatorId::Dot) return;
+        const Node* obj = child_at(access, 0);
+        const Node* member = child_at(access, 1);
+        if (!obj || !member) return;
+        if (member->kind != NodeKind::NameRef || member->text.empty()) return;
+        // Synthesised receivers (`__promise`, the range-for `__range`, …)
+        // are the desugaring passes' own business, and a `__`-spelled
+        // member is an intrinsic whose parameter list does not model the
+        // real calling convention.
+        if (is_synthesised_name(member->text)) return;
+        if (obj->kind == NodeKind::NameRef && is_synthesised_name(obj->text)) {
+            return;
+        }
+
+        const Declaration* cls = object_class(st, *obj, from, arrow);
+        if (!cls) return;
+        if (body_has_using_declaration(*cls->ast_node)) return;
+
+        const auto* found = cls->introduced_scope->find_direct(member->text);
+        // Exactly one declaration of the name in the class: an overload
+        // set (each member with its own arity) is not this pass's
+        // business, and neither is a field or a nested type.
+        if (!found || found->size() != 1) return;
+        const Declaration* d = (*found)[0];
+        if (d->kind != DeclKind::Function) return;
+        if (d->is_template || d->is_dependent || d->is_specialization) return;
+        if (d->is_compiler_builtin) return;
+        if (!d->ast_node) return;
+        if (d->ast_node->kind != NodeKind::FuncDef
+            && d->ast_node->kind != NodeKind::FuncDecl) {
+            return;
+        }
+        Arity a = arity_of(child_at(*d->ast_node, 2));
+        if (!a.usable) return;
+
+        report_arity(call,
+                     std::string(cls->name) + "::" + std::string(member->text),
+                     a, args.children.size(), "member function");
+    }
+
     // CallExpr children = (callee, ArgList).
     void check_call_arity(Node& n, Scope* outer) {
         const Node* callee = child_at(n, 0);
         const Node* args = child_at(n, 1);
-        if (!callee || callee->kind != NodeKind::NameRef) return;
-        if (!args || args->kind != NodeKind::ArgList) return;
+        if (!callee || !args || args->kind != NodeKind::ArgList) return;
+        if (!arg_count_is_known(*args)) return;
+        if (callee->kind == NodeKind::MemberAccess) {
+            check_member_call_arity(n, *callee, *args, scope_in(n, outer));
+            return;
+        }
+        if (callee->kind != NodeKind::NameRef) return;
         if (callee->text.empty()) return;
         // Compiler intrinsics are spelled `__name` and are backed by
         // synthesised declarations whose parameter lists do not model the
         // real calling convention (`__builtin_va_start`, …).
         if (is_synthesised_name(callee->text)) return;
-        // A pack expansion in the argument list stands for an unknown
-        // number of arguments.
-        for (const auto& a : args->children) {
-            if (!a || a->kind == NodeKind::PackExpansion) return;
-        }
 
         LookupRequest req;
         req.path.push_back(callee->text);
@@ -340,20 +439,8 @@ struct Checker {
         Arity a = arity_of(child_at(*d->ast_node, 2));
         if (!a.usable) return;
 
-        const std::size_t argc = args->children.size();
-        if (argc < a.required) {
-            diag.error(loc_of(n),
-                       "too few arguments to function '"
-                           + std::string(callee->text) + "': expected "
-                           + std::to_string(a.required) + ", have "
-                           + std::to_string(argc));
-        } else if (!a.variadic && argc > a.total) {
-            diag.error(loc_of(n),
-                       "too many arguments to function '"
-                           + std::string(callee->text) + "': expected "
-                           + std::to_string(a.total) + ", have "
-                           + std::to_string(argc));
-        }
+        report_arity(n, std::string(callee->text), a, args->children.size(),
+                     "function");
     }
 
     // ---- [basic.def.odr]/1 — redefinitions ---------------------------

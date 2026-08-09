@@ -1,0 +1,4 @@
+<unknown>:45:5: error: too many arguments to member function 'Derived::f': expected 0, have 1
+<unknown>:49:5: error: too few arguments to member function 'Defaults::g': expected 1, have 0
+<unknown>:51:5: error: too many arguments to member function 'Defaults::g': expected 3, have 4
+<unknown>:76:5: error: too many arguments to member function 'Derived::f': expected 0, have 1

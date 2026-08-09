@@ -13,7 +13,12 @@ class SymbolTable;
 //   2. redefinition of a function                  `int f(){} int f(){}`
 //   3. duplicate `case` values / two `default` labels in one switch
 //      ([stmt.switch]/5)
-//   4. a call with too few / too many arguments ([expr.call]/1)
+//   4. a call with too few / too many arguments ([expr.call]/1), in both
+//      the free form `f(1, 2)` and the member form `obj.f(1, 2)` /
+//      `p->f(1, 2)`. The member form is where a hidden base overload is
+//      caught: member lookup stops at the first class that declares the
+//      name ([class.member.lookup]/4), so `Base::f(int)` cannot rescue
+//      `d.f(10)` once `Derived` declares its own `f()` (#236).
 //
 // Like every other `validate_*` pass this one is deliberately partial: it
 // judges a shape only when the AST pins it down without help from the
