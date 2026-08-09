@@ -8,8 +8,8 @@ namespace {
 // Two forms, applied to both `const` and `volatile` qualifiers:
 //   `[Keyword(const|volatile), Type]` → `QualifiedType(kw, T)`
 //      (prefix form).
-//   `[PointerType T, Keyword(const|volatile)]` → `QualifiedType(kw, T*)`
-//      (suffix `T* const` / `T* volatile`).
+//   `[Type T, Keyword(const|volatile)]` → `QualifiedType(kw, T)`
+//      (suffix / "east const" form: `T const`, `T* const`, `T const&`).
 // Prefix-qualifier fires above pointer-type / reference-type so they
 // see the wrapped type as a Type. Suffix-qualifier fires after
 // pointer-type has folded `T*`, attaching the trailing qualifier to
@@ -20,7 +20,7 @@ namespace {
 class QualifiedTypeConstRule : public Rule {
 public:
     std::string_view name() const override { return "qualified-type-const"; }
-    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw || k == NodeKind::PointerType || k == NodeKind::MemberPointerType; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw || is_type_kind(k); }
     bool accepts_first_keyword_id(KeywordId k) const override {
         return k == KeywordId::Const || k == KeywordId::Volatile;
     }
@@ -40,6 +40,21 @@ public:
             // pointer-qualifier (handled by pointer-type), not a
             // prefix qualifier of the following NameRef-as-Type.
             if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Star)) {
+                return {};
+            }
+            // East-const guard: in `int const y` the `const` belongs to
+            // the type on its LEFT, not to the name on its right. The
+            // prefix path would otherwise fold `const y` into
+            // `QualifiedType(const, NameRef y)` — a type where the
+            // declarator name should be — and the whole declaration is
+            // dropped (#488). Defer to the suffix path below, which
+            // fires one position earlier on `[int, const]`. `const` can
+            // never legally follow a complete type without qualifying
+            // it, so the deferral needs no further context.
+            // Deliberately NOT extended to `volatile`: see the suffix
+            // branch for why east-`volatile` stays as it was.
+            if (is_kw(a, KeywordId::Const) && i > 0 && peek(p, i, -1)
+                && is_type_kind(peek(p, i, -1)->kind)) {
                 return {};
             }
             // Method-trailing pseudo-keyword guard: in
@@ -92,14 +107,34 @@ public:
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
-        // Suffix `T* const` / `T* volatile` — only meaningful when
-        // the leading type is a `PointerType` (or `MemberPointerType`).
-        // Allowing it on arbitrary types would conflict with `T const`
-        // (suffix-const on a class type), which we keep deferred for
-        // now to avoid ambiguity with the prefix path.
+        // Suffix ("east") qualifier. Two tiers:
+        //   * `const` on ANY type — the ubiquitous `int const&`,
+        //     `T const*`, `int const x` spellings (#488).
+        //   * `volatile` only on `PointerType` / `MemberPointerType`,
+        //     i.e. exactly the pre-#488 behaviour. Generalising it the
+        //     same way as `const` is correct C++ and does work, but it
+        //     newly folds `int volatile x` and std/type_traits'
+        //     `remove_pointer<const T* volatile>` partial
+        //     specialization, which rewrites two existing parser
+        //     goldens (declarator_ptr_ref_combos,
+        //     structured_bindings_variants). Left for a change that
+        //     can re-bless them.
+        // The prefix path above defers whenever a type sits to the left
+        // of a `const`, so for `const` the two branches partition the
+        // `[Type, const]` shape and neither can starve the other.
         if (is_cv_kw(b)
-            && (a->kind == NodeKind::PointerType
-                 || a->kind == NodeKind::MemberPointerType)) {
+            && (is_kw(b, KeywordId::Const)
+                 ? is_type_kind(a->kind)
+                 : (a->kind == NodeKind::PointerType
+                     || a->kind == NodeKind::MemberPointerType))) {
+            // A `const` can be the *method* cv-qualifier rather than a
+            // type suffix — but that shape is `[ParamList/ParenGroup,
+            // const]`, never `[Type, const]`, so no guard is needed
+            // here. What DOES need excluding is a `FunctionType` built
+            // by func-pointer-type: `R (*f)(A) const` is not valid C++,
+            // and a member function's trailing const must stay a loose
+            // sibling for func-def's trailer walk to find.
+            if (a->kind == NodeKind::FunctionType) return {};
             auto rep = fresh(NodeKind::QualifiedType, *a, *b);
             rep->keyword_id = b->keyword_id;
             rep->children.push_back(std::move(p.children[i]));

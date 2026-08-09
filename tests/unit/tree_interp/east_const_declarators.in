@@ -1,0 +1,50 @@
+// Trailing ("east") `const` — `T const`, `T const&`, `T const*` — used
+// to leave the declaration unfolded, so every later use of the name was
+// reported as an undeclared identifier (#488). The leading spelling
+// `const T` always worked; both must agree now.
+
+struct S {
+    int v_;
+    int get() const { return v_; }
+    // east-const parameter next to a method cv-qualifier
+    int add(int const& o) const { return v_ + o; }
+};
+
+int sum(S const& s, int const n) { return s.get() + n; }
+
+template <typename T>
+T twice(T const& t) { return t + t; }
+
+int main() {
+    S s{7};
+
+    int const k = 3;                     // 1: east-const local
+    if (k != 3) return 1;
+
+    int const* p = &k;                   // 2: east-const pointee
+    if (*p != 3) return 2;
+
+    int const& r = k;                    // 3: east-const reference
+    if (r != 3) return 3;
+
+    int x = 9;
+    int* const cp = &x;                  // 4: const pointer (west pointee)
+    if (*cp != 9) return 4;
+
+    int const* const pcc = &k;           // 5: both
+    if (*pcc != 3) return 5;
+
+    if (s.get() != 7) return 6;          // 6: trailing const method
+    if (s.add(k) != 10) return 7;        // 7: east-const param + cv-qual
+    if (sum(s, 2) != 9) return 8;        // 8: east-const class-type param
+
+    if (twice(k) != 6) return 9;         // 9: deduced through `T const&`
+
+    char const* msg = "ok";              // 10: east-const char pointer
+    if (msg[0] != 'o') return 10;
+
+    const int w = 3;                     // 11: west const still folds
+    if (w != k) return 11;
+
+    return 0;
+}
