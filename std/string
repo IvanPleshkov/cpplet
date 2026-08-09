@@ -531,12 +531,9 @@ public:
         return append(s._data, s._size);
     }
     // Substring form: append `n` chars of `s` starting at `pos`,
-    // clamped to what `s` actually has ([string.append]/5). `n` is
-    // NOT defaulted to npos — a defaulted third parameter would make
-    // the 2-argument `append(ptr, count)` call ambiguous against this
-    // overload; spell `npos` explicitly for the to-the-end form.
+    // clamped to what `s` actually has ([string.append]/5).
     constexpr basic_string& append(const basic_string& s, size_type pos,
-                                   size_type n) {
+                                   size_type n = npos) {
         if (pos > s._size) throw out_of_range("basic_string::append");
         size_type avail = s._size - pos;
         if (n > avail) n = avail;

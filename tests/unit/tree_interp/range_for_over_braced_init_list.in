@@ -12,7 +12,7 @@
 //     `__range_K` is declared by value for that shape.
 //
 // Exit code is the accumulated sum; each step is annotated below.
-// Cross-checked against g++ -std=c++17 (exit 130).
+// Cross-checked against g++ -std=c++17 (exit 146).
 
 #include <initializer_list>
 
