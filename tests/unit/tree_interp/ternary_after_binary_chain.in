@@ -1,0 +1,49 @@
+// A conditional-expression's condition is a logical-or-expression, so
+// every binary operator to the left of `?` belongs to the condition.
+// `ternary-expr` fires as soon as the sibling left of `?` is any Expr
+// and normally loses the race to `binary-op`, but a left operand that
+// costs an extra rewriting pass — a qualified name like `X::v` —
+// let it win, producing `X::v == 3 && (q == 1 ? a : b)` and silently
+// evaluating the wrong branch. `ternary-reassoc` rotates that back.
+
+struct X { static const int v = 3; };
+struct Y { static const int v = 1; };
+
+int main() {
+    int a = 10, b = 20;
+
+    // The original mis-parse: both operands qualified.
+    if ((X::v == 3 && Y::v == 1 ? a : b) != 10) return 1;
+    // False condition must select the else branch, not `b`'s value
+    // through a stray `&&`.
+    if ((X::v == 4 && Y::v == 1 ? a : b) != 20) return 2;
+
+    // Only the LEFT operand qualified — the shape that first showed
+    // the bug in isolation.
+    int q = 1;
+    if ((X::v == 3 && q == 1 ? a : b) != 10) return 3;
+    if ((X::v == 4 && q == 1 ? a : b) != 20) return 4;
+
+    // Other operators in the same band must rotate too.
+    if ((X::v + Y::v == 4 ? a : b) != 10) return 5;
+    if ((X::v * Y::v == 3 ? a : b) != 10) return 6;
+    if ((X::v == 3 || Y::v == 9 ? a : b) != 10) return 7;
+
+    // Assignment binds LOOSER than `?:` — `r = cond ? a : b` must NOT
+    // rotate into `(r = cond) ? a : b`.
+    int r = 0;
+    r = X::v == 3 ? a : b;
+    if (r != 10) return 8;
+    int s = 2;
+    s += X::v == 3 ? 1 : 5;
+    if (s != 3) return 9;
+
+    // A parenthesised ternary really is a binary operand — leave it.
+    if ((1 + (0 ? 2 : 3)) != 4) return 10;
+    if ((X::v * (Y::v == 1 ? 2 : 5)) != 6) return 11;
+
+    // Right-associativity of a chained ternary still holds.
+    if ((X::v == 9 ? 2 : Y::v == 1 ? 4 : 5) != 4) return 12;
+
+    return 0;
+}

@@ -44,6 +44,87 @@ public:
     }
 };
 
+// `BinaryOp(op, L, TernaryExpr(C, T, E))` → `TernaryExpr(BinaryOp(op,
+// L, C), T, E)` — a post-hoc re-association that repairs a ternary
+// whose condition slot got only the TAIL of the real condition.
+//
+// The grammar makes the shape this matches unreachable in a correct
+// parse: the right operand of every binary operator is at most a
+// logical-or-expression, so a bare (unparenthesised — a ParenExpr
+// wrapper stops us) TernaryExpr can never sit there. `x + (c ? a : b)`
+// keeps its ParenExpr and is left alone.
+//
+// How the bad shape arises: ternary-expr fires as soon as the sibling
+// immediately left of `?` is any Expr, and it usually loses the race
+// to binary-op, so `p == 3 && q == 1 ? a : b` folds the `&&` first and
+// comes out right. But anything that costs the left operand an extra
+// rewriting pass — a `X::v` that qualified-name has to fold first —
+// lets ternary-expr reach `?` while the `&&` is still loose, yielding
+// `X::v == 3 && (q == 1 ? a : b)`, which silently evaluates the wrong
+// branch. Rotating afterwards fixes it without perturbing the race
+// (deferring ternary-expr instead just hands `a : b` to label-stmt /
+// expr-stmt in the pass it sits out).
+//
+// Restricted to the unambiguous binary band. Assignment-tier operators
+// are excluded because they genuinely bind looser than `?:` — `x = c ?
+// a : b` is the correct tree and must not rotate. `<` / `>` / `<=` /
+// `>=` / `<<` / `>>` are excluded because they may be template-arg
+// delimiters rather than operators, the same carve-out binary-op makes
+// for its own prev-punct guard.
+class TernaryReassocRule : public Rule {
+public:
+    std::string_view name() const override { return "ternary-reassoc"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::BinaryOp; }
+    std::size_t lookforward() const override { return 1; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        Node* bin = p.children[i].get();
+        if (!bin || bin->kind != NodeKind::BinaryOp) return {};
+        if (bin->children.size() != 2) return {};
+        if (!bin->children[0] || !bin->children[1]) return {};
+        switch (bin->punct_id) {
+            case PunctuatorId::Plus:
+            case PunctuatorId::Minus:
+            case PunctuatorId::Star:
+            case PunctuatorId::Slash:
+            case PunctuatorId::Percent:
+            case PunctuatorId::Amp:
+            case PunctuatorId::Pipe:
+            case PunctuatorId::Caret:
+            case PunctuatorId::LogicalAnd:
+            case PunctuatorId::LogicalOr:
+            case PunctuatorId::Equal:
+            case PunctuatorId::NotEqual:
+                break;
+            default:
+                return {};
+        }
+        Node* tern = bin->children[1].get();
+        if (tern->kind != NodeKind::TernaryExpr) return {};
+        if (tern->children.size() != 3) return {};
+        if (!tern->children[0] || !tern->children[1] || !tern->children[2]) {
+            return {};
+        }
+
+        auto rep = fresh(NodeKind::TernaryExpr, *bin, *tern);
+        NodePtr cond = std::move(tern->children[0]);
+        NodePtr then_e = std::move(tern->children[1]);
+        NodePtr else_e = std::move(tern->children[2]);
+        // Reuse the BinaryOp node as the new condition: keep its
+        // operator and left operand, swap the ternary out for the
+        // ternary's own condition.
+        NodePtr new_cond = std::move(p.children[i]);
+        new_cond->children[1] = std::move(cond);
+        new_cond->end_loc = new_cond->children[1]->end_loc;
+        rep->children.push_back(std::move(new_cond));
+        rep->children.push_back(std::move(then_e));
+        rep->children.push_back(std::move(else_e));
+        return {1, std::move(rep)};
+    }
+};
+
 }  // namespace
 
 RulePtr make_ternary_expr_rule() { return std::make_unique<TernaryExprRule>(); }
+RulePtr make_ternary_reassoc_rule() {
+    return std::make_unique<TernaryReassocRule>();
+}

@@ -296,6 +296,12 @@ std::vector<RulePtr> all_rules() {
     // `ternary-expr` after `binary-op` so `a < b ? c : d` parses with
     // the comparison folded first into the ternary's condition slot.
     rules.push_back(make_ternary_expr_rule());
+    // `ternary-reassoc` repairs the residue when that race goes the
+    // other way and the ternary captured only the tail of its
+    // condition (`X::v == 3 && q == 1 ? a : b`). Registered right
+    // after ternary-expr: it consumes the mis-shaped BinaryOp the two
+    // rules jointly produced, and its output can't re-trigger either.
+    rules.push_back(make_ternary_reassoc_rule());
     // `throw <expr>` / bare `throw` — produces a ThrowExpr (Expr-shape).
     // Runs after binary-op / ternary so its operand has already folded;
     // before expr-stmt so the trailing `;` can wrap a ThrowExpr.

@@ -77,6 +77,7 @@ RulePtr make_typeid_expr_rule();
 RulePtr make_decltype_expr_rule();
 RulePtr make_underlying_type_rule();
 RulePtr make_ternary_expr_rule();
+RulePtr make_ternary_reassoc_rule();
 
 RulePtr make_param_list_rule();
 RulePtr make_arg_list_rule();
