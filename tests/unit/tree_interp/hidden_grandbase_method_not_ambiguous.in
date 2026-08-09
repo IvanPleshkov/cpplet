@@ -1,0 +1,40 @@
+// #492: a method declared in BOTH an intermediate base and that
+// base's own base was rejected as an "ambiguous member" whenever the
+// receiver was a further-derived class. The flattened method list
+// carries one entry per inheritance path, and the hiding rule
+// ([class.member.lookup]/2 — a declaration in a base hides the same
+// name in *its* bases) was only applied to methods owned by the
+// receiver class itself. std::basic_istringstream::imbue (declared
+// on basic_ios AND on ios_base) is the std-side face of this.
+
+struct A {
+    int f() { return 1; }
+    int g(int) { return 10; }
+    int h() const { return 100; }
+};
+
+struct B : A {
+    int f() { return 2; }
+    int g(int) { return 20; }
+    int g(int, int) { return 21; }
+    int h() const { return 200; }
+};
+
+struct C : B { };
+struct D : C { };
+
+int main() {
+    C c;
+    // 1: the intermediate base's declaration hides the grandbase's.
+    if (c.f() != 2) return 1;
+    // 2-3: hiding covers a whole overload set, not one signature.
+    if (c.g(1) != 20) return 2;
+    if (c.g(1, 2) != 21) return 3;
+    // 4: a const receiver still picks the hiding class's overload.
+    const C cc = c;
+    if (cc.h() != 200) return 4;
+    // 5: two hops below the hiding class is still unambiguous.
+    D d;
+    if (d.f() != 2) return 5;
+    return 0;
+}

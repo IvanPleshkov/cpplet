@@ -2,6 +2,7 @@
 
 #include "semantics/declaration.h"
 
+#include <algorithm>
 #include <string_view>
 
 // Implementation notes live with the API docs in callable_select.h;
@@ -754,6 +755,58 @@ Function* find_method(Class* cls, std::string_view name,
         if (!kept.empty()) hits = std::move(kept);
     };
 
+    // [P5b] DerivedMostOwnerShadows — the same hiding rule one level
+    // up the chain ([class.member.lookup]: a declaration in a base
+    // hides the same name in *its* bases). `cls->methods` is the
+    // flattened list, so a name declared in both an intermediate base
+    // and its own base arrives here twice with different
+    // `owning_class`es; without this filter `pick_by_const` sees two
+    // same-const candidates and reports a bogus "ambiguous member".
+    // Drop any candidate whose owner is a proper ancestor of another
+    // candidate's owner. Candidates sharing one owner (real overload
+    // sets) and true diamond duplicates (same owner reached twice)
+    // are untouched, so genuine ambiguity still surfaces. #492 —
+    // `basic_istringstream::imbue`, declared on both `basic_ios` and
+    // `ios_base`.
+    auto owner_is_ancestor_of = [](const Class* maybe_base,
+                                   const Class* derived) -> bool {
+        if (!maybe_base || !derived || maybe_base == derived) {
+            return false;
+        }
+        std::vector<const Class*> work{derived};
+        std::vector<const Class*> seen{derived};
+        for (std::size_t i = 0; i < work.size(); ++i) {
+            for (const Class* b : work[i]->bases) {
+                if (!b) continue;
+                if (b == maybe_base) return true;
+                if (std::find(seen.begin(), seen.end(), b) != seen.end()) {
+                    continue;
+                }
+                seen.push_back(b);
+                work.push_back(b);
+            }
+        }
+        return false;
+    };
+    auto filter_by_derived_most_owner = [&](std::vector<Function*>& hits) {
+        if (hits.size() <= 1) return;
+        std::vector<Function*> kept;
+        kept.reserve(hits.size());
+        for (Function* m : hits) {
+            bool hidden = false;
+            for (Function* other : hits) {
+                if (other == m) continue;
+                if (owner_is_ancestor_of(m->owning_class,
+                                         other->owning_class)) {
+                    hidden = true;
+                    break;
+                }
+            }
+            if (!hidden) kept.push_back(m);
+        }
+        if (!kept.empty()) hits = std::move(kept);
+    };
+
     // [P5] OwnShadowsInherited — methods owned by `cls` shadow
     // inherited same-name methods entirely.
     std::vector<Function*> own_hits;
@@ -773,6 +826,7 @@ Function* find_method(Class* cls, std::string_view name,
         if (m->name == name) inherited_hits.push_back(m);
     }
     if (inherited_hits.empty()) return nullptr;
+    filter_by_derived_most_owner(inherited_hits);
     filter_by_arity(inherited_hits);
     filter_by_ref_qualifier(inherited_hits);
     return pick_by_const(inherited_hits);

@@ -69,6 +69,13 @@
 //      methods entirely. Sites 2, 3, 6 restrict to
 //      owning_class == cls and never see inherited candidates.
 //
+// [P5b] DerivedMostOwnerShadows (site 1, #492) — the same hiding
+//      rule applied between bases: among the inherited candidates,
+//      one whose owning_class is a proper ancestor of another
+//      candidate's owning_class is dropped. Candidates sharing an
+//      owner (overload sets) and diamond duplicates (one owner
+//      reached twice) survive, so real ambiguity still reports.
+//
 // [P6] RequireRuntimeBody (site 5 only) — a POST-pick filter:
 //      the picked ctor must not be deleted and must have a body or
 //      be a CtorDef whose body lowers later this pipeline
@@ -205,7 +212,8 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                                  const std::vector<TypePtr>& arg_types);
 
 // Site 1 — name + receiver method lookup. Two-tier gather per
-// [P5] OwnShadowsInherited; arity gate via `arity_window` with
+// [P5] OwnShadowsInherited, then [P5b] DerivedMostOwnerShadows on
+// the inherited tier; arity gate via `arity_window` with
 // the [P1] KEEP fallback, applied softly per [P2] (and disabled
 // entirely by `call_arg_count < 0`); ref-qualifier viability per
 // [P4] (CB-162, soft); const-receiver ranking per [P3], where a
