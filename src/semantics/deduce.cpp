@@ -6,6 +6,7 @@
 #include "semantics/scope.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+#include "semantics/value_category.h"
 
 #include <algorithm>
 #include <functional>
@@ -13,32 +14,14 @@
 
 namespace {
 
-// Local copy of `resolve_auto.cpp`'s `is_lvalue_expr` — kept here to
-// avoid exporting an internal helper for one caller. Mirrors the
-// classification used by `decltype(auto)` value-category preservation:
-// any obviously-named source (NameRef, member-access, subscript,
-// `*p`, prefix `++`/`--`, parens around an lvalue) is an lvalue;
-// everything else (literals, BinaryOp, function-call results in
-// fold context, etc.) is a prvalue. Used to feed forwarding-ref
-// deduction the right value category for [temp.deduct.call]/3.
+// Forwarding-reference deduction needs each argument's value category
+// ([temp.deduct.call]/3: an lvalue argument makes `T&&` deduce `T = U&`).
+// Shared with overload.cpp's reference-binding tie-break — the two used
+// to keep copies that drifted, which is exactly what #347 was. See
+// value_category.h for the rules and for why resolve_auto.cpp's
+// narrower `decltype(auto)` classifier stays separate.
 bool is_lvalue_arg(const Node& e) {
-    switch (e.kind) {
-        case NodeKind::NameRef:
-        case NodeKind::QualifiedName:
-        case NodeKind::SubscriptExpr:
-        case NodeKind::ThisExpr:
-        case NodeKind::MemberAccess:
-            return true;
-        case NodeKind::UnaryOp:
-            if (e.punct_id == PunctuatorId::Star) return true;
-            if (e.punct_id == PunctuatorId::PlusPlus
-                || e.punct_id == PunctuatorId::MinusMinus) return true;
-            return false;
-        case NodeKind::ParenExpr:
-            return !e.children.empty() && is_lvalue_arg(*e.children[0]);
-        default:
-            return false;
-    }
+    return value_category::is_lvalue_expr_shape(e);
 }
 
 NodePtr make_builtin(KeywordId kw, const Node& loc_src) {

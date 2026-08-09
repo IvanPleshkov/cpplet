@@ -1,0 +1,116 @@
+#pragma once
+
+// One shared syntactic value-category classifier for call arguments.
+//
+// Two callers need the same answer to "is this argument expression an
+// lvalue?" and used to keep private copies that drifted apart:
+//   * `deduce.cpp`   — feeds forwarding-reference deduction
+//                      ([temp.deduct.call]/3: an lvalue argument makes
+//                      `T&&` deduce `T = U&`).
+//   * `overload.cpp` — feeds the reference-binding tie-break
+//                      ([over.ics.rank]).
+// The copies disagreeing is a real bug source: overload.cpp had grown
+// the `CallExpr` (CB-72) and `NamedCast`/`CastExpr` (#404) cases while
+// deduce.cpp had not, so call-site ranking and deduction classified the
+// same argument differently (#347).
+//
+// Deliberately NOT merged in: `resolve_auto.cpp`'s narrower classifier.
+// It answers a different question (`decltype(auto)` category
+// preservation) and is intentionally conservative there.
+//
+// This is a *syntactic* approximation, not a full [basic.lval]
+// implementation: it answers "lvalue" only for shapes it can pin, and
+// falls back to prvalue when a callee is unresolved. Silence is not
+// validity — see the CLAUDE.md diagnostics note.
+
+#include "parser/ast.h"
+#include "semantics/declaration.h"
+
+namespace value_category {
+
+// Return the return-type slot of a function declaration node, peeling a
+// `DeclModifierList` wrapper (`constexpr`/`static` etc. ride on the
+// modifier list, not the FuncDef — see the `constexpr` landmine in
+// CLAUDE.md). Returns null when `fa` is not a function shape.
+inline const Node* func_return_slot(const Node& fa) {
+    if ((fa.kind == NodeKind::FuncDef || fa.kind == NodeKind::FuncDecl)
+        && !fa.children.empty()) {
+        return fa.children[0].get();
+    }
+    if (fa.kind == NodeKind::DeclModifierList
+        && !fa.children.empty()
+        && fa.children.back()) {
+        const Node& inner = *fa.children.back();
+        if ((inner.kind == NodeKind::FuncDef
+              || inner.kind == NodeKind::FuncDecl)
+            && !inner.children.empty()) {
+            return inner.children[0].get();
+        }
+    }
+    return nullptr;
+}
+
+// True iff `t` is an lvalue-reference type node (`T&`, not `T&&`).
+// The parser folds the written punctuator into `punct_id`, so `&&`
+// reads back as `LogicalAnd`; a synthesised ReferenceType carrying no
+// `punct_id` answers false rather than guessing.
+inline bool is_lvalue_ref_type(const Node* t) {
+    return t != nullptr
+        && t->kind == NodeKind::ReferenceType
+        && t->punct_id == PunctuatorId::Amp;
+}
+
+// True iff the expression `e` is an lvalue, judged syntactically.
+//
+// Named sources (NameRef, member-access, subscript, `*p`, prefix
+// `++`/`--`, parens around an lvalue) are lvalues. A call is an lvalue
+// iff its callee's declared return type is an lvalue reference
+// ([expr.call]/14). A cast is an lvalue iff its target type is an
+// lvalue reference ([expr.static.cast]/1), so `static_cast<T&>(x)` is
+// an lvalue while `static_cast<T&&>(x)` stays an xvalue. Everything
+// else (literals, BinaryOp, prvalue calls) is a prvalue.
+inline bool is_lvalue_expr_shape(const Node& e) {
+    switch (e.kind) {
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+        case NodeKind::SubscriptExpr:
+        case NodeKind::ThisExpr:
+        case NodeKind::MemberAccess:
+            return true;
+        case NodeKind::UnaryOp:
+            if (e.punct_id == PunctuatorId::Star) return true;
+            if (e.punct_id == PunctuatorId::PlusPlus
+                || e.punct_id == PunctuatorId::MinusMinus) return true;
+            return false;
+        case NodeKind::ParenExpr:
+            return !e.children.empty() && e.children[0]
+                && is_lvalue_expr_shape(*e.children[0]);
+        case NodeKind::CallExpr: {
+            // The call node itself is usually pinned; when it is not,
+            // fall back to the callee child, and through a member-access
+            // callee to its member name. An unresolved callee keeps the
+            // historical prvalue answer.
+            const Declaration* d = e.resolved_decl;
+            if (!d && !e.children.empty() && e.children[0]) {
+                d = e.children[0]->resolved_decl;
+                if (!d
+                    && e.children[0]->kind == NodeKind::MemberAccess
+                    && e.children[0]->children.size() == 2
+                    && e.children[0]->children[1]) {
+                    d = e.children[0]->children[1]->resolved_decl;
+                }
+            }
+            if (!d || !d->ast_node) return false;
+            return is_lvalue_ref_type(func_return_slot(*d->ast_node));
+        }
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr:
+            // Both node kinds keep the target type in `children[0]`.
+            return !e.children.empty()
+                && is_lvalue_ref_type(e.children[0].get());
+        default:
+            return false;
+    }
+}
+
+}  // namespace value_category

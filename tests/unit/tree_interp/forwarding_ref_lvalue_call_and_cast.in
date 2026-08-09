@@ -1,0 +1,63 @@
+// #347: `is_lvalue_arg` used to enumerate only NameRef/QualifiedName/
+// Subscript/This/MemberAccess (+ deref, pre-inc/dec), so a CallExpr or a
+// NamedCast that yields an lvalue reference fell through to "prvalue".
+// Forwarding-reference deduction then got the wrong value category and
+// `T&&` deduced `T = U` where [temp.deduct.call]/3 requires `T = U&`.
+//
+// A call is an lvalue iff the callee's declared return type is an lvalue
+// reference ([expr.call]/14); a cast is an lvalue iff its target type is
+// an lvalue reference ([expr.static.cast]/1). So `f(g())` with `int& g()`
+// and `f(static_cast<int&>(x))` must deduce `T = int&`, while an
+// `int&&`-returning call, a `static_cast<int&&>` and a plain prvalue call
+// must all keep deducing `T = int`.
+//
+// NOTE for anyone extending this test: every call site needs its OWN
+// template. A single shared `template <class T> int a(T&&)` is
+// instantiated once and reused for all sites, which hides the wrong
+// deduction entirely (check --dump-instantiations).
+//
+// Exit codes cross-checked against g++ (with std::is_lvalue_reference
+// substituted for the intrinsic): 0.
+
+int gv = 5;
+int& g() { return gv; }
+
+int hv = 7;
+int&& h() { return static_cast<int&&>(hv); }
+
+int pv() { return 9; }
+
+template <class T> int a1(T&&) { return __is_lvalue_reference(T) ? 1 : 2; }
+template <class T> int a2(T&&) { return __is_lvalue_reference(T) ? 1 : 2; }
+template <class T> int a3(T&&) { return __is_lvalue_reference(T) ? 1 : 2; }
+template <class T> int a4(T&&) { return __is_lvalue_reference(T) ? 1 : 2; }
+template <class T> int a5(T&&) { return __is_lvalue_reference(T) ? 1 : 2; }
+
+// The same gap made this CRTP shape lower to a Placeholder: `derived()`
+// returns `Der&`, so `call_v`'s parameter must deduce `T = D&` and the
+// `t.v()` member call must find `D::v`.
+template <class T> int call_v(T&& t) { return t.v(); }
+
+template <class Der> struct Base {
+    Der& derived() { return static_cast<Der&>(*this); }
+    int b() { return call_v(derived()); }
+};
+
+struct D : Base<D> { int x; int v() { return 7; } };
+
+int main() {
+    // 1: a call returning `int&` is an lvalue -> T = int&
+    if (a1(g()) != 1) return 1;
+    // 2: a call returning `int&&` is an xvalue -> T = int
+    if (a2(h()) != 2) return 2;
+    // 3: a call returning `int` is a prvalue -> T = int
+    if (a3(pv()) != 2) return 3;
+    // 4: `static_cast<int&>` is an lvalue -> T = int&
+    if (a4(static_cast<int&>(gv)) != 1) return 4;
+    // 5: `static_cast<int&&>` is an xvalue -> T = int
+    if (a5(static_cast<int&&>(gv)) != 2) return 5;
+    // 6: CRTP forwarding through a `Der&`-returning member
+    D d;
+    if (d.b() != 7) return 6;
+    return 0;
+}
