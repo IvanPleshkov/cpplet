@@ -729,6 +729,51 @@ bool owner_hidden_on_all_paths(const Class* from, const Class* target,
 
 }  // namespace
 
+// Site 6 helper — the candidate set the ambiguity-recovery re-pick is
+// allowed to rank (#541). Site 6 used to gather `owning_class == cls`
+// only, so an overload set declared in a BASE (`struct Menu :
+// std::vector<int>` calling `m.push_back(4)`) produced an empty hit
+// set: `find_method`'s [P3] tie stood and the call was reported as an
+// "ambiguous member". Mirror [P5] OwnShadowsInherited so the inherited
+// tier can be ranked too — but only when the tie is a plain overload
+// set that scoring can actually break:
+//   - >= 2 candidates: a SINGLE ambiguous candidate is the [P5c]
+//     same-owner-two-subobjects verdict, which is about forming the
+//     implicit object argument, not about ranking arguments;
+//   - all candidates share ONE owner: two distinct owners neither of
+//     which hides the other is the [P5b] merged-lookup-set ambiguity
+//     (#515), genuinely ill-formed;
+//   - that owner has exactly one unhidden subobject in `cls`: an
+//     overload set inherited through two non-virtual routes is
+//     [P5c]-ambiguous for the same reason. Budget overflow (nullopt)
+//     declines to recover, leaving the pre-#541 diagnostic.
+// The own tier is returned unchanged (empty when no own hit exists,
+// which is what a shadowing declaration means).
+std::vector<Function*> repick_candidates(Class* cls,
+                                         std::string_view name) {
+    std::vector<Function*> own;
+    for (Function* m : cls->methods) {
+        if (m->owning_class == cls && m->name == name) own.push_back(m);
+    }
+    if (!own.empty()) return own;
+
+    std::vector<Function*> inherited;
+    for (Function* m : cls->methods) {
+        if (m->name == name) inherited.push_back(m);
+    }
+    if (inherited.size() < 2) return {};
+    const Class* owner = inherited.front()->owning_class;
+    if (!owner) return {};
+    for (Function* m : inherited) {
+        if (m->owning_class != owner) return {};
+    }
+    const std::vector<const Class*> no_hiders;
+    const std::optional<std::size_t> n =
+        unhidden_subobject_count(cls, owner, no_hiders);
+    if (!n || *n != 1) return {};
+    return inherited;
+}
+
 // Site 1 — moved verbatim from Lowerer::find_method
 // (lower_operators.cpp); only the arity_matches lambda changed, to
 // read `arity_window` behind the same FuncDef/FuncDecl kind guard

@@ -64,10 +64,15 @@
 //      when at least one candidate is ref-qualified, and softly
 //      (an emptied set reverts).
 //
-// [P5] OwnShadowsInherited (site 1) — name gathering is two-tier:
+// [P5] OwnShadowsInherited (sites 1, 6) — name gathering is two-tier:
 //      methods with owning_class == cls shadow inherited same-name
-//      methods entirely. Sites 2, 3, 6 restrict to
-//      owning_class == cls and never see inherited candidates.
+//      methods entirely. Site 6 followed it only since #541 (before,
+//      it restricted to owning_class == cls, so an overload set
+//      declared in a base had NO candidates to re-pick from and the
+//      [P3] tie stood as an "ambiguous member" error); it takes the
+//      inherited tier only when the tie is rankable rather than a
+//      [P5b]/[P5c] subobject verdict — see `repick_candidates`. Sites
+//      2 and 3 still restrict to owning_class == cls.
 //
 // [P5b] DerivedMostOwnerShadows (site 1, #492; refined by #515) —
 //      the same hiding rule applied between bases. Among the
@@ -245,6 +250,17 @@ bool ctor_has_runtime_body(const Function* f);
 Function* repick_method_by_score(const std::vector<Function*>& hits,
                                  const Node& args_ast,
                                  const std::vector<TypePtr>& arg_types);
+
+// Site 6 — candidate gather for the re-pick above (#541). Follows
+// [P5] OwnShadowsInherited: own methods when the receiver class
+// declares any, else the inherited same-name set — but the inherited
+// tier is offered ONLY when the tie is a rankable overload set (>= 2
+// candidates, one shared owner, that owner reached by exactly one
+// unhidden subobject). The [P5b] / [P5c] verdicts are ambiguities
+// scoring cannot legitimately break, so those return an empty set and
+// the call keeps reporting ambiguous.
+std::vector<Function*> repick_candidates(Class* cls,
+                                         std::string_view name);
 
 // Site 1 — name + receiver method lookup. Two-tier gather per
 // [P5] OwnShadowsInherited, then [P5b] DerivedMostOwnerShadows on

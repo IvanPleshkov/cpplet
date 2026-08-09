@@ -2130,12 +2130,11 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         if (ambiguous && n.children.size() >= 2 && n.children[1]
             && n.children[1]->kind == NodeKind::ArgList) {
             const Node& args_ast = *n.children[1];
-            std::vector<Function*> hits;
-            for (Function* m : cls->methods) {
-                if (m->name != method_ast.text) continue;
-                if (m->owning_class != cls) continue;
-                hits.push_back(m);
-            }
+            // [P5]-aware gather (#541): an overload set declared in a
+            // base is rankable too, as long as the tie is not a
+            // [P5b]/[P5c] subobject verdict — see `repick_candidates`.
+            std::vector<Function*> hits =
+                callable_select::repick_candidates(cls, method_ast.text);
             // Pre-lower each arg once so we can ask its IR type
             // for type-based discrimination (class vs pointer,
             // int vs pointer). The pre-lower is read-only — the

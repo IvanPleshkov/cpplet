@@ -1,0 +1,41 @@
+// #541: a user class deriving from a std container must be able to
+// call the container's overloaded members through the object.
+//
+// `push_back(const T&)` / `push_back(T&&)` are a same-arity overload
+// set owned by `std::vector<int>`; the IR's ambiguity-recovery re-pick
+// only ranked candidates owned by the RECEIVER class, so through
+// `struct Menu : std::vector<int>` the tie stood and the call died with
+// "ambiguous member 'push_back' in 'Menu'". Same for the other
+// overloaded members reached this way.
+
+#include <vector>
+
+struct Menu : std::vector<int> {
+    void add(int x) { this->push_back(x); }
+};
+
+int main() {
+    // 1-2: the overload set is rankable through the derived class,
+    //      both from outside and from a member body.
+    Menu m;
+    m.push_back(4);
+    int lv = 5;
+    m.push_back(lv);
+    m.add(6);
+    if (m.size() != 3) return 1;
+    if (m[0] != 4 || m[1] != 5 || m[2] != 6) return 2;
+
+    // 3: insert(pos, value) — another inherited overload set, and one
+    //    whose candidates differ in arity as well as in parameter type.
+    m.insert(m.begin(), 9);
+    if (m.size() != 4 || m[0] != 9) return 3;
+
+    // 4: erase through the derived class.
+    m.erase(m.begin());
+    if (m.size() != 3 || m[0] != 4) return 4;
+
+    // 5: const receiver still picks the const overloads.
+    const Menu& cm = m;
+    if (cm.at(2) != 6) return 5;
+    return 0;
+}

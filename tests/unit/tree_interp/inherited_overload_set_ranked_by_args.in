@@ -1,0 +1,61 @@
+// #541: a same-arity overload set declared in a BASE must be ranked by
+// argument viability, not reported ambiguous.
+//
+// find_method's [P3] const-receiver tier ties on two non-const,
+// same-arity overloads and sets `out_ambiguous`; lower_call_expr's
+// ambiguity-recovery re-pick then ranks the candidates by argument
+// type / value category. That recovery gathered `owning_class == cls`
+// only, so for an INHERITED overload set the hit list was empty, the
+// tie stood, and the call died with "ambiguous member ... multiple
+// subobjects" (misleading: there is a single base here). This is what
+// broke `struct Menu : std::vector<int>` calling `m.push_back(4)` —
+// `push_back(const T&)` / `push_back(T&&)` are declared in the base.
+//
+// The [P5b]/[P5c] subobject verdicts stay ambiguous — see
+// cross_path_member_ambiguous / same_owner_two_paths_ambiguous /
+// diamond_ambiguous, which must remain green alongside this test.
+
+struct Key { int k; };
+struct Iter { int p; };
+
+struct Base {
+    int take(const int& v) { return 1; }
+    int take(int&& v) { return 2; }
+    // The map::erase(key) vs erase(iterator) shape from the issue:
+    // two 1-arg overloads separable only by parameter type.
+    int erase(Key k) { return 10 + k.k; }
+    int erase(Iter it) { return 20 + it.p; }
+};
+
+template <class T>
+struct TBase {
+    int push(const T& v) { return 1; }
+    int push(T&& v) { return 2; }
+};
+
+struct D : Base {};
+struct D2 : D {};          // two inheritance hops
+struct TD : TBase<int> {}; // base is a class-template instance
+
+int main() {
+    D d;
+    int x = 7;
+    // 1-2: value-category ranking across the inherited set.
+    if (d.take(x) != 1) return 1;
+    if (d.take(4) != 2) return 2;
+    // 3-4: type ranking (key-like vs iterator-like parameter).
+    Key k{3};
+    Iter it{5};
+    if (d.erase(k) != 13) return 3;
+    if (d.erase(it) != 25) return 4;
+    // 5-6: the set is still rankable two levels down.
+    D2 d2;
+    if (d2.take(x) != 1) return 5;
+    if (d2.take(9) != 2) return 6;
+    // 7-8: and when the owner is a class-template instance, which is
+    //      the shape every std container derivation takes.
+    TD t;
+    if (t.push(x) != 1) return 7;
+    if (t.push(2) != 2) return 8;
+    return 0;
+}
