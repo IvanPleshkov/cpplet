@@ -1260,7 +1260,11 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
             const Node* name_node = nullptr;
             if (p->kind == NodeKind::TemplateTypeParam) {
                 if (!p->children.empty()) name_node = p->children[0].get();
-            } else if (p->kind == NodeKind::TemplateNonTypeParam) {
+            } else if (p->kind == NodeKind::TemplateNonTypeParam
+                       || p->kind == NodeKind::TemplateTemplateParam) {
+                // TemplateTemplateParam children are
+                // (TemplateParamList, NameRef [, default]) — the name
+                // is the second child, same slot as a non-type param.
                 if (p->children.size() >= 2) name_node = p->children[1].get();
             }
             if (!name_node) continue;

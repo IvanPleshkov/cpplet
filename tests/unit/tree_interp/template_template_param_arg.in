@@ -1,0 +1,34 @@
+// Explicit template template arguments must bind the template-template
+// parameter, so `C<T>` inside the body instantiates the ARGUMENT
+// template (`Box` / `Bag`), and each distinct argument gets its own
+// instance of the enclosing template.
+template <typename T> struct Box { T v; };
+template <typename T> struct Bag { T v; };
+
+template <template <typename> class C, typename T>
+struct Wrap { C<T> c; };
+
+template <typename... Ts> struct Tup { int n; };
+template <template <typename...> class C, typename A, typename B>
+struct V { C<A, B> c; };
+
+// Default template template argument.
+template <template <typename> class C = Box>
+struct D { C<int> c; };
+
+int main() {
+    Wrap<Box, int> a;  a.c.v = 3;
+    Wrap<Bag, int> b;  b.c.v = 4;
+    Wrap<Box, char> d; d.c.v = 5;
+    if (a.c.v != 3) return 1;
+    if (b.c.v != 4) return 2;
+    if (d.c.v != 5) return 3;
+
+    V<Tup, int, char> v; v.c.n = 6;
+    if (v.c.n != 6) return 4;
+
+    D<> e; e.c.v = 7;
+    if (e.c.v != 7) return 5;
+
+    return 42;
+}

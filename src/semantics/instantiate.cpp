@@ -624,7 +624,9 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
                 && p.children[0]->kind == NodeKind::NameRef) {
                 return p.children[0].get();
             }
-        } else if (p.kind == NodeKind::TemplateNonTypeParam) {
+        } else if (p.kind == NodeKind::TemplateNonTypeParam
+                   || p.kind == NodeKind::TemplateTemplateParam) {
+            // TemplateTemplateParam: (TemplateParamList, NameRef [, def]).
             if (p.children.size() >= 2) return p.children[1].get();
         }
         return nullptr;
@@ -639,7 +641,8 @@ bool build_mapping(const Node& template_decl, const Node& template_id,
                 return p.children[0].get();
             }
         }
-        if (p.kind == NodeKind::TemplateNonTypeParam
+        if ((p.kind == NodeKind::TemplateNonTypeParam
+             || p.kind == NodeKind::TemplateTemplateParam)
             && p.children.size() >= 3) return p.children[2].get();
         return nullptr;
     };
@@ -1179,7 +1182,8 @@ bool spell_canonical(const Node& template_decl,
                     unnamed_default = p->children[0].get();
                 }
             }
-        } else if (p->kind == NodeKind::TemplateNonTypeParam) {
+        } else if (p->kind == NodeKind::TemplateNonTypeParam
+                   || p->kind == NodeKind::TemplateTemplateParam) {
             if (p->children.size() >= 2) name_node = p->children[1].get();
         }
         // CB-183 — Primary template with a NAMELESS parameter
@@ -1325,7 +1329,8 @@ NodePtr synth_template_id(const Node& template_decl,
                     unnamed_default = p->children[0].get();
                 }
             }
-        } else if (p->kind == NodeKind::TemplateNonTypeParam) {
+        } else if (p->kind == NodeKind::TemplateNonTypeParam
+                   || p->kind == NodeKind::TemplateTemplateParam) {
             if (p->children.size() >= 2) name_node = p->children[1].get();
         }
         // CB-183 — Unnamed primary param: recover the bound arg
