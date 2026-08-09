@@ -1,0 +1,92 @@
+// #528 negative controls — the shapes next door to the two-route
+// ambiguity in same_owner_two_paths_ambiguous.in must keep running.
+// Every exit code below was cross-checked against g++ -std=c++17.
+//
+// The [P5c] check counts UNHIDDEN subobjects of the PICKED method's
+// owner inside the receiver class; each group below pins one reason
+// that count stays at one.
+
+// (1) A virtual base has exactly ONE subobject in the most-derived
+// object, so both arms of the diamond name the same `VH`. This is the
+// `basic_iostream` shape, and the reason a subobject's key is a
+// route's suffix from its last virtual edge rather than the whole
+// route.
+struct VH { int f() { return 1; } };
+struct VL : virtual VH { };
+struct VR : virtual VH { };
+struct VD : VL, VR { };
+
+// (2) One route, one subobject — plain single inheritance through a
+// chain, which is what almost every real class does.
+struct SH { int f() { return 2; } };
+struct SL : SH { };
+struct SD : SL { };
+
+// (3) A STATIC member needs no implicit object argument, so two
+// subobjects cost it nothing: `td.f()` evaluates `td` and discards it.
+struct TH { static int f() { return 3; } };
+struct TL : TH { };
+struct TR : TH { };
+struct TD : TL, TR { };
+
+// (4) An override in the most-derived class wins outright via [P5]
+// OwnShadowsInherited — the picked method's owner IS the receiver
+// class, which has exactly one subobject by definition.
+struct OH { int f() { return 100; } };
+struct OL : OH { };
+struct OR : OH { };
+struct OD : OL, OR { int f() { return 4; } };
+
+// (5) #515's positive half: the shared virtual `MH` subobject IS
+// hidden by `ML::f`, so [P5b] drops the `MH::f` candidate and `ML::f`
+// is picked — its owner `ML` has one subobject. Pins that [P5c] does
+// not re-flag a call [P5b] just resolved (the full version of this
+// case lives in cross_path_member_hiding.in).
+struct MH { int f() { return 200; } };
+struct ML : virtual MH { int f() { return 5; } };
+struct MR : virtual MH { };
+struct MD : ML, MR { };
+
+// (6) Two `CH` subobjects, but the receiver declares the name itself,
+// so `CH::f` is never gathered at all. The const/non-const overload
+// pair rides along to pin that [P5c] runs AFTER `pick_by_const` and
+// re-checks its winner rather than replacing it.
+struct CH { int f() { return 300; } };
+struct CL : CH { };
+struct CR : CH { };
+struct CD : CL, CR {
+    int f() { return 6; }
+    int f() const { return 60; }
+};
+
+int main() {
+    VD vd;
+    if (vd.f() != 1) return 1;
+
+    SD sd;
+    if (sd.f() != 2) return 2;
+
+    TD td;
+    if (td.f() != 3) return 3;
+
+    OD od;
+    if (od.f() != 4) return 4;
+
+    MD md;
+    if (md.f() != 5) return 5;
+
+    CD cd;
+    if (cd.f() != 6) return 6;
+    const CD ccd{};
+    if (ccd.f() != 60) return 7;
+
+    // Naming an intermediate base directly reaches its own single copy
+    // of the member — the two-route ambiguity is a property of the
+    // derived→base conversion, not of the declaration.
+    VL vl;
+    if (vl.f() != 1) return 8;
+    CL cl;
+    if (cl.f() != 300) return 9;
+
+    return 0;
+}

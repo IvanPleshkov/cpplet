@@ -95,6 +95,22 @@
 //      falls back to the lenient pre-#515 dominance result rather
 //      than inventing an ambiguity.
 //
+// [P5c] SameOwnerMultipleSubobjects (site 1, #528) — [P5b] compares
+//      candidates with DIFFERENT owners only, and method flattening
+//      dedups by `Function*` identity, so an owner reached through
+//      two distinct non-virtual routes arrives as ONE candidate and
+//      dispatched silently. Name lookup is unambiguous there, but a
+//      non-static member call needs an implicit object argument and
+//      the derived→base conversion forming it is ambiguous over two
+//      subobjects (`struct D : L, R` over `L, R : H` — g++ lists
+//      `int H::f()` twice). So the PICK is re-checked on the same
+//      subobject lattice: >1 UNHIDDEN subobject of its owner sets
+//      `out_ambiguous`. Hiders are taken from the pre-arity /
+//      pre-ref-qualifier candidate set (a dropped hider would
+//      un-hide a subobject and invent an ambiguity). Virtual bases
+//      collapse to one subobject, static members are exempt (no
+//      object argument), and budget overflow answers "one".
+//
 // [P6] RequireRuntimeBody (site 5 only) — a POST-pick filter:
 //      the picked ctor must not be deleted and must have a body or
 //      be a CtorDef whose body lowers later this pipeline

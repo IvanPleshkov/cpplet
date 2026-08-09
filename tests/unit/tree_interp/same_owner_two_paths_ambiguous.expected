@@ -1,0 +1,1 @@
+<unknown>:30:12: error: ambiguous member 'f' in 'D' — non-virtual inheritance yields multiple subobjects
