@@ -1,0 +1,71 @@
+// #515: the well-formed side of path-sensitive member hiding
+// ([class.member.lookup]/2). The [P5b] filter in callable_select must
+// still drop a base's declaration when EVERY subobject of that base
+// sits under a hiding declaration — the shapes below — while leaving
+// the genuinely-ambiguous cross-path case alone
+// (cross_path_member_ambiguous.in).
+//
+// The virtual-base cases are the reason [P5b] can't just ask "is this
+// owner reachable along a path that bypasses the hider?": a virtual
+// base subobject is unique in the most-derived object, so reaching it
+// through the non-hiding arm of the diamond lands on the SAME
+// subobject the hider covers. std's `basic_iostream` is exactly this
+// shape (`basic_istream` and `basic_ostream` both derive virtually
+// from `basic_ios`), so getting it wrong reintroduces #492's
+// false-ambiguity kill across the iostream corpus.
+//
+// Every expected value below was cross-checked against g++ -std=c++17.
+
+// Virtual diamond, only the left arm redeclares: one shared VGB
+// subobject, hidden by VL.
+struct VGB { int f() { return 1; } int g(int) { return 10; } };
+struct VL : virtual VGB {
+    int f() { return 2; }
+    int g(int) { return 20; }
+    int g(int, int) { return 21; }
+};
+struct VR : virtual VGB { };
+struct VD : VL, VR { };
+
+// Multiple inheritance where the hidden base hangs off ONE arm only:
+// every SGB subobject is under SL, so SL::f hides it.
+struct SGB { int f() { return 1; } };
+struct SL : SGB { int f() { return 2; } };
+struct SOther { int h() { return 5; } };
+struct SD : SL, SOther { };
+
+// The hider itself is the shared virtual base: both arms reach the
+// same HH subobject, which hides the HGB below it.
+struct HGB { int f() { return 1; } };
+struct HH : HGB { int f() { return 2; } };
+struct HL : virtual HH { };
+struct HR : virtual HH { };
+struct HD : HL, HR { };
+
+// #492's plain single-inheritance chain, const receiver.
+struct CA { int k() const { return 100; } };
+struct CB : CA { int k() const { return 200; } };
+struct CC : CB { };
+
+int main() {
+    VD vd;
+    // 1: the virtual base's declaration is hidden along the only
+    // subobject it has, even though VR's arm doesn't redeclare.
+    if (vd.f() != 2) return 1;
+    // 2-3: hiding covers a whole overload set, and the surviving set
+    // still discriminates by arity.
+    if (vd.g(1) != 20) return 2;
+    if (vd.g(1, 2) != 21) return 3;
+    SD sd;
+    // 4-5: a second base that doesn't participate in the name doesn't
+    // create a bypass path.
+    if (sd.f() != 2) return 4;
+    if (sd.h() != 5) return 5;
+    HD hd;
+    // 6: hider reached through both arms of a virtual diamond.
+    if (hd.f() != 2) return 6;
+    const CC cc = CC();
+    // 7: the const-receiver chain case from #492.
+    if (cc.k() != 200) return 7;
+    return 0;
+}

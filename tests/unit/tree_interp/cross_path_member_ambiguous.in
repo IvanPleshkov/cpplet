@@ -1,0 +1,25 @@
+// #515: member hiding is PATH-SENSITIVE ([class.member.lookup]/2) —
+// a derived declaration hides the base's only along the inheritance
+// paths that run through it. #492's [P5b] filter implemented plain
+// dominance ("drop any candidate whose owner is a proper ancestor of
+// another candidate's owner"), which silently accepted this genuine
+// cross-path ambiguity and ran `L::f`.
+//
+// `D` has TWO `GB` subobjects. The one under `L` is hidden by `L::f`;
+// the one under `R` is not hidden by anything, so `GB::f` stays in the
+// merged lookup set and `d.f()` is ill-formed. g++ agrees ("request
+// for member 'f' is ambiguous").
+//
+// The virtual-base counterpart — where the single shared `GB`
+// subobject IS hidden by `L::f` and the call is well-formed — lives in
+// cross_path_member_hiding.in.
+
+struct GB { int f() { return 1; } };
+struct L : GB { int f() { return 2; } };
+struct R : GB { };
+struct D : L, R { };
+
+int main() {
+    D d;
+    return d.f();
+}

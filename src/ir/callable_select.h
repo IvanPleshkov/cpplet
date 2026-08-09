@@ -69,12 +69,31 @@
 //      methods entirely. Sites 2, 3, 6 restrict to
 //      owning_class == cls and never see inherited candidates.
 //
-// [P5b] DerivedMostOwnerShadows (site 1, #492) — the same hiding
-//      rule applied between bases: among the inherited candidates,
-//      one whose owning_class is a proper ancestor of another
-//      candidate's owning_class is dropped. Candidates sharing an
-//      owner (overload sets) and diamond duplicates (one owner
-//      reached twice) survive, so real ambiguity still reports.
+// [P5b] DerivedMostOwnerShadows (site 1, #492; refined by #515) —
+//      the same hiding rule applied between bases. Among the
+//      inherited candidates, one whose owning_class is a proper
+//      ancestor of another candidate's owning_class is a hiding
+//      SUSPECT — but hiding is path-sensitive
+//      ([class.member.lookup]/2: a derived declaration hides the
+//      base's only along the inheritance paths that run through
+//      it), so the ancestor is dropped only when EVERY subobject
+//      of its owner inside the receiver class sits under some
+//      suspect's owner. Computed on the subobject lattice
+//      (`owner_hidden_on_all_paths`), where a route's identity is
+//      its suffix from the last VIRTUAL base edge: virtual bases
+//      collapse to one shared subobject (so the non-redeclaring
+//      arm of the `basic_iostream` diamond is not a bypass), while
+//      non-virtual routes each denote a distinct copy. An owner
+//      reachable along a route that bypasses every suspect keeps
+//      its declaration in the merged lookup set and the call
+//      reports ambiguous — `struct D : L, R` over `L, R : GB`
+//      where only `L` redeclares (#515: plain dominance ran
+//      `L::f` instead). Candidates sharing an owner (overload
+//      sets) and diamond duplicates (one owner reached twice)
+//      survive, so real ambiguity still reports. Route
+//      enumeration is budgeted; overflow answers "hidden", i.e.
+//      falls back to the lenient pre-#515 dominance result rather
+//      than inventing an ambiguity.
 //
 // [P6] RequireRuntimeBody (site 5 only) — a POST-pick filter:
 //      the picked ctor must not be deleted and must have a body or

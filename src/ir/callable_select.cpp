@@ -605,6 +605,116 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
     return (best && !best_ambig) ? best : nullptr;
 }
 
+namespace {
+
+// ---- [P5b] subobject-lattice helpers (#492 filter, #515 refinement)
+//
+// `maybe_base` is a proper ancestor of `derived` in the class DAG.
+bool owner_is_ancestor_of(const Class* maybe_base, const Class* derived) {
+    if (!maybe_base || !derived || maybe_base == derived) return false;
+    std::vector<const Class*> work{derived};
+    std::vector<const Class*> seen{derived};
+    for (std::size_t i = 0; i < work.size(); ++i) {
+        for (const Class* b : work[i]->bases) {
+            if (!b) continue;
+            if (b == maybe_base) return true;
+            if (std::find(seen.begin(), seen.end(), b) != seen.end()) {
+                continue;
+            }
+            seen.push_back(b);
+            work.push_back(b);
+        }
+    }
+    return false;
+}
+
+// One route through the base DAG, receiver-first.
+using BasePath = std::vector<const Class*>;
+
+// State for `scan_subobjects`. A route from the receiver down to
+// `target` denotes ONE subobject of `target`; two routes denote the
+// SAME subobject exactly when they agree from their last virtual base
+// edge onward (a virtual base subobject is unique within the most-
+// derived object, so whatever a route traversed before reaching it is
+// irrelevant). `subobjects` is keyed by that canonical suffix — a
+// route with no virtual edge keeps its full spelling, because each
+// distinct non-virtual route is a distinct physical copy.
+//
+// The bool paired with each key answers "does SOME route to this
+// subobject pass through a hider?". `budget` bounds route enumeration
+// (exponential in a pathological DAG); exhausting it sets `overflow`
+// and the caller falls back to the lenient pre-#515 answer.
+struct SubobjectScan {
+    const Class* target = nullptr;
+    const std::vector<const Class*>* hiders = nullptr;
+    std::vector<std::pair<BasePath, bool>> subobjects;
+    BasePath path;
+    std::size_t budget = 4096;
+    bool overflow = false;
+};
+
+// `virt_start` is the index into `s.path` of the class the route's
+// last virtual edge landed on (0 = the receiver, i.e. no virtual edge
+// yet). `through_hider` records whether any class already on the route
+// declares the name and hides `target`'s declaration.
+void scan_subobjects(SubobjectScan& s, const Class* cur,
+                     std::size_t virt_start, bool through_hider) {
+    if (s.overflow) return;
+    if (s.budget == 0) { s.overflow = true; return; }
+    --s.budget;
+    if (cur == s.target) {
+        BasePath key(s.path.begin() + static_cast<std::ptrdiff_t>(virt_start),
+                     s.path.end());
+        for (auto& entry : s.subobjects) {
+            if (entry.first == key) {
+                entry.second = entry.second || through_hider;
+                return;
+            }
+        }
+        s.subobjects.emplace_back(std::move(key), through_hider);
+        return;
+    }
+    const bool hides =
+        through_hider
+        || std::find(s.hiders->begin(), s.hiders->end(), cur)
+               != s.hiders->end();
+    for (std::size_t i = 0; i < cur->bases.size(); ++i) {
+        const Class* b = cur->bases[i];
+        if (!b || b == cur) continue;
+        const bool via_virtual =
+            i < cur->base_is_virtual.size() && cur->base_is_virtual[i];
+        s.path.push_back(b);
+        scan_subobjects(s, b,
+                        via_virtual ? s.path.size() - 1 : virt_start,
+                        hides);
+        s.path.pop_back();
+    }
+}
+
+// True when EVERY subobject of `target` inside `from` is a base
+// subobject of some hider's subobject — i.e. `target`'s declarations
+// are hidden along every path ([class.member.lookup]/2), so dropping
+// the candidate is correct. False when at least one `target`
+// subobject is reachable without passing through a hider: that
+// declaration merges into the lookup set and the call is genuinely
+// ambiguous (#515). Route-budget overflow answers true, keeping the
+// pre-#515 dominance behaviour rather than inventing an ambiguity.
+bool owner_hidden_on_all_paths(const Class* from, const Class* target,
+                               const std::vector<const Class*>& hiders) {
+    SubobjectScan s;
+    s.target = target;
+    s.hiders = &hiders;
+    s.path.push_back(from);
+    scan_subobjects(s, from, 0, false);
+    if (s.overflow) return true;
+    for (const auto& entry : s.subobjects) {
+        if (!entry.second) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
 // Site 1 — moved verbatim from Lowerer::find_method
 // (lower_operators.cpp); only the arity_matches lambda changed, to
 // read `arity_window` behind the same FuncDef/FuncDecl kind guard
@@ -761,47 +871,46 @@ Function* find_method(Class* cls, std::string_view name,
     // flattened list, so a name declared in both an intermediate base
     // and its own base arrives here twice with different
     // `owning_class`es; without this filter `pick_by_const` sees two
-    // same-const candidates and reports a bogus "ambiguous member".
-    // Drop any candidate whose owner is a proper ancestor of another
-    // candidate's owner. Candidates sharing one owner (real overload
-    // sets) and true diamond duplicates (same owner reached twice)
-    // are untouched, so genuine ambiguity still surfaces. #492 —
-    // `basic_istringstream::imbue`, declared on both `basic_ios` and
-    // `ios_base`.
-    auto owner_is_ancestor_of = [](const Class* maybe_base,
-                                   const Class* derived) -> bool {
-        if (!maybe_base || !derived || maybe_base == derived) {
-            return false;
-        }
-        std::vector<const Class*> work{derived};
-        std::vector<const Class*> seen{derived};
-        for (std::size_t i = 0; i < work.size(); ++i) {
-            for (const Class* b : work[i]->bases) {
-                if (!b) continue;
-                if (b == maybe_base) return true;
-                if (std::find(seen.begin(), seen.end(), b) != seen.end()) {
-                    continue;
-                }
-                seen.push_back(b);
-                work.push_back(b);
-            }
-        }
-        return false;
-    };
+    // same-const candidates and reports a bogus "ambiguous member"
+    // (#492 — `basic_istringstream::imbue`, declared on both
+    // `basic_ios` and `ios_base`).
+    //
+    // Hiding is PATH-SENSITIVE (#515): a derived declaration hides
+    // the base's only along the inheritance paths that run through
+    // it. So a candidate is dropped only when every SUBOBJECT of its
+    // owner inside `cls` sits under some hiding candidate's owner —
+    // computed on the subobject lattice by `owner_hidden_on_all_paths`
+    // so virtual bases (one shared subobject, reached through either
+    // arm of the `basic_iostream` diamond) collapse while non-virtual
+    // ones (one copy per route) stay distinct. An owner reachable
+    // along a path that bypasses every hider keeps its declaration in
+    // the merged lookup set, and the call reports ambiguous — the
+    // `D : L, R` / `L, R : GB` case where only `L` redeclares.
+    // Candidates sharing one owner (real overload sets) and true
+    // diamond duplicates (same owner reached twice) are untouched.
     auto filter_by_derived_most_owner = [&](std::vector<Function*>& hits) {
         if (hits.size() <= 1) return;
         std::vector<Function*> kept;
         kept.reserve(hits.size());
+        std::vector<const Class*> hiders;
         for (Function* m : hits) {
-            bool hidden = false;
+            // Candidates whose owner is a proper DESCENDANT of m's
+            // owner are the only ones that can hide m.
+            hiders.clear();
             for (Function* other : hits) {
                 if (other == m) continue;
-                if (owner_is_ancestor_of(m->owning_class,
-                                         other->owning_class)) {
-                    hidden = true;
-                    break;
+                if (!owner_is_ancestor_of(m->owning_class,
+                                          other->owning_class)) {
+                    continue;
+                }
+                if (std::find(hiders.begin(), hiders.end(),
+                              other->owning_class) == hiders.end()) {
+                    hiders.push_back(other->owning_class);
                 }
             }
+            const bool hidden =
+                !hiders.empty()
+                && owner_hidden_on_all_paths(cls, m->owning_class, hiders);
             if (!hidden) kept.push_back(m);
         }
         if (!kept.empty()) hits = std::move(kept);
