@@ -1,0 +1,107 @@
+// An out-of-line definition of a member function of a CLASS TEMPLATE
+//
+//     template <class T> T Box<T>::get() const { return v; }
+//
+// never bound its body to the member. The definition's name is a
+// QualifiedName whose qualifier is a `TemplateId`, and every consumer
+// of that shape — scope_builder's out-of-line path, the IR's
+// `class_for_qualifier` — only understands a plain `NameRef`
+// qualifier, so the definition was silently dropped: the class
+// template instantiated fine, its member stayed a bodiless
+// declaration, and the call died with `function 'get' has no body`.
+//
+// `merge_out_of_line_template_members` now folds the definition back
+// into the primary template's ClassBody before build_scopes, which is
+// where the equivalent in-class spelling already worked.
+
+template <class T> struct Box {
+    T v;
+    T get() const;
+    void set(T nv);
+    int twice(int n);
+};
+template <class T> T Box<T>::get() const { return v; }
+template <class T> void Box<T>::set(T nv) { v = nv; }
+template <class T> int Box<T>::twice(int n) { return n * 2; }
+
+namespace ns {
+// Two template parameters, one of them non-type; two members share a
+// name and differ only in arity.
+template <class T, int N> struct Arr {
+    T data[4];
+    int cap() const;
+    T at(int i) const;
+    void put(int i, T v);
+    int at(int i, int j) const;
+};
+template <class T, int N> int Arr<T, N>::cap() const { return N; }
+template <class T, int N> T Arr<T, N>::at(int i) const { return data[i]; }
+template <class T, int N> void Arr<T, N>::put(int i, T v) { data[i] = v; }
+template <class T, int N> int Arr<T, N>::at(int i, int j) const { return i + j; }
+}  // namespace ns
+
+// The definition is free to spell the template parameters differently
+// from the primary; the body is renamed on the way in.
+template <class T> struct Renamed {
+    T v;
+    T get() const;
+};
+template <class U> U Renamed<U>::get() const { return v; }
+
+// ...including a restatement that SWAPS them — the rename map must be
+// applied once, not once per parameter.
+template <class A, class B> struct Pair {
+    A a;
+    B b;
+    B second() const;
+};
+template <class B, class A> A Pair<B, A>::second() const { return b; }
+
+// A `static` member keeps its modifier: the definition replaces the
+// FuncDecl inside the DeclModifierList, not the wrapper.
+template <class T> struct Cnt {
+    static int make();
+    int use();
+};
+template <class T> int Cnt<T>::make() { return 42; }
+template <class T> int Cnt<T>::use() { return Cnt<T>::make() + 1; }
+
+int main() {
+    Box<int> b;
+    b.set(7);
+    if (b.get() != 7) return 1;
+    if (b.twice(3) != 6) return 2;
+
+    // A second instantiation gets its own copy of the same body.
+    Box<char> bc;
+    bc.set('q');
+    if (bc.get() != 'q') return 3;
+
+    ns::Arr<int, 3> a;
+    a.put(0, 11);
+    a.put(1, 22);
+    if (a.cap() != 3) return 4;
+    if (a.at(0) != 11) return 5;
+    if (a.at(1) != 22) return 6;
+    if (a.at(2, 5) != 7) return 7;
+
+    ns::Arr<char, 9> ac;
+    ac.put(0, 'x');
+    if (ac.cap() != 9) return 8;
+    if (ac.at(0) != 'x') return 9;
+
+    Renamed<int> r;
+    r.v = 4;
+    if (r.get() != 4) return 10;
+
+    Pair<int, char> p;
+    p.a = 1;
+    p.b = 'z';
+    if (p.second() != 'z') return 11;
+
+    Cnt<int> c;
+    if (Cnt<int>::make() != 42) return 12;
+    if (c.use() != 43) return 13;
+
+    return 0;
+}

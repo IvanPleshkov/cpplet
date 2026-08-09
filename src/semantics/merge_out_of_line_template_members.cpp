@@ -1,0 +1,269 @@
+#include "semantics/merge_out_of_line_template_members.h"
+
+#include "parser/ast.h"
+
+#include <cstddef>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace semantics {
+namespace {
+
+// The declared name of a template parameter, whatever its flavour.
+std::string_view template_param_name(const Node& p) {
+    switch (p.kind) {
+        case NodeKind::TemplateTypeParam:
+            // `class T` / `typename T [= D]` — children[0] is the name.
+            if (!p.children.empty() && p.children[0]
+                && p.children[0]->kind == NodeKind::NameRef) {
+                return p.children[0]->text;
+            }
+            return {};
+        case NodeKind::TemplateNonTypeParam:
+        case NodeKind::TemplateTemplateParam:
+            // (Type|inner ParamList, NameRef [, default]).
+            if (p.children.size() >= 2 && p.children[1]
+                && p.children[1]->kind == NodeKind::NameRef) {
+                return p.children[1]->text;
+            }
+            return {};
+        default:
+            return {};
+    }
+}
+
+// Parameter names of a TemplateParamList, in order. Empty vector when
+// any parameter is unnamed or a pack (a pack can't be restated as a
+// bare `C<Ts>` qualifier anyway).
+std::vector<std::string_view> param_names(const Node& tpl) {
+    std::vector<std::string_view> out;
+    for (const auto& p : tpl.children) {
+        if (!p) return {};
+        if (p->is_pack) return {};
+        const std::string_view n = template_param_name(*p);
+        if (n.empty()) return {};
+        out.push_back(n);
+    }
+    return out;
+}
+
+// `C<P1, …, Pn>` where each argument is exactly the NameRef `Pi`.
+bool template_id_restates(const Node& tid,
+                          const std::vector<std::string_view>& names,
+                          std::string_view& class_name_out) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2) return false;
+    const Node& head = *tid.children[0];
+    const Node& args = *tid.children[1];
+    if (head.kind != NodeKind::NameRef) return false;
+    if (args.kind != NodeKind::TemplateArgList) return false;
+    if (args.children.size() != names.size()) return false;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const Node* a = args.children[i].get();
+        if (!a || a->kind != NodeKind::NameRef) return false;
+        if (a->text != names[i]) return false;
+    }
+    class_name_out = head.text;
+    return true;
+}
+
+// A child slot addressed as (list, index) rather than as a reference:
+// replacing a node in a `ChildList` has to go through erase/insert so
+// its per-kind shadow index stays in step with the new node's kind.
+struct Slot {
+    ChildList* list = nullptr;
+    std::size_t idx = 0;
+    Node* node() const { return (*list)[idx].get(); }
+};
+
+// Address the declaration in `list[i]`, looking through a
+// `DeclModifierList` (`static`/`inline`/… prefix) to the declaration
+// it wraps.
+bool inner_decl_slot(ChildList& list, std::size_t i, Slot& out) {
+    if (!list[i]) return false;
+    if (list[i]->kind != NodeKind::DeclModifierList) {
+        out = Slot{&list, i};
+        return true;
+    }
+    ChildList& inner = list[i]->children;
+    for (std::size_t k = 0; k < inner.size(); ++k) {
+        if (inner[k] && (inner[k]->kind == NodeKind::FuncDecl
+                         || inner[k]->kind == NodeKind::FuncDef)) {
+            out = Slot{&inner, k};
+            return true;
+        }
+    }
+    return false;
+}
+
+std::size_t param_count(const Node& fn) {
+    if (fn.children.size() < 3 || !fn.children[2]) return 0;
+    if (fn.children[2]->kind != NodeKind::ParamList) return 0;
+    std::size_t n = 0;
+    for (const auto& p : fn.children[2]->children) {
+        if (p && p->kind == NodeKind::ParamDecl) ++n;
+    }
+    return n;
+}
+
+// The `template <…> struct C { … }` in `decls` whose ClassDecl names
+// `class_name`, has a body, and takes `arity` named parameters. Its
+// parameter names are handed back in `class_names` — the definition is
+// free to spell them differently (`template <class U> U Box<U>::get()`
+// against `template <class T> struct Box`), in which case the body has
+// to be renamed on the way in.
+Node* find_primary_class_body(ChildList& decls,
+                              std::string_view class_name,
+                              std::size_t arity,
+                              std::vector<std::string_view>& class_names) {
+    Node* found = nullptr;
+    for (auto& d : decls) {
+        if (!d || d->kind != NodeKind::TemplateDecl) continue;
+        if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
+        if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
+        Node& cd = *d->children[1];
+        if (cd.kind != NodeKind::ClassDecl) continue;
+        if (cd.children.empty() || !cd.children[0]) continue;
+        if (cd.children[0]->kind != NodeKind::NameRef) continue;
+        if (cd.children[0]->text != class_name) continue;
+        std::vector<std::string_view> here = param_names(*d->children[0]);
+        if (here.size() != arity) continue;
+        Node* body = nullptr;
+        for (auto& c : cd.children) {
+            if (c && c->kind == NodeKind::ClassBody) body = c.get();
+        }
+        if (!body) continue;              // forward declaration
+        if (found) return nullptr;        // ambiguous — leave it alone
+        found = body;
+        class_names = std::move(here);
+    }
+    return found;
+}
+
+// Rewrite every `NameRef` naming one of the definition's template
+// parameters to the primary template's spelling for that parameter, so
+// the class's substitution reaches it once the body sits inside the
+// ClassBody. [temp.local]/6 forbids redeclaring a template-parameter
+// name inside its own scope, so a bare name match cannot capture an
+// unrelated entity. Applied as ONE pass over the subtree: a swap
+// (`C<B, A>::f` against `template <class A, class B> struct C`) must not
+// be applied twice.
+void rename_template_params(
+        Node& n, const std::vector<std::string_view>& from,
+        const std::vector<std::string_view>& to) {
+    if (n.kind == NodeKind::NameRef) {
+        for (std::size_t i = 0; i < from.size(); ++i) {
+            if (n.text == from[i]) {
+                n.text = to[i];
+                break;
+            }
+        }
+    }
+    for (auto& c : n.children) {
+        if (c) rename_template_params(*c, from, to);
+    }
+}
+
+// Splice `def` (a FuncDef whose name has already been reduced to a
+// plain NameRef) over the matching bodiless FuncDecl in `body`.
+// Returns false when there is no unique match.
+bool splice_into_class_body(Node& body, NodePtr& def) {
+    const std::string_view name = def->children[1]->text;
+    const std::size_t nparams = param_count(*def);
+    Slot target;
+    bool have_target = false;
+    for (std::size_t i = 0; i < body.children.size(); ++i) {
+        Slot slot;
+        if (!inner_decl_slot(body.children, i, slot)) continue;
+        const Node* fn = slot.node();
+        if (!fn || fn->kind != NodeKind::FuncDecl) continue;
+        if (fn->children.size() < 3 || !fn->children[1]) continue;
+        if (fn->children[1]->kind != NodeKind::NameRef) continue;
+        if (fn->children[1]->text != name) continue;
+        if (param_count(*fn) != nparams) continue;
+        if (have_target) return false;   // overload set we can't tell apart
+        target = slot;
+        have_target = true;
+    }
+    if (!have_target) return false;
+    // erase + insert, not assign: `ChildList` caches each child's kind.
+    ChildList& list = *target.list;
+    auto pos = list.erase(list.begin() + static_cast<std::ptrdiff_t>(target.idx));
+    list.insert(pos, std::move(def));
+    return true;
+}
+
+// One declaration list (Root or a NamespaceBody).
+void process_decl_list(ChildList& decls) {
+    std::vector<std::size_t> merged;
+    for (std::size_t i = 0; i < decls.size(); ++i) {
+        NodePtr& d = decls[i];
+        if (!d || d->kind != NodeKind::TemplateDecl) continue;
+        if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
+        if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
+        Node& def = *d->children[1];
+        if (def.kind != NodeKind::FuncDef) continue;
+        if (def.children.size() < 4 || !def.children[1] || !def.children[3]) continue;
+        if (def.children[3]->kind != NodeKind::Block) continue;
+
+        Node& qn = *def.children[1];
+        if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) continue;
+        if (!qn.children[0] || !qn.children[1]) continue;
+        if (qn.children[1]->kind != NodeKind::NameRef) continue;
+
+        const std::vector<std::string_view> names = param_names(*d->children[0]);
+        if (names.empty()) continue;
+        std::string_view class_name;
+        if (!template_id_restates(*qn.children[0], names, class_name)) continue;
+
+        std::vector<std::string_view> class_names;
+        Node* body = find_primary_class_body(decls, class_name, names.size(),
+                                             class_names);
+        if (!body) continue;
+
+        // `C<T>::f` → `f`, then move the whole FuncDef (its `const` /
+        // `noexcept` / return type / params / body payload intact) into
+        // the class.
+        NodePtr fn = std::move(d->children[1]);
+        // Hoist the bare name out before overwriting the slot: the
+        // assignment destroys the QualifiedName the source unique_ptr
+        // lives in.
+        NodePtr bare_name = std::move(qn.children[1]);
+        fn->children[1] = std::move(bare_name);
+        if (names != class_names) {
+            // Everything but the function's own name slot.
+            for (std::size_t k = 0; k < fn->children.size(); ++k) {
+                if (k == 1 || !fn->children[k]) continue;
+                rename_template_params(*fn->children[k], names, class_names);
+            }
+        }
+        if (splice_into_class_body(*body, fn)) {
+            merged.push_back(i);
+        } else {
+            // Put it back untouched-in-spirit: the name is now a bare
+            // NameRef, which is what an unmatched definition would have
+            // looked like anyway, and the old path ignores it either way.
+            d->children[1] = std::move(fn);
+        }
+    }
+    for (std::size_t k = merged.size(); k-- > 0;) {
+        decls.erase(decls.begin() + static_cast<std::ptrdiff_t>(merged[k]));
+    }
+}
+
+void walk(Node& n) {
+    if (n.kind == NodeKind::Root || n.kind == NodeKind::NamespaceBody) {
+        process_decl_list(n.children);
+    }
+    for (auto& c : n.children) {
+        if (c) walk(*c);
+    }
+}
+
+}  // namespace
+
+void merge_out_of_line_template_members(Node& root) {
+    walk(root);
+}
+
+}  // namespace semantics

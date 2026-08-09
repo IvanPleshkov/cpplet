@@ -22,6 +22,7 @@
 #include "semantics/expand_template_for.h"
 #include "semantics/complete_aggregates.h"
 #include "semantics/fold_reflection_operator.h"
+#include "semantics/merge_out_of_line_template_members.h"
 #include "semantics/parser_rescue.h"
 #include "semantics/lower_coroutines.h"
 #include "semantics/resolve_auto.h"
@@ -698,6 +699,11 @@ int Compiler::run_pipeline(Stage stop) {
         return 1;
     }
     STEP("parser_rescue", semantics::parser_rescue(*root));
+    // `template <class T> T C<T>::f() { … }` — fold the out-of-line
+    // definition back into the primary template's ClassBody so every
+    // later phase sees an ordinary in-class member (see the header).
+    STEP("merge_out_of_line_template_members",
+         semantics::merge_out_of_line_template_members(*root));
     STEP("lower_lambdas", lower_lambdas(st, *root));
     STEP("derive_comparison_ops", derive_comparison_ops(*root));
     STEP("abbreviate_function_templates", abbreviate_function_templates(st, *root));
