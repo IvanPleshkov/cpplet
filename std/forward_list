@@ -6,6 +6,7 @@
 #include "iterator"
 #include "initializer_list"
 #include "compare"
+#include "type_traits"
 #include "memory_resource"
 
 namespace std {
@@ -156,6 +157,15 @@ public:
     void assign(size_type n, const T& v) {
         clear();
         for (size_type i = 0; i < n; ++i) push_front(v);
+    }
+    template<class InputIt>
+    requires (!is_integral_v<InputIt>)
+    void assign(InputIt first, InputIt last) {
+        clear();
+        const_iterator pos = before_begin();
+        for (InputIt it = first; it != last; ++it) {
+            pos = insert_after(pos, *it);
+        }
     }
     void assign(initializer_list<T> il) { *this = il; }
 
@@ -332,6 +342,19 @@ public:
     iterator insert_after(const_iterator pos, size_type n, const T& v) {
         for (size_type i = 0; i < n; ++i) {
             pos = insert_after(pos, v);
+        }
+        return iterator(const_cast<__node*>(pos.n));
+    }
+    // Iterator-range insert_after. `!is_integral_v<InputIt>` keeps
+    // `fl.insert_after(pos, 2, 300)` on the count+value overload
+    // above — unconstrained, `InputIt = int` would deduce an exact
+    // match and beat `size_type`'s integral conversion
+    // ([sequence.reqmts]). Single-pass over [first, last).
+    template<class InputIt>
+    requires (!is_integral_v<InputIt>)
+    iterator insert_after(const_iterator pos, InputIt first, InputIt last) {
+        for (InputIt it = first; it != last; ++it) {
+            pos = insert_after(pos, *it);
         }
         return iterator(const_cast<__node*>(pos.n));
     }

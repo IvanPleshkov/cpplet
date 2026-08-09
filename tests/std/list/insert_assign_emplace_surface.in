@@ -1,0 +1,64 @@
+// #529 — `std::list`'s insert/assign surface: the iterator-range and
+// initializer_list `insert` overloads, `emplace`, and all three
+// `assign` forms. The count+value `insert` already existed; it is
+// kept here as the guard that the new `!is_integral_v<InputIt>`
+// range template does NOT steal `l.insert(pos, 2, 9)`.
+
+#include <list>
+
+int main() {
+    std::list<int> l;
+    l.push_back(1);
+    l.push_back(2);
+
+    // 1-2: count + value still wins over the range template.
+    l.insert(l.begin(), 2, 9);                  // 9 9 1 2
+    if (l.size() != 4) return 1;
+    int want1[4];
+    want1[0] = 9; want1[1] = 9; want1[2] = 1; want1[3] = 2;
+    int i = 0;
+    for (int v : l) {
+        if (v != want1[i]) return 2;
+        ++i;
+    }
+
+    // 3-4: iterator range.
+    std::list<int> src;
+    src.push_back(7);
+    src.push_back(8);
+    l.insert(l.begin(), src.begin(), src.end());  // 7 8 9 9 1 2
+    if (l.size() != 6) return 3;
+    if (l.front() != 7) return 4;
+
+    // 5-6: the returned iterator points at the FIRST inserted element.
+    std::list<int>::iterator r = l.insert(l.end(), src.begin(), src.end());
+    if (l.size() != 8) return 5;
+    if (*r != 7) return 6;
+
+    // 7-8: initializer_list.
+    l.insert(l.end(), {5, 6});
+    if (l.size() != 10) return 7;
+    if (l.back() != 6) return 8;
+
+    // 9: an empty range inserts nothing and returns `pos`.
+    std::list<int> empty_src;
+    std::list<int>::iterator e =
+        l.insert(l.begin(), empty_src.begin(), empty_src.end());
+    if (l.size() != 10) return 9;
+    if (*e != 7) return 10;
+
+    // 11: emplace.
+    l.emplace(l.begin(), 42);
+    if (l.size() != 11 || l.front() != 42) return 11;
+
+    // 12-14: assign, all three forms.
+    std::list<int> a;
+    a.assign(3, 4);
+    if (a.size() != 3 || a.front() != 4 || a.back() != 4) return 12;
+    a.assign(src.begin(), src.end());
+    if (a.size() != 2 || a.front() != 7 || a.back() != 8) return 13;
+    a.assign({1, 2, 3});
+    if (a.size() != 3 || a.front() != 1 || a.back() != 3) return 14;
+
+    return 0;
+}

@@ -1,0 +1,77 @@
+// #529 — `std::deque`'s insert/assign surface: count+value,
+// iterator-range and initializer_list overloads, plus `emplace`.
+// Modelled on the cppreference deque/insert sample.
+//
+// The iterator-range overload is constrained with
+// `!is_integral_v<InputIt>` so `d.insert(pos, 2, 300)` still selects
+// the count+value overload — [sequence.reqmts] requires exactly that
+// partitioning, and an unconstrained template would deduce
+// `InputIt = int` as an exact match and win.
+
+#include <deque>
+
+int main() {
+    std::deque<int> c1(3, 100);            // 100 100 100
+    std::deque<int>::iterator it = c1.begin();
+
+    // 1-2: single-element insert still works (regression guard).
+    it = c1.insert(it, 200);               // 200 100 100 100
+    if (c1.size() != 4) return 1;
+    if (c1[0] != 200 || c1[1] != 100) return 2;
+
+    // 3-4: count + value.
+    c1.insert(c1.begin(), 2, 300);         // 300 300 200 100 100 100
+    if (c1.size() != 6) return 3;
+    if (c1[0] != 300 || c1[1] != 300 || c1[2] != 200) return 4;
+
+    // 5-6: iterator range, source is another deque.
+    std::deque<int> c2(2, 400);
+    c1.insert(c1.begin(), c2.begin(), c2.end());
+    if (c1.size() != 8) return 5;
+    if (c1[0] != 400 || c1[1] != 400 || c1[2] != 300) return 6;
+
+    // 7-8: iterator range, source is a raw pointer pair, inserted at
+    // the end (exercises the append-then-rotate path with an empty
+    // left half).
+    int arr[3];
+    arr[0] = 501; arr[1] = 502; arr[2] = 503;
+    c1.insert(c1.end(), &arr[0], &arr[0] + 3);
+    if (c1.size() != 11) return 7;
+    if (c1[8] != 501 || c1[9] != 502 || c1[10] != 503) return 8;
+
+    // 9-10: initializer_list.
+    c1.insert(c1.end(), {601, 602, 603});
+    if (c1.size() != 14) return 9;
+    if (c1[11] != 601 || c1[12] != 602 || c1[13] != 603) return 10;
+
+    // 11: an empty range inserts nothing and returns `pos`.
+    std::deque<int> empty_src;
+    std::deque<int>::iterator r =
+        c1.insert(c1.begin(), empty_src.begin(), empty_src.end());
+    if (c1.size() != 14) return 11;
+    if (*r != 400) return 12;
+
+    // 13-15: assign, all three forms.
+    std::deque<int> a;
+    a.assign(3, 7);
+    if (a.size() != 3 || a[0] != 7 || a[2] != 7) return 13;
+    a.assign(c2.begin(), c2.end());
+    if (a.size() != 2 || a[0] != 400 || a[1] != 400) return 14;
+    a.assign({1, 2, 3, 4});
+    if (a.size() != 4 || a[0] != 1 || a[3] != 4) return 15;
+
+    // 16: emplace at an interior position.
+    a.emplace(a.begin(), 99);
+    if (a.size() != 5 || a[0] != 99 || a[1] != 1 || a[4] != 4) return 16;
+
+    // 17: insert in the middle shifts the tail, not just the head.
+    std::deque<int> m;
+    m.push_back(1); m.push_back(4);
+    std::deque<int>::iterator mid = m.begin();
+    ++mid;
+    m.insert(mid, 2, 9);
+    if (m.size() != 4) return 17;
+    if (m[0] != 1 || m[1] != 9 || m[2] != 9 || m[3] != 4) return 18;
+
+    return 0;
+}

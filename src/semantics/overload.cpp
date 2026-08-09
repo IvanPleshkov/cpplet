@@ -770,6 +770,35 @@ const Declaration* resolve_class_decl(const Node& t,
                                        SymbolTable& st,
                                        const Scope* from);
 
+// Resolve a `Cls<Args…>` TemplateId to the materialised instance's
+// Declaration. `resolve_class_decl` can only follow NameRef /
+// QualifiedName through ordinary lookup; an instance is keyed in the
+// PRIMARY template's owning scope under its canonical spelling, so it
+// needs this separate route. Same resolution `resolve_qname_member`
+// performs for the head of a `Cls<args>::member` chain.
+const Declaration* resolve_templateid_instance(const Node& tid) {
+    if (tid.kind != NodeKind::TemplateId) return nullptr;
+    if (tid.children.empty() || !tid.children[0]) return nullptr;
+    const Node& tmpl_name = *tid.children[0];
+    const Declaration* primary = tmpl_name.resolved_decl;
+    if (!primary && tmpl_name.kind == NodeKind::QualifiedName
+        && !tmpl_name.children.empty() && tmpl_name.children.back()) {
+        primary = tmpl_name.children.back()->resolved_decl;
+    }
+    if (!primary || !primary->owning_scope) return nullptr;
+    std::string canonical;
+    if (!spell_tid_canonical(tid, canonical)) return nullptr;
+    if (const auto* bucket = primary->owning_scope->find_direct(canonical)) {
+        for (Declaration* inst : *bucket) {
+            if (inst && inst->introduced_scope
+                && inst->kind == DeclKind::Type) {
+                return inst;
+            }
+        }
+    }
+    return nullptr;
+}
+
 // Check user-defined conversion paths between `arg_type` and
 // `param_type`:
 //   (a) `arg_type` is a class with `operator <param_type>()` —
@@ -815,15 +844,45 @@ int user_defined_conversion(const Node& arg_type,
     }
 
     // Path (b): target-side constructor accepting `arg_type`.
-    if (param_type.kind == NodeKind::NameRef
-        || param_type.kind == NodeKind::QualifiedName) {
+    //
+    // A `Cls<Args…>` TemplateId param type takes the instance route:
+    // `rank_template_candidate` hands us the SUBSTITUTED param
+    // pattern, which for a class-template-typed parameter is still a
+    // TemplateId (`__deque_const_iterator<int, allocator<int>>`).
+    // Only concrete candidates reach here with the name already
+    // reduced to a NameRef, which is why the converting-ctor step
+    // used to work for a plain function and silently not for a
+    // function template — the function-template half of #516.
+    const Node& target_node = strip_const(param_type);
+    if (target_node.kind == NodeKind::NameRef
+        || target_node.kind == NodeKind::QualifiedName
+        || target_node.kind == NodeKind::TemplateId) {
         const Declaration* target_cls =
-            resolve_class_decl(strip_const(param_type), st, scope);
+            target_node.kind == NodeKind::TemplateId
+                ? resolve_templateid_instance(target_node)
+                : resolve_class_decl(target_node, st, scope);
         if (target_cls && target_cls->introduced_scope
             && target_cls->kind == DeclKind::Type) {
             // Ctors live in class scope under the class's bare name.
-            if (const auto* hit =
-                    target_cls->introduced_scope->find_direct(target_cls->name)) {
+            // For an instance the registered key is the canonical
+            // spelling but the ctors keep the template's bare name,
+            // so try that too.
+            const auto* hit =
+                target_cls->introduced_scope->find_direct(target_cls->name);
+            if (!hit && target_node.kind == NodeKind::TemplateId
+                && !target_node.children.empty()
+                && target_node.children[0]) {
+                const Node& h = *target_node.children[0];
+                const std::string_view bare =
+                    h.kind == NodeKind::QualifiedName && !h.children.empty()
+                        && h.children.back()
+                        ? h.children.back()->text
+                        : h.text;
+                if (!bare.empty()) {
+                    hit = target_cls->introduced_scope->find_direct(bare);
+                }
+            }
+            if (hit) {
                 for (const Declaration* d : *hit) {
                     if (d->is_explicit) continue;
                     if (!d->ast_node) continue;
@@ -2183,6 +2242,16 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     // UDC + UDC is not).
     if (allow_udc) {
         int udc = user_defined_conversion(a, p, st, scope);
+        // Retry from the PARAMETER's own scope. A parameter typed with
+        // a class nested in the candidate's class (`const_iterator`
+        // inside `forward_list<T>`) is spelled there, not at the call
+        // site, so the call-site lookup above cannot see it and the
+        // converting constructor is missed. Concrete candidates reach
+        // this with the two scopes already coinciding; template
+        // candidates do not. #516.
+        if (udc == kRankIncompat && param_scope && param_scope != scope) {
+            udc = user_defined_conversion(a, p, st, param_scope);
+        }
         if (udc != kRankIncompat) return udc;
     }
     return kRankIncompat;
@@ -2367,8 +2436,16 @@ int rank_template_candidate(const Declaration& cand,
         synth_args.children.push_back(deep_copy(*a));
     }
 
+    // `ignore_non_deduced_params`: [temp.deduct.call]/4 keeps a
+    // parameter that mentions no deducible template parameter out of
+    // deduction entirely — it is matched by ordinary implicit
+    // conversion, user-defined converting constructors included. Safe
+    // to enable here because `rank_pos` below ranks EVERY position
+    // through `conversion_rank` and rejects the candidate on the
+    // first incompat, so nothing viability-related is lost. #516.
     if (!deduce_template_args(template_decl, synth_args, st, scope,
-                               out_mapping, out_pack_mapping, out_storage)) {
+                               out_mapping, out_pack_mapping, out_storage,
+                               /*ignore_non_deduced_params=*/true)) {
         return kRankIncompat;
     }
 

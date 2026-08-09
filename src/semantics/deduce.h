@@ -69,13 +69,25 @@ bool deduce_template_args(const Node& template_decl,
 // pack's bindings land in `out_pack_mapping[name]` as a list of
 // inferred arg types. Mandatory for variadic templates; the
 // single-map overload would fail at the param-count check.
+//
+// `ignore_non_deduced_params` turns on the [temp.deduct.call]/4 rule
+// that a parameter whose type mentions no deducible template
+// parameter takes no part in deduction — it is matched by ORDINARY
+// implicit conversion instead, which includes a user-defined
+// converting constructor. Only a caller that goes on to rank every
+// position through `conversion_rank` may pass true; deduction is the
+// ONLY viability filter for the IR-side constructor pickers, and
+// relaxing it there lets a candidate whose non-deduced parameter is
+// not even convertible stay in the running (see
+// tests/unit/tree_interp/ctor_template_arithmetic_param_deduction).
 bool deduce_template_args(const Node& template_decl,
                            const Node& call_args,
                            SymbolTable& st,
                            const Scope* scope,
                            SubstitutionMap& out_mapping,
                            SubstitutionPackMap& out_pack_mapping,
-                           std::vector<NodePtr>& owned_storage);
+                           std::vector<NodePtr>& owned_storage,
+                           bool ignore_non_deduced_params = false);
 
 // Function-template partial-ordering ([temp.func.order]). True iff
 // `a` is strictly more specialised than `b` — i.e. b's parameter

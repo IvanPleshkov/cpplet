@@ -1,0 +1,92 @@
+// #529 — `std::forward_list`'s iterator-range `insert_after` and
+// `assign`. The count+value and initializer_list `insert_after`
+// overloads already existed; they stay here as the guard that the
+// new `!is_integral_v<InputIt>` range template does NOT steal
+// `fl.insert_after(pos, 2, 9)`.
+//
+// Every position argument below is a `begin()` / `before_begin()`
+// CALL, never a named iterator variable. forward_list spells its
+// `iterator` / `const_iterator` as classes NESTED in the class
+// template, and a named `forward_list<int>::iterator` lvalue reaches
+// the ranker as a QualifiedName that does not compare equal to the
+// member template's bare `const_iterator` parameter — so the range
+// template drops out of the candidate set and the count+value
+// overload silently wins. That is a separate conversion_rank
+// name-spelling gap (#516's neighbourhood, not fixed here); deque,
+// whose iterators are namespace-scope class templates reached
+// through a class-scope alias, works from either position — see
+// tests/std/deque/insert_assign_emplace_surface.in.
+
+#include <forward_list>
+
+int main() {
+    std::forward_list<int> f;
+
+    // 1-2: count + value still wins over the range template.
+    f.insert_after(f.before_begin(), 2, 9);       // 9 9
+    int n = 0;
+    for (int v : f) {
+        if (v != 9) return 1;
+        ++n;
+    }
+    if (n != 2) return 2;
+
+    // 3-4: iterator range, source is another forward_list. Elements
+    // keep their source order.
+    std::forward_list<int> src;
+    src.push_front(8);
+    src.push_front(7);                            // 7 8
+    f.insert_after(f.before_begin(), src.begin(), src.end());  // 7 8 9 9
+    int want[4];
+    want[0] = 7; want[1] = 8; want[2] = 9; want[3] = 9;
+    int i = 0;
+    for (int v : f) {
+        if (v != want[i]) return 3;
+        ++i;
+    }
+    if (i != 4) return 4;
+
+    // 5-6: iterator range from a raw pointer pair, spliced mid-list.
+    int arr[2];
+    arr[0] = 5; arr[1] = 6;
+    f.insert_after(f.begin(), &arr[0], &arr[0] + 2);   // 7 5 6 8 9 9
+    int want2[6];
+    want2[0] = 7; want2[1] = 5; want2[2] = 6;
+    want2[3] = 8; want2[4] = 9; want2[5] = 9;
+    int j = 0;
+    for (int v : f) {
+        if (v != want2[j]) return 5;
+        ++j;
+    }
+    if (j != 6) return 6;
+
+    // 7: an empty range inserts nothing.
+    std::forward_list<int> empty_src;
+    f.insert_after(f.before_begin(), empty_src.begin(), empty_src.end());
+    int k = 0;
+    for (int v : f) { (void)v; ++k; }
+    if (k != 6) return 7;
+
+    // 8-9: assign from an iterator range, then the count+value form
+    // (which must still not route to the range template).
+    std::forward_list<int> a;
+    a.assign(src.begin(), src.end());
+    int want3[2];
+    want3[0] = 7; want3[1] = 8;
+    int m = 0;
+    for (int v : a) {
+        if (v != want3[m]) return 8;
+        ++m;
+    }
+    if (m != 2) return 9;
+
+    a.assign(3, 4);
+    int c = 0;
+    for (int v : a) {
+        if (v != 4) return 10;
+        ++c;
+    }
+    if (c != 3) return 11;
+
+    return 0;
+}

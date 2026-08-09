@@ -3036,7 +3036,8 @@ bool deduce_template_args(const Node& template_decl,
                            const Scope* scope,
                            SubstitutionMap& out_mapping,
                            SubstitutionPackMap& out_pack_mapping,
-                           std::vector<NodePtr>& owned_storage) {
+                           std::vector<NodePtr>& owned_storage,
+                           bool ignore_non_deduced_params) {
     if (template_decl.kind != NodeKind::TemplateDecl) return false;
     if (template_decl.children.size() < 2) return false;
     const Node& params = *template_decl.children[0];
@@ -3160,6 +3161,41 @@ bool deduce_template_args(const Node& template_decl,
     // substitution runs.
     if (type_param_names.empty()) return true;
 
+    // [temp.deduct.call]/4 — "if a parameter type contains no
+    // template-parameters that participate in template argument
+    // deduction, ... the parameter is not used to determine the
+    // deduced values". Such a parameter is matched by ORDINARY
+    // implicit conversion at the call, exactly like a non-template
+    // function's parameter, which includes a user-defined converting
+    // constructor.
+    //
+    // Without this gate, `deduce_pattern` bottoms out in
+    // `types_equal(param, arg)` for a non-dependent parameter and a
+    // single mismatch there fails the WHOLE deduction, so the
+    // candidate never becomes viable and the call lowers to a
+    // Placeholder. That is the function-template half of #516 —
+    // e.g. `deque::insert(const_iterator, InputIt, InputIt)` called
+    // with `d.begin()`, where `iterator -> const_iterator` is a
+    // converting-ctor conversion on a parameter deduction must not
+    // even look at. The convertibility check is not lost: the
+    // caller's rank loop (`rank_template_candidate`'s `rank_pos`,
+    // overload.cpp) still runs `conversion_rank(..., allow_udc)` on
+    // every position and rejects the candidate if any is incompat.
+    auto mentions_deducible = [&](const Node& t) {
+        // Conservative over-approximation: any NameRef anywhere in
+        // the parameter's type tree whose text names a deducible
+        // template parameter keeps the position in deduction.
+        auto walk = [&](auto&& self, const Node& n) -> bool {
+            if (n.kind == NodeKind::NameRef
+                && type_param_names.count(n.text)) return true;
+            for (const auto& c : n.children) {
+                if (c && self(self, *c)) return true;
+            }
+            return false;
+        };
+        return walk(walk, t);
+    };
+
     // Head-position deduction: params [0, head_count) vs args
     // [0, head_count). When the caller supplied fewer args than there
     // are head params (trailing-defaults path), only deduce on the
@@ -3171,6 +3207,7 @@ bool deduce_template_args(const Node& template_decl,
         const Node& pd = *param_decls[i];
         if (pd.children.empty()) continue;
         const Node& param_type = *pd.children[0];
+        if (ignore_non_deduced_params && !mentions_deducible(param_type)) continue;
 
         NodePtr inferred = infer_type(*call_args.children[i], st, scope);
         if (!inferred) return false;
@@ -3196,6 +3233,7 @@ bool deduce_template_args(const Node& template_decl,
             const Node& pd = *param_decls[pack_param_idx + 1 + k];
             if (pd.children.empty()) continue;
             const Node& param_type = *pd.children[0];
+            if (ignore_non_deduced_params && !mentions_deducible(param_type)) continue;
 
             NodePtr inferred =
                 infer_type(*call_args.children[tail_arg_base + k], st, scope);
