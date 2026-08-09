@@ -1,0 +1,50 @@
+// #519 — a function-pointer declarator's parameter list keeps its
+// arity even when the FIRST parameter type is a bare NameRef.
+//
+// `arg-list` accepts type-shaped elements and outranks `param-list`,
+// and the trailing `(` of a `R (*F)(...)` declarator carries no
+// `is_pack` param-list hint (its left sibling is the `(*F)` ParenExpr,
+// which matches none of close_frame's declarator silhouettes). So
+// `(Obj, int)` folds to an ArgList — and the two ungated callers of
+// `take_param_list_from` (the fn-pointer rules and the template-head
+// non-type-parameter slot walk) used to DROP it, synthesising a
+// zero-parameter FunctionType and silently losing the whole list.
+//
+// Every FunctionType below must therefore show one ParamDecl per
+// written parameter. The `int, int` and `const char*` shapes from the
+// issue already folded correctly and are pinned as regression bait.
+struct Obj {};
+
+// --- fn-pointer typedefs -------------------------------------------
+typedef int (*Builtins)(int, int);
+typedef int (*CvPointer)(const char*);
+typedef int (*NamedFirst)(Obj, int);
+typedef int (*NamedOnly)(Obj, Obj, int);
+
+// --- fn-pointer parameter ------------------------------------------
+void takes(int (*f)(Obj, int));
+
+// --- template-head non-type parameter, loose form (after `<`) ------
+template <int (*F)(int, int)> struct Loose {};
+template <int (*F)(const char*)> struct LooseCv {};
+template <int (*F)(Obj, int)> struct LooseNamed {};
+
+// --- template-head non-type parameter, fused form (after `,`) ------
+// A slot after `,` takes a different path: `func-call` has already
+// claimed `int (*F)` as a CallExpr by the time the slot walk runs, so
+// the params arrive as a separate ParenGroup sibling. (Its
+// NameRef-first variant — `template <typename T, int (*F)(Obj, int)>`
+// — is a DIFFERENT, still-open gap: `func-call` fires a second time
+// and swallows the params ParenGroup, so the whole head stays
+// unfolded. Not pinned here.)
+template <typename T, int (*F)(int, int)> struct Fused {};
+
+// --- negative control ----------------------------------------------
+// A real call keeps its ArgList: the same `(Obj, int)`-shaped group in
+// expression position must NOT be rewritten into a parameter list.
+int pick(int a, int b) { return a + b; }
+int caller() {
+    int x = 1;
+    int y = 2;
+    return pick(x, y);
+}

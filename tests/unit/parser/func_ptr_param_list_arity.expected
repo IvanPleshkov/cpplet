@@ -1,0 +1,156 @@
+(Root
+  (ClassDecl struct
+    (NameRef Obj)
+    (ClassBody struct))
+  (TypedefDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int))
+          (ParamDecl
+            (BuiltinType int)))))
+    (NameRef Builtins))
+  (TypedefDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (PointerType
+              (QualifiedType const
+                (BuiltinType char)))))))
+    (NameRef CvPointer))
+  (TypedefDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (NameRef Obj))
+          (ParamDecl
+            (BuiltinType int)))))
+    (NameRef NamedFirst))
+  (TypedefDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (NameRef Obj))
+          (ParamDecl
+            (NameRef Obj))
+          (ParamDecl
+            (BuiltinType int)))))
+    (NameRef NamedOnly))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef takes)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (NameRef Obj))
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef f))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef F)))
+    (ClassDecl struct
+      (NameRef Loose)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (PointerType
+                  (QualifiedType const
+                    (BuiltinType char)))))))
+        (NameRef F)))
+    (ClassDecl struct
+      (NameRef LooseCv)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (NameRef Obj))
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef F)))
+    (ClassDecl struct
+      (NameRef LooseNamed)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam typename
+        (NameRef T))
+      (TemplateNonTypeParam
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))
+              (ParamDecl
+                (BuiltinType int)))))
+        (NameRef F)))
+    (ClassDecl struct
+      (NameRef Fused)
+      (ClassBody struct)))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef pick)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b)))
+    (Block
+      (ReturnStmt
+        (BinaryOp +
+          (NameRef a)
+          (NameRef b)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef caller)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 1))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef y)
+        (IntegerLit 2))
+      (ReturnStmt
+        (CallExpr
+          (NameRef pick)
+          (ArgList
+            (NameRef x)
+            (NameRef y)))))))
