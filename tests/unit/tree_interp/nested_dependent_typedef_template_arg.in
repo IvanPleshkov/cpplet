@@ -1,0 +1,77 @@
+// #520 (a): a statement-position template-argument list that is
+// NESTED one level inside another one —
+// `Box<Outer<typename trait<A>::type>> x;`.
+//
+// #209 widened `typename-prefix` to statement position by walking back
+// from the `typename` to the enclosing `<` and classifying ITS context.
+// That walk stood down as soon as it met a second, still-unmatched `<`,
+// which is exactly what a nested arg list looks like from the inside —
+// so the inner `typename` stayed a raw token and the whole declaration
+// ran as a Placeholder. The walk now hops over ONE such `<` and keeps
+// classifying from its context, which keeps the partial-specialisation
+// guard intact (cases 5 and 6 below).
+//
+// Exit 0 on success; each check has its own non-zero code.
+
+template<class T> struct trait { using type = T; };
+template<> struct trait<char> { using type = int; };
+
+template<class A> struct outer { A a; static constexpr int n = 1; };
+template<> struct outer<int> { int a; static constexpr int n = 5; };
+
+template<class U> struct Box { U v; static constexpr int n = 7; };
+
+// (1) nested arg list in a statement-position VAR DECL
+template<class A> int in_var_decl() {
+    Box<outer<typename trait<A>::type>> b;
+    b.v.a = 3;
+    return b.v.a;
+}
+
+// (2) nested arg list in a RETURN statement
+template<class A> int in_return() {
+    return Box<outer<typename trait<A>::type>>::n;
+}
+
+// (3) the INNER argument really is the reduced type: `trait<char>::type`
+//     is `int`, so the `outer<int>` specialisation must win
+template<class A> int inner_specialization() {
+    outer<typename trait<A>::type> o;
+    o.a = 0;
+    return outer<typename trait<A>::type>::n;
+}
+
+// (4) non-dependent (concrete) argument, nested
+int concrete() {
+    Box<outer<typename trait<int>::type>> b;
+    b.v.a = 9;
+    return b.v.a;
+}
+
+// (5) COUNTER-CASE: namespace scope is `Block`-shaped too, so neither
+//     the walk nor the new hop may reach into a class partial-
+//     specialisation's arg list — stripping the `typename` there folds
+//     the spec and re-activates SFINAE specs the picker cannot reject
+//     (8 std tests died the first time #209 landed). Here the hop
+//     budget runs out on the second enclosing `<`; the PRIMARY must
+//     stay selected for a type with no `pointer` member.
+//     (The other direction — the spec winning for a type that does have
+//     `pointer` — is a separate, still-open picker gap, as in cb219.)
+template<class...> using void_t_ = void;
+template<class T> struct wrap_ { using type = T; };
+template<class A, class = void> struct alloc_pointer { static constexpr int tag = 1; };
+template<class A> struct alloc_pointer<A, void_t_<wrap_<typename A::pointer>>> {
+    static constexpr int tag = 2;
+};
+
+struct no_pointer { };
+
+int main() {
+    if (in_var_decl<char>() != 3) return 1;
+    if (in_return<char>() != 7) return 2;
+    if (inner_specialization<char>() != 5) return 3;
+    if (inner_specialization<long>() != 1) return 4;
+    if (concrete() != 9) return 5;
+    if (alloc_pointer<no_pointer>::tag != 1) return 6;
+    return 0;
+}
