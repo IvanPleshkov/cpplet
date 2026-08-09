@@ -1,0 +1,71 @@
+// A `static_cast<T&>(x)` result used directly as an lvalue —
+// `static_cast<A&>(a).v`, an assignment target, or the receiver of a
+// member call — died with "lvalue unary op not supported in cps".
+//
+// `bind_ref` lowers a reference-target cast to `AddrOf(operand)` typed
+// `Reference(T)` (CB-207), so the reference carries an honest `Value*`
+// payload. The cps interpreter's `eval_place` only knew how to take a
+// place through `Deref`, so any use of that node in lvalue position
+// hit the catch-all `boom`. Binding it to a named reference first
+// (`A& r = static_cast<A&>(a); r.v`) worked, which is what hid this.
+//
+// Fix ([cps_interp.cpp] eval_place): a Reference-typed `AddrOf` is the
+// synthetic reference binding, so its place is simply the operand's
+// place. A user-written `&x` is Pointer-typed and still booms.
+//
+// This is the `static_cast<D&>(*this)` half of the CRTP idiom; the
+// derived-from-base direction (reaching the enclosing object from a
+// base subobject) is a separate, unrelated gap.
+
+struct A {
+    int v;
+    int raw() { return v; }
+    // `*this` cast to its own type, then a field read.
+    int via_field() { return static_cast<A&>(*this).v; }
+    // ... and as the receiver of a member call.
+    int via_call() { return static_cast<A&>(*this).raw(); }
+};
+
+struct B : A {
+    int w;
+};
+
+int main() {
+    A a;
+    a.v = 7;
+
+    // Read a field straight off the cast result.
+    if (static_cast<A&>(a).v != 7) return 1;
+
+    // Same through a dereferenced pointer operand.
+    A* p = &a;
+    if (static_cast<A&>(*p).v != 7) return 2;
+
+    // The cast result as an assignment target writes through to `a`.
+    static_cast<A&>(*p).v = 9;
+    if (a.v != 9) return 3;
+
+    // `const T&` target reads the same storage.
+    if (static_cast<const A&>(a).v != 9) return 4;
+
+    // `*this` inside a member function, both field and call forms.
+    if (a.via_field() != 9) return 5;
+    if (a.via_call() != 9) return 6;
+
+    // Derived-to-base cast: field read and write both land on `b`.
+    B b;
+    b.v = 1;
+    b.w = 2;
+    if (static_cast<A&>(b).v != 1) return 7;
+    static_cast<A&>(b).v = 5;
+    if (b.v != 5) return 8;
+    if (b.w != 2) return 9;
+
+    // Binding to a named reference first still works (the path that
+    // always did).
+    A& r = static_cast<A&>(a);
+    r.v = 11;
+    if (a.v != 11) return 10;
+
+    return 0;
+}

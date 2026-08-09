@@ -2697,6 +2697,18 @@ private:
                     Ctrl k = mk(Ctrl::KDerefPlace);
                     push(std::move(k)); push(ev(n.children[0].get())); return;
                 }
+                // A Reference-typed `AddrOf` is `bind_ref`'s synthetic
+                // reference binding (`static_cast<T&>(x)` and friends),
+                // not a user-written `&x` — which is Pointer-typed. Its
+                // value IS a reference to the operand, so as a place it
+                // is simply the operand's place. Without this,
+                // `static_cast<A&>(a).v` (the CRTP
+                // `static_cast<D&>(*this)` idiom) died here.
+                if (n.un_op == UnOp::AddrOf && n.type
+                    && n.type->kind == TypeKind::Reference
+                    && n.children.size() == 1 && n.children[0]) {
+                    push(evp(n.children[0].get())); return;
+                }
                 boom("lvalue unary op not supported in cps");
             case IrKind::Call:
             case IrKind::VirtualCall: {
