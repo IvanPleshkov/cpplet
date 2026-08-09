@@ -1,0 +1,2 @@
+<unknown>:12:18: error: __make_integer_seq length 100000000 is out of range (must be between 0 and 1048576)
+<unknown>:13:17: error: __make_integer_seq length -1 is out of range (must be between 0 and 1048576)

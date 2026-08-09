@@ -1,0 +1,17 @@
+// #403 — `__make_integer_seq<Tmpl, T, N>` materialises one IntegerLit
+// per element, so N is an allocation request coming straight from the
+// source text. An absurd N used to be honoured until the process was
+// OOM-killed (exit 137, no message), and a negative N silently folded
+// to the empty sequence. Both are now diagnosed; the fold recovers by
+// expanding the empty sequence so the driver reports the error once
+// and stops before execution.
+template <class T, T... Is>
+struct seq {};
+
+int main() {
+    using Huge = __make_integer_seq<seq, int, 100000000>;
+    using Neg = __make_integer_seq<seq, int, -1>;
+    Huge h;
+    Neg n;
+    return 0;
+}

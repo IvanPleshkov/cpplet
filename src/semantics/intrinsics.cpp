@@ -1,5 +1,6 @@
 #include "semantics/intrinsics.h"
 
+#include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -15,6 +16,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -3254,7 +3256,36 @@ void walk(Node& node, SymbolTable& st,
                 && args.children[2]->kind == NodeKind::IntegerLit) {
                 const std::string_view tmpl_name = args.children[0]->text;
                 const Node& elem_type = *args.children[1];
-                const std::int64_t count = args.children[2]->int_value;
+                const std::int64_t requested = args.children[2]->int_value;
+                // The expansion materialises one IntegerLit per element,
+                // so N is an allocation request from the source text. A
+                // negative N is ill-formed ([intseq.make] takes a
+                // non-negative N) and an absurd N used to be honoured
+                // until the process was OOM-killed, which reads as a
+                // compiler crash rather than a program error (#403).
+                // Diagnose both, then recover by expanding the empty
+                // sequence: `diagnostics_.has_errors()` already stops
+                // the driver before execution, and leaving a non-
+                // `__make_integer_seq` node behind keeps the later
+                // fold_intrinsics rounds from re-reporting it.
+                const std::int64_t kMaxSeqLength = 1 << 20;
+                std::int64_t count = requested;
+                if (requested < 0 || requested > kMaxSeqLength) {
+                    if (diagnostics) {
+                        DiagnosticLocation loc;
+                        loc.line = static_cast<std::uint32_t>(
+                            child->start_loc.line);
+                        loc.column = static_cast<std::uint32_t>(
+                            child->start_loc.column);
+                        diagnostics->error(
+                            loc,
+                            "__make_integer_seq length "
+                            + std::to_string(requested)
+                            + " is out of range (must be between 0 and "
+                            + std::to_string(kMaxSeqLength) + ")");
+                    }
+                    count = 0;
+                }
                 auto rep = std::make_unique<Node>();
                 rep->kind = NodeKind::TemplateId;
                 rep->start_loc = child->start_loc;
