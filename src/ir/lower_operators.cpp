@@ -1489,6 +1489,61 @@ Class* Lowerer::class_of(const IrNode& expr) {
     return nullptr;
 }
 
+// Conservative purity probe for `sequence_discarded`. Returns
+// `false` only for shapes that provably do nothing when evaluated
+// for their value alone: constants, naming a variable / global,
+// and the field / conversion / address / deref chains layered over
+// them. (Reading through a pointer is not an *effect* — an invalid
+// pointer is UB either way.) Everything else — calls, assignments,
+// new/delete, ++/--, ExprBlock, Materialize's temp registration —
+// counts as effectful, so the default is to keep it.
+static bool ir_may_have_side_effects(const IrNode& n) {
+    switch (n.kind) {
+        case IrKind::IntConst:
+        case IrKind::FloatConst:
+        case IrKind::BoolConst:
+        case IrKind::NullPtrConst:
+        case IrKind::StringConst:
+        case IrKind::VarRef:
+        case IrKind::GlobalRef:
+        case IrKind::FuncAddr:
+            return false;
+        case IrKind::FieldAccess:
+        case IrKind::LValueToRValue:
+        case IrKind::Convert:
+        case IrKind::Subscript:
+            break;  // pure iff every operand is
+        case IrKind::UnaryOp:
+            if (n.un_op != UnOp::Neg && n.un_op != UnOp::BitNot
+                && n.un_op != UnOp::LogicalNot && n.un_op != UnOp::AddrOf
+                && n.un_op != UnOp::Deref) {
+                return true;
+            }
+            break;
+        default:
+            return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && ir_may_have_side_effects(*c)) return true;
+    }
+    return false;
+}
+
+IrNodePtr Lowerer::sequence_discarded(IrNodePtr discarded, IrNodePtr value,
+                                       const Node& n) {
+    if (!value) return value;
+    if (!discarded || !ir_may_have_side_effects(*discarded)) {
+        return value;
+    }
+    auto stmt = make_node(IrKind::ExprStmt, n);
+    stmt->children.push_back(std::move(discarded));
+    auto eb = make_node(IrKind::ExprBlock, n);
+    eb->type = value->type;
+    eb->children.push_back(std::move(stmt));
+    eb->children.push_back(std::move(value));
+    return eb;
+}
+
 IrNodePtr Lowerer::lower_member_access(const Node& n) {
     // MemberAccess shape: punct_id carries `.` or `->`;
     // children are (object, NameRef field).
@@ -1562,12 +1617,15 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
         return placeholder(n, "ambiguous member access");
     }
     // Static data member accessed through an instance — the
-    // instance is irrelevant ([expr.ref]/3 lets the access fold
-    // to the static variable directly). Look up the name in the
-    // class's scope; a non-constexpr static has real storage
-    // (`collect_static_data_members` gave it a GlobalVar), so it
-    // lowers to the same GlobalRef the `Cls::name` path emits; a
-    // constexpr Variable with a literal init folds to the literal.
+    // static's VALUE doesn't depend on the instance, but per
+    // [expr.ref]/3 the object expression is still evaluated (as a
+    // discarded-value expression), so `f().c` must call `f`. Look
+    // up the name in the class's scope; a non-constexpr static has
+    // real storage (`collect_static_data_members` gave it a
+    // GlobalVar), so it lowers to the same GlobalRef the
+    // `Cls::name` path emits; a constexpr Variable with a literal
+    // init folds to the literal. Either way `sequence_discarded`
+    // re-attaches the object expression in front (#522).
     if (cls->ast_back) {
         if (Scope* cls_scope = st_.scope_for(cls->ast_back)) {
             if (const auto* hit = cls_scope->find_direct(field_ast.text)) {
@@ -1578,7 +1636,8 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
                         auto out = make_node(IrKind::GlobalRef, n);
                         out->global_ref = it->second;
                         out->type = it->second->type;
-                        return out;
+                        return sequence_discarded(std::move(obj_ir),
+                                                  std::move(out), n);
                     }
                     if (!sd->is_constexpr || !sd->ast_node) continue;
                     const Node* vd = sd->ast_node;
@@ -1590,20 +1649,23 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
                         auto out = make_node(IrKind::IntConst, n);
                         out->int_value = init.int_value;
                         out->type = module_->types.int_t(32, true);
-                        return out;
+                        return sequence_discarded(std::move(obj_ir),
+                                                  std::move(out), n);
                     }
                     if (init.kind == NodeKind::BoolLit) {
                         auto out = make_node(IrKind::BoolConst, n);
                         out->bool_value =
                             (init.keyword_id == KeywordId::True);
                         out->type = module_->types.bool_t();
-                        return out;
+                        return sequence_discarded(std::move(obj_ir),
+                                                  std::move(out), n);
                     }
                     if (init.kind == NodeKind::FloatLit) {
                         auto out = make_node(IrKind::FloatConst, n);
                         out->float_value = init.float_value;
                         out->type = module_->types.float_t(64);
-                        return out;
+                        return sequence_discarded(std::move(obj_ir),
+                                                  std::move(out), n);
                     }
                 }
             }
