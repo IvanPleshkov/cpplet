@@ -45,12 +45,68 @@ public:
     constexpr __list_iterator operator--(int) { __list_iterator t = *this; _node = _node->prev; return t; }
 };
 
+// Const counterpart of `__list_iterator`. Per [container.requirements.
+// general] a const container hands out iterators whose `operator*`
+// yields `const T&`; aliasing `const_iterator = iterator` (what this
+// header did before #346) let a `const list` mutate its own elements.
+// The node pointer itself stays non-const so list's insert/erase can
+// still relink through a `const_iterator` position, which is exactly
+// what the standard containers do internally.
+template<class T>
+class __list_const_iterator {
+public:
+    __list_node<T>* _node;
+    using value_type = T;
+    using reference = const T&;
+    using pointer = const T*;
+    using difference_type = ptrdiff_t;
+    using iterator_category = bidirectional_iterator_tag;
+
+    constexpr __list_const_iterator() noexcept : _node(nullptr) {}
+    constexpr __list_const_iterator(__list_node<T>* n) noexcept : _node(n) {}
+    // Per [const.iterators]: iterator converts to const_iterator.
+    constexpr __list_const_iterator(const __list_iterator<T>& it) noexcept : _node(it._node) {}
+    constexpr reference operator*() const { return _node->val; }
+    constexpr pointer operator->() const { return &_node->val; }
+    constexpr __list_const_iterator& operator++() { _node = _node->next; return *this; }
+    constexpr __list_const_iterator operator++(int) { __list_const_iterator t = *this; _node = _node->next; return t; }
+    constexpr __list_const_iterator& operator--() { _node = _node->prev; return *this; }
+    constexpr __list_const_iterator operator--(int) { __list_const_iterator t = *this; _node = _node->prev; return t; }
+};
+
 template<class T>
 constexpr bool operator==(const __list_iterator<T>& a, const __list_iterator<T>& b) {
     return a._node == b._node;
 }
 template<class T>
 constexpr bool operator!=(const __list_iterator<T>& a, const __list_iterator<T>& b) {
+    return a._node != b._node;
+}
+template<class T>
+constexpr bool operator==(const __list_const_iterator<T>& a, const __list_const_iterator<T>& b) {
+    return a._node == b._node;
+}
+template<class T>
+constexpr bool operator!=(const __list_const_iterator<T>& a, const __list_const_iterator<T>& b) {
+    return a._node != b._node;
+}
+// Mixed comparisons, both orders — the standard reaches these through
+// the iterator -> const_iterator conversion, which cpplet's picker does
+// not apply to call arguments, so they are spelled out.
+template<class T>
+constexpr bool operator==(const __list_iterator<T>& a, const __list_const_iterator<T>& b) {
+    return a._node == b._node;
+}
+template<class T>
+constexpr bool operator!=(const __list_iterator<T>& a, const __list_const_iterator<T>& b) {
+    return a._node != b._node;
+}
+template<class T>
+constexpr bool operator==(const __list_const_iterator<T>& a, const __list_iterator<T>& b) {
+    return a._node == b._node;
+}
+template<class T>
+constexpr bool operator!=(const __list_const_iterator<T>& a, const __list_iterator<T>& b) {
     return a._node != b._node;
 }
 
@@ -108,7 +164,7 @@ public:
     using pointer = typename allocator_traits<Allocator>::pointer;
     using const_pointer = typename allocator_traits<Allocator>::const_pointer;
     using iterator = __list_iterator<T>;
-    using const_iterator = iterator;
+    using const_iterator = __list_const_iterator<T>;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
@@ -197,9 +253,9 @@ public:
 
     // https://en.cppreference.com/w/cpp/container/list/begin
     iterator begin() noexcept { _ensure_sentinel(); return iterator(_sentinel->next); }
-    const_iterator begin() const noexcept { return iterator(_sentinel ? _sentinel->next : nullptr); }
+    const_iterator begin() const noexcept { return const_iterator(_sentinel ? _sentinel->next : nullptr); }
     iterator end() noexcept { _ensure_sentinel(); return iterator(_sentinel); }
-    const_iterator end() const noexcept { return iterator(_sentinel); }
+    const_iterator end() const noexcept { return const_iterator(_sentinel); }
     reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
     const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
     reverse_iterator rend() noexcept { return reverse_iterator(begin()); }

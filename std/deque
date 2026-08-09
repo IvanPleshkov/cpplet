@@ -50,6 +50,41 @@ public:
     constexpr __deque_iterator operator+(difference_type n) const { return __deque_iterator(_dq, _idx + n); }
 };
 
+// Const counterpart of `__deque_iterator`. Per [container.requirements.
+// general] a const container hands out iterators whose `operator*`
+// yields `const T&`; aliasing `const_iterator = iterator` (what this
+// header did before #346) let a `const deque` mutate its own elements.
+// The deque pointer itself stays non-const, mirroring `_at`'s own
+// const-but-returns-T& shape, so deque's insert/erase can still take a
+// const_iterator position.
+template<class T, class Allocator>
+class __deque_const_iterator {
+public:
+    deque<T, Allocator>* _dq;
+    size_t _idx;
+    using value_type = T;
+    using reference = const T&;
+    using pointer = const T*;
+    using difference_type = ptrdiff_t;
+    using iterator_category = random_access_iterator_tag;
+
+    constexpr __deque_const_iterator() noexcept : _dq(nullptr), _idx(0) {}
+    constexpr __deque_const_iterator(deque<T, Allocator>* d, size_t i) noexcept : _dq(d), _idx(i) {}
+    // Per [const.iterators]: iterator converts to const_iterator.
+    constexpr __deque_const_iterator(const __deque_iterator<T, Allocator>& it) noexcept
+        : _dq(it._dq), _idx(it._idx) {}
+    constexpr reference operator*() const { return _dq->_at(_idx); }
+    constexpr pointer operator->() const { return &_dq->_at(_idx); }
+    constexpr reference operator[](difference_type n) const { return _dq->_at(_idx + n); }
+    constexpr __deque_const_iterator& operator++() { ++_idx; return *this; }
+    constexpr __deque_const_iterator operator++(int) { __deque_const_iterator t = *this; ++_idx; return t; }
+    constexpr __deque_const_iterator& operator--() { --_idx; return *this; }
+    constexpr __deque_const_iterator operator--(int) { __deque_const_iterator t = *this; --_idx; return t; }
+    constexpr __deque_const_iterator& operator+=(difference_type n) { _idx += n; return *this; }
+    constexpr __deque_const_iterator& operator-=(difference_type n) { _idx -= n; return *this; }
+    constexpr __deque_const_iterator operator+(difference_type n) const { return __deque_const_iterator(_dq, _idx + n); }
+};
+
 // Free operators for iterator — class-member operators on namespace-
 // scope class templates don't always dispatch via picker; free
 // functions fold cleaner.
@@ -66,6 +101,39 @@ constexpr long operator-(const __deque_iterator<T, A>& a, const __deque_iterator
     long ai = (long)a._idx;
     long bi = (long)b._idx;
     return ai - bi;
+}
+template<class T, class A>
+constexpr bool operator==(const __deque_const_iterator<T, A>& a, const __deque_const_iterator<T, A>& b) {
+    return a._idx == b._idx;
+}
+template<class T, class A>
+constexpr bool operator!=(const __deque_const_iterator<T, A>& a, const __deque_const_iterator<T, A>& b) {
+    return a._idx != b._idx;
+}
+template<class T, class A>
+constexpr long operator-(const __deque_const_iterator<T, A>& a, const __deque_const_iterator<T, A>& b) {
+    long ai = (long)a._idx;
+    long bi = (long)b._idx;
+    return ai - bi;
+}
+// Mixed comparisons, both orders — the standard reaches these through
+// the iterator -> const_iterator conversion, which cpplet's picker does
+// not apply to call arguments, so they are spelled out.
+template<class T, class A>
+constexpr bool operator==(const __deque_iterator<T, A>& a, const __deque_const_iterator<T, A>& b) {
+    return a._idx == b._idx;
+}
+template<class T, class A>
+constexpr bool operator!=(const __deque_iterator<T, A>& a, const __deque_const_iterator<T, A>& b) {
+    return a._idx != b._idx;
+}
+template<class T, class A>
+constexpr bool operator==(const __deque_const_iterator<T, A>& a, const __deque_iterator<T, A>& b) {
+    return a._idx == b._idx;
+}
+template<class T, class A>
+constexpr bool operator!=(const __deque_const_iterator<T, A>& a, const __deque_iterator<T, A>& b) {
+    return a._idx != b._idx;
 }
 
 // https://en.cppreference.com/w/cpp/container/deque
@@ -187,7 +255,7 @@ public:
     // found" — picker doesn't reach the outer class's methods from a
     // nested-class body via injected-name pointer).
     using iterator = __deque_iterator<T, Allocator>;
-    using const_iterator = iterator;
+    using const_iterator = __deque_const_iterator<T, Allocator>;
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
@@ -265,9 +333,9 @@ public:
     allocator_type get_allocator() const noexcept { return _alloc; }
 
     iterator begin() noexcept { return iterator(this, 0); }
-    const_iterator begin() const noexcept { return iterator(const_cast<deque*>(this), 0); }
+    const_iterator begin() const noexcept { return const_iterator(const_cast<deque*>(this), 0); }
     iterator end() noexcept { return iterator(this, _size); }
-    const_iterator end() const noexcept { return iterator(const_cast<deque*>(this), _size); }
+    const_iterator end() const noexcept { return const_iterator(const_cast<deque*>(this), _size); }
     reverse_iterator rbegin() noexcept { return reverse_iterator(end()); }
     const_reverse_iterator rbegin() const noexcept { return const_reverse_iterator(end()); }
     reverse_iterator rend() noexcept { return reverse_iterator(begin()); }

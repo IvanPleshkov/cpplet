@@ -1,0 +1,59 @@
+// #346: `const_iterator` used to be a plain alias of `iterator`, so a
+// const list handed out mutable references to its elements. It is now
+// a distinct type whose `operator*` yields `const T&`.
+#include "list"
+#include "type_traits"
+
+int main() {
+    // 1: the two iterator types must not be the same type
+    if (std::is_same<std::list<int>::iterator,
+                     std::list<int>::const_iterator>::value) return 1;
+
+    std::list<int> l;
+    l.push_back(1);
+    l.push_back(2);
+    l.push_back(3);
+    const std::list<int>& cl = l;
+
+    // 2: a const list still iterates and reads through const_iterator
+    int sum = 0;
+    for (std::list<int>::const_iterator it = cl.begin(); it != cl.end(); ++it) {
+        sum += *it;
+    }
+    if (sum != 6) return 2;
+
+    // 3: cbegin/cend agree with the const overloads of begin/end
+    if (cl.cbegin() != cl.begin()) return 3;
+    if (cl.cend() != cl.end()) return 4;
+
+    // 5: a const_iterator compares equal to the iterator it came from
+    //    (both orders — iterator/const_iterator mixed comparison)
+    std::list<int>::const_iterator ci = l.begin();
+    if (ci != l.begin()) return 5;
+    if (l.begin() != ci) return 6;
+
+    // 7: pre/post increment and decrement walk the same nodes
+    std::list<int>::const_iterator w = cl.begin();
+    ++w;
+    if (*w != 2) return 7;
+    std::list<int>::const_iterator w2 = w++;
+    if (*w2 != 2) return 8;
+    if (*w != 3) return 9;
+    --w;
+    if (*w != 2) return 10;
+
+    // (const_reverse_iterator over a const list lowers to a Placeholder
+    //  both before and after this fix — not exercised here.)
+
+    // 12: insert/erase still accept a position from the mutable list
+    l.erase(l.begin());
+    if (l.size() != 2) return 12;
+    if (l.front() != 2) return 13;
+
+    // 14: range-for over the const list
+    int rf = 0;
+    for (int x : cl) rf += x;
+    if (rf != 5) return 14;
+
+    return 0;
+}
