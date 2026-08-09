@@ -1,6 +1,7 @@
 #include "ir/callable_select.h"
 
 #include "semantics/declaration.h"
+#include "semantics/value_category.h"
 
 #include <algorithm>
 #include <string_view>
@@ -465,11 +466,13 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
         for (std::size_t i = 0; i < args_ast.children.size(); ++i) {
             const Node* a = args_ast.children[i].get();
             if (!a) { reject = true; break; }
+            // #527/#541-review: delegate to the shared classifier.
+            // The old syntactic list (NameRef/MemberAccess/Subscript/
+            // This) called a ref-returning CallExpr an rvalue, so the
+            // inherited-tier re-pick silently chose `T&&` over
+            // `const T&` for `d.take(ref())`.
             const bool arg_is_lvalue =
-                (a->kind == NodeKind::NameRef
-                  || a->kind == NodeKind::MemberAccess
-                  || a->kind == NodeKind::SubscriptExpr
-                  || a->kind == NodeKind::ThisExpr);
+                value_category::is_lvalue_expr_shape(*a);
             const Variable* pv = m->params[i + 1].get();
             // [P10] flag-blind rref peek — deliberately NOT
             // `param_is_rvalue_ref` (see callable_select.h).
