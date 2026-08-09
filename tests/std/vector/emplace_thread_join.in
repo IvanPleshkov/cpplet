@@ -1,0 +1,24 @@
+// #524: the cppreference corpus shape that exposed copy-assigning
+// relocation — vector<std::thread> must emplace, grow past capacity,
+// and join without ever touching thread's deleted copy ops.
+// Joins are INDEXED, not range-for: `for (auto& t : v) t.join()`
+// still lowers the member call to Placeholder (#532) — a separate,
+// pre-existing gap this test deliberately stays clear of.
+// Assert-chain: exit N = assert N failed.
+#include <thread>
+#include <vector>
+
+int counter = 0;
+void work(int n) { counter += n; }
+
+int main() {
+    std::vector<std::thread> v;
+    for (int n = 1; n <= 4; ++n)
+        v.emplace_back(work, n);          // grows past capacity: relocation must MOVE
+    for (std::size_t i = 0; i < v.size(); ++i)
+        v[i].join();
+    if (counter != 10) return 1;          // 1 — all four bodies ran
+    if (v.size() != 4) return 2;          // 2 — no element lost in relocation
+    if (v[0].joinable()) return 3;        // 3 — join consumed the thread
+    return 0;
+}
