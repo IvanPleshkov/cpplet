@@ -1,0 +1,82 @@
+// Regression for #108 (CB-107): a member operator TEMPLATE declared
+// next to a same-named concrete overload was never dispatched when the
+// receiver is a class-template specialization, and the compound
+// assignment silently did nothing.
+//
+// Two independent causes, one per half of this test:
+//
+//  1. Primary template. The member-operator lookup lands on the
+//     PRIMARY, where the concrete overload's parameter is still the
+//     class's own template parameter `T`. `conversion_rank` resolved
+//     that bare `T` through the injected-class-name fallback — which
+//     only asked "is some enclosing scope this class?", never "does
+//     this name spell it?" — so `operator+=(T)` scored an EXACT match
+//     against ANY argument and out-ranked the member template that
+//     actually accepts a `Vec<X>`.
+//
+//  2. User-written explicit specialization. Its members live on the
+//     specialization, not on the primary, so the primary walk came
+//     back empty and member-operator dispatch bailed out entirely.
+//     The IR-layer picker then chose among the CONCRETE members only
+//     (it cannot instantiate a member template) and took the scalar
+//     form for a class-typed argument.
+//
+// The std-side surface is `std::complex<T>`'s cross-precision `+=`.
+
+template <class T>
+struct Vec {
+    T v;
+    Vec(T x) : v(x) {}
+    // Concrete scalar form — parameter is the class's own param.
+    Vec& operator+=(T x) { v += x; return *this; }
+    // Member template — the only overload that accepts a Vec<X>.
+    template <class X>
+    Vec& operator+=(const Vec<X>& o) { v += o.v; return *this; }
+};
+
+template <class T>
+struct Box {
+    T v;
+    Box(T x) : v(x) {}
+    T get() const { return v; }
+};
+
+template <>
+struct Box<double> {
+    double v;
+    Box(double x) : v(x) {}
+    double get() const { return v; }
+    Box& operator+=(double x) { v += x; return *this; }
+    template <class X>
+    Box& operator+=(const Box<X>& o) { v += o.get(); return *this; }
+};
+
+int main() {
+    // Cross-type: only the member template is viable.
+    Vec<double> a(3.0);
+    Vec<int> b(5);
+    a += b;
+    if (a.v != 8.0) return 1;
+
+    // The concrete scalar form must still win for a scalar argument.
+    a += 2.0;
+    if (a.v != 10.0) return 2;
+
+    // Same-T class argument: still the member template, because
+    // `Vec<int>` does not convert to `int`.
+    Vec<int> c(1);
+    Vec<int> d(2);
+    c += d;
+    if (c.v != 3) return 3;
+
+    // Explicit specialization, same two shapes.
+    Box<double> p(3.0);
+    Box<int> q(5);
+    p += q;
+    if (p.v != 8.0) return 4;
+
+    p += 1.5;
+    if (p.v != 9.5) return 5;
+
+    return 0;
+}

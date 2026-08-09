@@ -1708,10 +1708,21 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                 // inside primary's body resolves to the enclosing
                 // class itself. Walk up `nref_sc` looking for a
                 // class scope whose owning_decl matches d_tid.
+                // A template PARAMETER is never the injected class
+                // name — `T` inside `template<class T> class C`
+                // names T, not `C`. Without this guard the walk
+                // below matched the enclosing class anyway (it only
+                // asks "is some enclosing scope d_tid's class?",
+                // never "does this name spell it?"), so a concrete
+                // member `C& operator+=(T)` scored Exact against
+                // ANY `C<X>` argument and out-ranked the member
+                // template `operator+=(const C<X>&)` that actually
+                // matches it. CB-107 / #108.
                 if (!d_nref && d_tid && d_tid->ast_node) {
                     for (const Scope* s = nref_sc; s; s = s->parent) {
                         if (s->kind == ScopeKind::Class
                             && s->owning_decl
+                            && s->owning_decl->name == nref.text
                             && s->owning_decl->ast_node
                                 == d_tid->ast_node) {
                             d_nref = s->owning_decl;
@@ -4601,12 +4612,13 @@ const Declaration* try_member_operator(SymbolTable& st,
     // ([class.member.lookup]). CB-167: `D : Base` with `Base::
     // operator==` and no `D::operator==` must still dispatch the base
     // operator instead of degrading to a default struct compare.
-    std::vector<const Declaration*> member_fns;
-    std::unordered_set<const Node*> seen;
-    {
-        std::vector<const Declaration*> level{class_d};
-        std::unordered_set<const Declaration*> visited{class_d};
-        while (!level.empty() && member_fns.empty()) {
+    auto collect_member_fns =
+        [&](const Declaration* root,
+            std::vector<const Declaration*>& out) {
+        std::unordered_set<const Node*> seen;
+        std::vector<const Declaration*> level{root};
+        std::unordered_set<const Declaration*> visited{root};
+        while (!level.empty() && out.empty()) {
             std::vector<const Declaration*> next;
             for (const Declaration* cd : level) {
                 const Scope* cs = class_scope_of(cd);
@@ -4616,7 +4628,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                             if (d->kind != DeclKind::Function) continue;
                             if (d->ast_node
                                 && !seen.insert(d->ast_node).second) continue;
-                            member_fns.push_back(d);
+                            out.push_back(d);
                         }
                     }
                 }
@@ -4625,6 +4637,52 @@ const Declaration* try_member_operator(SymbolTable& st,
                 }
             }
             level = std::move(next);
+        }
+    };
+    // The materialised instance / explicit specialization behind a
+    // TemplateId receiver — `complex<double>` is registered under its
+    // canonical name in the primary's owning scope. Needed twice: as
+    // a fallback member-lookup root here, and as the outer instance
+    // `materialise_pick_with_outer` binds the winner into below.
+    const Declaration* tid_inst = nullptr;
+    if (probe->kind == NodeKind::TemplateId
+        && !probe->children.empty()
+        && probe->children[0]
+        && class_d->owning_scope) {
+        std::string canon;
+        if (spell_tid_canonical(*probe, canon)) {
+            if (const auto* bucket =
+                    class_d->owning_scope->find_direct(canon)) {
+                for (Declaration* inst : *bucket) {
+                    if (inst && inst->introduced_scope) {
+                        tid_inst = inst;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    std::vector<const Declaration*> member_fns;
+    collect_member_fns(class_d, member_fns);
+    // The lookup path above names the PRIMARY template, but a
+    // user-written specialization (`template<> class complex<double>`)
+    // declares its members on itself: the primary walk comes back
+    // empty and member-operator dispatch bails out, leaving the
+    // IR-layer picker to choose. That picker can rank CONCRETE member
+    // overloads, but it cannot instantiate a member TEMPLATE — for
+    // `complex<double> += complex<float>` it took the scalar
+    // `operator+=(double)` and the compound assignment silently did
+    // nothing. So retry from the materialised instance, and keep the
+    // rescued set only when it actually contains a member template:
+    // a concrete-only set is exactly what the IR layer already
+    // handles, and re-ranking it here would change long-settled
+    // picks (shared_ptr's copy-/move-assign pair among them).
+    // CB-107 / #108.
+    if (member_fns.empty() && tid_inst && tid_inst != class_d) {
+        std::vector<const Declaration*> from_inst;
+        collect_member_fns(tid_inst, from_inst);
+        for (const Declaration* d : from_inst) {
+            if (d->is_template) { member_fns = std::move(from_inst); break; }
         }
     }
     if (member_fns.empty()) return nullptr;
@@ -4674,25 +4732,7 @@ const Declaration* try_member_operator(SymbolTable& st,
         // canonical class-instance Declaration so
         // `instantiate_on_demand` wires the inner template into the
         // right `C<int>` instance scope. CB-107.
-        const Declaration* outer_inst = nullptr;
-        if (probe->kind == NodeKind::TemplateId
-            && !probe->children.empty()
-            && probe->children[0]
-            && class_d
-            && class_d->owning_scope) {
-            std::string canon;
-            if (spell_tid_canonical(*probe, canon)) {
-                if (const auto* bucket =
-                        class_d->owning_scope->find_direct(canon)) {
-                    for (Declaration* inst : *bucket) {
-                        if (inst && inst->introduced_scope) {
-                            outer_inst = inst;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        const Declaration* outer_inst = tid_inst;
         if (outer_inst) {
             return materialise_pick_with_outer(pick, outer_inst, st,
                                                   *registry, *diagnostics);
