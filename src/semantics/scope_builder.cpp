@@ -2098,16 +2098,23 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 first_enumerator = 1;
             }
             Scope* enumerator_scope = current;
+            // Both flavours get an `introduced_scope` so that qualified
+            // lookup has somewhere to descend for `E::A`; the C++11
+            // spelling is legal for unscoped enums too. The difference
+            // is only where the enumerators are *also* visible: scoped
+            // enumerators live in that scope alone, unscoped ones are
+            // registered in the enclosing scope as well (below).
+            Scope* enum_scope = nullptr;
             if (enum_name) {
                 const std::string_view nm = name_of(*enum_name, st);
                 if (!nm.empty()) {
                     Declaration* decl = st.make_declaration(nm, DeclKind::Type,
                                                             current, &node);
                     decl->location = node.start_loc;
+                    enum_scope = st.make_scope(ScopeKind::Class, current, &node);
+                    decl->introduced_scope = enum_scope;
                     if (node.keyword_id == KeywordId::Class) {
-                        Scope* es = st.make_scope(ScopeKind::Class, current, &node);
-                        decl->introduced_scope = es;
-                        enumerator_scope = es;
+                        enumerator_scope = enum_scope;
                     }
                 }
             }
@@ -2143,6 +2150,18 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 d->location = e.start_loc;
                 d->enumerator_value = value;
                 d->enum_decl_node = &node;
+                // Unscoped enum: the enumerator is *also* reachable as
+                // `E::A`, so mirror it into the enum's own scope. Same
+                // Enumerator node, same value — only the owning scope
+                // differs, and `enum_decl_node` keeps both copies
+                // pointing at the declaring EnumDecl.
+                if (enum_scope && enum_scope != enumerator_scope) {
+                    Declaration* qd = st.make_declaration(
+                        en, DeclKind::Enumerator, enum_scope, &e);
+                    qd->location = e.start_loc;
+                    qd->enumerator_value = value;
+                    qd->enum_decl_node = &node;
+                }
             }
             return;
         }

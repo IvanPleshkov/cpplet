@@ -1,0 +1,20 @@
+// An *unscoped* enum's enumerators are also reachable through the
+// enum name (`E::A`, C++11). Before the fix the enum type had no
+// `introduced_scope`, so qualified lookup had nowhere to descend and
+// every `E::A` degraded to a Placeholder at run time.
+enum E { A = 3, B = 5 };
+enum class F { X = 1, Y = 2 };
+namespace N { enum G { P = 7, Q = 9 }; }
+struct S { enum H { M = 11, K = 13 }; };
+
+int main() {
+    int t = 0;
+    t += A;              // 3   unqualified still resolves
+    t += E::B;           // 8   qualified, unscoped
+    t += (int)F::Y;      // 10  scoped enum unchanged
+    t += N::G::P;        // 17  namespace + enum name
+    t += N::Q;           // 26  enum name elided
+    t += S::H::K;        // 39  class-nested, fully qualified
+    t += S::M;           // 50  class-nested, enum name elided
+    return t;
+}
