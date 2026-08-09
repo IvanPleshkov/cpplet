@@ -691,6 +691,27 @@ void scan_subobjects(SubobjectScan& s, const Class* cur,
     }
 }
 
+// How many DISTINCT subobjects of `target` inside `from` are reached
+// by at least one route that passes through no hider — i.e. how many
+// copies of `target`'s declarations survive into the merged lookup set
+// ([class.member.lookup]/2). `nullopt` on route-budget overflow, so
+// each caller picks its own lenient fallback.
+std::optional<std::size_t> unhidden_subobject_count(
+    const Class* from, const Class* target,
+    const std::vector<const Class*>& hiders) {
+    SubobjectScan s;
+    s.target = target;
+    s.hiders = &hiders;
+    s.path.push_back(from);
+    scan_subobjects(s, from, 0, false);
+    if (s.overflow) return std::nullopt;
+    std::size_t n = 0;
+    for (const auto& entry : s.subobjects) {
+        if (!entry.second) ++n;
+    }
+    return n;
+}
+
 // True when EVERY subobject of `target` inside `from` is a base
 // subobject of some hider's subobject — i.e. `target`'s declarations
 // are hidden along every path ([class.member.lookup]/2), so dropping
@@ -701,16 +722,9 @@ void scan_subobjects(SubobjectScan& s, const Class* cur,
 // pre-#515 dominance behaviour rather than inventing an ambiguity.
 bool owner_hidden_on_all_paths(const Class* from, const Class* target,
                                const std::vector<const Class*>& hiders) {
-    SubobjectScan s;
-    s.target = target;
-    s.hiders = &hiders;
-    s.path.push_back(from);
-    scan_subobjects(s, from, 0, false);
-    if (s.overflow) return true;
-    for (const auto& entry : s.subobjects) {
-        if (!entry.second) return false;
-    }
-    return true;
+    const std::optional<std::size_t> n =
+        unhidden_subobject_count(from, target, hiders);
+    return !n || *n == 0;
 }
 
 }  // namespace
@@ -916,6 +930,49 @@ Function* find_method(Class* cls, std::string_view name,
         if (!kept.empty()) hits = std::move(kept);
     };
 
+    // [P5c] SameOwnerMultipleSubobjects (#528) — [P5b] only ever
+    // compares candidates with DIFFERENT owners, and the method
+    // flattening in `collect_inherited_methods` dedups by `Function*`
+    // identity, so ONE owner reached through two distinct non-virtual
+    // routes arrives here as a SINGLE candidate and used to dispatch
+    // silently. Name lookup is indeed unambiguous there (both
+    // subobjects contribute the same declaration set), but calling a
+    // non-static member needs an implicit object argument, and the
+    // derived→base conversion that forms it is ambiguous when the
+    // owner has two subobjects — g++ rejects `d.f()` for
+    // `struct D : L, R` over `L, R : H` ("candidates are: int H::f(),
+    // int H::f()"). Count the UNHIDDEN subobjects of the pick's owner
+    // instead of the candidates: >1 means the call is ill-formed.
+    //
+    // Virtual bases collapse to one subobject (`scan_subobjects`
+    // canonicalises a route by its suffix from the last virtual edge),
+    // so the `basic_iostream` diamond is untouched; a static member
+    // needs no object argument; and a subobject reached only through a
+    // hider does not count — that copy of the declaration is hidden,
+    // which is the [P5b] case and reports through the candidate set.
+    // Budget overflow answers "one", inventing no ambiguity.
+    auto owner_reached_by_multiple_subobjects =
+        [&](Function* picked, const std::vector<Function*>& all) -> bool {
+        if (!picked || !picked->owning_class) return false;
+        if (picked->owning_class == cls) return false;
+        if (picked->is_static) return false;
+        std::vector<const Class*> hiders;
+        for (Function* other : all) {
+            if (other == picked) continue;
+            if (!owner_is_ancestor_of(picked->owning_class,
+                                      other->owning_class)) {
+                continue;
+            }
+            if (std::find(hiders.begin(), hiders.end(),
+                          other->owning_class) == hiders.end()) {
+                hiders.push_back(other->owning_class);
+            }
+        }
+        const std::optional<std::size_t> n =
+            unhidden_subobject_count(cls, picked->owning_class, hiders);
+        return n && *n > 1;
+    };
+
     // [P5] OwnShadowsInherited — methods owned by `cls` shadow
     // inherited same-name methods entirely.
     std::vector<Function*> own_hits;
@@ -935,10 +992,21 @@ Function* find_method(Class* cls, std::string_view name,
         if (m->name == name) inherited_hits.push_back(m);
     }
     if (inherited_hits.empty()) return nullptr;
+    // Hiders for [P5c] come off the UNFILTERED set: the arity and
+    // ref-qualifier filters can drop a hiding candidate, and an
+    // under-counted hider list would turn a hidden subobject back into
+    // a counted one and invent an ambiguity.
+    const std::vector<Function*> all_inherited = inherited_hits;
     filter_by_derived_most_owner(inherited_hits);
     filter_by_arity(inherited_hits);
     filter_by_ref_qualifier(inherited_hits);
-    return pick_by_const(inherited_hits);
+    Function* picked = pick_by_const(inherited_hits);
+    if (picked && !out_ambiguous
+        && owner_reached_by_multiple_subobjects(picked, all_inherited)) {
+        out_ambiguous = true;
+        return nullptr;
+    }
+    return picked;
 }
 
 }  // namespace callable_select

@@ -1,0 +1,31 @@
+// #528: a member reached through two DISTINCT non-virtual routes to
+// the SAME owner is ill-formed, and used to dispatch silently.
+//
+// [P5b] (#515) only ever compares candidates with DIFFERENT owners,
+// and `collect_inherited_methods` dedups the flattened method list by
+// `Function*` identity — so `H::f`, reached once via `L` and once via
+// `R`, arrived at the picker as ONE candidate and ran.
+//
+// Name lookup is genuinely unambiguous here (both subobjects
+// contribute the same declaration set). What is ill-formed is the
+// implicit object argument: `D` has two `H` subobjects, so the
+// derived→base conversion has no unique answer. g++ agrees and
+// reports the same declaration twice:
+//
+//   error: request for member 'f' is ambiguous
+//   note: candidates are: 'int H::f()'
+//   note:                 'int H::f()'
+//
+// The well-formed neighbours — virtual bases, a single route, a static
+// member, an override in the most-derived class — live in
+// same_owner_two_paths_wellformed.in.
+
+struct H { int f() { return 1; } };
+struct L : H { };
+struct R : H { };
+struct D : L, R { };
+
+int main() {
+    D d;
+    return d.f();
+}
