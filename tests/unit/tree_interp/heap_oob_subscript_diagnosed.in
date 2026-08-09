@@ -1,0 +1,11 @@
+// Issue #452 — guest pointer arithmetic had no bounds check: an
+// out-of-bounds subscript indexed straight off the host `Value*`, so
+// it read/wrote past the block's buffer and silently corrupted
+// unrelated interpreter state. It must be a loud error instead.
+int main() {
+    int* p = new int[3];
+    p[0] = 1;
+    p[100] = 99;                 // out of bounds -> diagnosed
+    delete[] p;
+    return 0;
+}

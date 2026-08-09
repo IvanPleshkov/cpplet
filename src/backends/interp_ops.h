@@ -32,6 +32,21 @@ std::int64_t to_int(const Value& v);
 Value apply_bin_op(BinOp op, const Value& l, const Value& r,
                    TypePtr result_type, const FailFn& fail);
 
+// Issue #452 — reject a guest pointer computation that would leave the
+// block the pointer came from ([expr.add]/4). `carrier` is the pointer
+// VALUE (it holds the provenance, see `Value::prov_base`), `p` its
+// current cell and `idx` the element offset about to be applied.
+//
+// Three deliberately permissive gaps, so a legal program can never
+// trap: a carrier with no provenance is not checked at all; a pointer
+// that has been mangled outside its own block (by a cast, say) is not
+// checked either, since the offset would be meaningless; and
+// one-past-the-end is accepted, because `&p[n]` / `p + n` are
+// well-formed and the place formed by a Subscript may only ever be
+// address-taken.
+void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
+                      const char* what, const FailFn& fail);
+
 // Pure unary-op compute for the VALUE-operand operators (`-`, `!`, `~`,
 // unary `+`). Place-based unary ops (`++`/`--`/`&`/`*`) stay in each
 // backend's lvalue path since they need slot access.

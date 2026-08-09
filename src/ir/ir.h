@@ -2,6 +2,7 @@
 
 #include "lexer/source_location.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -148,6 +149,33 @@ struct Value {
         Value*,
         Function*
     > payload;
+
+    // Issue #452 — pointer PROVENANCE, the input to the guest bounds
+    // check. Set only on a pointer the interpreter itself materialised
+    // for a contiguous block it owns (a `new`/`new[]` allocation, a
+    // string-literal cell block): `prov_base` is that block's first
+    // cell and `prov_count` its element count, so `p` is in bounds iff
+    // `prov_base <= p <= prov_base + prov_count`.
+    //
+    // Provenance travels with the pointer, not with the address: the
+    // ordinary whole-Value copy every assignment / argument pass /
+    // field store performs carries it for free, and the two paths that
+    // rewrite a pointer payload in place (`p ± n` in `apply_bin_op`,
+    // `++p` in `inc_dec`) copy it explicitly, so an interior pointer
+    // still names the block it came from. A pointer with a null
+    // `prov_base` carries NO provenance and is never bounds-checked —
+    // the permissive default for stack slots, struct fields, globals
+    // and anything a cast rebuilt, none of which the interpreter has
+    // an extent for.
+    //
+    // Deliberately NOT an address-range registry: the first attempt at
+    // #452 attributed a pointer to "the nearest registered block below
+    // it in host address order", which made the verdict depend on the
+    // HOST allocator's layout and produced flaky false traps on legal
+    // std code. It was reverted for that. Attribution must come from
+    // the value, never from address proximity.
+    Value* prov_base = nullptr;
+    std::size_t prov_count = 0;
 };
 
 // =============================================================================

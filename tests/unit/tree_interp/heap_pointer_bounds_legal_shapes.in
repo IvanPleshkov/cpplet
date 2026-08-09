@@ -1,0 +1,43 @@
+// Issue #452 — companion to heap_oob_subscript_diagnosed /
+// heap_oob_pointer_arith_diagnosed: every shape here is well-defined
+// and must stay silent. One-past-the-end is the interesting one — it
+// is a legal pointer value, so the bounds check has to admit offset
+// == count while still rejecting count + 1.
+int walk(const char* s) {
+    int n = 0;
+    while (*s) { ++n; ++s; }     // stops on the NUL cell of the block
+    return n;
+}
+
+struct Cell { int a; int b; };
+
+int main() {
+    int* p = new int[4];
+    int* e = p + 4;              // one-past-the-end: legal
+    for (int* it = p; it != e; ++it) *it = 2;
+    int sum = 0;
+    for (int* it = p; it != e; ++it) sum = sum + *it;
+    if (sum != 8) return 1;
+    if (e - p != 4) return 2;
+    if (e[-1] != 2) return 3;    // negative offset off an end pointer
+    if (&p[4] != e) return 4;    // address-only one-past-the-end
+    delete[] p;
+
+    int* r = new int[4];         // recycles the block freed above
+    r[3] = 5;
+    if (r[3] != 5) return 5;
+    delete[] r;
+
+    int* one = new int;          // count == 1
+    *one = 7;
+    if (one[0] != 7) return 6;
+    delete one;
+
+    Cell* c = new Cell[2];
+    c[0].a = 1; c[1].b = 2;
+    if (c[0].a + c[1].b != 3) return 7;
+    delete[] c;
+
+    if (walk("abcd") != 4) return 8;
+    return 0;
+}

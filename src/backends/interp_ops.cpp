@@ -112,6 +112,37 @@ static void common_int_shape(const Type* lt, const Type* rt,
     sgn = ub < sb;
 }
 
+void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
+                      const char* what, const FailFn& fail) {
+    Value* base = carrier.prov_base;
+    if (!base || !p) return;
+    const std::size_t n = carrier.prov_count;
+    // `std::less` rather than raw `<`: `p` is derived from `base` in
+    // every shape we stamp, but a cast could have moved it elsewhere
+    // and only `std::less` is a total order over unrelated pointers.
+    if (std::less<Value*>{}(p, base) || std::less<Value*>{}(base + n, p))
+        return;                                  // not inside its own block
+    const std::int64_t off = static_cast<std::int64_t>(p - base);
+    // Bound `idx` against the block instead of forming `off + idx`:
+    // the guest may hand us any int64 and the sum would overflow
+    // before the comparison could reject it.
+    if (idx < -off || idx > static_cast<std::int64_t>(n) - off) {
+        // Wraps on a hostile index; it only ever reaches the message.
+        const std::int64_t target = static_cast<std::int64_t>(
+            static_cast<std::uint64_t>(off) + static_cast<std::uint64_t>(idx));
+        fail(std::string(what) + ": index " + std::to_string(target)
+             + " is out of bounds for a block of " + std::to_string(n)
+             + " element" + (n == 1 ? "" : "s"));
+    }
+}
+
+// Issue #452 — `q = p ± n` keeps `p`'s provenance, so the block stays
+// attributable however far the pointer is carried through the program.
+static void carry_prov(Value& out, const Value& from) {
+    out.prov_base = from.prov_base;
+    out.prov_count = from.prov_count;
+}
+
 Value apply_bin_op(BinOp op, const Value& l, const Value& r,
                    TypePtr result_type, const FailFn& fail) {
     // Function-pointer equality (`fp == nullptr` / `fp == gp`).
@@ -136,14 +167,36 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
     auto* rp = std::get_if<Value*>(&r.payload);
     if (lp || rp) {
         Value out; out.type = result_type;
+        // Issue #452 — the pointer ± integer forms are where a wild
+        // pointer is BORN, and the only place it can still be blamed on
+        // a block: once `p + 100` exists, the dereference site can no
+        // longer tell where it came from, and [expr.add]/4 makes the
+        // addition itself the undefined step. Pointer difference and the
+        // comparisons below are left alone — they produce no pointer.
         if (op == BinOp::Add) {
-            if (lp && !rp) { out.payload = *lp + to_int(r); return out; }
-            if (rp && !lp) { out.payload = *rp + to_int(l); return out; }
+            if (lp && !rp) {
+                const std::int64_t k = to_int(r);
+                check_ptr_bounds(l, *lp, k, "pointer arithmetic", fail);
+                out.payload = *lp + k; carry_prov(out, l); return out;
+            }
+            if (rp && !lp) {
+                const std::int64_t k = to_int(l);
+                check_ptr_bounds(r, *rp, k, "pointer arithmetic", fail);
+                out.payload = *rp + k; carry_prov(out, r); return out;
+            }
             fail("cannot add two pointers"); return out;
         }
         if (op == BinOp::Sub) {
             if (lp && rp) { out.payload = (*lp) - (*rp); return out; }
-            if (lp && !rp) { out.payload = *lp - to_int(r); return out; }
+            if (lp && !rp) {
+                const std::int64_t k = to_int(r);
+                // Negate through uint64: `p - INT64_MIN` would overflow
+                // the negation itself.
+                const std::int64_t step = static_cast<std::int64_t>(
+                    0u - static_cast<std::uint64_t>(k));
+                check_ptr_bounds(l, *lp, step, "pointer arithmetic", fail);
+                out.payload = *lp - k; carry_prov(out, l); return out;
+            }
             fail("invalid pointer subtraction"); return out;
         }
         if (lp && rp) {

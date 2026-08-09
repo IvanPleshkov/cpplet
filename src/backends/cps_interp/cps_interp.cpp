@@ -253,6 +253,18 @@ struct Shared {
     std::unordered_map<std::size_t, std::vector<std::size_t>> heap_free;
     std::vector<std::unique_ptr<std::vector<Value>>> string_pool;
     std::unordered_map<const IrNode*, Value*> string_pool_index;
+    // Issue #452 — element count of every contiguous block the
+    // interpreter hands the guest a pointer into (heap allocations and
+    // string-literal cells), keyed by the block's BASE cell. Read only
+    // by `ptr_val`, and only on an EXACT key hit, to stamp
+    // `Value::prov_base` / `prov_count` onto the pointer it mints; the
+    // bounds check downstream then works off the pointer's own
+    // provenance and never consults this map. That exactness is the
+    // whole point — the reverted first attempt looked a pointer up by
+    // address proximity (nearest registered base below it), which
+    // mis-attributed pointers into unregistered storage according to
+    // the host allocator's layout and trapped legal programs at random.
+    std::unordered_map<Value*, std::size_t> block_extent;
     // CB-145 — `static T x;` inside a function body. The slot lives in
     // a stable cell on Shared instead of the call-frame env so `&x`
     // stays the same across calls, and the initializer runs exactly
@@ -487,6 +499,11 @@ private:
             Machine sub(*this, Nested{});
             Value v = sub.eval_standalone(*g->init);
             if (v.type) cell->type = v.type;
+            // #452 — the cell is freshly default-constructed, so this
+            // payload-only store is the initialiser value arriving; carry
+            // its provenance too or a heap pointer in a global loses it.
+            cell->prov_base = v.prov_base;
+            cell->prov_count = v.prov_count;
             cell->payload = std::move(v.payload);
         }
         return cell;
@@ -511,6 +528,11 @@ private:
             Machine sub(*this, Nested{});
             Value v = sub.eval_standalone(*g->init);
             if (v.type) cell->type = v.type;
+            // #452 — the cell is freshly default-constructed, so this
+            // payload-only store is the initialiser value arriving; carry
+            // its provenance too or a heap pointer in a global loses it.
+            cell->prov_base = v.prov_base;
+            cell->prov_count = v.prov_count;
             cell->payload = std::move(v.payload);
         }
         return cell;
@@ -1219,6 +1241,9 @@ private:
         Value term; term.type = char_t; term.payload = std::int64_t{0};
         cells->push_back(std::move(term));
         Value* base = cells->data();
+        // #452 — the NUL cell is part of the object, so walking a
+        // literal until `*s == 0` stays in bounds.
+        shared_->block_extent[base] = count + 1;
         shared_->string_pool.push_back(std::move(cells));
         shared_->string_pool_index.emplace(&n, base);
         return ptr_val(n.type, base);
@@ -1413,6 +1438,7 @@ private:
             for (std::size_t i = 0; i < n; ++i) blk[i] = default_value(pointee);
             Value* base = blk.data();
             shared_->heap_index[base] = idx;
+            shared_->block_extent[base] = n;   // #452 — re-register on reuse
             return base;
         }
         auto block = std::make_unique<std::vector<Value>>();
@@ -1422,6 +1448,7 @@ private:
         Value* base = block->data();
         shared_->heap.push_back(std::move(block));
         shared_->heap_index[base] = shared_->heap.size() - 1;
+        shared_->block_extent[base] = n;
         return base;
     }
     // Issue #451 — return a `delete`d block to the free list. `base`
@@ -1434,6 +1461,12 @@ private:
         std::size_t idx = it->second;
         shared_->heap_index.erase(it);
         shared_->heap_array_count.erase(base);
+        // #452 — erase-on-free: no pointer minted after this point may
+        // claim the dead block's extent. Pointers already holding it
+        // keep their provenance, which is harmless — the extent is
+        // still the truth about the storage, and diagnosing the
+        // use-after-free itself is CPPLET_HEAP_POISON's job (#451).
+        shared_->block_extent.erase(base);
         auto& blk = shared_->heap[idx];
         if (!blk) return;
         // Debug aid (#451): CPPLET_HEAP_POISON=1 marks every freed
@@ -1449,8 +1482,20 @@ private:
         }
         shared_->heap_free[blk->size()].push_back(idx);
     }
-    static Value ptr_val(TypePtr t, Value* base) {
-        Value v; v.type = t; v.payload = base; return v;
+    // The one place the interpreter mints a data pointer into storage
+    // it owns, and therefore (#452) the one place pointer provenance is
+    // stamped: if `base` is EXACTLY the base cell of a registered block,
+    // the pointer carries that block's extent from here on. Every other
+    // `base` — a stack slot, a field, an interior cell — is left with
+    // null provenance and is never bounds-checked.
+    Value ptr_val(TypePtr t, Value* base) const {
+        Value v; v.type = t; v.payload = base;
+        auto it = shared_->block_extent.find(base);
+        if (it != shared_->block_extent.end()) {
+            v.prov_base = base;
+            v.prov_count = it->second;
+        }
+        return v;
     }
     // Begin collecting ctor args for `new T(args)` (mode 3) / placement
     // (mode 4): args are children[baseIdx..], `this` = base. On the last
@@ -1677,6 +1722,10 @@ private:
                     } else {
                         auto* tgt = std::get_if<Value*>(&reg_.payload);
                         if (!tgt || !*tgt) boom("Subscript on null pointer");
+                        // #452 — `p[i]` off the end used to index straight
+                        // off the host `Value*`, walking past the block's
+                        // buffer into unrelated interpreter state.
+                        check_ptr_bounds(reg_, *tgt, idx, "Subscript", fail);
                         reg_place_.slot = *tgt + idx;
                     }
                     break;
@@ -2236,9 +2285,16 @@ private:
             if (!curr) boom("inc/dec of pointer cell with non-pointer payload");
             Value* before = *curr;
             Value* after = before + delta;
-            p.slot->payload = after;
+            p.slot->payload = after;   // in-place: the slot keeps its provenance
             Value out; out.type = resultType;
             out.payload = is_pre ? after : before;
+            // #452 — `++p` stays inside the same block, so the stepped
+            // pointer inherits the slot's provenance. Not bounds-checked
+            // here: stepping is how a loop legitimately reaches the
+            // one-past-the-end value, and the check at `p + n` / `p[i]`
+            // is where an escape actually becomes observable.
+            out.prov_base = p.slot->prov_base;
+            out.prov_count = p.slot->prov_count;
             return out;
         }
         // A floating slot must be stepped in floating point: routing it
