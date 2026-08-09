@@ -1,0 +1,44 @@
+// #532 — a member call on an `auto&`-bound element inside a range-for.
+// The desugared loop binds `auto& x = *__it`, and `vector<T>::iterator`
+// is an alias chain ending in `T*`; without the alias peel in the deref
+// the `auto` slot stayed open and `x.get()` lowered to a Placeholder.
+// The namespaced element type covers the second half of the bug: the
+// receiver's instance key must keep the arg's `N::` qualification.
+#include <vector>
+
+namespace N {
+struct S {
+    int v;
+    int get() { return v; }
+    void bump() { v += 1; }
+};
+}  // namespace N
+
+int main() {
+    std::vector<N::S> a;
+    N::S s1; s1.v = 3;
+    N::S s2; s2.v = 4;
+    a.push_back(s1);
+    a.push_back(s2);
+
+    // 1 — member call through the auto&-bound element.
+    int sum = 0;
+    for (auto& x : a) sum += x.get();
+    if (sum != 7) return 1;
+
+    // 2 — the binding is a real reference: mutation sticks.
+    for (auto& x : a) x.bump();
+    if (a[0].v != 4) return 2;
+    if (a[1].v != 5) return 3;
+
+    // 3 — by-value binding still copies, and the member call resolves.
+    int copies = 0;
+    for (auto x : a) { x.bump(); copies += x.get(); }
+    if (copies != 11) return 4;
+    if (a[0].v != 4) return 5;
+
+    // 4 — the same deduction outside a range-for.
+    auto& y = *a.begin();
+    if (y.get() != 4) return 6;
+    return 0;
+}

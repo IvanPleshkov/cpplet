@@ -1,0 +1,20 @@
+// #532 — `auto&` bound to a dereferenced ALIASED pointer must deduce the
+// pointee class, so a member access on it lowers to a real field read
+// instead of a Placeholder. The alias (`typedef S* PS;`) is the whole
+// point: before the fix `infer_type` peeled aliases on the BinaryOp
+// ladder only, so the unary `*` saw a NameRef and gave up.
+struct S {
+    int v;
+    int get() { return v; }
+};
+
+typedef S* PS;
+
+int main() {
+    S g;
+    g.v = 3;
+    PS p = &g;
+    auto& x = *p;
+    x.v = x.get() + 4;
+    return g.v == 7 ? 0 : 1;
+}

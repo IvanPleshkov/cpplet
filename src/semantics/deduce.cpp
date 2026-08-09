@@ -1185,13 +1185,22 @@ NodePtr infer_type(const Node& expr,
                 // the call site needs the deref's value type to
                 // deduce the predicate's template parameter.
                 if (expr.punct_id == PunctuatorId::Star) {
-                    if (o->kind == NodeKind::PointerType
-                        && !o->children.empty()) {
-                        return deep_copy(*o->children[0]);
+                    // Peel using-alias / typedef chains first, for the
+                    // same reason the BinaryOp ladder below does: a
+                    // container's `iterator` member alias hides the
+                    // `T*` the deref needs to see, and without the peel
+                    // `auto& x = *c.begin();` never deduces (the `auto`
+                    // slot stays open and the member access on `x`
+                    // lowers to Placeholder). #532.
+                    const Node* d = unwrap_alias(o.get());
+                    if (!d) d = o.get();
+                    if (d->kind == NodeKind::PointerType
+                        && !d->children.empty()) {
+                        return deep_copy(*d->children[0]);
                     }
-                    if (o->kind == NodeKind::ArrayType
-                        && !o->children.empty()) {
-                        return deep_copy(*o->children[0]);
+                    if (d->kind == NodeKind::ArrayType
+                        && !d->children.empty()) {
+                        return deep_copy(*d->children[0]);
                     }
                     return nullptr;
                 }
@@ -1829,6 +1838,122 @@ NodePtr infer_type(const Node& expr,
                         }
                     }
                     if (got_concrete) res = std::move(full_res);
+                }
+            }
+            // Last key shape: BARE head + FULL-path args, with the
+            // default-filled args KEPT. That is exactly the form
+            // instantiate.cpp registers a class instance under (its
+            // `spell_canonical` writes the primary's bare name then
+            // canonical_name.cpp's `spell` for every arg, defaults
+            // included) — and it is the one combination none of the
+            // attempts above produce: `spell` truncates namespaced
+            // args to their leaf, and both strip variants drop the
+            // default-filled args. Without it, a container whose
+            // element type lives in a namespace
+            // (`vector<N::S>` → `vector<N::S, allocator<N::S>>`)
+            // never finds its instance scope, so `auto& x =
+            // *a.begin();` leaves the `auto` open and the member
+            // access on `x` lowers to Placeholder. #532.
+            if ((!res.found_any() || res.is_ambiguous)
+                && base->kind == NodeKind::TemplateId) {
+                std::string bare_full;
+                std::function<bool(const Node&, bool)> spell_bare_full;
+                spell_bare_full = [&](const Node& m, bool is_top_head) -> bool {
+                    switch (m.kind) {
+                        case NodeKind::NameRef:
+                            bare_full.append(m.text.data(), m.text.size());
+                            return true;
+                        case NodeKind::QualifiedName:
+                            if (is_top_head) {
+                                if (m.children.empty()
+                                    || !m.children.back()
+                                    || m.children.back()->kind
+                                            != NodeKind::NameRef) {
+                                    return false;
+                                }
+                                bare_full.append(
+                                    m.children.back()->text.data(),
+                                    m.children.back()->text.size());
+                                return true;
+                            }
+                            for (std::size_t i = 0;
+                                 i < m.children.size(); ++i) {
+                                if (!m.children[i]) return false;
+                                if (!spell_bare_full(*m.children[i], false)) {
+                                    return false;
+                                }
+                                if (i + 1 < m.children.size()) {
+                                    bare_full += "::";
+                                }
+                            }
+                            return true;
+                        case NodeKind::IntegerLit:
+                            bare_full += std::to_string(m.int_value);
+                            return true;
+                        case NodeKind::BuiltinType:
+                            switch (m.keyword_id) {
+                                case KeywordId::Void:   bare_full += "void"; return true;
+                                case KeywordId::Bool:   bare_full += "bool"; return true;
+                                case KeywordId::Int:    bare_full += "int"; return true;
+                                case KeywordId::Char:   bare_full += "char"; return true;
+                                case KeywordId::Float:  bare_full += "float"; return true;
+                                case KeywordId::Double: bare_full += "double"; return true;
+                                case KeywordId::Long:   bare_full += "long"; return true;
+                                case KeywordId::Short:  bare_full += "short"; return true;
+                                default: return false;
+                            }
+                        case NodeKind::TemplateId: {
+                            if (m.children.size() < 2) return false;
+                            if (!spell_bare_full(*m.children[0], is_top_head)) {
+                                return false;
+                            }
+                            bare_full += '<';
+                            const Node& ma = *m.children[1];
+                            if (ma.kind != NodeKind::TemplateArgList) return false;
+                            for (std::size_t i = 0;
+                                 i < ma.children.size(); ++i) {
+                                if (i) bare_full += ", ";
+                                if (!ma.children[i]) return false;
+                                if (!spell_bare_full(*ma.children[i], false)) {
+                                    return false;
+                                }
+                            }
+                            bare_full += '>';
+                            return true;
+                        }
+                        default:
+                            return false;
+                    }
+                };
+                if (spell_bare_full(*base, /*is_top_head=*/true)
+                    && bare_full != tid_canonical) {
+                    res = try_lookup({st.intern(bare_full)});
+                    // The instance is parked in the primary
+                    // template's owning namespace, not at the call
+                    // site — mirror the qualified retry the plain
+                    // `tid_canonical` attempt does above.
+                    if ((!res.found_any() || res.is_ambiguous)
+                        && !base->children.empty()
+                        && base->children[0]
+                        && base->children[0]->kind
+                                == NodeKind::QualifiedName) {
+                        const Node& qn = *base->children[0];
+                        std::vector<std::string_view> qpath;
+                        bool ok = true;
+                        for (std::size_t i = 0;
+                             i + 1 < qn.children.size(); ++i) {
+                            if (!qn.children[i]
+                                || qn.children[i]->kind
+                                        != NodeKind::NameRef) {
+                                ok = false; break;
+                            }
+                            qpath.push_back(qn.children[i]->text);
+                        }
+                        if (ok) {
+                            qpath.push_back(st.intern(bare_full));
+                            res = try_lookup(std::move(qpath));
+                        }
+                    }
                 }
             }
             if (!res.found_any() || res.is_ambiguous) return nullptr;
