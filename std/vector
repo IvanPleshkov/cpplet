@@ -394,7 +394,9 @@ public:
         }
         T* new_data = allocator_traits<Allocator>::allocate(_alloc, _size);
         for (size_type i = 0; i < _size; ++i) {
-            allocator_traits<Allocator>::construct(_alloc, new_data + i, _data[i]);
+            // Relocation: move out of the old cell (#524).
+            allocator_traits<Allocator>::construct(_alloc, new_data + i,
+                                                   static_cast<T&&>(_data[i]));
         }
         // No destroy loop before the deallocate — `delete[]` runs the
         // per-cell dtors of the old block itself. See #334.
@@ -498,7 +500,7 @@ public:
         // standard fix but does not survive cpplet: a variadic-
         // constructed local of class type reads indeterminate here.
         if (_size == _cap) reserve(_cap == 0 ? 1 : _cap * 2);
-        for (size_type i = _size; i > idx; --i) _data[i] = _data[i - 1];
+        for (size_type i = _size; i > idx; --i) _data[i] = static_cast<T&&>(_data[i - 1]);
         _data[idx] = T(static_cast<Args&&>(args)...);
         ++_size;
         return _data + idx;
@@ -514,8 +516,10 @@ public:
         size_type idx = pos - _data;
         T tmp = x;
         if (_size == _cap) reserve(_cap == 0 ? 1 : _cap * 2);
-        // Shift [idx, _size) right by 1.
-        for (size_type i = _size; i > idx; --i) _data[i] = _data[i - 1];
+        // Shift [idx, _size) right by 1. The shift relocates existing
+        // elements, so it moves; only the freshly inserted element is
+        // copy-assigned from `tmp` (#524).
+        for (size_type i = _size; i > idx; --i) _data[i] = static_cast<T&&>(_data[i - 1]);
         _data[idx] = tmp;
         ++_size;
         return _data + idx;
@@ -524,7 +528,7 @@ public:
         size_type idx = pos - _data;
         T tmp = static_cast<T&&>(x);
         if (_size == _cap) reserve(_cap == 0 ? 1 : _cap * 2);
-        for (size_type i = _size; i > idx; --i) _data[i] = _data[i - 1];
+        for (size_type i = _size; i > idx; --i) _data[i] = static_cast<T&&>(_data[i - 1]);
         _data[idx] = static_cast<T&&>(tmp);
         ++_size;
         return _data + idx;
@@ -539,7 +543,7 @@ public:
             while (new_cap < _size + n) new_cap *= 2;
             reserve(new_cap);
         }
-        for (size_type i = _size; i > idx; --i) _data[i + n - 1] = _data[i - 1];
+        for (size_type i = _size; i > idx; --i) _data[i + n - 1] = static_cast<T&&>(_data[i - 1]);
         for (size_type i = 0; i < n; ++i) _data[idx + i] = tmp;
         _size += n;
         return _data + idx;
@@ -557,7 +561,7 @@ public:
             while (new_cap < _size + n) new_cap *= 2;
             reserve(new_cap);
         }
-        for (size_type i = _size; i > idx; --i) _data[i + n - 1] = _data[i - 1];
+        for (size_type i = _size; i > idx; --i) _data[i + n - 1] = static_cast<T&&>(_data[i - 1]);
         size_type j = 0;
         for (InputIt it = first; it != last; ++it) {
             _data[idx + j] = *it;
@@ -578,11 +582,11 @@ public:
         size_type added = _size - before;
         if (added > 0 && idx < before) {
             for (size_type pass = 0; pass < added; ++pass) {
-                T tmp = _data[before + pass];
+                T tmp = static_cast<T&&>(_data[before + pass]);
                 for (size_type i = before + pass; i > idx + pass; --i) {
-                    _data[i] = _data[i - 1];
+                    _data[i] = static_cast<T&&>(_data[i - 1]);
                 }
-                _data[idx + pass] = tmp;
+                _data[idx + pass] = static_cast<T&&>(tmp);
             }
         }
         return _data + idx;
@@ -597,7 +601,7 @@ public:
             while (new_cap < _size + n) new_cap *= 2;
             reserve(new_cap);
         }
-        for (size_type i = _size; i > idx; --i) _data[i + n - 1] = _data[i - 1];
+        for (size_type i = _size; i > idx; --i) _data[i + n - 1] = static_cast<T&&>(_data[i - 1]);
         const T* src = il.begin();
         for (size_type i = 0; i < n; ++i) _data[idx + i] = src[i];
         _size += n;
@@ -611,7 +615,7 @@ public:
     // new end — destroy THAT cell, not `pos`. See #334.
     constexpr iterator erase(const_iterator pos) {
         size_type idx = pos - _data;
-        for (size_type i = idx + 1; i < _size; ++i) _data[i - 1] = _data[i];
+        for (size_type i = idx + 1; i < _size; ++i) _data[i - 1] = static_cast<T&&>(_data[i]);
         --_size;
         _reset_cell(_size);
         return _data + idx;
@@ -621,7 +625,7 @@ public:
         size_type end_idx = last - _data;
         size_type n = end_idx - begin_idx;
         if (n == 0) return _data + begin_idx;
-        for (size_type i = end_idx; i < _size; ++i) _data[i - n] = _data[i];
+        for (size_type i = end_idx; i < _size; ++i) _data[i - n] = static_cast<T&&>(_data[i]);
         _size -= n;
         for (size_type i = 0; i < n; ++i) _reset_cell(_size + i);
         return _data + begin_idx;
@@ -675,12 +679,16 @@ private:
     // growth and reserve()'s exact-fit both route through this.
     constexpr void _grow_storage(size_type new_cap) {
         T* new_data = allocator_traits<Allocator>::allocate(_alloc, new_cap);
-        // Direct copy assigns rather than via construct(temp) — the
+        // Direct assigns rather than via construct(temp) — the
         // `*p = T(args...)` shape loses class-template state on
         // copy-init through temp (CB-116 family). Direct assign
         // exercises operator= whose body is preserved.
+        // Relocation, so the source cell is dead afterwards: assign
+        // from an xvalue. [vector.capacity] only requires T to be
+        // MoveInsertable/MoveAssignable here, and copying would bind
+        // the deleted copy-assignment of a move-only T (#524).
         for (size_type i = 0; i < _size; ++i) {
-            new_data[i] = _data[i];
+            new_data[i] = static_cast<T&&>(_data[i]);
         }
         // deallocate (= `delete[]`) already runs element dtors, so
         // we skip the explicit destroy loop — calling both would

@@ -1,0 +1,64 @@
+// A move-only element type in `std::vector` (#524).
+//
+// [vector.capacity] / [vector.modifiers] only require T to be
+// MoveInsertable + MoveAssignable for reallocation, shrink_to_fit and
+// the erase shift — never CopyAssignable. Relocating an element by
+// copy-assignment binds the *deleted* copy assignment of a move-only T;
+// under cpplet that reached execution and trapped with
+// `function 'operator=' has no body`.
+//
+// `MO` moves its payload out of the source, leaving -1 behind, so each
+// check below also proves the MOVE (not the copy) assignment ran.
+
+#include <vector>
+
+struct MO {
+    int v;
+    MO() : v(0) {}
+    MO(int x) : v(x) {}
+    MO(const MO&) = delete;
+    MO& operator=(const MO&) = delete;
+    MO(MO&& o) : v(o.v) { o.v = -1; }
+    MO& operator=(MO&& o) { v = o.v; o.v = -1; return *this; }
+};
+
+int main() {
+    // Geometric growth: five emplace_backs reallocate three times, so
+    // every live element is relocated by _grow_storage.
+    std::vector<MO> vs;
+    for (int i = 0; i < 5; ++i) vs.emplace_back(i + 1);
+    if (vs.size() != 5) return 1;
+    int sum = 0;
+    for (int i = 0; i < 5; ++i) sum += vs[i].v;
+    if (sum != 15) return 2;
+
+    // erase(pos) closes the hole by shifting the tail down one slot.
+    vs.erase(vs.begin());
+    if (vs.size() != 4) return 3;
+    if (vs[0].v != 2) return 4;
+    if (vs[3].v != 5) return 5;
+
+    // shrink_to_fit migrates into an exact-fit buffer.
+    vs.shrink_to_fit();
+    if (vs.size() != 4) return 6;
+    if (vs[0].v != 2) return 7;
+    if (vs[3].v != 5) return 8;
+
+    // push_back(T&&) on the reallocating path.
+    MO m(99);
+    vs.push_back(static_cast<MO&&>(m));
+    if (vs.size() != 5) return 9;
+    if (vs[4].v != 99) return 10;
+    if (m.v != -1) return 11;
+
+    // insert(pos, T&&) shifts the tail right, then move-assigns.
+    MO m2(42);
+    vs.insert(vs.begin(), static_cast<MO&&>(m2));
+    if (vs.size() != 6) return 12;
+    if (vs[0].v != 42) return 13;
+    if (vs[1].v != 2) return 14;
+    if (vs[5].v != 99) return 15;
+    if (m2.v != -1) return 16;
+
+    return 0;
+}
