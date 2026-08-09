@@ -1,0 +1,107 @@
+// #535, both legs, without any std/ header.
+//
+// Leg 1 (semantics/overload.cpp, `resolve_qname_member`): an
+// argument whose type is spelled `ns::C<int>::const_iterator`
+// reaches `conversion_rank` as a QualifiedName whose head TemplateId
+// carries the namespace. The head was spelled canonically WITH the
+// qualifier (`ns::C<int>`) and looked up in the primary's own scope,
+// where the instantiator keys instances under the BARE name
+// (`C<int>`) — so the nested type never resolved, the member
+// template's `const_iterator` parameter ranked incompatible, and the
+// template dropped out of the candidate set. The same call with an
+// inline `c.cbegin()` argument always worked, so the bug only showed
+// through a NAMED iterator variable.
+//
+// Leg 2 (ir/lower_type.cpp): deducing `It` from an argument whose
+// type is another class's class-scope alias plants that alias's BARE
+// name into the substituted body. Lowering re-looked the name up
+// from the receiver instance's scope and captured the RECEIVER's
+// same-named alias instead — `first` / `last` got the wrong class
+// type and `*it` dispatched to the wrong `operator*`. The pin the
+// resolver already computed wins now whenever the two aliases belong
+// to differently-named classes.
+
+namespace ns {
+
+// Local stand-in for `is_integral_v` — [sequence.reqmts] needs the
+// range template constrained away from an integral `It`, else
+// `take(pos, 2, 7)` deduces `It = int` (an exact match) and beats
+// the count+value overload's integral conversion. Same partitioning
+// std/deque and std/forward_list spell.
+template<class X> constexpr bool is_int_v = false;
+template<> constexpr bool is_int_v<int> = true;
+template<> constexpr bool is_int_v<unsigned long> = true;
+
+template<class T>
+struct Src {
+    using iterator = T*;            // same alias NAME as Dst below
+    T buf[4];
+    iterator begin() { return &buf[0]; }
+    iterator end() { return &buf[0] + 2; }
+};
+
+template<class T>
+struct Dst {
+    struct iterator {               // a CLASS, not a pointer
+        Dst* d;
+        unsigned long i;
+        T& operator*() const { return d->store[i]; }
+    };
+    struct const_iterator {
+        unsigned long i;
+        const_iterator() : i(0) {}
+    };
+    using elem_iterator = iterator;
+
+    T store[4];
+    int sum;
+    Dst() : sum(0) {}
+    const_iterator cbegin() { const_iterator r; return r; }
+
+    int take(const_iterator, unsigned long, const T&) { return 1; }
+    template<class It>
+    requires (!is_int_v<It>)
+    int take(const_iterator, It first, It last) {
+        for (It it = first; it != last; ++it) sum += *it;
+        return 2;
+    }
+};
+
+}  // namespace ns
+
+int main() {
+    ns::Src<int> s;
+    s.buf[0] = 5;
+    s.buf[1] = 6;
+    ns::Dst<int> d;
+
+    // 1-2 (leg 1): NAMED position variable spelled with the
+    // namespace qualifier. The range template must stay viable.
+    ns::Dst<int>::const_iterator pos = d.cbegin();
+    if (d.take(pos, s.begin(), s.end()) != 2) return 1;
+    if (d.sum != 11) return 2;
+
+    // 3-4 (leg 2): the deduced `It` is `Src::iterator`, whose bare
+    // name collides with `Dst::iterator`. If the capture happens,
+    // `*it` dispatches to `Dst::iterator::operator*` and reads
+    // garbage (or traps) instead of dereferencing an `int*`.
+    d.sum = 0;
+    if (d.take(d.cbegin(), s.begin(), s.end()) != 2) return 3;
+    if (d.sum != 11) return 4;
+
+    // 5: the count+value overload still wins for an integral arg.
+    if (d.take(pos, 2, 7) != 1) return 5;
+
+    // 6-7: `Dst`'s OWN class-scope alias still resolves to `Dst`'s
+    // `iterator` — the fix must not make the pin win over a
+    // same-class lookup.
+    d.store[0] = 4;
+    ns::Dst<int>::elem_iterator own;
+    own.d = &d;
+    own.i = 0;
+    if (*own != 4) return 6;
+    *own = 12;
+    if (d.store[0] != 12) return 7;
+
+    return 0;
+}

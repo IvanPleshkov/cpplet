@@ -1022,15 +1022,45 @@ const Declaration* resolve_qname_member(const Node& qname,
             primary = tmpl_name.children.back()->resolved_decl;
         }
         if (!primary || !primary->owning_scope) return nullptr;
-        std::string canonical;
-        if (!spell_tid_canonical(head_last, canonical)) return nullptr;
-        if (const auto* bucket =
-                primary->owning_scope->find_direct(canonical)) {
+        auto take_instance = [&](const std::string& key) {
+            if (head_decl || key.empty()) return;
+            const auto* bucket = primary->owning_scope->find_direct(key);
+            if (!bucket) return;
             for (Declaration* inst : *bucket) {
                 if (inst && inst->introduced_scope) {
                     head_decl = inst;
                     break;
                 }
+            }
+        };
+        std::string canonical;
+        if (!spell_tid_canonical(head_last, canonical)) return nullptr;
+        take_instance(canonical);
+        // The instantiator keys an instance in its primary's own
+        // scope under the template's BARE name (`C<int>`), so a head
+        // WRITTEN with its namespace (`ns::C<int>::const_iterator`,
+        // the shape a named `std::forward_list<int>::const_iterator`
+        // variable's inferred type has) spells a key that is never in
+        // that bucket and the nested type stays unresolved — a member
+        // template taking `const_iterator` then ranks the argument
+        // incompatible and drops out of the candidate set entirely.
+        // Retry de-qualified; same fallback `resolve_member_call`
+        // applies to a qualified receiver type (CB-106). #535.
+        if (!head_decl && tmpl_name.kind == NodeKind::QualifiedName
+            && !tmpl_name.children.empty()
+            && tmpl_name.children.back()) {
+            Node bare;
+            bare.kind = NodeKind::TemplateId;
+            auto leaf_ptr = std::make_unique<Node>();
+            leaf_ptr->kind = NodeKind::NameRef;
+            leaf_ptr->text = tmpl_name.children.back()->text;
+            bare.children.push_back(std::move(leaf_ptr));
+            if (head_last.children.size() >= 2 && head_last.children[1]) {
+                bare.children.push_back(deep_copy(*head_last.children[1]));
+            }
+            std::string bare_canon;
+            if (spell_tid_canonical(bare, bare_canon)) {
+                take_instance(bare_canon);
             }
         }
     } else if (head_last.kind == NodeKind::NameRef) {

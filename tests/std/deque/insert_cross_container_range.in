@@ -1,0 +1,82 @@
+// #535 leg 2 — a range `insert` whose `[first, last)` comes from a
+// DIFFERENT container than the receiver (the shape cppreference's
+// deque insert sample uses: a vector source into a deque).
+//
+// `std::vector<int>::iterator` is the class-scope alias `iterator =
+// pointer = typename allocator_traits<A>::pointer`, so deducing
+// `InputIt` from `v.begin()` bound it to a bare `iterator` NameRef
+// pinned to VECTOR's alias. Lowering deque's substituted
+// `insert<InputIt>` body then re-looked that name up from the deque
+// instance's scope and captured `deque::iterator` instead —
+// `first` / `last` lowered to `Struct __deque_iterator`, and `*it`
+// dispatched to that class's `operator*` on what was really an
+// `int*`, trapping with "FieldAccess parent is not a struct value".
+//
+// A NAMED `std::vector<int>::iterator` variable worked (the
+// QualifiedName spelling can't be captured), as did a raw pointer
+// range and a same-container range — all three are kept below as
+// the guard that the fix didn't move them.
+
+#include <deque>
+#include <vector>
+
+int main() {
+    // 1-4: inline `v.begin()` / `v.end()` from a vector source.
+    std::deque<int> d;
+    d.push_back(1);
+    std::vector<int> v;
+    v.push_back(5);
+    v.push_back(6);
+    d.insert(d.cbegin(), v.begin(), v.end());       // 5 6 1
+    if (d.size() != 3) return 1;
+    if (d[0] != 5) return 2;
+    if (d[1] != 6) return 3;
+    if (d[2] != 1) return 4;
+
+    // 5-8: the same range spelled through named iterator variables.
+    std::deque<int> e;
+    e.push_back(1);
+    std::vector<int>::iterator b = v.begin();
+    std::vector<int>::iterator f = v.end();
+    e.insert(e.cbegin(), b, f);                     // 5 6 1
+    if (e.size() != 3) return 5;
+    if (e[0] != 5) return 6;
+    if (e[1] != 6) return 7;
+    if (e[2] != 1) return 8;
+
+    // 9-11: interior position, appending a vector range at the back.
+    std::deque<int> g;
+    g.push_back(1);
+    g.push_back(2);
+    g.insert(g.cend(), v.begin(), v.end());         // 1 2 5 6
+    if (g.size() != 4) return 9;
+    if (g[0] != 1 || g[1] != 2) return 10;
+    if (g[2] != 5 || g[3] != 6) return 11;
+
+    // 12-13: same-container range still works.
+    std::deque<int> h;
+    h.push_back(9);
+    std::deque<int> src;
+    src.push_back(7);
+    src.push_back(8);
+    h.insert(h.cbegin(), src.begin(), src.end());   // 7 8 9
+    if (h.size() != 3) return 12;
+    if (h[0] != 7 || h[1] != 8 || h[2] != 9) return 13;
+
+    // 14-15: raw pointer range still works.
+    std::deque<int> k;
+    k.push_back(3);
+    int arr[2] = {1, 2};
+    k.insert(k.cbegin(), &arr[0], &arr[0] + 2);     // 1 2 3
+    if (k.size() != 3) return 14;
+    if (k[0] != 1 || k[1] != 2 || k[2] != 3) return 15;
+
+    // 16-17: the count+value overload must still beat the range
+    // template for an integral second argument.
+    std::deque<int> m;
+    m.insert(m.cbegin(), 2, 4);                     // 4 4
+    if (m.size() != 2) return 16;
+    if (m[0] != 4 || m[1] != 4) return 17;
+
+    return 0;
+}

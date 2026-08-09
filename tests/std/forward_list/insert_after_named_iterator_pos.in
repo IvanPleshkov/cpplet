@@ -1,0 +1,91 @@
+// #535 leg 1 — the position argument of `insert_after` spelled as a
+// NAMED iterator variable, not as a `begin()` / `before_begin()`
+// call.
+//
+// `std::forward_list<int>::const_iterator pos = f.before_begin();`
+// gives `pos` the inferred type `std::forward_list<int>::
+// const_iterator` — a QualifiedName whose head TemplateId carries
+// the `std::` qualifier. `resolve_qname_member` spelled that head
+// canonically as `std::forward_list<int>` and looked it up in the
+// primary's own scope, where the instantiator had keyed it under
+// the BARE `forward_list<int>` — so the nested `const_iterator`
+// never resolved, the range template's first parameter ranked
+// incompatible, and the template dropped out of the candidate set.
+// The count+value overload then won silently and inserted nothing.
+//
+// Same call written with an inline `f.before_begin()` always
+// worked, which is why insert_after_assign_range.in was restricted
+// to call-expression positions.
+
+#include <forward_list>
+
+int main() {
+    std::forward_list<int> src;
+    src.push_front(8);
+    src.push_front(7);          // src: 7 8
+
+    // 1-3: named `const_iterator` position + iterator range.
+    std::forward_list<int> a;
+    std::forward_list<int>::const_iterator cpos = a.before_begin();
+    a.insert_after(cpos, src.begin(), src.end());   // 7 8
+    int n = 0;
+    int vals[4] = {0, 0, 0, 0};
+    for (int v : a) {
+        if (n < 4) vals[n] = v;
+        ++n;
+    }
+    if (n != 2) return 1;
+    if (vals[0] != 7) return 2;
+    if (vals[1] != 8) return 3;
+
+    // 4-6: named `iterator` position — same call through the
+    // `const_iterator(iterator)` converting constructor.
+    std::forward_list<int> b;
+    std::forward_list<int>::iterator ipos = b.before_begin();
+    b.insert_after(ipos, src.begin(), src.end());   // 7 8
+    n = 0;
+    vals[0] = 0; vals[1] = 0;
+    for (int v : b) {
+        if (n < 4) vals[n] = v;
+        ++n;
+    }
+    if (n != 2) return 4;
+    if (vals[0] != 7) return 5;
+    if (vals[1] != 8) return 6;
+
+    // 7-9: the count+value overload must STILL win over the range
+    // template from a named position — `!is_integral_v<InputIt>`
+    // is what partitions them, and both are now viable candidates
+    // where before only one was.
+    std::forward_list<int> c;
+    std::forward_list<int>::const_iterator cpos2 = c.before_begin();
+    c.insert_after(cpos2, 2, 9);                    // 9 9
+    n = 0;
+    vals[0] = 0; vals[1] = 0;
+    for (int v : c) {
+        if (n < 4) vals[n] = v;
+        ++n;
+    }
+    if (n != 2) return 7;
+    if (vals[0] != 9) return 8;
+    if (vals[1] != 9) return 9;
+
+    // 10-12: insert after a named interior position, not the
+    // before-begin sentinel.
+    std::forward_list<int> d;
+    d.push_front(3);
+    d.push_front(1);                                // 1 3
+    std::forward_list<int>::const_iterator head = d.cbegin();
+    d.insert_after(head, src.begin(), src.end());   // 1 7 8 3
+    n = 0;
+    int wide[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    for (int v : d) {
+        if (n < 8) wide[n] = v;
+        ++n;
+    }
+    if (n != 4) return 10;
+    if (wide[0] != 1) return 11;
+    if (wide[1] != 7 || wide[2] != 8 || wide[3] != 3) return 12;
+
+    return 0;
+}

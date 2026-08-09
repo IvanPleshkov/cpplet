@@ -5,17 +5,16 @@
 // `fl.insert_after(pos, 2, 9)`.
 //
 // Every position argument below is a `begin()` / `before_begin()`
-// CALL, never a named iterator variable. forward_list spells its
-// `iterator` / `const_iterator` as classes NESTED in the class
-// template, and a named `forward_list<int>::iterator` lvalue reaches
-// the ranker as a QualifiedName that does not compare equal to the
-// member template's bare `const_iterator` parameter — so the range
-// template drops out of the candidate set and the count+value
-// overload silently wins. That is a separate conversion_rank
-// name-spelling gap (#516's neighbourhood, not fixed here); deque,
-// whose iterators are namespace-scope class templates reached
-// through a class-scope alias, works from either position — see
-// tests/std/deque/insert_assign_emplace_surface.in.
+// CALL. That was originally a restriction: a named
+// `forward_list<int>::const_iterator` lvalue reached the ranker as a
+// QualifiedName whose head TemplateId carried the `std::` qualifier,
+// `resolve_qname_member` spelled the head with it and missed the
+// bare instance key, the nested type never resolved, and the range
+// template dropped out of the candidate set so the count+value
+// overload silently won. Fixed under #535 — the named-position forms
+// now live in tests/std/forward_list/insert_after_named_iterator_pos.in;
+// this file stays call-position-only as the guard that both spellings
+// keep working.
 
 #include <forward_list>
 

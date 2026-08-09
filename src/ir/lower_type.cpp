@@ -1224,6 +1224,18 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                         // `cur` here.
                         break;
                     }
+                    // Shared filter for the three routes to an alias
+                    // Declaration below: the ordinary lookup, the
+                    // cross-class capture guard, and the pin fallback.
+                    auto eligible_alias = [&](const Declaration* dd) {
+                        if (!dd || !dd->ast_node) return false;
+                        if (dd->kind != DeclKind::Type
+                            && dd->kind != DeclKind::TypeAlias) return false;
+                        const NodeKind ak = dd->ast_node->kind;
+                        if (ak != NodeKind::UsingAliasDecl
+                            && ak != NodeKind::TypedefDecl) return false;
+                        return alias_scope_eligible(dd);
+                    };
                     std::vector<std::string_view> path;
                     bool path_ok = true;
                     if (cur->kind == NodeKind::NameRef) {
@@ -1246,17 +1258,63 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     const Declaration* alias = nullptr;
                     if (res.found_any() && !res.is_ambiguous) {
                         for (const Declaration* dd : res.candidates) {
-                            if (!dd || !dd->ast_node) continue;
-                            if (dd->kind != DeclKind::Type
-                                && dd->kind != DeclKind::TypeAlias) continue;
-                            if (!alias_scope_eligible(dd)) continue;
-                            const NodeKind ak = dd->ast_node->kind;
-                            if (ak == NodeKind::UsingAliasDecl
-                                || ak == NodeKind::TypedefDecl) {
-                                alias = dd;
-                                break;
-                            }
+                            if (eligible_alias(dd)) { alias = dd; break; }
                         }
+                    }
+                    // Cross-class capture guard. `current_scope_` is
+                    // whatever body we are lowering, and for a
+                    // template instance that can be a different class
+                    // than the one this name was WRITTEN in: deducing
+                    // `InputIt` from a `vector<int>::iterator` call
+                    // argument plants a bare `iterator` NameRef —
+                    // pinned by the resolver to vector's alias — into
+                    // `deque::insert`'s substituted body, and the
+                    // lookup above re-binds it to `deque::iterator`.
+                    // `first`/`last` then lower to `__deque_iterator`
+                    // and `*it` dispatches to that class's
+                    // `operator*` on an `int*`. When the lookup lands
+                    // on a class-scope alias but the resolver pinned
+                    // an eligible class-scope alias in an UNRELATED
+                    // class, the pin is the binding. #535.
+                    //
+                    // "Unrelated" is load-bearing: a pin left on
+                    // ANOTHER copy of the very alias the lookup just
+                    // found — the primary's `using Parent = Outer;`
+                    // against the instance's, inside a nested class
+                    // template — is the stale one, and there the
+                    // lookup wins. The two owners are compared by
+                    // template name (the instance's decl name is the
+                    // canonical `deque<int, allocator<int>>`, and it
+                    // is NOT linked to the primary by
+                    // `specialization_of` when the instantiator
+                    // routes through an outer instance's local copy —
+                    // CB-214).
+                    auto owner_template_name =
+                        [](const Declaration* d) -> std::string_view {
+                        if (!d || !d->owning_scope) return {};
+                        const Declaration* owner = d->owning_scope->owning_decl;
+                        if (!owner) return {};
+                        const std::string_view n = owner->name;
+                        const std::size_t lt = n.find('<');
+                        return lt == std::string_view::npos
+                                   ? n : n.substr(0, lt);
+                    };
+                    if (alias && cur->kind == NodeKind::NameRef
+                        && alias->owning_scope
+                        && alias->owning_scope->kind == ScopeKind::Class
+                        && cur->resolved_decl
+                        && cur->resolved_decl != alias
+                        && cur->resolved_decl->owning_scope
+                        && cur->resolved_decl->owning_scope->kind
+                                == ScopeKind::Class
+                        && cur->resolved_decl->owning_scope
+                                != alias->owning_scope
+                        && !owner_template_name(alias).empty()
+                        && !owner_template_name(cur->resolved_decl).empty()
+                        && owner_template_name(alias)
+                                != owner_template_name(cur->resolved_decl)
+                        && eligible_alias(cur->resolved_decl)) {
+                        alias = cur->resolved_decl;
                     }
                     // Fallback when name-based lookup misses
                     // (we may be lowering a substituted body
@@ -1266,17 +1324,8 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     // lookup. The NameRef leaf of cur carries
                     // this binding for any non-dependent name.
                     if (!alias && cur->kind == NodeKind::NameRef
-                        && cur->resolved_decl
-                        && cur->resolved_decl->ast_node) {
-                        const Declaration* dd = cur->resolved_decl;
-                        const NodeKind ak = dd->ast_node->kind;
-                        if ((dd->kind == DeclKind::Type
-                              || dd->kind == DeclKind::TypeAlias)
-                            && (ak == NodeKind::UsingAliasDecl
-                                 || ak == NodeKind::TypedefDecl)
-                            && alias_scope_eligible(dd)) {
-                            alias = dd;
-                        }
+                        && eligible_alias(cur->resolved_decl)) {
+                        alias = cur->resolved_decl;
                     }
                     if (!alias) break;
                     const Node& ad = *alias->ast_node;
