@@ -1,0 +1,101 @@
+// #516 — a call argument whose CLASS differs from the parameter's
+// class must run the parameter class's converting constructor. The
+// overload picker already accepted such a candidate; the lowerer then
+// handed the callee the argument's raw Value, so the body read the
+// argument class's fields through the parameter class's layout — a
+// crash when the layouts differ, a silent wrong answer when they
+// happen to agree.
+
+int conv_calls = 0;
+
+struct Src {
+    int a;
+    Src() : a(0) {}
+    Src(int v) : a(v) {}
+};
+
+// Deliberately a DIFFERENT layout from `Src`: the leading field is a
+// tag, so a raw pass-through reads `Src::a` as `Dst::tag` and every
+// assertion below would see the wrong number.
+struct Dst {
+    int tag;
+    int a;
+    Dst() : tag(0), a(0) {}
+    Dst(const Src& s) : tag(9), a(s.a + 100) { ++conv_calls; }
+    int mix() const { return tag * 1000 + a; }
+};
+
+int by_value(Dst d) { return d.mix(); }
+int by_ref(const Dst& d) { return d.mix(); }
+
+// The issue's own shape: two arguments, both converted.
+bool eq(Dst p, Dst q) { return p.mix() == q.mix(); }
+
+// A by-value ctor parameter (not `const&`) on the target side.
+struct Val {
+    int a;
+    Val() : a(0) {}
+    Val(Src s) : a(s.a + 7) {}
+    int get() const { return a; }
+};
+int val_by_value(Val v) { return v.get(); }
+
+// Base/derived must keep taking the slicing path, not this one: `Wide`
+// has a converting ctor from its own base, and slicing must win so the
+// ctor never runs.
+struct Base { int b; Base() : b(0) {} };
+struct Wide : Base {
+    int extra;
+    Wide() : extra(0) {}
+};
+int take_base(Base b) { return b.b; }
+
+int main() {
+    Src s;
+    s.a = 5;
+
+    // 1) by-value parameter runs the converting ctor
+    conv_calls = 0;
+    if (by_value(s) != 9105) return 1;
+    if (conv_calls != 1) return 2;
+
+    // 2) a const& parameter binds to the converted temp
+    conv_calls = 0;
+    if (by_ref(s) != 9105) return 3;
+    if (conv_calls != 1) return 4;
+
+    // 3) both arguments of a two-parameter call convert
+    Src s2;
+    s2.a = 5;
+    conv_calls = 0;
+    if (!eq(s, s2)) return 5;
+    if (conv_calls != 2) return 6;
+    s2.a = 6;
+    if (eq(s, s2)) return 7;
+
+    // 4) a by-value ctor parameter on the target class works too
+    if (val_by_value(s) != 12) return 8;
+
+    // 5) an already-`Dst` argument is copied, never converted
+    Dst d;
+    d.tag = 1;
+    d.a = 2;
+    conv_calls = 0;
+    if (by_value(d) != 1002) return 9;
+    if (by_ref(d) != 1002) return 10;
+    if (conv_calls != 0) return 11;
+
+    // 6) derived -> base still slices instead of converting
+    Wide w;
+    w.b = 4;
+    w.extra = 77;
+    if (take_base(w) != 4) return 12;
+
+    // 7) the conversion does not disturb the caller's object
+    if (s.a != 5) return 13;
+
+    // 8) the pre-#516 non-class direction is unchanged
+    if (val_by_value(Src(3)) != 10) return 14;
+
+    return 0;
+}

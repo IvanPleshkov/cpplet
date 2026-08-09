@@ -117,10 +117,14 @@ constexpr long operator-(const __deque_const_iterator<T, A>& a, const __deque_co
     long bi = (long)b._idx;
     return ai - bi;
 }
-// Mixed comparisons, both orders — the standard reaches these through
-// the iterator -> const_iterator conversion, which cpplet's picker does
-// not apply to call arguments (#516), so they are spelled out.
-// Collapse back to the converting pair once #516 is fixed.
+// Mixed comparisons, both orders. These are NOT a cpplet workaround
+// (the #516 comment that used to sit here misattributed them): the
+// overloads above are function TEMPLATES, and [temp.deduct.call]/4
+// deduces each P/A pair before any user-defined conversion is
+// considered — deducing `const __deque_const_iterator<T, A>&` from an
+// `__deque_iterator<int, …>` argument simply fails, so the converting
+// constructor is never reached. g++ rejects the collapsed form too,
+// and libstdc++ spells the mixed pair out for the same reason.
 template<class T, class A>
 constexpr bool operator==(const __deque_iterator<T, A>& a, const __deque_const_iterator<T, A>& b) {
     return a._idx == b._idx;

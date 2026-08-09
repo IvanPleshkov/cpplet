@@ -1160,10 +1160,16 @@ private:
     // entirely — the subscript sites hand even reference parameters a
     // plain value today, and turning that into an address here would
     // change how the callee reads unrelated, working arguments.
+    // `allow_class_arg` opens the #516 class → class direction; the
+    // ordinary argument site sets it, the subscript sites keep the
+    // narrower non-class-only behaviour they were written against.
     bool maybe_convert_arg_via_ctor(IrNodePtr& arg, TypePtr param_t,
-                                    const Node& src, bool bind_reference) {
+                                    const Node& src, bool bind_reference,
+                                    bool allow_class_arg = false) {
         if (!param_t || !arg || !arg->type) return false;
-        if (arg->type->kind == TypeKind::Struct) return false;
+        if (arg->type->kind == TypeKind::Struct && !allow_class_arg) {
+            return false;
+        }
         TypePtr ref_type = nullptr;
         TypePtr class_t = param_t;
         if (param_t->kind == TypeKind::Reference) {

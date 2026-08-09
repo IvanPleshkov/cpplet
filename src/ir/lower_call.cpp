@@ -2617,11 +2617,17 @@ bool Lowerer::copy_construct_by_value_arg(IrNodePtr& arg, TypePtr param_t,
 // — a crash at best, a silently wrong parameter at worst.
 //
 // Materialise a temp, run the converting ctor into it and pass that.
-// Deliberately narrow — the argument must be a NON-class value (`int`,
-// `const char*`, an array that decays to one, …):
+// The argument is normally a NON-class value (`int`, `const char*`, an
+// array that decays to one, …):
 //   - a same-class argument belongs to `copy_construct_by_value_arg`;
-//   - a different-class argument is a user-conversion / derived-to-
-//     base case owned by the paths above.
+//   - a base/derived-related argument is the slicing case
+//     `slice_to_base_subobject` owns.
+// #516 adds the remaining direction: an UNRELATED class argument at a
+// class-typed parameter runs the parameter class's converting ctor
+// (`const_iterator(const iterator&)`). That one is opt-in per call
+// site (`allow_class_arg`), because everywhere it does not fire the
+// argument is still passed raw and "works" whenever the two layouts
+// happen to agree.
 // Ctors with no runtime body are skipped: calling one would trip
 // "function has no body" in the interp, which is worse than the raw
 // pass-through it would replace. `explicit` is NOT consulted (the IR
@@ -2649,6 +2655,25 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             if (!probe_t->array.elem) return false;
             probe_t = module_->types.pointer_to(probe_t->array.elem);
             break;
+        case TypeKind::Struct:
+            // #516 — class → class converting ctor. Only for a class
+            // UNRELATED to the parameter's: same class is a copy, and
+            // a base/derived pair (either direction) belongs to
+            // `slice_to_base_subobject` / the up-cast paths, which
+            // must keep seeing the un-rewritten argument.
+            if (!probe_t->class_def) return false;
+            if (probe_t->class_def == class_t->class_def) return false;
+            {
+                std::vector<std::size_t> path;
+                bool ambig = false;
+                if (path_to_subobject(probe_t->class_def,
+                                      class_t->class_def, path, ambig)
+                    || ambig) return false;
+                if (path_to_subobject(class_t->class_def,
+                                      probe_t->class_def, path, ambig)
+                    || ambig) return false;
+            }
+            break;
         default:
             return false;
     }
@@ -2666,6 +2691,19 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // Tree-IR-golden-visible change.
     if (probe_t->kind == TypeKind::Pointer && ctor_param_t != probe_t) {
         return false;
+    }
+    // #516 — likewise for a class argument: only a ctor that actually
+    // names the argument's class converts it. `pick_constructor` scores
+    // loosely enough to hand back e.g. a single-`int` ctor for a struct
+    // operand, and running that would be a fresh miscompile rather than
+    // the raw pass-through it replaces.
+    if (probe_t->kind == TypeKind::Struct) {
+        TypePtr cp = ctor_param_t;
+        if (cp && cp->kind == TypeKind::Reference) cp = cp->pointee;
+        if (!cp || cp->kind != TypeKind::Struct
+            || cp->class_def != probe_t->class_def) {
+            return false;
+        }
     }
 
     auto var = std::make_unique<Variable>();
@@ -2984,8 +3022,11 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         }
         // #267 — the mirror direction: a non-class argument at a
         // class-typed parameter runs that class's converting ctor.
+        // #516 extends it to an unrelated-class argument, which is the
+        // `erase(const_iterator)` / `eq(B, B)` shape.
         if (maybe_convert_arg_via_ctor(lowered, pt, *a,
-                                        /*bind_reference=*/true)) {
+                                        /*bind_reference=*/true,
+                                        /*allow_class_arg=*/true)) {
             call_out.children.push_back(std::move(lowered));
             ++i;
             continue;
