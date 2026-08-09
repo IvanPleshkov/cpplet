@@ -1,0 +1,47 @@
+// #539 — a CONSTRAINED abbreviated parameter (`Concept auto`) carrying
+// a trailing cv / pointer / reference suffix. The suffix composers all
+// key on a type-shaped LEFT sibling, so until `Concept auto` folds into
+// one node they saw a bare NameRef there, bailed, and the whole
+// parameter list — and with it the function declaration — was dropped.
+// Covers the plain, namespace-qualified and template-id spellings of
+// the concept name, plus the leading-`const` form and a mixed two-param
+// list. The constraint itself must still be enforced: `pick` has two
+// overloads separated only by their concept.
+
+template <class T> concept Any = true;
+template <class T> concept IsInt = __is_same(T, int);
+template <class T> concept IsChar = __is_same(T, char);
+template <class T, class U> concept Same = __is_same(T, U);
+
+namespace ns { template <class T> concept Any = true; }
+
+int east_ref(Any auto const& v) { return v; }
+int east_val(Any auto const v) { return v; }
+int plain_ref(Any auto& v) { return v; }
+int fwd_ref(Any auto&& v) { return v; }
+int west_ref(const Any auto& v) { return v; }
+int ptr(Any auto* p) { return *p; }
+int qualified(ns::Any auto const& v) { return v; }
+int template_id(Same<int> auto const& v) { return v; }
+int two(Any auto const& a, Any auto& b) { return a + b; }
+
+int pick(IsInt auto const& v) { return 10; }
+int pick(IsChar auto const& v) { return 20; }
+
+int main() {
+    int x = 1;
+    int y = 2;
+    char c = 'a';
+    if (east_ref(x) != 1) return 1;
+    if (east_val(x) != 1) return 2;
+    if (plain_ref(x) != 1) return 3;
+    if (fwd_ref(3) != 3) return 4;
+    if (west_ref(x) != 1) return 5;
+    if (ptr(&x) != 1) return 6;
+    if (qualified(x) != 1) return 7;
+    if (template_id(x) != 1) return 8;
+    if (two(x, y) != 3) return 9;
+    if (pick(x) != 10) return 10;
+    if (pick(c) != 20) return 11;
+    return 0;
+}

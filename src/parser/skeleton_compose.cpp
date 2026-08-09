@@ -81,6 +81,7 @@ const LeafRules& leaf_rules() {
 // would otherwise trip pointer-type / reference-type's prev-context
 // guards.
 struct ComposerRules {
+    RulePtr constrained_auto;
     RulePtr qualified_type_const;
     RulePtr qualified_name;
     RulePtr template_disambiguator;
@@ -99,6 +100,7 @@ struct ComposerRules {
 
 const ComposerRules& composer_rules() {
     static const ComposerRules r {
+        make_constrained_auto_rule(),
         make_qualified_type_const_rule(),
         make_qualified_name_rule(),
         make_template_disambiguator_rule(),
@@ -193,6 +195,16 @@ void compose_types_at_scope(Node& parent) {
         // ParamList case is left to the main fixpoint since ParamList
         // doesn't exist yet during the skeleton pass.
         cr.elaborated_type_spec.get(),
+        // `constrained-auto` folds `Concept auto` into one type node
+        // BEFORE the cv / ptr / ref composers run — all three key on
+        // a type-shaped LEFT sibling, and an unfolded `C auto const&`
+        // presents a bare NameRef there, so reference-type bails and
+        // the parameter list never composes (#539). The restart-zero
+        // loop covers the qualified / template-id spellings of the
+        // concept name: `ns::C auto` and `C<int> auto` defer here on
+        // the first sweep and fold once qualified-name /
+        // template-id-typed have run.
+        cr.constrained_auto.get(),
         cr.qualified_type_const.get(),
         cr.template_disambiguator.get(),
         cr.typename_prefix.get(),

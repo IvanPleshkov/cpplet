@@ -23,6 +23,7 @@ RulePtr make_paren_group_rule();
 RulePtr make_bracket_group_rule();
 RulePtr make_block_rule();
 
+RulePtr make_constrained_auto_rule();
 RulePtr make_qualified_type_const_rule();
 RulePtr make_pointer_type_rule();
 RulePtr make_reference_type_rule();

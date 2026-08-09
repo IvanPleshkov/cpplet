@@ -76,6 +76,12 @@ std::vector<RulePtr> all_rules() {
     // folded into a BinaryOp.
     rules.push_back(make_designated_init_rule());
 
+    // `constrained-auto` folds `Concept auto` into a single
+    // ConstrainedAutoType. MUST precede the cv / pointer / reference
+    // suffix rules: they all key on a type-shaped LEFT sibling, and
+    // an unfolded `C auto const&` presents a bare NameRef there
+    // (#539).
+    rules.push_back(make_constrained_auto_rule());
     rules.push_back(make_qualified_type_const_rule());
     // `access-spec` MUST precede `pointer-type` (and the unary-prefix
     // cluster): a class-body member like `T* p;` sitting right after
