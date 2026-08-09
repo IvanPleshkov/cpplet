@@ -145,6 +145,12 @@ docs/pipeline-inventory.md.
   the next lookup on the same thread).
 - std/ house rules: when a declaration can't compile yet, keep the signature
   as a `throw 0;` stub or a prose comment — **do not delete** it.
+  Correctness first, no half-measures (owner directive 2026-08-09): never
+  paper over a compiler bug inside std/ headers to make code pass — file
+  the compiler issue and mark the std task BLOCKED on it instead. A
+  temporary workaround that does land must cite its blocking issue at the
+  site and be reverted when that issue closes (pattern: `__sv_t` in
+  std/string vs #484).
 
 ## Token economy
 

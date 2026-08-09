@@ -43,6 +43,11 @@ HARD RULES for tonight:
 - If the fix grows beyond ~5 source files, report BLOCKED.
 - Do not push, do not close issues, do not touch branches other than
   the current one.
+- std/ correctness first, no half-measures: NEVER work around a compiler
+  bug inside std/ headers to make a test pass. If the proper std fix is
+  blocked by a compiler gap, report BLOCKED and leave a comment naming
+  (or filing) the compiler issue. Green-on-top-of-a-hack is worse than
+  an honest BLOCKED.
 
 ## Verify
 
