@@ -1,0 +1,72 @@
+// Follow-up to member_operator_ret_subst.in. Two further shapes kept a
+// member operator's return type dependent, so `*c[0]` still fell
+// through to a BUILT-IN pointer dereference and trapped:
+//
+//   1. The return slot NAMES a class-scope alias of the primary
+//      (`using reference = value_type&;`) rather than spelling `T&`.
+//      The return-type node reaching the substitution is a copy and
+//      `resolved_decl` is the one payload field a copy drops, so the
+//      alias has to be peeled by NAME against the primary's class
+//      scope before the receiver's args can be substituted in.
+//   2. `operator[]` comes as a const / non-const PAIR. The picker
+//      scores only the explicit args, which are identical for both,
+//      so the two candidates tie and NOTHING is picked — the implicit
+//      object parameter has to break the tie.
+//
+// Together these are the std container shape, which is why
+// `*v[0]` on a `vector` of smart pointers used to die.
+
+struct Ptr {
+    int* q;
+    int& operator*() const { return *q; }
+};
+
+// Shape 1 + 2, the way every std container spells it.
+template <class T, class A = int>
+struct Cont {
+    using value_type = T;
+    using size_type = unsigned long;
+    using reference = value_type&;
+    using const_reference = const value_type&;
+
+    T data[4];
+
+    reference operator[](size_type i) { return data[i]; }
+    const_reference operator[](size_type i) const { return data[i]; }
+};
+
+// Shape 2 alone: no aliases, just the const/non-const pair.
+template <class T>
+struct Pair {
+    T data[4];
+    T& operator[](int i) { return data[i]; }
+    const T& operator[](int i) const { return data[i]; }
+};
+
+// A const receiver must reach the const overload, not merely "some"
+// overload — the narrowing prefers the matching const-ness.
+int read_const(const Cont<Ptr>& c) { return *c[0]; }
+
+int main() {
+    int x = 5;
+    int y = 7;
+
+    Cont<Ptr> c;
+    c.data[0].q = &x;
+    c.data[1].q = &y;
+
+    if (*c[0] != 5) return 1;
+    if (*c[1] != 7) return 2;
+    if (read_const(c) != 5) return 3;
+
+    Pair<Ptr> p;
+    p.data[0].q = &y;
+    if (*p[0] != 7) return 4;
+
+    // The alias chain still has to end at a usable lvalue.
+    Ptr& r = c[1];
+    r.q = &x;
+    if (*c[1] != 5) return 5;
+
+    return 0;
+}

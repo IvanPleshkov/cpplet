@@ -410,6 +410,51 @@ NodePtr resolved_return_type(const Declaration& decl, const Node& fn) {
     return ret;
 }
 
+// The return-type node handed to `substitute_member_ret` is a COPY of
+// the declaration's slot, and `resolved_decl` is the one payload field
+// a copy deliberately drops (#472) — so `unwrap_alias` cannot follow a
+// slot that merely NAMES a class-scope alias of the primary
+// (`using reference = value_type&; reference operator[](size_type);` —
+// the std container shape). Resolve such a name in the primary's own
+// class scope instead, which is where the alias was declared, and
+// splice its target in. Aliases chain (`reference` → `value_type&` →
+// `T&`), hence the recursion and its depth bound; the caller's
+// substitution then turns the primary's `T` into the receiver's arg.
+// Names the caller is about to substitute (the template params) are
+// left alone, and alias TEMPLATES are skipped — their own params would
+// arrive unbound.
+NodePtr peel_class_scope_aliases(const Node& n,
+                                 const Scope& cls,
+                                 const SubstitutionMap& mapping,
+                                 int depth) {
+    if (depth < 8 && n.kind == NodeKind::NameRef
+        && mapping.find(n.text) == mapping.end()) {
+        auto it = cls.by_name.find(n.text);
+        if (it != cls.by_name.end() && it->second.size() == 1
+            && it->second[0] && it->second[0]->ast_node
+            && !it->second[0]->template_decl_node) {
+            const Node& d = *it->second[0]->ast_node;
+            const Node* target = nullptr;
+            if (d.kind == NodeKind::UsingAliasDecl
+                && d.children.size() >= 2) {
+                target = d.children[1].get();
+            } else if (d.kind == NodeKind::TypedefDecl
+                       && !d.children.empty()) {
+                target = d.children[0].get();
+            }
+            if (target) {
+                return peel_class_scope_aliases(*target, cls, mapping,
+                                                depth + 1);
+            }
+        }
+    }
+    NodePtr out = deep_copy(n);
+    for (auto& c : out->children) {
+        if (c) c = peel_class_scope_aliases(*c, cls, mapping, depth);
+    }
+    return out;
+}
+
 // CB-72: a method / member operator picked on a class TEMPLATE spells
 // its return type in the PRIMARY's template params (`T&`), even when
 // the receiver is a concrete instance. Substitute those params from the
@@ -466,13 +511,13 @@ NodePtr substitute_member_ret(const Declaration& member,
         mapping[pname->text] = targs.children[k].get();
     }
     if (mapping.empty()) return nullptr;
-    // NOTE: a return slot that names a class-scope alias of the primary
-    // (`using reference = T&; reference operator[](size_type);` — the
-    // std container shape) is NOT reachable here: the return-type node
-    // is a copy, and `resolved_decl` is the one payload field a copy
-    // deliberately drops, so `unwrap_alias` cannot peel it. That case
-    // still hands back the dependent alias name.
-    SubstitutionResult sr = substitute(ret, mapping);
+    // A slot spelled through a class-scope alias (`reference`) carries
+    // no `resolved_decl` on this copy, so peel it by name against the
+    // primary's class scope first — otherwise `substitute` finds no
+    // template param to replace and the caller keeps a dependent name.
+    NodePtr peeled =
+        peel_class_scope_aliases(ret, *member.owning_scope, mapping, 0);
+    SubstitutionResult sr = substitute(peeled ? *peeled : ret, mapping);
     if (sr.ok && sr.tree) return std::move(sr.tree);
     return nullptr;
 }

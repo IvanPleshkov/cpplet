@@ -4476,9 +4476,16 @@ const Declaration* try_member_operator(SymbolTable& st,
     // `vector<int>::operator=`. Mirrors the peel in
     // `operand_is_class_typed` / `resolve_member_call`.
     const Node* probe = lhs_type.get();
+    // Remember the receiver's cv-qualification while peeling — the
+    // const/non-const member-overload narrowing below needs it.
+    bool lhs_is_const = false;
     while (probe
            && (probe->kind == NodeKind::ReferenceType
                 || probe->kind == NodeKind::QualifiedType)) {
+        if (probe->kind == NodeKind::QualifiedType
+            && probe->keyword_id == KeywordId::Const) {
+            lhs_is_const = true;
+        }
         if (probe->children.empty() || !probe->children[0]) return nullptr;
         probe = probe->children[0].get();
     }
@@ -4636,6 +4643,28 @@ const Declaration* try_member_operator(SymbolTable& st,
     // move-assign over a templated forwarding overload) still wins
     // through the tier partition.
     PickResult pick = pick_best(member_fns, explicit_args, st, scope);
+    // A const / non-const overload PAIR (`reference operator[](size_type);
+    // const_reference operator[](size_type) const;` — the shape every std
+    // container has) is invisible to `pick_best`: it scores only the
+    // EXPLICIT args, which are identical, so the two candidates tie and
+    // nothing comes back. Decide on the implicit object parameter
+    // instead, but only on that already-failing path so a set the picker
+    // could rank stays ranked by it: prefer the candidate whose
+    // const-ness matches the receiver, else a const member for a
+    // non-const receiver ([over.match.funcs] — same preference
+    // `narrow_ref_qualified_members` applies to member CALLS).
+    if (!pick.concrete && !pick.template_decl && member_fns.size() > 1) {
+        std::vector<const Declaration*> matched, fallback;
+        for (const Declaration* d : member_fns) {
+            if (d->is_const_method == lhs_is_const) matched.push_back(d);
+            else if (d->is_const_method && !lhs_is_const) fallback.push_back(d);
+        }
+        const std::vector<const Declaration*>& narrowed =
+            !matched.empty() ? matched : fallback;
+        if (!narrowed.empty() && narrowed.size() < member_fns.size()) {
+            pick = pick_best(narrowed, explicit_args, st, scope);
+        }
+    }
     if (pick.concrete) return pick.concrete;
     if (registry && diagnostics) {
         // For a templated member belonging to a class template (e.g.
