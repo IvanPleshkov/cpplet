@@ -1,0 +1,13 @@
+// #489 — the TYPE NESTING the multi-declarator split rebuilds.
+// `decl_multi_declarator.in` covers the flat `int *p, q;` shape; this
+// one locks the cases where the rebuilt declarator has more than one
+// layer, plus the never-folded class-scope array residue.
+struct S {
+    int a, b[2][3];
+};
+
+void f() {
+    int v = 6, *va[2], vz = 1;
+    int m = 1, grid[2][3];
+    int n, **pp, *np;
+}

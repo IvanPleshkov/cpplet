@@ -1,0 +1,127 @@
+// Multi-declarator lists containing a `*` or `[N]` declarator. #489.
+//
+// Three rules run AHEAD of `multi-decl` (276) and each broke the split
+// in a different way — the symptom was that EVERY name in the list went
+// undeclared, not just the decorated one:
+//
+//   1. `pointer-type` (93) / `reference-type` (94) / `array-type` (97)
+//      decorate the LEADING declarator's type, so `int *p, q;` reaches
+//      the rule as `PointerType(int) p , q`. The base-type whitelist
+//      rejected the compound kinds outright, so nothing split at all.
+//      The re-emitted type must also have those layers PEELED BACK OFF,
+//      or `q` wrongly becomes an `int*`.
+//
+//   2. `subscript-expr` (178) / `unary-prefix` (210) fold a POST-COMMA
+//      declarator into an expression — there is no type to their left
+//      to stop them — so `int a = 1, b[3], c = 0;` arrives as
+//      `int a = 1 , SubscriptExpr(b,3) , c = 0`. The "next sibling
+//      after the comma is a NameRef" confirmation check then failed.
+//
+//   3. At Root / ClassBody scope nothing folds `b[2]` at all, so
+//      `int a, b[2];` did split — but the `Type Name [2] ;` residue was
+//      never picked up (`array-type` has already scanned past that
+//      position), leaving `b` silently typed `int`.
+//
+// Each assert returns a distinct code; exit 0 means all passed. All
+// values below were cross-checked against g++.
+//
+// KNOWN REMAINING GAP (pre-existing, unchanged by #489): when the
+// LEADING declarator has an initialiser AND a later one needs a
+// multi-pass fold — `int n = 9, **pp, *np;` — `binary-op` claims
+// `n = 9` while `**pp` is still half-folded, and the whole list is
+// stranded. Every shape below avoids that combination.
+
+struct S {
+    int a, b[2];      // leg 3: never-folded array declarator, class scope
+};
+
+struct P {
+    int *p, q;        // leg 1 at class scope: `q` must stay a plain int
+};
+
+int gi, garr[2];      // leg 3 at namespace scope
+
+int main() {
+    // Leg 2: a pre-folded `b[3]` in the middle of the list.
+    int a = 4, b[3], c = 0;
+    b[0] = a;
+    if (a != 4) return 1;
+    if (b[0] != 4) return 2;
+    if (c != 0) return 3;
+
+    // Leg 1: leading `*` declarator; `q` must be a plain int.
+    int *p, q = 7;
+    p = &q;
+    if (*p != 7) return 4;
+    q = 8;
+    if (*p != 8) return 5;
+
+    // Leading plain declarator, trailing `*` declarator.
+    int r = 3, *sp = &r;
+    *sp = 11;
+    if (r != 11) return 6;
+
+    // A reference declarator in the list binds, and the name after it
+    // is still a plain int.
+    int base = 1, &ref = base, plain = 2;
+    ref = 9;
+    if (base != 9) return 7;
+    if (plain != 2) return 8;
+
+    // Mixed list: plain, pointer, array, plain.
+    int w = 1, *wp, wa[2], z = 2;
+    wp = &w;
+    wa[0] = 5;
+    if (*wp + wa[0] + z != 8) return 9;
+
+    // `int *q[2]` is an ARRAY OF POINTERS — the declarator operator
+    // nearest the name binds tightest, so the rebuilt type must nest as
+    // ArrayType(PointerType(int), 2), not PointerType(ArrayType(...)).
+    int v = 6, *va[2], vz = 1;
+    va[0] = &v;
+    if (*va[0] + vz != 7) return 10;
+
+    // Multi-dimensional post-comma array keeps `array-type`'s own
+    // rightmost-dimension-first nesting.
+    int m = 1, grid[2][3];
+    grid[1][2] = 4;
+    if (grid[1][2] + m != 5) return 11;
+
+    // Pointer-to-pointer in the middle of a list. `**pp` needs TWO
+    // `unary-prefix` firings to fold, and in that extra pass
+    // `expr-stmt` (355) swallows the final `*np ;` into an ExprStmt —
+    // so the rule has to unwrap that and re-emit the `;` it ate.
+    int n, **pp, *np;
+    int tail = 1;
+    n = 9;
+    np = &n;
+    pp = &np;
+    if (**pp + tail != 10) return 12;
+
+    // A leading modifier still propagates across a decorated list.
+    static int sa = 1, sb[2];
+    sb[1] = 4;
+    if (sa + sb[1] != 5) return 13;
+
+    // Leg 3 at class scope.
+    S s;
+    s.a = 1;
+    s.b[0] = 5;
+    s.b[1] = 6;
+    if (s.a != 1) return 14;
+    if (s.b[0] + s.b[1] != 11) return 15;
+
+    // Leg 1 at class scope: `P::q` is an int, `P::p` an int*.
+    P pobj;
+    pobj.q = 12;
+    pobj.p = &pobj.q;
+    if (*pobj.p != 12) return 16;
+
+    // Leg 3 at namespace scope.
+    gi = 3;
+    garr[0] = 4;
+    garr[1] = 5;
+    if (gi + garr[0] + garr[1] != 12) return 17;
+
+    return 0;
+}

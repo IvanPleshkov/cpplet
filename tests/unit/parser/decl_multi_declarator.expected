@@ -14,9 +14,10 @@
       (VarDecl
         (BuiltinType int)
         (NameRef c))
-      (PointerType
-        (BuiltinType int))
-      (NameRef p)
-      (TokenPunct ,)
-      (ExprStmt
+      (VarDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p))
+      (VarDecl
+        (BuiltinType int)
         (NameRef q)))))

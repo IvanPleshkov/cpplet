@@ -2,10 +2,98 @@
 #include "parser/rule_helpers.h"
 
 #include <algorithm>
+#include <vector>
 
 using namespace rules;
 
 namespace {
+
+// Peel the layers a DECLARATOR contributed off an already-folded type,
+// so the declarators that follow in the list get the DECLARATION's
+// base type. `int *p, q;` reaches this rule as `PointerType(int) p , q`
+// — `pointer-type` (93) runs well ahead of us (276) — but the standard
+// says `q` is a plain `int`. Same for `int a[2], b;` (`array-type`
+// already folded `ArrayType(int,2)`) and `int &r = x, y;`. #489.
+const Node* peel_declarator_layers(const Node* t) {
+    while (t
+           && (t->kind == NodeKind::PointerType
+               || t->kind == NodeKind::ReferenceType
+               || t->kind == NodeKind::ArrayType)
+           && !t->children.empty()
+           && t->children[0]) {
+        t = t->children[0].get();
+    }
+    return t;
+}
+
+// A declarator past the first comma can reach us ALREADY FOLDED AS AN
+// EXPRESSION: `subscript-expr` (178) and `unary-prefix` (210) sit ahead
+// of this rule, and when they ran there was no type to the left of
+// `*p` / `b[3]` to stop them. So `int a = 1, b[3], *p;` shows up as
+// `int a = 1 , SubscriptExpr(b,3) , UnaryOp(*,p)`. Recognise the
+// expression silhouette of a declarator: a `*`/`&` unary and/or
+// subscript chain bottoming out in a NameRef. #489.
+bool is_folded_declarator(const Node* d) {
+    while (d) {
+        if (d->kind == NodeKind::NameRef) return true;
+        if (d->kind == NodeKind::UnaryOp
+            && (d->punct_id == PunctuatorId::Star
+                || d->punct_id == PunctuatorId::Amp)
+            && d->children.size() == 1
+            && d->children[0]) {
+            d = d->children[0].get();
+            continue;
+        }
+        if (d->kind == NodeKind::SubscriptExpr
+            && d->children.size() == 2
+            && d->children[0] && d->children[1]) {
+            d = d->children[0].get();
+            continue;
+        }
+        return false;
+    }
+    return false;
+}
+
+// Turn the expression silhouette back into `Type NameRef`. The
+// declarator operator NEAREST the name binds tightest, so it is the
+// OUTERMOST type node: `int *p[3]` (array of pointers) folds to
+// `UnaryOp(*, SubscriptExpr(p,3))` and must rebuild as
+// `ArrayType(PointerType(int), 3)`. Walking the expression from the
+// outside in and wrapping `base` at each step produces exactly that
+// nesting — and matches `array-type`'s own multi-dimension order
+// (`int m[3][4]` -> `ArrayType(ArrayType(int,4),3)`).
+//
+// Precondition: `is_folded_declarator(decl.get())`.
+void rebuild_declarator(const Node& base, NodePtr decl,
+                        NodePtr& out_type, NodePtr& out_name) {
+    std::vector<NodePtr> layers;  // outside-in
+    NodePtr cur = std::move(decl);
+    while (cur && cur->kind != NodeKind::NameRef) {
+        NodePtr inner = std::move(cur->children[0]);
+        layers.push_back(std::move(cur));
+        cur = std::move(inner);
+    }
+    NodePtr type = deep_copy(base);
+    for (auto& layer : layers) {
+        if (layer->kind == NodeKind::UnaryOp) {
+            const NodeKind k = (layer->punct_id == PunctuatorId::Star)
+                                   ? NodeKind::PointerType
+                                   : NodeKind::ReferenceType;
+            auto wrap = fresh(k, *type, *layer);
+            wrap->punct_id = layer->punct_id;
+            wrap->children.push_back(std::move(type));
+            type = std::move(wrap);
+        } else {
+            auto wrap = fresh(NodeKind::ArrayType, *type, *layer);
+            wrap->children.push_back(std::move(type));
+            wrap->children.push_back(std::move(layer->children[1]));
+            type = std::move(wrap);
+        }
+    }
+    out_type = std::move(type);
+    out_name = std::move(cur);
+}
 
 // `Type Name1 [= Init1] , Name2 [= Init2] , ... ;` — multi-declarator
 // declaration. We split off the LEADING `Type Name [= Init]` into a
@@ -13,12 +101,9 @@ namespace {
 // pick up (either by this rule again, or by ordinary var-decl when
 // only one declarator remains).
 //
-// Limitation: only fires when the base Type is a "simple" type
-// (BuiltinType, NameRef, QualifiedName, TemplateId, QualifiedType,
-// DecltypeExpr, FunctionType). Compound declarators with mixed
-// pointer/reference modifiers per declarator (`int *p, q`) are not
-// handled — the standard's per-declarator modifier semantics would
-// require deferring pointer-type folding, which is out of scope here.
+// The re-emitted type is the declaration's BASE type — the layers the
+// leading declarator contributed (`*`, `&`, `[N]`) are peeled back off
+// — so `q` in `int *p, q;` is a plain `int`, per the standard.
 class MultiDeclRule : public Rule {
 public:
     std::string_view name() const override { return "multi-decl"; }
@@ -31,7 +116,13 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
-        // Restrict to simple base types.
+        // Restrict to simple base types, plus the three compound kinds
+        // a LEADING declarator can already have produced before we run
+        // (`int *p, q` / `int a[2], b` / `int &r = x, y`). Those get
+        // peeled back to the declaration's base type below. Inside a
+        // ParenGroup the compound-sibling guard further down bails on
+        // exactly these kinds, so the widening is inert in param
+        // lists. #489.
         switch (t->kind) {
             case NodeKind::BuiltinType:
             case NodeKind::NameRef:
@@ -39,6 +130,9 @@ public:
             case NodeKind::TemplateId:
             case NodeKind::QualifiedType:
             case NodeKind::DecltypeExpr:
+            case NodeKind::PointerType:
+            case NodeKind::ReferenceType:
+            case NodeKind::ArrayType:
                 break;
             default:
                 return {};
@@ -93,11 +187,89 @@ public:
         }
 
         // Confirm the wider shape is a multi-declarator by requiring a
-        // NameRef immediately after the comma. Without this, a stray
-        // `,` (e.g. a comma expression in init position) could trip
-        // the rule.
+        // declarator immediately after the comma. Without this, a
+        // stray `,` (e.g. a comma expression in init position) could
+        // trip the rule. A bare NameRef is the plain case; the
+        // folded-expression silhouettes (`*p`, `b[3]`) are the #489
+        // case and get rebuilt into `Type NameRef` in this same
+        // firing, because nothing downstream would recognise them.
+        //
+        // Both extensions stay out of ParenGroup: a param list never
+        // contains a bare post-comma declarator (`f(int *p, q)` is not
+        // C++), and inside a call's argument group the silhouettes are
+        // ordinary expressions.
+        const bool decl_scope = p.kind != NodeKind::ParenGroup;
         const Node* next_name = peek(p, comma_idx, 1);
-        if (!next_name || next_name->kind != NodeKind::NameRef) return {};
+        if (!next_name) return {};
+
+        // The LAST declarator in the list can additionally have been
+        // swallowed whole by `expr-stmt` (355). It only fires on
+        // `Expr ;`, so this happens exactly when the trailing
+        // declarator is final — and only when some earlier declarator
+        // needed an extra pass to fold, letting expr-stmt run first:
+        // `int n, **pp, *np;` takes two `unary-prefix` firings to build
+        // `**pp`, and in that gap `*np ;` becomes `ExprStmt(UnaryOp)`.
+        // Unwrap it and re-emit the `;` expr-stmt consumed, so
+        // `var-decl` still sees a terminated declaration. #489.
+        bool next_was_expr_stmt = false;
+        if (decl_scope
+            && next_name->kind == NodeKind::ExprStmt
+            && next_name->children.size() == 1
+            && next_name->children[0]
+            && is_folded_declarator(next_name->children[0].get())) {
+            next_was_expr_stmt = true;
+            next_name = next_name->children[0].get();
+        }
+
+        const bool next_is_folded_declarator =
+            decl_scope
+            && (next_name->kind == NodeKind::UnaryOp
+                || next_name->kind == NodeKind::SubscriptExpr
+                || (next_was_expr_stmt
+                    && next_name->kind == NodeKind::NameRef))
+            && is_folded_declarator(next_name);
+        if (next_name->kind != NodeKind::NameRef
+            && !next_is_folded_declarator) return {};
+
+        // A post-comma ARRAY declarator can also arrive fully unfolded:
+        // `struct S { int a, b[2]; };` at class / namespace scope,
+        // where nothing turned `b[2]` into a SubscriptExpr.
+        // `array-type` cannot rescue the `Type Name [N]` residue we
+        // would otherwise leave behind — by the time we fire it has
+        // already scanned past this position — so collect the
+        // dimensions here and fold them in the same firing. #489.
+        std::vector<std::size_t> next_dims;
+        if (decl_scope && !next_was_expr_stmt
+            && next_name->kind == NodeKind::NameRef) {
+            for (long off = 2;; ++off) {
+                const std::size_t at = index_alive_offset(p, comma_idx, off);
+                if (at == static_cast<std::size_t>(-1)) break;
+                const Node& bg = *p.children[at];
+                if (bg.kind != NodeKind::BracketGroup) {
+                    // Same terminators `array-type` accepts after the
+                    // last dimension. Anything else means this is not
+                    // a declarator; fall back to the plain split.
+                    if (!next_dims.empty()
+                        && !(is_punct(&bg, PunctuatorId::Semicolon)
+                             || is_punct(&bg, PunctuatorId::Comma)
+                             || is_punct(&bg, PunctuatorId::Assign))) {
+                        next_dims.clear();
+                    }
+                    break;
+                }
+                // Dimension shape `array-type` accepts: empty
+                // (incomplete array) or a single expression. Anything
+                // else — an attribute, a lambda capture — is not a
+                // declarator.
+                if (bg.children.size() > 1
+                    || (bg.children.size() == 1
+                        && !is_expr_kind(bg.children[0]->kind))) {
+                    next_dims.clear();
+                    break;
+                }
+                next_dims.push_back(at);
+            }
+        }
 
         // Param-list disambiguation. Inside a ParenGroup the shape
         // `Type Name1, Name2 …` reads ambiguously as either:
@@ -163,9 +335,47 @@ public:
         if (init_idx != SIZE_MAX) {
             vd->children.push_back(std::move(p.children[init_idx]));
         }
-        // Clone the base type for the remaining declarators.
-        const Node& src_type = *vd->children[0];
-        NodePtr cloned = deep_copy(src_type);
+        // Clone the DECLARATION's base type for the remaining
+        // declarators — not the leading declarator's decorated one.
+        const Node* base_type = peel_declarator_layers(vd->children[0].get());
+        NodePtr cloned;
+        NodePtr rebuilt_name;
+        NodePtr rebuilt_semi;
+        std::size_t last_idx = comma_idx;
+        if (next_is_folded_declarator) {
+            const std::size_t decl_idx = index_alive_offset(p, comma_idx, 1);
+            NodePtr decl_node = std::move(p.children[decl_idx]);
+            if (next_was_expr_stmt) {
+                // Re-emit the `;` expr-stmt swallowed along with the
+                // declarator, so the rebuilt declaration terminates.
+                rebuilt_semi = fresh(NodeKind::TokenPunct, *decl_node,
+                                     *decl_node);
+                rebuilt_semi->punct_id = PunctuatorId::Semicolon;
+                decl_node = std::move(decl_node->children[0]);
+            }
+            rebuild_declarator(*base_type, std::move(decl_node),
+                               cloned, rebuilt_name);
+            last_idx = decl_idx;
+        } else if (!next_dims.empty()) {
+            // Wrap the base from the RIGHTMOST dimension inward — the
+            // same nesting `array-type` produces for `int m[3][4]`.
+            NodePtr arr = deep_copy(*base_type);
+            for (auto it = next_dims.rbegin(); it != next_dims.rend(); ++it) {
+                Node& bg = *p.children[*it];
+                auto wrap = fresh(NodeKind::ArrayType, *arr, bg);
+                wrap->children.push_back(std::move(arr));
+                if (!bg.children.empty()) {
+                    wrap->children.push_back(std::move(bg.children[0]));
+                }
+                arr = std::move(wrap);
+            }
+            cloned = std::move(arr);
+            rebuilt_name =
+                std::move(p.children[index_alive_offset(p, comma_idx, 1)]);
+            last_idx = next_dims.back();
+        } else {
+            cloned = deep_copy(*base_type);
+        }
 
         // Modifier propagation across declarators: in
         //   `constexpr int a = 1, b = 2;`
@@ -215,7 +425,7 @@ public:
         }
 
         RuleResult r;
-        r.consumed = comma_idx + 1 - i;
+        r.consumed = last_idx + 1 - i;
         r.replacement = std::move(vd);
         if (mod_clones.empty()) {
             r.trailing = std::move(cloned);
@@ -229,6 +439,10 @@ public:
             }
             r.trailing_extra.push_back(std::move(cloned));
         }
+        // A rebuilt declarator's name follows its type, so `var-decl`
+        // and this rule see the usual `Type Name …` stream again.
+        if (rebuilt_name) r.trailing_extra.push_back(std::move(rebuilt_name));
+        if (rebuilt_semi) r.trailing_extra.push_back(std::move(rebuilt_semi));
         return r;
     }
 };
