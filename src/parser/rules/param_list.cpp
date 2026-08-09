@@ -66,7 +66,23 @@ public:
             && first->kind != NodeKind::ParamDecl
             && !is_type_kind(first->kind)) return {};
 
-        struct ParamSlot { std::size_t type, name, init; bool is_pack; bool is_this; };
+        // `fuse` names a `BinaryOp(=, …)` sibling that `binary-op`
+        // formed before this rule ran and whose two operands supply
+        // this slot's [name +] init. It is recorded, NOT split, while
+        // the walk is still able to reject: an in-place split loses
+        // the `=` token, and if a LATER slot then makes the rule bail
+        // (its type spans several tokens and hasn't folded yet — e.g.
+        // `int a = 1, const char* b = 0` on the pass where `const
+        // char *` is still three siblings), the next parser pass sees
+        // a slot whose default lost its `=` marker and can never fold
+        // the list again. The split happens once, in the commit phase
+        // below, when the whole list is known to match.
+        struct ParamSlot {
+            std::size_t type, name, init;
+            bool is_pack; bool is_this;
+            std::size_t fuse; bool fuse_carries_type;
+        };
+        constexpr std::size_t kNoFuse = static_cast<std::size_t>(-3);
         constexpr std::size_t kNoName = static_cast<std::size_t>(-1);
         constexpr std::size_t kNoInit = static_cast<std::size_t>(-2);
         std::vector<ParamSlot> slots;
@@ -101,7 +117,8 @@ public:
             // post-loop ParamList build sees a slot whose `type`
             // index points at a ParamDecl and copies it through.
             if (t && t->kind == NodeKind::ParamDecl) {
-                ParamSlot slot{j, kNoName, kNoInit, false, is_this};
+                ParamSlot slot{j, kNoName, kNoInit, false, is_this,
+                               kNoFuse, false};
                 ++j;
                 slots.push_back(slot);
                 if (j >= p.children.size()) break;
@@ -113,11 +130,11 @@ public:
             // unnamed defaulted param like `memory_order =
             // memory_order_seq_cst` before param-list ran,
             // producing a `BinaryOp(=, NameRef-type, NameRef-init)`
-            // at the slot's first position. Unfuse in place,
-            // record the slot's type + init directly, and
-            // continue with the next comma — the `=` is gone
-            // so the loop's regular name/init path would
-            // otherwise mistake the init NameRef for the param
+            // at the slot's first position. Record the fused node
+            // as this slot's type + init (the commit phase splits
+            // it) and continue with the next comma — the loop's
+            // regular name/init path would otherwise mistake the
+            // init NameRef for the param
             // name. Only fire when the surrounding ParenGroup
             // is is_pack-marked (unambiguous function-declarator
             // context).
@@ -128,14 +145,9 @@ public:
                 && is_type_kind(t->children[0]->kind)
                 && is_expr_kind(t->children[1]->kind)
                 && p.is_pack) {
-                Node* binop = p.children[j].get();
-                NodePtr type_owned = std::move(binop->children[0]);
-                NodePtr init_owned = std::move(binop->children[1]);
-                p.children[j] = std::move(type_owned);
-                p.children.insert(p.children.begin() + j + 1,
-                                  std::move(init_owned));
-                ParamSlot slot{j, kNoName, j + 1, false, is_this};
-                j += 2;
+                ParamSlot slot{j, kNoName, kNoInit, false, is_this,
+                               j, /*fuse_carries_type=*/true};
+                j += 1;
                 slots.push_back(slot);
                 if (j >= p.children.size()) break;
                 if (!is_punct(peek(p, j), PunctuatorId::Comma)) break;
@@ -156,7 +168,8 @@ public:
                 const NodeKind inner_k = t->children[0]->kind;
                 if (!is_type_kind(inner_k)) break;
             }
-            ParamSlot slot{j, kNoName, kNoInit, false, is_this};
+            ParamSlot slot{j, kNoName, kNoInit, false, is_this,
+                           kNoFuse, false};
             j += 1;
             // `Concept auto Name` (abbreviated function template) —
             // detect when the type slot is a bare NameRef followed by
@@ -195,7 +208,8 @@ public:
             //      before `param-list` got to it. This happens for
             //      defaulted params like `Type name = Allocator()` —
             //      the `=` joined Name and the CallExpr before we ran.
-            //      Split it: NameRef → slot.name, Expr → slot.init.
+            //      Record it as the slot's `fuse`; the commit phase
+            //      splits it into NameRef → name, Expr → init.
             const Node* maybe_name = peek(p, j);
             if (maybe_name && maybe_name->kind == NodeKind::NameRef) {
                 slot.name = j;
@@ -207,17 +221,10 @@ public:
                         && maybe_name->children[0]
                         && maybe_name->children[0]->kind == NodeKind::NameRef
                         && maybe_name->children[1]) {
-                // Unfuse in place: replace children[j] with the bare
-                // NameRef, and insert the init Expr at children[j+1].
-                Node* binop = p.children[j].get();
-                NodePtr name_owned = std::move(binop->children[0]);
-                NodePtr init_owned = std::move(binop->children[1]);
-                p.children[j] = std::move(name_owned);
-                p.children.insert(p.children.begin() + j + 1,
-                                    std::move(init_owned));
-                slot.name = j;
-                slot.init = j + 1;
-                j += 2;
+                // Record the fused node; the commit phase splits it
+                // into the ParamDecl's name and init children.
+                slot.fuse = j;
+                j += 1;
             } else if (t->kind == NodeKind::NameRef && !slot.is_pack) {
                 // CB-240 — a bare NameRef immediately followed by `=`
                 // in a single-"param" ParenGroup that is NOT a
@@ -308,7 +315,13 @@ public:
                     && !p.is_pack) {
                     bool any_prior_named = false;
                     for (const ParamSlot& ps : slots) {
-                        if (ps.name != kNoName) { any_prior_named = true; break; }
+                        // A `fuse`d slot that isn't the CB-194
+                        // type-position shape carries its name inside
+                        // the fused `BinaryOp` — it counts as named.
+                        if (ps.name != kNoName
+                            || (ps.fuse != kNoFuse && !ps.fuse_carries_type)) {
+                            any_prior_named = true; break;
+                        }
                     }
                     if (!any_prior_named) break;
                 }
@@ -316,6 +329,7 @@ public:
                 // unnamed type becomes a slot with `name == kNoName`.
             }
             if (slot.init == kNoInit
+                && slot.fuse == kNoFuse
                 && j < p.children.size()
                 && is_punct(peek(p, j), PunctuatorId::Assign)) {
                 const Node* e = peek(p, j, 1);
@@ -342,6 +356,7 @@ public:
         // (`(int, int)`) and any named param keep the param-list
         // interpretation.
         if (slots.size() == 1 && slots[0].name == kNoName
+            && slots[0].fuse == kNoFuse
             && p.children[slots[0].type]->kind != NodeKind::ParamDecl
             && !p.is_pack
             && slots[0].init == kNoInit) {
@@ -422,15 +437,28 @@ public:
             std::size_t end_idx = s.type;
             if (s.name != kNoName) end_idx = s.name;
             if (s.init != kNoInit) end_idx = s.init;
+            if (s.fuse != kNoFuse) end_idx = s.fuse;
             const Node& end_n = *p.children[end_idx];
             auto pd = fresh(NodeKind::ParamDecl, start_n, end_n);
             pd->is_pack = s.is_pack;
             if (s.is_this) pd->keyword_id = KeywordId::This;
+            // Split the deferred `BinaryOp(=, …)` now that the list
+            // is committed: its left operand is this slot's type
+            // (CB-194 shape) or its name, its right operand the
+            // default argument.
+            NodePtr fused_lhs, fused_init;
+            if (s.fuse != kNoFuse) {
+                Node& binop = *p.children[s.fuse];
+                fused_lhs = std::move(binop.children[0]);
+                fused_init = std::move(binop.children[1]);
+            }
             // Unwrap a PackExpansion type wrapper for pack ParamDecls
             // so the named-pack and unnamed-pack forms produce the
             // same ParamDecl shape (type = pattern, no PackExpansion
             // wrapper). CB-104.
-            auto type_node = std::move(p.children[s.type]);
+            auto type_node = s.fuse_carries_type
+                ? std::move(fused_lhs)
+                : std::move(p.children[s.type]);
             if (s.is_pack
                 && type_node
                 && type_node->kind == NodeKind::PackExpansion
@@ -441,7 +469,9 @@ public:
             pd->children.push_back(std::move(type_node));
             if (s.name != kNoName) {
                 pd->children.push_back(std::move(p.children[s.name]));
-            } else if (s.init != kNoInit) {
+            } else if (fused_lhs) {
+                pd->children.push_back(std::move(fused_lhs));
+            } else if (s.init != kNoInit || fused_init) {
                 // CB-163 — unnamed param with default arg
                 // (`template<class T> bool f(T, int = 0)`):
                 // downstream readers expect (Type, Name, Init?)
@@ -460,6 +490,8 @@ public:
             }
             if (s.init != kNoInit) {
                 pd->children.push_back(std::move(p.children[s.init]));
+            } else if (fused_init) {
+                pd->children.push_back(std::move(fused_init));
             }
             list->children.push_back(std::move(pd));
         }

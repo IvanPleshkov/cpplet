@@ -1,0 +1,40 @@
+// A defaulted parameter followed by a parameter whose type spans
+// several tokens (`const char *`, `const int`, `int[2]`) used to drop
+// the WHOLE function declaration — every later call reported
+// "use of undeclared identifier".
+//
+// Why: `param-list` unfused a pre-formed `BinaryOp(=, Name, Init)`
+// (the shape `binary-op` leaves for `l = 1`) IN PLACE, discarding the
+// `=` token, and only then walked on to the next slot. On the parser
+// pass where the later parameter's type was still several unfolded
+// siblings (`const`, `char`, `*`), the rule bailed at that slot and
+// returned no fold — but the destructive unfuse had already happened.
+// Every later pass then saw a first slot whose default had lost its
+// `=` marker, so the list could never fold again and the enclosing
+// declaration stayed an unfolded ParenGroup.
+//
+// The unfuse is now recorded and deferred to the commit phase, so a
+// rejected firing leaves the ParenGroup untouched.
+
+int q(int l = 1, const char* f = 0) { return l; }
+int r(int l = 1, const int f = 2) { return l + f; }
+int s(int l = 1, int f[2] = 0) { return l; }
+int t(int a = 1, int b = 2, const char* c = 0) { return a + b; }
+
+// Unaffected shapes, pinned alongside: all-scalar defaults, a pointer
+// default in FIRST position, and a multi-token type with no default.
+int u(int a = 1, int b = 2, int c = 3) { return a + b + c; }
+int v(const char* a = 0, int b = 4) { return b; }
+int w(int a, const char* b) { return a; }
+
+int main() {
+    if (q() != 1) return 1;
+    if (q(5) != 5) return 2;
+    if (r() != 3) return 3;
+    if (s() != 1) return 4;
+    if (t() != 3) return 5;
+    if (u() != 6) return 6;
+    if (v() != 4) return 7;
+    if (w(9, 0) != 9) return 8;
+    return 0;
+}
