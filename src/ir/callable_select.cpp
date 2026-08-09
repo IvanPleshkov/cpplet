@@ -111,13 +111,54 @@ Function* pick_constructor_by_arity(Class* cls, std::size_t arg_count) {
     return match;
 }
 
+// #544 — is a one-step user-defined conversion from `at` to class
+// `cls` available? Mirrors the shapes `Lowerer::convert_arg_via_ctor`
+// is willing to actually emit (scalar / pointer / array-decay source,
+// a ctor with a runtime body, exact pointer type), so a candidate the
+// picker crowns here is always one the lowerer can then convert for.
+// The depth gate implements [over.best.ics]/4: the argument of a
+// user-defined conversion never gets a second one, and it also keeps
+// a mutually-convertible pair (`A(const B&)` / `B(const A&)`) from
+// recursing.
+namespace {
+thread_local int g_udc_probe_depth = 0;
+}
+
+static bool has_converting_ctor(Class* cls, const TypePtr& at) {
+    if (!cls || !at || g_udc_probe_depth > 0) return false;
+    TypePtr probe = at;
+    switch (probe->kind) {
+        case TypeKind::Int:
+        case TypeKind::Bool:
+        case TypeKind::Float:
+        case TypeKind::Pointer:
+            break;
+        default:
+            // Array decay is handled by the caller's own type slot
+            // (`ctor_pick_arg_type`); everything else stays rejected.
+            return false;
+    }
+    ++g_udc_probe_depth;
+    Function* c = pick_constructor_by_types(cls, {probe});
+    --g_udc_probe_depth;
+    if (!c || !ctor_has_runtime_body(c)) return false;
+    TypePtr cp = c->params.size() > 1 && c->params[1]
+                     ? c->params[1]->type : TypePtr{};
+    // Same exactness rule `convert_arg_via_ctor` enforces: a pointer
+    // argument only feeds a ctor taking that EXACT pointer type, so a
+    // catch-all `C(void*)` can't swallow every unrelated pointer.
+    if (probe->kind == TypeKind::Pointer && cp != probe) return false;
+    return true;
+}
+
 // Per-arg compatibility score against a ctor's user param at
 // index `param_idx` (skipping the synth `this`). Higher = better.
 // Returns -1 to reject (param's type is known and incompatible).
 // Scales documented at [P7].
 int ctor_param_score(const Function& ctor,
                      std::size_t param_idx,
-                     const TypePtr& arg_type) {
+                     const TypePtr& arg_type,
+                     bool allow_udc) {
     if (param_idx + 1 >= ctor.params.size()) return -1;
     const Variable& pv = *ctor.params[param_idx + 1];
     TypePtr pt = pv.type;
@@ -262,6 +303,13 @@ int ctor_param_score(const Function& ctor,
     }
     if (pt->kind == TypeKind::Struct
         && at->kind != TypeKind::Struct) {
+        // #544 — the class-typed parameter may still be reachable
+        // through the parameter class's converting ctor
+        // (`istringstream(const string&)` called with a `const
+        // char*`). Rank it below every direct match.
+        if (allow_udc && has_converting_ctor(pt->class_def, at)) {
+            return 0;
+        }
         return -1;
     }
     if (at->kind == TypeKind::Struct
@@ -332,13 +380,21 @@ int ctor_param_score(const Function& ctor,
 // `ctor_trailing_defaults` window) then scores each candidate
 // against the supplied arg types; picks the strict best.
 Function* pick_constructor_by_types(Class* cls,
-                            const std::vector<TypePtr>& arg_types) {
+                            const std::vector<TypePtr>& arg_types,
+                            bool allow_udc) {
     Function* best = nullptr;
     int best_score = -1;
     bool ambiguous = false;
     for (Function* m : cls->methods) {
         if (!m->is_constructor) continue;
         if (m->owning_class != cls) continue;
+        // #544 — the UDC rank (0) collides with CB-155's "exact
+        // match" sentinel below, which no direct scoring band ever
+        // produces (so that rule reads today as "never crown a
+        // template-ctor instance here"). Keep template instances out
+        // of the UDC retry entirely rather than let rank 0 become
+        // their loophole.
+        if (allow_udc && m->is_template_instance) continue;
         const std::size_t user_params = m->params.size() >= 1
                                           ? m->params.size() - 1
                                           : 0;
@@ -356,7 +412,7 @@ Function* pick_constructor_by_types(Class* cls,
         int sum = 0;
         bool reject = false;
         for (std::size_t i = 0; i < arg_types.size(); ++i) {
-            int s = ctor_param_score(*m, i, arg_types[i]);
+            int s = ctor_param_score(*m, i, arg_types[i], allow_udc);
             if (s < 0) { reject = true; break; }
             // CB-155 — when the candidate is a previously-
             // materialised template-ctor instance, require an

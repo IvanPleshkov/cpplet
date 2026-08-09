@@ -1,0 +1,68 @@
+// #544 — a prvalue `T(args)` is a constructor invocation exactly like
+// the var-decl form `T v(args)`, so it must fill the ctor's trailing
+// DEFAULT arguments too. It did not: `build_class_init_prvalue` built
+// the `Construct` node straight from the supplied args and skipped
+// `append_ctor_default_args`, so the ctor body read a parameter slot
+// that was never written. `std::string("x")` as a temporary died with
+// "use of uninitialised reference" on the defaulted
+// `const Allocator& = Allocator()` while `std::string s("x")` ran.
+
+int alloc_ctors = 0;
+
+struct Tag {
+    int id;
+    Tag() : id(41) { ++alloc_ctors; }
+    Tag(int v) : id(v) { ++alloc_ctors; }
+};
+
+struct Boxed {
+    int total;
+    // A defaulted CLASS parameter — the shape that trapped: the slot
+    // is a reference, so an unfilled one is read as an uninitialised
+    // reference rather than as a stale scalar.
+    Boxed(int v, const Tag& t = Tag()) : total(v + t.id) {}
+    int get() const { return total; }
+};
+
+struct Scaled {
+    int total;
+    // Defaulted SCALAR parameters — a missing slot here is silently
+    // zero, which is why this half went unnoticed for so long.
+    Scaled(int v, int mul = 3, int add = 7) : total(v * mul + add) {}
+    int get() const { return total; }
+};
+
+int take(const Boxed& b) { return b.get(); }
+
+int main() {
+    // 1) var-decl form — the path that always filled the defaults
+    Boxed named(1);
+    if (named.get() != 42) return 1;
+
+    // 2) prvalue form, discarded: the ctor still runs, and the
+    //    defaulted `Tag()` slot must exist for it to read.
+    alloc_ctors = 0;
+    Boxed(1);
+    if (alloc_ctors != 1) return 2;
+
+    // 3) prvalue form, consumed as a member call
+    if (Boxed(2).get() != 43) return 3;
+
+    // 4) prvalue form, consumed as a `const&` argument
+    if (take(Boxed(3)) != 44) return 4;
+
+    // 5) an explicitly supplied argument still wins over the default
+    Tag t(5);
+    if (Boxed(3, t).get() != 8) return 5;
+
+    // 6) several trailing scalar defaults, filled from the first
+    //    missing slot on
+    if (Scaled(4).get() != 19) return 6;
+    if (Scaled(4, 2).get() != 15) return 7;
+    if (Scaled(4, 2, 1).get() != 9) return 8;
+
+    // 7) braced prvalue spelling reaches the same builder
+    if (Boxed{4}.get() != 45) return 9;
+
+    return 0;
+}

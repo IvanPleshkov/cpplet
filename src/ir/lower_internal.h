@@ -754,6 +754,16 @@ private:
     Function* pick_constructor(Class* cls, std::size_t arg_count);
     Function* pick_constructor(Class* cls, const std::vector<TypePtr>& arg_types);
 
+    // #544 — last-resort retry of the type-scored pick that also
+    // accepts a class-typed parameter reachable through ONE
+    // user-defined conversion (`istringstream is("ab")` — the ctor
+    // takes `const string&`, the argument is a `const char*`). Only
+    // for callers that then run `maybe_convert_arg_via_ctor` over the
+    // arguments; run it AFTER the plain pick and the template-ctor
+    // fallback, so a direct or deduced match always wins.
+    Function* pick_constructor_via_conversion(
+        Class* cls, const std::vector<TypePtr>& arg_types);
+
     // Value-category-correct arg type for `pick_constructor`.
     // `callable_select::ctor_param_score` reads a top-level
     // `TypeKind::Reference` on

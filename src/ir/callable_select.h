@@ -137,8 +137,12 @@
 //          nullptr_t param vs non-nullptr arg (CB-130), self-class
 //          param vs non-struct arg (CB-180); template-instance
 //          candidates additionally require an exact score-0 match
-//          (CB-155); exact-arity +1 bonus; strict-best else
-//          nullptr (tie == ambiguous).
+//          (CB-155 — no direct band produces 0, so this reads as
+//          "never crown a template-ctor instance here"); the
+//          opt-in #544 user-defined-conversion rank IS 0, and is
+//          therefore below every direct accept and kept away from
+//          template instances explicitly; exact-arity +1 bonus;
+//          strict-best else nullptr (tie == ambiguous).
 //        - the method re-pick scorer (site 6): value-category
 //          +10/+5 with a hard reject of `T&&` param vs lvalue arg;
 //          InitList arg vs initializer_list param +100 (CB-111);
@@ -225,15 +229,23 @@ Function* pick_constructor_by_arity(Class* cls, std::size_t arg_count);
 // Site 3 — per-arg compatibility score against a ctor's user param
 // at `param_idx` (skipping the synth `this`). Higher = better;
 // -1 rejects. Scales documented at [P7].
+// `allow_udc` (#544) opens ONE level of user-defined conversion at a
+// class-typed parameter reached by a non-class argument: viable at
+// score 0, i.e. strictly below every direct match (the lowest direct
+// accept is the AST-peek "conservative" 1). Off by default — a caller
+// may only pass true when it also runs `maybe_convert_arg_via_ctor` on
+// the argument, or the callee would read the unconverted value.
 int ctor_param_score(const Function& ctor, std::size_t param_idx,
-                     const TypePtr& arg_type);
+                     const TypePtr& arg_type, bool allow_udc = false);
 
 // Site 3 — type-scored ctor pick: arity window via
 // ctor_trailing_defaults, per-arg ctor_param_score, CB-155
 // template-instance exact-match rule, exact-arity +1 bonus;
-// strict best or nullptr on tie.
+// strict best or nullptr on tie. See `ctor_param_score` for
+// `allow_udc`.
 Function* pick_constructor_by_types(Class* cls,
-                                    const std::vector<TypePtr>& arg_types);
+                                    const std::vector<TypePtr>& arg_types,
+                                    bool allow_udc = false);
 
 // Site 5 — [P6] RequireRuntimeBody predicate: not deleted, and
 // (already has a body) or (is a CtorDef whose body lowers later

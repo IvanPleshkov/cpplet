@@ -746,6 +746,20 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 ctor = try_instantiate_ctor_template(
                     cls_type->class_def, args, n);
             }
+            // #544 — last resort, mirroring
+            // `build_class_ctor_call_block`: a ctor
+            // whose class-typed parameter the argument
+            // only reaches through that class's own
+            // converting ctor. Runs after both picks
+            // above so a direct or deduced match always
+            // wins; the arg loop below performs the
+            // conversion.
+            bool needs_conversion = false;
+            if (!ctor) {
+                ctor = pick_constructor_via_conversion(
+                    cls_type->class_def, arg_types);
+                needs_conversion = ctor != nullptr;
+            }
             // Only route through the ctor-call path
             // when the picked ctor will have an
             // executable body — a user CtorDef
@@ -788,15 +802,30 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 for (std::size_t i = 0;
                       i < arg_irs.size(); ++i) {
                     TypePtr ref_type = nullptr;
+                    TypePtr param_type = nullptr;
                     const std::size_t pidx = i + 1;
                     if (pidx < ctor->params.size()) {
                         const Variable* pv =
                             ctor->params[pidx].get();
-                        if (pv && pv->type
-                            && pv->type->kind
+                        if (pv && pv->type) {
+                            param_type = pv->type;
+                            if (pv->type->kind
                                 == TypeKind::Reference) {
-                            ref_type = pv->type;
+                                ref_type = pv->type;
+                            }
                         }
+                    }
+                    // #544 — run the parameter class's
+                    // converting ctor into a temp when
+                    // that is how this candidate was
+                    // crowned.
+                    if (needs_conversion
+                        && maybe_convert_arg_via_ctor(
+                               arg_irs[i], param_type, n,
+                               /*bind_reference=*/true)) {
+                        cn->children.push_back(
+                            std::move(arg_irs[i]));
+                        continue;
                     }
                     if (ref_type) {
                         cn->children.push_back(
@@ -841,6 +870,17 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                             to_rvalue(std::move(arg)));
                     }
                 }
+                // #544 — a prvalue `T(args)` is a hand-built ctor
+                // invocation just like the VarDecl `T v(args)`
+                // path, so it needs the same trailing-default
+                // fill. `pick_constructor` happily matches a ctor
+                // with MORE params than args when the extras carry
+                // defaults; without this the ctor body read an
+                // unwritten slot — `std::string("x")` as a
+                // temporary trapped on `const Allocator& a =
+                // Allocator()` with "use of uninitialised
+                // reference" while `std::string s("x")` ran.
+                append_ctor_default_args(*cn, *ctor, arg_irs.size());
                 return cn;
             }
         }
@@ -1583,6 +1623,10 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                                 to_rvalue(std::move(arg_irs[i])));
                         }
                     }
+                    // #544 — same trailing-default fill as every
+                    // other hand-built ctor invocation.
+                    append_ctor_default_args(*cn, *picked,
+                                             arg_irs.size());
                     return cn;
                 }
             }

@@ -1,0 +1,86 @@
+// #544 — a constructor whose parameter is a CLASS the argument only
+// reaches through that class's own converting ctor was not viable at
+// all: `ctor_param_score` rejected every struct-param/non-struct-arg
+// pair outright, so `pick_constructor` returned null, the var-decl
+// fell through to the bare-init path and the local ended up holding
+// the raw argument value where a struct belongs. The first member
+// access then died with "FieldAccess parent is not a struct value" —
+// which is exactly what `std::istringstream is("ab")` did (its ctor
+// takes `const string&`; the argument is a `const char*`).
+
+int str_ctors = 0;
+
+struct Str {
+    int len;
+    Str() : len(0) {}
+    Str(const char* p) : len(7) { ++str_ctors; }
+};
+
+struct Holder {
+    // Deliberately NOT the leading field, so a raw pass-through
+    // cannot accidentally read the right number.
+    int tag;
+    int w;
+    Holder(const Str& s) : tag(3), w(s.len) {}
+    Holder(const Str& s, int extra) : tag(4), w(s.len + extra) {}
+    int mix() const { return tag * 100 + w; }
+};
+
+// A defaulted trailing parameter on top of the conversion.
+struct Defaulted {
+    int w;
+    Defaulted(const Str& s, int mode = 5) : w(s.len + mode) {}
+    int get() const { return w; }
+};
+
+// A by-value class parameter, not `const&`.
+struct ByValue {
+    int w;
+    ByValue(Str s) : w(s.len + 1) {}
+    int get() const { return w; }
+};
+
+// A direct ctor must still beat the converting one.
+struct Direct {
+    int w;
+    Direct(const Str& s) : w(1) {}
+    Direct(const char* p) : w(2) {}
+    int get() const { return w; }
+};
+
+int main() {
+    // 1) the shape that crashed
+    str_ctors = 0;
+    Holder h("ab");
+    if (h.mix() != 307) return 1;
+    if (str_ctors != 1) return 2;
+
+    // 2) the converted argument sits alongside ordinary ones
+    Holder h2("ab", 10);
+    if (h2.mix() != 417) return 3;
+
+    // 3) an already-`Str` argument is not re-converted
+    Str s;
+    s.len = 2;
+    str_ctors = 0;
+    Holder h3(s);
+    if (h3.mix() != 302) return 4;
+    if (str_ctors != 0) return 5;
+
+    // 4) the conversion composes with trailing defaults
+    if (Defaulted("ab").get() != 12) return 6;
+    if (Defaulted("ab", 1).get() != 8) return 7;
+
+    // 5) a by-value class parameter converts too
+    if (ByValue("ab").get() != 8) return 8;
+
+    // 6) a ctor that takes the argument type directly wins — the
+    //    conversion candidate is only ever a last resort
+    Direct d("ab");
+    if (d.get() != 2) return 9;
+
+    // 7) prvalue spelling of the same conversion
+    if (Holder("ab").mix() != 307) return 10;
+
+    return 0;
+}

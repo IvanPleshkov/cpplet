@@ -239,6 +239,12 @@ Function* Lowerer::pick_constructor(Class* cls,
     return callable_select::pick_constructor_by_types(cls, arg_types);
 }
 
+Function* Lowerer::pick_constructor_via_conversion(
+        Class* cls, const std::vector<TypePtr>& arg_types) {
+    return callable_select::pick_constructor_by_types(cls, arg_types,
+                                                      /*allow_udc=*/true);
+}
+
 // Emit `Block(VarDecl(default a), ExprStmt(Call(ctor, &a, args)))`
 // when `cls` has a user-declared ctor with matching arity. Returns
 // nullptr when no ctor is found — caller falls through to the
@@ -1228,6 +1234,20 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         ctor = try_instantiate_ctor_template(
             cls, args_holder, var_decl_ast);
     }
+    // #544 — last resort: a ctor whose class-typed parameter the
+    // argument only reaches through that class's own converting ctor
+    // (`istringstream is("ab")` — `const string&` param, `const
+    // char*` argument). Ranked below every direct or deduced match by
+    // running only after both picks above failed. The argument loop
+    // below runs the conversion for real; without the pair, the
+    // var-decl fell through to the bare-init path and the local held
+    // the raw pointer where a struct belongs ("FieldAccess parent is
+    // not a struct value" at the first member access).
+    bool ctor_needs_conversion = false;
+    if (!ctor) {
+        ctor = pick_constructor_via_conversion(cls, arg_types);
+        ctor_needs_conversion = ctor != nullptr;
+    }
     // No user-defined ctor matches AND the class has base
     // classes with user-defined default ctors — synthesize a
     // bare default-init VarDecl followed by per-base default-
@@ -1358,13 +1378,25 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     call->children.push_back(std::move(this_addr));
     for (std::size_t i = 0; i < arg_irs.size(); ++i) {
         TypePtr ref_type = nullptr;
+        TypePtr param_type = nullptr;
         const std::size_t pidx = i + 1;  // +1 for synth `this`
         if (pidx < ctor->params.size()) {
             const Variable* p = ctor->params[pidx].get();
-            if (p && p->type
-                && p->type->kind == TypeKind::Reference) {
-                ref_type = p->type;
+            if (p && p->type) {
+                param_type = p->type;
+                if (p->type->kind == TypeKind::Reference) {
+                    ref_type = p->type;
+                }
             }
+        }
+        // #544 — run the parameter class's converting ctor into a
+        // temp when that is how this candidate was crowned.
+        if (ctor_needs_conversion
+            && maybe_convert_arg_via_ctor(arg_irs[i], param_type,
+                                          var_decl_ast,
+                                          /*bind_reference=*/true)) {
+            call->children.push_back(std::move(arg_irs[i]));
+            continue;
         }
         if (ref_type) {
             call->children.push_back(

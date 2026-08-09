@@ -1,0 +1,64 @@
+// #544 — a `std::string("x")` PRVALUE trapped with "use of
+// uninitialised reference" while `std::string s("x")` ran fine: the
+// prvalue construction path skipped the ctor's trailing default
+// arguments, so `basic_string(const CharT*, const Allocator& =
+// Allocator())` executed with its allocator slot never written.
+// Every shape below funnels through that one path — including the
+// `unordered_map` mapped-value leg the issue reported separately,
+// which reduces to a `pair`/node member built from a temporary.
+
+#include <string>
+#include <utility>
+#include <unordered_map>
+
+int by_const_ref(const std::string& s) { return (int)s.size(); }
+int by_value(std::string s) { return (int)s.size(); }
+
+int main() {
+    // 1) the bare discarded temporary — the minimal repro
+    std::string("ab");
+
+    // 2) a temporary consumed by a member call
+    if (std::string("abc").size() != 3) return 1;
+
+    // 3) copy/move-initialising a named string from a temporary
+    std::string a = std::string("abcd");
+    if (a.size() != 4) return 2;
+    if (a != "abcd") return 3;
+
+    std::string b(std::string("abcde"));
+    if (b.size() != 5) return 4;
+
+    // 4) a temporary as a call argument, both binding modes
+    if (by_const_ref(std::string("abcdef")) != 6) return 5;
+    if (by_value(std::string("abcdefg")) != 7) return 6;
+
+    // 5) a temporary as a constructor argument — the shape the
+    //    `unordered_map` leg of the issue reduces to
+    std::pair<int, std::string> p(1, std::string("hi"));
+    if (p.first != 1) return 7;
+    if (p.second.size() != 2) return 8;
+    if (p.second != "hi") return 9;
+
+    // 6) a class-typed mapped value in a map node
+    std::unordered_map<int, std::string> m;
+    std::string one("one");
+    m[1] = one;
+    if (m.size() != 1) return 10;
+    std::string& r1 = m[1];
+    if (r1.size() != 3) return 11;
+    if (r1[0] != 'o') return 12;
+
+    // 7) …built straight from a temporary through `emplace`
+    m.emplace(2, std::string("three"));
+    if (m.size() != 2) return 13;
+    std::string& r2 = m[2];
+    if (r2.size() != 5) return 14;
+    if (r2[0] != 't') return 15;
+    if (r2[4] != 'e') return 16;
+
+    // 8) the default-ctor temporary, which always worked, still does
+    if (std::string().size() != 0) return 17;
+
+    return 0;
+}
