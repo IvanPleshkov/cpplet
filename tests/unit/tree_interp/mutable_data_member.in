@@ -1,0 +1,35 @@
+// #499 — a `mutable` data member is wrapped in a DeclModifierList, so
+// the IR class-layout walk skipped it and every use lowered to
+// `Placeholder "member is not a data field"`. Exit code = which assert
+// failed; 0 = all good.
+struct C {
+    mutable int cache = 3;
+    int plain;
+    static int shared;
+    int get() const { cache = cache + 1; return cache; }
+};
+int C::shared = 9;
+
+template <typename T>
+struct W {
+    mutable T seen;
+    T bump() const { seen = seen + 1; return seen; }
+};
+
+int main() {
+    C c;
+    c.plain = 1;
+    if (c.cache != 3) return 1;      // 1: default member init on a mutable field
+    if (c.get() != 4) return 2;      // 2: write through a const member function
+    if (c.cache != 4) return 3;      // 3: the write is visible outside
+    if (c.plain != 1) return 4;      // 4: the neighbouring plain field still works
+    if (C::shared != 9) return 5;    // 5: `static` is still storage, not layout
+    W<int> w;
+    w.seen = 10;
+    if (w.bump() != 11) return 6;    // 6: mutable member of a class template
+    if (w.seen != 11) return 7;
+    const C& rc = c;
+    rc.cache = 100;                  // 8: write through a const reference
+    if (c.cache != 100) return 8;
+    return 0;
+}

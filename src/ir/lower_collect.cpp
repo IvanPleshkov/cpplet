@@ -229,12 +229,33 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
             }
             for (const auto& c : body->children) {
                 if (!c) continue;
-                if (is_data_member_decl(*c)) {
-                    if (c->children.size() < 2) continue;
+                // A non-static data member may still carry a
+                // declaration modifier — `mutable int cache;` — and
+                // the parser then wraps the VarDecl in a
+                // `DeclModifierList`. Without peeling the wrapper the
+                // member never enters the layout, so every use of it
+                // lowers to `Placeholder "member is not a data
+                // field"`. `static` members are storage rather than
+                // layout (collect_static_data_members owns them) and
+                // a hidden friend is not a member at all, so both
+                // stay excluded. #499.
+                const Node* m = c.get();
+                bool modifiers_ok = true;
+                while (m && m->kind == NodeKind::DeclModifierList) {
+                    DeclMods mods = collect_mods(*m);
+                    if (mods.is_static || mods.is_friend) {
+                        modifiers_ok = false;
+                        break;
+                    }
+                    m = wrapped_decl(*m);
+                }
+                if (!modifiers_ok || !m) continue;
+                if (is_data_member_decl(*m)) {
+                    if (m->children.size() < 2) continue;
                     Field f;
-                    f.name = c->children[1]->text;
-                    f.type = lower_type(*c->children[0]);
-                    f.start_loc = c->start_loc;
+                    f.name = m->children[1]->text;
+                    f.type = lower_type(*m->children[0]);
+                    f.start_loc = m->start_loc;
                     cls->nv_fields.push_back(std::move(f));
                     cls->nv_field_origin.push_back(cls.get());
                     // Capture the optional default-member
@@ -242,8 +263,8 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                     // children[2] when present. Lowered later in
                     // `lower_member_initializers`.
                     const Node* init_ast = nullptr;
-                    if (c->children.size() >= 3 && c->children[2]) {
-                        init_ast = c->children[2].get();
+                    if (m->children.size() >= 3 && m->children[2]) {
+                        init_ast = m->children[2].get();
                     }
                     cls->nv_field_init_ast.push_back(init_ast);
                 }
