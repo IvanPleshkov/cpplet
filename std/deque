@@ -126,6 +126,12 @@ class deque {
         if (_map == nullptr) {
             _map_cap = 4;
             _map = new ChunkPtr[4];
+            // `ChunkPtr` is a raw-pointer wrapper with no default
+            // member initializer, so `new ChunkPtr[4]` leaves all four
+            // chunk pointers indeterminate. Null them the way
+            // `_grow_map` does — every "is this chunk populated yet?"
+            // test below reads these slots.
+            for (size_t i = 0; i < _map_cap; ++i) _map[i].p = nullptr;
             _front_node = 2;
             _front_off = CHUNK / 2;
         }
@@ -326,10 +332,15 @@ public:
         if (_front_off == 0) {
             if (_front_node == 0) _grow_map(true);
             --_front_node;
-            if (!_map[_front_node].p) _map[_front_node].p = new T[CHUNK];
             _front_off = CHUNK;
         }
         --_front_off;
+        // The target chunk can still be unpopulated even when we did
+        // not step to a new node: a fresh map starts centred at
+        // `_front_node == 2` with `_front_off == CHUNK / 2`, so the
+        // very first push_front lands inside a chunk that nobody has
+        // allocated yet.
+        if (!_map[_front_node].p) _map[_front_node].p = new T[CHUNK];
         T* chunk = _map[_front_node].p;
         chunk[_front_off] = v;
         ++_size;
@@ -339,10 +350,10 @@ public:
         if (_front_off == 0) {
             if (_front_node == 0) _grow_map(true);
             --_front_node;
-            if (!_map[_front_node].p) _map[_front_node].p = new T[CHUNK];
             _front_off = CHUNK;
         }
         --_front_off;
+        if (!_map[_front_node].p) _map[_front_node].p = new T[CHUNK];
         T* chunk = _map[_front_node].p;
         chunk[_front_off] = static_cast<T&&>(v);
         ++_size;
