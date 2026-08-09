@@ -42,6 +42,44 @@ bool is_builtin_cast_head(const Node* pg) {
     return any;
 }
 
+// True when `n` was declared as a VARIABLE by an earlier sibling of
+// this statement Block. `Name * Name` is the classic parse ambiguity
+// the standard resolves by LOOKUP — a declaration iff the head names a
+// type — and the parser has no scope info. It does, however, have the
+// one piece of evidence that matters most in practice: a variable
+// declared earlier IN THE SAME BLOCK is a sibling we can see.
+//
+// Two shapes, because the earlier statement may or may not have folded
+// yet when we run (rules fire priority-first inside one pass, and
+// pointer-type sits at 87, well ahead of var-decl):
+//   - folded:   `VarDecl(Type, NameRef(n), …)`
+//   - unfolded: a live `NameRef(n)` whose previous live sibling is a
+//               type-shaped node, i.e. `n` sits in a declarator slot.
+// A name used in TYPE position (`T a;`) never matches either shape, so
+// a genuine `T * p, q;` declaration is untouched. #533.
+bool declared_as_variable_earlier(const Node& p, std::size_t i,
+                                  std::string_view n) {
+    if (n.empty()) return false;
+    const Node* prev_live = nullptr;
+    for (std::size_t j = 0; j < i; ++j) {
+        const Node* c = p.children[j].get();
+        if (!c) continue;
+        if (c->kind == NodeKind::VarDecl
+            && c->children.size() >= 2
+            && c->children[1]
+            && c->children[1]->kind == NodeKind::NameRef
+            && c->children[1]->text == n) {
+            return true;
+        }
+        if (c->kind == NodeKind::NameRef && c->text == n
+            && prev_live && is_type_kind(prev_live->kind)) {
+            return true;
+        }
+        prev_live = c;
+    }
+    return false;
+}
+
 // `[Type, *, Name, term]` → consume `[Type, *]` into a `PointerType`,
 // leaving the Name (and trailing terminator) for `var-decl` /
 // `param-list` to pick up. Two context checks keep this from firing
@@ -250,6 +288,17 @@ public:
                           || is_punct(prev, PunctuatorId::Arrow))) {
                 return {};
             }
+        }
+        // #533 — `x * y;` / `x * y, q;` at statement scope, where `x`
+        // is a variable declared earlier in this same Block. Firing
+        // here turns a comma expression into a declaration, and
+        // multi-decl then mints a second declarator (`x q;`) that
+        // SHADOWS an outer `q` — silently wrong code, not just a
+        // failed parse. The sibling evidence is one-sided: it never
+        // fires for a name that only ever appeared in type position.
+        if (t->kind == NodeKind::NameRef && p.kind == NodeKind::Block
+            && declared_as_variable_earlier(p, i, t->text)) {
+            return {};
         }
 
         const Node* term = peek(p, i, 3);

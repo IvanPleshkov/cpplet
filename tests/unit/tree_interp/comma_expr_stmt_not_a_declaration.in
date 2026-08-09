@@ -1,0 +1,29 @@
+// #533 — `x * y, q;` is a comma-expression STATEMENT, not a
+// declaration. `pointer-type` used to claim `x *` as a declarator and
+// `multi-decl` then minted a second declarator `x q;` that SHADOWED
+// the outer `q` — silently wrong code. A variable declared earlier in
+// the same block is the evidence that the head name is not a type.
+struct S { int v; };
+
+int q = 5;
+
+int main() {
+    int x = 2;
+    int y = 3;
+    x * y, q;          // 1 - discarded comma expression; declares nothing
+    if (q != 5) return 1;
+
+    int a = 1, b = 0;
+    a * y;             // 2 - plain multiplication statement
+    if (b != 0) return 2;
+    if (a != 1) return 3;
+
+    // 3 - a genuine multi-declarator on a real type still splits, and
+    // the trailing declarator gets the DECLARATION's base type (#489).
+    S *p, r;
+    r.v = 7;
+    p = &r;
+    if (p->v != 7) return 4;
+
+    return 0;
+}
