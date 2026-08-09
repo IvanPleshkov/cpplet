@@ -118,7 +118,7 @@ public:
         //     specialization, which rewrites two existing parser
         //     goldens (declarator_ptr_ref_combos,
         //     structured_bindings_variants). Left for a change that
-        //     can re-bless them.
+        //     can re-bless them — tracked as #520.
         // The prefix path above defers whenever a type sits to the left
         // of a `const`, so for `const` the two branches partition the
         // `[Type, const]` shape and neither can starve the other.

@@ -148,16 +148,43 @@ public:
         // type-requirement `typename T::nested;` has no enclosing
         // `<`, so `outer_lt` stays -1 there and the requirement
         // survives intact.
+        //
+        // An enclosing unmatched `<` is NOT by itself a reason to stand
+        // down (#520): `Box<Outer<typename T::type>> x;` nests one
+        // arg-list inside another, and the inner walk reaches `Box`'s
+        // `<` before any statement boundary. Hop over one such `<` and
+        // keep classifying from ITS context — a partial-spec head still
+        // stands the rule down, because the walk then reaches the
+        // `class`/`struct`/`union`/`template` keyword that guards it.
+        // Bounded to a single hop: deeper nesting keeps the old
+        // stand-down (fails toward pre-#209 behaviour, never a misfire).
         const bool in_block_targs = outer_lt >= 0
             && p.kind == NodeKind::Block && [&] {
             int outer_depth = 0;
+            int lt_hops = 0;
             for (long k = outer_lt - 1; k >= 0; --k) {
                 const Node* prev = peek(p, static_cast<std::size_t>(k));
                 if (!prev) continue;
                 if (is_punct(prev, PunctuatorId::Greater)) ++outer_depth;
                 else if (is_punct(prev, PunctuatorId::RightShift)) outer_depth += 2;
                 else if (is_punct(prev, PunctuatorId::Less)) {
-                    if (outer_depth == 0) return false;
+                    if (outer_depth == 0) {
+                        if (lt_hops++ > 0) return false;
+                        // Only a template-id opener is hoppable; a bare
+                        // relational `<` means this is not an arg list.
+                        long j = k - 1;
+                        while (j >= 0
+                                && !peek(p, static_cast<std::size_t>(j))) --j;
+                        const Node* head = j < 0
+                            ? nullptr
+                            : peek(p, static_cast<std::size_t>(j));
+                        if (!head
+                            || (head->kind != NodeKind::NameRef
+                                && head->kind != NodeKind::QualifiedName)) {
+                            return false;
+                        }
+                        continue;
+                    }
                     --outer_depth;
                 } else if (outer_depth == 0) {
                     // Class-declaration head — the `<` we found opens a
