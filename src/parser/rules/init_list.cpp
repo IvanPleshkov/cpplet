@@ -76,6 +76,22 @@ public:
             if (is_punct(prev, PunctuatorId::Assign)) ok = true;
             else if (is_punct(prev, PunctuatorId::Comma)) ok = true;
             else if (is_kw(prev, KeywordId::Return)) ok = true;
+            // Range-for header: `for (T v : {1, 2, 3})`. The header
+            // ParenGroup holds `[Type, NameRef, :, Block]`; the Block
+            // is the range initialiser, which per [stmt.ranged]/1 is
+            // a braced-init-list deduced as `initializer_list<T>`.
+            // Only this exact shape qualifies — a ternary's `:` never
+            // has a `Type NameRef` pair to its left (#538).
+            else if (is_punct(prev, PunctuatorId::Colon)
+                     && p.kind == NodeKind::ParenGroup
+                     && i >= 3) {
+                const Node* prev2 = peek(p, i, -2);
+                const Node* prev3 = peek(p, i, -3);
+                if (prev2 && prev2->kind == NodeKind::NameRef
+                    && prev3 && is_type_kind(prev3->kind)) {
+                    ok = true;
+                }
+            }
             // Brace-init for a var-decl: `Type Name {init}` shape.
             // Fire when the preceding NameRef sits at the tail of a
             // `Type Name` declarator (its left neighbour is a type-

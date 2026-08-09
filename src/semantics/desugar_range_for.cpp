@@ -126,7 +126,20 @@ NodePtr desugar(SymbolTable& st, Node& rf) {
     auto out = make_block(rf);
 
     // auto& __range_K = <range_expr>;
-    out->children.push_back(make_var_decl(make_auto_ref_type(rf),
+    //
+    // Exception: a braced-init-list range (`for (int v : {1, 2, 3})`)
+    // has no object to bind a reference to — per [stmt.ranged]/1 the
+    // range is a prvalue `std::initializer_list<T>` materialised from
+    // the braces. `auto&` against an InitList initialiser deduces
+    // nothing and lowers to a Placeholder, so declare `__range_K` by
+    // value there; copying an initializer_list copies the view, which
+    // is exactly the semantics the standard's `auto&&` binding gives
+    // (#538).
+    const bool braced_range =
+        range_expr && range_expr->kind == NodeKind::InitList;
+    out->children.push_back(make_var_decl(braced_range
+                                              ? make_auto_type(rf)
+                                              : make_auto_ref_type(rf),
                                             range_name,
                                             std::move(range_expr), rf));
 

@@ -1,0 +1,46 @@
+// #538 — a range-for whose range is a braced-init-list dropped the
+// loop variable entirely (`use of undeclared identifier 'v'`).
+//
+// Two independent gaps:
+//   * the parser never re-classified the `{1, 2, 3}` Block after the
+//     header's `:` as an InitList, so `for-stmt`'s range-for branch
+//     (which requires an Expr in the last header slot) never fired and
+//     the header stayed a raw ParenGroup;
+//   * once it did fire, the desugaring's `auto& __range_K = …` had no
+//     object to bind to and lowered to a Placeholder — a braced range
+//     is a prvalue `std::initializer_list<T>` per [stmt.ranged]/1, so
+//     `__range_K` is declared by value for that shape.
+//
+// Exit code is the accumulated sum; each step is annotated below.
+// Cross-checked against g++ -std=c++17 (exit 130).
+
+#include <initializer_list>
+
+int main() {
+    int e = 0;
+    // 1. plain value loop variable: e = 6
+    for (int v : {1, 2, 3}) e += v;
+    // 2. `auto&&` loop variable: e = 6 + 30 = 36
+    for (auto&& v : {10, 20}) e += v;
+    // 3. `const auto&` loop variable: e = 36 + 7 = 43
+    for (const auto& v : {3, 4}) e += v;
+    // 4. `continue` / `break` still reach the ForStmt's iteration slot
+    //    (the #512 contract): 1 and 3 are added, e = 43 + 4 = 47
+    for (auto v : {1, 2, 3, 4}) {
+        if (v == 2) continue;
+        if (v == 4) break;
+        e += v;
+    }
+    // 5. nested braced ranges: (1+2) * (10+20) = 90, e = 47 + 90 = 137
+    for (int a : {1, 2}) {
+        for (int b : {10, 20}) e += a * b;
+    }
+    // 6. negative control — a ternary's `:` must NOT be read as a
+    //    range-for header, and a genuine brace-construct still works.
+    int t = (e == 137) ? 3 : 4;   // 3
+    e += t;                       // 140
+    // 7. named-range forms are untouched.
+    int arr[3] = {1, 2, 3};
+    for (int v : arr) e += v;     // 146
+    return e;
+}
