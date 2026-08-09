@@ -1,0 +1,29 @@
+// #504 — a value-initialising functional cast as a non-type template
+// argument. `int()` / `T()` / `T{}` parse as a CallExpr over a type-shape
+// callee with an empty ArgList / InitList, a shape the canonical NTTP
+// folder did not know, so the instance keyed 'Q<<expr>>'; lower_type then
+// failed to match the class instantiate.cpp had registered and the
+// variable lowered with no type at all ("expression kind not yet
+// supported: Placeholder" at run time). Covers the direct default, the
+// dependent `T()` and `T{}` defaults, and the explicit args that must
+// still key separately.
+template <int N = int()>
+struct Q { int k = N; };
+
+template <class T, T V = T()>
+struct R { T v = V; };
+
+template <class T, T V = T{}>
+struct S { T v = V; };
+
+int main() {
+    Q<> a;          if (a.k != 0) return 1;   // 1: default int() must be 0
+    Q<5> b;         if (b.k != 5) return 2;   // 2: explicit arg still works
+    Q<> c;          if (c.k != 0) return 3;   // 3: distinct keys, not collapsed
+    R<int> d;       if (d.v != 0) return 4;   // 4: dependent T() default
+    R<int, 7> e;    if (e.v != 7) return 5;   // 5: explicit overrides default
+    R<char> f;      if (f.v != 0) return 6;   // 6: another T keys separately
+    S<int> g;       if (g.v != 0) return 7;   // 7: brace value-init default
+    S<long, 9> h;   if (h.v != 9) return 8;   // 8: explicit with T{} default
+    return 0;
+}

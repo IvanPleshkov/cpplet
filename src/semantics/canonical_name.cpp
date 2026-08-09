@@ -187,6 +187,33 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
             out = sz;
             return true;
         }
+        case NodeKind::CallExpr: {
+            // A value-initialising functional cast as an NTTP argument:
+            // `int()` written directly, or the post-substitution form of
+            // a defaulted parameter (`template <class T, T V = T()>` →
+            // `int()`, `T{}` → `int{}`). Both parse as a CallExpr over a
+            // type-shape callee with an empty ArgList / InitList, so
+            // without this the canonical key degrades to `<expr>` — the
+            // instance instantiate.cpp registers under that placeholder
+            // is never found again by lower_type.cpp and the variable
+            // lowers with no type at all. Value-initialising any builtin
+            // yields 0, which is what the interpreter computes for the
+            // same expression.
+            if (n.children.size() != 2 || !n.children[0] || !n.children[1]) {
+                return false;
+            }
+            const Node& callee = *n.children[0];
+            const Node& args = *n.children[1];
+            if (callee.kind != NodeKind::BuiltinType) return false;
+            if (args.kind != NodeKind::ArgList
+                && args.kind != NodeKind::InitList) return false;
+            if (!args.children.empty()) return false;
+            // Rejects `void()` (and anything else with no width), which
+            // is not a value an NTTP can hold.
+            if (semantics::sizeof_of_type_ast(callee) < 0) return false;
+            out = 0;
+            return true;
+        }
         case NodeKind::UnaryOp: {
             if (n.children.size() != 1 || !n.children[0]) return false;
             std::int64_t v;
@@ -414,7 +441,8 @@ bool spell_impl(const Node& n, std::string& out,
         case NodeKind::BinaryOp:
         case NodeKind::ParenExpr:
         case NodeKind::SizeofType:
-        case NodeKind::SizeofExpr: {
+        case NodeKind::SizeofExpr:
+        case NodeKind::CallExpr: {
             // A constant arithmetic NTTP arg (post-substitution `I - 1`
             // → `4 - 1`). Fold to its value so recursive instances get
             // distinct canonical keys (`Sum<3>`, `Sum<2>`, …) instead of
