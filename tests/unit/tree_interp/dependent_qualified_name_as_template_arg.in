@@ -1,0 +1,40 @@
+// A dependent qualified name used as a TEMPLATE ARGUMENT —
+// `Box<typename Trait<A>::type>` inside a template — must reduce to the
+// aliased type once `A` is substituted. Before the fix, `substitute`
+// rewrote only `A -> int`, so the nested instance was keyed
+// `Box<Trait<int>::type>` (a spelling no non-dependent site ever
+// produces) and its member type never lowered: `--execute` died with
+// "lvalue kind not yet supported: Placeholder".
+template <class T> struct Trait { using type = T; };
+template <class T> struct Trait<T*> { using type = char; };
+template <class T> struct Box { T v; };
+
+// 1 — local variable in a function template.
+template <class A>
+int local_var() {
+  Box<typename Trait<A>::type> b;
+  b.v = 7;
+  return b.v;
+}
+
+// 2 — the partial specialization must be selected, not the primary:
+// `Trait<int*>::type` is `char`, so `Box<char>` is what must land.
+template <class A>
+int via_spec() {
+  Box<typename Trait<A>::type> b;
+  b.v = 'z';
+  return b.v;
+}
+
+// 3 — the same spelling in parameter position.
+template <class A>
+int take(Box<typename Trait<A>::type> b) { return b.v; }
+
+int main() {
+  if (local_var<int>() != 7) return 1;
+  if (via_spec<int*>() != 'z') return 2;
+  Box<int> bi;
+  bi.v = 5;
+  if (take<int>(bi) != 5) return 3;
+  return 0;
+}

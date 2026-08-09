@@ -434,6 +434,44 @@ void reduce_typename_member_aliases(Node& n, SymbolTable& st) {
     }
 }
 
+// The same reduction, restricted to nodes in TEMPLATE-ARGUMENT
+// position. Run over a freshly substituted instance body: a body
+// spelling `Box<typename Trait<A>::type>` only gets `A → int`
+// rewritten by `substitute`, leaving `Box<typename Trait<int>::type>`.
+// That args-spelling keys the nested instance
+// `Box<Trait<int>::type>` — a spelling no other site ever produces
+// (the non-dependent form folds to `Box<int>` in
+// `fold_variable_templates`), so the member's type never lowers and
+// every use of it is a Placeholder.
+//
+// Deliberately NOT the whole-subtree `reduce_typename_member_aliases`:
+// a qualified alias in ordinary type position (`typename
+// vector<int>::iterator it;`) lowers fine as-is, and reducing it
+// would rewrite instance bodies across std for no gain. Only the
+// registry-key-bearing positions need the canonical spelling.
+//
+// Guarded by `args_are_concrete`: with a still-dependent argument the
+// `select_specialization` call inside the reduction cannot pick the
+// right specialisation, and the outer template's own instantiation
+// will revisit this node with the substitution applied.
+void reduce_typename_member_aliases_in_template_args(Node& n,
+                                                     SymbolTable& st) {
+    for (auto& c : n.children) {
+        if (!c) continue;
+        reduce_typename_member_aliases_in_template_args(*c, st);
+    }
+    if (n.kind != NodeKind::TemplateArgList) return;
+    for (auto& a : n.children) {
+        if (!a || a->kind != NodeKind::QualifiedName) continue;
+        if (!args_are_concrete(*a)) continue;
+        if (NodePtr rep = try_reduce_qname_member(*a, st)) {
+            rep->start_loc = a->start_loc;
+            rep->end_loc = a->end_loc;
+            a = std::move(rep);
+        }
+    }
+}
+
 NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (qname.children.size() < 2) return nullptr;
@@ -2894,6 +2932,13 @@ Instance* materialize_one(const Node& template_decl,
     SubstitutionResult sub_result =
         substitute(*local_body, effective_mapping, combined_pack,
                     injected);
+    // Canonicalise the substituted body's template arguments: a
+    // `typename Trait<A>::type` argument is now
+    // `typename Trait<int>::type`, which must reduce to `int` before
+    // the next `instantiate_all` round keys a nested instance off it.
+    if (sub_result.tree) {
+        reduce_typename_member_aliases_in_template_args(*sub_result.tree, st);
+    }
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),
                                    depth, &template_decl);
