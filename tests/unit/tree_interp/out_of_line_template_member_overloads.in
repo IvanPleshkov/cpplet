@@ -1,0 +1,55 @@
+// #534 — out-of-line class-template member definitions used to be
+// matched to their in-class declaration by name + ARITY only, so a
+// same-arity overload set left every definition unplaced and the calls
+// died with "function has no body". Parameter types are now compared by
+// their spelling in the dependent context.
+template <class T> struct Box {
+    int f(int);
+    int f(double);
+    int g(T);
+    int g(int*);
+    int h(const T&);
+    int h(T*);
+    int k(unsigned int);
+    int k(int);
+};
+
+// Definitions deliberately out of declaration order, and respelling the
+// template parameter (`U` against the primary's `T`) — the comparison
+// runs the same rename the splice applies afterwards.
+template <class U> int Box<U>::f(double x) { return 20; }
+template <class U> int Box<U>::f(int x) { return 10; }
+template <class U> int Box<U>::g(U x) { return 30; }
+template <class U> int Box<U>::g(int* p) { return 40; }
+template <class U> int Box<U>::h(const U& r) { return 50; }
+template <class U> int Box<U>::h(U* p) { return 60; }
+template <class U> int Box<U>::k(int x) { return 70; }
+template <class U> int Box<U>::k(unsigned int x) { return 80; }
+
+// Name + arity still decides on its own when it picks out exactly one
+// declaration: here the in-class spelling (`V`) and the definition's
+// (`int`) differ, and no spelled comparison could match them.
+template <class T> struct Alias {
+    using V = int;
+    int m(V a);
+};
+template <class T> int Alias<T>::m(int a) { return a + 1; }
+
+int main() {
+    Box<long> b;
+    if (b.f(1) != 10) return 1;         // 1: f(int) body
+    if (b.f(2.5) != 20) return 2;       // 2: f(double) body
+    long lv = 3;
+    if (b.g(lv) != 30) return 3;        // 3: dependent param g(T)
+    int iv = 4;
+    if (b.g(&iv) != 40) return 4;       // 4: pointer param g(int*)
+    if (b.h(lv) != 50) return 5;        // 5: h(const T&)
+    if (b.h(&lv) != 60) return 6;       // 6: h(T*)
+    if (b.k(iv) != 70) return 7;        // 7: k(int)
+    unsigned int uv = 5;
+    if (b.k(uv) != 80) return 8;        // 8: k(unsigned int)
+
+    Alias<int> a;
+    if (a.m(41) != 42) return 9;        // 9: arity-unique fallback
+    return 0;
+}

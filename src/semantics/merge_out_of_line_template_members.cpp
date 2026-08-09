@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 
 #include <cstddef>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -164,16 +165,83 @@ void rename_template_params(
     }
 }
 
+// A structural spelling of a type subtree: `<payload>(children…)`. This
+// runs in the dependent context, long before types resolve, so it can
+// only compare what the source wrote — same spelling, same parameter.
+// `from`/`to` rewrite the definition's template-parameter names into the
+// primary template's spelling (the same mapping `rename_template_params`
+// applies later), so `Box<U>::f(U)` still matches an in-class `f(T)`.
+void spell_type(const Node& n, const std::vector<std::string_view>& from,
+                const std::vector<std::string_view>& to, std::string& out) {
+    // `text` alone does NOT identify a type leaf: `int` vs `double` is a
+    // `BuiltinType` keyword_id, `unsigned` a type_modifiers bit, `const`
+    // a `QualifiedType` keyword_id, `&`/`*` a punct_id. Spell every
+    // payload field a type node can hang meaning on.
+    out += std::to_string(static_cast<int>(n.kind));
+    out += ':';
+    out += std::to_string(static_cast<int>(n.keyword_id));
+    out += ':';
+    out += std::to_string(static_cast<int>(n.punct_id));
+    out += ':';
+    out += std::to_string(static_cast<int>(n.type_modifiers));
+    out += ':';
+    out += std::to_string(static_cast<long long>(n.int_value));
+    out += ':';
+    std::string_view text = n.text;
+    if (n.kind == NodeKind::NameRef) {
+        for (std::size_t i = 0; i < from.size() && i < to.size(); ++i) {
+            if (text == from[i]) {
+                text = to[i];
+                break;
+            }
+        }
+    }
+    out += text;
+    out += '(';
+    for (const auto& c : n.children) {
+        if (c) spell_type(*c, from, to, out);
+        out += ',';
+    }
+    out += ')';
+}
+
+// The spelled parameter TYPES of `fn`, joined — parameter names and
+// default arguments are deliberately excluded, they are not part of the
+// signature.
+std::string spell_params(const Node& fn,
+                         const std::vector<std::string_view>& from,
+                         const std::vector<std::string_view>& to) {
+    std::string out;
+    if (fn.children.size() < 3 || !fn.children[2]) return out;
+    if (fn.children[2]->kind != NodeKind::ParamList) return out;
+    for (const auto& p : fn.children[2]->children) {
+        if (!p || p->kind != NodeKind::ParamDecl) continue;
+        if (p->is_pack) out += "...";
+        if (!p->children.empty() && p->children[0]) {
+            spell_type(*p->children[0], from, to, out);
+        }
+        out += ';';
+    }
+    return out;
+}
+
 // The bodiless `FuncDecl` in `body` that the out-of-line definition of
-// `name`/`nparams` belongs to. Reported through `out`; false when there
-// is no unique match. Deliberately mutation-free: the caller only
+// `name`/`nparams`/`def_sig` belongs to. Reported through `out`; false
+// when there is no unique match. Name + arity decides on its own when it
+// picks out exactly one declaration — that path predates #534 and stays
+// tolerant of spelling differences the renaming map can't express (an
+// alias, say). Only a same-arity overload set falls back to comparing
+// spelled parameter types. Deliberately mutation-free: the caller only
 // rewrites the definition once a target is known, so a definition we
 // can't place is left exactly as the parser produced it (#514) — a
 // half-rewritten put-back used to register its bare name as a
 // namespace-scope function template.
 bool find_splice_target(Node& body, std::string_view name,
-                        std::size_t nparams, Slot& out) {
-    bool have_target = false;
+                        std::size_t nparams, const std::string& def_sig,
+                        Slot& out) {
+    const std::vector<std::string_view> no_rename;
+    Slot by_arity, by_type;
+    std::size_t n_arity = 0, n_type = 0;
     for (std::size_t i = 0; i < body.children.size(); ++i) {
         Slot slot;
         if (!inner_decl_slot(body.children, i, slot)) continue;
@@ -183,11 +251,20 @@ bool find_splice_target(Node& body, std::string_view name,
         if (fn->children[1]->kind != NodeKind::NameRef) continue;
         if (fn->children[1]->text != name) continue;
         if (param_count(*fn) != nparams) continue;
-        if (have_target) return false;   // overload set we can't tell apart
-        out = slot;
-        have_target = true;
+        if (n_arity++ == 0) by_arity = slot;
+        if (spell_params(*fn, no_rename, no_rename) == def_sig) {
+            if (n_type++ == 0) by_type = slot;
+        }
     }
-    return have_target;
+    if (n_arity == 1) {
+        out = by_arity;
+        return true;
+    }
+    if (n_type == 1) {          // overload set told apart by param types
+        out = by_type;
+        return true;
+    }
+    return false;
 }
 
 // The `ParamDecl` children of a function's ParamList, in order.
@@ -254,8 +331,9 @@ void process_decl_list(ChildList& decls) {
         // Pick the target BEFORE touching the definition — a miss must
         // leave the TemplateDecl exactly as it was (#514).
         Slot target;
-        if (!find_splice_target(*body, qn.children[1]->text,
-                                param_count(def), target)) {
+        if (!find_splice_target(*body, qn.children[1]->text, param_count(def),
+                                spell_params(def, names, class_names),
+                                target)) {
             continue;
         }
 

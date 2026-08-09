@@ -1,12 +1,21 @@
-// #514 leg (b) — the out-of-line definition below cannot be placed:
-// the two in-class overloads share the member's name AND its arity, so
-// the splice has no unique target. It must then be left exactly as the
-// parser produced it. Renaming `Box<T>::f` to a bare `f` before the
-// match was attempted used to register a namespace-scope function
-// template `f` that could compete in unrelated free-call overload
-// resolution. The Global scope below must hold no `Decl Function f`.
+// #514 leg (b) — an out-of-line definition the splice cannot place must
+// be left exactly as the parser produced it. Renaming `Box<T>::f` to a
+// bare `f` before the match was attempted used to register a
+// namespace-scope function template `f` that could compete in unrelated
+// free-call overload resolution. The Global scope below must hold no
+// `Decl Function f`.
+//
+// Since #534 the splice tells same-arity overloads apart by their
+// SPELLED parameter types, so this test's original shape (`f(int)`
+// against in-class `f(int)` / `f(double)`) now places fine and lives on
+// in tree_interp/out_of_line_template_member_overloads.in. What is
+// still unplaceable is a definition spelled differently from the
+// declaration it defines: a top-level `const` on a parameter is dropped
+// from the signature ([dcl.fct]/5), so `f(int)` below IS the definition
+// of `f(const int)` — but nothing at this phase normalizes that away,
+// and `f(double)` keeps name+arity from deciding on its own.
 template <class T> struct Box {
-    int f(int a);
+    int f(const int a);
     int f(double a);
 };
 template <class T> int Box<T>::f(int a) { return a + 1; }
