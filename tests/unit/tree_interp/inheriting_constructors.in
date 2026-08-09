@@ -1,0 +1,68 @@
+// Inheriting constructors — `using Base::Base;` ([namespace.udecl]/3,
+// [class.inhctor.init]). Before the fix the using-declaration merged
+// the base's ctors into the derived scope under the BASE's name, so
+// `B b(6)` found no ctor at all and fell through to a scalar copy-init
+// ("FieldAccess parent is not a struct value" at run time).
+//
+// Every exit code below was cross-checked against g++ -std=c++17.
+
+struct A {
+    int x;
+    A(int a) : x(a) {}
+    A(int a, int b) : x(a * 10 + b) {}
+};
+
+// 1 — the plain case: B has no ctor of its own.
+struct B : A { using A::A; };
+
+// 2 — an inherited ctor initialises the base; the derived class's own
+//     members are initialised as by the implicit default ctor (member
+//     with a default member initializer, member with a real ctor).
+struct M { int v; M() : v(7) {} };
+struct C : A { M m; int k = 5; using A::A; };
+
+// 3 — a derived ctor coexists with the inherited set; a same-signature
+//     derived ctor hides the inherited one.
+struct D : A {
+    int y;
+    using A::A;
+    D(int a, int b, int c) : A(a), y(b + c) {}
+};
+
+// 4 — reference parameter, forwarded by binding rather than by value.
+struct R { int x; R(const int& a) : x(a + 1) {} };
+struct RD : R { using R::R; };
+
+// 5 — inheriting through a chain: E inherits D's inherited ctors.
+struct E : B { using B::B; };
+
+int main() {
+    B b(6);
+    if (b.x != 6) return 1;
+    B b2(3, 4);
+    if (b2.x != 34) return 2;
+
+    C c(2);
+    if (c.x != 2) return 3;
+    if (c.m.v != 7) return 4;       // member ctor still runs
+    if (c.k != 5) return 5;         // default member initializer intact
+
+    D d(8);
+    if (d.x != 8) return 6;
+    D d3(1, 2, 3);
+    if (d3.x != 1 || d3.y != 5) return 7;
+
+    int n = 4;
+    RD r(n);
+    if (r.x != 5) return 8;
+
+    E e(9);
+    if (e.x != 9) return 9;
+
+    // The base's copy ctor is NOT inherited — the derived class's own
+    // implicit copy ctor handles this, and the two must not collide.
+    B b3 = b;
+    if (b3.x != 6) return 10;
+
+    return 0;
+}

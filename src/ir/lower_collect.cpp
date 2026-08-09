@@ -1995,9 +1995,17 @@ void Lowerer::synthesize_implicit_constructors() {
         // field WITH an initializer skips its default ctor per
         // [class.base.init]/9. Returns null when no subobject needs
         // a ctor call — the caller then leaves the class untouched.
+        // `inh_base` / `inh_call` serve the inherited-constructor
+        // synthesis at the bottom of this function: that base gets
+        // the forwarding call `inh_call` builds instead of a default
+        // ctor call, every other subobject is initialised exactly as
+        // in the `kind == 0` (default) body ([class.inhctor.init]/1).
         auto build_body = [&](int kind, Variable* this_v,
                                Variable* other_v,
-                               Variable* most_derived) -> IrNodePtr {
+                               Variable* most_derived,
+                               Class* inh_base = nullptr,
+                               const std::function<IrNodePtr(std::size_t)>*
+                                   inh_call = nullptr) -> IrNodePtr {
             auto body = make_node(IrKind::Block, *anchor);
             bool any_call = false;
             TypePtr self_t = module_->types.struct_of(c);
@@ -2066,6 +2074,13 @@ void Lowerer::synthesize_implicit_constructors() {
                 if (!b) continue;
                 if (bi < c->base_is_virtual.size()
                     && c->base_is_virtual[bi]) continue;
+                if (inh_call && b == inh_base) {
+                    std::size_t islot = base_slot_of(c, b);
+                    if (islot == SIZE_MAX) continue;
+                    body->children.push_back((*inh_call)(islot));
+                    any_call = true;
+                    continue;
+                }
                 Function* bc = pick_effective(b, probe_for(b));
                 if (!bc) continue;
                 std::size_t slot = base_slot_of(c, b);
@@ -2357,6 +2372,165 @@ void Lowerer::synthesize_implicit_constructors() {
             fn->body = build_assign_body(true, fn->params[0].get(),
                                          fn->params[1].get());
             if (!fn->body) discard_last_fn();
+        }
+
+        // ---- inherited constructors (`using Base::Base;`) ----------
+        // [namespace.udecl]/3 + [class.inhctor.init]: a member
+        // using-declaration naming a direct base class's constructor
+        // makes each of that base's constructors a candidate for the
+        // derived class. Model it the way the standard describes the
+        // effect — one real derived ctor per candidate whose only job
+        // is to forward its arguments to the base subobject; the
+        // remaining bases and members are initialised exactly as the
+        // implicit default ctor would.
+        //
+        // The base's default, copy and move ctors are NOT inherited
+        // ([over.match.funcs.general]/8) — the derived class's own
+        // implicit ones already cover those shapes, and synthesizing
+        // duplicates would make every `B b(other)` ambiguous.
+        //
+        // Runs last so the scans above (`has_any_ctor`, `has_copy`,
+        // …) still see only the class's own members: an inherited
+        // ctor suppresses neither the implicit default ctor nor the
+        // implicit copy/move ones.
+        const Node* class_body = nullptr;
+        for (const auto& ch : anchor->children) {
+            if (ch && ch->kind == NodeKind::ClassBody) {
+                class_body = ch.get();
+                break;
+            }
+        }
+        if (!class_body) return;
+        for (const auto& ch : class_body->children) {
+            if (!ch || ch->kind != NodeKind::UsingDirective) continue;
+            if (ch->keyword_id == KeywordId::Namespace
+                || ch->keyword_id == KeywordId::Enum) continue;
+            if (ch->children.empty() || !ch->children[0]) continue;
+            const Node& tgt = *ch->children[0];
+            if (tgt.kind != NodeKind::QualifiedName) continue;
+            if (tgt.children.size() < 2) continue;
+            const Node* qual = tgt.children[tgt.children.size() - 2].get();
+            const Node* nm   = tgt.children[tgt.children.size() - 1].get();
+            if (!qual || !nm) continue;
+            if (qual->kind != NodeKind::NameRef
+                || nm->kind != NodeKind::NameRef) continue;
+            // `using A::A;` — the last two components spell the same
+            // name. `using A::f;` (an ordinary member) never does.
+            if (qual->text != nm->text) continue;
+            Class* base = nullptr;
+            for (std::size_t bi = 0; bi < c->bases.size(); ++bi) {
+                Class* b = c->bases[bi];
+                if (!b || b->name != nm->text) continue;
+                if (bi < c->base_is_virtual.size()
+                    && c->base_is_virtual[bi]) break;   // virtual base:
+                                                        // the forwarding
+                                                        // shape below
+                                                        // doesn't apply
+                base = b;
+                break;
+            }
+            if (!base) continue;
+            if (base_slot_of(c, base) == SIZE_MAX) continue;
+            // Snapshot: the loop appends to `c->methods`.
+            std::vector<Function*> candidates(base->methods.begin(),
+                                              base->methods.end());
+            for (Function* bc : candidates) {
+                if (!bc || bc->owning_class != base) continue;
+                if (!bc->is_constructor) continue;
+                if (!callable_select::ctor_has_runtime_body(bc)) continue;
+                const std::size_t np = bc->params.size() >= 1
+                                         ? bc->params.size() - 1 : 0;
+                if (np == 0) continue;              // default ctor
+                if (np == 1 && bc->params[1]
+                    && ctor_param_is_selfref(*bc->params[1], base)) {
+                    continue;                       // copy / move ctor
+                }
+                // A derived ctor with the same signature hides the
+                // inherited one ([class.inhctor.init]/2); so does an
+                // already-synthesized inherited ctor from another
+                // base, which keeps the set unambiguous.
+                bool hidden = false;
+                for (Function* m : c->methods) {
+                    if (!m || m->owning_class != c) continue;
+                    if (!m->is_constructor) continue;
+                    if (m->params.size() != bc->params.size()) continue;
+                    bool same = true;
+                    for (std::size_t i = 1; i < m->params.size(); ++i) {
+                        if (!m->params[i] || !bc->params[i]
+                            || m->params[i]->type != bc->params[i]->type) {
+                            same = false;
+                            break;
+                        }
+                    }
+                    if (same) { hidden = true; break; }
+                }
+                if (hidden) continue;
+
+                auto fn = std::make_unique<Function>();
+                fn->name = c->name;
+                fn->return_type = module_->types.void_t();
+                fn->is_constructor = true;
+                fn->owning_class = c;
+                fn->start_loc = c->start_loc;
+                fn->ast_back = anchor;
+                auto this_var = std::make_unique<Variable>();
+                this_var->name = st_.intern("this");
+                this_var->type = module_->types.pointer_to(
+                    module_->types.struct_of(c));
+                this_var->start_loc = c->start_loc;
+                this_var->ast_back = anchor;
+                fn->params.push_back(std::move(this_var));
+                for (std::size_t i = 1; i < bc->params.size(); ++i) {
+                    const Variable& sp = *bc->params[i];
+                    auto pv = std::make_unique<Variable>();
+                    pv->name = sp.name;
+                    pv->type = sp.type;
+                    pv->start_loc = c->start_loc;
+                    // Point at the base ctor's ParamDecl so the
+                    // AST-reading scorers (`ctor_param_score`'s
+                    // fallback, `param_is_rvalue_ref`) see the same
+                    // declaration the base ctor's own param has.
+                    pv->ast_back = sp.ast_back;
+                    pv->is_rvalue_ref_param =
+                        callable_select::param_is_rvalue_ref(sp);
+                    fn->params.push_back(std::move(pv));
+                }
+                Function* raw = fn.get();
+                c->methods.push_back(raw);
+                module_->functions.push_back(std::move(fn));
+                Variable* md = add_most_derived(raw);
+
+                std::function<IrNodePtr(std::size_t)> forward =
+                    [&, raw, bc](std::size_t slot) -> IrNodePtr {
+                    auto call = make_node(IrKind::Call, *anchor);
+                    call->callee = bc;
+                    call->type = module_->types.void_t();
+                    call->ctor_subobject_call = true;
+                    call->children.push_back(
+                        slot_addr(raw->params[0].get(), c, slot,
+                                  module_->types.struct_of(base),
+                                  *anchor));
+                    for (std::size_t i = 1; i < raw->params.size(); ++i) {
+                        Variable* pv = raw->params[i].get();
+                        auto ref = make_node(IrKind::VarRef, *anchor);
+                        ref->var_ref = pv;
+                        ref->type = pv->type;
+                        if (pv->type
+                            && pv->type->kind == TypeKind::Reference) {
+                            call->children.push_back(bind_ref(
+                                std::move(ref), pv->type, *anchor));
+                        } else {
+                            call->children.push_back(
+                                to_rvalue(std::move(ref)));
+                        }
+                    }
+                    auto stmt = make_node(IrKind::ExprStmt, *anchor);
+                    stmt->children.push_back(std::move(call));
+                    return stmt;
+                };
+                raw->body = build_body(0, raw->params[0].get(), nullptr,
+                                       md, base, &forward);
+            }
         }
     };
 
