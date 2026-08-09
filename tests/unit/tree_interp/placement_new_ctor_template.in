@@ -1,0 +1,76 @@
+// issue #493: `::new (p) T(args...)` where the only viable ctor of `T`
+// is a constructor TEMPLATE.
+//
+// `pick_constructor` only ranks ctors already materialised as Function
+// decls, so a class whose ctors are all member templates matched
+// nothing and the placement-new lowered to
+// `Placeholder "placement-new: no matching ctor"` — the whole
+// expression vanished and the slot stayed uninitialised. The
+// non-placement `new T(args)` path already fell back to on-demand ctor
+// template instantiation; the placement branch now does too.
+//
+// This is the shape every `vector<T>::emplace_back` goes through:
+// `allocator_traits::construct` is `::new ((void*)p) T(args...)`.
+
+struct Sum {
+    int v;
+    template <class... A>
+    Sum(A... args) : v((0 + ... + args)) {}
+};
+
+struct Pair {
+    int v;
+    template <class A>
+    Pair(A x, A y) : v(x * y) {}
+};
+
+// 1-10: a variadic ctor template, several arities.
+int variadic() {
+    char buf[16];
+    Sum* p = ::new ((void*)buf) Sum(3, 4);
+    if (p->v != 7) return 1;
+
+    char buf2[16];
+    Sum* q = ::new ((void*)buf2) Sum(1, 2, 3, 4);
+    if (q->v != 10) return 2;
+
+    char buf3[16];
+    Sum* r = ::new ((void*)buf3) Sum(5);
+    if (r->v != 5) return 3;
+    return 0;
+}
+
+// 11-20: a plain (non-variadic) ctor template.
+int non_variadic() {
+    char buf[16];
+    Pair* p = ::new ((void*)buf) Pair(6, 7);
+    if (p->v != 42) return 11;
+
+    // Paren-less `new (buf) T(...)` spelling of the same shape.
+    char buf2[16];
+    Pair* q = new (buf2) Pair(3, 3);
+    if (q->v != 9) return 12;
+    return 0;
+}
+
+// 21-30: a concrete ctor still wins over the template when both match,
+// so adding the fallback did not steal already-working dispatch.
+struct Both {
+    int v;
+    Both(int a, int b) : v(a + b) {}
+    template <class... A>
+    Both(A... args) : v(-1) { (void)sizeof...(args); }
+};
+
+int concrete_wins() {
+    char buf[16];
+    Both* p = ::new ((void*)buf) Both(2, 3);
+    if (p->v != 5) return 21;
+    return 0;
+}
+
+int main() {
+    int a = variadic();      if (a != 0) return a;
+    int b = non_variadic();  if (b != 0) return b;
+    return concrete_wins();
+}

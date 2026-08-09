@@ -1,0 +1,46 @@
+// issue #493: `emplace_back` on an element type whose only ctor is a
+// constructor TEMPLATE (the `std::thread` / `make_shared` shape).
+//
+// `emplace_back` routes through `allocator_traits::construct`, i.e.
+// `::new ((void*)p) T(args...)`. The placement-new lowering used to ask
+// `pick_constructor` only, which ranks materialised concrete ctors, so
+// a member-template ctor matched nothing and the whole construction
+// lowered to a Placeholder ("expression kind not yet supported" at run
+// time). The placement branch now falls back to on-demand ctor-template
+// instantiation, same as the non-placement `new T(args)` path.
+
+#include <vector>
+
+struct Task {
+    int v;
+    template <class... A>
+    Task(A... args) : v((0 + ... + args)) {}
+    Task(const Task&) = delete;
+    Task& operator=(const Task&) = delete;
+    Task(Task&& o) : v(o.v) { o.v = 0; }
+};
+
+// `_grow_storage` relocates with a copy-assign, so reserve up front for
+// the move-only element (same note as emplace_back_move_only).
+int main() {
+    std::vector<Task> v;
+    v.reserve(4);
+
+    // 1-2: two args through the variadic ctor template.
+    v.emplace_back(3, 4);
+    if (v.size() != 1) return 1;
+    if (v[0].v != 7) return 2;
+
+    // 3-5: a different arity instantiates a second ctor specialisation.
+    v.emplace_back(1, 2, 3);
+    if (v.size() != 2) return 3;
+    if (v[0].v != 7) return 4;
+    if (v[1].v != 6) return 5;
+
+    // 6-7: single argument.
+    v.emplace_back(9);
+    if (v.size() != 3) return 6;
+    if (v[2].v != 9) return 7;
+
+    return 0;
+}

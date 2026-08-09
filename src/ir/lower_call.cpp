@@ -286,6 +286,22 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     return eb;
                 }
             }
+            // #493 — constructor-TEMPLATE fallback. `pick_constructor`
+            // only ranks ctors already materialised as Functions, so a
+            // class whose only viable ctor is a member template
+            // (`template<class... A> T(A...)` — std::thread, and every
+            // user type reached through `emplace_back`) matched nothing
+            // and the whole placement-new lowered to a Placeholder.
+            // The non-placement `new T(args)` path (line ~548) and the
+            // var-decl path already fall back to on-demand ctor-template
+            // instantiation; do the same here. Runs AFTER the
+            // implicit-copy / aggregate-brace fallbacks so their
+            // established shapes keep priority.
+            if (ok && !ctor && !empty_init && args_holder && cls->ast_back
+                && (args_holder->kind == NodeKind::ArgList
+                     || args_holder->kind == NodeKind::InitList)) {
+                ctor = try_instantiate_ctor_template(cls, *args_holder, n);
+            }
             if (ok && ctor) {
                 auto out = make_node(IrKind::New, n);
                 out->type = ptr_t;
