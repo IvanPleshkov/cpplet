@@ -1,0 +1,55 @@
+// Out-of-line member function definitions — `int C::get() { … }` at
+// namespace scope. scope_builder used to register NO scope at all for
+// the definition, so the IR lowerer's `scope_for(&FuncDef)` came back
+// null and every expression in the body became
+// `Placeholder "no enclosing scope"`. Parameters were not registered
+// either. A class nested in a namespace additionally never bound its
+// body (`function 'get' has no body`) because the IR resolved only the
+// last qualifier component, from the global scope.
+
+struct P {
+    int a;
+    int b;
+    int sum();
+    int scaled(int k);
+    int doubled() const;
+    static int mk(int x);
+};
+
+int P::sum() { return a + b; }                    // members visible
+int P::scaled(int k) { int t = sum(); return t * k; }  // param + self-call
+int P::doubled() const { return a + a; }          // cv-qualified
+int P::mk(int x) { return x * 3; }                // static, no `this`
+
+struct Q {
+    P p;
+    int go();
+};
+
+int Q::go() { return p.scaled(2); }
+
+namespace ns {
+struct D {
+    int n;
+    int get();
+};
+}
+
+int ns::D::get() { return n; }                    // namespace-qualified
+
+int main() {
+    P p{3, 4};
+
+    if (p.sum() != 7) return 1;                   // 1: field access
+    if (p.scaled(5) != 35) return 2;              // 2: parameter lookup
+    if (p.doubled() != 6) return 3;               // 3: const method
+    if (P::mk(4) != 12) return 4;                 // 4: static member
+
+    Q q{{1, 2}};
+    if (q.go() != 6) return 5;                    // 5: member-of-member
+
+    ns::D d{9};
+    if (d.get() != 9) return 6;                   // 6: ns-qualified owner
+
+    return 0;
+}

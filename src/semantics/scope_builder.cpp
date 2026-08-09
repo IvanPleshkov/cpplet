@@ -159,51 +159,14 @@ bool body_has_co_construct(const Node& body) {
     return false;
 }
 
-// FuncDef children = (ReturnType, Name, ParamList, [Block]).
-// If `Name` is a `QualifiedName` this is an out-of-line definition —
-// it doesn't add a fresh declaration to `parent`; it should bind to
-// the in-class declaration (deferred). We still walk the body so any
-// shape inside gets visited cleanly.
-void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
-    if (fd.children.size() < 2) return;
-    const Node& name_node = *fd.children[1];
-    const std::string_view nm = name_of(name_node, st);
-    if (nm.empty()) {
-        // Out-of-line (QualifiedName) — skip declaration registration
-        // but still process the body so locals don't leak.
-        if (fd.children.size() >= 4
-            && fd.children[3]->kind == NodeKind::Block) {
-            visit_children(st, *fd.children[3], parent);
-        }
-        return;
-    }
-
-    Declaration* decl = st.make_declaration(nm, DeclKind::Function,
-                                            parent, &fd);
-    decl->location = fd.start_loc;
-    decl->is_noexcept = fd.is_noexcept;
-    // C++26 reflection — Tier 5 modifier predicates read these:
-    // method cv-qualifier (`void f() const`) is stored on the
-    // FuncDef node's keyword_id slot; `final` rides on `is_final`.
-    // Pure-virtual (`= 0`) is `is_pure_virtual`. `override` was
-    // parsed but not stored — see follow-on if needed.
-    if (fd.keyword_id == KeywordId::Const) {
-        decl->is_const_method = true;
-    }
-    decl->is_final_member = fd.is_final;
-    decl->is_pure_virtual = fd.is_pure_virtual;
-    decl->is_deleted = fd.is_deleted;
-    decl->deleted_reason = fd.deleted_reason;
-    // B3 Tier 0: classify as coroutine when the body holds any
-    // `co_*` construct (lambdas excluded). Promise type resolution
-    // is a separate pass that runs after instantiation.
-    if (fd.children.size() >= 4) {
-        const Node& body = *fd.children[3];
-        if (body_has_co_construct(body)) decl->is_coroutine = true;
-    }
-
+// Scope half of a function definition, shared by the ordinary and
+// the out-of-line paths: make the Function scope under `parent`,
+// bind it to the FuncDef node, register the parameters in it, and
+// give the body its own Block scope. `parent` is the enclosing
+// namespace/class scope for an in-line definition and the OWNER's
+// scope for an out-of-line one.
+Scope* register_func_scope(SymbolTable& st, const Node& fd, Scope* parent) {
     Scope* func_scope = st.make_scope(ScopeKind::Function, parent, &fd);
-    decl->introduced_scope = func_scope;
     st.bind_node_scope(&fd, func_scope);
 
     // Parameters live in the function scope.
@@ -235,6 +198,102 @@ void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
             visit(st, body, func_scope);
         }
     }
+    return func_scope;
+}
+
+// Resolve the qualifier of an out-of-line definition's
+// `QualifiedName` (`C` in `int C::get() { … }`, `ns::C` in
+// `int ns::C::get() { … }`) to the class/namespace scope the body
+// should be nested in. Returns null when any component isn't a
+// plain `NameRef` (a `TemplateId` qualifier is the class-template
+// case, still unhandled) or the lookup doesn't land on a single
+// scope-introducing declaration.
+Scope* out_of_line_owner_scope(SymbolTable& st, const Node& qn,
+                                Scope* parent) {
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) {
+        return nullptr;
+    }
+    std::vector<std::string_view> path;
+    for (std::size_t i = 0; i + 1 < qn.children.size(); ++i) {
+        const Node* c = qn.children[i].get();
+        if (!c || c->kind != NodeKind::NameRef) return nullptr;
+        path.push_back(c->text);
+    }
+    if (path.empty()) return nullptr;
+    LookupRequest req;
+    req.path = std::move(path);
+    req.from_scope = parent;
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return nullptr;
+    for (const Declaration* d : res.candidates) {
+        if (d && d->introduced_scope
+            && (d->kind == DeclKind::Type
+                || d->kind == DeclKind::Namespace)) {
+            return d->introduced_scope;
+        }
+    }
+    return nullptr;
+}
+
+// FuncDef children = (ReturnType, Name, ParamList, [Block]).
+// If `Name` is a `QualifiedName` this is an out-of-line definition —
+// it doesn't add a fresh declaration to `parent`; it should bind to
+// the in-class declaration (deferred). We still walk the body so any
+// shape inside gets visited cleanly.
+void register_func_def(SymbolTable& st, const Node& fd, Scope* parent) {
+    if (fd.children.size() < 2) return;
+    const Node& name_node = *fd.children[1];
+    const std::string_view nm = name_of(name_node, st);
+    if (nm.empty()) {
+        // Out-of-line (`int C::get() { return v_; }`) — no fresh
+        // declaration in `parent`, but the body still needs a
+        // Function scope nested in the OWNER's scope, otherwise
+        // unqualified member names inside it have nothing to look
+        // up through: the IR lowerer reads `scope_for(&fd)` and
+        // lowered every body expression to a `Placeholder "no
+        // enclosing scope"` when that came back null.
+        Scope* owner = out_of_line_owner_scope(st, name_node, parent);
+        if (owner) {
+            register_func_scope(st, fd, owner);
+            return;
+        }
+        // Unresolvable qualifier — keep the old behaviour so the
+        // shapes we still can't bind (TemplateId qualifiers) don't
+        // regress: walk the body under `parent` so locals don't leak.
+        if (fd.children.size() >= 4
+            && fd.children[3]->kind == NodeKind::Block) {
+            visit_children(st, *fd.children[3], parent);
+        }
+        return;
+    }
+
+    Declaration* decl = st.make_declaration(nm, DeclKind::Function,
+                                            parent, &fd);
+    decl->location = fd.start_loc;
+    decl->is_noexcept = fd.is_noexcept;
+    // C++26 reflection — Tier 5 modifier predicates read these:
+    // method cv-qualifier (`void f() const`) is stored on the
+    // FuncDef node's keyword_id slot; `final` rides on `is_final`.
+    // Pure-virtual (`= 0`) is `is_pure_virtual`. `override` was
+    // parsed but not stored — see follow-on if needed.
+    if (fd.keyword_id == KeywordId::Const) {
+        decl->is_const_method = true;
+    }
+    decl->is_final_member = fd.is_final;
+    decl->is_pure_virtual = fd.is_pure_virtual;
+    decl->is_deleted = fd.is_deleted;
+    decl->deleted_reason = fd.deleted_reason;
+    // B3 Tier 0: classify as coroutine when the body holds any
+    // `co_*` construct (lambdas excluded). Promise type resolution
+    // is a separate pass that runs after instantiation.
+    if (fd.children.size() >= 4) {
+        const Node& body = *fd.children[3];
+        if (body_has_co_construct(body)) decl->is_coroutine = true;
+    }
+
+    Scope* func_scope = register_func_scope(st, fd, parent);
+    decl->introduced_scope = func_scope;
 
     // C2 / P2900 — process trailing ContractClause children. Each
     // pre/post clause's cond expression is walked under a scope

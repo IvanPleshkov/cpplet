@@ -601,6 +601,42 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         const Node* class_n = name_n.children[name_n.children.size() - 2].get();
         Class* target_class =
             class_n ? class_for_qualifier(*class_n) : nullptr;
+        // `class_for_qualifier` only ever looks the LAST qualifier
+        // component up by its bare name, so a class nested in a
+        // namespace (`int ns::D::get() { … }`) never resolved from
+        // the global scope this walk runs in. Retry with the whole
+        // qualifier path.
+        if (!target_class && name_n.children.size() >= 3) {
+            LookupRequest req;
+            for (std::size_t i = 0; i + 1 < name_n.children.size(); ++i) {
+                const Node* c = name_n.children[i].get();
+                if (!c || c->kind != NodeKind::NameRef) {
+                    req.path.clear();
+                    break;
+                }
+                req.path.push_back(c->text);
+            }
+            if (!req.path.empty()) {
+                req.from_scope = current_scope_ ? current_scope_
+                                                : &st_.root();
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st_, req);
+                if (res.found_any() && !res.is_ambiguous) {
+                    for (const Declaration* d : res.candidates) {
+                        if (!d || d->kind != DeclKind::Type
+                            || !d->ast_node) {
+                            continue;
+                        }
+                        auto it = class_ast_to_ir_.find(
+                            NodeKey{d->ast_node});
+                        if (it != class_ast_to_ir_.end()) {
+                            target_class = it->second;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         if (target_class) {
             const std::string_view method_name =
                 name_n.children.back()->text;
