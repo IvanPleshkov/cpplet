@@ -1,0 +1,58 @@
+// #518 negative controls — the one-sided rule must stay silent on every
+// shape below, all of which g++ accepts. Assert-chain: the returned code
+// names the check that failed, 0 means all of them ran.
+int storage = 1;
+
+struct MutIt {
+    int* p;
+    int& operator*() const { return *p; }
+};
+
+struct ValIt {
+    int operator*() const { return 5; }
+};
+
+struct ConstIt {
+    using reference = const int&;
+    reference operator*() const { return storage; }
+};
+
+// Both a mutable and a const nullary `begin()`: on a mutable receiver the
+// non-const one runs, so writing through the result is legal.
+struct Pair {
+    int* p;
+    MutIt begin() { MutIt i; i.p = p; return i; }
+    ConstIt begin() const { ConstIt i; return i; }
+};
+
+int main() {
+    int cell = 2;
+
+    MutIt m;                      // 1: a mutable operator* is writable
+    m.p = &cell;
+    *m = 4;
+    if (cell != 4) return 1;
+
+    int* raw = &cell;             // 2: a raw pointer is not a class at all
+    *raw = 5;
+    if (cell != 5) return 2;
+
+    ValIt v;                      // 3: a value-returning operator* is a read
+    int x = *v;
+    if (x != 5) return 3;
+
+    ConstIt c;                    // 4: reading through a const_iterator
+    int y = *c;
+    if (y != 1) return 4;
+
+    Pair pr;                      // 5: mutable receiver picks `begin()`
+    pr.p = &cell;
+    *pr.begin() = 6;
+    if (cell != 6) return 5;
+
+    const Pair& cpr = pr;         // 6: const receiver, but only a read
+    int z = *cpr.begin();
+    if (z != 1) return 6;
+
+    return 0;
+}

@@ -83,6 +83,36 @@ const Declaration* sole(SymbolTable& st, std::string_view name, Scope* s) {
     return sole(st, std::vector<std::string>{std::string(name)}, s);
 }
 
+// The class definition a already-extracted name node stands for. Shared by
+// the object-expression tier and by `class_named_by_type`.
+const Declaration* class_from_name(SymbolTable& st, const Node& name,
+                                   Scope* from, bool allow_template) {
+    std::vector<std::string> path;
+    if (!name_path(name, path)) return nullptr;
+    const Declaration* cls = sole(st, path, from);
+    if (!cls || cls->kind != DeclKind::Type) return nullptr;
+    if (cls->is_dependent) return nullptr;
+    if (cls->is_template) {
+        // The template tier reads argument-independent facts off the
+        // PRIMARY definition only.
+        if (!allow_template || cls->is_specialization) return nullptr;
+        const Scope* body = class_scope_of(*cls);
+        if (!body || !body->ast_node
+            || body->ast_node->kind != NodeKind::ClassDecl) {
+            return nullptr;
+        }
+        return cls;
+    }
+    if (!cls->introduced_scope
+        || cls->introduced_scope->kind != ScopeKind::Class) {
+        return nullptr;
+    }
+    if (!cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl) {
+        return nullptr;
+    }
+    return cls;
+}
+
 const Declaration* resolve(SymbolTable& st, const Node& obj, Scope* from,
                            bool arrow, bool allow_template) {
     if (obj.kind != NodeKind::NameRef) return nullptr;
@@ -134,6 +164,14 @@ const Declaration* resolve(SymbolTable& st, const Node& obj, Scope* from,
 }
 
 }  // namespace
+
+const Declaration* class_named_by_type(SymbolTable& st, const Node& type,
+                                       Scope* from) {
+    const Node* name = class_name_of_type(&type, /*arrow=*/false,
+                                          /*allow_template_id=*/true);
+    if (!name) return nullptr;
+    return class_from_name(st, *name, from, /*allow_template=*/true);
+}
 
 const Scope* class_scope_of(const Declaration& cls) {
     const Scope* s = cls.introduced_scope;
