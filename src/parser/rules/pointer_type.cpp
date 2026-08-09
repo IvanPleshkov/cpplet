@@ -193,15 +193,18 @@ public:
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
-        // `T* const Name` — trailing `const` on the pointer itself.
-        // Fold `[Type, *, const]` into `QualifiedType(const,
-        // PointerType(T))`, leaving the trailing Name + initializer
-        // for var-decl to claim on the next pass.
-        if (is_kw(name, KeywordId::Const)) {
+        // `T* const Name` / `T* volatile Name` — trailing cv-qualifier
+        // on the pointer itself. Fold `[Type, *, cv]` into
+        // `QualifiedType(cv, PointerType(T))`, leaving the trailing
+        // Name + initializer for var-decl to claim on the next pass.
+        // Without the `volatile` half the `*` never folds at all and an
+        // expr-stmt rule claims `q = &z;` as an assignment to an
+        // undeclared name (#520).
+        if (is_kw(name, KeywordId::Const) || is_kw(name, KeywordId::Volatile)) {
             auto ptr = fresh(NodeKind::PointerType, *t, *star);
             ptr->children.push_back(std::move(p.children[i]));
             auto qt = fresh(NodeKind::QualifiedType, *t, *name);
-            qt->keyword_id = KeywordId::Const;
+            qt->keyword_id = name->keyword_id;
             qt->children.push_back(std::move(ptr));
             return {index_alive_offset(p, i, 2) + 1 - i, std::move(qt)};
         }

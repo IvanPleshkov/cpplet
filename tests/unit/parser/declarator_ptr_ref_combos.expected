@@ -59,11 +59,10 @@
           (BuiltinType int))
         (NameRef rr)
         (IntegerLit 0))
-      (BuiltinType int)
-      (QualifiedType volatile
-        (NameRef vx))
-      (TokenPunct =)
-      (IntegerLit 0)
-      (TokenPunct ;)
+      (VarDecl
+        (QualifiedType volatile
+          (BuiltinType int))
+        (NameRef vx)
+        (IntegerLit 0))
       (ReturnStmt
         (IntegerLit 0)))))

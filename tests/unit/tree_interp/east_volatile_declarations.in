@@ -1,0 +1,19 @@
+// East `volatile` on a declaration must qualify the type on its LEFT,
+// not swallow the declarator name (#520). Before the fix every `T
+// volatile name` line below dropped its declaration entirely and the
+// name came back "undeclared".
+struct S { int a; };
+
+int by_ref(int volatile& r) { return r + 1; }
+
+int main() {
+    int volatile x = 5;         // east volatile on a builtin
+    int volatile* p = &x;       // east volatile, then pointer
+    int const volatile y = 2;   // both qualifiers, east
+    S volatile s{7};            // east volatile on a class type
+    int z = 3;
+    int* volatile q = &z;       // west type, east volatile pointer
+
+    // 6 + 5 + 2 + 7 + 3 == 23
+    return by_ref(x) + *p + y + s.a + *q;
+}

@@ -42,18 +42,17 @@ public:
             if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Star)) {
                 return {};
             }
-            // East-const guard: in `int const y` the `const` belongs to
-            // the type on its LEFT, not to the name on its right. The
-            // prefix path would otherwise fold `const y` into
-            // `QualifiedType(const, NameRef y)` — a type where the
-            // declarator name should be — and the whole declaration is
-            // dropped (#488). Defer to the suffix path below, which
-            // fires one position earlier on `[int, const]`. `const` can
-            // never legally follow a complete type without qualifying
-            // it, so the deferral needs no further context.
-            // Deliberately NOT extended to `volatile`: see the suffix
-            // branch for why east-`volatile` stays as it was.
-            if (is_kw(a, KeywordId::Const) && i > 0 && peek(p, i, -1)
+            // East-cv guard: in `int const y` / `int volatile y` the
+            // qualifier belongs to the type on its LEFT, not to the name
+            // on its right. The prefix path would otherwise fold
+            // `const y` into `QualifiedType(const, NameRef y)` — a type
+            // where the declarator name should be — and the whole
+            // declaration is dropped (#488/#520). Defer to the suffix
+            // path below, which fires one position earlier on
+            // `[int, const]`. A cv-qualifier can never legally follow a
+            // complete type without qualifying it, so the deferral needs
+            // no further context.
+            if (i > 0 && peek(p, i, -1)
                 && is_type_kind(peek(p, i, -1)->kind)) {
                 return {};
             }
@@ -107,26 +106,14 @@ public:
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
-        // Suffix ("east") qualifier. Two tiers:
-        //   * `const` on ANY type — the ubiquitous `int const&`,
-        //     `T const*`, `int const x` spellings (#488).
-        //   * `volatile` only on `PointerType` / `MemberPointerType`,
-        //     i.e. exactly the pre-#488 behaviour. Generalising it the
-        //     same way as `const` is correct C++ and does work, but it
-        //     newly folds `int volatile x` and std/type_traits'
-        //     `remove_pointer<const T* volatile>` partial
-        //     specialization, which rewrites two existing parser
-        //     goldens (declarator_ptr_ref_combos,
-        //     structured_bindings_variants). Left for a change that
-        //     can re-bless them — tracked as #520.
+        // Suffix ("east") qualifier, `const` and `volatile` alike, on
+        // ANY type — the ubiquitous `int const&`, `T const*`,
+        // `int const x` spellings (#488) and their `volatile`
+        // counterparts (`int volatile x`, `const T* volatile`, #520).
         // The prefix path above defers whenever a type sits to the left
-        // of a `const`, so for `const` the two branches partition the
-        // `[Type, const]` shape and neither can starve the other.
-        if (is_cv_kw(b)
-            && (is_kw(b, KeywordId::Const)
-                 ? is_type_kind(a->kind)
-                 : (a->kind == NodeKind::PointerType
-                     || a->kind == NodeKind::MemberPointerType))) {
+        // of a cv-qualifier, so the two branches partition the
+        // `[Type, cv]` shape and neither can starve the other.
+        if (is_cv_kw(b) && is_type_kind(a->kind)) {
             // A `const` can be the *method* cv-qualifier rather than a
             // type suffix — but that shape is `[ParamList/ParenGroup,
             // const]`, never `[Type, const]`, so no guard is needed

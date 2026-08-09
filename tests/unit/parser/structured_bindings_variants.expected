@@ -2926,37 +2926,37 @@
             (UsingAliasDecl
               (NameRef type)
               (NameRef T)))))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T)))
-      (TokenKw struct)
-      (NameRef remove_pointer)
-      (TokenPunct <)
-      (NameRef T)
-      (TokenPunct *)
-      (TokenKw volatile)
-      (TokenPunct >)
-      (ClassBody struct
-        (UsingAliasDecl
-          (NameRef type)
-          (NameRef T)))
-      (TokenPunct ;)
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T)))
-      (TokenKw struct)
-      (NameRef remove_pointer)
-      (TokenPunct <)
-      (QualifiedType const
-        (PointerType
-          (NameRef T)))
-      (TokenKw volatile)
-      (TokenPunct >)
-      (ClassBody struct
-        (UsingAliasDecl
-          (NameRef type)
-          (NameRef T)))
-      (TokenPunct ;)
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef remove_pointer)
+            (TemplateArgList
+              (QualifiedType volatile
+                (PointerType
+                  (NameRef T)))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (NameRef T)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef remove_pointer)
+            (TemplateArgList
+              (QualifiedType volatile
+                (QualifiedType const
+                  (PointerType
+                    (NameRef T))))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (NameRef T)))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
