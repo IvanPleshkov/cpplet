@@ -1,0 +1,43 @@
+// The `std::ranges::` niebloids in <algorithm> must work in a TU that
+// never includes <ranges> itself. Their range-taking overloads call
+// `std::ranges::begin/end`, which live in <ranges>; while <algorithm>
+// did not pull that header in, every one of those bodies kept an
+// unresolved callee and lowered to Placeholder, so the calls below
+// trapped at run time with "expression kind not yet supported:
+// Placeholder" instead of returning a value (#495).
+//
+// Deliberately NO `#include <ranges>` here — that is the whole point.
+// (<array> is only here for a range type; it does not declare
+// `ranges::begin`/`ranges::end` either.)
+
+#include <algorithm>
+#include <array>
+
+int main() {
+    std::array<int, 4> a{1, 2, 3, 4};
+    std::array<int, 4> b{1, 2, 3, 4};
+    std::array<int, 4> c{1, 2, 9, 4};
+
+    // 1-2: ranges::equal through the range overload (two-argument form).
+    if (!std::ranges::equal(a, b)) return 1;
+    if (std::ranges::equal(a, c)) return 2;
+
+    // 3-4: ranges::find returns an iterator into the range.
+    if (*std::ranges::find(a, 3) != 3) return 3;
+    if (std::ranges::find(a, 7) != a.end()) return 4;
+
+    // 5-6: ranges::count / count_if.
+    if (std::ranges::count(a, 3) != 1) return 5;
+    if (std::ranges::count_if(a, [](int x) { return x > 2; }) != 2) return 6;
+
+    // 7-9: the predicate niebloids.
+    if (!std::ranges::all_of(a, [](int x) { return x > 0; })) return 7;
+    if (!std::ranges::any_of(a, [](int x) { return x == 4; })) return 8;
+    if (!std::ranges::none_of(a, [](int x) { return x > 9; })) return 9;
+
+    // 10-11: the iterator-taking overloads keep working alongside them.
+    if (!std::ranges::equal(a.begin(), a.end(), b.begin(), b.end())) return 10;
+    if (*std::ranges::find(a.begin(), a.end(), 2) != 2) return 11;
+
+    return 0;
+}

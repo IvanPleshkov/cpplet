@@ -8,6 +8,14 @@
 #include "initializer_list"
 #include "type_traits"
 #include "execution"
+// The `ranges::` niebloids below (from `namespace ranges` onward) call
+// `std::ranges::begin/end` in their range-taking overloads, and those
+// live in <ranges> (`__begin_fn` / `__end_fn`). Without this include a
+// TU that only says `#include <algorithm>` leaves every one of those
+// bodies with an unresolved callee, so `std::ranges::equal(a, b)` &
+// friends lower to Placeholder and trap at run time (#495). <ranges>
+// does not include this header, so there is no cycle.
+#include "ranges"
 
 namespace std {
 
