@@ -494,6 +494,25 @@ public:
         }
         return removed;
     }
+    // Predicate form: `p` replaces `==` in deciding whether an element
+    // is a duplicate of the one before it. [list.ops] invokes it as
+    // p(prev, cur) — the argument order is observable for asymmetric
+    // predicates, so it matters.
+    template<class BinaryPred>
+    size_type unique(BinaryPred p) {
+        if (_size <= 1) return 0;
+        size_type removed = 0;
+        Node* cur = _sentinel->next->next;
+        while (cur != _sentinel) {
+            Node* nx = cur->next;
+            if (p(cur->prev->val, cur->val)) {
+                _unlink_and_free(cur);
+                ++removed;
+            }
+            cur = nx;
+        }
+        return removed;
+    }
 
     // https://en.cppreference.com/w/cpp/container/list/splice
     //
@@ -539,6 +558,37 @@ public:
     }
     void splice(const_iterator pos, list&& other, const_iterator it) {
         splice(pos, other, it);
+    }
+    // Transfer the half-open range [first, last) out of `other` and
+    // in before `pos`. O(distance(first, last)) — the walk is only
+    // needed to keep both _size counters right; the relink is O(1).
+    void splice(const_iterator pos, list& other, const_iterator first,
+                const_iterator last) {
+        if (first._node == last._node) return;
+        _ensure_sentinel();
+        Node* at = pos._node;
+        Node* f = first._node;
+        Node* l = last._node;
+        size_type n = 0;
+        Node* walk = f;
+        while (walk != l) { ++n; walk = walk->next; }
+        Node* chain_last = l->prev;
+        // Unlink [f, chain_last] from other.
+        f->prev->next = l;
+        l->prev = f->prev;
+        if (this != &other) {
+            other._size -= n;
+            _size += n;
+        }
+        // Splice the chain before `at`.
+        f->prev = at->prev;
+        chain_last->next = at;
+        at->prev->next = f;
+        at->prev = chain_last;
+    }
+    void splice(const_iterator pos, list&& other, const_iterator first,
+                const_iterator last) {
+        splice(pos, other, first, last);
     }
 
     // https://en.cppreference.com/w/cpp/container/list/merge
@@ -620,8 +670,71 @@ public:
         prev->next = _sentinel;
         _sentinel->prev = prev;
     }
+    // Comparator form. Same three steps as sort(); the comparator is
+    // threaded through a parallel pair of chain helpers rather than
+    // defaulting sort() to `less<T>` — the no-argument path is what
+    // every existing golden exercises, so it stays byte-identical.
+    template<class Compare>
+    void sort(Compare comp) {
+        if (_size <= 1) return;
+        Node* head = _sentinel->next;
+        _sentinel->prev->next = nullptr;
+        _sentinel->next = _sentinel;
+        _sentinel->prev = _sentinel;
+        head = _msort_chain_c(head, comp);
+        Node* prev = _sentinel;
+        Node* cur = head;
+        while (cur) {
+            cur->prev = prev;
+            prev->next = cur;
+            prev = cur;
+            cur = cur->next;
+        }
+        prev->next = _sentinel;
+        _sentinel->prev = prev;
+    }
 
 private:
+    template<class Compare>
+    Node* _msort_chain_c(Node* head, Compare comp) {
+        if (!head || !head->next) return head;
+        Node* slow = head;
+        Node* fast = head->next;
+        while (fast && fast->next) {
+            slow = slow->next;
+            fast = fast->next->next;
+        }
+        Node* second = slow->next;
+        slow->next = nullptr;
+        Node* left = _msort_chain_c(head, comp);
+        Node* right = _msort_chain_c(second, comp);
+        return _merge_chains_c(left, right, comp);
+    }
+    template<class Compare>
+    Node* _merge_chains_c(Node* a, Node* b, Compare comp) {
+        Node* head = nullptr;
+        Node* tail = nullptr;
+        while (a && b) {
+            Node* pick;
+            if (comp(b->val, a->val)) {
+                pick = b;
+                b = b->next;
+            } else {
+                pick = a;
+                a = a->next;
+            }
+            if (!head) { head = pick; tail = pick; }
+            else { tail->next = pick; tail = pick; }
+        }
+        Node* rest = a ? a : b;
+        while (rest) {
+            if (!head) { head = rest; tail = rest; }
+            else { tail->next = rest; tail = rest; }
+            rest = rest->next;
+        }
+        return head;
+    }
+
     // Sort a NULL-terminated singly-linked chain (via .next only,
     // prev unused during sort). Returns the new head.
     Node* _msort_chain(Node* head) {

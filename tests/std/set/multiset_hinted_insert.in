@@ -1,0 +1,43 @@
+// #540: the 2-argument (hinted) `multiset::insert`. A multiset stores
+// bare keys, so the position inside a run of equivalent elements is
+// not observable — the contract the hinted form must keep is that the
+// element is inserted (duplicates allowed) and the returned iterator
+// points at an equivalent key.
+
+#include <set>
+
+int main() {
+    std::multiset<int> ms;
+    ms.insert(5);
+    ms.insert(1);
+
+    // 1: hinted insert of a duplicate key.
+    std::multiset<int>::iterator h = ms.begin();
+    std::multiset<int>::iterator r = ms.insert(h, 5);
+    if (ms.size() != 3) return 1;
+    if (*r != 5) return 2;
+    if (ms.count(5) != 2) return 3;
+
+    // 4: hinted insert of a new key with a useless hint.
+    ms.insert(ms.begin(), 9);
+    if (ms.size() != 4) return 4;
+    if (ms.count(9) != 1) return 5;
+
+    // 6: hinted insert from an rvalue.
+    int seven = 7;
+    ms.insert(ms.end(), static_cast<int&&>(seven));
+    if (ms.size() != 5) return 6;
+
+    // 7: the sequence is still sorted.
+    int expected[5] = {1, 5, 5, 7, 9};
+    int i = 0;
+    std::multiset<int>::iterator it = ms.begin();
+    while (it != ms.end()) {
+        if (i >= 5) return 7;
+        if (*it != expected[i]) return 8;
+        ++it;
+        ++i;
+    }
+    if (i != 5) return 9;
+    return 0;
+}

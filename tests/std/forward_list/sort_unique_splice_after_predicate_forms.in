@@ -1,0 +1,114 @@
+// #540: the comparator / predicate / range members of
+// std::forward_list — `sort(Compare)`, `unique(BinaryPred)` and the
+// 4-argument `splice_after(pos, other, first, last)`, whose range is
+// OPEN on both ends: elements after `first`, up to but not including
+// `last`.
+//
+// Iteration is by fixed count (the idiom the other forward_list tests
+// use) rather than `it != end()`: two forward_list iterators held in
+// named variables always compare equal, so an `it != end()` loop runs
+// zero times and an end-of-range assertion is vacuous — #542.
+
+#include <forward_list>
+
+struct Greater {
+    bool operator()(int a, int b) const { return a > b; }
+};
+struct SameParity {
+    bool operator()(int a, int b) const { return (a % 2) == (b % 2); }
+};
+
+int main() {
+    // 1: sort(Compare) — descending.
+    std::forward_list<int> f{5, 3, 8, 1, 9};
+    f.sort(Greater{});
+    int desc[5] = {9, 8, 5, 3, 1};
+    std::forward_list<int>::iterator it = f.begin();
+    for (int i = 0; i < 5; ++i) {
+        if (*it != desc[i]) return 1 + i;
+        ++it;
+    }
+
+    // 10: sort(Compare) on empty / single — no-op.
+    std::forward_list<int> e;
+    e.sort(Greater{});
+    if (!e.empty()) return 10;
+    std::forward_list<int> s{42};
+    s.sort(Greater{});
+    if (s.front() != 42) return 11;
+
+    // 12: sort(Compare) is stable enough to keep an already-descending
+    // list untouched.
+    std::forward_list<int> d{9, 7, 5};
+    d.sort(Greater{});
+    it = d.begin();
+    for (int i = 0; i < 3; ++i) {
+        if (*it != 9 - 2 * i) return 12 + i;
+        ++it;
+    }
+
+    // 20: unique(BinaryPred) — collapse runs of equal parity.
+    std::forward_list<int> u{1, 3, 2, 4, 5};
+    unsigned long removed = u.unique(SameParity{});
+    if (removed != 2) return 20;
+    int uniq[3] = {1, 2, 5};
+    it = u.begin();
+    for (int i = 0; i < 3; ++i) {
+        if (*it != uniq[i]) return 21 + i;
+        ++it;
+    }
+
+    // 30: unique(BinaryPred) with nothing to collapse.
+    std::forward_list<int> nu{1, 2, 3};
+    if (nu.unique(SameParity{}) != 0) return 30;
+    if (nu.front() != 1) return 31;
+
+    // 40: 4-argument splice_after — interior open range (first, last).
+    std::forward_list<int> dst{1, 2};
+    std::forward_list<int> src{10, 20, 30, 40};
+    std::forward_list<int>::iterator first = src.begin();  // 10
+    std::forward_list<int>::iterator last = first;
+    ++last;
+    ++last;
+    ++last;                                                // 40
+    dst.splice_after(dst.begin(), src, first, last);       // moves 20, 30
+    int spliced[4] = {1, 20, 30, 2};
+    it = dst.begin();
+    for (int i = 0; i < 4; ++i) {
+        if (*it != spliced[i]) return 40 + i;
+        ++it;
+    }
+    int left[2] = {10, 40};
+    it = src.begin();
+    for (int i = 0; i < 2; ++i) {
+        if (*it != left[i]) return 50 + i;
+        ++it;
+    }
+
+    // 60: splice_after through the before_begin() sentinel on BOTH
+    // sides — the lazy `before_` node is the classic mis-relink spot.
+    std::forward_list<int> to;
+    std::forward_list<int> from{10, 20, 30};
+    std::forward_list<int>::iterator flast = from.begin();
+    ++flast;
+    ++flast;                                               // 30
+    to.splice_after(to.before_begin(), from, from.before_begin(), flast);
+    it = to.begin();
+    if (*it != 10) return 60;
+    ++it;
+    if (*it != 20) return 61;
+    if (from.front() != 30) return 62;
+
+    // 70: splicing the whole of `all` empties it.
+    std::forward_list<int> keep{7, 8};
+    std::forward_list<int> all{1, 2};
+    keep.splice_after(keep.before_begin(), all, all.before_begin(), all.end());
+    if (!all.empty()) return 70;
+    int merged[4] = {1, 2, 7, 8};
+    it = keep.begin();
+    for (int i = 0; i < 4; ++i) {
+        if (*it != merged[i]) return 71 + i;
+        ++it;
+    }
+    return 0;
+}

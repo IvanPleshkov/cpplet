@@ -1,0 +1,49 @@
+// #540: `multimap::insert(hint, value)`. Per [associative.reqmts] the
+// element is placed "as close as possible to the position just prior
+// to" the hint — so a hint of begin() puts a duplicate key BEFORE the
+// existing equal one, which is the only way the two 1-argument and
+// 2-argument forms are observably different. A hint that would break
+// the key ordering is discarded.
+
+#include <map>
+#include <utility>
+
+int main() {
+    std::multimap<int, int> m;
+    m.insert(std::pair<int, int>(2, 20));
+    m.insert(std::pair<int, int>(1, 10));
+
+    // 1: hinted insert of a duplicate key.
+    std::multimap<int, int>::iterator h = m.begin();
+    std::multimap<int, int>::iterator r = m.insert(h, std::pair<int, int>(1, 11));
+    if (m.size() != 3) return 1;
+    if (r->first != 1) return 2;
+    if (r->second != 11) return 3;
+
+    // 4: hinted insert of a brand-new key, with a deliberately useless
+    // hint (begin() for a key that belongs at the end).
+    m.insert(m.begin(), std::pair<int, int>(9, 90));
+    if (m.size() != 4) return 4;
+
+    // 5: key order holds; the hinted `(1, 11)` sits just before the
+    // `(1, 10)` it was hinted at.
+    int keys[4] = {1, 1, 2, 9};
+    int vals[4] = {11, 10, 20, 90};
+    int i = 0;
+    std::multimap<int, int>::iterator it = m.begin();
+    while (it != m.end()) {
+        if (i >= 4) return 5;
+        if (it->first != keys[i]) return 6;
+        if (it->second != vals[i]) return 7;
+        ++it;
+        ++i;
+    }
+    if (i != 4) return 8;
+
+    // 9: hinted insert with end() as the hint.
+    m.insert(m.end(), std::pair<int, int>(0, 5));
+    if (m.size() != 5) return 9;
+    if (m.begin()->first != 0) return 10;
+    if (m.count(1) != 2) return 11;
+    return 0;
+}

@@ -526,10 +526,21 @@ public:
     // initializer_list form are dropped — picker treats them as
     // viable for basic_string args, yielding "ambiguous member."
     // Callers needing iterator-range append can roll a loop of
-    // push_back. The basic_string substring form (with pos + n) is
-    // also dropped; callers can pre-substring.
+    // push_back.
     constexpr basic_string& append(const basic_string& s) {
         return append(s._data, s._size);
+    }
+    // Substring form: append `n` chars of `s` starting at `pos`,
+    // clamped to what `s` actually has ([string.append]/5). `n` is
+    // NOT defaulted to npos — a defaulted third parameter would make
+    // the 2-argument `append(ptr, count)` call ambiguous against this
+    // overload; spell `npos` explicitly for the to-the-end form.
+    constexpr basic_string& append(const basic_string& s, size_type pos,
+                                   size_type n) {
+        if (pos > s._size) throw out_of_range("basic_string::append");
+        size_type avail = s._size - pos;
+        if (n > avail) n = avail;
+        return append(s._data + pos, n);
     }
     constexpr basic_string& append(const CharT* s, size_type n) {
         if (n == 0) return *this;

@@ -305,6 +305,24 @@ public:
         }
         return count;
     }
+    // Predicate form — p(prev, cur) per [forward.list.ops].
+    template<class BinaryPred>
+    size_type unique(BinaryPred p) {
+        size_type count = 0;
+        if (!head_) return 0;
+        __node* cur = head_;
+        while (cur->next) {
+            if (p(cur->value, cur->next->value)) {
+                __node* dead = cur->next;
+                cur->next = dead->next;
+                delete dead;
+                ++count;
+            } else {
+                cur = cur->next;
+            }
+        }
+        return count;
+    }
 
     // insert_after / emplace_after / erase_after — the canonical
     // forward_list mutation interface (linked through `next` only).
@@ -505,6 +523,42 @@ public:
     void splice_after(const_iterator pos, forward_list&& other, const_iterator before_it) {
         splice_after(pos, other, before_it);
     }
+    // Range form: move the OPEN range (first, last) — everything
+    // after `first` up to but not including `last`. Same sentinel
+    // caveat as the other two forms: reading/writing through
+    // `other.before_` must go via `other.head_`.
+    void splice_after(const_iterator pos, forward_list& other,
+                      const_iterator first, const_iterator last) {
+        __node* at = const_cast<__node*>(pos.n);
+        __node* f = const_cast<__node*>(first.n);
+        __node* l = const_cast<__node*>(last.n);
+        bool f_is_before = (other.before_ != nullptr && f == other.before_);
+        __node* s = f_is_before ? other.head_ : f->next;
+        if (!s || s == l) return;
+        // Find the last node of the moved chain.
+        __node* e = s;
+        while (e->next != l) e = e->next;
+        // Unlink (s..e] from other.
+        if (f_is_before) {
+            other.head_ = l;
+            other.before_->next = other.head_;
+        } else {
+            f->next = l;
+        }
+        // Link into *this after `pos`.
+        if (before_ != nullptr && at == before_) {
+            e->next = head_;
+            head_ = s;
+            before_->next = head_;
+        } else {
+            e->next = at->next;
+            at->next = s;
+        }
+    }
+    void splice_after(const_iterator pos, forward_list&& other,
+                      const_iterator first, const_iterator last) {
+        splice_after(pos, other, first, last);
+    }
 
     // merge: assumes both sorted, splices `other`'s nodes into *this
     // maintaining sort. O(n + m). After merge, `other` is empty.
@@ -542,8 +596,54 @@ public:
     void sort() {
         head_ = _msort(head_);
     }
+    // Comparator form; the no-argument path above is left untouched.
+    template<class Compare>
+    void sort(Compare comp) {
+        head_ = _msort_c(head_, comp);
+    }
 
 private:
+    template<class Compare>
+    __node* _msort_c(__node* h, Compare comp) {
+        if (!h || !h->next) return h;
+        __node* slow = h;
+        __node* fast = h->next;
+        while (fast && fast->next) {
+            slow = slow->next;
+            fast = fast->next->next;
+        }
+        __node* second = slow->next;
+        slow->next = nullptr;
+        __node* left = _msort_c(h, comp);
+        __node* right = _msort_c(second, comp);
+        return _merge_chains_c(left, right, comp);
+    }
+    template<class Compare>
+    __node* _merge_chains_c(__node* a, __node* b, Compare comp) {
+        __node* new_head = nullptr;
+        __node* new_tail = nullptr;
+        while (a && b) {
+            __node* pick;
+            if (comp(b->value, a->value)) {
+                pick = b;
+                b = b->next;
+            } else {
+                pick = a;
+                a = a->next;
+            }
+            if (!new_head) { new_head = pick; new_tail = pick; }
+            else { new_tail->next = pick; new_tail = pick; }
+        }
+        __node* rest = a ? a : b;
+        while (rest) {
+            if (!new_head) { new_head = rest; new_tail = rest; }
+            else { new_tail->next = rest; new_tail = rest; }
+            rest = rest->next;
+        }
+        if (new_tail) new_tail->next = nullptr;
+        return new_head;
+    }
+
     __node* _msort(__node* h) {
         if (!h || !h->next) return h;
         // Split via slow/fast pointer.

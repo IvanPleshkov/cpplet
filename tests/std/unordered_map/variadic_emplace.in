@@ -1,0 +1,59 @@
+// #540: `emplace` on unordered_map / unordered_multimap is the
+// spec'd `template<class... Args>` form, so it accepts a whole
+// value_type (`emplace(make_pair(k, v))`) as well as the (key, mapped)
+// pair of arguments the fixed 2-argument stub used to be limited to.
+
+#include <unordered_map>
+#include <utility>
+
+int main() {
+    std::unordered_map<int, int> m;
+
+    // 1: the (key, mapped) shape still works and still reports
+    // whether it inserted.
+    std::pair<std::unordered_map<int, int>::iterator, bool> a = m.emplace(1, 10);
+    if (!a.second) return 1;
+    if (a.first->value != 10) return 2;
+
+    // 3: the single-argument value_type shape.
+    std::pair<std::unordered_map<int, int>::iterator, bool> b
+        = m.emplace(std::make_pair(2, 20));
+    if (!b.second) return 3;
+    if (b.first->key != 2) return 4;
+    if (b.first->value != 20) return 5;
+    if (m.size() != 2) return 6;
+
+    // 7: an existing key is rejected by either shape, and the mapped
+    // value is left alone.
+    std::pair<std::unordered_map<int, int>::iterator, bool> c = m.emplace(1, 99);
+    if (c.second) return 7;
+    std::pair<std::unordered_map<int, int>::iterator, bool> d
+        = m.emplace(std::make_pair(2, 99));
+    if (d.second) return 8;
+    if (m.size() != 2) return 9;
+    if (m.at(1) != 10) return 10;
+    if (m.at(2) != 20) return 11;
+
+    // 12: a pair<int,int> lvalue is copied in, not consumed.
+    std::pair<int, int> kv(3, 30);
+    m.emplace(kv);
+    if (m.size() != 3) return 12;
+    if (m.at(3) != 30) return 13;
+    if (kv.first != 3 || kv.second != 30) return 14;
+
+    // 15: unordered_multimap takes both shapes too, and never rejects.
+    std::unordered_multimap<int, int> mm;
+    mm.emplace(1, 10);
+    mm.emplace(std::make_pair(1, 11));
+    mm.emplace(2, 20);
+    if (mm.size() != 3) return 15;
+    if (mm.count(1) != 2) return 16;
+    if (mm.count(2) != 1) return 17;
+
+    // 18: copying a multimap built through the variadic emplace keeps
+    // every entry (the copy ctor routes through the same core).
+    std::unordered_multimap<int, int> mc = mm;
+    if (mc.size() != 3) return 18;
+    if (mc.count(1) != 2) return 19;
+    return 0;
+}

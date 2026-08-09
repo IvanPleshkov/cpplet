@@ -1,0 +1,36 @@
+// #540: the 2-argument (hinted) `unordered_set::insert`. An unordered
+// container has no position to honour ([unord.req]), so the hint is
+// discarded; the difference from the 1-argument form is the return
+// type — a bare iterator instead of pair<iterator, bool>.
+
+#include <unordered_set>
+
+int main() {
+    std::unordered_set<int> s;
+    s.insert(1);
+
+    // 1: hinted insert of a new key.
+    std::unordered_set<int>::iterator h = s.begin();
+    std::unordered_set<int>::iterator r = s.insert(h, 2);
+    if (s.size() != 2) return 1;
+    if (*r != 2) return 2;
+
+    // 3: hinted insert of an existing key does NOT add a second one,
+    // and still returns an iterator to the existing element.
+    std::unordered_set<int>::iterator d = s.insert(s.end(), 1);
+    if (s.size() != 2) return 3;
+    if (*d != 1) return 4;
+
+    // 5: the set holds exactly {1, 2}.
+    if (s.count(1) != 1) return 5;
+    if (s.count(2) != 1) return 6;
+    if (s.count(3) != 0) return 7;
+
+    // 8: enough hinted inserts to cross a rehash.
+    for (int i = 0; i < 40; ++i) s.insert(s.begin(), i);
+    if (s.size() != 40) return 8;
+    for (int i = 0; i < 40; ++i) {
+        if (s.count(i) != 1) return 9;
+    }
+    return 0;
+}

@@ -348,6 +348,14 @@ public:
         return &_data[0] + idx;
     }
     iterator insert(Key&& v) { return insert(static_cast<const Key&>(v)); }
+    // Hinted forms. The hint is advisory ([associative.reqmts]); here
+    // it is discarded because a multiset stores bare keys — equivalent
+    // elements are indistinguishable, so the position within a run of
+    // equal keys is not observable (unlike multimap, whose hinted
+    // insert does honour the position because the mapped values
+    // differ). Same policy as `set`.
+    iterator insert(const_iterator, const Key& v) { return insert(v); }
+    iterator insert(const_iterator, Key&& v) { return insert(static_cast<const Key&>(v)); }
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }

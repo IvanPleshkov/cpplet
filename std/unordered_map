@@ -243,13 +243,16 @@ public:
         return n->value;
     }
 
-    // Spec: `template<class... Args> emplace(Args&&...)`. The variadic
-    // shape requires reference-collapse in pack expansion which cpplet
-    // pack lowering doesn't handle yet — forwarding `Args&&...` to
-    // `pair<K,T>` ctor mis-deduces lvalues as rvalues and the source
-    // shared_ptr moves into pair instead of copying. Workaround: fixed
-    // 2-arg form covers the `(K, T)` shape. CB-FWD (new).
-    pair<iterator, bool> emplace(Key k, T v) {
+    // Spec: `template<class... Args> emplace(Args&&...)` — the pack is
+    // used to build a `value_type`, which is then inserted. Both the
+    // `(K, V)` and the `(pair)` shapes route through the same
+    // `_emplace_kv` core below.
+    template<class... Args>
+    pair<iterator, bool> emplace(Args&&... args) {
+        pair<Key, T> kv(static_cast<Args&&>(args)...);
+        return _emplace_kv(kv.first, kv.second);
+    }
+    pair<iterator, bool> _emplace_kv(Key k, T v) {
         _ensure();
         size_t bi = _hash(k) % _bcap;
         Node* n = _buckets[bi].head;
@@ -278,7 +281,7 @@ public:
         return r;
     }
     pair<iterator, bool> insert(pair<Key, T> p) {
-        return emplace(p.first, p.second);
+        return _emplace_kv(p.first, p.second);
     }
     template<class InputIt>
         requires (!is_integral_v<InputIt>)
@@ -300,7 +303,7 @@ public:
             }
             n = n->bnext;
         }
-        return emplace(k, v);
+        return _emplace_kv(k, v);
     }
 
     size_type erase(Key k) {
@@ -475,7 +478,7 @@ public:
         : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
-            emplace(p->key, p->value);
+            _emplace_kv(p->key, p->value);
         }
     }
     unordered_multimap(unordered_multimap&& other)
@@ -491,7 +494,7 @@ public:
         if (this == &other) return *this;
         clear();
         for (const Node* p = other._head; p != nullptr; p = p->tnext) {
-            emplace(p->key, p->value);
+            _emplace_kv(p->key, p->value);
         }
         return *this;
     }
@@ -520,8 +523,15 @@ public:
     [[nodiscard]] bool empty() const noexcept { return _size == 0; }
     size_type size() const noexcept { return _size; }
 
-    // ALWAYS inserts a new entry (duplicates allowed).
-    iterator emplace(Key k, T v) {
+    // ALWAYS inserts a new entry (duplicates allowed). Same variadic
+    // shape as unordered_map::emplace: build a value_type from the
+    // pack, then hand its halves to the `_emplace_kv` core.
+    template<class... Args>
+    iterator emplace(Args&&... args) {
+        pair<Key, T> kv(static_cast<Args&&>(args)...);
+        return _emplace_kv(kv.first, kv.second);
+    }
+    iterator _emplace_kv(Key k, T v) {
         _ensure();
         size_t bi = _hash(k) % _bcap;
         Node* nn = new Node;
@@ -537,7 +547,7 @@ public:
         return nn;
     }
     iterator insert(pair<Key, T> p) {
-        return emplace(p.first, p.second);
+        return _emplace_kv(p.first, p.second);
     }
 
     // erase(key) removes ALL occurrences with that key.

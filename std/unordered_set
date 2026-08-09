@@ -265,6 +265,10 @@ public:
         r.second = true;
         return r;
     }
+    // Hinted form. An unordered container has no position to honour,
+    // so the hint is discarded and only the iterator is returned
+    // ([unord.req]).
+    iterator insert(const_iterator, const Key& v) { return insert(v).first; }
     template<class InputIt> void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
     }

@@ -394,13 +394,29 @@ public:
         return lo;
     }
 
-    // Insert at upper_bound so equal keys retain insertion order.
-    iterator insert(const value_type& kv) {
-        size_t idx = _upper_bound_idx(kv.first);
+    iterator _insert_at(size_t idx, const value_type& kv) {
         _data.push_back(kv);
         for (size_t i = _data.size() - 1; i > idx; --i) _data[i] = _data[i - 1];
         _data[idx] = kv;
         return reinterpret_cast<iterator>(&_data[0] + idx);
+    }
+    // Insert at upper_bound so equal keys retain insertion order.
+    iterator insert(const value_type& kv) {
+        return _insert_at(_upper_bound_idx(kv.first), kv);
+    }
+    // Hinted form: `kv` goes to the position just prior to `hint` when
+    // that keeps the sequence ordered ([associative.reqmts] — "as
+    // close as possible to the position just prior to p"), otherwise
+    // the hint is discarded and the upper_bound placement is used.
+    // Honouring it is what makes `m.insert(m.begin(), {k, v})` put the
+    // new element BEFORE an existing equal key.
+    iterator insert(const_iterator hint, const value_type& kv) {
+        if (hint == nullptr) return insert(kv);
+        size_t idx = hint - reinterpret_cast<const_iterator>(&_data[0]);
+        if (idx > _data.size()) return insert(kv);
+        if (idx > 0 && _comp(kv.first, _data[idx - 1].first)) return insert(kv);
+        if (idx < _data.size() && _comp(_data[idx].first, kv.first)) return insert(kv);
+        return _insert_at(idx, kv);
     }
 
     // erase(key) removes ALL occurrences and returns the count.

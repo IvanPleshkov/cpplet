@@ -1,0 +1,63 @@
+// #540: the 3-argument `basic_string::append(str, pos, count)`.
+// `count` is clamped to what `str` has left after `pos`
+// ([string.append]/5) and `pos > str.size()` throws out_of_range.
+//
+// Std-departure: `count` is NOT defaulted to npos here — a defaulted
+// third parameter makes the 2-argument `append(ptr, count)` call
+// ambiguous. Spell `npos` for the to-the-end form.
+
+#include <string>
+#include <stdexcept>
+
+int main() {
+    std::string src = "0123456789";
+
+    // 1: interior substring.
+    std::string a = "abc";
+    a.append(src, 2, 3);
+    if (a != "abc234") return 1;
+
+    // 2: to the end, spelled with npos.
+    a.append(src, 8, std::string::npos);
+    if (a != "abc23489") return 2;
+
+    // 3: count clamped to what is left.
+    std::string b = "p";
+    b.append(src, 7, 100);
+    if (b != "p789") return 3;
+
+    // 4: zero count, and pos == size(), both append nothing.
+    std::string c = "keep";
+    c.append(src, 4, 0);
+    if (c != "keep") return 4;
+    c.append(src, 10, 5);
+    if (c != "keep") return 5;
+
+    // 6: whole string.
+    std::string d;
+    d.append(src, 0, std::string::npos);
+    if (d != src) return 6;
+    if (d.size() != 10) return 7;
+
+    // 8: self-append of a substring — the source aliases our own
+    // buffer, which the growth path has to survive (#332).
+    std::string e = "abcdef";
+    e.append(e, 1, 3);
+    if (e != "abcdefbcd") return 8;
+
+    // 9: pos past the end throws out_of_range.
+    bool threw = false;
+    try {
+        std::string f = "x";
+        f.append(src, 11, 1);
+    } catch (const std::out_of_range&) {
+        threw = true;
+    }
+    if (!threw) return 9;
+
+    // 10: the 2-argument pointer+count form is unaffected.
+    std::string g = "xy";
+    g.append("zzzz", 2);
+    if (g != "xyzz") return 10;
+    return 0;
+}
