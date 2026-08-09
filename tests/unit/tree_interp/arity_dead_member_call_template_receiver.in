@@ -1,0 +1,23 @@
+// #530, second half: the #236 arity validator used to gate out any
+// receiver whose declared type is a template-id, so `std::deque<int> d;
+// d.insert(pos, 2, 300);` reached lowering and came back as the bogus
+// "non-virtual inheritance yields multiple subobjects" (deque has no
+// bases). A parameter list's LENGTH does not depend on the template
+// arguments, so the primary definition answers the arity question for
+// every instance — the validator now reads it, under the same one-sided
+// discipline as the rest of the family (any member template, pack,
+// `...`, or unreadable parameter list disqualifies the whole set).
+//
+// The class is named as written, `Q::f`, not as instantiated: this is
+// the source-level pass talking.
+
+template <typename T>
+struct Q {
+    int f(T a) { return 1; }
+    int f(T a, T b) { return 2; }
+};
+
+int main() {
+    Q<int> q;
+    return q.f(1, 2, 3);
+}

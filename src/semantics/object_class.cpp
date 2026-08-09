@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -23,12 +24,13 @@ const Node* peel_cv(const Node* type) {
     return type;
 }
 
-// The identifier naming the class behind a declared type slot, for the
-// access form in hand: `.` wants the class itself (possibly behind a
-// reference), `->` wants exactly one pointer level. Everything else —
-// arrays, template-ids, member pointers, `auto`, two pointer levels —
-// returns null.
-const Node* class_name_of_type(const Node* type, bool arrow) {
+// The name node behind a declared type slot, for the access form in hand:
+// `.` wants the class itself (possibly behind a reference), `->` wants
+// exactly one pointer level. Everything else — arrays, member pointers,
+// `auto`, two pointer levels — returns null. `allow_template_id` also
+// accepts `Tmpl<Args>` and hands back the node naming the TEMPLATE (#530).
+const Node* class_name_of_type(const Node* type, bool arrow,
+                               bool allow_template_id) {
     type = peel_cv(type);
     if (type && type->kind == NodeKind::ReferenceType) {
         type = peel_cv(child_at(*type, 0));
@@ -37,16 +39,38 @@ const Node* class_name_of_type(const Node* type, bool arrow) {
         if (!type || type->kind != NodeKind::PointerType) return nullptr;
         type = peel_cv(child_at(*type, 0));
     }
+    if (allow_template_id && type && type->kind == NodeKind::TemplateId) {
+        type = peel_cv(child_at(*type, 0));
+        if (type && type->kind == NodeKind::QualifiedName) return type;
+    }
     if (!type || type->kind != NodeKind::NameRef) return nullptr;
     return type;
 }
 
-// Exactly one declaration for `name` as seen from `s`, or null.
+// Flatten `A::B::C` (or a bare `C`) into a lookup path. Any component
+// that is not a non-empty NameRef — a leading `::`, a nested template-id,
+// a decltype — makes the whole name unusable.
+bool name_path(const Node& n, std::vector<std::string>& out) {
+    if (n.kind == NodeKind::NameRef) {
+        if (n.text.empty()) return false;
+        out.emplace_back(n.text);
+        return true;
+    }
+    if (n.kind != NodeKind::QualifiedName || n.children.empty()) return false;
+    for (const auto& c : n.children) {
+        if (!c || !name_path(*c, out)) return false;
+    }
+    return true;
+}
+
+// Exactly one declaration for `path` as seen from `s`, or null.
 // Ambiguity and overload sets both mean "not pinned down".
-const Declaration* sole(SymbolTable& st, std::string_view name, Scope* s) {
-    if (name.empty()) return nullptr;
+const Declaration* sole(SymbolTable& st, const std::vector<std::string>& path,
+                        Scope* s) {
+    if (path.empty()) return nullptr;
     LookupRequest req;
-    req.path.push_back(name);
+    req.path.reserve(path.size());
+    for (const std::string& c : path) req.path.push_back(c);
     req.from_scope = s;
     req.kind = LookupKind::Ordinary;
     LookupResult res = lookup(st, req);
@@ -54,15 +78,18 @@ const Declaration* sole(SymbolTable& st, std::string_view name, Scope* s) {
     return res.candidates[0];
 }
 
-}  // namespace
+const Declaration* sole(SymbolTable& st, std::string_view name, Scope* s) {
+    if (name.empty()) return nullptr;
+    return sole(st, std::vector<std::string>{std::string(name)}, s);
+}
 
-const Declaration* object_class(SymbolTable& st, const Node& obj,
-                                Scope* from, bool arrow) {
+const Declaration* resolve(SymbolTable& st, const Node& obj, Scope* from,
+                           bool arrow, bool allow_template) {
     if (obj.kind != NodeKind::NameRef) return nullptr;
     // `lookup` hands back pointers into a thread_local buffer that the
     // next call invalidates, so the type's spelling is copied out of the
     // first result before the second lookup runs.
-    std::string type_name;
+    std::vector<std::string> type_path;
     Scope* type_scope = from;
     {
         const Declaration* var = sole(st, obj.text, from);
@@ -74,16 +101,28 @@ const Declaration* object_class(SymbolTable& st, const Node& obj,
             && decl->kind != NodeKind::ParamDecl) {
             return nullptr;
         }
-        const Node* type = class_name_of_type(child_at(*decl, 0), arrow);
+        const Node* type =
+            class_name_of_type(child_at(*decl, 0), arrow, allow_template);
         if (!type) return nullptr;
-        type_name = std::string(type->text);
+        if (!name_path(*type, type_path)) return nullptr;
         // The type name is spelled where the object was declared, not
         // where it is used — a different `C` may be visible here.
         if (var->owning_scope) type_scope = var->owning_scope;
     }
-    const Declaration* cls = sole(st, type_name, type_scope);
+    const Declaration* cls = sole(st, type_path, type_scope);
     if (!cls || cls->kind != DeclKind::Type) return nullptr;
-    if (cls->is_template || cls->is_dependent) return nullptr;
+    if (cls->is_dependent) return nullptr;
+    if (cls->is_template) {
+        // The template tier reads argument-independent facts off the
+        // PRIMARY definition only.
+        if (!allow_template || cls->is_specialization) return nullptr;
+        const Scope* body = class_scope_of(*cls);
+        if (!body || !body->ast_node
+            || body->ast_node->kind != NodeKind::ClassDecl) {
+            return nullptr;
+        }
+        return cls;
+    }
     if (!cls->introduced_scope
         || cls->introduced_scope->kind != ScopeKind::Class) {
         return nullptr;
@@ -92,4 +131,30 @@ const Declaration* object_class(SymbolTable& st, const Node& obj,
         return nullptr;
     }
     return cls;
+}
+
+}  // namespace
+
+const Scope* class_scope_of(const Declaration& cls) {
+    const Scope* s = cls.introduced_scope;
+    if (!s) return nullptr;
+    if (s->kind == ScopeKind::Class) return s;
+    if (s->kind != ScopeKind::TemplateParams) return nullptr;
+    const Scope* body = nullptr;
+    for (const Scope* c : s->children) {
+        if (!c || c->kind != ScopeKind::Class) continue;
+        if (body) return nullptr;   // more than one — not pinned down
+        body = c;
+    }
+    return body;
+}
+
+const Declaration* object_class(SymbolTable& st, const Node& obj,
+                                Scope* from, bool arrow) {
+    return resolve(st, obj, from, arrow, /*allow_template=*/false);
+}
+
+const Declaration* object_class_or_template(SymbolTable& st, const Node& obj,
+                                            Scope* from, bool arrow) {
+    return resolve(st, obj, from, arrow, /*allow_template=*/true);
 }

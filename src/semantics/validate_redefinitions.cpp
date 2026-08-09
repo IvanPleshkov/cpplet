@@ -13,6 +13,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace {
 
@@ -187,9 +188,42 @@ bool enum_values_are_literal(const Node& enum_decl) {
 
 // ---------------------------------------------------------------------
 
+// The identifier in a ClassDecl head: `struct X` spells it as a bare
+// NameRef, a specialization head (`struct X<char>`) as a TemplateId.
+std::string_view class_head_name(const Node& class_decl) {
+    const Node* head = child_at(class_decl, 0);
+    if (head && head->kind == NodeKind::TemplateId) head = child_at(*head, 0);
+    if (!head || head->kind != NodeKind::NameRef) return {};
+    return head->text;
+}
+
+// Names spelled by more than one ClassDecl head anywhere in the TU.
+// scope_builder does NOT attach a class template's explicit or partial
+// specializations to the template's Declaration — a specialization's
+// class scope is parented straight to the enclosing scope under its own
+// TemplateParams scope, invisible to lookup — so the primary's member
+// set is the only one the symbol table offers, and it is NOT
+// authoritative for a receiver that names a specialized instance. Same
+// for a class template whose declaration and definition are separate
+// (`template<class T, class A> class deque;` then the definition):
+// lookup finds the empty forward declaration. Any name that occurs
+// twice is therefore off limits to the template tier of the arity
+// check. #530.
+void collect_multiply_declared_classes(
+        const Node& n, std::unordered_map<std::string_view, int>& counts) {
+    if (n.kind == NodeKind::ClassDecl) {
+        const std::string_view name = class_head_name(n);
+        if (!name.empty()) ++counts[name];
+    }
+    for (const auto& c : n.children) {
+        if (c) collect_multiply_declared_classes(*c, counts);
+    }
+}
+
 struct Checker {
     SymbolTable& st;
     Diagnostics& diag;
+    std::unordered_map<std::string_view, int> class_head_counts;
 
     Scope* scope_in(Node& n, Scope* outer) const {
         Scope* s = st.scope_for(&n);
@@ -374,30 +408,73 @@ struct Checker {
             return;
         }
 
-        const Declaration* cls = object_class(st, *obj, from, arrow);
+        // The template tier (#530) covers `std::deque<int> d; d.insert(a,
+        // b, c);` — a concrete instance of a class template. A parameter
+        // list's LENGTH does not depend on the template arguments, so the
+        // primary definition answers the arity question for every
+        // instance; the members' own gating below keeps the pass out of
+        // anything whose arity is a deduction result.
+        const Declaration* cls =
+            object_class_or_template(st, *obj, from, arrow);
         if (!cls) return;
-        if (body_has_using_declaration(*cls->ast_node)) return;
+        if (cls->is_template) {
+            const auto it = class_head_counts.find(cls->name);
+            if (it == class_head_counts.end() || it->second != 1) return;
+        }
+        const Scope* body = class_scope_of(*cls);
+        if (!body || !body->ast_node) return;
+        if (body_has_using_declaration(*body->ast_node)) return;
 
-        const auto* found = cls->introduced_scope->find_direct(member->text);
-        // Exactly one declaration of the name in the class: an overload
-        // set (each member with its own arity) is not this pass's
-        // business, and neither is a field or a nested type.
-        if (!found || found->size() != 1) return;
-        const Declaration* d = (*found)[0];
-        if (d->kind != DeclKind::Function) return;
-        if (d->is_template || d->is_dependent || d->is_specialization) return;
-        if (d->is_compiler_builtin) return;
-        if (!d->ast_node) return;
-        if (d->ast_node->kind != NodeKind::FuncDef
-            && d->ast_node->kind != NodeKind::FuncDecl) {
+        const auto* found = body->find_direct(member->text);
+        if (!found || found->empty()) return;
+        // Every declaration of the name must be a plain member function
+        // with a readable parameter list. A field, a nested type, a
+        // member template or an explicit specialization means the
+        // candidate set is not this pass's business — and one unreadable
+        // member disqualifies the whole set, since it might have been the
+        // one that fits.
+        std::vector<Arity> arities;
+        arities.reserve(found->size());
+        for (const Declaration* d : *found) {
+            if (!d || d->kind != DeclKind::Function) return;
+            if (d->is_template || d->is_specialization) return;
+            if (d->is_compiler_builtin) return;
+            if (!d->ast_node) return;
+            if (d->ast_node->kind != NodeKind::FuncDef
+                && d->ast_node->kind != NodeKind::FuncDecl) {
+                return;
+            }
+            // A member of a class template is `is_dependent` whenever its
+            // signature mentions a template parameter; that says nothing
+            // about how many parameters it has, so only a dependent
+            // member of a NON-template class (an unmodelled shape) bails.
+            if (d->is_dependent && !cls->is_template) return;
+            Arity a = arity_of(child_at(*d->ast_node, 2));
+            if (!a.usable) return;
+            arities.push_back(a);
+        }
+        if (arities.empty()) return;
+
+        const std::size_t argc = args.children.size();
+        if (arities.size() == 1) {
+            report_arity(call,
+                         std::string(cls->name) + "::"
+                             + std::string(member->text),
+                         arities[0], argc, "member function");
             return;
         }
-        Arity a = arity_of(child_at(*d->ast_node, 2));
-        if (!a.usable) return;
-
-        report_arity(call,
-                     std::string(cls->name) + "::" + std::string(member->text),
-                     a, args.children.size(), "member function");
+        // An overload set: only the "no overload fits at all" verdict is
+        // decidable here. Choosing among several viable arities is
+        // overload resolution's job, and reporting a too-few/too-many
+        // count against one arbitrary member would be wrong. #530.
+        for (const Arity& a : arities) {
+            if (argc < a.required) continue;
+            if (a.variadic || argc <= a.total) return;
+        }
+        diag.error(loc_of(call),
+                   "no member '" + std::string(cls->name) + "::"
+                       + std::string(member->text) + "' overload accepts "
+                       + std::to_string(argc) + " argument(s)");
     }
 
     // CallExpr children = (callee, ArgList).
@@ -622,6 +699,7 @@ struct Checker {
 }  // namespace
 
 void validate_redefinitions(SymbolTable& st, Diagnostics& diag, Node& root) {
-    Checker ck{st, diag};
+    Checker ck{st, diag, {}};
+    collect_multiply_declared_classes(root, ck.class_head_counts);
     ck.walk(root, &st.root(), /*in_template=*/false);
 }

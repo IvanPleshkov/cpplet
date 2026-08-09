@@ -2065,6 +2065,15 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // pinned the concrete spec onto the method NameRef.
         Function* method = nullptr;
         bool ambiguous = false;
+        // Hoisted out of the `!method` branch below: the ambiguity
+        // diagnostic needs it too, to tell an arity-dead call apart
+        // from a real tie (#530).
+        int call_arg_count = -1;
+        if (n.children.size() >= 2 && n.children[1]
+            && n.children[1]->kind == NodeKind::ArgList) {
+            call_arg_count = static_cast<int>(
+                n.children[1]->children.size());
+        }
         // Two-pass refactor (slice 5 — member-call pinned target).
         // Binding pass pre-populates the side-table for the
         // common `method_ast.resolved_decl → fn_ast_to_ir_`
@@ -2085,13 +2094,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // returned whichever overload sorted last on the
             // class's method list — surfacing as a wrong-overload
             // dispatch (`a.compare(b)` evaluating the 3-arg body
-            // with uninitialised params).
-            int call_arg_count = -1;
-            if (n.children.size() >= 2 && n.children[1]
-                && n.children[1]->kind == NodeKind::ArgList) {
-                call_arg_count = static_cast<int>(
-                    n.children[1]->children.size());
-            }
+            // with uninitialised params). Computed above.
             // Pseudo-destructor call (`p->~T()`): the parser stores
             // the trailing class name as a NameRef whose text is
             // just `T` (the `~` token is consumed and recorded as a
@@ -2162,7 +2165,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             }
         }
         if (ambiguous) {
-            emit_ambiguous_member(n, *cls, method_ast.text);
+            emit_ambiguous_member(n, *cls, method_ast.text, call_arg_count);
             return placeholder(n, "ambiguous member call");
         }
         // CB-156 — member-template call site (`h.cast_ptr<T>()`).

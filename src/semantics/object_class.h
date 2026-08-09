@@ -28,3 +28,21 @@ class Declaration;
 // using-declarations.
 const Declaration* object_class(SymbolTable& st, const Node& obj,
                                 Scope* from, bool arrow);
+
+// Same shapes as `object_class`, plus a receiver whose declared type is a
+// template-id (`std::deque<int> d;`) — resolved to the PRIMARY class
+// template's Declaration, whose `is_template` is therefore true. Only
+// facts that do not depend on the template arguments may be read off it;
+// today the one caller is the member-call ARITY check, and a parameter
+// list's length is such a fact. Still fully pinned down: the template
+// name must resolve to exactly one declaration (any specialization in
+// scope makes lookup return several and yields null), and the class
+// definition must be present. #530.
+const Declaration* object_class_or_template(SymbolTable& st, const Node& obj,
+                                            Scope* from, bool arrow);
+
+// The scope holding `cls`'s members. For a plain class that is the
+// Declaration's own `introduced_scope`; for a class TEMPLATE the
+// Declaration introduces the template-PARAMETER scope and the members
+// live one level in. Null when the class has no single such scope.
+const Scope* class_scope_of(const Declaration& cls);

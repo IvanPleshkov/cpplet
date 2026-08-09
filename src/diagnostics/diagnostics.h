@@ -59,6 +59,10 @@ public:
     // `has_fatal()` is the early-out signal: a phase should stop processing
     // the current file when this becomes true.
     bool has_fatal() const { return fatal_count_ > 0; }
+    // True when an Error/Fatal was already reported at exactly this
+    // position. A later pass that would only restate an earlier pass's
+    // verdict about the same construct checks this and stays quiet.
+    bool has_error_at(const DiagnosticLocation& location) const;
 
     const std::vector<Diagnostic>& entries() const { return entries_; }
 

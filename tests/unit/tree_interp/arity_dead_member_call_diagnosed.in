@@ -1,0 +1,29 @@
+// #530: a member call whose argument count fits NO declared overload
+// used to be reported as
+//   ambiguous member 'f' in 'S' — non-virtual inheritance yields
+//   multiple subobjects
+// on a class with no base classes at all. The claim is factually
+// impossible for the receiver, and it cost a full mis-directed
+// investigation into the [P5b] hiding filter.
+//
+// Cause: [P2] SoftArityFilter in callable_select::find_method keeps the
+// whole same-name candidate set when arity filtering would empty it, so
+// an arity-dead call reaches the const-ranking tier with several
+// candidates and comes back tagged ambiguous.
+//
+// The PRE-segment arity validator (#236) is what should catch this, and
+// it now does — it reads the source overload set instead of bailing the
+// moment the name has more than one declaration. The lowering-time
+// picker keeps its own one-sided check as the fallback for receivers the
+// validator cannot pin down (a template with a separate forward
+// declaration, say), and stays quiet when the validator already spoke.
+
+struct S {
+    int f(int a) { return a; }
+    int f(int a, int b) { return a + b; }
+};
+
+int main() {
+    S s;
+    return s.f(1, 2, 3);
+}

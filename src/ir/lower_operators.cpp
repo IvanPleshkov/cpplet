@@ -1746,11 +1746,68 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
     return out;
 }
 
+namespace {
+
+// #530 — tell an ARITY-DEAD member call apart from a genuine tie.
+// [P2] SoftArityFilter deliberately keeps the whole same-name set when
+// arity filtering would empty it, so a call whose argument count fits
+// no overload reaches `pick_by_const` with several candidates and comes
+// back tagged ambiguous. Reporting that as "non-virtual inheritance
+// yields multiple subobjects" — on `deque<int>`, a class with no bases
+// at all — cost a full mis-directed investigation.
+//
+// One-sided like the validator family: answer true only when EVERY
+// same-name method has a readable, pack-free, non-variadic parameter
+// list and all of them reject this argument count.
+bool no_overload_accepts_arity(const Class& cls, std::string_view name,
+                               int call_arg_count) {
+    if (call_arg_count < 0) return false;
+    const auto argc = static_cast<std::size_t>(call_arg_count);
+    bool any = false;
+    for (const Function* m : cls.methods) {
+        if (!m || m->name != name) continue;
+        any = true;
+        const Node* ast = m->ast_back;
+        if (!ast
+            || (ast->kind != NodeKind::FuncDef
+                && ast->kind != NodeKind::FuncDecl)) {
+            return false;
+        }
+        // `arity_window` counts ParamDecls only, so a trailing `, ...`
+        // would silently look like a closed window.
+        if (ast->children.size() >= 3 && ast->children[2]) {
+            for (const auto& pd : ast->children[2]->children) {
+                if (pd && pd->kind == NodeKind::VariadicEllipsis) return false;
+            }
+        }
+        const std::optional<callable_select::ArityWindow> w =
+            callable_select::arity_window(ast);
+        if (!w || w->has_pack) return false;
+        if (argc >= w->required && argc <= w->total) return false;
+    }
+    return any;
+}
+
+}  // namespace
+
 void Lowerer::emit_ambiguous_member(const Node& src, const Class& cls,
-                           std::string_view name) {
+                           std::string_view name,
+                           int call_arg_count) {
     DiagnosticLocation loc;
     loc.line = static_cast<std::uint32_t>(src.start_loc.line);
     loc.column = static_cast<std::uint32_t>(src.start_loc.column);
+    if (no_overload_accepts_arity(cls, name, call_arg_count)) {
+        // The PRE-segment arity validator reaches the same verdict from
+        // the source AST whenever it can pin the receiver down, and its
+        // message names the class as written rather than as
+        // instantiated. Do not restate it. #530.
+        if (diag_.has_error_at(loc)) return;
+        diag_.error(loc, "no member '" + std::string(cls.name) + "::"
+                              + std::string(name) + "' overload accepts "
+                              + std::to_string(call_arg_count)
+                              + " argument(s)");
+        return;
+    }
     diag_.error(loc, "ambiguous member '" + std::string(name)
                           + "' in '" + std::string(cls.name)
                           + "' — non-virtual inheritance yields"

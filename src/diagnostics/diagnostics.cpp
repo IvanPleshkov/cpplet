@@ -40,6 +40,28 @@ std::string_view Diagnostics::severity_label(DiagnosticSeverity s) {
     return "diagnostic";
 }
 
+// Whether some earlier pass already reported an error AT this exact
+// source position. A later pass that would restate the same fact in its
+// own words uses this to stay quiet: two passes can legitimately reach
+// the same verdict about one construct — the PRE-segment arity validator
+// and the lowering-time member picker both diagnose an arity-dead member
+// call (#530) — and two messages about one call site read as two
+// separate problems.
+bool Diagnostics::has_error_at(const DiagnosticLocation& location) const {
+    for (const Diagnostic& d : entries_) {
+        if (d.severity != DiagnosticSeverity::Error
+            && d.severity != DiagnosticSeverity::Fatal) {
+            continue;
+        }
+        if (d.location.file == location.file
+            && d.location.line == location.line
+            && d.location.column == location.column) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Diagnostics::emit_to(std::ostream& out) const {
     for (const Diagnostic& d : entries_) {
         if (!d.location.file.empty()) {

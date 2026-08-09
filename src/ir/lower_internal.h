@@ -1098,7 +1098,13 @@ private:
 
     IrNodePtr lower_delete_expr(const Node& n);
 
-    void emit_ambiguous_member(const Node& src, const Class& cls, std::string_view name);
+    // `call_arg_count >= 0` lets the diagnostic tell an ARITY-DEAD call
+    // apart from a genuine tie: when no same-name method accepts that
+    // many arguments the ambiguity is an artefact of [P2]'s soft arity
+    // filter, not of inheritance (#530).
+    void emit_ambiguous_member(const Node& src, const Class& cls,
+                               std::string_view name,
+                               int call_arg_count = -1);
 
     IrNodePtr lower_call_expr(const Node& n);
 
