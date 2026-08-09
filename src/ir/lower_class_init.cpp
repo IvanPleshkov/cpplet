@@ -1,5 +1,6 @@
 #include "ir/lower_internal.h"
 #include "ir/callable_select.h"
+#include "semantics/value_category.h"
 #include <cstdio>
 
 // Class-typed initialisation helpers.
@@ -26,40 +27,17 @@
 namespace ir {
 namespace detail {
 
-namespace {
-
-// Structural lvalue test on the ARGUMENT AST. Fifth copy of the
-// classifier that also lives in `deduce.cpp::is_lvalue_arg`,
-// `resolve_auto.cpp::is_lvalue_expr` and inline in
-// `lower_call.cpp`'s overload tiebreak — kept local for the same
-// reason they are: none of them is exported. Keep the four in
-// sync when adding a kind.
-bool ctor_arg_ast_is_lvalue(const Node& e) {
-    switch (e.kind) {
-        case NodeKind::NameRef:
-        case NodeKind::QualifiedName:
-        case NodeKind::SubscriptExpr:
-        case NodeKind::ThisExpr:
-        case NodeKind::MemberAccess:
-            return true;
-        case NodeKind::UnaryOp:
-            return e.punct_id == PunctuatorId::Star;
-        case NodeKind::ParenExpr:
-            return !e.children.empty() && e.children[0]
-                   && ctor_arg_ast_is_lvalue(*e.children[0]);
-        default:
-            return false;
-    }
-}
-
-}  // namespace
-
 TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
                                     TypePtr ir_type) {
+    // Structural lvalue test on the ARGUMENT AST, shared with the
+    // semantics side (#526). The private copy this used to keep
+    // lacked the CallExpr and cast cases, so `S a(get());` with
+    // `S& get()` classified the argument as a prvalue and picked the
+    // MOVE ctor where [expr.call]/14 requires the copy.
     if (ir_type
         && ir_type->kind == TypeKind::Reference
         && ir_type->pointee
-        && ctor_arg_ast_is_lvalue(arg_ast)) {
+        && value_category::is_lvalue_expr_shape(arg_ast)) {
         return ir_type->pointee;
     }
     return ir_type;

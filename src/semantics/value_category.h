@@ -2,13 +2,17 @@
 
 // One shared syntactic value-category classifier for call arguments.
 //
-// Two callers need the same answer to "is this argument expression an
-// lvalue?" and used to keep private copies that drifted apart:
+// Several callers need the same answer to "is this argument expression
+// an lvalue?" and used to keep private copies that drifted apart:
 //   * `deduce.cpp`   — feeds forwarding-reference deduction
 //                      ([temp.deduct.call]/3: an lvalue argument makes
 //                      `T&&` deduce `T = U&`).
 //   * `overload.cpp` — feeds the reference-binding tie-break
 //                      ([over.ics.rank]).
+//   * `lower_class_init.cpp` — feeds the IR ctor picker's copy-vs-move
+//                      choice; its private copy lacked the CallExpr and
+//                      cast cases, so `S a(get());` with `S& get()` ran
+//                      the move ctor (#526).
 // The copies disagreeing is a real bug source: overload.cpp had grown
 // the `CallExpr` (CB-72) and `NamedCast`/`CastExpr` (#404) cases while
 // deduce.cpp had not, so call-site ranking and deduction classified the

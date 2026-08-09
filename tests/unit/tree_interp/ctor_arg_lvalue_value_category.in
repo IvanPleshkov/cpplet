@@ -1,0 +1,50 @@
+// #526 — constructor-argument value category.
+//
+// The ctor picker used to run a private, narrower lvalue classifier that
+// had no CallExpr and no cast case, so `S a(get());` with `S& get()`
+// read as a prvalue and selected the MOVE constructor where
+// [expr.call]/14 + [over.ics.rank] require the COPY constructor. It now
+// shares `value_category::is_lvalue_expr_shape` with the semantics side.
+//
+// Every assert below was cross-checked against g++ -std=c++17 (exit 0).
+// Deliberately absent: `S b(prvalue_call());` — C++17 guaranteed copy
+// elision makes it construct in place, which cpplet does not model.
+
+struct S {
+    int tag;
+    S() : tag(0) {}
+    S(const S& o) : tag(1) {}
+    S(S&& o) : tag(2) {}
+};
+
+S g;
+S& lref() { return g; }
+S* pg() { return &g; }
+
+int main() {
+    // 1: lvalue-returning call is an lvalue -> copy ctor
+    S a(lref());
+    if (a.tag != 1) return 1;
+
+    // 2: `static_cast<S&>` is an lvalue -> copy ctor
+    S c(static_cast<S&>(g));
+    if (c.tag != 1) return 2;
+
+    // 3: `static_cast<S&&>` stays an xvalue -> move ctor
+    S d(static_cast<S&&>(g));
+    if (d.tag != 2) return 3;
+
+    // 4: plain named object -> copy ctor (unchanged shape)
+    S e(g);
+    if (e.tag != 1) return 4;
+
+    // 5: parens around an lvalue-returning call -> copy ctor
+    S f((lref()));
+    if (f.tag != 1) return 5;
+
+    // 6: `*p` -> copy ctor (unchanged shape)
+    S h(*pg());
+    if (h.tag != 1) return 6;
+
+    return 0;
+}

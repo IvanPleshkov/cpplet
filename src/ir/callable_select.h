@@ -125,15 +125,15 @@
 //          kind-mismatch penalties -20; strict-best else the call
 //          stays ambiguous.
 //
-// [P8] Two lvalue-argument classifiers that DIFFER:
-//      lower_class_init's ctor_arg_ast_is_lvalue accepts
-//      QualifiedName, `*p`, and recurses through ParenExpr; site
-//      6's inline list is only {NameRef, MemberAccess,
-//      SubscriptExpr, ThisExpr}. (Plus more copies in
-//      src/semantics/ — deduce.cpp, overload.cpp,
-//      resolve_auto.cpp — out of scope here.) Kept separate;
-//      unifying them changes dispatch on
-//      `f((x))` / `f(*p)` shapes.
+// [P8] Two lvalue-argument classifiers that DIFFER: the ctor-arg
+//      one is now `value_category::is_lvalue_expr_shape`, shared
+//      with deduce.cpp / overload.cpp (#526), so it also answers
+//      lvalue for `get()` returning `T&` and for
+//      `static_cast<T&>(x)`; site 6's inline list is only
+//      {NameRef, MemberAccess, SubscriptExpr, ThisExpr}. (Plus
+//      resolve_auto.cpp's deliberately narrower copy — see
+//      value_category.h.) Kept separate; unifying site 6 too
+//      changes dispatch on `f((x))` / `f(*p)` shapes.
 //
 // [P9] Two "required arity" derivations that DIFFER: sites 1/6/7
 //      count every non-defaulted ParamDecl (position-independent);
