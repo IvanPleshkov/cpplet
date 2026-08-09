@@ -1,0 +1,100 @@
+// #315 — a function-pointer non-type template parameter spelled with
+// an inline declarator, `template <int (*F)(int)>`.
+//
+// Pre-fix: neither func-pointer rule covers a template head —
+// `func-pointer-decl` only fires on a `;`-terminated declaration and
+// `func-pointer-param` only inside a ParenGroup — so the declarator
+// reached template-param-list as the loose triple
+// `[BuiltinType int, ParenExpr(UnaryOp(*, NameRef F)), ParenGroup(int)]`
+// (first param) or, once func-call had claimed the first two slots,
+// `[CallExpr(int, ArgList(UnaryOp(*, F))), ParenGroup(int)]` (any later
+// param). The `Type Name` branch wants a bare NameRef after the type, so
+// try_match returned nullopt, the whole `template < … >` head stayed as
+// unfolded tokens, and every use of `F` in the body reported
+// "use of undeclared identifier 'F'".
+//
+// Fix: [`src/parser/rules/template_decl.cpp`] template-param-list
+// recognises both spellings of the declarator and synthesizes the
+// parameter type `PointerType(FunctionType(R, ParamList))` itself,
+// with the NameRef lifted out of the `(*F)` declarator.
+//
+// The `typedef`-spelled equivalent (`typedef int (*FP)(int);
+// template <FP F>`) always worked and is kept here as a control.
+
+int inc(int x) { return x + 1; }
+int dbl(int x) { return x * 2; }
+int add(int a, int b) { return a + b; }
+int zero() { return 0; }
+
+int sink = 0;
+void store(int x) { sink = x; }
+
+template <int (*F)(int)>
+int apply1(int v) { return F(v); }
+
+template <class T, int (*F)(int)>
+T apply_after_type(T v) { return F(v); }
+
+template <int N, int (*F)(int)>
+int apply_after_nttp() { return F(N); }
+
+template <int (*F)(int), int N>
+int apply_before_nttp() { return F(N); }
+
+template <int (*F)(int), int (*G)(int)>
+int apply_two(int v) { return F(v) + G(v); }
+
+template <int (*F)(int, int)>
+int apply_binary() { return F(3, 4); }
+
+template <int (*F)()>
+int apply_nullary() { return F(); }
+
+template <void (*F)(int)>
+void apply_void(int v) { F(v); }
+
+template <int (*F)(int) = inc>
+int apply_defaulted(int v) { return F(v); }
+
+template <int (*F)(int)>
+struct Holder {
+    int go(int v) { return F(v); }
+};
+
+struct Member {
+    template <int (*F)(int)>
+    int go(int v) { return F(v); }
+};
+
+typedef int (*FnPtr)(int);
+template <FnPtr F>
+int apply_via_typedef(int v) { return F(v); }
+
+int main() {
+    if (apply1<inc>(10) != 11) return 1;
+    if (apply1<dbl>(10) != 20) return 2;
+
+    if (apply_after_type<int, dbl>(5) != 10) return 3;
+    if (apply_after_nttp<7, inc>() != 8) return 4;
+    if (apply_before_nttp<dbl, 7>() != 14) return 5;
+    if (apply_two<inc, dbl>(4) != 13) return 6;
+
+    if (apply_binary<add>() != 7) return 7;
+    if (apply_nullary<zero>() != 0) return 8;
+
+    apply_void<store>(9);
+    if (sink != 9) return 9;
+
+    if (apply_defaulted<>(3) != 4) return 10;
+    if (apply_defaulted<dbl>(3) != 6) return 11;
+
+    Holder<inc> h;
+    if (h.go(41) != 42) return 12;
+
+    Member m;
+    if (m.go<dbl>(21) != 42) return 13;
+
+    if (apply_via_typedef<inc>(1) != 2) return 14;
+
+    return 0;
+}

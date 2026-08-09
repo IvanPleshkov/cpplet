@@ -61,6 +61,16 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         std::size_t name_idx = SIZE_MAX;
         std::size_t default_idx = SIZE_MAX;
         bool binary_assign_slot = false;
+        // Non-type function-pointer parameter (`R (*F)(Params)`): index
+        // of the trailing parameter ParenGroup. SIZE_MAX for every other
+        // slot shape; when set, `name_idx` points at the
+        // `ParenExpr(UnaryOp(*, NameRef))` declarator rather than a bare
+        // NameRef.
+        std::size_t fnptr_params_idx = SIZE_MAX;
+        // ... and, when the return type and that declarator were already
+        // fused into one `CallExpr(R, ArgList(UnaryOp(*, NameRef)))` by
+        // func-call, `type_or_inner_idx == name_idx` names that CallExpr.
+        bool fnptr_fused = false;
     };
     std::vector<Slot> slots;
     std::size_t k = i + 2;
@@ -154,6 +164,48 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             continue;
         }
 
+        // Function-pointer non-type parameter, fused form:
+        // `R (*F)(Params)` where func-call already claimed `R (*F)` as
+        // `CallExpr(R, ArgList(UnaryOp(*, NameRef)))`. It does so only
+        // for a param that is not the head's first — after `<` the same
+        // spelling is left as the loose `[R, ParenExpr, ParenGroup]`
+        // triple handled in the Type-Name branch below. A prvalue of a
+        // type is not callable, so `R (*F) (Params)` is a declarator in
+        // either spelling and never a real call (#315).
+        if (x && x->kind == NodeKind::CallExpr && x->children.size() == 2
+            && x->children[0] && is_type_kind(x->children[0]->kind)
+            && x->children[1]
+            && x->children[1]->kind == NodeKind::ArgList
+            && x->children[1]->children.size() == 1
+            && x->children[1]->children[0]
+            && x->children[1]->children[0]->kind == NodeKind::UnaryOp
+            && x->children[1]->children[0]->punct_id == PunctuatorId::Star
+            && x->children[1]->children[0]->children.size() == 1
+            && x->children[1]->children[0]->children[0]
+            && x->children[1]->children[0]->children[0]->kind
+                   == NodeKind::NameRef
+            && k + 1 < gt_idx
+            && peek(p, k + 1)
+            && peek(p, k + 1)->kind == NodeKind::ParenGroup) {
+            Slot s; s.kind = Kind::NonTypeParam;
+            s.type_or_inner_idx = k;
+            s.name_idx = k;
+            s.fnptr_params_idx = k + 1;
+            s.fnptr_fused = true;
+            std::size_t consume = 2;
+            if (k + consume < gt_idx
+                && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
+                const Node* def = peek(p, k + consume + 1);
+                if (!def || !is_expr_kind(def->kind)) return std::nullopt;
+                s.default_idx = k + consume + 1;
+                consume += 2;
+            }
+            slots.push_back(s);
+            k += consume;
+            expect_param = false;
+            continue;
+        }
+
         // Type Name [= default-expr]
         if (x && is_type_kind(x->kind)) {
             Slot s; s.kind = Kind::NonTypeParam;
@@ -182,6 +234,41 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                 k += type_consume + 1;
                 expect_param = false;
                 continue;
+            }
+            // Function-pointer non-type parameter: `R (*F)(Params)`.
+            // The declarator folds to `ParenExpr(UnaryOp(*, NameRef))`
+            // followed by the parameter ParenGroup — the same shape
+            // func-pointer-decl and func-pointer-param handle — but
+            // those two only fire on a `;`-terminated declaration or
+            // inside a ParenGroup respectively, so neither covers a
+            // template head and the whole head stayed unfolded (#315).
+            // Build the PointerType(FunctionType) here instead.
+            if (name && name->kind == NodeKind::ParenExpr
+                && name->children.size() == 1
+                && name->children[0]
+                && name->children[0]->kind == NodeKind::UnaryOp
+                && name->children[0]->punct_id == PunctuatorId::Star
+                && name->children[0]->children.size() == 1
+                && name->children[0]->children[0]
+                && name->children[0]->children[0]->kind == NodeKind::NameRef
+                && k + type_consume + 1 < gt_idx) {
+                const Node* params_pg = peek(p, k + type_consume + 1);
+                if (params_pg && params_pg->kind == NodeKind::ParenGroup) {
+                    s.name_idx = k + type_consume;
+                    s.fnptr_params_idx = k + type_consume + 1;
+                    std::size_t consume = type_consume + 2;
+                    if (k + consume < gt_idx
+                        && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
+                        const Node* def = peek(p, k + consume + 1);
+                        if (!def || !is_expr_kind(def->kind)) return std::nullopt;
+                        s.default_idx = k + consume + 1;
+                        consume += 2;
+                    }
+                    slots.push_back(s);
+                    k += consume;
+                    expect_param = false;
+                    continue;
+                }
             }
             if (!name || name->kind != NodeKind::NameRef) return std::nullopt;
             s.name_idx = k + type_consume;
@@ -253,6 +340,39 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                                   *p.children[s.type_or_inner_idx],
                                   *p.children[s.name_idx]);
                 ntp->is_pack = s.is_pack;
+                if (s.fnptr_params_idx != SIZE_MAX) {
+                    // `R (*F)(Params)` → type PointerType(FunctionType(R,
+                    // ParamList)), name = the NameRef buried in the
+                    // `(*F)` declarator — either its own ParenExpr or,
+                    // in the fused form, the CallExpr's ArgList.
+                    auto fnt = fresh(NodeKind::FunctionType,
+                                      *p.children[s.type_or_inner_idx],
+                                      *p.children[s.fnptr_params_idx]);
+                    NodePtr ret_type;
+                    NodePtr name_ref;
+                    if (s.fnptr_fused) {
+                        Node& fused = *p.children[s.type_or_inner_idx];
+                        ret_type = std::move(fused.children[0]);
+                        name_ref = std::move(
+                            fused.children[1]->children[0]->children[0]);
+                    } else {
+                        ret_type = std::move(p.children[s.type_or_inner_idx]);
+                        name_ref = std::move(
+                            p.children[s.name_idx]->children[0]->children[0]);
+                    }
+                    fnt->children.push_back(std::move(ret_type));
+                    fnt->children.push_back(take_param_list_from(
+                        *p.children[s.fnptr_params_idx]));
+                    auto ptr = fresh(NodeKind::PointerType, *fnt, *fnt);
+                    ptr->children.push_back(std::move(fnt));
+                    ntp->children.push_back(std::move(ptr));
+                    ntp->children.push_back(std::move(name_ref));
+                    if (s.default_idx != SIZE_MAX) {
+                        ntp->children.push_back(std::move(p.children[s.default_idx]));
+                    }
+                    param_list->children.push_back(std::move(ntp));
+                    break;
+                }
                 ntp->children.push_back(std::move(p.children[s.type_or_inner_idx]));
                 if (s.binary_assign_slot) {
                     NodePtr bop = std::move(p.children[s.name_idx]);
