@@ -1,0 +1,62 @@
+// A member operator picked on a class TEMPLATE spells its return type
+// in the PRIMARY's template params (`T&`). `infer_type` handed that
+// dependent shape to the enclosing expression, so `*v[0]` found no
+// class `operator*` for the operand and fell back to a BUILT-IN pointer
+// dereference — reading a struct as a pointer and trapping on a null
+// deref at run time. The receiver's template args must be substituted
+// into the picked member's return type.
+
+template <class T>
+struct Ptr {
+    T* q;
+    Ptr() : q(nullptr) {}
+    Ptr(T* p) : q(p) {}
+    T& operator*() const { return *q; }
+    bool operator==(const Ptr& o) const { return q == o.q; }
+};
+
+template <class T>
+struct Vec {
+    T data[4];
+    T& operator[](int i) { return data[i]; }
+    T& at(int i) { return data[i]; }
+};
+
+template <class T>
+struct Wrap {
+    T v;
+    T& get() { return v; }
+};
+
+int main() {
+    int x = 5;
+    int y = 7;
+
+    Vec<Ptr<int>> v;
+    v.data[0] = Ptr<int>(&x);
+    v.data[1] = Ptr<int>(&y);
+
+    // Baseline: the same operator through a named member call, and
+    // through an explicitly typed reference. Both already worked.
+    if (*v.at(0) != 5) return 1;
+    Ptr<int>& r = v[0];
+    if (*r != 5) return 2;
+
+    // The regression: unary `operator*` applied directly to the
+    // result of the class template's `operator[]`.
+    if (*v[0] != 5) return 3;
+    if (*v[1] != 7) return 4;
+
+    // Same shape one level down: a member operator whose operand is
+    // another class template's member-call result.
+    Wrap<Ptr<int>> w;
+    w.v = Ptr<int>(&x);
+    if (*w.get() != 5) return 5;
+
+    // A member `operator==` reached through the subscript result —
+    // exercises the substituted return type as a binary operand.
+    if (!(v[0] == r)) return 6;
+    if (v[0] == v[1]) return 7;
+
+    return 0;
+}
