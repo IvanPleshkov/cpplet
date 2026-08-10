@@ -1,0 +1,72 @@
+// `std::deque::swap` / `std::swap(deque&, deque&)` — regression for #342.
+//
+// The map member is `ChunkPtr*` (an array of the `__deque_chunk_ptr<T>`
+// wrapper), not `T**`; `swap` used to spell its temporary `T**`, which a
+// conforming compiler rejects. This test pins the observable behaviour of
+// the exchange: sizes, both sides' contents, multi-chunk state (CHUNK is
+// 4, so 6+ elements span two chunks and exercise the map indices that the
+// swapped `_front_node` / `_front_off` select), swapping with an empty
+// deque, and continued mutation of both sides afterwards.
+
+#include <deque>
+
+int main() {
+    // 1..4 — member swap of two non-empty deques of different sizes,
+    // one of them spanning more than one chunk.
+    std::deque<int> a{1, 2, 3};
+    std::deque<int> b{10, 20, 30, 40, 50, 60};
+    a.swap(b);
+    if (a.size() != 6) return 1;
+    if (b.size() != 3) return 2;
+    if (a[0] != 10 || a[3] != 40 || a[5] != 60) return 3;
+    if (b[0] != 1 || b[1] != 2 || b[2] != 3) return 4;
+
+    // 5..6 — the swap is a full exchange, so swapping back restores both.
+    a.swap(b);
+    if (a.size() != 3 || a[0] != 1 || a[2] != 3) return 5;
+    if (b.size() != 6 || b[0] != 10 || b[5] != 60) return 6;
+
+    // 7..10 — swapping with an empty deque moves the storage across and
+    // leaves the source empty (the empty side has a null/lazy map).
+    std::deque<int> e;
+    e.swap(a);
+    if (e.size() != 3) return 7;
+    if (a.size() != 0) return 8;
+    if (e[0] != 1 || e[2] != 3) return 9;
+    if (!a.empty()) return 10;
+
+    // 11..13 — push_back on both sides after a swap still works: the
+    // formerly-empty side must be able to lazily (re-)allocate its map,
+    // and the side that received storage must keep appending into it.
+    a.push_back(7);
+    a.push_back(8);
+    if (a.size() != 2 || a[0] != 7 || a[1] != 8) return 11;
+    e.push_back(4);
+    if (e.size() != 4 || e[3] != 4) return 12;
+    if (e[0] != 1 || e[1] != 2 || e[2] != 3) return 13;
+
+    // 14..15 — push_front after a swap, and growth past the chunk the
+    // swapped-in `_front_off` sits in.
+    e.push_front(0);
+    if (e.size() != 5 || e[0] != 0 || e[4] != 4) return 14;
+    for (int i = 0; i < 8; ++i) e.push_back(100 + i);
+    if (e.size() != 13 || e[5] != 100 || e[12] != 107) return 15;
+
+    // 16..19 — the free `std::swap(deque&, deque&)` overload does the
+    // same exchange as the member.
+    std::deque<int> x{5, 6};
+    std::deque<int> y{9};
+    std::swap(x, y);
+    if (x.size() != 1 || x[0] != 9) return 16;
+    if (y.size() != 2 || y[0] != 5 || y[1] != 6) return 17;
+    x.push_back(11);
+    y.push_back(12);
+    if (x.size() != 2 || x[1] != 11) return 18;
+    if (y.size() != 3 || y[2] != 12) return 19;
+
+    // 20 — self-swap must be a no-op, not a corruption.
+    y.swap(y);
+    if (y.size() != 3 || y[0] != 5 || y[1] != 6 || y[2] != 12) return 20;
+
+    return 0;
+}

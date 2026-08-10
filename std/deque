@@ -537,7 +537,12 @@ public:
     }
 
     void swap(deque& other) noexcept {
-        T** tm = _map; _map = other._map; other._map = tm;
+        // The map is an array of the `ChunkPtr` wrapper struct, NOT of
+        // raw `T*` — see the storage-model note on `_map` above. The
+        // temporary must therefore be `ChunkPtr*`; the `T**` this used
+        // to say is a different type and only survived because cpplet
+        // does not diagnose the mismatch (#342).
+        ChunkPtr* tm = _map; _map = other._map; other._map = tm;
         size_t tc = _map_cap; _map_cap = other._map_cap; other._map_cap = tc;
         size_t tn = _front_node; _front_node = other._front_node; other._front_node = tn;
         size_t to = _front_off; _front_off = other._front_off; other._front_off = to;
