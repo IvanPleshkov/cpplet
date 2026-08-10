@@ -2021,8 +2021,28 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 path.push_back(tgt.text);
             } else if (tgt.kind == NodeKind::QualifiedName) {
                 for (const auto& c : tgt.children) {
-                    if (!c || c->kind != NodeKind::NameRef) return;
-                    path.push_back(c->text);
+                    if (!c) return;
+                    if (c->kind == NodeKind::NameRef) {
+                        path.push_back(c->text);
+                        continue;
+                    }
+                    // `using A<int>::f;` — a class-template
+                    // specialization as the qualifier. No instance of
+                    // `A<int>` exists yet at scope-build time, so walk
+                    // the PRIMARY template's scope instead: the member
+                    // set a using-declaration names is the template's,
+                    // and every specialization repeats it. Dropping the
+                    // node instead (the pre-existing `return`) left the
+                    // derived class's own same-name member hiding the
+                    // whole inherited overload set, so `b.f(5)`
+                    // silently called a zero-parameter `B::f()`.
+                    if (c->kind == NodeKind::TemplateId
+                        && !c->children.empty() && c->children[0]
+                        && c->children[0]->kind == NodeKind::NameRef) {
+                        path.push_back(c->children[0]->text);
+                        continue;
+                    }
+                    return;
                 }
             } else {
                 return;

@@ -779,6 +779,43 @@ std::optional<std::size_t> unhidden_subobject_count(
 // declaration merges into the lookup set and the call is genuinely
 // ambiguous (#515). Route-budget overflow answers true, keeping the
 // pre-#515 dominance behaviour rather than inventing an ambiguity.
+// True when `cls`'s body carries a member using-declaration naming
+// `name` (`using Base::f;`). Such a declaration merges the base's
+// overload set into the derived class's ([namespace.udecl]/14), so
+// the derived's own same-name member no longer hides the whole
+// inherited set — only a derived declaration with the SAME signature
+// hides its base counterpart. The IR `Class` records no
+// using-declarations, so read them off the class body the way the
+// inheriting-ctor synthesis in `lower_collect` does. The
+// `qual == name` form is `using A::A;` (an inherited constructor),
+// which that synthesis owns and this merge must not touch.
+bool has_member_using_decl(const Class* cls, std::string_view name) {
+    if (!cls || !cls->ast_back) return false;
+    const ::Node* body = nullptr;
+    for (const auto& ch : cls->ast_back->children) {
+        if (ch && ch->kind == NodeKind::ClassBody) { body = ch.get(); break; }
+    }
+    if (!body) return false;
+    for (const auto& ch : body->children) {
+        if (!ch || ch->kind != NodeKind::UsingDirective) continue;
+        if (ch->keyword_id == KeywordId::Namespace
+            || ch->keyword_id == KeywordId::Enum) continue;
+        if (ch->children.empty() || !ch->children[0]) continue;
+        const ::Node& tgt = *ch->children[0];
+        if (tgt.kind != NodeKind::QualifiedName) continue;
+        if (tgt.children.size() < 2) continue;
+        const ::Node* qual = tgt.children[tgt.children.size() - 2].get();
+        const ::Node* nm = tgt.children.back().get();
+        if (!qual || !nm || nm->kind != NodeKind::NameRef) continue;
+        if (nm->text != name) continue;
+        if (qual->kind == NodeKind::NameRef && qual->text == nm->text) {
+            continue;                       // `using A::A;`
+        }
+        return true;
+    }
+    return false;
+}
+
 bool owner_hidden_on_all_paths(const Class* from, const Class* target,
                                const std::vector<const Class*>& hiders) {
     const std::optional<std::size_t> n =
@@ -1086,6 +1123,29 @@ Function* find_method(Class* cls, std::string_view name,
         }
     }
     if (!own_hits.empty()) {
+        // [P5a] UsingDeclUnhidesBase — `using Base::f;` in the body
+        // makes the base's `f` overloads members of THIS lookup set,
+        // so shadowing is per-signature rather than wholesale. Merge
+        // the inherited tier in and let the arity filter choose;
+        // running it BEFORE the hiding filter is what keeps a
+        // same-signature derived declaration winning (that one really
+        // does hide its base counterpart) while a different-arity
+        // base overload survives. Without this an inherited
+        // `A::f(int)` stayed hidden behind a zero-parameter `B::f()`
+        // and `b.f(5)` silently called the wrong body.
+        if (has_member_using_decl(cls, name)) {
+            for (Function* m : cls->methods) {
+                if (!m || m->owning_class == cls || m->name != name) continue;
+                if (std::find(own_hits.begin(), own_hits.end(), m)
+                    == own_hits.end()) {
+                    own_hits.push_back(m);
+                }
+            }
+            filter_by_arity(own_hits);
+            filter_by_derived_most_owner(own_hits);
+            filter_by_ref_qualifier(own_hits);
+            return pick_by_const(own_hits);
+        }
         filter_by_arity(own_hits);
         filter_by_ref_qualifier(own_hits);
         return pick_by_const(own_hits);

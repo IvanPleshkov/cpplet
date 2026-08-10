@@ -720,6 +720,22 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
 
     for (std::size_t i = 1; i < req.path.size(); ++i) {
         const auto* hit = current->find_direct(req.path[i]);
+        // A class TEMPLATE's Declaration introduces the TemplateParams
+        // wrapper, not the class body — stepping into `A` for `A::f`
+        // (or `A<int>::f`) lands in a scope holding only `T`, and the
+        // component lookup missed. Descend into its Class child, the
+        // same shape `collect_from_bases` uses for a class-template
+        // base (#543). On a miss only: the wrapper's own names (the
+        // template parameters) still hide the body's.
+        if (!hit && current->kind == ScopeKind::TemplateParams) {
+            for (const Scope* c : current->children) {
+                if (c && c->kind == ScopeKind::Class) {
+                    current = c;
+                    hit = current->find_direct(req.path[i]);
+                    break;
+                }
+            }
+        }
         // Qualified lookup into a class searches the base-class
         // subobject lattice ([class.qual]/[class.member.lookup]):
         // `Derived::name` finds members inherited from Base. The

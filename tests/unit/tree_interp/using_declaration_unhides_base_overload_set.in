@@ -1,0 +1,50 @@
+// A member using-declaration merges the named base overload set into
+// the derived class ([namespace.udecl]/14): the derived's own
+// same-name member hides only its SAME-SIGNATURE base counterpart,
+// not the whole inherited set. Both the plain-class and the
+// class-template (`using A<int>::f;`) spellings are covered — the
+// template one used to be dropped outright by the scope builder, so
+// `b.f(5)` silently ran a zero-parameter `B::f()`.
+// Asserts are numbered; the exit code names the failing one.
+
+template <class T> struct A {
+    int f(int x) { return x + 1; }
+    int f(int x, int y) { return x + y; }
+    int g() { return 40; }
+};
+
+struct B : A<int> {
+    using A<int>::f;
+    int f() { return 100; }
+    int f(int x) { return x * 10; }     // hides A<int>::f(int) only
+    int call() { return f(2) + f() + f(3, 4); }
+};
+
+struct P {
+    int h(int x) { return x + 7; }
+};
+
+struct Q : P {
+    using P::h;
+    int h() { return 55; }
+};
+
+struct C : A<int> {                     // no using-declaration
+    int g(int) { return 1; }            // hides A<int>::g() wholesale
+};
+
+int main() {
+    B b;
+    if (b.f() != 100) return 1;         // 1: derived zero-arg overload
+    if (b.f(2) != 20) return 2;         // 2: same signature -> derived wins
+    if (b.f(3, 4) != 7) return 3;       // 3: base 2-arg survives the merge
+    if (b.call() != 127) return 4;      // 4: same set from inside the class
+
+    Q q;
+    if (q.h() != 55) return 5;          // 5: non-template base, derived
+    if (q.h(1) != 8) return 6;          // 6: non-template base, inherited
+
+    C c;
+    if (c.g(0) != 1) return 7;          // 7: no using-decl -> unaffected
+    return 0;
+}
