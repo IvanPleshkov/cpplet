@@ -58,14 +58,19 @@ template<class T> struct is_rvalue_reference : bool_constant<__is_rvalue_referen
 
 // https://en.cppreference.com/w/cpp/types/is_member_object_pointer
 // cpplet doesn't pick partial specialisations on `T C::*` patterns
-// at the trait-fold level, so collapse through the
-// `__is_member_pointer` intrinsic and refine via `__is_function`
-// for the function-vs-object split.
+// at the trait-fold level, so the function-vs-object split can't be
+// spelled as `T C::*` / `R (C::*)(A...)` specialisations. It used to
+// read `__is_member_pointer(T) && !__is_function(T)`, but
+// `__is_function` looks at T itself — a pointer — and is therefore
+// always false, so every member function pointer reported as an
+// OBJECT pointer and `is_member_function_pointer` was never true
+// (#356). Both now collapse through their own intrinsics, which
+// inspect the POINTEE of the member-pointer type.
 template<class T> struct is_member_object_pointer
-    : bool_constant<__is_member_pointer(T) && !__is_function(T)> {};
+    : bool_constant<__is_member_object_pointer(T)> {};
 // https://en.cppreference.com/w/cpp/types/is_member_function_pointer
 template<class T> struct is_member_function_pointer
-    : bool_constant<__is_member_pointer(T) && __is_function(T)> {};
+    : bool_constant<__is_member_function_pointer(T)> {};
 
 // https://en.cppreference.com/w/cpp/types/is_enum
 template<class T> struct is_enum : bool_constant<__is_enum(T)> {};

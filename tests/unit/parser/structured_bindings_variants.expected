@@ -521,16 +521,10 @@
             (TemplateId
               (NameRef bool_constant)
               (TemplateArgList
-                (BinaryOp &&
-                  (CallExpr
-                    (NameRef __is_member_pointer)
-                    (ArgList
-                      (NameRef T)))
-                  (UnaryOp !
-                    (CallExpr
-                      (NameRef __is_function)
-                      (ArgList
-                        (NameRef T))))))))
+                (CallExpr
+                  (NameRef __is_member_object_pointer)
+                  (ArgList
+                    (NameRef T))))))
           (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
@@ -542,15 +536,10 @@
             (TemplateId
               (NameRef bool_constant)
               (TemplateArgList
-                (BinaryOp &&
-                  (CallExpr
-                    (NameRef __is_member_pointer)
-                    (ArgList
-                      (NameRef T)))
-                  (CallExpr
-                    (NameRef __is_function)
-                    (ArgList
-                      (NameRef T)))))))
+                (CallExpr
+                  (NameRef __is_member_function_pointer)
+                  (ArgList
+                    (NameRef T))))))
           (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList

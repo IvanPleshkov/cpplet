@@ -2640,6 +2640,32 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         bool ok = t && t->kind == NodeKind::MemberPointerType;
         return make_bool_lit(ok, call);
     }
+    // [meta.unary.cat] splits member pointers by what they point AT, so
+    // the function-vs-object verdict must inspect the POINTEE, i.e.
+    // `MemberPointerType`'s child 0 (child 1 is the owning class) — see
+    // ast.h's `MemberPointerType` note. Testing `__is_function` on the
+    // member-pointer type itself is always false and was #356.
+    // `int (*S::*)()` (member pointer to pointer-to-function) stays an
+    // OBJECT pointer because its pointee is a `PointerType`, not a
+    // `FunctionType`.
+    const auto member_pointee = [&strip_cv](const Node* arg) -> const Node* {
+        const Node* t = strip_cv(arg);
+        if (!t || t->kind != NodeKind::MemberPointerType
+            || t->children.empty()) {
+            return nullptr;
+        }
+        return strip_cv(t->children[0].get());
+    };
+    if (name == "__is_member_function_pointer") {
+        const Node* pointee = member_pointee(args.children[0].get());
+        bool ok = pointee && pointee->kind == NodeKind::FunctionType;
+        return make_bool_lit(ok, call);
+    }
+    if (name == "__is_member_object_pointer") {
+        const Node* pointee = member_pointee(args.children[0].get());
+        bool ok = pointee && pointee->kind != NodeKind::FunctionType;
+        return make_bool_lit(ok, call);
+    }
 
     // Type-classification predicates ([meta.unary.cat] / [meta.unary.prop]).
     if (name == "__is_class") {

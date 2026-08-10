@@ -1,0 +1,93 @@
+// Member-pointer categories: `is_member_pointer`,
+// `is_member_object_pointer`, `is_member_function_pointer`, and the
+// `is_scalar` umbrella that unions them.
+//
+// #356: both refined traits used to read `__is_member_pointer(T) &&
+// [!]__is_function(T)`, but `__is_function` inspects T itself — a
+// POINTER — so it is always false. Every member function pointer
+// therefore reported `is_member_function_pointer == false` and
+// `is_member_object_pointer == true`. They now route through
+// `__is_member_function_pointer` / `__is_member_object_pointer`,
+// which inspect the pointee of the member-pointer type.
+//
+// Member-pointer types are spelled through `using` aliases: an inline
+// `int S::*` in a template-argument slot doesn't survive the parser
+// yet, and a cv-qualified member function pointer (`int (S::*)()
+// const`) doesn't parse at all — both are parser gaps unrelated to
+// this trait.
+
+#include <type_traits>
+
+struct S {
+    int m;
+    int f();
+    int g(int, char);
+    int n() noexcept;
+};
+
+using mop  = int S::*;             // member OBJECT pointer
+using mopc = const int S::*;       // member object pointer, const member
+using mfp0 = int (S::*)();         // member FUNCTION pointer, no args
+using mfp2 = int (S::*)(int, char);// member function pointer, two args
+using mfpn = int (S::*)() noexcept;// noexcept-qualified
+using mfpv = void (S::*)(int);     // void return
+using mfpc = const int (S::*)();   // const-qualified RETURN type
+
+int main() {
+    // 1-5: is_member_function_pointer is true for every function form.
+    if (!std::is_member_function_pointer<mfp0>::value) return 1;
+    if (!std::is_member_function_pointer<mfp2>::value) return 2;
+    if (!std::is_member_function_pointer<mfpn>::value) return 3;
+    if (!std::is_member_function_pointer<mfpv>::value) return 4;
+    if (!std::is_member_function_pointer<mfpc>::value) return 5;
+
+    // 6-7: ... and false for member OBJECT pointers.
+    if (std::is_member_function_pointer<mop>::value) return 6;
+    if (std::is_member_function_pointer<mopc>::value) return 7;
+
+    // 8-9: is_member_object_pointer is true only for object pointers.
+    if (!std::is_member_object_pointer<mop>::value) return 8;
+    if (!std::is_member_object_pointer<mopc>::value) return 9;
+
+    // 10-12: ... and false for every member function pointer (this is
+    // the misclassification #356 produced).
+    if (std::is_member_object_pointer<mfp0>::value) return 10;
+    if (std::is_member_object_pointer<mfp2>::value) return 11;
+    if (std::is_member_object_pointer<mfpn>::value) return 12;
+
+    // 13-16: neither trait fires on non-member-pointer types.
+    if (std::is_member_function_pointer<int>::value) return 13;
+    if (std::is_member_object_pointer<int>::value) return 14;
+    if (std::is_member_function_pointer<int*>::value) return 15;
+    if (std::is_member_object_pointer<int*>::value) return 16;
+
+    // 17-20: the `is_member_pointer` umbrella covers both halves.
+    if (!std::is_member_pointer<mop>::value) return 17;
+    if (!std::is_member_pointer<mfp0>::value) return 18;
+    if (std::is_member_pointer<int>::value) return 19;
+    if (std::is_member_pointer<int*>::value) return 20;
+
+    // 21-24: is_scalar unions the two halves — a member function
+    // pointer is a scalar type just like a member object pointer.
+    if (!std::is_scalar<mop>::value) return 21;
+    if (!std::is_scalar<mfp0>::value) return 22;
+    if (!std::is_scalar<mfp2>::value) return 23;
+    if (std::is_scalar<S>::value) return 24;
+
+    // 25-32: the `_v` aliases agree with the class templates.
+    if (!std::is_member_function_pointer_v<mfp0>) return 25;
+    if (std::is_member_function_pointer_v<mop>) return 26;
+    if (!std::is_member_object_pointer_v<mop>) return 27;
+    if (std::is_member_object_pointer_v<mfp0>) return 28;
+    if (!std::is_member_pointer_v<mfp0>) return 29;
+    if (!std::is_member_pointer_v<mop>) return 30;
+    if (!std::is_scalar_v<mfp0>) return 31;
+    if (!std::is_scalar_v<mop>) return 32;
+
+    // 33-34: `is_function` still reports on the type itself — a member
+    // pointer is not a function type, which is exactly why it can't
+    // drive the split.
+    if (std::is_function<mfp0>::value) return 33;
+    if (std::is_function<mop>::value) return 34;
+    return 0;
+}
