@@ -1,4 +1,6 @@
 #include "parser/rules/all.h"
+
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 #include <vector>
@@ -42,6 +44,38 @@ NodePtr wrap_in_pointer(NodePtr fn_type) {
     return ptr;
 }
 
+// Is the `,` at `k` a DECLARATOR separator, or the parameter separator
+// of an unfolded `template < … >` head? `template <int (*F)(int), int
+// (*G)(int)>` presents the exact `Type (*Name)(Params) ,` silhouette a
+// multi-declarator list does, and template-param-list (408) runs long
+// after us — claiming the first parameter as a VarDecl there loses `G`
+// entirely (tests/unit/tree_interp/nttp_function_pointer_declarator).
+// Reuse walk W5 of #318: any unmatched `<` to our left, `;` / `{`
+// stopping the scan, means we are inside a template-argument list.
+// Never hand-roll an angle walk — see docs/maps/parser.md. #567.
+bool comma_separates_declarators(const Node& p, std::size_t i) {
+    return !angle::find_enclosing_angle(p, i,
+                                        angle::kBackPointerTypeInTemplate)
+                .found;
+}
+
+// Assemble the `trailing` / `trailing_extra` stream a multi-declarator
+// split must push back into the parent: the cloned modifiers, then the
+// declaration's base type, so the next declarator reads as
+// `[mods] Type …` again.
+void emit_multi_decl_tail(RuleResult& r, std::vector<NodePtr> mods,
+                          NodePtr base_type) {
+    if (mods.empty()) {
+        r.trailing = std::move(base_type);
+        return;
+    }
+    r.trailing = std::move(mods.front());
+    for (std::size_t k = 1; k < mods.size(); ++k) {
+        r.trailing_extra.push_back(std::move(mods[k]));
+    }
+    r.trailing_extra.push_back(std::move(base_type));
+}
+
 // `Type (*Name)(Params) [= Init] ;` → VarDecl.
 class FuncPointerDeclRule : public Rule {
 public:
@@ -82,7 +116,23 @@ public:
             k = index_alive_offset(p, k, 2);
             if (k == static_cast<std::size_t>(-1)) return {};
         }
-        if (!is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return {};
+        // A `,` here ends this declarator inside a MULTI-DECLARATOR
+        // list — `int (*fp)(void) = f, n = 1;`. `multi-decl` cannot
+        // start such a list (its second slot must be a NameRef, and
+        // here it is the parenthesised declarator), so we perform the
+        // same split ourselves: claim through the comma and re-emit
+        // the declaration's base type — the fn-ptr's RETURN type is
+        // exactly it — so the rest reads `int n = 1;`. #567.
+        const bool multi = is_punct(p.children[k].get(), PunctuatorId::Comma)
+                           && comma_separates_declarators(p, i);
+        if (!multi
+            && !is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return {};
+        NodePtr base_clone;
+        std::vector<NodePtr> mods;
+        if (multi) {
+            base_clone = deep_copy(*p.children[i]);
+            mods = clone_leading_decl_modifiers(p, i);
+        }
 
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
@@ -98,7 +148,11 @@ public:
         if (init_idx != SIZE_MAX) {
             vd->children.push_back(std::move(p.children[init_idx]));
         }
-        return {k + 1 - i, std::move(vd)};
+        RuleResult r;
+        r.consumed = k + 1 - i;
+        r.replacement = std::move(vd);
+        if (multi) emit_multi_decl_tail(r, std::move(mods), std::move(base_clone));
+        return r;
     }
 };
 
@@ -343,7 +397,19 @@ public:
             k = index_alive_offset(p, k, 2);
             if (k == static_cast<std::size_t>(-1)) return {};
         }
-        if (!is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return {};
+        // `,` ends this declarator inside a multi-declarator list —
+        // `int (*pa)[3] = &arr, n = 1;`. Same split as
+        // `func-pointer-decl` above. #567.
+        const bool multi = is_punct(p.children[k].get(), PunctuatorId::Comma)
+                           && comma_separates_declarators(p, i);
+        if (!multi
+            && !is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return {};
+        NodePtr base_clone;
+        std::vector<NodePtr> mods;
+        if (multi) {
+            base_clone = deep_copy(*p.children[i]);
+            mods = clone_leading_decl_modifiers(p, i);
+        }
 
         // Build ArrayType chain from inside out around the element type.
         NodePtr elem = std::move(p.children[i]);
@@ -373,7 +439,11 @@ public:
         if (init_idx != SIZE_MAX) {
             vd->children.push_back(std::move(p.children[init_idx]));
         }
-        return {k + 1 - i, std::move(vd)};
+        RuleResult r;
+        r.consumed = k + 1 - i;
+        r.replacement = std::move(vd);
+        if (multi) emit_multi_decl_tail(r, std::move(mods), std::move(base_clone));
+        return r;
     }
 };
 

@@ -1,0 +1,168 @@
+// #567 — a multi-declarator list containing a PARENTHESISED declarator
+// dropped EVERY name in the list, not just the parenthesised one:
+//
+//     int n = 1, (*fp)(void) = f;   // "use of undeclared identifier 'n'"
+//                                   // "use of undeclared identifier 'fp'"
+//
+// The last leg of the #489 family. `multi-decl` (282) confirms a split
+// by requiring a declarator right after the comma, and knew only the
+// bare-NameRef and the `*p` / `b[3]` folded-expression silhouettes; a
+// `(*fp)(void)` matched none of them, so the rule declined and the
+// whole declaration stayed unfolded tokens. Symmetrically, when the
+// parenthesised declarator came FIRST the list never reached
+// `multi-decl` at all — its second slot must be a NameRef — and
+// `func-pointer-decl` (261) / `array-pointer-decl` (270) only ever
+// accepted a `;` terminator.
+//
+// Fix: `multi-decl` accepts the parenthesised silhouette after the
+// comma (unfolding `subscript-expr`'s `(*ap)[3]` back to the raw
+// `ParenExpr [3]` run the array rule matches), and both fn-ptr /
+// array-pointer decl rules accept a `,` terminator, splitting the list
+// exactly as `multi-decl` does — base type and leading modifiers
+// re-emitted for the declarators that follow. The `,` split is gated
+// on walk W5 of #318, or `template <int (*F)(int), int (*G)(int)>`
+// would be mistaken for a declarator list.
+//
+// Exit codes match the numbered asserts below; all 23 shapes were
+// cross-checked against g++.
+
+int f0(void) { return 6; }
+int g1(int a) { return a + 1; }
+int h2(int a, int b) { return a + b; }
+int ne(void) noexcept { return 3; }
+
+// --- namespace / global scope -------------------------------------
+int ga = 1, (*gfp)(void) = f0;              // fn-ptr LAST
+int (*gfp2)(int) = g1, gb = 2;              // fn-ptr FIRST
+int gc = 3, (*gfp3)(int, int) = h2, gd = 4; // fn-ptr MIDDLE
+
+static int sa = 5, (*sfp)(void) = f0;       // modifier propagation
+static int (*sfp2)(int) = g1, sb = 6;
+
+namespace N {
+    int na = 1, (*nfp)(void) = f0;
+    int (*nfp2)(int) = g1, nb = 2;
+    int check() {
+        if (na != 1 || nfp() != 6) return 30;
+        if (nb != 2 || nfp2(1) != 2) return 31;
+        return 0;
+    }
+}
+
+// --- class scope ---------------------------------------------------
+struct S {
+    int m1, (*mfp)(int);
+    int (*mfp2)(void), m2;
+};
+
+// --- a template head is NOT a declarator list ----------------------
+template <int (*F)(int), int (*G)(int)>
+int apply_two(int v) { return F(v) + G(v); }
+
+// --- negative control: fn-ptr params still fold as params ----------
+int apply1(int (*fn)(int), int v) { return fn(v); }
+
+int sink = 0;
+int note(int v) { sink += v; return v; }
+
+int main() {
+    // 1-2: fn-ptr LAST in the list
+    int a = 1, (*p1)(void) = f0;
+    if (a != 1) return 1;
+    if (p1() != 6) return 2;
+
+    // 3-4: fn-ptr FIRST in the list
+    int (*p2)(int) = g1, b = 2;
+    if (b != 2) return 3;
+    if (p2(4) != 5) return 4;
+
+    // 5-7: fn-ptr in the MIDDLE of three declarators
+    int c = 3, (*p3)(int, int) = h2, d = 4;
+    if (c != 3) return 5;
+    if (d != 4) return 6;
+    if (p3(2, 3) != 5) return 7;
+
+    // 8-9: no initialiser on the plain declarators
+    int e, (*p4)(void) = f0, k;
+    e = 8; k = 9;
+    if (e + k != 17) return 8;
+    if (p4() != 6) return 9;
+
+    // 10-12: mixed with a POINTER declarator — `q` is `int*`, `r` is a
+    // plain `int` (the declaration's base type, not the decorated one).
+    int *q = &e, (*p5)(int) = g1, r = 5;
+    if (*q != 8) return 10;
+    if (p5(1) != 2) return 11;
+    if (r != 5) return 12;
+
+    // 13: two fn-ptrs in one list
+    int (*p6)(void) = f0, (*p7)(int) = g1;
+    if (p6() + p7(1) != 8) return 13;
+
+    // 14-15: mixed with an ARRAY declarator
+    int arr[2] = {1, 2}, (*p8)(void) = f0;
+    if (arr[1] != 2) return 14;
+    if (p8() != 6) return 15;
+
+    // 16-17: pointer-to-array declarator, last in the list. This one
+    // arrives folded as `SubscriptExpr(ParenExpr(UnaryOp(*, pa)), 3)`
+    // because `subscript-expr` (184) has nothing to its left to stop it.
+    int arr3[3] = {7, 8, 9};
+    int z = 1, (*pa)[3] = &arr3;
+    if (z != 1) return 16;
+    if ((*pa)[2] != 9) return 17;
+
+    // 18-19: pointer-to-array declarator, first in the list
+    int (*pa2)[3] = &arr3, tail = 3;
+    if ((*pa2)[0] != 7) return 18;
+    if (tail != 3) return 19;
+
+    // 20-21: reference-to-array declarator in a list
+    int w = 2, (&ra)[3] = arr3;
+    if (w != 2) return 20;
+    if (ra[1] != 8) return 21;
+
+    // 22-23: the fn-ptr's `noexcept` exception spec survives the split
+    int nz = 5, (*nfp)(void) noexcept = ne;
+    if (nz != 5) return 22;
+    if (nfp() != 3) return 23;
+
+    // 24-26: namespace / global / static scope
+    if (ga != 1 || gfp() != 6) return 24;
+    if (gb != 2 || gfp2(1) != 2) return 25;
+    if (gc != 3 || gd != 4 || gfp3(1, 2) != 3) return 26;
+
+    // 27-28: `static` replays onto every declarator in the list
+    if (sa != 5 || sfp() != 6) return 27;
+    if (sb != 6 || sfp2(1) != 2) return 28;
+
+    // 29: class-scope members, fn-ptr last then first
+    S s;
+    s.m1 = 11; s.mfp = g1; s.mfp2 = f0; s.m2 = 12;
+    if (s.m1 != 11 || s.m2 != 12) return 29;
+    if (s.mfp(1) != 2 || s.mfp2() != 6) return 29;
+
+    // 30-31: namespace scope, checked from inside the namespace
+    if (N::check() != 0) return N::check();
+
+    // 32: a template head is not a declarator list — both parameters
+    // must survive.
+    if (apply_two<g1, g1>(4) != 10) return 32;
+
+    // 33: an fn-ptr parameter is still a parameter, not a declaration
+    if (apply1(g1, 7) != 8) return 33;
+
+    // 34: `Type Name, …` in EXPRESSION position stays an expression —
+    // a comma expression must not be re-read as a declaration.
+    int x = 3, y = 4;
+    note(x), p2(y), note(y);
+    if (sink != 7) return 34;
+
+    // 35: #533 control — `x * y, q;` is still an expression statement,
+    // so the outer `q` keeps its value instead of being shadowed.
+    int qq = 5;
+    x * y, qq;
+    if (qq != 5) return 35;
+
+    return 0;
+}

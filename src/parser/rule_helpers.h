@@ -599,6 +599,53 @@ inline NodePtr fresh(NodeKind k, const Node& start, const Node& end) {
     return n;
 }
 
+// Clones of the contiguous run of declaration-modifier keywords ending
+// immediately before index `i`, in SOURCE (outside-in) order.
+//
+// Every rule that splits one declarator out of a multi-declarator list
+// needs them: in `static constexpr int a = 1, b = 2;` the modifiers are
+// siblings of the leading `Type Name`, not yet wrapped in a
+// DeclModifierList (`decl-modifier` runs after all the splitters), and
+// it only ever wraps the FIRST VarDecl — so a split that does not
+// replay them leaves `b` neither static nor constexpr. Callers push the
+// clones back into the parent as trailing nodes, ahead of the re-emitted
+// base type. Shared so the keyword set cannot drift between the
+// splitters (multi-decl, func-pointer-decl, array-pointer-decl). #567.
+inline std::vector<NodePtr> clone_leading_decl_modifiers(const Node& p,
+                                                         std::size_t i) {
+    std::vector<NodePtr> mods;  // collected inside-out
+    long lookback = 1;
+    while (i >= static_cast<std::size_t>(lookback)) {
+        const Node* prev = peek(p, i, -lookback);
+        if (!prev || prev->kind != NodeKind::TokenKw) break;
+        bool is_mod = false;
+        switch (prev->keyword_id) {
+            case KeywordId::Static:
+            case KeywordId::Virtual:
+            case KeywordId::Inline:
+            case KeywordId::Extern:
+            case KeywordId::Explicit:
+            case KeywordId::Friend:
+            case KeywordId::Constexpr:
+            case KeywordId::Consteval:
+            case KeywordId::Constinit:
+            case KeywordId::Mutable:
+            case KeywordId::ThreadLocal:
+                is_mod = true;
+                break;
+            default:
+                break;
+        }
+        if (!is_mod) break;
+        mods.push_back(deep_copy(*prev));
+        ++lookback;
+    }
+    for (std::size_t a = 0, b = mods.size(); a + 1 < b; ++a, --b) {
+        mods[a].swap(mods[b - 1]);
+    }
+    return mods;
+}
+
 // Precedence of a binary punctuator. Returns 0 for non-binary-op
 // punctuators. Higher = tighter binding. Numbers are our internal
 // scale, not the C++ standard's level numbers — the ordering matches

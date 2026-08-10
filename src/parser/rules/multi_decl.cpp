@@ -1,7 +1,6 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
 
-#include <algorithm>
 #include <vector>
 
 using namespace rules;
@@ -53,6 +52,51 @@ bool is_folded_declarator(const Node* d) {
         return false;
     }
     return false;
+}
+
+// The head of a PARENTHESISED declarator — the `(*fp)` of
+// `(*fp)(void)`, the `(*ap)` / `(&ra)` of `(*ap)[3]` — always reaches
+// us lifted to `ParenExpr(UnaryOp(*|&, NameRef))`. #567.
+bool is_paren_declarator_head(const Node* d) {
+    if (!d || d->kind != NodeKind::ParenExpr || d->children.size() != 1) {
+        return false;
+    }
+    const Node* inner = d->children[0].get();
+    return inner && inner->kind == NodeKind::UnaryOp
+           && (inner->punct_id == PunctuatorId::Star
+               || inner->punct_id == PunctuatorId::Amp)
+           && inner->children.size() == 1
+           && inner->children[0]
+           && inner->children[0]->kind == NodeKind::NameRef;
+}
+
+// Peel a `subscript-expr` chain back down to the declarator head:
+// `(*ap)[3][4]` folds left-associatively to
+// `SubscriptExpr(SubscriptExpr(ParenExpr, 3), 4)`.
+const Node* peel_subscripts(const Node* d) {
+    while (d && d->kind == NodeKind::SubscriptExpr
+           && d->children.size() == 2 && d->children[0] && d->children[1]) {
+        d = d->children[0].get();
+    }
+    return d;
+}
+
+// Re-wrap a peeled subscript chain as the raw `ParenExpr [3] [4] …`
+// sibling run `array-pointer-decl` matches on, outermost dimension
+// LAST (source order). Consumes `decl`.
+void unfold_subscripts(NodePtr decl, std::vector<NodePtr>& out) {
+    std::vector<NodePtr> dims;  // innermost-first == source order
+    while (decl->kind == NodeKind::SubscriptExpr) {
+        NodePtr inner = std::move(decl->children[0]);
+        auto bg = fresh(NodeKind::BracketGroup, *decl, *decl);
+        bg->children.push_back(std::move(decl->children[1]));
+        dims.push_back(std::move(bg));
+        decl = std::move(inner);
+    }
+    out.push_back(std::move(decl));
+    for (auto it = dims.rbegin(); it != dims.rend(); ++it) {
+        out.push_back(std::move(*it));
+    }
 }
 
 // Turn the expression silhouette back into `Type NameRef`. The
@@ -228,8 +272,48 @@ public:
                 || (next_was_expr_stmt
                     && next_name->kind == NodeKind::NameRef))
             && is_folded_declarator(next_name);
+        // A PARENTHESISED declarator — `(*fp)(void)`, `(*ap)[3]`,
+        // `(&ra)[3]`. The rules that own these shapes,
+        // `func-pointer-decl` (261) and `array-pointer-decl` (270),
+        // both run AHEAD of this one and will claim the declarator
+        // whole on the next pass — all they need is the declaration's
+        // base type sitting in front of it, which our split re-emits.
+        // So unlike the `*p` / `b[3]` silhouettes above we do not
+        // rebuild the type here.
+        //
+        // Two arrival shapes. The fn-ptr one is intact — `ParenExpr`
+        // followed by its `(params)` ParenGroup — because nothing
+        // folds a call whose callee sits behind a type. The array one
+        // is NOT: `subscript-expr` (184) runs ahead of us and, with
+        // only a `,` to its left, folds `(*ap)[3]` into
+        // `SubscriptExpr(ParenExpr, 3)`. We unfold that back into the
+        // raw `ParenExpr [3]` run; `subscript-expr` will not re-fold
+        // it, having a Type-shaped sibling to its left by then. #567.
+        const Node* paren_head =
+            (next_name->kind == NodeKind::SubscriptExpr)
+                ? peel_subscripts(next_name)
+                : next_name;
+        const bool paren_head_ok =
+            decl_scope && !next_was_expr_stmt
+            && is_paren_declarator_head(paren_head);
+        // An INTACT `ParenExpr` needs its trailing group as the witness
+        // that tells a declarator from a plain parenthesised
+        // dereference (`(*fp)(void)` vs `(*q)`); the subscript-folded
+        // form already carries its dimensions and needs no witness.
+        bool next_is_paren_declarator = false;
+        if (paren_head_ok) {
+            if (next_name->kind == NodeKind::SubscriptExpr) {
+                next_is_paren_declarator = true;
+            } else {
+                const Node* trailer = peek(p, comma_idx, 2);
+                next_is_paren_declarator =
+                    trailer && (trailer->kind == NodeKind::ParenGroup
+                                || trailer->kind == NodeKind::BracketGroup);
+            }
+        }
         if (next_name->kind != NodeKind::NameRef
-            && !next_is_folded_declarator) return {};
+            && !next_is_folded_declarator
+            && !next_is_paren_declarator) return {};
 
         // A post-comma ARRAY declarator can also arrive fully unfolded:
         // `struct S { int a, b[2]; };` at class / namespace scope,
@@ -341,6 +425,7 @@ public:
         NodePtr cloned;
         NodePtr rebuilt_name;
         NodePtr rebuilt_semi;
+        std::vector<NodePtr> unfolded;
         std::size_t last_idx = comma_idx;
         if (next_is_folded_declarator) {
             const std::size_t decl_idx = index_alive_offset(p, comma_idx, 1);
@@ -373,6 +458,14 @@ public:
             rebuilt_name =
                 std::move(p.children[index_alive_offset(p, comma_idx, 1)]);
             last_idx = next_dims.back();
+        } else if (next_is_paren_declarator
+                   && next_name->kind == NodeKind::SubscriptExpr) {
+            // `(*ap)[3]` came in folded; hand the raw `ParenExpr [3]`
+            // run back to `array-pointer-decl`. #567.
+            cloned = deep_copy(*base_type);
+            const std::size_t decl_idx = index_alive_offset(p, comma_idx, 1);
+            unfold_subscripts(std::move(p.children[decl_idx]), unfolded);
+            last_idx = decl_idx;
         } else {
             cloned = deep_copy(*base_type);
         }
@@ -384,45 +477,14 @@ public:
         // after us in priority order). After we split off the first
         // declarator, the remaining `Type Name2 = …` chunk would
         // otherwise lose the modifier — decl-modifier wraps only the
-        // first VarDecl, leaving the second bare. To keep each
-        // declarator's modifier set intact, we clone every contiguous
-        // leading modifier-keyword and replay it as trailing-extras
-        // immediately before the cloned Type. The duplicates re-enter
-        // the parent at the same logical position, so decl-modifier
-        // wraps the next VarDecl identically on the following pass.
-        std::vector<NodePtr> mod_clones;
-        {
-            long lookback = 1;
-            while (i >= static_cast<std::size_t>(lookback)) {
-                const Node* prev = peek(p, i, -lookback);
-                if (!prev || prev->kind != NodeKind::TokenKw) break;
-                bool is_mod = false;
-                switch (prev->keyword_id) {
-                    case KeywordId::Static:
-                    case KeywordId::Virtual:
-                    case KeywordId::Inline:
-                    case KeywordId::Extern:
-                    case KeywordId::Explicit:
-                    case KeywordId::Friend:
-                    case KeywordId::Constexpr:
-                    case KeywordId::Consteval:
-                    case KeywordId::Constinit:
-                    case KeywordId::Mutable:
-                    case KeywordId::ThreadLocal:
-                        is_mod = true;
-                        break;
-                    default:
-                        break;
-                }
-                if (!is_mod) break;
-                mod_clones.push_back(deep_copy(*prev));
-                ++lookback;
-            }
-            // Collected inside-out; the parent stream needs outside-in
-            // order so `static constexpr int …` replays as `static,
-            // constexpr, int` ahead of `b`.
-            std::reverse(mod_clones.begin(), mod_clones.end());
-        }
+        // first VarDecl, leaving the second bare. So we replay clones
+        // of every contiguous leading modifier-keyword as trailing-
+        // extras immediately before the cloned Type. The duplicates
+        // re-enter the parent at the same logical position, so
+        // decl-modifier wraps the next VarDecl identically on the
+        // following pass. The fn-ptr / array-pointer splitters share
+        // this helper — one keyword set for all three (#567).
+        std::vector<NodePtr> mod_clones = clone_leading_decl_modifiers(p, i);
 
         RuleResult r;
         r.consumed = last_idx + 1 - i;
@@ -442,6 +504,9 @@ public:
         // A rebuilt declarator's name follows its type, so `var-decl`
         // and this rule see the usual `Type Name …` stream again.
         if (rebuilt_name) r.trailing_extra.push_back(std::move(rebuilt_name));
+        // Same for an unfolded parenthesised declarator: `Type
+        // ParenExpr [3] …`, the shape `array-pointer-decl` matches.
+        for (auto& n : unfolded) r.trailing_extra.push_back(std::move(n));
         if (rebuilt_semi) r.trailing_extra.push_back(std::move(rebuilt_semi));
         return r;
     }
