@@ -16,6 +16,15 @@
 // dependent type (`using loc = T;` inside a template body) still keeps
 // its NameRef pinned to the generic declaration inside instances, so it
 // is answered on the pre-substitution shape.
+//
+// The `Dispatch` section at the bottom exercises the other side of that
+// trade-off: a member alias carrying STRUCTURE over a dependent leaf
+// (`using pointer = T*;`) is a pointer whatever T becomes, so the trait
+// must answer it rather than defer. Deferring those too (bailing on any
+// dependent node anywhere under the peel) type-checks and passes this
+// file, but flips std/deque's `requires (!is_integral_v<InputIt>)`
+// insert dispatch — tests/std/deque/insert_cross_container_range.in is
+// the test that actually catches it, so run it after touching the bail.
 
 using CI   = const int;
 using CI2  = CI;               // two-hop chain
@@ -38,6 +47,30 @@ using CC  = AddC<int>;         // alias over an alias-template id
 using CC2 = CC;
 using LL  = AddLR<int>;
 using RRT = AddRR<int>;
+
+// Dispatch shape: the member alias travels into ANOTHER template as a
+// template argument, and the trait has to answer inside that template's
+// body — `pointer` is `T*`, a pointer whatever T turns out to be, so the
+// answer must not be deferred.
+template <class T> struct IsPtr { static constexpr bool value = __is_pointer(T); };
+template <class T> struct IsRef { static constexpr bool value = __is_reference(T); };
+
+template <class T>
+struct Dispatch {
+    using pointer = T*;        // structure over a dependent leaf
+    using ref     = T&;
+    using plain   = T;         // naked dependent leaf
+    int f() {
+        if (!IsPtr<pointer>::value) return 81;
+        if ( IsPtr<ref>::value)     return 82;
+        if ( IsPtr<plain>::value)   return 83;
+        if (!IsRef<ref>::value)     return 84;
+        if ( IsRef<pointer>::value) return 85;
+        if (!__is_pointer(pointer)) return 86;
+        if (!__is_lvalue_reference(ref)) return 87;
+        return 0;
+    }
+};
 
 template <class T>
 struct Box {
@@ -108,5 +141,11 @@ int main() {
     if (!__is_lvalue_reference(Box<int&>::type))      return 73;
     if (!__is_rvalue_reference(Box<int&&>::type))     return 74;
     if ( __is_reference(Box<int>::type))              return 75;
+
+    // Member alias with structure over a dependent leaf: still folds.
+    Dispatch<int> d_int;
+    if (d_int.f())                                    return d_int.f();
+    Dispatch<char> d_char;
+    if (d_char.f())                                   return d_char.f();
     return 0;
 }

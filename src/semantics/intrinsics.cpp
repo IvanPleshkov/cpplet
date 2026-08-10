@@ -2158,13 +2158,27 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     // form so the trait stays unfolded until the post-instantiate
     // pass sees the substituted target (#401).
     //
-    // Restricted to CLASS-MEMBER aliases on purpose: a member
-    // alias NameRef re-pins to the instance's own declaration, so
-    // the retry finds the concrete target. A function-body-local
-    // `using loc = T;` keeps pointing at the generic declaration
-    // even inside an instance, so bailing there would leave the
-    // call unfolded forever (Placeholder at run time) instead of
-    // merely answering it on the pre-substitution shape.
+    // Two restrictions, each paid for by a regression:
+    //
+    // (a) CLASS-MEMBER aliases only. A member alias NameRef re-pins
+    //     to the instance's own declaration, so the deferred fold
+    //     finds the concrete target. A function-body-local `using
+    //     loc = T;` keeps pointing at the generic declaration even
+    //     inside an instance, so bailing there would leave the call
+    //     unfolded forever (Placeholder at run time) instead of
+    //     merely answering it on the pre-substitution shape.
+    //
+    // (b) The peel must land on a NAKED dependent name — the
+    //     `using type = T;` shape, where the alias contributes no
+    //     structure of its own and the answer is entirely unknown
+    //     until T is substituted. When the peeled target still
+    //     carries structure (`using pointer = T*;`, `using ctype =
+    //     const T;`) the top-level shape the trait asks about is
+    //     already decided, dependent leaf or not, so folding it
+    //     early is both safe and load-bearing: std/deque routes its
+    //     insert overloads through `is_integral<pointer>`, and
+    //     deferring that one flipped the dispatch (regressed
+    //     tests/std/deque/insert_cross_container_range.in).
     const auto is_member_alias_over_dependent = [&](const Node* a) {
         if (!a) return false;
         const Declaration* d = a->resolved_decl;
@@ -2176,7 +2190,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             || d->owning_scope->kind != ScopeKind::Class) {
             return false;
         }
-        return contains_dependent(peel_type_alias(a));
+        const Node* peeled = peel_type_alias(a);
+        return peeled && peeled != a
+               && peeled->kind == NodeKind::NameRef
+               && peeled->is_dependent;
     };
     for (const auto& a : args.children) {
         if (is_member_alias_over_dependent(a.get())) return nullptr;
