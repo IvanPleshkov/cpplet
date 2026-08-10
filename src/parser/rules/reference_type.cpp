@@ -112,6 +112,30 @@ public:
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
+        // `int& C::f() { … }` — an out-of-line member definition whose
+        // declarator already folded into a QualifiedName (the skeleton
+        // composer runs qualified-name ahead of the type-suffix rules).
+        // The `::` terminator branch below only ever sees the unfolded
+        // `[Type, &, NameRef, ::]` form, so without this the `&` is left
+        // to bind as address-of over the `C::f()` CallExpr and the whole
+        // definition is lost. Restricted to declaration scope with a
+        // function-declarator paren following: at namespace/class scope
+        // `a & B::c(d)` is not a statement, so there is nothing to
+        // collide with. #552.
+        if (name && name->kind == NodeKind::QualifiedName
+            && (p.kind == NodeKind::Root
+                || p.kind == NodeKind::NamespaceBody
+                || p.kind == NodeKind::ClassBody)) {
+            const Node* pg = peek(p, i, 3);
+            if (pg && (pg->kind == NodeKind::ParenGroup
+                       || pg->kind == NodeKind::ParenExpr)) {
+                auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
+                rep->punct_id = amp->punct_id;
+                rep->children.push_back(std::move(p.children[i]));
+                return {index_alive_offset(p, i, 1) + 1 - i,
+                        std::move(rep)};
+            }
+        }
         if (!name || name->kind != NodeKind::NameRef) return {};
         // Same expression-context guard as pointer-type: `NameRef &
         // NameRef ;` after `return` / `case` is bitwise-AND, not a

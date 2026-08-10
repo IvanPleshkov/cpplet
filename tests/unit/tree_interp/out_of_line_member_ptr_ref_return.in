@@ -1,0 +1,46 @@
+// #552 — an out-of-line member definition whose return type is a POINTER or a
+// REFERENCE — `int& C::f()`, `int* C::f()`, `C& C::self()`. The
+// declarator folds into a QualifiedName before the type-suffix rules
+// run, so `int & C::f()` used to reduce as address-of over the CallExpr
+// `C::f()` (and `int * C::f()` as a dereference), stranding the body:
+// the member ran as a bodiless declaration.
+
+struct C {
+    int v;
+    int& ref();
+    int* ptr();
+    C& self();
+    const int& cref() const;
+};
+
+int& C::ref() { return v; }
+int* C::ptr() { return &v; }
+C& C::self() { return *this; }
+const int& C::cref() const { return v; }
+
+namespace ns {
+
+struct D {
+    int w;
+    int& ref();
+};
+
+}  // namespace ns
+
+int& ns::D::ref() { return w; }
+
+int main() {
+    C c;
+    c.v = 1;
+    c.ref() = 7;
+    if (c.v != 7) return 1;          // 1 — reference return is a real lvalue
+    if (*c.ptr() != 7) return 2;     // 2 — pointer return body ran
+    if (c.self().v != 7) return 3;   // 3 — class-typed reference return
+    if (c.cref() != 7) return 4;     // 4 — const member, const-ref return
+
+    ns::D d;
+    d.w = 3;
+    d.ref() = 9;
+    if (d.w != 9) return 5;          // 5 — same through a namespace qualifier
+    return 0;
+}

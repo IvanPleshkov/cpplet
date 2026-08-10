@@ -264,6 +264,23 @@ std::string spell_params(const Node& fn,
     return out;
 }
 
+// The in-class declarator `decl` names the same member as the
+// out-of-line definition's declarator `def`. An ordinary member is a
+// `NameRef` compared by text; an operator is an `OperatorName`, whose
+// identity is `punct_id` except for the two spellings that carry it
+// elsewhere — a literal operator in `ud_suffix`, a conversion operator
+// in `keyword_id` / `text`.
+bool same_member_name(const Node& decl, const Node& def) {
+    if (decl.kind != def.kind) return false;
+    if (def.kind == NodeKind::NameRef) return decl.text == def.text;
+    if (def.kind != NodeKind::OperatorName) return false;
+    if (decl.punct_id != def.punct_id) return false;
+    if (def.punct_id != PunctuatorId::Invalid) return true;
+    return decl.ud_suffix == def.ud_suffix
+        && decl.keyword_id == def.keyword_id
+        && decl.text == def.text;
+}
+
 // The bodiless `FuncDecl` in `body` that the out-of-line definition of
 // `name`/`nparams`/`def_sig` belongs to. Reported through `out`; false
 // when there is no unique match. Name + arity decides on its own when it
@@ -275,7 +292,7 @@ std::string spell_params(const Node& fn,
 // can't place is left exactly as the parser produced it (#514) — a
 // half-rewritten put-back used to register its bare name as a
 // namespace-scope function template.
-bool find_splice_target(Node& body, NodeKind want, std::string_view name,
+bool find_splice_target(Node& body, NodeKind want, const Node& name,
                         std::size_t nparams, const std::string& def_sig,
                         Slot& out) {
     const std::vector<std::string_view> no_rename;
@@ -290,8 +307,7 @@ bool find_splice_target(Node& body, NodeKind want, std::string_view name,
         if (!fn || fn->kind != want) continue;
         if (fn->children.size() <= lay.param_idx) continue;
         if (!fn->children[lay.name_idx]) continue;
-        if (fn->children[lay.name_idx]->kind != NodeKind::NameRef) continue;
-        if (fn->children[lay.name_idx]->text != name) continue;
+        if (!same_member_name(*fn->children[lay.name_idx], name)) continue;
         if (param_count(*fn) != nparams) continue;
         if (n_arity++ == 0) by_arity = slot;
         if (spell_params(*fn, no_rename, no_rename) == def_sig) {
@@ -468,7 +484,11 @@ void process_decl_list(ChildList& decls) {
         Node& qn = *def.children[lay.name_idx];
         if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) continue;
         if (!qn.children[0] || !qn.children[1]) continue;
-        if (qn.children[1]->kind != NodeKind::NameRef) continue;
+        // `C<T>::f` (NameRef) or `C<T>::operator+=` (OperatorName) —
+        // both name a member the primary template declared bodiless.
+        // #552.
+        if (qn.children[1]->kind != NodeKind::NameRef
+            && qn.children[1]->kind != NodeKind::OperatorName) continue;
 
         const std::vector<std::string_view> names = param_names(*d->children[0]);
         if (names.empty()) continue;
@@ -485,7 +505,7 @@ void process_decl_list(ChildList& decls) {
         Slot target;
         const NodeKind want =
             is_ctor ? NodeKind::CtorDecl : NodeKind::FuncDecl;
-        if (!find_splice_target(*body, want, qn.children[1]->text,
+        if (!find_splice_target(*body, want, *qn.children[1],
                                 param_count(def),
                                 spell_params(def, names, class_names),
                                 target)) {

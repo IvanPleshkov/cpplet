@@ -83,7 +83,15 @@ public:
         const bool rhs_is_name = rhs->kind == NodeKind::NameRef;
         const bool rhs_is_qname = rhs->kind == NodeKind::QualifiedName;
         const bool rhs_is_tid   = rhs->kind == NodeKind::TemplateId;
-        if (!rhs_is_name && !rhs_is_qname && !rhs_is_tid) return {};
+        // `C::operator+=` — the qualified name of an out-of-line
+        // operator definition (`C& C::operator+=(int) { … }`) or of a
+        // member using-declaration (`using Base::operator=;`). The
+        // OperatorName folded on its own; without this branch the
+        // `::` stays stranded and func-def never sees a name, so the
+        // definition never splices onto its in-class declaration and
+        // the operator runs bodyless. #552.
+        const bool rhs_is_op    = rhs->kind == NodeKind::OperatorName;
+        if (!rhs_is_name && !rhs_is_qname && !rhs_is_tid && !rhs_is_op) return {};
 
         auto rep = fresh(NodeKind::QualifiedName, *lhs, *rhs);
         if (lhs->kind == NodeKind::QualifiedName) {

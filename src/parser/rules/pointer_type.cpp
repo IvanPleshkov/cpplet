@@ -265,6 +265,28 @@ public:
             }
             return {};
         }
+        // `int* C::f() { … }` — an out-of-line member definition whose
+        // declarator already folded into a QualifiedName (the skeleton
+        // composer runs qualified-name ahead of the type-suffix rules),
+        // so the `Type * Name :: Name` terminator branch below never
+        // sees it and the `*` binds as a deref over the `C::f()`
+        // CallExpr instead. Same reference-type sibling shape and the
+        // same guard: declaration scope with a function-declarator
+        // paren following, where `a * B::c(d)` is not a statement.
+        // #552.
+        if (name && name->kind == NodeKind::QualifiedName
+            && (p.kind == NodeKind::Root
+                || p.kind == NodeKind::NamespaceBody
+                || p.kind == NodeKind::ClassBody)) {
+            const Node* pg = peek(p, i, 3);
+            if (pg && (pg->kind == NodeKind::ParenGroup
+                       || pg->kind == NodeKind::ParenExpr)) {
+                auto rep = fresh(NodeKind::PointerType, *t, *star);
+                rep->children.push_back(std::move(p.children[i]));
+                return {index_alive_offset(p, i, 1) + 1 - i,
+                        std::move(rep)};
+            }
+        }
         if (!name || name->kind != NodeKind::NameRef) return {};
         // NameRef-as-Type inside a function-body Block after a
         // keyword that always opens an expression context (`return`,

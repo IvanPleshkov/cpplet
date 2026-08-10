@@ -588,6 +588,39 @@ const Node* Lowerer::wrapped_decl(const Node& dml) {
     return nullptr;
 }
 
+namespace {
+
+// The declarator name node of a `FuncDecl` / `FuncDef`, or null for
+// any other shape. Used to reach an already-collected method's
+// SOURCE spelling when the IR name alone can't tell two members
+// apart.
+const Node* declarator_name_of(const Function& f) {
+    const Node* a = f.ast_back;
+    if (!a) return nullptr;
+    if (a->kind != NodeKind::FuncDecl && a->kind != NodeKind::FuncDef) {
+        return nullptr;
+    }
+    if (a->children.size() < 2) return nullptr;
+    return a->children[1].get();
+}
+
+// Two `OperatorName` nodes name the same operator. `punct_id` decides
+// for every punctuator operator; it is Invalid for the two spellings
+// that carry their identity elsewhere — a literal operator
+// (`operator""_kg`) in `ud_suffix`, a conversion operator
+// (`operator bool`) in `keyword_id` / `text`.
+bool same_operator_name(const Node& a, const Node& b) {
+    if (a.kind != NodeKind::OperatorName
+        || b.kind != NodeKind::OperatorName) return false;
+    if (a.punct_id != b.punct_id) return false;
+    if (a.punct_id != PunctuatorId::Invalid) return true;
+    return a.ud_suffix == b.ud_suffix
+        && a.keyword_id == b.keyword_id
+        && a.text == b.text;
+}
+
+}  // namespace
+
 void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::DeclMods mods) {
     if (fn_ast.children.size() < 3) return;
     const Node& name_n = *fn_ast.children[1];
@@ -599,7 +632,12 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
     if (name_n.kind == NodeKind::QualifiedName
         && name_n.children.size() >= 2
         && name_n.children.back()
-        && name_n.children.back()->kind == NodeKind::NameRef
+        // `int C::f(…)` names the member with a NameRef;
+        // `C& C::operator+=(int)` with an OperatorName. Both reach the
+        // in-class declaration the same way — only the comparison that
+        // picks it out of the class's method list differs. #552.
+        && (name_n.children.back()->kind == NodeKind::NameRef
+            || name_n.children.back()->kind == NodeKind::OperatorName)
         && fn_ast.children.size() >= 4
         && fn_ast.children[3]
         && fn_ast.children[3]->kind == NodeKind::Block) {
@@ -644,8 +682,9 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             }
         }
         if (target_class) {
-            const std::string_view method_name =
-                name_n.children.back()->text;
+            const Node& def_name = *name_n.children.back();
+            const std::string_view method_name = def_name.text;
+            const bool is_op = def_name.kind == NodeKind::OperatorName;
             // Pick the unique-named in-class method. If multiple
             // overloads exist we'd need full signature matching;
             // that's a separate ticket — for now we attach to
@@ -653,7 +692,18 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             Function* target_fn = nullptr;
             for (Function* m : target_class->methods) {
                 if (m->owning_class != target_class) continue;
-                if (m->name != method_name) continue;
+                if (is_op) {
+                    // The IR name of an operator is a synthesised
+                    // spelling, so compare the SOURCE declarators
+                    // instead of re-deriving it here.
+                    const Node* decl_name = declarator_name_of(*m);
+                    if (!decl_name
+                        || !same_operator_name(*decl_name, def_name)) {
+                        continue;
+                    }
+                } else if (m->name != method_name) {
+                    continue;
+                }
                 if (m->body) continue;
                 if (target_fn) { target_fn = nullptr; break; }
                 target_fn = m;

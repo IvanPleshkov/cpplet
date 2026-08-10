@@ -1,0 +1,49 @@
+// #552 — an out-of-line definition of a member OPERATOR — `C::operator+=`,
+// `C::operator()`, `C::operator[]` — for a plain class and for a class
+// template. The `::` used to strand because qualified-name only folded
+// a NameRef right-hand side, so the definition never reached its
+// in-class declaration and the operator ran bodyless
+// ("function 'operator+=' has no body").
+
+struct Plain {
+    int v;
+    Plain& operator+=(int x);
+    int operator()(int x);
+    int operator[](int i);
+    bool operator==(int x) const;
+};
+
+Plain& Plain::operator+=(int x) { v += x; return *this; }
+int Plain::operator()(int x) { return v + x; }
+int Plain::operator[](int i) { return v * i; }
+bool Plain::operator==(int x) const { return v == x; }
+
+template <class T>
+struct Tmpl {
+    T v;
+    Tmpl<T>& operator+=(T x);
+    T operator()(T x);
+};
+
+template <class T>
+Tmpl<T>& Tmpl<T>::operator+=(T x) { v += x; return *this; }
+
+template <class T>
+T Tmpl<T>::operator()(T x) { return v + x; }
+
+int main() {
+    Plain p;
+    p.v = 1;
+    p += 4;
+    if (p.v != 5) return 1;          // 1 — operator+= body ran
+    if (p(2) != 7) return 2;         // 2 — operator() body ran
+    if (p[3] != 15) return 3;        // 3 — operator[] body ran
+    if (!(p == 5)) return 4;         // 4 — const operator== body ran
+
+    Tmpl<int> t;
+    t.v = 2;
+    t += 3;
+    if (t.v != 5) return 5;          // 5 — template operator+= body ran
+    if (t(4) != 9) return 6;         // 6 — template operator() body ran
+    return 0;
+}
