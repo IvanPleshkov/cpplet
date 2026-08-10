@@ -1,0 +1,69 @@
+// #542: two `std::forward_list<T>::iterator`s held in NAMED variables
+// compared equal, while the same comparison written inline was correct —
+// the comparison operators are hidden friends of the nested `iterator`
+// class inside the `forward_list` class template. Every `it != c.end()`
+// loop therefore ran zero times and every `if (it != c.end()) return N;`
+// end-of-range assertion passed vacuously, which is why the older
+// forward_list tests all iterate by a fixed count instead.
+
+#include <forward_list>
+
+int main() {
+    std::forward_list<int> f;
+    f.push_front(3);
+    f.push_front(5);
+
+    // 1: the issue's own repro — the inline and the named spelling of the
+    // same comparison must agree.
+    if (f.begin() == f.end()) return 1;
+    std::forward_list<int>::iterator it = f.begin();
+    std::forward_list<int>::iterator e = f.end();
+    if (it == e) return 2;
+    if (!(it != e)) return 3;
+
+    // 4: two named iterators onto the same element compare equal, and stop
+    // doing so as soon as one of them advances.
+    std::forward_list<int>::iterator a = f.begin();
+    std::forward_list<int>::iterator b = f.begin();
+    if (!(a == b)) return 4;
+    ++b;
+    if (a == b) return 5;
+    if (!(a != b)) return 6;
+
+    // 7: an `it != end()` loop visits every element exactly once.
+    int n = 0;
+    int sum = 0;
+    for (it = f.begin(); it != f.end(); ++it) {
+        ++n;
+        sum += *it;
+    }
+    if (n != 2) return 7;
+    if (sum != 8) return 8;
+
+    // 9: walking off the last element lands exactly on end().
+    it = f.begin();
+    ++it;
+    ++it;
+    if (it != f.end()) return 9;
+    if (!(it == e)) return 10;
+
+    // 11: on an empty list begin() == end(), named or not, and the loop
+    // body never runs.
+    std::forward_list<int> empty;
+    std::forward_list<int>::iterator eb = empty.begin();
+    std::forward_list<int>::iterator ee = empty.end();
+    if (eb != ee) return 11;
+    n = 0;
+    for (it = empty.begin(); it != empty.end(); ++it) ++n;
+    if (n != 0) return 12;
+
+    // 13: named const_iterators behave the same way.
+    std::forward_list<int>::const_iterator ci = f.begin();
+    std::forward_list<int>::const_iterator ce = f.end();
+    if (ci == ce) return 13;
+    n = 0;
+    for (; ci != ce; ++ci) ++n;
+    if (n != 2) return 14;
+
+    return 0;
+}

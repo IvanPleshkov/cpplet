@@ -4,10 +4,10 @@
 // OPEN on both ends: elements after `first`, up to but not including
 // `last`.
 //
-// Iteration is by fixed count (the idiom the other forward_list tests
-// use) rather than `it != end()`: two forward_list iterators held in
-// named variables always compare equal, so an `it != end()` loop runs
-// zero times and an end-of-range assertion is vacuous — #542.
+// Each fixed-count value check is followed by an `it != end()` assertion
+// on the resulting length: those used to be vacuous, because two
+// forward_list iterators held in named variables always compared equal
+// (#542, fixed — see named_iterator_comparison.in).
 
 #include <forward_list>
 
@@ -28,6 +28,7 @@ int main() {
         if (*it != desc[i]) return 1 + i;
         ++it;
     }
+    if (it != f.end()) return 6;
 
     // 10: sort(Compare) on empty / single — no-op.
     std::forward_list<int> e;
@@ -46,6 +47,7 @@ int main() {
         if (*it != 9 - 2 * i) return 12 + i;
         ++it;
     }
+    if (it != d.end()) return 15;
 
     // 20: unique(BinaryPred) — collapse runs of equal parity.
     std::forward_list<int> u{1, 3, 2, 4, 5};
@@ -57,6 +59,7 @@ int main() {
         if (*it != uniq[i]) return 21 + i;
         ++it;
     }
+    if (it != u.end()) return 24;
 
     // 30: unique(BinaryPred) with nothing to collapse.
     std::forward_list<int> nu{1, 2, 3};
@@ -78,12 +81,14 @@ int main() {
         if (*it != spliced[i]) return 40 + i;
         ++it;
     }
+    if (it != dst.end()) return 44;
     int left[2] = {10, 40};
     it = src.begin();
     for (int i = 0; i < 2; ++i) {
         if (*it != left[i]) return 50 + i;
         ++it;
     }
+    if (it != src.end()) return 52;
 
     // 60: splice_after through the before_begin() sentinel on BOTH
     // sides — the lazy `before_` node is the classic mis-relink spot.
@@ -97,6 +102,8 @@ int main() {
     if (*it != 10) return 60;
     ++it;
     if (*it != 20) return 61;
+    ++it;
+    if (it != to.end()) return 63;
     if (from.front() != 30) return 62;
 
     // 70: splicing the whole of `all` empties it.
@@ -110,5 +117,6 @@ int main() {
         if (*it != merged[i]) return 71 + i;
         ++it;
     }
+    if (it != keep.end()) return 75;
     return 0;
 }
