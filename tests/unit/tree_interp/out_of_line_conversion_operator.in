@@ -1,0 +1,126 @@
+// #553 — an out-of-line definition of a CONVERSION operator. #552 bound
+// out-of-line member operators that carry a return type; a conversion
+// operator has none, so `func-call` (rule slot 210) fused
+// `S::operator int` with its empty `()` into a CallExpr long before
+// `conversion-op-decl` (slot 382) looked — the same race #548 hit for
+// the nullary out-of-line constructor `R::R()`. The definition never
+// became a FuncDef, the member kept the bodiless Function its in-class
+// declaration seeded, and every conversion died with
+// "function 'operator int' has no body".
+//
+// A pointer / reference target reaches the failure by a second route:
+// the `*` keeps `func-call` from fusing anything, so the head survives
+// as a bare QualifiedName instead.
+//
+// Cross-checked against g++ -std=c++20.
+
+struct Plain {
+    int v;
+    operator int();
+};
+
+Plain::operator int() { return v + 1; }
+
+struct WithConst {
+    int v;
+    operator int() const;
+    explicit operator bool() const noexcept;
+};
+
+WithConst::operator int() const { return v + 2; }
+WithConst::operator bool() const noexcept { return v != 0; }
+
+struct Target { int w; };
+
+struct ToClass {
+    int v;
+    operator Target();
+};
+
+ToClass::operator Target() { Target t; t.w = v + 3; return t; }
+
+struct ToPtr {
+    int v;
+    operator int*();
+};
+
+ToPtr::operator int*() { return &v; }
+
+namespace N {
+struct Nested {
+    int v;
+    operator int();
+};
+}  // namespace N
+
+N::Nested::operator int() { return v + 4; }
+
+template <class T>
+struct Tmpl {
+    T v;
+    operator T();
+};
+
+template <class T>
+Tmpl<T>::operator T() { return v + 5; }
+
+template <class T>
+struct TmplPtr {
+    T v;
+    operator T*();
+};
+
+template <class T>
+TmplPtr<T>::operator T*() { return &v; }
+
+struct SelfUser {
+    int v;
+    operator int();
+    int doubled();
+};
+
+SelfUser::operator int() { return v; }
+int SelfUser::doubled() { int x = *this; return x * 2; }
+
+int main() {
+    Plain p;
+    p.v = 5;
+    int a = p;
+    if (a != 6) return 1;            // 1 — plain out-of-line body ran
+
+    const WithConst c{7};
+    int b = c;
+    if (b != 9) return 2;            // 2 — const-qualified body ran
+    if (!static_cast<bool>(c)) return 3;   // 3 — explicit operator bool ran
+
+    ToClass tc;
+    tc.v = 10;
+    Target t = tc;
+    if (t.w != 13) return 4;         // 4 — user-typed target body ran
+
+    ToPtr tp;
+    tp.v = 11;
+    int* ptr = tp;
+    if (*ptr != 11) return 5;        // 5 — pointer target body ran
+
+    N::Nested n;
+    n.v = 12;
+    int d = n;
+    if (d != 16) return 6;           // 6 — namespace-qualified owner ran
+
+    Tmpl<int> tm;
+    tm.v = 13;
+    int e = tm;
+    if (e != 18) return 7;           // 7 — class-template body ran
+
+    TmplPtr<int> tmp;
+    tmp.v = 14;
+    int* q = tmp;
+    if (*q != 14) return 8;          // 8 — class-template pointer target ran
+
+    SelfUser su;
+    su.v = 15;
+    if (su.doubled() != 30) return 9;  // 9 — conversion of *this ran
+
+    return 0;
+}

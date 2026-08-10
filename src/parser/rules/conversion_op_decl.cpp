@@ -5,6 +5,30 @@ using namespace rules;
 
 namespace {
 
+// The trailing OperatorName of an out-of-line conversion-operator name
+// `S::operator int` / `N::S::operator int` (the qualified-name rule
+// keeps the components FLAT, so a namespace-qualified owner just adds
+// a leading component), or null for any other qualified name.
+const Node* qualified_conv_op_name(const Node& n) {
+    if (n.kind != NodeKind::QualifiedName || n.children.size() < 2) return nullptr;
+    const Node* m = n.children.back().get();
+    if (!m || m->kind != NodeKind::OperatorName) return nullptr;
+    return m;
+}
+
+// The same name inside a head `func-call` already fused with its empty
+// parameter list: `CallExpr(QualifiedName(…, OperatorName), ArgList)`.
+// The EMPTY ArgList is what tells a definition head from a genuine
+// qualified call `S::operator int(x)`.
+const Node* folded_conv_op_name(const Node& n) {
+    if (n.kind != NodeKind::CallExpr || n.children.size() != 2) return nullptr;
+    const Node* callee = n.children[0].get();
+    const Node* args = n.children[1].get();
+    if (!callee || !args) return nullptr;
+    if (args->kind != NodeKind::ArgList || !args->children.empty()) return nullptr;
+    return qualified_conv_op_name(*callee);
+}
+
 // `[OperatorName(<type>), ParenGroup-empty, [const]?, ;]` inside a
 // ClassBody → conversion-operator declaration. Synthesises the
 // implicit return type from the OperatorName's keyword_id +
@@ -18,10 +42,27 @@ namespace {
 // rule already accepts only TokenPunct / ParenGroup-empty /
 // BracketGroup-empty / new / delete / BuiltinType, so a user-typed
 // target wouldn't fold into OperatorName in the first place.
+//
+// The OUT-OF-LINE definition `S::operator int() { … }` reaches the rule
+// as one already-folded sibling instead: a conversion operator has no
+// return type of its own, so nothing stops `func-call` (which runs far
+// ahead of this rule) from reading `S::operator int` + `()` as a call,
+// exactly as it does for the nullary out-of-line constructor `R::R()`
+// (#548). Accept that `CallExpr(QualifiedName(…, OperatorName), empty
+// ArgList)` head too and emit the same `FuncDef`, with the
+// QualifiedName in the name slot — the shape `func-def` produces for
+// an ordinary out-of-line member. A non-empty ArgList is a real call.
+// A pointer / reference target (`S::operator int*() { … }`) keeps the
+// `*` between the name and the `(`, so func-call never fuses it and the
+// head arrives as a bare QualifiedName; that is the third accepted
+// form, and it runs the same CB-196 wrapper loop as the in-class one.
 class ConversionOpDeclRule : public Rule {
 public:
     std::string_view name() const override { return "conversion-op-decl"; }
-    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::OperatorName; }
+    bool accepts_first_kind(NodeKind k) const override {
+        return k == NodeKind::OperatorName || k == NodeKind::CallExpr
+            || k == NodeKind::QualifiedName;
+    }
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::ClassBody
             || k == NodeKind::Root
@@ -30,7 +71,16 @@ public:
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!at_member_decl_start(p, i)) return {};
-        const Node* op = peek(p, i);
+        const Node* head = peek(p, i);
+        if (!head) return {};
+        // Out-of-line definition: `func-call` already fused the head
+        // and its empty parameter list into one CallExpr sibling.
+        const bool folded = (head->kind == NodeKind::CallExpr);
+        const bool out_of_line = (head->kind != NodeKind::OperatorName);
+        if (out_of_line && p.kind == NodeKind::ClassBody) return {};
+        const Node* op = folded          ? folded_conv_op_name(*head)
+                       : out_of_line     ? qualified_conv_op_name(*head)
+                                         : head;
         if (!op || op->kind != NodeKind::OperatorName) return {};
         // Conversion-operator forms recognised here:
         //   - builtin target  → keyword_id is a primary type kw
@@ -58,7 +108,7 @@ public:
         if (after_op == static_cast<std::size_t>(-1)) return {};
         struct Wrap { enum { Ptr, LRef, RRef } kind; };
         std::vector<Wrap> wraps;
-        while (true) {
+        while (!folded) {
             const Node* w = p.children[after_op].get();
             if (!w || w->kind != NodeKind::TokenPunct) break;
             if (w->punct_id == PunctuatorId::Star) {
@@ -73,10 +123,14 @@ public:
             after_op = index_alive_offset(p, after_op, 1);
             if (after_op == static_cast<std::size_t>(-1)) return {};
         }
-        const Node* pg = p.children[after_op].get();
-        if (!is_func_param_paren(pg)) return {};
+        // The folded head already carries its (empty) parameter list;
+        // `after_op` is its tail — the cv-qualifier or the body.
+        const Node* pg = folded ? nullptr : p.children[after_op].get();
+        if (!folded && !is_func_param_paren(pg)) return {};
 
-        std::size_t after_pg = index_alive_offset(p, after_op, 1);
+        std::size_t after_pg = folded
+            ? after_op
+            : index_alive_offset(p, after_op, 1);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         bool is_const = false;
         if (is_kw(p.children[after_pg].get(), KeywordId::Const)) {
@@ -106,6 +160,10 @@ public:
         const Node* term = p.children[after_pg].get();
         const bool is_def = (term && term->kind == NodeKind::Block);
         if (!is_def && !is_punct(term, PunctuatorId::Semicolon)) return {};
+        // Out-of-line, only the definition exists: a bare
+        // `S::operator int();` is not a declaration of anything, and
+        // claiming it would swallow a genuine qualified call statement.
+        if (out_of_line && !is_def) return {};
 
         // Synthesise the implicit return-type: a `BuiltinType` for
         // builtin targets, or a `NameRef` for user-typed targets.
@@ -142,10 +200,17 @@ public:
         if (is_const) rep->keyword_id = KeywordId::Const;
         rep->is_noexcept = spec_noexcept;
         rep->children.push_back(std::move(ret));
-        rep->children.push_back(std::move(p.children[i]));
-        if (pg->children.empty()) {
+        if (folded) {
+            // Unfuse the call into (QualifiedName, empty ParamList) —
+            // only now that the whole shape has matched (#501).
+            NodePtr call = std::move(p.children[i]);
+            rep->children.push_back(std::move(call->children[0]));
+            rep->children.push_back(fresh(NodeKind::ParamList, *call, *call));
+        } else if (pg->children.empty()) {
+            rep->children.push_back(std::move(p.children[i]));
             rep->children.push_back(fresh(NodeKind::ParamList, *pg, *pg));
         } else {
+            rep->children.push_back(std::move(p.children[i]));
             rep->children.push_back(std::move(p.children[after_op]->children[0]));
         }
         if (is_def) {
