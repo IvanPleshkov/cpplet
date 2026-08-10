@@ -1,0 +1,72 @@
+// `std::map::insert` returns `pair<iterator, bool>`, and `iterator` is
+// a class-scope alias chain ending in `typename
+// allocator_traits<Allocator>::pointer`. The canonical speller stopped
+// at that qualified name, so the return type keyed a
+// `pair<allocator_traits<allocator<pair<int,int>>>::pointer, bool>`
+// instance no other site ever names: the type never lowered and both
+// `return pair<iterator, bool>(…)` statements in the body became
+// "call target unresolved" Placeholders that trapped at run time.
+// `std::map::insert` was therefore unusable in ANY form — only
+// `operator[]` and multimap's `iterator`-returning insert were
+// covered by the other map tests. #546.
+
+#include <map>
+
+int main() {
+    std::map<int, int> m;
+
+    // 1-3: insert of a fresh key reports success and lands the value.
+    std::pair<std::map<int, int>::iterator, bool> r =
+        m.insert(std::pair<int, int>(1, 10));
+    if (!r.second) return 1;
+    if (m.size() != 1) return 2;
+    if (m[1] != 10) return 3;
+
+    // 4-6: inserting a duplicate key reports failure and must NOT
+    // overwrite the mapped value.
+    std::pair<int, int> dup(1, 99);
+    std::pair<std::map<int, int>::iterator, bool> r2 = m.insert(dup);
+    if (r2.second) return 4;
+    if (m.size() != 1) return 5;
+    if (m[1] != 10) return 6;
+
+    // 7-8: the returned iterator points at the existing element —
+    // member access THROUGH the alias-typed `first` field, which needs
+    // the instance body substituted with the reduced type, not just a
+    // reduced registry key.
+    if (r2.first->first != 1) return 7;
+    if (r2.first->second != 10) return 8;
+
+    // 9-11: insertion keeps the map sorted by key whatever the
+    // insertion order (insert shifts elements into place).
+    m.insert(std::pair<int, int>(0, 5));
+    m.insert(std::pair<int, int>(2, 20));
+    if (m.size() != 3) return 9;
+    int keys[4] = {-1, -1, -1, -1};
+    int n = 0;
+    for (std::map<int, int>::iterator it = m.begin(); it != m.end(); ++it) {
+        if (n < 4) keys[n] = it->first;
+        ++n;
+    }
+    if (n != 3) return 10;
+    if (keys[0] != 0 || keys[1] != 1 || keys[2] != 2) return 11;
+
+    // 12-13: the iterator from a successful insert is usable.
+    std::pair<std::map<int, int>::iterator, bool> r3 =
+        m.insert(std::pair<int, int>(7, 70));
+    if (!r3.second) return 12;
+    if (r3.first->second != 70) return 13;
+
+    // 14-17: `insert_or_assign` returns the same pair shape and was
+    // broken the same way.
+    std::pair<std::map<int, int>::iterator, bool> a =
+        m.insert_or_assign(5, 50);
+    if (!a.second) return 14;
+    std::pair<std::map<int, int>::iterator, bool> b =
+        m.insert_or_assign(5, 55);
+    if (b.second) return 15;
+    if (m[5] != 55) return 16;
+    if (b.first->second != 55) return 17;
+
+    return 0;
+}

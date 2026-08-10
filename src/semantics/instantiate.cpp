@@ -491,7 +491,15 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     } else if (tid_head.kind == NodeKind::QualifiedName
                 && !tid_head.children.empty()
                 && tid_head.children.back()) {
-        primary = tid_head.children.back()->resolved_decl;
+        // A namespace-qualified template name
+        // (`__detail::alloc_pointer<A>`) is pinned on the
+        // QualifiedName NODE, not on its trailing NameRef — the
+        // resolver resolves the whole path at once. Reading only
+        // the leaf left `typename allocator_traits<A>::pointer`
+        // stuck one hop short of its underlying type.
+        // `tree_is_fully_reduced` already reads it this way.
+        primary = tid_head.resolved_decl;
+        if (!primary) primary = tid_head.children.back()->resolved_decl;
     }
     if (!primary || !primary->ast_node) return nullptr;
     if (primary->ast_node->kind != NodeKind::ClassDecl) return nullptr;
@@ -1562,6 +1570,61 @@ NodePtr try_reduce_alias_template_id_impl(const Node& tid,
     if (!sub.tree || !tree_is_fully_reduced(*sub.tree)) return nullptr;
     return std::move(sub.tree);
 }
+
+// A plain NameRef template-arg naming a class-scope alias whose
+// chain ENDS in a `Cls<args>::member` qualified name.
+//
+// `spell_impl`'s NameRef peel walks the alias chain and then spells
+// whatever it lands on verbatim, so `map<int,int>::insert`'s return
+// type `pair<iterator, bool>` (iterator → pointer → `typename
+// allocator_traits<allocator<pair<int,int>>>::pointer`) keys as
+// `pair<allocator_traits<allocator<pair<int, int>>>::pointer, bool>`
+// — a spelling no other site produces. The real
+// `pair<pair<int,int>*, bool>` instance is therefore never found,
+// the return type doesn't lower, and every `return pair<iterator,
+// bool>(…)` in the body becomes a "call target unresolved"
+// Placeholder that traps at run time.
+//
+// `try_reduce_qname_member` already knows how to turn that qualified
+// name into the underlying type; the arg just never reached it
+// because `reduce_typename_member_aliases_in_template_args` only
+// fires on args that are THEMSELVES QualifiedNames. Reduce here, in
+// the spelling hook, so both the registration and the lookup paths
+// agree on the underlying-type key.
+//
+// Only the alias chain is followed (bounded, same 4-hop budget as
+// `canonical::peel_alias_target`); a chain reaching anything other
+// than a `TID::member` qualified name is left to the existing peel.
+NodePtr try_reduce_alias_nameref(const Node& a, SymbolTable& st) {
+    if (a.kind != NodeKind::NameRef) return nullptr;
+    const Node* cur = &a;
+    for (int hop = 0; hop < 4; ++hop) {
+        if (!cur->resolved_decl || !cur->resolved_decl->ast_node) {
+            return nullptr;
+        }
+        const Node& ad = *cur->resolved_decl->ast_node;
+        const Node* tgt = nullptr;
+        if (ad.kind == NodeKind::UsingAliasDecl && ad.children.size() >= 2) {
+            tgt = ad.children[1].get();
+        } else if (ad.kind == NodeKind::TypedefDecl
+                   && ad.children.size() >= 2) {
+            tgt = ad.children[0].get();
+        }
+        if (!tgt) return nullptr;
+        if (tgt->kind == NodeKind::QualifiedName) {
+            // A still-dependent target means we are looking at the
+            // primary template's own body — reducing there would
+            // bake an unbound parameter into the key.
+            if (!args_are_concrete(*tgt)) return nullptr;
+            NodePtr rep = try_reduce_qname_member(*tgt, st);
+            if (rep && tree_is_fully_reduced(*rep)) return rep;
+            return nullptr;
+        }
+        if (tgt->kind != NodeKind::NameRef) return nullptr;
+        cur = tgt;
+    }
+    return nullptr;
+}
 }  // namespace
 
 NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st) {
@@ -1570,7 +1633,8 @@ NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st) {
 
 canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
     return [&st](const Node& a) -> NodePtr {
-        return try_reduce_alias_template_id(a, st);
+        if (NodePtr r = try_reduce_alias_template_id(a, st)) return r;
+        return try_reduce_alias_nameref(a, st);
     };
 }
 
@@ -2919,6 +2983,21 @@ Instance* materialize_one(const Node& template_decl,
         const Node* v = kv.second;
         if (v && v->kind == NodeKind::TemplateId) {
             if (NodePtr reduced = try_reduce_alias_template_id(*v, st)) {
+                mapping_reduced_storage.push_back(std::move(reduced));
+                reduced_mapping[kv.first] =
+                    mapping_reduced_storage.back().get();
+                continue;
+            }
+        }
+        // Same treatment for a class-scope alias NameRef whose chain
+        // ends in `Cls<args>::member` (`map<int,int>::iterator`).
+        // The registry KEY already reduces via `alias_reduce_hook`;
+        // the body needs the reduced value too, or the instance's
+        // fields stay typed through the alias NameRef and member
+        // access through them (`m.insert(kv).first->second`) has no
+        // class to look the member up in.
+        if (v && v->kind == NodeKind::NameRef) {
+            if (NodePtr reduced = try_reduce_alias_nameref(*v, st)) {
                 mapping_reduced_storage.push_back(std::move(reduced));
                 reduced_mapping[kv.first] =
                     mapping_reduced_storage.back().get();
