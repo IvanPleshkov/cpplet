@@ -1,4 +1,6 @@
 #include "parser/rules/all.h"
+
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 #include "semantics/declaration.h"
 
@@ -113,6 +115,39 @@ public:
                          != DeclKind::TemplateParam)) {
                 anon = false;
             }
+        }
+        // #571 — the same type-vs-expression question for a QUALIFIED
+        // head. `QualifiedName` satisfies both `is_type_kind` and
+        // `is_expr_kind`, but the anon branch used to accept it with no
+        // gate at all, so EVERY expression subscript on a namespace-
+        // qualified name folded into an anonymous ArrayType and the
+        // enclosing statement was silently dropped: `auto v =
+        // ns::arr[1];`, `return ns::arr[3];`, `ns::arr[2] = 7;`,
+        // `f(ns::arr[1])` — anything whose bracket is followed by one of
+        // the terminators accepted below. Parse-time lookup cannot say
+        // whether `ns::x` names a type, so demand the same kind of
+        // positive evidence the bare-NameRef branch does: a slot where
+        // only a type-id can appear.
+        //   * a decl-context ParenGroup — prefold's `is_pack`
+        //     silhouette marks a declarator param list, so
+        //     `int f(ns::T[5]);` still folds while a call argument
+        //     `f(ns::arr[1])` does not;
+        //   * an unfolded template-arg list — `Cls<ns::T[5]>` (walk W5
+        //     of #318, the same gate pointer-type uses), plus the
+        //     already-folded TemplateArgList / `prev_is_template_lt`
+        //     escapes above.
+        // `using A = ns::T[5];` needs no escape here: subscript-expr
+        // folds the RHS and using-alias rebuilds the ArrayType from it
+        // (the SubscriptExpr branch in rules/using_alias.cpp).
+        if (anon && t->kind == NodeKind::QualifiedName) {
+            const bool in_template_args =
+                p.kind == NodeKind::TemplateArgList
+                || prev_is_template_lt
+                || angle::find_enclosing_angle(
+                       p, i, angle::kBackPointerTypeInTemplate).found;
+            const bool decl_context_paren =
+                p.kind == NodeKind::ParenGroup && p.is_pack;
+            if (!in_template_args && !decl_context_paren) anon = false;
         }
         if (!anon) {
             if (!nm || nm->kind != NodeKind::NameRef) return {};

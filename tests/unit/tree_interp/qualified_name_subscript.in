@@ -1,0 +1,92 @@
+// #571 — a subscript on a NAMESPACE-QUALIFIED name in expression
+// position used to fold into an anonymous `ArrayType` (array-type's
+// anon branch accepted a QualifiedName head with no type-vs-expression
+// gate), so the whole declaration/statement was silently dropped.
+// Every form below must parse as a SubscriptExpr; the type-position
+// forms at the bottom must still parse as array types.
+
+namespace ns {
+int arr[4] = {10, 11, 12, 13};
+
+struct W {
+    int v;
+    int operator[](int i) const { return v + i; }
+};
+
+W monday{100};
+}  // namespace ns
+
+namespace a {
+namespace b {
+int nested[3] = {20, 21, 22};
+}  // namespace b
+}  // namespace a
+
+int glob = ns::arr[0];             // 6: qualified subscript at namespace scope
+int glob2 = 1 + ns::arr[1];        // 7: ... on the right of a binary op
+
+// Type-position guards: the contexts where a qualified name followed by
+// brackets IS an anonymous array type must keep that reading —
+// using-alias RHS, declarator param list, template-arg list.
+using QArr = ns::W[3];
+static_assert(sizeof(QArr) == 3 * sizeof(ns::W), "alias RHS must stay an array type");
+
+int takes_qarr(ns::W[3]) { return 42; }        // anonymous qualified array param
+
+template <typename A> struct Box { using type = A; };
+template <typename A, typename B> struct Pair { using second = B; };
+static_assert(sizeof(Box<ns::W[3]>::type) == 3 * sizeof(ns::W),
+              "single template arg must stay an array type");
+static_assert(sizeof(Pair<int, ns::W[3]>::second) == 3 * sizeof(ns::W),
+              "second template arg must stay an array type");
+
+int sink(int x) { return x; }
+int ret_operand() { return ns::arr[3]; }   // qualified subscript as `return` operand
+
+int main() {
+    // 1: `auto` initializer — the shape from the issue.
+    auto v = ns::arr[1];
+    if (v != 11) return 1;
+
+    // 2: typed initializer.
+    int t = ns::arr[2];
+    if (t != 12) return 2;
+
+    // 3: nested namespace qualification.
+    auto n = a::b::nested[1];
+    if (n != 21) return 3;
+
+    // 4: non-literal index expression.
+    int i = 1;
+    auto e = ns::arr[i + 2];
+    if (e != 13) return 4;
+
+    // 5: assignment target / bare statement.
+    ns::arr[2] = 99;
+    if (ns::arr[2] != 99) return 5;
+    ns::arr[2] = 12;
+
+    // 6/7: namespace-scope initializers.
+    if (glob != 10) return 6;
+    if (glob2 != 12) return 7;
+
+    // 8: call argument.
+    if (sink(ns::arr[3]) != 13) return 8;
+
+    // 9: `return` operand.
+    if (ret_operand() != 13) return 9;
+
+    // 10: overloaded operator[] on a qualified object.
+    if (ns::monday[3] != 103) return 10;
+
+    // 11: unqualified subscript sanity.
+    int local[2] = {5, 6};
+    auto u = local[1];
+    if (u != 6) return 11;
+
+    // 12: the anonymous qualified array param still folds as a param.
+    ns::W ws[3] = {ns::W{1}, ns::W{2}, ns::W{3}};
+    if (takes_qarr(ws) != 42) return 12;
+
+    return 0;
+}
