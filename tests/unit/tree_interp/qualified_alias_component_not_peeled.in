@@ -1,0 +1,36 @@
+// #521 — a class-scope alias peel must not rewrite a QualifiedName's
+// NON-first component. `Other::reference` is looked up in `Other`, not
+// in the receiver class, even when the receiver declares an alias by
+// the same name. Splicing the receiver's `reference` (B&) in place of
+// Other's (A&) gives a type nobody wrote; on `std::reverse_iterator`
+// the same path made `reference` peel into itself eight levels deep.
+
+struct A { int a; };
+struct B { int b; };
+struct Other { using reference = A&; };
+
+int probe(A& x) { return 11; }
+int probe(B& x) { return 22; }
+
+template <class T>
+struct C {
+    using reference = B&;
+    A storage;
+    // Return slot spells Other's alias; C's own `reference` must not
+    // be spliced in when the member's return type is substituted for
+    // the concrete receiver C<int>.
+    Other::reference operator*() { return storage; }
+    Other::reference operator[](int i) { return storage; }
+};
+
+int main() {
+    C<int> c;
+    c.storage.a = 6;
+    // 1: member of the aliased class, through the dereference operator.
+    if ((*c).a != 6) return 1;
+    // 2: same through the subscript operator.
+    if (c[0].a != 6) return 2;
+    // 3: the inferred type must still select probe(A&).
+    if (probe(*c) != 11) return 3;
+    return 0;
+}

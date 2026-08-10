@@ -406,11 +406,22 @@ NodePtr resolved_return_type(const Declaration& decl, const Node& fn) {
 // Names the caller is about to substitute (the template params) are
 // left alone, and alias TEMPLATES are skipped — their own params would
 // arrive unbound.
+//
+// `peelable` is false for a name that is NOT looked up in `cls`: a
+// QualifiedName's non-first component is resolved in the scope its
+// predecessor names, so `Other::reference` keeps Other's `reference`
+// even when the receiver class declares an alias by that name.
+// Peeling it against `cls` splices a foreign target into the middle
+// of the qualified name and the caller reports a type nobody wrote
+// (#521). Template ARGUMENTS of such a component are ordinary names
+// in the current class scope, so only the template's own name is
+// suppressed, not its args.
 NodePtr peel_class_scope_aliases(const Node& n,
                                  const Scope& cls,
                                  const SubstitutionMap& mapping,
-                                 int depth) {
-    if (depth < 8 && n.kind == NodeKind::NameRef
+                                 int depth,
+                                 bool peelable = true) {
+    if (peelable && depth < 8 && n.kind == NodeKind::NameRef
         && mapping.find(n.text) == mapping.end()) {
         auto it = cls.by_name.find(n.text);
         if (it != cls.by_name.end() && it->second.size() == 1
@@ -432,8 +443,16 @@ NodePtr peel_class_scope_aliases(const Node& n,
         }
     }
     NodePtr out = deep_copy(n);
-    for (auto& c : out->children) {
-        if (c) c = peel_class_scope_aliases(*c, cls, mapping, depth);
+    const bool qualified = out->kind == NodeKind::QualifiedName;
+    const bool tail_tid =
+        !peelable && out->kind == NodeKind::TemplateId;
+    for (std::size_t i = 0; i < out->children.size(); ++i) {
+        if (!out->children[i]) continue;
+        bool child_peelable = true;
+        if (qualified) child_peelable = i == 0 && peelable;
+        else if (tail_tid) child_peelable = i != 0;
+        out->children[i] = peel_class_scope_aliases(
+            *out->children[i], cls, mapping, depth, child_peelable);
     }
     return out;
 }
