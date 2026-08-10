@@ -4,6 +4,9 @@
 //   - __is_polymorphic / __is_abstract / __is_trivial* now walk bases
 //   - __is_empty ignores static data members and walks bases
 //   - is_trivial* return false for classes with a vptr (virtual fn)
+// Issues #248 (statics in __is_empty), #249 (__is_polymorphic bases),
+// #250 (__is_abstract inherited pure-virtuals), #251 (vptr vs
+// __is_trivial / __is_trivially_copyable / __is_standard_layout).
 #include <type_traits>
 
 struct EmptyStatic { static int x; void f(); };   // only static data -> empty
@@ -20,6 +23,21 @@ struct AbsDerived : AbsBase {};                    // inherits pure -> abstract
 struct Concrete : AbsBase { void g() override {} };// overrides -> not abstract
 
 struct Trivial { int a; double b; };               // genuine POD
+
+// Harder hierarchy shapes for the same base walk (#249/#250/#251):
+struct Grand : Derived {};                         // two levels deep
+struct VDtor { virtual ~VDtor(); };                 // vptr via dtor only
+struct VDtorDerived : VDtor {};
+struct PrivateDerived : private Base {};            // access doesn't matter
+template <class T> struct TplBase { virtual void g(); };
+struct TplDerived : TplBase<int> {};                // base is a template-id
+struct DiaL : Base {};                              // diamond: two paths to
+struct DiaR : Base {};                              // the same polymorphic
+struct Diamond : DiaL, DiaR {};                     // base must terminate
+struct RePure : Concrete { virtual void g() = 0; }; // override re-pured
+struct UserCtor { UserCtor(int); };
+struct CtorDerived : UserCtor {};                   // base ctor kills trivial
+struct NonEmptyBase : DerivedWithField {};          // data-carrying base
 
 int main() {
     // __is_empty: static members and empty bases don't break emptiness.
@@ -46,6 +64,38 @@ int main() {
     static_assert(!std::is_trivially_copyable_v<Poly>);
     static_assert(!std::is_standard_layout_v<Poly>);
     static_assert(!std::is_trivially_copyable_v<Derived>);  // inherited vptr
+
+    // The same answers again at run time (constant-folded traits must
+    // survive lowering, not just the static_assert path). Each failure
+    // returns its own exit code so the suite names the broken trait.
+    if (!std::is_empty_v<EmptyStatic>) return 1;
+    if (!std::is_empty_v<EmptyDerived>) return 2;
+    if (std::is_empty_v<DerivedWithField>) return 3;
+    if (std::is_empty_v<NonEmptyBase>) return 4;       // data-carrying base
+    if (std::is_empty_v<Base>) return 5;               // virtual fn -> not empty
+
+    if (!std::is_polymorphic_v<Derived>) return 10;
+    if (!std::is_polymorphic_v<Grand>) return 11;      // two levels up
+    if (!std::is_polymorphic_v<VDtorDerived>) return 12;  // virtual dtor base
+    if (!std::is_polymorphic_v<PrivateDerived>) return 13;
+    if (!std::is_polymorphic_v<TplDerived>) return 14; // template-id base
+    if (!std::is_polymorphic_v<Diamond>) return 15;    // diamond terminates
+    if (std::is_polymorphic_v<Trivial>) return 16;
+
+    if (!std::is_abstract_v<AbsDerived>) return 20;
+    if (std::is_abstract_v<Concrete>) return 21;       // override -> concrete
+    if (!std::is_abstract_v<RePure>) return 22;        // re-pured -> abstract
+    if (std::is_abstract_v<Empty>) return 23;
+
+    if (std::is_trivial_v<Poly>) return 30;
+    if (std::is_trivially_copyable_v<Derived>) return 31;
+    if (std::is_standard_layout_v<Grand>) return 32;
+    if (std::is_trivially_copyable_v<VDtorDerived>) return 33;
+    if (std::is_trivial_v<CtorDerived>) return 34;     // base has a user ctor
+    if (!std::is_trivial_v<Trivial>) return 35;        // positive control
+    if (!std::is_trivially_copyable_v<Empty>) return 36;
+    if (!std::is_standard_layout_v<Trivial>) return 37;
+    if (!std::is_trivial_v<int>) return 38;            // scalars stay trivial
 
     return 0;
 }
