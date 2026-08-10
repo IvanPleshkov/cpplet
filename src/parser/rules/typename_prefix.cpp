@@ -206,13 +206,27 @@ public:
             }
             return true;
         }();
+        // Directly after a template head (#531): `template <class I>
+        // typename W::type f(I a) {…}` — the return type of a function
+        // template. The template-PARAMETER meaning of `typename` lives
+        // *inside* the `< … >`, so once the head has folded into a
+        // TemplateParamList the keyword sitting right after it can only
+        // be a disambiguator, in any decl scope (namespace-scope Block,
+        // ClassBody, …). Left un-stripped it stays a stray TokenKw
+        // between the head and the FuncDef, `template-decl` never folds
+        // the two together, and the function is registered as a plain
+        // non-template whose parameter types never resolve.
+        const bool after_template_head =
+            i > 0 && peek(p, i, -1)
+            && peek(p, i, -1)->kind == NodeKind::TemplateParamList;
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && p.kind != NodeKind::ArgList
             && p.kind != NodeKind::TemplateArgList
             && !in_block_var_decl
             && !in_unfolded_targs
-            && !in_block_targs) {
+            && !in_block_targs
+            && !after_template_head) {
             return {};
         }
         if (i > 0 && !in_block_var_decl) {
@@ -234,7 +248,8 @@ public:
                 || is_punct(prev, PunctuatorId::Less)
                 || is_punct(prev, PunctuatorId::Semicolon)
                 || is_kw(prev, KeywordId::Const)
-                || is_kw(prev, KeywordId::Volatile);
+                || is_kw(prev, KeywordId::Volatile)
+                || after_template_head;
             if (!ok_prev) return {};
         }
 

@@ -1,0 +1,36 @@
+struct W { using type = int; };
+struct It { int i; };
+
+// 1. free function template, non-dependent qualified return type
+template <class I> typename W::type f(I a) { return a.i; }
+
+// 2. dependent qualified return type
+template <class T> typename T::type g(T) { return 5; }
+struct HasType { using type = int; };
+
+// 3. member function template in a plain class
+struct C {
+    template <class I> typename W::type m(I a) { return a.i + 1; }
+};
+
+// 4. member function template in a class template
+template <class U>
+struct CT {
+    template <class I> typename W::type m(I a) { return a.i + 2; }
+};
+
+// 5. literal body, param unused
+template <class I> typename W::type h(I) { return 9; }
+
+int main() {
+    It x; x.i = 7;
+    if (f(x) != 7) return 1;
+    HasType ht;
+    if (g(ht) != 5) return 2;
+    C c;
+    if (c.m(x) != 8) return 3;
+    CT<int> ct;
+    if (ct.m(x) != 9) return 4;
+    if (h(x) != 9) return 5;
+    return 0;
+}
