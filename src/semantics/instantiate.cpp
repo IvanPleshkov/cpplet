@@ -2330,10 +2330,26 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     op_name->start_loc = le.start_loc;
     op_name->end_loc = le.end_loc;
     op_fd->children.push_back(std::move(op_name));
-    auto pl = std::make_unique<Node>();
-    pl->kind = NodeKind::ParamList;
-    pl->start_loc = le.start_loc;
-    pl->end_loc = le.end_loc;
+    // #570 — the lambda's own parameter list must ride along. This
+    // synth path used to emit an EMPTY ParamList, so every explicit
+    // param (`[&pred](int x)`) vanished from the instance closure and
+    // the body's references to it lowered to a Placeholder. Mirror
+    // build_closure_class (lower_lambdas.cpp): deep-copy the
+    // LambdaExpr's ParamList; the matching scope Declarations are
+    // registered below, next to the fn_scope they live in.
+    const Node* le_params = nullptr;
+    for (const auto& c : le.children) {
+        if (c && c->kind == NodeKind::ParamList) { le_params = c.get(); break; }
+    }
+    NodePtr pl;
+    if (le_params) {
+        pl = deep_copy(*le_params);
+    } else {
+        pl = std::make_unique<Node>();
+        pl->kind = NodeKind::ParamList;
+        pl->start_loc = le.start_loc;
+        pl->end_loc = le.end_loc;
+    }
     op_fd->children.push_back(std::move(pl));
     op_fd->children.push_back(std::move(op_body));
     body->children.push_back(std::move(op_fd));
@@ -2382,6 +2398,59 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
             Scope* block_scope = st.make_scope(ScopeKind::Block,
                                                  fn_scope, block);
             st.bind_node_scope(block, block_scope);
+        }
+        // #570 — register the copied params as Variable declarations
+        // in fn_scope (what scope_builder does for normal methods),
+        // then re-pin the body's references to them. The body was
+        // deep-copied out of the substituted LambdaExpr, so its param
+        // NameRefs still carry the PRIMARY closure's param
+        // Declarations — pins into a different function that the
+        // lowerer can't map onto this operator()'s frame. The gate is
+        // deliberately tight: only a NameRef whose current pin is a
+        // Variable over a ParamDecl outside this closure (or no pin
+        // at all) is re-pointed; closure-field pins (retargeted
+        // above) and any non-param resolution stay untouched.
+        std::unordered_map<std::string_view, Declaration*> param_map;
+        if (op_fd_for_decl->children.size() >= 3
+            && op_fd_for_decl->children[2]
+            && op_fd_for_decl->children[2]->kind == NodeKind::ParamList) {
+            for (auto& pd : op_fd_for_decl->children[2]->children) {
+                if (!pd || pd->kind != NodeKind::ParamDecl) continue;
+                if (pd->children.size() < 2 || !pd->children[1]) continue;
+                const Node& nm_n = *pd->children[1];
+                if (nm_n.kind != NodeKind::NameRef) continue;
+                param_map[nm_n.text] = st.make_declaration(
+                    nm_n.text, DeclKind::Variable, fn_scope, pd.get());
+            }
+        }
+        if (!param_map.empty()) {
+            std::function<void(Node&)> repin = [&](Node& n) {
+                if (n.kind == NodeKind::LambdaExpr) return;
+                if (n.kind == NodeKind::NameRef) {
+                    auto it = param_map.find(n.text);
+                    if (it != param_map.end()) {
+                        const Declaration* d = n.resolved_decl;
+                        const bool stale_param_pin =
+                            d && d->kind == DeclKind::Variable
+                            && d->owning_scope != class_scope
+                            && d->ast_node
+                            && d->ast_node->kind == NodeKind::ParamDecl
+                            && d->ast_node
+                                   != it->second->ast_node;
+                        if (!d || stale_param_pin) {
+                            n.resolved_decl = it->second;
+                        }
+                    }
+                }
+                for (auto& c : n.children) {
+                    if (c) repin(*c);
+                }
+            };
+            if (op_fd_for_decl->children.back()
+                && op_fd_for_decl->children.back()->kind
+                     == NodeKind::Block) {
+                repin(*op_fd_for_decl->children.back());
+            }
         }
     }
 

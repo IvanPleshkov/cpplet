@@ -1,0 +1,81 @@
+// #570 — a lambda inside an instantiated function template must keep
+// its parameter list. The per-instance closure synthesis
+// (instantiate.cpp synthesize_for_lambda, the CB-183 path that fires
+// whenever a capture's primary-closure field type is template-
+// dependent) built operator() with an EMPTY ParamList: `x` vanished
+// from the instance closure, and the body's reference to it lowered
+// to `Placeholder "ambiguous or unresolved name"`.
+//
+// The fix deep-copies the LambdaExpr's ParamList (mirroring
+// lower_lambdas' build_closure_class), registers the params in the
+// synthesized fn_scope, and re-pins the body's stale param NameRefs
+// (they pointed at the PRIMARY closure's params after the body
+// deep-copy) onto the new Declarations.
+
+constexpr bool is_one_f(int x) { return x == 1; }
+constexpr int add3(int a, int b, int c) { return a + b + c; }
+
+// 1 — the issue's shape: by-ref capture + one explicit param.
+constexpr bool g(auto&& pred) {
+    auto inner = [&pred](int x) { return pred(x); };
+    return inner(1);
+}
+
+// 2 — three params, ref capture.
+constexpr int h(auto&& f) {
+    auto inner = [&f](int a, int b, int c) { return f(a, b, c); };
+    return inner(1, 2, 3);
+}
+
+// 3 — by-VALUE capture + param.
+constexpr bool gv(auto pred) {
+    auto inner = [pred](int x) { return pred(x); };
+    return inner(1);
+}
+
+// 4 — generic (auto) lambda params inside the wrapper — the corpus
+// adjacent_find/some_of idiom.
+constexpr bool is_odd(int x) { return x % 2 == 1; }
+constexpr bool differs(auto&& pred, int u, int v) {
+    auto lam = [&pred](auto a, auto b) { return pred(a) != pred(b); };
+    return lam(u, v);
+}
+
+// 5 — capture and param coexisting by name proximity (param shadows
+// nothing; both must resolve to their own slots).
+constexpr int twice(auto v) {
+    auto lam = [v](int v2) { return v + v2; };
+    return lam(10);
+}
+
+// 6 — pack capture PLUS an explicit param: the original purpose of
+// this synth path crossed with the #570 fix.
+template <class... Ts> constexpr int wrap(Ts... xs) {
+    auto lam = [xs...](int mult) { return (xs + ... + 0) * mult; };
+    return lam(10);
+}
+
+// 7 — the same template instantiated twice: each instance closure
+// keeps its own params.
+constexpr int pick2(auto&& f, int a, int b) {
+    auto lam = [&f](int p, int q) { return f(p) ? p : q; };
+    return lam(a, b);
+}
+
+static_assert(g(is_one_f));
+static_assert(h(add3) == 6);
+static_assert(wrap(1, 2, 3) == 60);
+
+int main() {
+    if (!g(is_one_f)) return 1;
+    if (h(add3) != 6) return 2;
+    if (!gv(is_one_f)) return 3;
+    if (!differs(is_odd, 1, 2)) return 4;
+    if (differs(is_odd, 1, 3)) return 5;
+    if (twice(5) != 15) return 6;
+    if (wrap(1, 2, 3) != 60) return 7;
+    if (wrap(4) != 40) return 8;
+    if (pick2(is_one_f, 1, 9) != 1) return 9;
+    if (pick2(is_odd, 2, 7) != 7) return 10;
+    return 0;
+}
