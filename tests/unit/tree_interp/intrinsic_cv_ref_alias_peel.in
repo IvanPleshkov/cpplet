@@ -1,0 +1,112 @@
+// #401: the cv / reference-category traits read the argument's raw AST
+// shape, so every alias hop has to be peeled before the shape check.
+// intrinsic_cv_ref_through_alias.in (#454) covers the one-hop `using`
+// form; this file adds the three shapes that still answered wrong:
+//   * `typedef` chains and multi-hop `using` chains,
+//   * a MEMBER alias of a class template whose target is dependent
+//     (`using type = T;`) — peeling in the *uninstantiated* body
+//     answered on `T` itself and baked the wrong constant into the
+//     generic body, which every instance then inherited,
+//   * an alias whose target is an alias-template id
+//     (`using CC = AddC<int>;`).
+// Peeling stops at the type structure: the const / volatile / & / &&
+// the trait is asking about must survive it.
+//
+// Known gap, deliberately not covered: a FUNCTION-BODY-LOCAL alias of a
+// dependent type (`using loc = T;` inside a template body) still keeps
+// its NameRef pinned to the generic declaration inside instances, so it
+// is answered on the pre-substitution shape.
+
+using CI   = const int;
+using CI2  = CI;               // two-hop chain
+using CI3  = CI2;              // three-hop chain
+typedef const int TCI;
+typedef TCI TCI2;              // typedef chain
+using VI   = volatile int;
+using VI2  = VI;
+using LR   = int&;
+using LR2  = LR;
+using RR   = int&&;
+using RR2  = RR;
+using I    = int;              // negative control: no cv, no ref
+using I2   = I;
+
+template <class T> using AddC  = const T;
+template <class T> using AddLR = T&;
+template <class T> using AddRR = T&&;
+using CC  = AddC<int>;         // alias over an alias-template id
+using CC2 = CC;
+using LL  = AddLR<int>;
+using RRT = AddRR<int>;
+
+template <class T>
+struct Box {
+    using type  = T;           // dependent member alias
+    using ctype = const T;
+    using vtype = volatile T;
+    using rtype = T&;
+    int f() {
+        if (__is_const(type)    != __is_const(T))    return 61;
+        if (__is_volatile(type) != __is_volatile(T)) return 62;
+        if (!__is_const(ctype))                      return 63;
+        if (!__is_volatile(vtype))                   return 64;
+        if (!__is_lvalue_reference(rtype))           return 65;
+        if (__is_reference(type))                    return 66;
+        return 0;
+    }
+};
+
+int main() {
+    // __is_const through direct alias / chains, plus negatives.
+    if (!__is_const(CI))    return 1;
+    if (!__is_const(CI2))   return 2;
+    if (!__is_const(CI3))   return 3;
+    if (!__is_const(TCI))   return 4;
+    if (!__is_const(TCI2))  return 5;
+    if ( __is_const(I2))    return 6;
+    if ( __is_const(VI2))   return 7;
+    if ( __is_const(LR2))   return 8;   // references are never const
+
+    // __is_volatile.
+    if (!__is_volatile(VI))  return 9;
+    if (!__is_volatile(VI2)) return 10;
+    if ( __is_volatile(CI2)) return 11;
+    if ( __is_volatile(I2))  return 12;
+
+    // Reference category.
+    if (!__is_lvalue_reference(LR))  return 13;
+    if (!__is_lvalue_reference(LR2)) return 14;
+    if ( __is_lvalue_reference(RR2)) return 15;
+    if ( __is_lvalue_reference(I2))  return 16;
+    if (!__is_rvalue_reference(RR))  return 17;
+    if (!__is_rvalue_reference(RR2)) return 18;
+    if ( __is_rvalue_reference(LR2)) return 19;
+    if ( __is_rvalue_reference(CI2)) return 20;
+    if (!__is_reference(LR2))        return 21;
+    if (!__is_reference(RR2))        return 22;
+    if ( __is_reference(CI2))        return 23;
+
+    // Alias over an alias-template id, and one hop further.
+    if (!__is_const(CC))             return 24;
+    if (!__is_const(CC2))            return 25;
+    if (!__is_lvalue_reference(LL))  return 26;
+    if (!__is_rvalue_reference(RRT)) return 27;
+    if ( __is_const(LL))             return 28;
+
+    // Dependent member alias, through instantiated templates.
+    Box<int> b_plain;
+    if (b_plain.f())                                  return 30 + b_plain.f();
+    Box<const int> b_const;
+    if (b_const.f())                                  return 40 + b_const.f();
+    Box<volatile int> b_vol;
+    if (b_vol.f())                                    return 50 + b_vol.f();
+
+    // ... and read from outside the class as well.
+    if ( __is_const(Box<int>::type))                  return 70;
+    if (!__is_const(Box<const int>::type))            return 71;
+    if (!__is_volatile(Box<volatile int>::type))      return 72;
+    if (!__is_lvalue_reference(Box<int&>::type))      return 73;
+    if (!__is_rvalue_reference(Box<int&&>::type))     return 74;
+    if ( __is_reference(Box<int>::type))              return 75;
+    return 0;
+}

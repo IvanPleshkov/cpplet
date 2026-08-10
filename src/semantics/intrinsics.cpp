@@ -2047,7 +2047,16 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     // Follow it to the alias's AST target so downstream shape
     // checks (`MemberPointerType`, `PointerType`, …) see the
     // underlying type. Iterates until a non-alias kind shows up.
-    auto peel_type_alias = [](const Node* t) -> const Node* {
+    //
+    // When a hop lands on an alias-template id (`using CC =
+    // AddC<int>;` with `template <class T> using AddC = const T;`)
+    // the alias body is reduced with the instantiator's own
+    // reducer so the chain can continue into `const int` (#401).
+    // The reduction allocates, so the fresh nodes are parked in
+    // `peel_owned` — the peel hands out raw pointers into them and
+    // they must outlive this fold.
+    std::vector<NodePtr> peel_owned;
+    auto peel_type_alias = [&st, &peel_owned](const Node* t) -> const Node* {
         for (int depth = 0; t && depth < 16; ++depth) {
             const Declaration* d = nullptr;
             if ((t->kind == NodeKind::NameRef
@@ -2125,10 +2134,53 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 target = an.children[0].get();
             }
             if (!target) return t;
+            if (target->kind == NodeKind::TemplateId) {
+                // Null when the id doesn't head an alias template
+                // (`using A = H<int>;` names a class template) —
+                // then the TemplateId itself IS the peeled type.
+                if (NodePtr reduced =
+                        try_reduce_alias_template_id(*target, st)) {
+                    peel_owned.push_back(std::move(reduced));
+                    target = peel_owned.back().get();
+                }
+            }
             t = target;
         }
         return t;
     };
+
+    // An alias NameRef is not itself `is_dependent`, so the bail
+    // above lets `__is_const(type)` through inside an
+    // uninstantiated `template <class T> struct Box { using type =
+    // T; };` — and peeling then answers on the alias's DEPENDENT
+    // target, baking a wrong constant into the generic body that
+    // every instance inherits. Re-run the same bail on the peeled
+    // form so the trait stays unfolded until the post-instantiate
+    // pass sees the substituted target (#401).
+    //
+    // Restricted to CLASS-MEMBER aliases on purpose: a member
+    // alias NameRef re-pins to the instance's own declaration, so
+    // the retry finds the concrete target. A function-body-local
+    // `using loc = T;` keeps pointing at the generic declaration
+    // even inside an instance, so bailing there would leave the
+    // call unfolded forever (Placeholder at run time) instead of
+    // merely answering it on the pre-substitution shape.
+    const auto is_member_alias_over_dependent = [&](const Node* a) {
+        if (!a) return false;
+        const Declaration* d = a->resolved_decl;
+        if (!d && a->kind == NodeKind::QualifiedName
+            && !a->children.empty() && a->children.back()) {
+            d = a->children.back()->resolved_decl;
+        }
+        if (!d || !d->owning_scope
+            || d->owning_scope->kind != ScopeKind::Class) {
+            return false;
+        }
+        return contains_dependent(peel_type_alias(a));
+    };
+    for (const auto& a : args.children) {
+        if (is_member_alias_over_dependent(a.get())) return nullptr;
+    }
 
     auto strip_cv = [&peel_type_alias](const Node* t) -> const Node* {
         while (t) {
