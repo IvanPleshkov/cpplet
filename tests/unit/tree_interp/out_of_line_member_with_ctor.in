@@ -27,6 +27,48 @@ struct R { int v; R(int); int get(); };
 R::R(int a) { v = a; }
 int R::get() { return v + 1; }
 
+// #558 — same root (the class-name qualifier of `N::get` used to pin
+// to the ctor Declaration, which is registered under the class's own
+// name, so `class_for_qualifier` found no Type and the out-of-line
+// member never bound). The rows of #558's trigger matrix that the two
+// classes above do not already cover:
+//
+//  N — NULLARY out-of-line ctor `N::N() { … }`, member declared after.
+struct N { int v; N(); int get(); };
+N::N() { v = 3; }
+int N::get() { return v; }
+
+//  B — the member function is declared BEFORE the ctor in the class
+//      AND defined BEFORE the ctor out of line (definition order and
+//      declaration order both reversed w.r.t. N).
+struct B { int get(); int v; B(int); };
+int B::get() { return v; }
+B::B(int a) : v(a) { }
+
+//  D — an out-of-line DESTRUCTOR joins the ctor; the member function
+//      must still survive both.
+struct D {
+    int v;
+    D(int);
+    ~D();
+    int get() const;
+};
+D::D(int a) : v(a) { }
+D::~D() { }
+int D::get() const { return v; }
+
+//  O — an in-class ctor DEFINITION plus two out-of-line OVERLOADS of
+//      an ordinary member function (the non-operator arm of the
+//      param-shape disambiguation that W exercises for operator[]).
+struct O {
+    int v;
+    O() : v(2) { }
+    int get();
+    int get(int k);
+};
+int O::get() { return v; }
+int O::get(int k) { return v * k; }
+
 int main() {
     W w{1};
     if (w.enc() != 1u) return 1;
@@ -35,5 +77,14 @@ int main() {
     if (w.twin().enc() != 2u) return 4;
     R r(1);
     if (r.get() != 2) return 5;
+    N n;
+    if (n.get() != 3) return 6;
+    B b(4);
+    if (b.get() != 4) return 7;
+    D d(5);
+    if (d.get() != 5) return 8;
+    O o;
+    if (o.get() != 2) return 9;
+    if (o.get(3) != 6) return 10;
     return 0;
 }
