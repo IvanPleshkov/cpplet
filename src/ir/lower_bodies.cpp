@@ -343,6 +343,31 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         }
         return true;
     };
+    // A name designates one of `cls`'s own (non-inherited) fields.
+    // `cls->fields` is the FLATTENED table, so the `field_origin`
+    // filter is what makes "own" mean own — the same filter the
+    // field phase below uses.
+    auto names_own_field = [&](std::string_view nm) {
+        if (nm.empty()) return false;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (i < cls->field_origin.size()
+                && cls->field_origin[i] != cls) continue;
+            if (cls->fields[i].name == nm) return true;
+        }
+        return false;
+    };
+    // A name spells one of `cls`'s base subobjects the way the IR
+    // `Class` for that base is named.
+    auto names_direct_base = [&](std::string_view nm) {
+        if (nm.empty()) return false;
+        for (Class* b : cls->bases) {
+            if (b && b->name == nm) return true;
+        }
+        for (Class* vb : cls->virtual_subobjects) {
+            if (vb && vb->name == nm) return true;
+        }
+        return false;
+    };
     // #547 — a mem-initializer whose target is a class-template
     // specialization base is spelled as a TemplateId (`A<int>(a)`,
     // the only legal spelling), while an instantiated base `Class`
@@ -354,7 +379,39 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             -> std::string_view {
         if (mi.children.empty() || !mi.children[0]) return {};
         const Node& name_n = *mi.children[0];
-        if (name_n.kind == NodeKind::NameRef) return name_n.text;
+        if (name_n.kind == NodeKind::NameRef) {
+            // #547, second spelling — a base can also be named
+            // through a type alias: `using AI = A<int>; struct D :
+            // AI { D(int a) : AI(a) {} };` is a plain NameRef whose
+            // text (`AI`) is not how the base `Class` is named
+            // (`A<int>`), so the match below missed and the base
+            // ctor call was dropped exactly like the TemplateId
+            // case (a non-template base behind a typedef too).
+            // Peel the alias the way `resolve_one_base` peels it on
+            // the BaseSpec side (#428): `lower_type` chases the
+            // alias chain and the resulting IR `Class` supplies its
+            // OWN spelling — no third spelling is invented here.
+            // [class.base.init]/2 looks a member up first, so an
+            // own field (or an already-matching base) keeps its
+            // text even when a same-named alias is in scope, and
+            // the peel is accepted only when it actually lands on
+            // a base of `cls`.
+            if (names_own_field(name_n.text)
+                || names_direct_base(name_n.text)) {
+                return name_n.text;
+            }
+            const Declaration* d = resolve_class_decl(name_n);
+            if (d && d->ast_node
+                && (d->ast_node->kind == NodeKind::UsingAliasDecl
+                    || d->ast_node->kind == NodeKind::TypedefDecl)) {
+                TypePtr bt = lower_type(name_n);
+                if (bt && bt->kind == TypeKind::Struct && bt->class_def
+                    && names_direct_base(bt->class_def->name)) {
+                    return bt->class_def->name;
+                }
+            }
+            return name_n.text;
+        }
         if (name_n.kind != NodeKind::TemplateId) return {};
         buf.clear();
         if (canonicalize_template_id(name_n, buf)) return buf;
@@ -642,22 +699,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (name_n.kind != NodeKind::NameRef) continue;
         // Skip MemInits already handled by the base-init passes
         // (Phase 1: virtual subobjects; Phase 2: direct bases).
-        bool is_base = false;
-        for (Class* base : cls->bases) {
-            if (base && base->name == name_n.text) {
-                is_base = true;
-                break;
-            }
-        }
-        if (!is_base) {
-            for (Class* vb : cls->virtual_subobjects) {
-                if (vb && vb->name == name_n.text) {
-                    is_base = true;
-                    break;
-                }
-            }
-        }
-        if (is_base) continue;
+        // Ask through `meminit_target_name` so an alias-spelled
+        // base (`: AI(a)` for `using AI = A<int>`) is recognised
+        // here too — it matched a base above, and the raw text
+        // would make this phase treat it as an unknown field name.
+        std::string nb_buf;
+        if (names_direct_base(meminit_target_name(*c, nb_buf))) continue;
         // Find the field by name in the class's own fields.
         std::uint32_t field_idx = UINT32_MAX;
         TypePtr field_type = nullptr;

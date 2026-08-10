@@ -1,0 +1,100 @@
+// #547, second spelling — a mem-initializer may name its base through
+// a TYPE ALIAS: `using AI = A<int>; struct D : AI { D(int a) : AI(a) {} };`
+// is a plain NameRef whose text (`AI`) is not how the base `Class` is
+// named (`A<int>`). The mem-init prologue matched that text against the
+// base names directly, so the mem-init matched nothing, the base ctor
+// never ran, and the base subobject kept its zero-filled payload — the
+// same silent drop #547 fixed for the template-id spelling, and it hit
+// non-template bases too (`typedef B BT; ... : BT(a)`).
+//
+// Every exit code below was cross-checked against g++ -std=c++17.
+
+template <class T>
+struct A { T x; A() : x(0) {} A(T a) : x(a) {} };
+
+template <class T> using AT = A<T>;
+
+namespace ns { template <class T> struct Q { T q; Q(T a) : q(a * 2) {} }; }
+namespace ns { using QI = Q<int>; }
+
+using AI = A<int>;
+using AC = A<char>;
+
+// 1 — non-template base through an alias-declaration and a typedef.
+struct B0 { int v; B0() : v(1) {} B0(int a) : v(a) {} };
+using BA = B0;
+typedef B0 BT;
+struct C0 : BA { C0(int a) : BA(a) {} };
+struct C0b : BT { C0b(int a) : BT(a) {} };
+
+// 2 — class-scope alias for a class-template base (the common idiom),
+//     with an own member initialized alongside.
+struct C1 : A<int> { using Base = A<int>; int y; C1(int a, int b) : Base(a), y(b) {} };
+
+// 3 — alias template.
+struct C2 : AT<int> { C2(int a) : AT<int>(a) {} };
+
+// 4 — an alias introduced into scope by a using-declaration.
+using ns::QI;
+struct C3 : QI { C3(int a) : QI(a) {} };
+
+// 5 — two aliases naming two DIFFERENT specializations of one template:
+//     each mem-init must reach its own subobject, never the other's.
+struct C4 : AI, AC { C4() : AI(3), AC((char)5) {} };
+
+// 6 — virtual base named through an alias ([class.base.init]/13).
+struct C5 : virtual AI { C5(int a) : AI(a) {} };
+
+// 7 — [class.base.init]/2 looks a MEMBER up first: a field whose name
+//     also names a type alias in scope must keep winning, and the base
+//     must fall back to its default ctor.
+using shadow = B0;
+struct C6 : B0 { int shadow; C6(int a) : shadow(a) {} };
+
+// 8 — a delegating ctor alongside an alias-named base still delegates.
+struct C7 : AI { int y; C7(int a, int b) : AI(a), y(b) {} C7() : C7(4, 5) {} };
+
+// 9 — an alias-named base whose ctor is reached through a forwarding
+//     chain: the middle class initializes the base, the top the middle.
+struct Mid : AI { Mid(int a) : AI(a + 1) {} };
+struct Top : Mid { Top(int a) : Mid(a + 1) {} };
+
+int main() {
+    C0 c0(2);
+    if (c0.v != 2) return 1;
+
+    C0b c0b(3);
+    if (c0b.v != 3) return 2;
+
+    C1 c1(1, 2);
+    if (c1.x != 1) return 3;
+    if (c1.y != 2) return 4;
+
+    C2 c2(3);
+    if (c2.x != 3) return 5;
+
+    C3 c3(4);
+    if (c3.q != 8) return 6;
+
+    C4 c4;
+    A<int>&  i4 = c4;
+    A<char>& h4 = c4;
+    if (i4.x != 3) return 7;
+    if (h4.x != (char)5) return 8;
+
+    C5 c5(6);
+    if (c5.x != 6) return 9;
+
+    C6 c6(9);
+    if (c6.shadow != 9) return 10;
+    if (c6.v != 1) return 11;
+
+    C7 c7;
+    if (c7.x != 4) return 12;
+    if (c7.y != 5) return 13;
+
+    Top t(1);
+    if (t.x != 3) return 14;
+
+    return 0;
+}
