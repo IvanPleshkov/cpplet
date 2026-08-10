@@ -1,0 +1,94 @@
+// issue #566: an unnamed class-specifier carrying an init-declarator
+// (`struct { int x; } s;`) used to drop the WHOLE declaration —
+// class-decl demanded a `;` immediately after the ClassBody, so
+// nothing folded and `s` came out undeclared. The class-specifier now
+// folds on its own (synthetic `__anon_class_N` name) and hands the type
+// name back so var-decl / multi-decl fold the declarators normally.
+// The NAMED form `struct S { … } s;` was equally broken and is
+// covered here too.
+
+// 1. Unnamed, namespace scope, one declarator.
+struct { int x, y; } ns_one;
+
+// 2. Unnamed, namespace scope, TWO declarators — both must get the
+//    same (single) synthetic type, and be independent objects.
+struct { int p; } ns_a, ns_b;
+
+// 3. Named class-specifier with a declarator — still works.
+struct Named { int n; } named_obj;
+
+// 4. Unnamed with a brace initializer.
+struct { int u, v; } ns_init = {6, 7};
+
+// 5. As a member of an enclosing class.
+struct Outer {
+    struct { int m; } inner;
+    int tail;
+};
+
+// 6. `typedef` in front — [dcl.typedef]'s decl-specifier-seq may carry
+//    the class-specifier. Both the unnamed and the named head were
+//    dropped whole before the fix.
+typedef struct { int t; } AnonAlias;
+typedef struct TagNamed { int t; } NamedAlias;
+
+// 7. A decl-modifier in front of the class-specifier.
+static struct { int w; } ns_static;
+
+int main() {
+    ns_one.x = 4;
+    ns_one.y = 3;
+    if (ns_one.x + ns_one.y != 7) return 1;
+
+    ns_a.p = 10;
+    ns_b.p = 20;
+    if (ns_a.p != 10) return 2;
+    if (ns_b.p != 20) return 3;
+
+    named_obj.n = 5;
+    if (named_obj.n != 5) return 4;
+
+    if (ns_init.u != 6) return 5;
+    if (ns_init.v != 7) return 6;
+
+    Outer o;
+    o.inner.m = 8;
+    o.tail = 9;
+    if (o.inner.m != 8) return 7;
+    if (o.tail != 9) return 8;
+
+    // 8. Function scope, one declarator.
+    struct { int a, b; } local;
+    local.a = 1;
+    local.b = 2;
+    if (local.a + local.b != 3) return 9;
+
+    // 9. Function scope, two declarators.
+    struct { int q; } l1, l2;
+    l1.q = 30;
+    l2.q = 40;
+    if (l1.q != 30) return 10;
+    if (l2.q != 40) return 11;
+
+    // 10. A plain named struct definition (no declarator) is untouched.
+    struct Plain { int z; };
+    Plain pl;
+    pl.z = 12;
+    if (pl.z != 12) return 12;
+
+    AnonAlias aa;
+    aa.t = 13;
+    if (aa.t != 13) return 13;
+
+    NamedAlias na;
+    na.t = 14;
+    if (na.t != 14) return 14;
+    TagNamed tn;
+    tn.t = 15;
+    if (tn.t != 15) return 15;
+
+    ns_static.w = 16;
+    if (ns_static.w != 16) return 16;
+
+    return 0;
+}

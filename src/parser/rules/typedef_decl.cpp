@@ -25,7 +25,7 @@ public:
             // `__is_pointer` peeling through aliases) miss it.
             || k == NodeKind::Block;
     }
-    std::size_t lookforward() const override { return 3; }
+    std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::Typedef)) return {};
@@ -37,7 +37,19 @@ public:
         // invisible to lookup, so the alias never names a type. The
         // keyword carries no semantic weight here (the slot after it
         // is already type-shaped), so just skip over it. CB-97.
-        const long v_off = is_kw(peek(p, i, 1), KeywordId::Typename) ? 2 : 1;
+        long v_off = is_kw(peek(p, i, 1), KeywordId::Typename) ? 2 : 1;
+        // `typedef struct { int x; } T;` — [dcl.typedef] the decl-
+        // specifier-seq may itself contain a class-specifier. class-decl
+        // folds that class on its own and hands the declarator its type
+        // name (#566), so the window here is
+        // `[typedef, ClassDecl, VarDecl]`, not the plain
+        // `[typedef, VarDecl]` the rule was written for.
+        std::size_t spec_idx = SIZE_MAX;
+        if (const Node* spec = peek(p, i, v_off);
+            spec && spec->kind == NodeKind::ClassDecl) {
+            spec_idx = index_alive_offset(p, i, v_off);
+            ++v_off;
+        }
         const Node* v = peek(p, i, v_off);
         if (!v || v->kind != NodeKind::VarDecl) return {};
         if (v->children.size() < 2) return {};
@@ -46,6 +58,13 @@ public:
         const std::size_t v_idx = index_alive_offset(p, i, v_off);
         rep->children.push_back(std::move(p.children[v_idx]->children[0]));
         rep->children.push_back(std::move(p.children[v_idx]->children[1]));
+        if (spec_idx != SIZE_MAX) {
+            // Both nodes survive, in source order: the class definition
+            // takes the replacement slot and the alias that names it
+            // rides back as `trailing`.
+            return {v_idx + 1 - i, std::move(p.children[spec_idx]),
+                    std::move(rep), {}};
+        }
         return {v_idx + 1 - i, std::move(rep)};
     }
 };

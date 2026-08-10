@@ -1,7 +1,10 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
 
+#include <deque>
 #include <optional>
+#include <string>
+#include <string_view>
 
 using namespace rules;
 
@@ -23,7 +26,72 @@ namespace class_decl_logic {
 struct Match {
     NodePtr node;
     std::size_t consumed;
+    // Non-null only for the class-specifier-with-declarator form
+    // (`struct { int x; } s;`): the type name handed back to the
+    // parent so the trailing init-declarator-list folds normally.
+    // Keep this field in sync with the duck-typed re-declaration in
+    // skeleton_decls.cpp.
+    NodePtr trailing;
 };
+
+// ---- Synthetic names for unnamed class-specifiers -------------------------
+//
+// `struct { int x; } s;` declares an unnamed type plus a variable of it.
+// Every downstream phase keys a class by NAME (scope_builder registers a
+// Declaration, lookup resolves the declarator's type through it, the
+// lowerer keys layouts on it), so the type needs one. Mirrors
+// lower_lambdas' `__lambda_N` closure naming: a reserved `__` prefix plus
+// a monotonic per-parse sequence number.
+//
+// A sequence, not the class-key's line:column — a translation unit spans
+// many files and locations repeat across them, so line:column is NOT
+// collision-free. The counter is reset per parse by
+// `reset_anon_class_names()` (called from `parse_tokens_spike`) so the
+// spelling is stable for a given input, and it only advances on a
+// COMMITTED match, never on a failed probe.
+//
+// Spelled HERE and nowhere else: the same string is used for the
+// ClassDecl's name child and for the type NameRef handed to the
+// declarator, so the two can never drift apart.
+//
+// `Node::text` is a non-owning string_view, so the generated names need
+// storage that outlives the parse. A deque (never a vector) — element
+// addresses must stay put, and a short string's characters live INSIDE
+// the std::string object, so any reallocation would dangle every view.
+// Never cleared: the AST outlives the parse, and the reset only rewinds
+// the counter.
+std::size_t g_anon_seq = 0;
+std::deque<std::string>& anon_name_storage() {
+    static std::deque<std::string> storage;
+    return storage;
+}
+
+std::string_view next_anon_class_name() {
+    auto& storage = anon_name_storage();
+    storage.push_back("__anon_class_" + std::to_string(g_anon_seq++));
+    return storage.back();
+}
+
+namespace {
+
+// True when `n` starts an init-declarator this rule can hand a type to:
+// a plain identifier (`} s;`, `} a, b;`, `} f();`). Anything else after
+// the body is either the `;` of a plain class definition or a shape we
+// don't recognise, and the declarator path must not engage.
+//
+// Deliberately NOT the pointer/reference declarators (`} *p;`, `} &r;`):
+// the type NameRef this rule hands back is inserted AFTER the skeleton's
+// compose pass has run at that scope, and pointer-type / reference-type
+// are excluded from the main rule fixpoint (spike_rules.cpp), so nothing
+// would ever compose `__anon_class_0 *` into a PointerType. Accepting
+// them would only trade "declaration stays unfolded" for "declaration
+// folds into a stray BinaryOp `*`" — same failure, noisier tree.
+bool starts_declarator(const Node* n) {
+    if (!n) return false;
+    return n->kind == NodeKind::NameRef || n->kind == NodeKind::TokenId;
+}
+
+}  // namespace
 
 std::optional<Match> try_match(Node& p, std::size_t i) {
     const Node* k = peek(p, i);
@@ -86,11 +154,44 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     const Node* s = (s_idx == static_cast<std::size_t>(-1))
                       ? nullptr : p.children[s_idx].get();
     if (!b || b->kind != NodeKind::ClassBody) return std::nullopt;
-    if (!is_punct(s, PunctuatorId::Semicolon)) return std::nullopt;
 
-    auto rep = fresh(NodeKind::ClassDecl, *k, *s);
+    // [dcl.dcl] a class-specifier may itself be a decl-specifier-seq
+    // followed by an init-declarator-list: `struct { int x; } s;`,
+    // `struct S { … } a, b;`. Fold ONLY the class-specifier here and
+    // hand the type name back to the parent as `trailing`, so the
+    // remaining `Name s , b ;` is a plain `T decl-list ;` that
+    // var-decl / multi-decl already know how to fold (#566).
+    //
+    // Only the plain-identifier class head takes this path — a
+    // TemplateId head (`struct S<int> { … } s;`, an explicit
+    // specialization with a declarator) would need the whole
+    // template-id copied into the declarator's type slot, which this
+    // shallow name copy can't express.
+    const bool named_ok = name_idx == SIZE_MAX
+                          || p.children[name_idx]->kind == NodeKind::NameRef;
+    const bool plain_definition = is_punct(s, PunctuatorId::Semicolon);
+    const bool declarator_form =
+        !plain_definition && named_ok && starts_declarator(s);
+    if (!plain_definition && !declarator_form) return std::nullopt;
+
+    // The class-specifier ends at the body in the declarator form; the
+    // `;` belongs to the declaration that follows it.
+    auto rep = fresh(NodeKind::ClassDecl, *k, declarator_form ? *b : *s);
     rep->keyword_id = k->keyword_id;
     rep->is_final = class_is_final;
+    NodePtr type_ref;
+    if (declarator_form) {
+        const std::string_view nm = (name_idx != SIZE_MAX)
+                                      ? p.children[name_idx]->text
+                                      : next_anon_class_name();
+        type_ref = fresh(NodeKind::NameRef, *k, *b);
+        type_ref->text = nm;
+        if (name_idx == SIZE_MAX) {
+            auto synth = fresh(NodeKind::NameRef, *k, *b);
+            synth->text = nm;
+            rep->children.push_back(std::move(synth));
+        }
+    }
     if (name_idx != SIZE_MAX) {
         rep->children.push_back(std::move(p.children[name_idx]));
     }
@@ -98,7 +199,9 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         rep->children.push_back(std::move(p.children[base_idx]));
     }
     rep->children.push_back(std::move(p.children[body_idx]));  // ClassBody
-    return Match{std::move(rep), s_idx + 1 - i};
+    const std::size_t consumed =
+        (declarator_form ? body_idx : s_idx) + 1 - i;
+    return Match{std::move(rep), consumed, std::move(type_ref)};
 }
 
 }  // namespace class_decl_logic
@@ -121,7 +224,7 @@ public:
     std::size_t lookforward() const override { return 32; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (auto m = class_decl_logic::try_match(p, i)) {
-            return {m->consumed, std::move(m->node)};
+            return {m->consumed, std::move(m->node), std::move(m->trailing), {}};
         }
         return {};
     }
@@ -130,3 +233,5 @@ public:
 }  // namespace
 
 RulePtr make_class_decl_rule() { return std::make_unique<ClassDeclRule>(); }
+
+void reset_anon_class_names() { class_decl_logic::g_anon_seq = 0; }

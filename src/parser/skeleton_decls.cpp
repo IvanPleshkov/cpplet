@@ -18,7 +18,11 @@ using namespace rules;
 // heavy aggregate `parser/rules/all.h` worth of class definitions.
 namespace func_def_logic           { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace func_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
-namespace class_decl_logic         { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+// class_decl_logic's Match carries a `trailing` slot: the class-specifier-
+// with-declarator form (`struct { int x; } s;`) folds only the class and
+// hands the type name back for the declarator (#566). Keep this layout
+// identical to the definition in rules/class_decl.cpp.
+namespace class_decl_logic         { struct Match { NodePtr node; std::size_t consumed; NodePtr trailing; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace ctor_def_logic           { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace ctor_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace namespace_decl_logic     { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
@@ -117,7 +121,14 @@ bool try_decl_at(Node& parent, std::size_t i) {
                 case KeywordId::Struct:
                 case KeywordId::Union:
                     if (auto m = class_decl_logic::try_match(parent, i)) {
+                        const std::size_t consumed = m->consumed;
+                        NodePtr trailing = std::move(m->trailing);
                         commit_match(parent, i, *m, "class_decl_logic");
+                        // `struct { … } s;` — the type name goes back
+                        // into the scope so the walk's next position
+                        // sees a plain `T decl-list ;` (#566).
+                        commit_trailing(parent, i, consumed,
+                                        std::move(trailing));
                         return true;
                     }
                     return false;

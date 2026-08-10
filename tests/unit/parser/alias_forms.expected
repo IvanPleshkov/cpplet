@@ -19,14 +19,15 @@
           (ParamDecl
             (BuiltinType int)))))
     (NameRef FuncPtr))
-  (TokenKw typedef)
-  (TokenKw struct)
-  (ClassBody struct
-    (VarDecl
-      (BuiltinType int)
-      (NameRef x)))
-  (NameRef Anon)
-  (TokenPunct ;)
+  (ClassDecl struct
+    (NameRef __anon_class_0)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x))))
+  (TypedefDecl
+    (NameRef __anon_class_0)
+    (NameRef Anon))
   (UsingAliasDecl
     (NameRef UInt)
     (BuiltinType unsigned int))

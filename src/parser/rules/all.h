@@ -139,3 +139,10 @@ RulePtr make_namespace_decl_rule();
 RulePtr make_co_await_rule();
 RulePtr make_co_yield_rule();
 RulePtr make_co_return_rule();
+
+// Per-parse state reset. class_decl.cpp names an unnamed class-specifier
+// that carries a declarator (`struct { int x; } s;`) with a monotonic
+// `__anon_class_N`; zeroing the sequence at the start of every parse keeps
+// the spelling a pure function of the input. Called by
+// `parse_tokens_spike` — the parser's single entry point.
+void reset_anon_class_names();

@@ -47,6 +47,15 @@ void trace_decl_attempt(const Node& parent, std::size_t i, bool matched);
 // g_canon on success. Defined in skeleton.cpp.
 bool try_apply_at(const Rule& rule, Node& parent, std::size_t i);
 
+// Splice a rule's `trailing` node back into `parent` right after a
+// committed match at `i` that consumed `consumed` children. ONE
+// spelling of the "reuse the first tombstone the commit just opened,
+// otherwise insert" contract, shared by try_apply_at and the decl
+// dispatch; the dispatcher keeps its own copy (driver.cpp) that this
+// mirrors. Defined in skeleton.cpp.
+void commit_trailing(Node& parent, std::size_t i, std::size_t consumed,
+                      NodePtr trailing);
+
 // Commit a *_logic::try_match result into parent.children. Used by
 // the decl-dispatch path where we have the result struct directly
 // rather than via Rule.apply(). `m` has the duck-typed shape

@@ -5,6 +5,7 @@
 #include "parser/pipeline.h"
 #include "parser/rule.h"
 #include "parser/rule_helpers.h"
+#include "parser/rules/all.h"
 #include "parser/skeleton.h"
 
 #include <algorithm>
@@ -724,6 +725,9 @@ void report_no_convergence(const ParserOptions& opts,
 
 NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
                             ParserOptions opts) {
+    // Per-parse rule state (see parser/rules/all.h) — reset up front so a
+    // synthetic name depends only on the input, not on process history.
+    reset_anon_class_names();
     auto root = std::make_unique<Node>();
     root->kind = NodeKind::Root;
     if (!tokens.empty()) {

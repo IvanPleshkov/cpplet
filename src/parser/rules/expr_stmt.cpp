@@ -49,6 +49,22 @@ public:
                 break;
             }
         }
+        // Don't claim an `Expr ;` that is really the init-declarator of
+        // a class-specifier still waiting to fold — `struct { int x; } s;`
+        // as a block-scope declaration (#566). `class-decl` is registered
+        // BELOW expr-stmt, so without this defer expr-stmt eats the
+        // `s ;` first and strands the class-specifier with no declarator
+        // for class-decl to hand its type name to. A genuine expression
+        // statement can never directly follow a raw ClassBody — a `;`
+        // always separates them — so the defer costs nothing elsewhere.
+        if (i > 0) {
+            for (std::size_t j = i; j-- > 0; ) {
+                const Node* prev = p.children[j].get();
+                if (!prev) continue;
+                if (prev->kind == NodeKind::ClassBody) return {};
+                break;
+            }
+        }
         // Don't claim an `Expr ;` whose preceding live sibling is a
         // binary-op punctuator (`+`, `-`, `*`, …). The current Expr
         // is the right operand of a not-yet-folded binary-op chain;

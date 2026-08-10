@@ -102,6 +102,20 @@ namespace skel {
 // Rule dispatch helper
 // ===========================================================================
 
+void commit_trailing(Node& parent, std::size_t i, std::size_t consumed,
+                      NodePtr trailing) {
+    if (!trailing) return;
+    if (consumed >= 2 && i + 1 < parent.children.size()
+        && !parent.children[i + 1]) {
+        // Reuse the first tombstone the commit just opened.
+        parent.children[i + 1] = std::move(trailing);
+        parent.children.refresh_kind(i + 1);
+        return;
+    }
+    parent.children.insert(parent.children.begin() + i + 1,
+                            std::move(trailing));
+}
+
 bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
     // Pre-filter via accepts_* virtuals before paying for the full
     // rule.apply() call. Mirrors the rule-engine dispatcher's
@@ -131,17 +145,7 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
     // trailing `>` that must be returned to the parent so an outer
     // template-id can close on it.
     const bool had_trailing = static_cast<bool>(r.trailing);
-    if (r.trailing) {
-        if (r.consumed >= 2 && i + 1 < parent.children.size()
-            && !parent.children[i + 1]) {
-            // Reuse the first tombstone slot we just opened.
-            parent.children[i + 1] = std::move(r.trailing);
-            parent.children.refresh_kind(i + 1);
-        } else {
-            parent.children.insert(parent.children.begin() + i + 1,
-                                    std::move(r.trailing));
-        }
-    }
+    commit_trailing(parent, i, r.consumed, std::move(r.trailing));
     if (!r.trailing_extra.empty()) {
         std::size_t insert_pos = i + (had_trailing ? 2 : 1);
         for (auto& extra : r.trailing_extra) {
