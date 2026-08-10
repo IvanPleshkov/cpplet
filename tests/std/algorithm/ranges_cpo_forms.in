@@ -1,0 +1,39 @@
+// #495 ranges cluster: initializer_list globals as ranges,
+// cbegin/cend fallback (no member cbegin), adjacent_find pred+range
+// forms, is_permutation range + 4-arg iterator forms, min/max over
+// initializer_list through the niebloids.
+#include <algorithm>
+#include <ranges>
+
+constexpr auto a = {0, 1, 0, 0};
+constexpr auto r1 = {1, 2, 3, 4, 5};
+constexpr auto r2 = {3, 5, 4, 1, 2};
+
+static_assert(*std::ranges::begin(a) == 0);
+static_assert(*std::ranges::cbegin(a) == 0);
+static_assert(std::ranges::cend(a) == std::ranges::end(a));
+
+static_assert(std::ranges::max({2, 16, 8, 10}) == 16);
+static_assert(std::ranges::min({2, 16, 8, 10}) == 2);
+
+static_assert(std::ranges::adjacent_find(a,
+    [](int x, int y) { return x != y; }) != std::ranges::cend(a));
+
+static_assert(std::ranges::is_permutation(r1, r2));
+static_assert(!std::ranges::is_permutation(r1, a));
+
+static_assert(std::ranges::none_of(a, [](int x){ return x == 9; }));
+static_assert(std::ranges::any_of(a, [](int x){ return x == 1; }));
+
+int main() {
+    auto it = std::ranges::adjacent_find(a, [](int x, int y) { return x != y; });
+    if (it == a.end()) return 1;
+    if (std::ranges::max({1, 7, 3}) != 7) return 2;
+    int sum = 0;
+    for (int v : a) sum += v;
+    if (sum != 1) return 3;
+    // NOTE: the 4-arg iterator form with `.begin()`-produced args
+    // (`is_permutation(r1.begin(), r1.end(), …)`) still lowers to a
+    // Placeholder — tracked with the #495 residue.
+    return 0;
+}

@@ -588,6 +588,9 @@ public:
 };
 
 // https://en.cppreference.com/w/cpp/chrono/weekday
+class weekday_indexed;
+class weekday_last;
+struct last_spec;
 class weekday {
     unsigned char wd_;
 public:
@@ -609,6 +612,8 @@ public:
     constexpr unsigned c_encoding() const noexcept { return wd_; }
     constexpr unsigned iso_encoding() const noexcept { return wd_ == 0 ? 7 : wd_; }
     constexpr bool ok() const noexcept { return wd_ <= 6; }
+    constexpr weekday_indexed operator[](unsigned index) const noexcept;
+    constexpr weekday_last operator[](last_spec) const noexcept;
     friend constexpr bool operator==(const weekday&, const weekday&) noexcept = default;
 };
 
@@ -639,6 +644,13 @@ public:
     constexpr bool ok() const noexcept { return wd_.ok(); }
     friend constexpr bool operator==(const weekday_last&, const weekday_last&) noexcept = default;
 };
+
+constexpr weekday_indexed weekday::operator[](unsigned index) const noexcept {
+    return weekday_indexed{*this, index};
+}
+constexpr weekday_last weekday::operator[](last_spec) const noexcept {
+    return weekday_last{*this};
+}
 
 // Days-in-month helper (excludes leap-year sensitivity). For Feb
 // callers must check leap separately (use `__days_in_month_yr`).
@@ -708,6 +720,7 @@ public:
         return dv <= max_d;
     }
     friend constexpr bool operator==(const month_day&, const month_day&) noexcept = default;
+    friend constexpr auto operator<=>(const month_day&, const month_day&) noexcept = default;
 };
 
 // https://en.cppreference.com/w/cpp/chrono/month_day_last
@@ -718,6 +731,7 @@ public:
     constexpr chrono::month month() const noexcept { return m_; }
     constexpr bool ok() const noexcept { return m_.ok(); }
     friend constexpr bool operator==(const month_day_last&, const month_day_last&) noexcept = default;
+    friend constexpr auto operator<=>(const month_day_last&, const month_day_last&) noexcept = default;
 };
 
 // https://en.cppreference.com/w/cpp/chrono/month_weekday
@@ -778,6 +792,7 @@ public:
     }
     constexpr bool ok() const noexcept { return y_.ok() && m_.ok(); }
     friend constexpr bool operator==(const year_month&, const year_month&) noexcept = default;
+    friend constexpr auto operator<=>(const year_month&, const year_month&) noexcept = default;
 };
 
 // https://en.cppreference.com/w/cpp/chrono/year_month_day
@@ -830,6 +845,7 @@ public:
         return dv <= __days_in_month_yr(y_, (unsigned)m_);
     }
     friend constexpr bool operator==(const year_month_day&, const year_month_day&) noexcept = default;
+    friend constexpr auto operator<=>(const year_month_day&, const year_month_day&) noexcept = default;
 };
 
 // https://en.cppreference.com/w/cpp/chrono/year_month_day_last
@@ -882,6 +898,7 @@ public:
     }
     constexpr bool ok() const noexcept { return y_.ok() && mdl_.ok(); }
     friend constexpr bool operator==(const year_month_day_last&, const year_month_day_last&) noexcept = default;
+    friend constexpr auto operator<=>(const year_month_day_last&, const year_month_day_last&) noexcept = default;
 };
 
 // https://en.cppreference.com/w/cpp/chrono/year_month_weekday

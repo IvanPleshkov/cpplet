@@ -1,0 +1,39 @@
+// #494 chrono cluster: operator/ compositions into calendar types,
+// weekday::operator[] (unsigned + last_spec), and the defaulted
+// operator<=> family on month_day / month_day_last / year_month /
+// year_month_day / year_month_day_last.
+#include <chrono>
+using namespace std::chrono;
+
+constexpr auto ym{2021y/8};
+static_assert(ym == year_month(year(2021), August));
+
+constexpr auto md{9/15d};
+static_assert(md == month_day(September, day(15)));
+
+constexpr auto mdl{October/last};
+static_assert(mdl == month_day_last(month(10)));
+
+constexpr auto mw{11/Monday[3]};
+static_assert(mw == month_weekday(November, Monday[3]));
+
+constexpr auto mwdl{December/Sunday[last]};
+static_assert(mwdl == month_weekday_last(month(12), weekday_last(Sunday)));
+
+constexpr auto ymd{year(2021)/January/day(23)};
+static_assert(ymd == month{1}/23/2021);
+static_assert(ymd == day{23}/1/2021);
+static_assert(ymd == year_month_day(2021y, month(January), 23d));
+
+static_assert((2020y/1 < 2020y/2) && (2020y/2 == 2020y/2) && (2020y/3 <= 2021y/3) &&
+              (2023y/1 > 2020y/2) && (3020y/2 != 2020y/2) && (2020y/3 >= 2020y/3));
+static_assert(January/5 < January/6);
+static_assert(2021y/1/1 < 2021y/1/2);
+
+int main() {
+    if (!(Monday[3].index() == 3u)) return 1;
+    if (static_cast<unsigned>(Monday[3].weekday().c_encoding()) != 1u) return 2;
+    if (!(Tuesday[last].weekday() == Tuesday)) return 3;
+    if (static_cast<unsigned>(mdl.month()) != 10u) return 4;
+    return 0;
+}

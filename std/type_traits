@@ -451,7 +451,31 @@ template<class... T> using common_type_t = typename common_type<T...>::type;
 
 // https://en.cppreference.com/w/cpp/types/common_reference
 template<class T, class U, template<class> class TQual, template<class> class UQual> struct basic_common_reference {};
-template<class... T> struct common_reference { using type = void; };
+
+// Simplified [meta.trans.other] ladder, not the full COMMON-REF /
+// COND-RES construction: (1) identical types are their own common
+// reference; (2) same underlying type behind two lvalue references
+// differing in const merges to `const X&`; (3) anything else decays
+// both sides and falls back to common_type when it exists (SFINAE-
+// friendly: no member `type` otherwise). Covers every shape the
+// std/concepts layer builds (`const remove_reference_t<T>&` pairs);
+// the exotic mixed lvalue/rvalue merges can be added when a real
+// consumer shows up.
+namespace __cmnref {
+template<class T, class U, class = void> struct fallback {};
+template<class T, class U>
+struct fallback<T, U, void_t<common_type_t<T, U>>> {
+    using type = common_type_t<T, U>;
+};
+template<class T, class U> struct two : fallback<T, U> {};
+template<class T> struct two<T, T> { using type = T; };
+template<class X> struct two<X&, const X&> { using type = const X&; };
+template<class X> struct two<const X&, X&> { using type = const X&; };
+}  // namespace __cmnref
+
+template<class... T> struct common_reference {};
+template<class T> struct common_reference<T> { using type = T; };
+template<class T, class U> struct common_reference<T, U> : __cmnref::two<T, U> {};
 template<class... T> using common_reference_t = typename common_reference<T...>::type;
 
 // https://en.cppreference.com/w/cpp/types/underlying_type

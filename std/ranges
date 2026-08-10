@@ -87,22 +87,38 @@ struct __end_fn {
 // Spec: returns ranges::begin(possibly-const(t)). cpplet uses member
 // `.cbegin()` when present, else falls through to begin on a const
 // view.
+// NOTE: the requires-clauses below are in the LEADING position
+// (between template<> and the signature) deliberately: cpplet's
+// parser folds a TRAILING clause only when it is a single
+// already-reduced expression node, so `requires requires {...} &&
+// (...)` after the cv-qualifier silently fails to reduce the whole
+// member (#569). Revert to the trailing spelling when that closes.
+template<class T> concept __has_member_cbegin = requires(const T& t) { t.cbegin(); };
+template<class T> concept __has_member_cend = requires(const T& t) { t.cend(); };
+template<class T> concept __has_member_begin_c = requires(const T& t) { t.begin(); };
+template<class T> concept __has_member_end_c = requires(const T& t) { t.end(); };
 struct __cbegin_fn {
     template<class T, size_t N>
     constexpr const T* operator()(const T (&arr)[N]) const noexcept { return arr; }
     template<class T>
-    constexpr auto operator()(const T& t) const
-        requires requires { t.cbegin(); }
-    { return t.cbegin(); }
+        requires __has_member_cbegin<T>
+    constexpr auto operator()(const T& t) const { return t.cbegin(); }
+    // Spec fallback: ranges::begin on the const view — covers types
+    // without a member cbegin (initializer_list, #495).
+    template<class T>
+        requires ((!__has_member_cbegin<T>) && __has_member_begin_c<T>)
+    constexpr auto operator()(const T& t) const { return t.begin(); }
 };
 // https://en.cppreference.com/w/cpp/ranges/cend
 struct __cend_fn {
     template<class T, size_t N>
     constexpr const T* operator()(const T (&arr)[N]) const noexcept { return arr + N; }
     template<class T>
-    constexpr auto operator()(const T& t) const
-        requires requires { t.cend(); }
-    { return t.cend(); }
+        requires __has_member_cend<T>
+    constexpr auto operator()(const T& t) const { return t.cend(); }
+    template<class T>
+        requires ((!__has_member_cend<T>) && __has_member_end_c<T>)
+    constexpr auto operator()(const T& t) const { return t.end(); }
 };
 // https://en.cppreference.com/w/cpp/ranges/rbegin
 struct __rbegin_fn {

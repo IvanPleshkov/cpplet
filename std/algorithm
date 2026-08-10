@@ -1381,6 +1381,13 @@ template<class T> constexpr T min(initializer_list<T> il) {
     for (; it != il.end(); ++it) if (*it < m) m = *it;
     return m;
 }
+template<class T, class Compare> constexpr T min(initializer_list<T> il, Compare comp) {
+    auto it = il.begin();
+    T m = *it;
+    ++it;
+    for (; it != il.end(); ++it) if (comp(*it, m)) m = *it;
+    return m;
+}
 // https://en.cppreference.com/w/cpp/algorithm/max
 template<class T> constexpr const T& max(const T& a, const T& b) { return a < b ? b : a; }
 template<class T, class Compare> constexpr const T& max(const T& a, const T& b, Compare comp) { return comp(a, b) ? b : a; }
@@ -1389,6 +1396,13 @@ template<class T> constexpr T max(initializer_list<T> il) {
     T m = *it;
     ++it;
     for (; it != il.end(); ++it) if (m < *it) m = *it;
+    return m;
+}
+template<class T, class Compare> constexpr T max(initializer_list<T> il, Compare comp) {
+    auto it = il.begin();
+    T m = *it;
+    ++it;
+    for (; it != il.end(); ++it) if (comp(m, *it)) m = *it;
     return m;
 }
 template<class T> constexpr pair<const T&, const T&> minmax(const T& a, const T& b) {
@@ -2065,10 +2079,36 @@ struct __find_first_of_fn {
         return std::find_first_of(f1, l1, f2, l2);
     }
 };
+// A "range-ish" first argument for CPO overload splitting: the 2-arg
+// `(It, S)` and `(R&&, Pred)` forms collide on arity, so the pair
+// form excludes range arguments explicitly. Leading requires-clause
+// position per #569 (trailing multi-token clauses don't reduce).
+template<class T> concept __cpo_rangeish =
+    requires(T&& t) { std::ranges::begin(t); std::ranges::end(t); };
 struct __adjacent_find_fn {
     template<class It, class S>
+        requires (!__cpo_rangeish<It>)
     constexpr It operator()(It first, S last) const {
         return std::adjacent_find(first, last);
+    }
+    template<class It, class S, class Pred>
+        requires (!__cpo_rangeish<It>)
+    constexpr It operator()(It first, S last, Pred pred) const {
+        return std::adjacent_find(first, last, pred);
+    }
+    template<class R>
+        requires __cpo_rangeish<R>
+    constexpr auto operator()(R&& r) const {
+        return std::adjacent_find(std::ranges::begin(r), std::ranges::end(r));
+    }
+    // `(!is_pointer_v<Pred>)` disambiguates against the (It, S)
+    // pair form for `adjacent_find(arr, arr + N)`: a raw array IS
+    // range-ish, so without it both overloads stayed viable and the
+    // pointer landed in the predicate slot.
+    template<class R, class Pred>
+        requires (__cpo_rangeish<R> && !is_pointer_v<Pred>)
+    constexpr auto operator()(R&& r, Pred pred) const {
+        return std::adjacent_find(std::ranges::begin(r), std::ranges::end(r), pred);
     }
 };
 struct __sort_fn {
@@ -2236,11 +2276,27 @@ struct __min_fn {
     constexpr const T& operator()(const T& a, const T& b) const {
         return std::min(a, b);
     }
+    template<class T>
+    constexpr T operator()(initializer_list<T> il) const {
+        return std::min(il);
+    }
+    template<class T, class Compare>
+    constexpr T operator()(initializer_list<T> il, Compare comp) const {
+        return std::min(il, comp);
+    }
 };
 struct __max_fn {
     template<class T>
     constexpr const T& operator()(const T& a, const T& b) const {
         return std::max(a, b);
+    }
+    template<class T>
+    constexpr T operator()(initializer_list<T> il) const {
+        return std::max(il);
+    }
+    template<class T, class Compare>
+    constexpr T operator()(initializer_list<T> il, Compare comp) const {
+        return std::max(il, comp);
     }
 };
 struct __minmax_fn {
@@ -2642,8 +2698,26 @@ struct __prev_permutation_fn {
 };
 struct __is_permutation_fn {
     template<class It1, class It2>
+        requires (!__cpo_rangeish<It1>)
     constexpr bool operator()(It1 f1, It1 l1, It2 f2) const {
         return std::is_permutation(f1, l1, f2);
+    }
+    template<class It1, class It2>
+        requires (!__cpo_rangeish<It1>)
+    constexpr bool operator()(It1 f1, It1 l1, It2 f2, It2 l2) const {
+        return std::is_permutation(f1, l1, f2, l2);
+    }
+    template<class R1, class R2>
+        requires __cpo_rangeish<R1>
+    constexpr bool operator()(R1&& r1, R2&& r2) const {
+        return std::is_permutation(std::ranges::begin(r1), std::ranges::end(r1),
+                                   std::ranges::begin(r2), std::ranges::end(r2));
+    }
+    template<class R1, class R2, class Pred>
+        requires __cpo_rangeish<R1>
+    constexpr bool operator()(R1&& r1, R2&& r2, Pred pred) const {
+        return std::is_permutation(std::ranges::begin(r1), std::ranges::end(r1),
+                                   std::ranges::begin(r2), pred);
     }
 };
 struct __mismatch_fn {
