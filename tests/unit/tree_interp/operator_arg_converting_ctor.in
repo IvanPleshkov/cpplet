@@ -1,0 +1,105 @@
+// #266 — an overloaded operator's operand that needs a CONVERTING
+// CTOR to reach the parameter's class type must materialise that
+// temporary, exactly as `lower_call_args` already did at an ordinary
+// argument site (#267 / #516).
+//
+// Before the fix `lower_overloaded_bin_op` bound the raw operand:
+// `b = p` (P convertible to Box, only `operator=(Box&&)` viable)
+// emitted `Call(operator=, &b, &p)` and the body then read Box's
+// fields off a `P`. With a class-typed field that aborted the interp
+// with "FieldAccess parent is not a struct value"; with a scalar
+// field it silently handed the callee the wrong bytes — the
+// `+ 100` in each converting ctor below is what makes the silent
+// case observable.
+//
+// Shapes covered: member `operator=` taking `T&&` / `const T&`,
+// a member non-assignment operator (`operator+`), a free operator
+// with reference params, and the class-typed-field shape that
+// produced the original crash.
+
+struct P {
+    int x;
+    P() : x(-1) {}
+    P(int a) : x(a) {}
+};
+
+// --- member operator=, rvalue-reference parameter -----------------
+struct MoveBox {
+    int n;
+    MoveBox() : n(0) {}
+    MoveBox(const P& v) : n(v.x + 100) {}
+    int operator=(MoveBox&& o) { return o.n; }
+};
+
+// --- member operator=, const-lvalue-reference parameter -----------
+struct RefBox {
+    int n;
+    RefBox() : n(0) {}
+    RefBox(const P& v) : n(v.x + 200) {}
+    int operator=(const RefBox& o) { return o.n; }
+};
+
+// --- member non-assignment operator -------------------------------
+struct AddBox {
+    int n;
+    AddBox() : n(0) {}
+    AddBox(const P& v) : n(v.x + 300) {}
+    int operator+(AddBox&& o) const { return o.n; }
+};
+
+// --- free operator with reference parameters ----------------------
+struct FreeBox {
+    int n;
+    FreeBox() : n(0) {}
+    FreeBox(const P& v) : n(v.x + 400) {}
+};
+int operator-(const FreeBox& a, const FreeBox& b) { return a.n + b.n; }
+
+// --- class-typed field: the original crash shape ------------------
+struct Holder {
+    P storage_;
+    Holder() : storage_() {}
+    Holder(const P& v) : storage_(v) {}
+    Holder& operator=(Holder&& o) { storage_ = o.storage_; return *this; }
+    int peek() const { return storage_.x; }
+};
+
+// --- non-class operand at a class-typed parameter -----------------
+struct IntBox {
+    int n;
+    IntBox() : n(0) {}
+    IntBox(int v) : n(v + 500) {}
+    int operator=(const IntBox& o) { return o.n; }
+};
+
+int main() {
+    P p(3);
+
+    MoveBox mb;
+    if ((mb = p) != 103) return 1;
+
+    RefBox rb;
+    if ((rb = p) != 203) return 2;
+
+    AddBox ab;
+    if ((ab + p) != 303) return 3;
+
+    FreeBox fb;
+    if ((fb - p) != 403) return 4;
+
+    Holder h;
+    if (h.peek() != -1) return 5;
+    h = p;
+    if (h.peek() != 3) return 6;
+
+    IntBox ib;
+    if ((ib = 7) != 507) return 7;
+
+    // A same-class operand still takes the plain reference binding —
+    // no temporary, no conversion.
+    MoveBox other;
+    other.n = 42;
+    if ((mb = static_cast<MoveBox&&>(other)) != 42) return 8;
+
+    return 0;
+}

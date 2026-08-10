@@ -297,12 +297,12 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
                 return eb;
             }
         }
-        if (target->params.size() >= 2
-            && target->params[1]->type
-            && target->params[1]->type->kind == TypeKind::Reference) {
-            rhs_ir = bind_ref(std::move(rhs_ir),
-                               target->params[1]->type, rhs_n);
-        } else {
+        TypePtr rhs_pt = target->params.size() >= 2
+                             ? target->params[1]->type
+                             : TypePtr{};
+        const bool rhs_by_ref =
+            rhs_pt && rhs_pt->kind == TypeKind::Reference;
+        if (!rhs_by_ref && rhs_pt) {
             // CB-112 / CB-159 — user-defined conversion on the RHS of
             // an overloaded member operator, the same rule
             // `lower_call_args` applies at an ordinary by-value
@@ -310,11 +310,32 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
             // `reference::operator=(bool)` with a class-typed RHS; the
             // RHS class's `operator bool()` has to run or the struct is
             // passed raw and the callee reads its first field.
-            if (target->params.size() >= 2 && target->params[1]->type) {
-                rhs_ir = apply_user_conversion(std::move(rhs_ir),
-                                               target->params[1]->type,
-                                               rhs_n);
-            }
+            rhs_ir = apply_user_conversion(std::move(rhs_ir), rhs_pt, rhs_n);
+        }
+        // #266 — the mirror direction, and the same one `lower_call_args`
+        // already covers at an ordinary argument site (#267 / #516): an
+        // RHS that needs a CONVERTING CTOR to reach the parameter's class
+        // must materialise that temporary here. `optional<P> o; o = p;`
+        // picks an `operator=(const optional&)` / `operator=(optional&&)`
+        // overload, and without this the raw `&p` was bound as the
+        // `optional&` argument — the body then read `optional`'s fields
+        // off a `P` and the interp aborted with "FieldAccess parent is
+        // not a struct value" (silently wrong values whenever the two
+        // layouts happened to agree). The CB-183.d block above owns the
+        // class→class case whose ctor is a TEMPLATE; this covers the
+        // ordinary non-template converting ctor and every non-class RHS.
+        // `maybe_convert_arg_via_ctor` yields an ExprBlock already typed
+        // as the parameter (reference-bound when the param is a
+        // reference), so it must not be re-bound / re-decayed below.
+        if (maybe_convert_arg_via_ctor(rhs_ir, rhs_pt, rhs_n,
+                                       /*bind_reference=*/true,
+                                       /*allow_class_arg=*/true)) {
+            call->children.push_back(std::move(rhs_ir));
+            return call;
+        }
+        if (rhs_by_ref) {
+            rhs_ir = bind_ref(std::move(rhs_ir), rhs_pt, rhs_n);
+        } else {
             rhs_ir = to_rvalue(std::move(rhs_ir));
         }
         call->children.push_back(std::move(rhs_ir));
@@ -327,20 +348,26 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
     for (std::size_t i = 0; i < 2; ++i) {
         const Node& arg_n = (i == 0) ? lhs_n : rhs_n;
         IrNodePtr arg = lower_expr(arg_n);
-        if (i < target->params.size()
-            && target->params[i]->type
-            && target->params[i]->type->kind == TypeKind::Reference) {
-            arg = bind_ref(std::move(arg),
-                            target->params[i]->type, arg_n);
-        } else {
+        TypePtr pt = i < target->params.size() ? target->params[i]->type
+                                               : TypePtr{};
+        const bool by_ref = pt && pt->kind == TypeKind::Reference;
+        if (!by_ref && pt) {
             // Same conversion for a free operator's by-value
             // parameters — `q + n` with `operator+(Q, int)` and an
             // `n` whose class has `operator int()`.
-            if (i < target->params.size() && target->params[i]->type) {
-                arg = apply_user_conversion(std::move(arg),
-                                            target->params[i]->type,
-                                            arg_n);
-            }
+            arg = apply_user_conversion(std::move(arg), pt, arg_n);
+        }
+        // #266 — converting-ctor materialisation, as in the member
+        // branch above.
+        if (maybe_convert_arg_via_ctor(arg, pt, arg_n,
+                                       /*bind_reference=*/true,
+                                       /*allow_class_arg=*/true)) {
+            call->children.push_back(std::move(arg));
+            continue;
+        }
+        if (by_ref) {
+            arg = bind_ref(std::move(arg), pt, arg_n);
+        } else {
             arg = to_rvalue(std::move(arg));
         }
         call->children.push_back(std::move(arg));
