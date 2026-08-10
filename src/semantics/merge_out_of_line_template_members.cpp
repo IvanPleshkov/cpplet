@@ -77,9 +77,35 @@ struct Slot {
     Node* node() const { return (*list)[idx].get(); }
 };
 
+// A member function and a constructor hang the same information off
+// different child slots: `FuncDecl`/`FuncDef` is
+// (ReturnType, Name, ParamList, …) while `CtorDecl`/`CtorDef` has no
+// return type and reads (Name, ParamList, [MemInitList], …). Every
+// slot-indexing helper below goes through this so the two shapes share
+// one code path (#509 for functions, #548 for constructors).
+struct DefLayout {
+    std::size_t name_idx = 1;
+    std::size_t param_idx = 2;
+};
+
+bool def_layout(NodeKind k, DefLayout& out) {
+    switch (k) {
+        case NodeKind::FuncDecl:
+        case NodeKind::FuncDef:
+            out = DefLayout{1, 2};
+            return true;
+        case NodeKind::CtorDecl:
+        case NodeKind::CtorDef:
+            out = DefLayout{0, 1};
+            return true;
+        default:
+            return false;
+    }
+}
+
 // Address the declaration in `list[i]`, looking through a
-// `DeclModifierList` (`static`/`inline`/… prefix) to the declaration
-// it wraps.
+// `DeclModifierList` (`static`/`inline`/`explicit`/… prefix) to the
+// declaration it wraps.
 bool inner_decl_slot(ChildList& list, std::size_t i, Slot& out) {
     if (!list[i]) return false;
     if (list[i]->kind != NodeKind::DeclModifierList) {
@@ -88,8 +114,8 @@ bool inner_decl_slot(ChildList& list, std::size_t i, Slot& out) {
     }
     ChildList& inner = list[i]->children;
     for (std::size_t k = 0; k < inner.size(); ++k) {
-        if (inner[k] && (inner[k]->kind == NodeKind::FuncDecl
-                         || inner[k]->kind == NodeKind::FuncDef)) {
+        DefLayout ignored;
+        if (inner[k] && def_layout(inner[k]->kind, ignored)) {
             out = Slot{&inner, k};
             return true;
         }
@@ -97,11 +123,24 @@ bool inner_decl_slot(ChildList& list, std::size_t i, Slot& out) {
     return false;
 }
 
+const Node* param_list_of(const Node& fn) {
+    DefLayout lay;
+    if (!def_layout(fn.kind, lay)) return nullptr;
+    if (fn.children.size() <= lay.param_idx) return nullptr;
+    const Node* pl = fn.children[lay.param_idx].get();
+    if (!pl || pl->kind != NodeKind::ParamList) return nullptr;
+    return pl;
+}
+
+Node* param_list_of(Node& fn) {
+    return const_cast<Node*>(param_list_of(static_cast<const Node&>(fn)));
+}
+
 std::size_t param_count(const Node& fn) {
-    if (fn.children.size() < 3 || !fn.children[2]) return 0;
-    if (fn.children[2]->kind != NodeKind::ParamList) return 0;
+    const Node* pl = param_list_of(fn);
+    if (!pl) return 0;
     std::size_t n = 0;
-    for (const auto& p : fn.children[2]->children) {
+    for (const auto& p : pl->children) {
         if (p && p->kind == NodeKind::ParamDecl) ++n;
     }
     return n;
@@ -212,9 +251,9 @@ std::string spell_params(const Node& fn,
                          const std::vector<std::string_view>& from,
                          const std::vector<std::string_view>& to) {
     std::string out;
-    if (fn.children.size() < 3 || !fn.children[2]) return out;
-    if (fn.children[2]->kind != NodeKind::ParamList) return out;
-    for (const auto& p : fn.children[2]->children) {
+    const Node* pl = param_list_of(fn);
+    if (!pl) return out;
+    for (const auto& p : pl->children) {
         if (!p || p->kind != NodeKind::ParamDecl) continue;
         if (p->is_pack) out += "...";
         if (!p->children.empty() && p->children[0]) {
@@ -236,20 +275,23 @@ std::string spell_params(const Node& fn,
 // can't place is left exactly as the parser produced it (#514) — a
 // half-rewritten put-back used to register its bare name as a
 // namespace-scope function template.
-bool find_splice_target(Node& body, std::string_view name,
+bool find_splice_target(Node& body, NodeKind want, std::string_view name,
                         std::size_t nparams, const std::string& def_sig,
                         Slot& out) {
     const std::vector<std::string_view> no_rename;
+    DefLayout lay;
+    if (!def_layout(want, lay)) return false;
     Slot by_arity, by_type;
     std::size_t n_arity = 0, n_type = 0;
     for (std::size_t i = 0; i < body.children.size(); ++i) {
         Slot slot;
         if (!inner_decl_slot(body.children, i, slot)) continue;
         const Node* fn = slot.node();
-        if (!fn || fn->kind != NodeKind::FuncDecl) continue;
-        if (fn->children.size() < 3 || !fn->children[1]) continue;
-        if (fn->children[1]->kind != NodeKind::NameRef) continue;
-        if (fn->children[1]->text != name) continue;
+        if (!fn || fn->kind != want) continue;
+        if (fn->children.size() <= lay.param_idx) continue;
+        if (!fn->children[lay.name_idx]) continue;
+        if (fn->children[lay.name_idx]->kind != NodeKind::NameRef) continue;
+        if (fn->children[lay.name_idx]->text != name) continue;
         if (param_count(*fn) != nparams) continue;
         if (n_arity++ == 0) by_arity = slot;
         if (spell_params(*fn, no_rename, no_rename) == def_sig) {
@@ -270,9 +312,9 @@ bool find_splice_target(Node& body, std::string_view name,
 // The `ParamDecl` children of a function's ParamList, in order.
 std::vector<Node*> param_decls(Node& fn) {
     std::vector<Node*> out;
-    if (fn.children.size() < 3 || !fn.children[2]) return out;
-    if (fn.children[2]->kind != NodeKind::ParamList) return out;
-    for (auto& p : fn.children[2]->children) {
+    Node* pl = param_list_of(fn);
+    if (!pl) return out;
+    for (auto& p : pl->children) {
         if (p && p->kind == NodeKind::ParamDecl) out.push_back(p.get());
     }
     return out;
@@ -309,11 +351,23 @@ void process_decl_list(ChildList& decls) {
         if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
         if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
         Node& def = *d->children[1];
-        if (def.kind != NodeKind::FuncDef) continue;
-        if (def.children.size() < 4 || !def.children[1] || !def.children[3]) continue;
-        if (def.children[3]->kind != NodeKind::Block) continue;
+        const bool is_ctor = def.kind == NodeKind::CtorDef;
+        if (def.kind != NodeKind::FuncDef && !is_ctor) continue;
+        DefLayout lay;
+        if (!def_layout(def.kind, lay)) continue;
+        if (def.children.size() <= lay.param_idx) continue;
+        if (!def.children[lay.name_idx]) continue;
+        if (is_ctor) {
+            // (Name, ParamList, [MemInitList], Block) — the optional
+            // mem-initializer list moves the body slot.
+            if (!def.children.back()
+                || def.children.back()->kind != NodeKind::Block) continue;
+        } else {
+            if (def.children.size() < 4 || !def.children[3]) continue;
+            if (def.children[3]->kind != NodeKind::Block) continue;
+        }
 
-        Node& qn = *def.children[1];
+        Node& qn = *def.children[lay.name_idx];
         if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) continue;
         if (!qn.children[0] || !qn.children[1]) continue;
         if (qn.children[1]->kind != NodeKind::NameRef) continue;
@@ -331,7 +385,10 @@ void process_decl_list(ChildList& decls) {
         // Pick the target BEFORE touching the definition — a miss must
         // leave the TemplateDecl exactly as it was (#514).
         Slot target;
-        if (!find_splice_target(*body, qn.children[1]->text, param_count(def),
+        const NodeKind want =
+            is_ctor ? NodeKind::CtorDecl : NodeKind::FuncDecl;
+        if (!find_splice_target(*body, want, qn.children[1]->text,
+                                param_count(def),
                                 spell_params(def, names, class_names),
                                 target)) {
             continue;
@@ -345,11 +402,11 @@ void process_decl_list(ChildList& decls) {
         // assignment destroys the QualifiedName the source unique_ptr
         // lives in.
         NodePtr bare_name = std::move(qn.children[1]);
-        fn->children[1] = std::move(bare_name);
+        fn->children[lay.name_idx] = std::move(bare_name);
         if (names != class_names) {
             // Everything but the function's own name slot.
             for (std::size_t k = 0; k < fn->children.size(); ++k) {
-                if (k == 1 || !fn->children[k]) continue;
+                if (k == lay.name_idx || !fn->children[k]) continue;
                 rename_template_params(*fn->children[k], names, class_names);
             }
         }

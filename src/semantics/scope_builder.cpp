@@ -376,21 +376,36 @@ void register_func_decl(SymbolTable& st, const Node& fd, Scope* parent) {
 void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
                             bool is_dtor) {
     if (cd.children.empty()) return;
-    const std::string_view nm = name_of(*cd.children[0], st);
-    if (nm.empty()) return;
-    // Decorate dtor name with a leading '~' would require building a
-    // string; we skip that and rely on the kind context. The name
-    // string view points to the class identifier in source either way.
-    Declaration* decl = st.make_declaration(nm, DeclKind::Function,
-                                            parent, &cd);
-    decl->location = cd.start_loc;
-    decl->is_noexcept = cd.is_noexcept;
-    decl->is_deleted = cd.is_deleted;
-    decl->deleted_reason = cd.deleted_reason;
+    // Out-of-line definition — `S::S(...) { … }` at namespace scope,
+    // where the in-class form carries a bare `NameRef`. `name_of` on a
+    // `QualifiedName` is empty, so this used to fall out below and the
+    // definition got NO scope at all: params were never declared and
+    // every member name in the body lowered to a Placeholder. Same
+    // treatment `register_func_def` gives `int C::get() { … }` — no
+    // fresh declaration (the in-class `S(...);` already made one), a
+    // Function scope nested in the OWNER's scope so unqualified member
+    // names resolve. #548.
+    Declaration* decl = nullptr;
+    if (cd.children[0]->kind == NodeKind::QualifiedName) {
+        Scope* owner = out_of_line_owner_scope(st, *cd.children[0], parent);
+        if (!owner) return;   // qualifier we can't resolve — as before
+        parent = owner;
+    } else {
+        const std::string_view nm = name_of(*cd.children[0], st);
+        if (nm.empty()) return;
+        // Decorate dtor name with a leading '~' would require building a
+        // string; we skip that and rely on the kind context. The name
+        // string view points to the class identifier in source either way.
+        decl = st.make_declaration(nm, DeclKind::Function, parent, &cd);
+        decl->location = cd.start_loc;
+        decl->is_noexcept = cd.is_noexcept;
+        decl->is_deleted = cd.is_deleted;
+        decl->deleted_reason = cd.deleted_reason;
+    }
     // Function scope (for params, body) — only meaningful for defs.
     if (cd.kind == NodeKind::CtorDef || cd.kind == NodeKind::DtorDef) {
         Scope* func_scope = st.make_scope(ScopeKind::Function, parent, &cd);
-        decl->introduced_scope = func_scope;
+        if (decl) decl->introduced_scope = func_scope;
         st.bind_node_scope(&cd, func_scope);
         // ParamList for ctor lives in children[1]; for dtor there is
         // none (dtor takes no params).

@@ -1,0 +1,110 @@
+// An out-of-line CONSTRUCTOR definition of a plain class
+//
+//     P::P(int a) : x(a) { }
+//
+// never ran. Three separate gaps stacked up behind that one symptom:
+//
+//  1. The nullary form `P::P() { … }` did not even parse. `func-call`
+//     folds `P::P` + an empty `()` into a `CallExpr` before ctor-def
+//     gets a look; the out-of-line MEMBER FUNCTION form only escapes
+//     that race because its return type lets func-def claim the shape
+//     first. ctor-def now also accepts the already-folded
+//     `CallExpr(QualifiedName, empty ArgList)` head, recognised by the
+//     qualifier and the member name agreeing.
+//  2. scope_builder's `register_ctor_or_dtor` ran `name_of` on the
+//     `QualifiedName`, got an empty name and returned — so the
+//     definition got NO scope at all: its parameters were never
+//     declared and every member name in the body lowered to
+//     `Placeholder "no enclosing scope"`. It now nests a Function
+//     scope in the OWNER's scope, exactly like `register_func_def`.
+//  3. The IR only ever collected a `CtorDef` through the ClassBody
+//     walk, which an out-of-line definition is not part of, so the
+//     body was dropped on the floor and the class kept the bodiless
+//     ctor its in-class declaration seeded — the object came out
+//     scalar-initialized with every mem-initializer silently skipped.
+//     `collect_out_of_line_constructor` binds it, the sibling of the
+//     out-of-line destructor path added by #429.
+//
+// Exit code says which assertion failed.
+
+struct P {
+    int x;
+    int y;
+    P();
+    P(int a);
+    P(int a, int b);
+};
+// Nullary — the form that did not parse.
+P::P() { x = 1; y = 1; }
+// Mem-initializer reading a parameter — needs the param in scope.
+P::P(int a) : x(a) { y = a + a; }
+// Overload set told apart by arity.
+P::P(int a, int b) : x(a), y(b) { }
+
+// A base initialized from an out-of-line derived constructor.
+struct Base {
+    int b;
+    Base(int v) : b(v) { }
+};
+struct Der : Base {
+    int d;
+    Der();
+    Der(int v);
+};
+Der::Der() : Base(7), d(8) { }
+Der::Der(int v) : Base(v), d(v + 1) { }
+
+// Out-of-line ctor inside a namespace, and a `noexcept` one.
+namespace ns {
+struct Q {
+    int q;
+    Q() noexcept;
+    explicit Q(int v);
+};
+Q::Q() noexcept { q = 5; }
+Q::Q(int v) { q = v * 2; }
+}
+
+// A defaulted argument spelled on the in-class declaration still
+// applies to the out-of-line definition.
+struct D {
+    int n;
+    D(int a, int extra = 4);
+};
+D::D(int a, int extra) { n = a + extra; }
+
+int main() {
+    P p0;
+    if (p0.x != 1) return 1;
+    if (p0.y != 1) return 2;
+
+    P p1(3);
+    if (p1.x != 3) return 3;
+    if (p1.y != 6) return 4;
+
+    P p2(3, 9);
+    if (p2.x != 3) return 5;
+    if (p2.y != 9) return 6;
+
+    Der d0;
+    if (d0.b != 7) return 7;
+    if (d0.d != 8) return 8;
+
+    Der d1(2);
+    if (d1.b != 2) return 9;
+    if (d1.d != 3) return 10;
+
+    ns::Q q0;
+    if (q0.q != 5) return 11;
+
+    ns::Q q1(6);
+    if (q1.q != 12) return 12;
+
+    D da(10);
+    if (da.n != 14) return 13;
+
+    D db(10, 1);
+    if (db.n != 11) return 14;
+
+    return 0;
+}

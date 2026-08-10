@@ -1,0 +1,124 @@
+// The class-template half of the out-of-line CONSTRUCTOR gap (the
+// plain-class half lives in out_of_line_constructor_body.in).
+//
+//     template <class T> S<T>::S(T a) : x(a) { }
+//
+// #509 taught `merge_out_of_line_template_members` to fold an
+// out-of-line member FUNCTION of a class template back into the
+// primary template's ClassBody, but the pass only ever matched a
+// `FuncDef`. A constructor parses to `CtorDef`, which hangs its name
+// and parameter list off different child slots (no return type), so
+// every out-of-line ctor of a class template was skipped: the ctor
+// stayed a bodiless declaration and the object came out
+// scalar-initialized. The pass now indexes both shapes through one
+// `DefLayout`, so all the dimensions #509 already covered — renamed
+// template parameters, non-type parameters, namespaces, same-arity
+// overloads told apart by parameter type, in-class default arguments
+// — carry over to constructors.
+//
+// Exit code says which assertion failed.
+
+// A definition free to spell the template parameter differently.
+template <class T> struct Box {
+    T v;
+    Box();
+    Box(T a);
+    T get();
+};
+template <class U> Box<U>::Box() : v(U()) { }
+template <class U> Box<U>::Box(U a) : v(a) { }
+template <class U> U Box<U>::get() { return v; }
+
+// Same-arity overload set — only the parameter type tells them apart.
+template <class T> struct Two {
+    int tag;
+    Two(int a);
+    Two(double a);
+    Two(T a);
+};
+template <class T> Two<T>::Two(int a) { tag = 1 + a - a; }
+template <class T> Two<T>::Two(double) { tag = 2; }
+// NOTE: the parameter must be NAMED here. `Two<T>::Two(T)` still folds
+// to `CallExpr(QualifiedName, ArgList(NameRef T))` before ctor-def
+// runs — a lone NameRef in the parens is indistinguishable from a call
+// argument, and only the EMPTY-ArgList form is safe to reclaim.
+template <class T> Two<T>::Two(T a) { tag = 3 + a - a; }
+
+// Non-type parameter, an in-class default argument, and a nullary
+// ctor — the form that did not even parse before, because `func-call`
+// folded `Arr<T, K>::Arr` + `()` into a CallExpr first.
+template <class T, int K> struct Arr {
+    T first;
+    int n;
+    explicit Arr(T a, int extra = 5);
+    Arr();
+};
+template <class T, int K> Arr<T, K>::Arr(T a, int extra) {
+    first = a;
+    n = K + extra;
+}
+template <class T, int K> Arr<T, K>::Arr() {
+    first = T();
+    n = K;
+}
+
+// A base initialized from the mem-initializer list of an out-of-line
+// class-template ctor.
+struct Base {
+    int b;
+    Base(int x) : b(x) { }
+};
+template <class T> struct Der : Base {
+    T d;
+    Der(T a);
+};
+template <class T> Der<T>::Der(T a) : Base(9), d(a) { }
+
+// Inside a namespace, with a destructor body observed through a
+// global so an empty-body splice cannot pass vacuously.
+int destroyed = 0;
+namespace ns {
+template <class T> struct Res {
+    T held;
+    Res(T a);
+    int twice();
+};
+template <class T> Res<T>::Res(T a) : held(a) { destroyed = destroyed + 1; }
+template <class T> int Res<T>::twice() { return held + held; }
+}
+
+int main() {
+    Box<int> b0;
+    if (b0.get() != 0) return 1;
+
+    Box<int> b1(4);
+    if (b1.get() != 4) return 2;
+
+    Two<char> t1(7);
+    if (t1.tag != 1) return 3;
+    Two<char> t2(1.5);
+    if (t2.tag != 2) return 4;
+    char c = 'a';
+    Two<char> t3(c);
+    if (t3.tag != 3) return 5;
+
+    Arr<int, 10> a1(3);
+    if (a1.first != 3) return 6;
+    if (a1.n != 15) return 7;
+    Arr<int, 10> a2(3, 1);
+    if (a2.n != 11) return 8;
+    Arr<int, 10> a3;
+    if (a3.first != 0) return 9;
+    if (a3.n != 10) return 10;
+
+    Der<int> d(2);
+    if (d.b != 9) return 11;
+    if (d.d != 2) return 12;
+
+    ns::Res<int> r(6);
+    if (r.held != 6) return 13;
+    if (r.twice() != 12) return 14;
+    if (destroyed != 1) return 15;
+
+    return 0;
+}

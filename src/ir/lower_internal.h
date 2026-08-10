@@ -311,6 +311,11 @@ private:
     // `~S();` declaration already produced. #429.
     void collect_out_of_line_destructor(const Node& n);
 
+    // Out-of-line constructor definition — `S::S(...) { … }` at
+    // namespace scope. Attaches the body to the ctor Function the
+    // in-class `S(...);` declaration already produced. #548.
+    void collect_out_of_line_constructor(const Node& n);
+
     // Resolve the class-name component of an out-of-line member
     // declarator (`Cls` in `Cls::m` / `Cls::~Cls`) to the IR Class
     // built in Phase A. Returns nullptr for shapes we don't handle

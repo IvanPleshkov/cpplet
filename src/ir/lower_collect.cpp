@@ -532,6 +532,12 @@ void Lowerer::collect_functions(const Node& n) {
             // `synthesize_pack_capture_closures`. Walk all children
             // so trailing synth ClassDecls and the body Block both
             // contribute.
+            //
+            // A CtorDef whose name is a `QualifiedName` is the one
+            // exception: that is an out-of-line definition, which no
+            // ClassBody walk will ever reach, so it has to be
+            // collected here (#548).
+            collect_out_of_line_constructor(n);
             for (const auto& c : n.children) {
                 if (c) collect_functions(*c);
             }
@@ -1245,6 +1251,98 @@ void Lowerer::collect_out_of_line_destructor(const Node& n) {
     if (!dtor) return;
     fn_ast_to_ir_.emplace(NodeKey{&n}, dtor);
     pending_bodies_.push_back({dtor, &n, cls});
+}
+
+// Out-of-line constructor definition — `S::S(...) { … }` at namespace
+// scope. Sibling of `collect_out_of_line_destructor`: the parser gives
+// it an ordinary `CtorDef`, but with a `QualifiedName` where the
+// in-class form has a bare `NameRef`, so the ClassBody walk (the only
+// caller of `collect_one_constructor`) never sees it and the body was
+// dropped on the floor — the class kept the body-less ctor its
+// in-class `S(...);` DECLARATION seeded, so the object was left
+// scalar-initialized and every mem-initializer silently skipped.
+// Bind the CtorDef to that already-built Function, the same way the
+// out-of-line ordinary-method path binds a method body. #548.
+void Lowerer::collect_out_of_line_constructor(const Node& n) {
+    if (n.children.size() < 3) return;
+    const Node* name_n = n.children[0].get();
+    const Node* params_n = n.children[1].get();
+    const Node* body = n.children.back().get();
+    if (!name_n || name_n->kind != NodeKind::QualifiedName) return;
+    if (name_n->children.size() < 2) return;
+    if (!params_n || params_n->kind != NodeKind::ParamList) return;
+    if (!body || body->kind != NodeKind::Block) return;
+    const Node* class_n = name_n->children[name_n->children.size() - 2].get();
+    if (!class_n) return;
+    // scope_builder nested this definition's Function scope directly
+    // inside the OWNER's class scope, so that link names the class
+    // exactly. Prefer it over `class_for_qualifier`, whose bare-name
+    // lookup starts from the collect walk's scope — null at namespace
+    // scope, which is where every out-of-line definition sits, so a
+    // class declared inside a `namespace` was never found.
+    Class* cls = nullptr;
+    if (Scope* fn_scope = st_.scope_for(&n)) {
+        Scope* owner = fn_scope->parent;
+        // `owning_decl` is set on class scopes only.
+        if (owner && owner->owning_decl && owner->owning_decl->ast_node) {
+            auto it = class_ast_to_ir_.find(
+                NodeKey{owner->owning_decl->ast_node});
+            if (it != class_ast_to_ir_.end()) cls = it->second;
+        }
+    }
+    if (!cls) cls = class_for_qualifier(*class_n);
+    if (!cls) return;
+
+    std::vector<const Node*> def_params;
+    for (const auto& pd : params_n->children) {
+        if (pd && pd->kind == NodeKind::ParamDecl) def_params.push_back(pd.get());
+    }
+    // Every constructor of a class carries the same name, so arity is
+    // the first cut. `params` carries the implicit `this` at index 0.
+    std::vector<Function*> by_arity;
+    for (Function* m : cls->methods) {
+        if (!m || !m->is_constructor) continue;
+        if (m->owning_class != cls) continue;
+        if (m->body) continue;
+        if (m->params.size() != def_params.size() + 1) continue;
+        by_arity.push_back(m);
+    }
+    Function* target = nullptr;
+    if (by_arity.size() == 1) {
+        target = by_arity.front();
+    } else if (!by_arity.empty()) {
+        // A same-arity overload set — compare lowered parameter types.
+        // `TypePtr` is canonical, so pointer equality is type equality.
+        // Anchor at the owning class scope for the same reason
+        // `collect_one_constructor` does: a param spelled through a
+        // class-scope alias resolves nowhere from namespace scope.
+        Scope* saved = current_scope_;
+        if (cls->ast_back) {
+            if (Scope* cs = st_.scope_for(cls->ast_back)) current_scope_ = cs;
+        }
+        std::vector<TypePtr> want;
+        for (const Node* pd : def_params) {
+            if (pd->children.empty() || !pd->children[0]) break;
+            want.push_back(lower_type(*pd->children[0]));
+        }
+        current_scope_ = saved;
+        if (want.size() == def_params.size()) {
+            for (Function* m : by_arity) {
+                bool same = true;
+                for (std::size_t k = 0; k < want.size(); ++k) {
+                    if (m->params[k + 1]->type != want[k]) { same = false; break; }
+                }
+                if (!same) continue;
+                if (target) { target = nullptr; break; }  // still ambiguous
+                target = m;
+            }
+        }
+    }
+    // A tie leaves the body unbound rather than attaching it to the
+    // wrong constructor.
+    if (!target) return;
+    fn_ast_to_ir_.emplace(NodeKey{&n}, target);
+    pending_bodies_.push_back({target, &n, cls});
 }
 
 // B3 Tier 2c — for each `__cpplet_coro_*` compiler-builtin
