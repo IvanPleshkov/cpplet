@@ -56,8 +56,10 @@ now a parser fatal instead of a silent partially-reduced AST — #316) ·
 
 Undocumented trace env vars: `CPPLET_PHASE_TIMING=1` (per-phase timing,
 compiler.cpp), `CPPLET_DBG_CHAIN=1` (resolve-chain debug: CB-200 per-round
-`round=N inst_created=M` trace; silent by default because the golden protocol
-asserts on combined stdout+stderr, compiler.cpp),
+`round=N inst_created=M` trace (compiler.cpp) plus the per-call
+`resolve_overloads pins=N inst_created=M` progress signal (overload.cpp) —
+a `pins=0 inst_created>0` line is the #330 under-iteration shape; silent
+by default because the golden protocol asserts on combined stdout+stderr),
 `CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
 pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·
 `CPPLET_TRACE=1` (write `<input>.trace` parser step-trace next to the

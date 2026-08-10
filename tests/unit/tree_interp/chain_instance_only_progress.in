@@ -1,0 +1,50 @@
+// #330 — a resolve round whose ONLY outcome is instance creation must
+// still count as progress, or the CHAIN fixpoint in run_pipeline stops
+// one hop early and hands the lowerer an unpinned callsite.
+//
+// Round schedule this input produces:
+//   hop 0: resolve_overloads finds nothing to pin at top level, but
+//          `A a(h);` drives `maybe_instantiate_template_ctor`, which
+//          materialises `A::A<Holder>` WITHOUT setting resolved_decl
+//          on anything (it bypasses pick_best entirely).
+//          → pins=0, inst_created=1
+//   hop 0 used to report "no progress" here, so `resolve_auto_types#2`
+//          never ran, `auto v` inside the fresh instance body stayed
+//          un-deduced, and the single later resolve_overloads (CB-200
+//          round 1) still could not type `v` — leaving `pick(v)`
+//          unresolved.
+//   with the fix: hop 0 reports progress → resolve_auto deduces
+//          `v == Inner` → hop 1 pins `pick(v)` to `pick(Inner)`.
+//
+// The failure is silent and wrong-answer, not a hard error: an
+// unpinned CallExpr makes the IR lowerer fall back to the first
+// same-arity overload, i.e. `pick(Other)`, so `a.r` came out 107.
+
+struct Inner { int n; };
+struct Other { int n; };
+struct Holder { Inner value; };
+
+// Two same-arity overloads: only real overload resolution tells them
+// apart, so an unpinned callsite is observable in the exit code.
+int pick(Other o) { return o.n + 100; }
+int pick(Inner i) { return i.n; }
+
+struct A {
+    int r;
+    // Template ctor: the instance is created by the picker, not by
+    // instantiate_all, and its creation pins nothing.
+    template <class T> A(T x) {
+        auto v = x.value;
+        r = pick(v);
+    }
+};
+
+int main() {
+    Holder h;
+    h.value.n = 7;
+    A a(h);
+    // 1 — before #330 this was 107 (`pick(Other)` picked by the
+    // lowerer's arity-only fallback).
+    if (a.r != 7) return 1;
+    return 0;
+}

@@ -15,6 +15,8 @@
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -5834,14 +5836,25 @@ bool resolve_overloads(SymbolTable& st,
         walk(st, registry, diagnostics, *entry->tree,
               tree_scope ? tree_scope : &st.root());
     }
-    // #330 wants `registry.entries().size() > pre_instances` OR'd
-    // into this signal (picker-created instances = progress). That
-    // contract is CORRECT per overload.h, but restoring it regresses
-    // ranges/transform_closure_operator_call: the extra CHAIN/CB-200
-    // re-runs it triggers re-resolve an already-pinned closure call
-    // into a Placeholder (a re-resolution idempotency bug somewhere
-    // downstream). Keep the historical count-only signal until that
-    // is fixed; see the 2026-08-05 note on #330.
-    (void)pre_instances;
-    return resolve_overloads_change_count > 0;
+    const std::size_t created = registry.entries().size() - pre_instances;
+    if (std::getenv("CPPLET_DBG_CHAIN")) {
+        std::fprintf(stderr, "[DBG-CHAIN] resolve_overloads pins=%d"
+                             " inst_created=%d\n",
+                     resolve_overloads_change_count, (int)created);
+    }
+    // Progress is "this pass changed something the next pass can build
+    // on" — a newly pinned callsite OR a newly materialised instance.
+    // The instance half is NOT redundant: several picker paths create
+    // an instance without pinning anything — `maybe_instantiate_
+    // template_ctor` bypasses `pick_best` and never sets
+    // `resolved_decl`, and a re-pin from a primary decl to its instance
+    // is not the null→non-null transition the counter above records.
+    // Without it, a round whose only outcome was instantiation reads as
+    // "no progress" and the caller's fixpoints stop one hop early: the
+    // AST is handed on with callsites the *next* hop would have
+    // resolved still unpinned, and the IR lowerer silently falls back
+    // to the first same-arity overload — a wrong-answer bug, not a
+    // missing-symbol one. See #330 and
+    // tests/unit/tree_interp/chain_instance_only_progress.in.
+    return resolve_overloads_change_count > 0 || created > 0;
 }
