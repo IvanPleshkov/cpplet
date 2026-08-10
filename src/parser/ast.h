@@ -169,6 +169,8 @@ enum class NodeKind {
     WhileStmt,     // while (cond) body-stmt
     ForStmt,       // for (init; cond; iter) body — 4 children
     RangeForStmt,  // for (Type Name : range) body — children = (Type, NameRef, range-Expr, body).
+                   // Structured-binding form (#596): child 1 is the
+                   // BracketGroup of binding names instead of a NameRef.
     TemplateForStmt, // template for (Type Name : InitList-or-pack) body —
                      // P1306 expansion statement. Children = (Type,
                      // NameRef, range-Expr, body). At fold time the

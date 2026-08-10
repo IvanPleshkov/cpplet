@@ -1,0 +1,56 @@
+// #596 — a structured binding as the range-for declaration.
+//
+// Two halves used to be missing: the PARSER never folded the
+// `for (auto& [x, y] : r)` header into a RangeForStmt (the whole loop
+// stayed raw tokens, so the binding names surfaced as "undeclared
+// identifier" at their first use), and desugar_range_for had no
+// StructuredBindingDecl story. The desugar now emits
+// `Type [x, y] = *__it_K;` into the loop body BEFORE build_scopes
+// runs, so the synthesized binding is indistinguishable from a
+// user-written one (registration, tuple-like rewrite, and lowering
+// all take their normal paths).
+
+struct P { int a; int b; };
+
+int main() {
+    P arr[2] = { P{1,2}, P{3,4} };
+
+    // 1 — by-cref binding reads.
+    int sum = 0;
+    for (const auto& [x, y] : arr) sum += x + y;
+    if (sum != 10) return 1;
+
+    // 2 — by-ref binding writes through to the elements.
+    for (auto& [x, y] : arr) { x += 10; y += 20; }
+    if (arr[0].a != 11 || arr[0].b != 22) return 2;
+    if (arr[1].a != 13 || arr[1].b != 24) return 3;
+
+    // 3 — same binding names in a SIBLING loop (fresh registration
+    //     per loop, no collision).
+    int sum2 = 0;
+    for (const auto& [x, y] : arr) sum2 += x + y;
+    if (sum2 != 70) return 4;
+
+    // 4 — auto&& form.
+    int s3 = 0;
+    for (auto&& [x, y] : arr) s3 += x - y;
+    if (s3 != (11 - 22) + (13 - 24)) return 5;
+
+    // 5 — by-VALUE binding must not write through.
+    for (auto [x, y] : arr) { x = 0; y = 0; }
+    if (arr[0].a != 11 || arr[1].b != 24) return 6;
+
+    // 6 — plain (non-binding) range-for still works alongside.
+    int s4 = 0;
+    for (const auto& pr : arr) s4 += pr.a;
+    if (s4 != 24) return 7;
+
+    // 7 — nested: binding loop inside a binding loop.
+    int s5 = 0;
+    for (const auto& [x, y] : arr)
+        for (const auto& [q, w] : arr)
+            s5 += (x + y) * 0 + q + w;
+    if (s5 != 140) return 8;
+
+    return 0;
+}

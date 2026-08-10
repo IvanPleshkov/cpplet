@@ -53,6 +53,61 @@ public:
             rep->children.push_back(std::move(p.children[body_idx]));
             return {consume, std::move(rep)};
         }
+        // Range-based for with a STRUCTURED BINDING declarator (#596):
+        // `[Type, BracketGroup, :, Expr]`         — for (auto [x, y] : r)
+        // `[Type, &|&&, BracketGroup, :, Expr]`   — for (auto& [x, y] : r)
+        // The `&`/`&&` sits unfolded here because reference-type only
+        // folds when a NameRef/OperatorName follows — wrap the type in
+        // the ReferenceType it would have produced. The BracketGroup
+        // must be a pure name list (NameRefs and commas) so an array-
+        // ish shape can never be claimed by mistake.
+        {
+            std::size_t b = SIZE_MAX;
+            if (hc.size() == 4
+                && is_type_kind(hc[0]->kind)
+                && hc[1]->kind == NodeKind::BracketGroup
+                && is_punct(hc[2].get(), PunctuatorId::Colon)
+                && is_expr_kind(hc[3]->kind)) {
+                b = 1;
+            } else if (hc.size() == 5
+                && is_type_kind(hc[0]->kind)
+                && (is_punct(hc[1].get(), PunctuatorId::Amp)
+                    || is_punct(hc[1].get(), PunctuatorId::LogicalAnd))
+                && hc[2]->kind == NodeKind::BracketGroup
+                && is_punct(hc[3].get(), PunctuatorId::Colon)
+                && is_expr_kind(hc[4]->kind)) {
+                b = 2;
+            }
+            if (b != SIZE_MAX) {
+                bool names_only = false;
+                for (const auto& c : hc[b]->children) {
+                    if (!c) { names_only = false; break; }
+                    if (c->kind == NodeKind::NameRef) {
+                        names_only = true;
+                        continue;
+                    }
+                    if (is_punct(c.get(), PunctuatorId::Comma)) continue;
+                    names_only = false;
+                    break;
+                }
+                if (names_only) {
+                    NodePtr type = std::move(hc[0]);
+                    if (b == 2) {
+                        auto ref = fresh(NodeKind::ReferenceType,
+                                          *type, *hc[1]);
+                        ref->punct_id = hc[1]->punct_id;
+                        ref->children.push_back(std::move(type));
+                        type = std::move(ref);
+                    }
+                    auto rep = fresh(NodeKind::RangeForStmt, *k, *body);
+                    rep->children.push_back(std::move(type));
+                    rep->children.push_back(std::move(hc[b]));
+                    rep->children.push_back(std::move(hc[b + 2]));
+                    rep->children.push_back(std::move(p.children[body_idx]));
+                    return {consume, std::move(rep)};
+                }
+            }
+        }
         // Walk the header RIGHT-TO-LEFT so multi-declarator init forms
         // (`for (int i = 0, j = 0; cond; iter)`) work: after multi-decl
         // / var-decl swallow the slot separators, the header is just a

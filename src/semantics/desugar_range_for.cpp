@@ -166,7 +166,21 @@ NodePtr desugar(SymbolTable& st, Node& rf) {
     // iterator never advanced and the loop spun forever (#512).
     auto for_body = make_block(rf);
     // Element binding: T x = *__it_K;
-    if (decl_type) {
+    if (decl_type && decl_name
+        && decl_name->kind == NodeKind::BracketGroup) {
+        // #596 — structured-binding declarator (`for (auto& [x, y] :
+        // r)`). Emit `Type [x, y] = *__it_K;` and let the NORMAL
+        // machinery own it: this pass runs BEFORE build_scopes, so the
+        // synthesized StructuredBindingDecl is indistinguishable from a
+        // user-written one — build_scopes registers the binding names,
+        // desugar_tuple_like_bindings rewrites tuple-like sources, and
+        // lower_structured_binding_decl decomposes the rest.
+        auto sbd = make_node(NodeKind::StructuredBindingDecl, rf);
+        sbd->children.push_back(std::move(decl_type));
+        sbd->children.push_back(std::move(decl_name));
+        sbd->children.push_back(make_deref(it_name, rf));
+        for_body->children.push_back(std::move(sbd));
+    } else if (decl_type) {
         for_body->children.push_back(make_var_decl(std::move(decl_type),
             (decl_name && decl_name->kind == NodeKind::NameRef)
                 ? decl_name->text : std::string_view{},
