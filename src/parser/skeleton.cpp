@@ -191,11 +191,26 @@ void walk_recursive(Node& parent);
 // not a modifier. Modifier kws are left as NOT preserving fresh-
 // ness; the main rule fixpoint's decl-modifier rule wraps the
 // resulting [modifier, FoldedDecl] pair after skeleton finishes.
+//
+// A still-unfolded `Block` also terminates: at decl scope a brace
+// group is a definition body (or an `extern "C"` / init-list tail),
+// and the decl it closes is over. Without this, ONE decl the
+// skeleton cannot fold turns `fresh` off for the WHOLE REST of the
+// scope — nothing after it is decl-folded here, so a following
+// `namespace ns { … }` never becomes a NamespaceDecl before the main
+// fixpoint runs. Its body then reaches the rule engine as a raw
+// Block, where the parent-kind gates diverge: `mem-init-list` only
+// fires under Root / NamespaceBody / ClassBody, while `func-call`
+// happily fires under Block — so a nested out-of-line constructor's
+// `: h(a)` is eaten as a call and the whole definition is lost
+// (#557). The trigger was an out-of-line constructor at the enclosing
+// scope, which the skeleton's decl dispatch does not recognise.
 bool is_decl_terminator(const Node* c) {
     if (!c) return true;
     if (c->kind == NodeKind::TokenPunct
         && c->punct_id == PunctuatorId::Semicolon) return true;
     switch (c->kind) {
+        case NodeKind::Block:
         case NodeKind::NamespaceDecl:
         case NodeKind::ClassDecl:
         case NodeKind::EnumDecl:

@@ -1,0 +1,131 @@
+// An out-of-line CONSTRUCTOR definition written inside a namespace was
+// silently lost as soon as ANY out-of-line constructor preceded it at
+// the enclosing scope:
+//
+//     struct A { int v; A(int a); };
+//     A::A(int a) : v(a) { }        // fine
+//     namespace ns {
+//     struct B { int h; B(int a); };
+//     B::B(int a) : h(a) { }        // never parsed
+//     }
+//
+// The tokens stayed loose in the namespace body, so the class kept the
+// bodiless constructor its in-class declaration seeded and construction
+// degraded to a scalar initialization of the object (`FieldAccess parent
+// is not a struct value` at run time).
+//
+// The chain, from the trigger to the symptom:
+//
+//  1. The skeleton pass walks each decl scope left-to-right and only
+//     attempts a decl fold at a "fresh" position. `fresh` was restored
+//     by a `;` or by an already-folded declaration node and by nothing
+//     else — so ONE declaration the skeleton cannot fold turned it off
+//     for the whole REST of the scope.
+//  2. The skeleton's decl dispatch does not recognise an out-of-line
+//     constructor definition (its `: v(a)` mem-init-list has not folded
+//     yet at skeleton time), so `A::A(int a) : v(a) { }` is exactly such
+//     a declaration. Everything after it at that scope — including
+//     `namespace ns { … }` — was left to the main rule fixpoint.
+//  3. A namespace whose `namespace-decl` has not fired yet still has a
+//     raw `Block` body, and the parent-kind gates of the two rules that
+//     race for `h(a)` disagree about a Block: `mem-init-list` only fires
+//     under Root / NamespaceBody / ClassBody, `func-call` fires under
+//     Block too. func-call won, `: h(a)` became a stray colon plus a
+//     CallExpr, and ctor-def never saw a constructor.
+//
+// Fix: a still-unfolded `Block` also terminates a declaration, so the
+// skeleton's `fresh` recovers at the end of any brace-closed decl it
+// could not fold and `namespace ns { … }` is folded to a NamespaceDecl
+// before the main fixpoint ever looks at its body. #557.
+//
+// Exit code says which assertion failed.
+
+struct A {
+    int v;
+    A(int a);
+};
+
+A::A(int a) : v(a) { }
+
+namespace ns {
+
+struct B {
+    int h;
+    B(int a);
+};
+
+B::B(int a) : h(a) { }
+
+// Second constructor of the same class, nullary — the folded
+// `CallExpr(QualifiedName, empty ArgList)` head, one scope in.
+struct E {
+    int e;
+    E();
+};
+
+E::E() : e(11) { }
+
+}  // namespace ns
+
+// Nested namespaces: the recovery has to work at every level, so an
+// unfoldable out-of-line constructor in `outer` must not swallow
+// `namespace inner`.
+namespace outer {
+
+struct C {
+    int c;
+    C(int a);
+};
+
+C::C(int a) : c(a) { }
+
+namespace inner {
+
+struct D {
+    int d;
+    int d2;
+    D(int a);
+};
+
+D::D(int a) : d(a), d2(a + 1) { }
+
+}  // namespace inner
+
+}  // namespace outer
+
+// A constructor whose body assigns instead of using a mem-init-list —
+// the trigger matrix says the preceding definition's own form does not
+// matter, so pin that too.
+namespace tail {
+
+struct F {
+    int f;
+    F(int a);
+};
+
+F::F(int a) { f = a; }
+
+}  // namespace tail
+
+int main() {
+    A a(1);
+    if (a.v != 1) return 1;
+
+    ns::B b(6);
+    if (b.h != 6) return 2;
+
+    ns::E e;
+    if (e.e != 11) return 3;
+
+    outer::C c(3);
+    if (c.c != 3) return 4;
+
+    outer::inner::D d(9);
+    if (d.d != 9) return 5;
+    if (d.d2 != 10) return 6;
+
+    tail::F f(4);
+    if (f.f != 4) return 7;
+
+    return 0;
+}
