@@ -1,0 +1,27 @@
+// #552-review guard: the out-of-line `int* C::f()` / `int& C::f()`
+// silhouette must not steal namespace/class-scope INITIALIZERS of the
+// form `name & Qualified::fn(args)` — before the guard, `y` below was
+// undeclared (loud leg) and Cfg::bits' side effect never ran (silent
+// leg). Both directions pinned: initializers stay expressions, real
+// out-of-line pointer/reference-returning definitions still bind.
+// Exit N = assert N failed.
+struct B { static int c(int x) { return x + 1; } };
+int a = 3;
+int y = a & B::c(1);
+int side = 0;
+struct Cfg { static int bits(int v) { side = v; return v; } };
+int mask = 7;
+int unused_flags = mask & Cfg::bits(1);
+struct C { int m; int* pf(); int& rf(); };
+int* C::pf() { return &m; }
+int& C::rf() { return m; }
+int main() {
+    if (y != 2) return 1;            // 1 — 3 & B::c(1)=2
+    if (side != 1) return 2;         // 2 — the initializer's call RAN
+    if (unused_flags != 1) return 3; // 3 — 7 & 1
+    C c; c.m = 4;
+    *c.pf() += 1;
+    c.rf() += 2;
+    if (c.m != 7) return 4;          // 4 — out-of-line defs still bind
+    return 0;
+}

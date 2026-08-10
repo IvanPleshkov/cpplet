@@ -278,9 +278,20 @@ public:
             && (p.kind == NodeKind::Root
                 || p.kind == NodeKind::NamespaceBody
                 || p.kind == NodeKind::ClassBody)) {
+            // #552-review: same left-context guard as the reference
+            // twin — `int u = mask & Cfg::bits(1);` at namespace scope
+            // must stay an initializer, not become a declarator (the
+            // silent leg even skipped Cfg::bits' side effect).
+            const Node* prev = (i > 0) ? peek(p, i, -1) : nullptr;
+            const bool expr_left =
+                prev
+                && (is_expr_kind(prev->kind)
+                    || (prev->kind == NodeKind::TokenPunct
+                        && prev->punct_id != PunctuatorId::Semicolon));
             const Node* pg = peek(p, i, 3);
-            if (pg && (pg->kind == NodeKind::ParenGroup
-                       || pg->kind == NodeKind::ParenExpr)) {
+            if (!expr_left
+                && pg && (pg->kind == NodeKind::ParenGroup
+                          || pg->kind == NodeKind::ParenExpr)) {
                 auto rep = fresh(NodeKind::PointerType, *t, *star);
                 rep->children.push_back(std::move(p.children[i]));
                 return {index_alive_offset(p, i, 1) + 1 - i,

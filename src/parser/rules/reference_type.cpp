@@ -126,9 +126,22 @@ public:
             && (p.kind == NodeKind::Root
                 || p.kind == NodeKind::NamespaceBody
                 || p.kind == NodeKind::ClassBody)) {
+            // #552-review: a namespace/class-scope INITIALIZER can put
+            // the same silhouette after an `=` — `int y = a & B::c(1);`
+            // — where the `&` is bitwise-and over a qualified call.
+            // A genuine out-of-line definition's return type sits at a
+            // fresh decl position, so any expression node or non-`;`
+            // punctuator immediately to the left disqualifies.
+            const Node* prev = (i > 0) ? peek(p, i, -1) : nullptr;
+            const bool expr_left =
+                prev
+                && (is_expr_kind(prev->kind)
+                    || (prev->kind == NodeKind::TokenPunct
+                        && prev->punct_id != PunctuatorId::Semicolon));
             const Node* pg = peek(p, i, 3);
-            if (pg && (pg->kind == NodeKind::ParenGroup
-                       || pg->kind == NodeKind::ParenExpr)) {
+            if (!expr_left
+                && pg && (pg->kind == NodeKind::ParenGroup
+                          || pg->kind == NodeKind::ParenExpr)) {
                 auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
                 rep->punct_id = amp->punct_id;
                 rep->children.push_back(std::move(p.children[i]));
