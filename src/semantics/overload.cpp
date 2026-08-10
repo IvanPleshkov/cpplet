@@ -2486,6 +2486,17 @@ int rank_template_candidate(const Declaration& cand,
         synth_args.children.push_back(deep_copy(*a));
     }
 
+    // #549-review: remember how many pack slots the EXPLICIT template
+    // args pre-seeded. Deduction below walks every pack-position call
+    // arg and appends one entry each, but per [temp.arg.explicit]/9
+    // the first K call args land in the already-fixed explicit slots —
+    // only the spill extends the pack. Without the trim,
+    // `cnt<int>(1, 2.0)` deduced {int, int, double}.
+    std::vector<std::pair<std::string, std::size_t>> preseeded_packs;
+    for (const auto& [pname, pvec] : out_pack_mapping) {
+        if (!pvec.empty()) preseeded_packs.emplace_back(pname, pvec.size());
+    }
+
     // `ignore_non_deduced_params`: [temp.deduct.call]/4 keeps a
     // parameter that mentions no deducible template parameter out of
     // deduction entirely — it is matched by ordinary implicit
@@ -2497,6 +2508,17 @@ int rank_template_candidate(const Declaration& cand,
                                out_mapping, out_pack_mapping, out_storage,
                                /*ignore_non_deduced_params=*/true)) {
         return kRankIncompat;
+    }
+
+    for (const auto& [pname, k] : preseeded_packs) {
+        auto it = out_pack_mapping.find(pname);
+        if (it == out_pack_mapping.end()) continue;
+        auto& pack = it->second;
+        if (pack.size() <= k) continue;
+        const std::size_t appended = pack.size() - k;
+        const std::size_t drop = std::min(k, appended);
+        pack.erase(pack.begin() + static_cast<std::ptrdiff_t>(k),
+                   pack.begin() + static_cast<std::ptrdiff_t>(k + drop));
     }
 
     // C++20 concepts: if the candidate has a constraint expression,

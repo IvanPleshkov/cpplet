@@ -1,0 +1,14 @@
+// #549-review guard: explicit template args pre-seed a trailing pack
+// and call-arg deduction EXTENDS it ([temp.arg.explicit]/9) — the
+// first K call args land in the fixed slots, only the spill appends.
+// Before the trim, cnt<int>(1, 2.0) deduced {int, int, double}.
+template<class... T> int cnt(T... t) { return sizeof...(T); }
+int main() {
+    if (cnt<int>(1, 2.0) != 2) return 1;
+    if (cnt<int, double>(1, 2.0) != 2) return 2;
+    if (cnt<int>(1) != 1) return 3;
+    if (cnt<int, double>(1) != 2) return 4;
+    if (cnt(1, 2.0) != 2) return 5;
+    if (cnt<>() != 0) return 6;
+    return 0;
+}
