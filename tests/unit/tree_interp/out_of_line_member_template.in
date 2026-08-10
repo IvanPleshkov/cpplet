@@ -1,0 +1,129 @@
+// #554 — an out-of-line definition of a MEMBER TEMPLATE never bound its
+// body. Two source shapes, one gap:
+//
+//   (a) struct C { template <class U> int f(U); };
+//       template <class U> int C::f(U u) { … }
+//
+//   (b) template <class T> struct C { template <class U> int f(U); };
+//       template <class T> template <class U> int C<T>::f(U u) { … }
+//
+// (a) died in `merge_out_of_line_template_members`: the pass only knew
+// the CLASS-template shape, where the enclosing head belongs to the
+// class and the qualifier restates it as `C<T>`. Here the lone head
+// belongs to the MEMBER and the qualifier is a bare `C`, so the
+// definition stayed at namespace scope and the in-class FuncDecl kept
+// no body.
+//
+// (b) failed one phase earlier: `template-decl` did not accept a
+// `TemplateDecl` as the declaration a template head introduces, so the
+// stacked outer head never folded and was left orphaned next to Root.
+//
+// The splice goes INSIDE the in-class template head — over the bodiless
+// FuncDecl — so `static` and friends survive and the member's own
+// parameters keep the declaration's spelling. Both heads may spell
+// their parameters differently from the primary template's; the
+// definition is renamed into the declaration's spelling on the way in.
+//
+// Cross-checked against g++ -std=c++17.
+
+// --- (a) plain class -------------------------------------------------
+struct Plain {
+    int base;
+    template <class U> int f(U u);
+    template <class U> int f(U u, int k);      // same name, other arity
+    template <class U> static int g(U u);
+    template <int K> int scaled() const;
+    template <class U> Plain& operator+=(U u);
+};
+
+// Every definition renames the member head's parameter (`U` -> `V`).
+template <class V> int Plain::f(V v) { return base + (int)v; }
+template <class V> int Plain::f(V v, int k) { return base + (int)v + k; }
+template <class V> int Plain::g(V v) { return (int)v * 2; }
+template <int K> int Plain::scaled() const { return base * K; }
+template <class V> Plain& Plain::operator+=(V v) { base += (int)v; return *this; }
+
+// A default argument spelled on the declaration must travel with the
+// splice — the definition is not allowed to restate it.
+struct Defaulted {
+    template <class U> int f(U u, int k = 7);
+};
+template <class U> int Defaulted::f(U u, int k) { return (int)u + k; }
+
+// --- (b) class template ----------------------------------------------
+template <class T> struct Tmpl {
+    T v;
+    template <class U> int add(U u);
+    template <class U> int add(U u, U w);
+};
+
+// Both levels renamed: T -> A, U -> B.
+template <class A> template <class B> int Tmpl<A>::add(B b) {
+    return (int)v + (int)b;
+}
+template <class A> template <class B> int Tmpl<A>::add(B b, B c) {
+    return (int)v + (int)b + (int)c;
+}
+
+// Two parameters at each level, and a `static` member so the in-class
+// DeclModifierList has to survive the splice.
+template <class T, class S> struct Pair {
+    T a;
+    S b;
+    template <class X, class Y> int both(X x, Y y);
+    template <class X> static int only(X x);
+};
+template <class T, class S> template <class X, class Y>
+int Pair<T, S>::both(X x, Y y) { return (int)a + (int)b + (int)x + (int)y; }
+template <class T, class S> template <class X>
+int Pair<T, S>::only(X x) { return (int)x + 100; }
+
+// The definition may live inside the namespace that owns the class.
+namespace N {
+struct Owner { template <class U> int f(U u); };
+template <class U> int Owner::f(U u) { return (int)u + 20; }
+}
+
+// A neighbouring pair of ordinary template declarations must NOT nest:
+// the parser change accepts a `TemplateDecl` after a template head, and
+// these two must still fold into two separate declarations.
+template <class T> T identity(T t) { return t; }
+template <class T> struct Neighbour { int h() { return 3; } };
+
+int main() {
+    Plain p;
+    p.base = 10;
+    if (p.f(1) != 11) return 1;              // 1 — (a) body ran
+    if (p.f(2, 5) != 17) return 2;           // 2 — same-name other arity
+    if (Plain::g(3) != 6) return 3;          // 3 — static member template
+    if (p.scaled<4>() != 40) return 4;       // 4 — non-type param, const
+    p += 5;
+    if (p.base != 15) return 5;              // 5 — member operator template
+
+    Defaulted d;
+    if (d.f(3) != 10) return 6;              // 6 — default arg carried
+
+    Tmpl<int> t;
+    t.v = 7;
+    if (t.add(3) != 10) return 7;            // 7 — (b) body ran
+    if (t.add(3, 4) != 14) return 8;         // 8 — (b) same-name, other arity
+
+    Tmpl<double> td;
+    td.v = 1.5;
+    if (td.add(2) != 3) return 9;            // 9 — second instantiation
+
+    Pair<int, char> pr;
+    pr.a = 1;
+    pr.b = 2;
+    if (pr.both(3, 4.0) != 10) return 10;    // 10 — two params at each level
+    if (Pair<int, char>::only(5) != 105) return 11;  // 11 — static survived
+
+    N::Owner o;
+    if (o.f(1) != 21) return 12;             // 12 — owner in a namespace
+
+    if (identity(9) != 9) return 13;         // 13 — neighbours did not nest
+    Neighbour<int> n;
+    if (n.h() != 3) return 14;               // 14 — …and both still work
+
+    return 0;
+}

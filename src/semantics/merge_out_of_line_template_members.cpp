@@ -180,6 +180,28 @@ Node* find_primary_class_body(ChildList& decls,
     return found;
 }
 
+// The plain (non-template) `struct C { … }` in `decls` named
+// `class_name`. The out-of-line definition of a MEMBER template names
+// its owner with a bare `C`, not a `C<T>`, so there are no class
+// template parameters to restate and no arity to match on.
+Node* find_plain_class_body(ChildList& decls, std::string_view class_name) {
+    Node* found = nullptr;
+    for (auto& d : decls) {
+        if (!d || d->kind != NodeKind::ClassDecl) continue;
+        if (d->children.empty() || !d->children[0]) continue;
+        if (d->children[0]->kind != NodeKind::NameRef) continue;
+        if (d->children[0]->text != class_name) continue;
+        Node* body = nullptr;
+        for (auto& c : d->children) {
+            if (c && c->kind == NodeKind::ClassBody) body = c.get();
+        }
+        if (!body) continue;              // forward declaration
+        if (found) return nullptr;        // ambiguous — leave it alone
+        found = body;
+    }
+    return found;
+}
+
 // Rewrite every `NameRef` naming one of the definition's template
 // parameters to the primary template's spelling for that parameter, so
 // the class's substitution reaches it once the body sits inside the
@@ -358,6 +380,145 @@ void carry_default_args(Node& decl, Node& def) {
     }
 }
 
+// The bodiless in-class declaration of a MEMBER TEMPLATE — a
+// `TemplateDecl` in `body` wrapping a `FuncDecl` (possibly behind a
+// `static`/`inline` `DeclModifierList`). Reported through `out` as the
+// `FuncDecl`'s slot, so the splice keeps the in-class head and its
+// modifiers and only swaps the bodiless declaration for the definition.
+// The head's own parameter names come back in `mem_names_out`: the
+// definition is free to spell them differently and has to be renamed
+// into the declaration's spelling, exactly as for a class-template
+// parameter. Matched on name + template-parameter arity + function
+// arity; anything short of a unique hit leaves the definition alone.
+bool find_member_template_target(Node& body, const Node& name,
+                                 std::size_t nparams, std::size_t ntparams,
+                                 Slot& out,
+                                 std::vector<std::string_view>& mem_names_out) {
+    Slot found;
+    std::vector<std::string_view> found_names;
+    std::size_t n = 0;
+    for (auto& d : body.children) {
+        if (!d || d->kind != NodeKind::TemplateDecl) continue;
+        if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
+        if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
+        std::vector<std::string_view> here = param_names(*d->children[0]);
+        if (here.size() != ntparams) continue;
+        Slot slot;
+        if (!inner_decl_slot(d->children, 1, slot)) continue;
+        const Node* fn = slot.node();
+        if (!fn || fn->kind != NodeKind::FuncDecl) continue;
+        if (fn->children.size() <= 2 || !fn->children[1]) continue;
+        if (!same_member_name(*fn->children[1], name)) continue;
+        if (param_count(*fn) != nparams) continue;
+        if (++n > 1) return false;
+        found = slot;
+        found_names = std::move(here);
+    }
+    if (n != 1) return false;
+    out = found;
+    mem_names_out = std::move(found_names);
+    return true;
+}
+
+// An out-of-line definition of a member template. Two source shapes
+// reach here, and both stack a MEMBER template head over the function:
+//
+//   struct C { template <class U> int f(U); };
+//   template <class U> int C::f(U u) { … }                        (a)
+//
+//   template <class T> struct C { template <class U> int f(U); };
+//   template <class T> template <class U> int C<T>::f(U u) { … }  (b)
+//
+// (b) nests the two heads, so `decls[i]` is a `TemplateDecl` whose
+// declaration is itself a `TemplateDecl` — the parser folds that
+// inside-out. (a) has no class head at all and names its owner with a
+// bare `C`. Either way the definition is spliced over the bodiless
+// in-class `FuncDecl`, INSIDE the in-class template head, so the
+// member's own parameters keep the declaration's spelling.
+//
+// Returns true when `decls[i]` was consumed and must be erased.
+// Deliberately mutation-free until a target is known (#514).
+bool try_merge_member_template(ChildList& decls, std::size_t i) {
+    Node& outer = *decls[i];
+    if (outer.children.size() < 2 || !outer.children[0] || !outer.children[1]) {
+        return false;
+    }
+    if (outer.children[0]->kind != NodeKind::TemplateParamList) return false;
+    const bool nested = outer.children[1]->kind == NodeKind::TemplateDecl;
+    Node& mem = nested ? *outer.children[1] : outer;
+    if (nested) {
+        if (mem.children.size() < 2 || !mem.children[0] || !mem.children[1]) {
+            return false;
+        }
+        if (mem.children[0]->kind != NodeKind::TemplateParamList) return false;
+    }
+
+    Node& def = *mem.children[1];
+    if (def.kind != NodeKind::FuncDef) return false;
+    if (def.children.size() < 4 || !def.children[1] || !def.children[3]) return false;
+    if (def.children[3]->kind != NodeKind::Block) return false;
+    Node& qn = *def.children[1];
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) return false;
+    if (!qn.children[0] || !qn.children[1]) return false;
+    if (qn.children[1]->kind != NodeKind::NameRef
+        && qn.children[1]->kind != NodeKind::OperatorName) return false;
+
+    // Class-template parameters — leg (b) only; leg (a) has none and
+    // the rename map for them stays empty.
+    std::vector<std::string_view> names, class_names;
+    std::string_view class_name;
+    Node* body = nullptr;
+    if (nested) {
+        names = param_names(*outer.children[0]);
+        if (names.empty()) return false;
+        if (!template_id_restates(*qn.children[0], names, class_name)) return false;
+        body = find_primary_class_body(decls, class_name, names.size(),
+                                       class_names);
+    } else {
+        if (qn.children[0]->kind != NodeKind::NameRef) return false;
+        class_name = qn.children[0]->text;
+        body = find_plain_class_body(decls, class_name);
+    }
+    if (!body) return false;
+
+    const std::vector<std::string_view> mem_from = param_names(*mem.children[0]);
+    if (mem_from.empty()) return false;
+    Slot target;
+    std::vector<std::string_view> mem_to;
+    if (!find_member_template_target(*body, *qn.children[1], param_count(def),
+                                     mem_from.size(), target, mem_to)) {
+        return false;
+    }
+
+    // One rename pass, one concatenated map: [temp.local]/6 forbids a
+    // member head from reusing a class parameter's name, so the two
+    // halves can never collide on a source name.
+    std::vector<std::string_view> from = names, to = class_names;
+    for (std::size_t k = 0; k < mem_from.size(); ++k) {
+        if (mem_from[k] == mem_to[k]) continue;
+        from.push_back(mem_from[k]);
+        to.push_back(mem_to[k]);
+    }
+
+    // `C<T>::f` → `f`. Hoist the bare name out before overwriting the
+    // slot: the assignment destroys the QualifiedName it lives in.
+    NodePtr bare_name = std::move(qn.children[1]);
+    def.children[1] = std::move(bare_name);
+    if (!from.empty()) {
+        for (std::size_t k = 0; k < def.children.size(); ++k) {
+            if (k == 1 || !def.children[k]) continue;
+            rename_template_params(*def.children[k], from, to);
+        }
+    }
+    carry_default_args(*target.node(), def);
+
+    NodePtr fn = std::move(mem.children[1]);
+    ChildList& list = *target.list;
+    auto pos = list.erase(list.begin() + static_cast<std::ptrdiff_t>(target.idx));
+    list.insert(pos, std::move(fn));
+    return true;
+}
+
 // The bodiless `DtorDecl` in `body`, reported through `out`. A class has
 // at most one destructor, so — unlike a member function — there is no
 // name/arity/type matching to do; the only question is whether the
@@ -435,6 +596,15 @@ void process_decl_list(ChildList& decls) {
         if (!d || d->kind != NodeKind::TemplateDecl) continue;
         if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
         if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
+        // An out-of-line MEMBER template goes in one level deeper —
+        // inside the in-class head — so it gets its own path. Runs
+        // first: leg (a) reaches here as a lone head over a `C::f`
+        // definition, which the class-template path below would read as
+        // a malformed one.
+        if (try_merge_member_template(decls, i)) {
+            merged.push_back(i);
+            continue;
+        }
         Node& def = *d->children[1];
         const bool is_ctor = def.kind == NodeKind::CtorDef;
         const bool is_dtor = def.kind == NodeKind::OutOfLineDtorDef;

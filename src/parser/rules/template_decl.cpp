@@ -448,6 +448,13 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         && dec->kind != NodeKind::UsingAliasDecl
         && dec->kind != NodeKind::ConceptDecl
         && dec->kind != NodeKind::VarDecl
+        // A member template defined out of line stacks two heads:
+        // `template <class T> template <class U> int C<T>::f(U)`.
+        // [temp] lets a template-declaration BE the declaration a
+        // template-head introduces, and the inner head always folds
+        // first (its own declaration is adjacent), so by the time this
+        // sees a `TemplateDecl` the nesting is the source's own.
+        && dec->kind != NodeKind::TemplateDecl
         && dec->kind != NodeKind::DeclModifierList) {
         return std::nullopt;
     }
