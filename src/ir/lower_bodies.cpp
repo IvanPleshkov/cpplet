@@ -104,6 +104,11 @@ void Lowerer::lower_bodies() {
         current_scope_ = st_.scope_for(&fn_ast);
         block_locals_.clear();
         temp_counter_ = 0;
+        // Per-function lowering state: a body job is never nested
+        // inside another (the queue is a flat loop), so both the
+        // break-target stack and the switch label counter reset here.
+        break_ctx_.clear();
+        switch_counter_ = 0;
         // Two-pass refactor (slice 1): walk the body once to
         // pre-resolve overloadable BinaryOps into
         // `callsite_target_`, then walk it again via `lower_stmt`

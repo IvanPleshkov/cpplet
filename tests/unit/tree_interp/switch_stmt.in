@@ -1,0 +1,119 @@
+// `switch` lowering (Block + Goto + Label — there is no Switch IR kind).
+// Landed with #389, which needed a runnable switch to test against.
+//
+// Exit code = the first failing check:
+//   1-4   fallthrough between cases, and `default` when nothing matches
+//   5     `continue` inside a switch targets the enclosing loop
+//   6-7   a loop inside a switch keeps its own `break`
+//   8-10  `default` written between two cases still only runs on no-match
+//   11-12 C++17 `switch (init; cond)`
+//   13-14 the subject expression is evaluated exactly once
+//   15    nested switches don't cross-jump
+
+int fallthrough(int x) {
+    int s = 0;
+    switch (x) {
+        case 1: s = s + 1;             // falls through
+        case 2: s = s + 10;            // falls through
+        case 3: s = s + 100; break;
+        default: s = s + 1000; break;
+    }
+    return s;
+}
+
+// i = 0..4. i == 1 continues the FOR from inside the switch; i == 3
+// breaks out of the switch only, so the `acc + 1` below still runs.
+int loop_switch() {
+    int acc = 0;
+    for (int i = 0; i < 5; i = i + 1) {
+        switch (i) {
+            case 1: continue;
+            case 3: break;
+            default: acc = acc + 1000; break;
+        }
+        acc = acc + 1;
+    }
+    return acc;                        // 3 * 1001 + 1 = 3004
+}
+
+int loop_in_switch(int x) {
+    int s = 0;
+    switch (x) {
+        case 1:
+            for (int i = 0; i < 10; i = i + 1) {
+                if (i == 3) break;     // the FOR, not the switch
+                s = s + 1;
+            }
+            s = s + 100;               // reached — the break was the loop's
+            break;
+        default: s = 7; break;
+    }
+    return s;
+}
+
+int mid_default(int x) {
+    int s = 0;
+    switch (x) {
+        case 1: s = 1; break;
+        default: s = 2; break;
+        case 5: s = 3; break;
+    }
+    return s;
+}
+
+int init_form(int x) {
+    switch (int y = x + 1; y) {
+        case 3: return 30;
+        default: return 99;
+    }
+}
+
+int subject_evals = 0;
+int subject() { subject_evals = subject_evals + 1; return 2; }
+
+int nested_switch(int a, int b) {
+    int s = 0;
+    switch (a) {
+        case 1:
+            switch (b) {
+                case 1: s = 11; break;
+                default: s = 19; break;
+            }
+            s = s + 1000;              // the inner break lands here
+            break;
+        default: s = 5; break;
+    }
+    return s;
+}
+
+int main() {
+    if (fallthrough(1) != 111) return 1;
+    if (fallthrough(2) != 110) return 2;
+    if (fallthrough(3) != 100) return 3;
+    if (fallthrough(9) != 1000) return 4;
+
+    if (loop_switch() != 3004) return 5;
+
+    if (loop_in_switch(1) != 103) return 6;
+    if (loop_in_switch(2) != 7) return 7;
+
+    if (mid_default(1) != 1) return 8;
+    if (mid_default(5) != 3) return 9;
+    if (mid_default(9) != 2) return 10;
+
+    if (init_form(2) != 30) return 11;
+    if (init_form(7) != 99) return 12;
+
+    int s = 0;
+    switch (subject()) {
+        case 2: s = 1; break;
+        default: s = 2; break;
+    }
+    if (s != 1) return 13;
+    if (subject_evals != 1) return 14;
+
+    if (nested_switch(1, 1) != 1011) return 15;
+    if (nested_switch(1, 7) != 1019) return 16;
+    if (nested_switch(2, 1) != 5) return 17;
+    return 0;
+}

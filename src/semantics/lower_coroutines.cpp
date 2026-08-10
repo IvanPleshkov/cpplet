@@ -759,6 +759,24 @@ void flatten_co_control_flow(SymbolTable& st, Node& node) {
 // loop/switch boundaries (where break/continue would target a
 // different loop). `continue_label` typically aliases the loop's
 // "top" (while) or "step" (for) so the right behaviour fires.
+//
+// The two statements have DIFFERENT boundaries (#389). A nested
+// loop swallows both. A nested `switch` swallows only `break`
+// ([stmt.break]/1 names "the nearest enclosing iteration statement
+// or switch statement"); `continue` has no switch case at all
+// ([stmt.cont]/1 — "the nearest enclosing iteration statement"), so
+// a `continue` inside a switch inside this flattened loop still
+// belongs to US and must become the loop's continue-goto. Returning
+// at SwitchStmt for both left such a `continue` as a bare
+// ContinueStmt in the flattened body, where it targets whatever the
+// interpreter's innermost FLoop happens to be (in a resume function
+// the coroutine's loop is gone — it IS the goto chain — so it hit
+// the wrong loop or none at all).
+//
+// `end_label` empty means "break is not ours": the recursion is
+// inside a nested switch, so a `break` there is left intact and the
+// IR lowerer binds it to that switch's end (lower_stmt.cpp
+// `break_ctx_`).
 void rewrite_break_continue(Node& node, std::string_view continue_label,
                               std::string_view end_label, SymbolTable& st) {
     switch (node.kind) {
@@ -769,7 +787,7 @@ void rewrite_break_continue(Node& node, std::string_view continue_label,
         case NodeKind::WhileStmt:
         case NodeKind::ForStmt:
         case NodeKind::DoStmt:
-        case NodeKind::SwitchStmt:
+            // A nested loop owns both its `break` and its `continue`.
             return;
         default:
             break;
@@ -777,13 +795,19 @@ void rewrite_break_continue(Node& node, std::string_view continue_label,
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         if (!node.children[i]) continue;
         Node& c = *node.children[i];
-        if (c.kind == NodeKind::BreakStmt) {
+        if (c.kind == NodeKind::BreakStmt && !end_label.empty()) {
             node.children[i] = make_goto_stmt(end_label, c);
             (void)st;
             continue;
         }
         if (c.kind == NodeKind::ContinueStmt) {
             node.children[i] = make_goto_stmt(continue_label, c);
+            continue;
+        }
+        if (c.kind == NodeKind::SwitchStmt) {
+            // Descend with break-rewriting disabled: the switch keeps
+            // its own `break`s, we still claim its `continue`s.
+            rewrite_break_continue(c, continue_label, {}, st);
             continue;
         }
         rewrite_break_continue(c, continue_label, end_label, st);

@@ -36,6 +36,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
         case NodeKind::WhileStmt:    out = lower_while(n); break;
         case NodeKind::DoStmt:       out = lower_do(n); break;
         case NodeKind::ForStmt:      out = lower_for(n); break;
+        case NodeKind::SwitchStmt:   out = lower_switch(n); break;
         case NodeKind::ReturnStmt:   out = lower_return(n); break;
         case NodeKind::BreakStmt:    out = lower_break(n); break;
         case NodeKind::ContinueStmt: out = lower_continue(n); break;
@@ -316,7 +317,11 @@ IrNodePtr Lowerer::lower_while(const Node& n) {
     out->children.push_back(
         contextual_to_bool(to_rvalue(lower_expr(*n.children[0])),
                             *n.children[0]));
+    // Empty marker: a `break` in this body targets the loop, even when
+    // the loop itself sits inside a `switch`.
+    break_ctx_.emplace_back();
     out->children.push_back(lower_stmt(*n.children[1]));
+    break_ctx_.pop_back();
     return out;
 }
 
@@ -331,7 +336,9 @@ IrNodePtr Lowerer::lower_do(const Node& n) {
     // Lower the body first so any temps/locals it introduces are
     // registered in AST order, then the condition — same contextual
     // conversion as `if` / `while` / `for` (#430).
+    break_ctx_.emplace_back();
     IrNodePtr body = lower_stmt(*n.children[0]);
+    break_ctx_.pop_back();
     out->children.push_back(
         contextual_to_bool(to_rvalue(lower_expr(*n.children[1])),
                             *n.children[1]));
@@ -405,7 +412,9 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     } else {
         for_node->children.push_back(to_rvalue(lower_expr(iter_ast)));
     }
+    break_ctx_.emplace_back();
     for_node->children.push_back(lower_stmt(*n.children[3]));
+    break_ctx_.pop_back();
 
     auto& init_frame = block_locals_.back();
     if (init_frame.empty()) {
@@ -426,12 +435,165 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     return wrap;
 }
 
+// `switch` has no dedicated IR kind — it lowers onto Block + Goto +
+// Label, which the interpreter already implements (a Goto resumes at
+// a matching Label among the enclosing Block's own children, and
+// execution then just runs on, which is exactly case fallthrough).
+// See the shape sketch on `lower_switch`'s declaration in
+// lower_internal.h.
+IrNodePtr Lowerer::lower_switch(const Node& n) {
+    // AST: SwitchStmt(cond, Block) — or (init-stmt, cond, Block) for
+    // the C++17 `switch (init; cond)` form. The body is always last.
+    if (n.children.size() < 2) return placeholder(n, "switch missing parts");
+    const Node* body_ast = n.children.back().get();
+    const Node* cond_ast = n.children[n.children.size() - 2].get();
+    if (!body_ast || !cond_ast) return placeholder(n, "switch missing parts");
+    if (body_ast->kind != NodeKind::Block) {
+        return placeholder(n, "switch body is not a block");
+    }
+    const Node* init_ast =
+        (n.children.size() >= 3) ? n.children[0].get() : nullptr;
+    if (cond_ast->kind == NodeKind::ExprStmt && !cond_ast->children.empty()
+        && cond_ast->children[0]) {
+        cond_ast = cond_ast->children[0].get();
+    }
+
+    const int k = ++switch_counter_;
+    const std::string sfx = "_" + std::to_string(k);
+    const std::string_view end_lbl = st_.intern("__switch_end" + sfx);
+
+    auto make_goto = [&](std::string_view lbl, const Node& src) {
+        auto g = make_node(IrKind::Goto, src);
+        g->label_name = lbl;
+        return g;
+    };
+    auto make_label = [&](std::string_view lbl, const Node& src) {
+        auto l = make_node(IrKind::Label, src);
+        l->label_name = lbl;
+        return l;
+    };
+
+    auto out = make_node(IrKind::Block, n);
+    // The switch's own scope: the init-statement's declaration, the
+    // subject temp and every local declared in the body all live here
+    // and get their dtors in this Block's cleanup tail (same contract
+    // as `lower_block`).
+    block_locals_.emplace_back();
+
+    if (init_ast) out->children.push_back(lower_stmt(*init_ast));
+
+    // Subject expression — evaluated ONCE into a temp, then compared
+    // against each case constant. Re-lowering it per case would
+    // re-run its side effects.
+    Variable* subj_var = nullptr;
+    TypePtr subj_t;
+    {
+        IrNodePtr subj = to_rvalue(lower_expr(*cond_ast));
+        subj_t = subj ? subj->type : nullptr;
+        if (subj && subj_t) {
+            IrNodePtr mat = make_materialize(std::move(subj), subj_t, *cond_ast);
+            if (mat && mat->kind == IrKind::Materialize) subj_var = mat->var_ref;
+            auto stmt = make_node(IrKind::ExprStmt, *cond_ast);
+            stmt->children.push_back(std::move(mat));
+            out->children.push_back(std::move(stmt));
+        }
+    }
+    if (!subj_var) {
+        block_locals_.pop_back();
+        return placeholder(n, "switch condition did not lower");
+    }
+
+    // Pass 1 — name every label, so the dispatch chain can be emitted
+    // before the body statements it jumps into.
+    std::vector<std::string_view> labels(body_ast->children.size());
+    std::string_view default_lbl;
+    for (std::size_t i = 0; i < body_ast->children.size(); ++i) {
+        const Node* c = body_ast->children[i].get();
+        if (!c) continue;
+        if (c->kind == NodeKind::CaseLabel) {
+            labels[i] = st_.intern("__case" + sfx + "_" + std::to_string(i));
+        } else if (c->kind == NodeKind::DefaultLabel) {
+            // Duplicate `default:` is a validate_redefinitions concern;
+            // here the first one wins and the rest are unreachable.
+            labels[i] = st_.intern("__default" + sfx);
+            if (default_lbl.empty()) default_lbl = labels[i];
+        }
+    }
+
+    // Pass 2 — the dispatch chain, in source order.
+    for (std::size_t i = 0; i < body_ast->children.size(); ++i) {
+        const Node* c = body_ast->children[i].get();
+        if (!c || c->kind != NodeKind::CaseLabel) continue;
+        if (c->children.empty() || !c->children[0]) continue;
+        const Node& case_expr = *c->children[0];
+        auto lhs = make_node(IrKind::VarRef, case_expr);
+        lhs->var_ref = subj_var;
+        lhs->type = subj_t;
+        auto cmp = make_node(IrKind::BinaryOp, case_expr);
+        cmp->bin_op = BinOp::Eq;
+        cmp->type = module_->types.bool_t();
+        cmp->children.push_back(to_rvalue(std::move(lhs)));
+        // A `case` constant of a different-category type than the
+        // subject (`case true:` on an int, an enum's underlying int on
+        // a bool) needs the same payload conversion an assignment
+        // would apply, else the interpreter compares an int payload
+        // against a bool one and never matches.
+        cmp->children.push_back(promote_integral_if_needed(
+            subj_t, to_rvalue(lower_expr(case_expr)), case_expr));
+        auto ifn = make_node(IrKind::If, *c);
+        ifn->children.push_back(std::move(cmp));
+        ifn->children.push_back(make_goto(labels[i], *c));
+        out->children.push_back(std::move(ifn));
+    }
+    // No case matched: `default:` if there is one, else past the body.
+    out->children.push_back(
+        make_goto(default_lbl.empty() ? end_lbl : default_lbl, n));
+
+    // Pass 3 — the body, spliced flat into this Block so the labels
+    // are siblings of the gotos above. `break` inside becomes a Goto
+    // to `end_lbl` (see `break_ctx_`); `continue` is left alone and
+    // propagates out to the enclosing loop.
+    break_ctx_.push_back(end_lbl);
+    for (std::size_t i = 0; i < body_ast->children.size(); ++i) {
+        const Node* c = body_ast->children[i].get();
+        if (!c) continue;
+        if (c->kind == NodeKind::CaseLabel
+            || c->kind == NodeKind::DefaultLabel) {
+            out->children.push_back(make_label(labels[i], *c));
+            continue;
+        }
+        out->children.push_back(lower_stmt(*c));
+    }
+    break_ctx_.pop_back();
+
+    out->children.push_back(make_label(end_lbl, n));
+
+    auto& locals = block_locals_.back();
+    for (auto it = locals.rbegin(); it != locals.rend(); ++it) {
+        if (auto dtor = emit_local_dtor_call(*it, n)) {
+            out->cleanup.push_back(std::move(dtor));
+        }
+    }
+    block_locals_.pop_back();
+    return out;
+}
+
 // Break / continue / return jump nodes are emitted bare. RAII
 // cleanup for any frames they unwind through is handled at
 // runtime: each Block on the propagation path runs its own
 // `cleanup` before passing the flow status up. The lowerer no
 // longer needs to know which frames a jump traverses.
+//
+// The one exception is a `break` whose nearest enclosing breakable
+// construct is a `switch`: that lowers to a plain Block, which has no
+// FLoop frame to catch an `IrKind::Break`, so the jump is emitted as
+// a Goto to the switch's end label instead ([stmt.break]/1).
 IrNodePtr Lowerer::lower_break(const Node& n) {
+    if (!break_ctx_.empty() && !break_ctx_.back().empty()) {
+        auto out = make_node(IrKind::Goto, n);
+        out->label_name = break_ctx_.back();
+        return out;
+    }
     return make_node(IrKind::Break, n);
 }
 

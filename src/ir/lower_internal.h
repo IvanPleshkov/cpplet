@@ -650,6 +650,32 @@ private:
 
     IrNodePtr lower_for(const Node& n);
 
+    // `switch (e) { case k: … default: … }` — lowered onto the
+    // existing Goto/Label primitives (there is no `Switch` IR kind).
+    // Shape:
+    //     Block {
+    //       <init-stmt?>                       // C++17 `switch (i; e)`
+    //       ExprStmt(Materialize(e))           // subject temp, evaluated once
+    //       If(tmp == k1) Goto __case_K_1;     // dispatch chain, in
+    //       If(tmp == k2) Goto __case_K_2;     // source order
+    //       Goto __default_K / __switch_end_K; // no match
+    //       Label __case_K_1; <stmts…>         // body, flat — fallthrough
+    //       Label __default_K; <stmts…>        // is just "keep going"
+    //       Label __switch_end_K;
+    //     }
+    // The interpreter's Block evaluator resumes at a matching Label
+    // among its OWN children (cps_interp.cpp `unwind_one`/FScope), so
+    // every jump target has to be a direct child of this Block — which
+    // is why the parser's flat case-label layout is spliced in as-is
+    // rather than nested per case.
+    //
+    // Consequence: only labels that are DIRECT children of the switch
+    // body are dispatchable. A `case` buried in an inner block or loop
+    // (Duff's device) is not collected here and reaches `lower_stmt`'s
+    // default arm as a `Placeholder`, i.e. it fails loudly at run time
+    // rather than silently falling to `default:`.
+    IrNodePtr lower_switch(const Node& n);
+
     // Break / continue / return jump nodes are emitted bare. RAII
     // cleanup for any frames they unwind through is handled at
     // runtime: each Block on the propagation path runs its own
@@ -1815,6 +1841,24 @@ private:
     // within a function; collisions across functions are fine since
     // names are diagnostic-only at this point.
     std::size_t temp_counter_ = 0;
+
+    // Innermost-last stack of `break` targets, one entry per enclosing
+    // breakable construct in the function being lowered. A LOOP pushes
+    // an empty string_view (its `break` stays `IrKind::Break`, which
+    // the interpreter's FLoop frame catches); a SWITCH pushes its
+    // `__switch_end_K` label, because a switch is lowered as a plain
+    // Block and has no FLoop frame to catch a `Break` — so a `break`
+    // directly inside it must become a `Goto` to that label instead.
+    // Only the innermost entry is ever consulted, which is exactly
+    // [stmt.break]/1 ("the nearest enclosing iteration OR switch").
+    // `continue` needs no such stack: it always targets the nearest
+    // enclosing LOOP, and `IrKind::Continue` already propagates
+    // through the switch's Block frame untouched.
+    std::vector<std::string_view> break_ctx_;
+
+    // Bumped per lowered `switch`, so the labels of two switches in
+    // one function (or a nested switch) never collide.
+    int switch_counter_ = 0;
 
     // Re-entry guard for `try_lower_udl`: while the literal operand of
     // `operator""_kg(...)` is being lowered, the literal node itself is

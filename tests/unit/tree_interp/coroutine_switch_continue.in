@@ -1,0 +1,141 @@
+// #389 — `continue` inside a `switch` nested in a coroutine loop.
+//
+// The coroutine transformation flattens a co_*-carrying loop into a
+// goto chain, so every `break` / `continue` in that loop's body has to
+// be rewritten to the matching goto. `rewrite_break_continue` used to
+// stop descending at a `SwitchStmt` for BOTH statements, but the two
+// have different boundaries: a switch swallows `break`
+// ([stmt.break]/1) and never swallows `continue` ([stmt.cont]/1 names
+// only iteration statements). A `continue` inside a switch inside the
+// loop was therefore left as a bare ContinueStmt in a function whose
+// loop no longer exists.
+//
+// Asserted below (exit code = the first failing check):
+//   1-3  continue inside a switch skips the rest of the loop body
+//   4-6  a nested loop inside the switch keeps its OWN continue
+//   7-9  break inside the switch leaves the SWITCH, not the loop
+//   10   the same control flow outside a coroutine (sanity)
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+// The odd iterations `continue` from inside the switch, skipping the
+// accumulate + yield below it. Yields: 0, 2, 6 (i = 0, 2, 4).
+Gen skipping() {
+    int acc = 0;
+    for (int i = 0; i < 5; i = i + 1) {
+        switch (i % 2) {
+            case 1: continue;          // → goto __for_step_K (this loop)
+            default: break;            // → leaves the switch only
+        }
+        acc = acc + i;
+        co_yield acc;
+    }
+    co_return;
+}
+
+// A loop nested INSIDE the switch owns its own `continue` — the
+// coroutine rewrite must not claim it. Inner j = 0,1,3 add 1 each
+// (j == 2 continues the inner loop). Yields: 10, 13, 23.
+Gen nested() {
+    int acc = 0;
+    for (int i = 0; i < 3; i = i + 1) {
+        switch (i) {
+            case 1:
+                for (int j = 0; j < 4; j = j + 1) {
+                    if (j == 2) continue;   // the INNER for, not the outer
+                    acc = acc + 1;
+                }
+                break;
+            default:
+                acc = acc + 10;
+                break;
+        }
+        co_yield acc;
+    }
+    co_return;
+}
+
+// `break` inside the switch must fall out of the switch and still run
+// the rest of the loop body. Yields: 1001, 2101, 3102.
+Gen breaking() {
+    int acc = 0;
+    for (int i = 0; i < 3; i = i + 1) {
+        switch (i) {
+            case 1: acc = acc + 100; break;
+            default: acc = acc + 1; break;
+        }
+        acc = acc + 1000;              // runs on EVERY iteration
+        co_yield acc;
+    }
+    co_return;
+}
+
+// Same shapes with no coroutine involved: plain IR loop + switch.
+int plain() {
+    int acc = 0;
+    for (int i = 0; i < 5; i = i + 1) {
+        switch (i % 2) {
+            case 1: continue;
+            default: break;
+        }
+        acc = acc + i;
+    }
+    return acc;                        // 0 + 2 + 4 = 6
+}
+
+int main() {
+    Gen s = skipping();
+    if (*s.current_ptr != 0) return 1;
+    __cpplet_coro_resume(s.frame);
+    if (*s.current_ptr != 2) return 2;
+    __cpplet_coro_resume(s.frame);
+    if (*s.current_ptr != 6) return 3;
+
+    Gen n = nested();
+    if (*n.current_ptr != 10) return 4;
+    __cpplet_coro_resume(n.frame);
+    if (*n.current_ptr != 13) return 5;
+    __cpplet_coro_resume(n.frame);
+    if (*n.current_ptr != 23) return 6;
+
+    Gen b = breaking();
+    if (*b.current_ptr != 1001) return 7;
+    __cpplet_coro_resume(b.frame);
+    if (*b.current_ptr != 2101) return 8;
+    __cpplet_coro_resume(b.frame);
+    if (*b.current_ptr != 3102) return 9;
+
+    if (plain() != 6) return 10;
+    return 0;
+}
