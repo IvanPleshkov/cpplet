@@ -29,7 +29,14 @@ public:
         explicit operator bool() const { return ok_; }
     };
 
-    explicit basic_ostream(basic_streambuf<CharT, Traits>* sb) { throw 0; }
+    // [ostream.cons]/1 — assigns initial values by calling
+    // `basic_ios::init(sb)`; here that is the virtual base's
+    // stream-buffer constructor. Per [class.base.init]/13 this only
+    // takes effect when a `basic_ostream` is the most-derived
+    // object; a further-derived stream has to initialise the virtual
+    // `basic_ios` itself.
+    explicit basic_ostream(basic_streambuf<CharT, Traits>* sb)
+        : basic_ios<CharT, Traits>(sb) {}
     basic_ostream(const basic_ostream&) = delete;
     basic_ostream& operator=(const basic_ostream&) = delete;
     virtual ~basic_ostream() = default;

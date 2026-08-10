@@ -183,8 +183,14 @@ public:
     bool bad() const { throw 0; }
     iostate exceptions() const { throw 0; }
     void exceptions(iostate) { throw 0; }
-    basic_ios(basic_streambuf<CharT, Traits>* sb) { throw 0; }
-    basic_ios() {}
+    // [basic.ios.cons]/1 — the stream-buffer constructor performs
+    // `init(sb)`. Only the part of that state cpplet's `basic_ios`
+    // can hold is recorded: the associated stream buffer. The format
+    // / iostate accessors below stay `throw 0;` stubs until the rest
+    // of the state exists — nothing here may answer them from a
+    // half-filled object.
+    basic_ios(basic_streambuf<CharT, Traits>* sb) : sb_(sb) {}
+    basic_ios() : sb_(nullptr) {}
     virtual ~basic_ios() {}
     basic_ostream<CharT, Traits>* tie() const { throw 0; }
     basic_ostream<CharT, Traits>* tie(basic_ostream<CharT, Traits>*) { throw 0; }
@@ -196,6 +202,17 @@ public:
     locale imbue(const locale&);
     char narrow(char_type, char) const { throw 0; }
     char_type widen(char) const { throw 0; }
+
+protected:
+    // The stream buffer handed to the `basic_ios(sb)` constructor.
+    // `rdbuf()` above still throws: for a class derived from
+    // `basic_ostream` / `basic_istream` the virtual `basic_ios`
+    // subobject is initialised by the MOST-DERIVED constructor
+    // ([class.base.init]/13), which cpplet's `basic_?fstream` /
+    // `basic_?stringstream` do not do yet, so this member would be
+    // null there and `rdbuf()` would answer a wrong pointer instead
+    // of an honest "not implemented".
+    basic_streambuf<CharT, Traits>* sb_;
 };
 
 }  // namespace std

@@ -338,16 +338,71 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         }
         return true;
     };
+    // #547 — a mem-initializer whose target is a class-template
+    // specialization base is spelled as a TemplateId (`A<int>(a)`,
+    // the only legal spelling), while an instantiated base `Class`
+    // is named `A<int>`. Spell the mem-init's target the same way so
+    // the two meet: NameRef -> its text, TemplateId -> the canonical
+    // `Name<args>` string, falling back to the bare template name
+    // when the arguments don't spell. `buf` backs the returned view.
+    auto meminit_target_name = [&](const Node& mi, std::string& buf)
+            -> std::string_view {
+        if (mi.children.empty() || !mi.children[0]) return {};
+        const Node& name_n = *mi.children[0];
+        if (name_n.kind == NodeKind::NameRef) return name_n.text;
+        if (name_n.kind != NodeKind::TemplateId) return {};
+        buf.clear();
+        if (canonicalize_template_id(name_n, buf)) return buf;
+        if (!name_n.children.empty() && name_n.children[0]
+            && name_n.children[0]->kind == NodeKind::NameRef) {
+            return name_n.children[0]->text;
+        }
+        return {};
+    };
+    auto head_of = [](std::string_view s) -> std::string_view {
+        const std::size_t lt = s.find('<');
+        return lt == std::string_view::npos ? s : s.substr(0, lt);
+    };
     auto find_meminit_for = [&](std::string_view nm) -> const Node* {
+        std::string buf;
         for (const auto& c : mem_init_list.children) {
             if (!c || c->kind != NodeKind::MemInit) continue;
             if (c->children.size() < 2) continue;
-            const Node& name_n = *c->children[0];
-            if (name_n.kind == NodeKind::NameRef && name_n.text == nm) {
-                return c.get();
+            if (meminit_target_name(*c, buf) == nm) return c.get();
+        }
+        // A TemplateId target whose arguments spell differently from
+        // the instance's name (an alias argument, an unfolded NTTP)
+        // still names the base by its template name. Accept the head
+        // match only when it is unambiguous on BOTH sides — exactly
+        // one such mem-init and exactly one such base subobject —
+        // so two specializations of the same template can never
+        // swap their arguments. Field names never carry a `<`, so
+        // this path is base-only by construction.
+        const std::string_view want = head_of(nm);
+        if (want.size() == nm.size()) return nullptr;
+        const Node* cand = nullptr;
+        for (const auto& c : mem_init_list.children) {
+            if (!c || c->kind != NodeKind::MemInit) continue;
+            if (c->children.size() < 2) continue;
+            if (!c->children[0]
+                || c->children[0]->kind != NodeKind::TemplateId) continue;
+            if (head_of(meminit_target_name(*c, buf)) != want) continue;
+            if (cand) return nullptr;
+            cand = c.get();
+        }
+        if (!cand) return nullptr;
+        int base_hits = 0;
+        for (std::size_t bi = 0; bi < cls->bases.size(); ++bi) {
+            if (bi < cls->base_is_virtual.size()
+                && cls->base_is_virtual[bi]) continue;   // counted below
+            if (cls->bases[bi] && head_of(cls->bases[bi]->name) == want) {
+                ++base_hits;
             }
         }
-        return nullptr;
+        for (Class* vb : cls->virtual_subobjects) {
+            if (vb && head_of(vb->name) == want) ++base_hits;
+        }
+        return base_hits == 1 ? cand : nullptr;
     };
     auto pick_base_ctor = [&](Class* base,
                                 const std::vector<TypePtr>& arg_types)

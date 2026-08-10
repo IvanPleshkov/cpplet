@@ -19,7 +19,12 @@ public:
 
     class sentry;
 
-    explicit basic_istream(basic_streambuf<CharT, Traits>* sb) { throw 0; }
+    // [istream.cons]/1 — mirrors `basic_ostream`'s: the initial
+    // values come from the virtual `basic_ios` base's stream-buffer
+    // constructor, which per [class.base.init]/13 only fires when a
+    // `basic_istream` is the most-derived object.
+    explicit basic_istream(basic_streambuf<CharT, Traits>* sb)
+        : basic_ios<CharT, Traits>(sb) {}
     basic_istream(const basic_istream&) = delete;
     basic_istream& operator=(const basic_istream&) = delete;
     virtual ~basic_istream() = default;
@@ -85,7 +90,13 @@ class basic_iostream : public basic_istream<CharT, Traits>, public basic_ostream
 public:
     using char_type = CharT;
     using traits_type = Traits;
-    explicit basic_iostream(basic_streambuf<CharT, Traits>*) { throw 0; }
+    // [iostreamclass.cons]/1 — initialises both base subobjects with
+    // `sb`. The shared virtual `basic_ios` is this object's to
+    // initialise when it is the most-derived one.
+    explicit basic_iostream(basic_streambuf<CharT, Traits>* sb)
+        : basic_istream<CharT, Traits>(sb),
+          basic_ostream<CharT, Traits>(sb),
+          basic_ios<CharT, Traits>(sb) {}
     virtual ~basic_iostream() = default;
 protected:
     basic_iostream(const basic_iostream&) = delete;

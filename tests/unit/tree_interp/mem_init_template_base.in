@@ -1,0 +1,133 @@
+// A mem-initializer whose target is a class-template specialization
+// base is spelled as a template-id (`A<int>(a)`) — the only legal
+// spelling ([class.base.init]/1). Before #547 the mem-init prologue
+// matched mem-inits by NameRef text only, so every case below simply
+// dropped the base initialization: the base subobject kept its
+// zero-filled payload and the base ctor never ran, with no diagnostic.
+//
+// Every exit code below was cross-checked against g++ -std=c++17.
+
+template <class T>
+struct A {
+    T x;
+    A() : x(0) {}
+    A(T a) : x(a) {}
+    A(T a, T b) : x(a * 10 + b) {}
+};
+
+template <class T>
+struct P { T p; P(T a) : p(a * 3) {} };
+
+template <int N>
+struct B { int b; B(int a) : b(a + N) {} };
+
+namespace ns { template <class T> struct Q { T q; Q(T a) : q(a * 2) {} }; }
+
+using I = int;
+
+struct M { int v; M() : v(7) {} };
+
+// 1 — the base case: non-template derived, class-template base.
+struct E : A<int> { int y; E(int a, int b) : A<int>(a), y(b) {} };
+
+// 2 — a class template forwarding to its dependent base.
+template <class T>
+struct D : A<T> { T y; D(T a, T b) : A<T>(a), y(b) {} };
+
+// 3 — two DIFFERENT specializations of the same template as bases:
+//     each mem-init must reach its own subobject, never the other's.
+struct F : A<int>, A<char> { F() : A<int>(3), A<char>((char)5) {} };
+
+// 4 — multi-argument base ctor.
+struct G : A<int> { G() : A<int>(1, 2) {} };
+
+// 5 — virtual class-template base ([class.base.init]/13).
+struct V : virtual A<int> { V(int a) : A<int>(a) {} };
+
+// 6 — two distinct class templates as bases.
+struct H : A<int>, P<int> { H() : A<int>(4), P<int>(9) {} };
+
+// 7 — the derived class's own members still initialize: a class-typed
+//     member with no mem-init, plus a scalar with one.
+struct N : A<int> { M m; int k; N(int a) : A<int>(a), k(a + 1) {} };
+
+// 8 — the template argument is spelled through an alias.
+struct E1 : A<I> { E1(int a) : A<I>(a) {} };
+
+// 9 — namespace-qualified template base.
+struct E2 : ns::Q<int> { E2(int a) : ns::Q<int>(a) {} };
+
+// 10 — a non-type template argument.
+struct E3 : B<2> { E3(int a) : B<2>(a) {} };
+
+// 11 — a nested template argument.
+struct E4 : A<A<int>> { E4(int a) : A<A<int>>(A<int>(a)) {} };
+
+// 12 — the base ctor takes a reference; the argument must bind, not copy.
+template <class T>
+struct R { T r; R(const T& a) : r(a + 1) {} };
+struct E5 : R<int> { E5(const int& a) : R<int>(a) {} };
+
+// 13 — a chain: the middle class forwards to the template base and the
+//      most-derived class forwards to the middle one.
+struct Mid : A<int> { Mid(int a) : A<int>(a + 1) {} };
+struct Top : Mid { Top(int a) : Mid(a + 1) {} };
+
+int main() {
+    E e(1, 2);
+    if (e.x != 1) return 1;
+    if (e.y != 2) return 2;
+
+    D<int> d(3, 4);
+    if (d.x != 3) return 3;
+    if (d.y != 4) return 4;
+
+    F f;
+    A<int>& fi = f;
+    A<char>& fc = f;
+    if (fi.x != 3) return 5;
+    if (fc.x != (char)5) return 6;
+
+    G g;
+    if (g.x != 12) return 7;
+
+    V v(8);
+    if (v.x != 8) return 8;
+
+    H h;
+    if (h.x != 4) return 9;
+    if (h.p != 27) return 10;
+
+    N n(5);
+    if (n.x != 5) return 11;
+    if (n.m.v != 7) return 12;
+    if (n.k != 6) return 13;
+
+    E1 e1(5);
+    if (e1.x != 5) return 14;
+
+    E2 e2(6);
+    if (e2.q != 12) return 15;
+
+    E3 e3(7);
+    if (e3.b != 9) return 16;
+
+    E4 e4(8);
+    if (e4.x.x != 8) return 17;
+
+    E5 e5(9);
+    if (e5.r != 10) return 18;
+
+    Top t(1);
+    if (t.x != 3) return 19;
+
+    // A default-constructed derived still runs the base's default
+    // ctor — the head-match fallback must not steal a mem-init that
+    // names a different specialization.
+    struct Z : A<int> { int z; Z() : z(4) {} };
+    Z zz;
+    if (zz.x != 0) return 20;
+    if (zz.z != 4) return 21;
+
+    return 0;
+}
