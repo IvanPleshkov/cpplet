@@ -14,8 +14,10 @@ make -j8                 # full build, ~24s clean, incremental via -MMD
 tests/run-one.sh <name>  # ONE test by name/path; --bless regenerates golden;
                          # --cmd prints the underlying cpplet command;
                          # TIMEOUT=N (default 20s), exit 124 on hang
-tests/run-unit.sh        # 997 unit goldens   (~fast)
-tests/run-std.sh         # 762 std tests      (~40 core-min! avoid full runs)
+tests/run-unit.sh        # ~1300 unit goldens (~fast)
+tests/run-std.sh         # ~820 std tests     (~40 core-min! avoid full runs;
+                         # takes NO directory/filter argument — a stray arg is
+                         # silently ignored and the FULL suite runs)
 ```
 
 Both suites also honour `TIMEOUT=N` (default 60s per test; a hung test
@@ -172,6 +174,15 @@ Delegate to cheap models: issue triage (`/issue-scan`), repro minimization
 regeneration (`/golden-bless` — read every diff it returns), doc-vs-code
 sync (`/doc-sync`), suite runs + failure clustering (`/test-triage`).
 Reserve the expensive model for semantic fixes and cross-phase reasoning.
+
+## Parallel agents in worktrees
+
+- **NEVER use `git stash` from a worktree** — `refs/stash` is ONE global
+  stack shared by every worktree of this repo. Concurrent agents stashing
+  will pop each other's work (this has destroyed WIP twice, 2026-08-10).
+  Park changes in a patch file (`git diff > x.patch`) instead.
+- The session scratchpad is also shared between concurrent agents — prefix
+  scratch files with your issue number.
 
 ## House rules
 
