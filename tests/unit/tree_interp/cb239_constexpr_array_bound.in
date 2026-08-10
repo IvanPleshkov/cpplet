@@ -4,10 +4,10 @@
 // local arrays, namespace-scope and class-scope constants, plus a
 // two-dimensional bound.
 //
-// Note: `arr[N / 2]` — any array bound that isn't a single token —
-// still doesn't fold in the parser (the declaration stays as raw
-// tokens); that is a separate limitation, so this test keeps every
-// bound atomic.
+// Note: this test keeps every bound atomic (a single token) on
+// purpose. Computed bounds — `arr[N / 2]`, `arr[sizeof(S)]` — used to
+// stay unfolded in the parser entirely; they are covered separately by
+// array_bound_computed_expr.in.
 
 constexpr int G = 6;
 

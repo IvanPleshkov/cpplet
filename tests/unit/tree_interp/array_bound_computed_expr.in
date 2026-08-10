@@ -1,0 +1,75 @@
+// An array bound that is not a single token used to leave the whole
+// declaration unfolded: `array-type` was filtered out of the main
+// rule fixpoint, so it only ever ran in the skeleton pass — before the
+// BracketGroup's contents had been folded into an expression. Its
+// single-Expr content check therefore failed and, with no second
+// chance, `char buf[2+2];` stayed as raw `char` / `buf` / `[...]` / `;`
+// siblings and every use of `buf` was an undeclared identifier.
+//
+// A `sizeof` bound additionally needed the extent evaluator to reduce
+// it — it had no `sizeof` case, so the extent silently stayed 0 and
+// every subscript trapped "Subscript index out of range".
+//
+// Companion to cb239_constexpr_array_bound.in, which covers the
+// single-token (constexpr variable / enumerator) bounds.
+
+struct S { int a; int b; };
+
+constexpr int G = 6;
+
+int main() {
+    // 1 — additive bound.
+    char plus[2 + 2];
+    plus[3] = 9;
+    if (plus[3] != 9) return 1;
+
+    // 2 — multiplicative bound.
+    int mul[3 * 4];
+    mul[11] = 7;
+    if (mul[11] != 7) return 2;
+
+    // 3 — parenthesised bound (also not a single token).
+    int paren[(5)];
+    paren[4] = 3;
+    if (paren[4] != 3) return 3;
+
+    // 4 — a constant name inside a computed bound.
+    int halved[G / 2];
+    halved[2] = 21;
+    if (halved[2] != 21) return 4;
+
+    // 5 — `sizeof` of a builtin as the bound. sizeof(int) == 4.
+    char sz_builtin[sizeof(int)];
+    sz_builtin[3] = 4;
+    if (sz_builtin[3] != 4) return 5;
+
+    // 6 — `sizeof` of a class type as the bound. sizeof(S) == 8, so
+    // index 7 must be in range (this is the placement-new buffer
+    // idiom's declaration).
+    char sz_class[sizeof(S)];
+    sz_class[7] = 8;
+    if (sz_class[7] != 8) return 6;
+
+    // 7 — a computed bound built from `sizeof`.
+    char sz_expr[sizeof(S) * 2];
+    sz_expr[15] = 1;
+    if (sz_expr[15] != 1) return 7;
+
+    // 8 — both dimensions computed.
+    int grid[1 + 1][2 * 2];
+    grid[1][3] = 42;
+    if (grid[1][3] != 42) return 8;
+
+    // 9 — a member array with a computed bound.
+    struct Holder { char buf[sizeof(S)]; };
+    Holder h;
+    h.buf[7] = 5;
+    if (h.buf[7] != 5) return 9;
+
+    // 10 — a literal bound still works (no regression).
+    int plain[3];
+    plain[2] = 6;
+    if (plain[2] != 6) return 10;
+
+    return 0;
+}

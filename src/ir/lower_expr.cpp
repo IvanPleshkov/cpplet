@@ -1309,6 +1309,25 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             }
             return eval_int_constexpr(*expr.children[0], vars,
                                         active_calls, depth + 1);
+        case NodeKind::SizeofType:
+        case NodeKind::SizeofExpr: {
+            // `char buf[sizeof(S)]` — an array extent is reduced here
+            // (lower_type's ArrayType case), and without a `sizeof`
+            // case the bound silently stayed 0, so every subscript
+            // into the buffer trapped "Subscript index out of range".
+            // Delegate to the ONE sizeof implementation in
+            // `lower_expr` instead of re-deriving the operand type:
+            // the `sizeof(Empty)` -> `SizeofExpr(NameRef Empty)`
+            // parser ambiguity and the post-substitution type-operand
+            // shapes are handled there and must not drift. A
+            // non-foldable operand comes back as a Placeholder, which
+            // maps to "not a constant" here.
+            IrNodePtr folded = lower_expr(expr);
+            if (folded && folded->kind == IrKind::IntConst) {
+                return folded->int_value;
+            }
+            return std::nullopt;
+        }
         case NodeKind::UnaryOp: {
             if (expr.children.empty() || !expr.children[0]) {
                 return std::nullopt;

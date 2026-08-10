@@ -261,9 +261,10 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             // "Subscript index out of range" at run time. CB-239.
             // A bound that doesn't reduce to a positive integral
             // constant (true VLA / unresolved dependent extent)
-            // keeps the old 0 fallback. Note the parser only folds
-            // an ArrayType when the bound is a single token, so a
-            // computed bound (`arr[N / 2]`) never reaches here.
+            // keeps the old 0 fallback. A computed bound (`arr[N / 2]`,
+            // `arr[sizeof(S)]`) reaches here too since the array-type
+            // rule rejoined the main fixpoint and gets a retry once the
+            // bracket contents have folded.
             std::uint32_t size = 0;
             if (t.children[1]->kind == NodeKind::IntegerLit) {
                 size = static_cast<std::uint32_t>(t.children[1]->int_value);

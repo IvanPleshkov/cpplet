@@ -475,7 +475,13 @@ std::vector<RulePtr> spike_rules() {
         if (n == "member-pointer-type") continue;
         if (n == "pointer-type") continue;
         if (n == "reference-type") continue;
-        if (n == "array-type") continue;
+        // NOT excluded: the skeleton fires array-type before the main
+        // fixpoint has folded a BracketGroup's contents, so a bound that
+        // is not already a single leaf (`buf[2+2]`, `buf[sizeof(S)]`,
+        // `buf[(4)]`) fails the rule's single-Expr content check there
+        // and, with the rule filtered out, never gets a second chance —
+        // the whole declaration stays unfolded. Keeping it in the main
+        // fixpoint gives it that retry (matches the comment above).
         if (n == "operator-name") continue;
         if (n == "access-spec") continue;
         if (n == "elaborated-type-spec") continue;
