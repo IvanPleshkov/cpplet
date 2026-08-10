@@ -780,6 +780,11 @@ int Compiler::run_pipeline(Stage stop) {
         // in the var-template body (`__is_class(T)`) — and the class-template
         // refs the substitution creates — flow through the same fold/inst
         // passes as hand-written code.
+        // `Tmpl<Concrete>::alias` in template-arg position must reduce to
+        // the underlying type BEFORE the var-template fold below matches
+        // specializations against the arg nodes — the symbolic form always
+        // fell through to the primary (#494).
+        STEP("reduce_member_alias_args", reduce_member_alias_args(*root, st));
         STEP("fold_variable_templates", semantics::fold_variable_templates(*root, &st));
         // CB-213: rebind `Declaration::constraint_expr` raw pointers that may
         // now reference freed Nodes after fold rewrites.

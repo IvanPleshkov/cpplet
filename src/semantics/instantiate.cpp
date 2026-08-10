@@ -7,6 +7,7 @@
 #include "semantics/canonical_name.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/lookup.h"
 #include "semantics/resolver.h"
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
@@ -27,6 +28,7 @@
 // file scope here so the spell helpers inside the anonymous
 // namespace can reach it via `::try_reduce_alias_template_id`.
 NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st);
+NodePtr try_reduce_alias_nameref_arg(const Node& a, SymbolTable& st);
 
 namespace {
 
@@ -454,15 +456,54 @@ void reduce_typename_member_aliases(Node& n, SymbolTable& st) {
 // `select_specialization` call inside the reduction cannot pick the
 // right specialisation, and the outer template's own instantiation
 // will revisit this node with the substitution applied.
-void reduce_typename_member_aliases_in_template_args(Node& n,
-                                                     SymbolTable& st) {
-    for (auto& c : n.children) {
-        if (!c) continue;
-        reduce_typename_member_aliases_in_template_args(*c, st);
+void reduce_template_args_of(Node& n, SymbolTable& st) {
+    // Intrinsic type-trait calls (`__is_convertible_to(From, To)`)
+    // carry TYPE arguments in their ArgList — the same alias shapes
+    // in the same "must match structurally" role, read by
+    // fold_intrinsics' peels which don't know alias templates.
+    // Restricted to `__`-prefixed callees so ordinary call args are
+    // never rewritten (#494 concepts cluster).
+    bool intrinsic_args = false;
+    if (n.kind == NodeKind::CallExpr
+        && n.children.size() >= 2
+        && n.children[0]
+        && n.children[0]->kind == NodeKind::NameRef
+        && n.children[0]->text.size() >= 2
+        && n.children[0]->text[0] == '_'
+        && n.children[0]->text[1] == '_'
+        && n.children[1]
+        && n.children[1]->kind == NodeKind::ArgList) {
+        intrinsic_args = true;
     }
-    if (n.kind != NodeKind::TemplateArgList) return;
-    for (auto& a : n.children) {
-        if (!a || a->kind != NodeKind::QualifiedName) continue;
+    if (n.kind != NodeKind::TemplateArgList && !intrinsic_args) return;
+    Node& arg_holder = intrinsic_args ? *n.children[1] : n;
+    for (auto& a : arg_holder.children) {
+        if (!a) continue;
+        // Alias-template TID in arg position
+        // (`is_same_v<common_reference_t<X, Y>, Z>`): the spelling
+        // hook reduces it for registry KEYS, but the var-template
+        // fold matches specializations against the arg NODES —
+        // reduce in place so both agree (#494 concepts cluster).
+        if (a->kind == NodeKind::TemplateId && args_are_concrete(*a)) {
+            if (NodePtr rep = try_reduce_alias_template_id(*a, st)) {
+                rep->start_loc = a->start_loc;
+                rep->end_loc = a->end_loc;
+                a = std::move(rep);
+            }
+            continue;
+        }
+        // Plain NameRef naming an alias whose chain ends in a
+        // `TID::member` shape (`using CR = common_reference<…>::type;
+        // is_same_v<CR, …>`): same reduction, one indirection away.
+        if (a->kind == NodeKind::NameRef) {
+            if (NodePtr rep = try_reduce_alias_nameref_arg(*a, st)) {
+                rep->start_loc = a->start_loc;
+                rep->end_loc = a->end_loc;
+                a = std::move(rep);
+            }
+            continue;
+        }
+        if (a->kind != NodeKind::QualifiedName) continue;
         if (!args_are_concrete(*a)) continue;
         if (NodePtr rep = try_reduce_qname_member(*a, st)) {
             rep->start_loc = a->start_loc;
@@ -472,12 +513,96 @@ void reduce_typename_member_aliases_in_template_args(Node& n,
     }
 }
 
+void reduce_typename_member_aliases_in_template_args(Node& n,
+                                                     SymbolTable& st) {
+    for (auto& c : n.children) {
+        if (!c) continue;
+        reduce_typename_member_aliases_in_template_args(*c, st);
+    }
+    reduce_template_args_of(n, st);
+}
+
+// The same reduction restricted to STATIC_ASSERT subtrees in
+// concrete code (template bodies skipped wholesale). Two hard-won
+// bounds (#546 regressions caught by tests/std/map/insert_returns_
+// pair.in): (a) reducing args inside std's PRIMARY template bodies
+// bakes wrong spellings into every instance; (b) reducing ordinary
+// user code (`pair<map<int,int>::iterator, bool> r = …`) drifts the
+// user-side spelling away from the registry key the #546 machinery
+// agreed on. A static_assert's condition feeds only the constexpr
+// evaluator — no registry key derives from it — so the trait-fold
+// spec matching can safely see the reduced form there
+// (`is_same_v<duration<float>::rep, float>`, #494).
+void reduce_member_alias_args_walk(Node& n, SymbolTable& st,
+                                   bool in_static_assert) {
+    if (n.kind == NodeKind::TemplateDecl) return;
+    const bool sa = in_static_assert
+        || n.kind == NodeKind::StaticAssertDecl;
+    for (auto& c : n.children) {
+        if (!c) continue;
+        reduce_member_alias_args_walk(*c, st, sa);
+    }
+    if (sa) reduce_template_args_of(n, st);
+}
+
 NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     if (qname.kind != NodeKind::QualifiedName) return nullptr;
     if (qname.children.size() < 2) return nullptr;
-    const Node& head =
-        *qname.children[qname.children.size() - 2];
+    const Node* head_p = qname.children[qname.children.size() - 2].get();
     const Node& leaf = *qname.children.back();
+    // A NameRef head naming a plain (non-template) alias whose chain
+    // lands on a TemplateId — `milliseconds::rep` where
+    // `using milliseconds = duration<long long, milli>;` — is the
+    // same shape one peel away. Bounded like every alias walk here.
+    for (int hop = 0;
+         hop < 4 && head_p && head_p->kind == NodeKind::NameRef; ++hop) {
+        const Declaration* hd = head_p->resolved_decl;
+        // Namespace-qualified spellings (`std::chrono::milliseconds::
+        // rep`) leave the middle components unpinned — the resolver
+        // only pins the QN head and the whole-chain leaf. Re-derive
+        // the head's Declaration by walking the qualifier path.
+        if (!hd && head_p == qname.children[qname.children.size() - 2].get()
+            && qname.children.size() >= 3) {
+            LookupRequest req;
+            bool path_ok = true;
+            for (std::size_t i = 0; i + 1 < qname.children.size(); ++i) {
+                const Node* c = qname.children[i].get();
+                if (!c || c->kind != NodeKind::NameRef) {
+                    path_ok = false;
+                    break;
+                }
+                req.path.push_back(c->text);
+            }
+            if (path_ok && !req.path.empty()) {
+                req.from_scope = &st.root();
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st, req);
+                if (res.found_any() && !res.is_ambiguous) {
+                    for (const Declaration* d : res.candidates) {
+                        if (d && (d->kind == DeclKind::TypeAlias
+                                  || d->kind == DeclKind::Type)) {
+                            hd = d;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (!hd || !hd->ast_node) break;
+        const Node& had = *hd->ast_node;
+        const Node* tgt = nullptr;
+        if (had.kind == NodeKind::UsingAliasDecl
+            && had.children.size() >= 2) {
+            tgt = had.children[1].get();
+        } else if (had.kind == NodeKind::TypedefDecl
+                   && had.children.size() >= 2) {
+            tgt = had.children[0].get();
+        }
+        if (!tgt) break;
+        head_p = tgt;
+    }
+    if (!head_p) return nullptr;
+    const Node& head = *head_p;
     if (head.kind != NodeKind::TemplateId
         || leaf.kind != NodeKind::NameRef) {
         return nullptr;
@@ -603,7 +728,36 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
             break;
         }
     }
-    if (!alias_target) return nullptr;
+    if (!alias_target) {
+        // Inherited member alias — the SFINAE-friendly trait idiom
+        // (`struct common_reference<T, U> : __cmnref::two<T, U> {};`)
+        // keeps `type` on a BASE. Substitute each base spec with the
+        // instance mapping and retry the same reduction against the
+        // synthetic `Base<Concrete>::member` shape.
+        for (const auto& m : body_class->children) {
+            if (!m || m->kind != NodeKind::BaseSpec
+                || m->children.empty() || !m->children[0]) {
+                continue;
+            }
+            SubstitutionResult bs = substitute(*m->children[0], mapping);
+            if (!bs.ok || !bs.tree) continue;
+            auto qn = std::make_unique<Node>();
+            qn->kind = NodeKind::QualifiedName;
+            qn->start_loc = qname.start_loc;
+            qn->end_loc = qname.end_loc;
+            qn->children.push_back(std::move(bs.tree));
+            auto lf = std::make_unique<Node>();
+            lf->kind = NodeKind::NameRef;
+            lf->text = leaf.text;
+            lf->start_loc = leaf.start_loc;
+            lf->end_loc = leaf.end_loc;
+            qn->children.push_back(std::move(lf));
+            if (NodePtr again = try_reduce_qname_member(*qn, st)) {
+                return again;
+            }
+        }
+        return nullptr;
+    }
     SubstitutionResult sr = substitute(*alias_target, mapping);
     if (!sr.ok || !sr.tree) return nullptr;
     sr.tree->start_loc = qname.start_loc;
@@ -1629,6 +1783,34 @@ NodePtr try_reduce_alias_nameref(const Node& a, SymbolTable& st) {
 
 NodePtr try_reduce_alias_template_id(const Node& tid, SymbolTable& st) {
     return try_reduce_alias_template_id_impl(tid, st, 0);
+}
+
+NodePtr try_reduce_alias_nameref_arg(const Node& a, SymbolTable& st) {
+    return try_reduce_alias_nameref(a, st);
+}
+
+void reduce_alias_types_deep(NodePtr& n, SymbolTable& st) {
+    if (!n) return;
+    for (auto& c : n->children) reduce_alias_types_deep(c, st);
+    NodePtr rep;
+    if (n->kind == NodeKind::TemplateId) {
+        rep = try_reduce_alias_template_id(*n, st);
+    } else if (n->kind == NodeKind::QualifiedName) {
+        rep = try_reduce_qname_member(*n, st);
+    }
+    if (rep) {
+        rep->start_loc = n->start_loc;
+        rep->end_loc = n->end_loc;
+        n = std::move(rep);
+    }
+}
+
+void reduce_member_alias_args(Node& root, SymbolTable& st) {
+    reduce_member_alias_args_walk(root, st, /*in_static_assert=*/false);
+}
+
+void reduce_member_alias_args_all(Node& subtree, SymbolTable& st) {
+    reduce_typename_member_aliases_in_template_args(subtree, st);
 }
 
 canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
@@ -3294,6 +3476,16 @@ int instantiate_all(SymbolTable& st,
     // can drain nested TemplateId requests without an explicit
     // root parameter.
     registry.set_root_ast(&root);
+    // USER-written template args of the `Tmpl<Args>::alias` shape
+    // (`is_same_v<duration<float, milli>::rep, float>`) never went
+    // through any reduction — the in-args pass below only ran on
+    // freshly substituted instance bodies, so the request/spec
+    // matching saw the symbolic QualifiedName and picked the
+    // primary over the matching specialization (#494's
+    // treat_as_floating_point / concepts clusters). Reduce root's
+    // concrete-arg positions up front; the resolve fixpoint re-runs
+    // this each round as more args become concrete.
+    reduce_member_alias_args_walk(root, st, /*in_static_assert=*/false);
     std::unordered_map<std::string_view, const Node*> templates;
     collect_templates(root, templates);
     // #357 — the namespace-aware view of the same declarations. Owned

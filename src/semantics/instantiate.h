@@ -180,6 +180,29 @@ int instantiate_all(SymbolTable& st,
                     Node& root,
                     int max_depth = 1024);
 
+// Reduce `Tmpl<ConcreteArgs>::member_alias` shapes sitting in
+// TEMPLATE-ARGUMENT position anywhere under `root` to their
+// underlying types (`duration<float, milli>::rep` → `float`).
+// Must run BEFORE fold_variable_templates: the fold matches
+// specializations structurally against the arg nodes, and the
+// symbolic QualifiedName form always fell through to the primary
+// (#494). Also called at the head of instantiate_all for each
+// resolve round; idempotent.
+void reduce_member_alias_args(Node& root, SymbolTable& st);
+
+// Unrestricted variant for PRIVATE (substituted, off-tree) subtrees
+// only — reduces every template-arg/intrinsic-arg position without
+// the static_assert/TemplateDecl bounds. Never point it at the
+// shared root AST: that regressed the #546 registry-key agreement.
+void reduce_member_alias_args_all(Node& subtree, SymbolTable& st);
+
+// Reduce alias-template TIDs and `Tmpl<Concrete>::alias` qualified
+// names ANYWHERE in a (small) type tree, replacing the node in
+// place — including the root. Used on substituted concept arguments
+// (`const remove_reference_t<int&>&`) so nested alias spellings
+// don't defeat structural matching downstream (#494).
+void reduce_alias_types_deep(NodePtr& n, SymbolTable& st);
+
 // Pretty-print the registry: `== Instance: <name> ==` for successful
 // instances, then `== Pruned: <name> ==` blocks for those rejected
 // by SFINAE-shape detection. The pruned trees ARE printed so the

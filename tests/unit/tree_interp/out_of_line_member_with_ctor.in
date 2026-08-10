@@ -1,0 +1,39 @@
+// #561 — an in-class ctor (declared OR defined) must not make the
+// class's other out-of-line member definitions unbindable: the
+// qualifier `W` in `W::at` is a type-only position
+// ([basic.lookup.qual]/1), so the ctor Function registered under the
+// class's own name never competes with the injected-class-name.
+// Also: two out-of-line OPERATOR definitions distinguished only by
+// parameter types must each bind to their own in-class declaration
+// (`weekday::operator[](unsigned)` vs `…(last_spec)`).
+struct WI { unsigned idx_; };
+struct LS {};
+class W {
+    unsigned wd_;
+public:
+    constexpr explicit W(unsigned wd) noexcept : wd_(wd) {}
+    unsigned enc() const;
+    WI operator[](unsigned index) const;
+    WI operator[](LS) const;
+    W twin() const;
+};
+unsigned W::enc() const { return wd_; }
+WI W::operator[](unsigned index) const { return WI{wd_ + index}; }
+WI W::operator[](LS) const { return WI{99u}; }
+W W::twin() const { return W{wd_ + 1}; }
+
+// #561 original repro shape: ctor DECLARATION only.
+struct R { int v; R(int); int get(); };
+R::R(int a) { v = a; }
+int R::get() { return v + 1; }
+
+int main() {
+    W w{1};
+    if (w.enc() != 1u) return 1;
+    if (w[3].idx_ != 4u) return 2;
+    if (w[LS{}].idx_ != 99u) return 3;
+    if (w.twin().enc() != 2u) return 4;
+    R r(1);
+    if (r.get() != 2) return 5;
+    return 0;
+}

@@ -1,0 +1,33 @@
+// #494 root 1 — [dcl.init.list]/3.2: a namespace-scope brace-init
+// whose single element is already of the class's own type is a
+// WHOLE-OBJECT copy, not aggregate slotting into field 0.
+// (`constexpr auto mdl{October/last};` in chrono zeroed the month.)
+struct M { unsigned v; };
+constexpr M mk() { return M{10}; }
+constexpr M o{10};
+
+constexpr M g_call{mk()};       // call rvalue element
+constexpr M g_var{o};           // same-type lvalue element
+constexpr auto g_auto{mk()};    // auto-deduced form
+M g_rt{mk()};                   // non-constexpr global
+
+struct P { int a; int b; };
+constexpr P mkp() { return P{7, 9}; }
+constexpr P g_two{mkp()};       // two-member class
+
+static_assert(g_call.v == 10);
+static_assert(g_var.v == 10);
+static_assert(g_auto.v == 10);
+static_assert(g_two.a == 7 && g_two.b == 9);
+
+int main() {
+    if (g_call.v != 10) return 1;
+    if (g_var.v != 10) return 2;
+    if (g_auto.v != 10) return 3;
+    if (g_rt.v != 10) return 4;
+    if (g_two.a != 7 || g_two.b != 9) return 5;
+    // Aggregate slotting must still work for element-wise lists.
+    constexpr P p2{1, 2};
+    if (p2.a != 1 || p2.b != 2) return 6;
+    return 0;
+}

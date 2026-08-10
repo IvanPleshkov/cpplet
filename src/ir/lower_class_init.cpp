@@ -128,6 +128,34 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
                                   Class* cls,
                                   TypePtr cls_type) {
     if (!cls) return nullptr;
+    // [dcl.init.list]/3.2 — a single non-designated element that is
+    // already of the class's own type initializes the WHOLE object
+    // (copy/move), never member 0. Slotting it into the aggregate
+    // walk below hands a struct value to the first field, which the
+    // interp then reads as that field's scalar (#494 chrono cluster:
+    // `constexpr auto mdl{October/last};` zeroed the month).
+    // Derived-to-base slicing is left to the aggregate fallback —
+    // the interp has no slicing story yet, so only the exact-class
+    // match short-circuits here.
+    {
+        const Node* only = nullptr;
+        std::size_t live = 0;
+        for (const auto& e : init_list.children) {
+            if (!e) continue;
+            ++live;
+            only = e.get();
+        }
+        if (live == 1 && only
+            && only->kind != NodeKind::InitList
+            && only->kind != NodeKind::DesignatedInit) {
+            IrNodePtr ir = lower_expr(*only);
+            TypePtr t = ir ? ir->type : nullptr;
+            while (t && t->kind == TypeKind::Reference) t = t->pointee;
+            if (t && t->kind == TypeKind::Struct && t->class_def == cls) {
+                return to_rvalue(std::move(ir));
+            }
+        }
+    }
     // Index args by own-field position.
     std::size_t own_count = 0;
     TypePtr single_field_type = nullptr;
@@ -455,6 +483,86 @@ IrNodePtr Lowerer::build_il_var_init_block(const Node& var_decl_ast,
         block->children.push_back(std::move(stmt));
     }
     return block;
+}
+
+// Namespace-scope initializer_list global — `constexpr auto a =
+// {5, 6, 7};` (#495 ranges cluster: every corpus snippet iterating
+// such a global saw begin_ == nullptr / size_ == 0, and vacuous
+// truths like `none_of(empty)` masked it). The statement-shaped
+// `build_il_var_init_block` needs a function to hold locals; a
+// global's init is an EXPRESSION, so instead: materialise the
+// backing array as its own hidden GLOBAL (appended to
+// `pending_globals` — the caller flushes after its loop, since
+// pushing into `module_->globals` mid-iteration would invalidate
+// the loop) and yield `Construct il_cls {&__il_garr[0], N}`. The
+// interp's lazy global_slot orders the two automatically: reading
+// the IL global's init dereferences GlobalRef(__il_garr), which
+// initialises the array on first touch.
+IrNodePtr Lowerer::build_global_il_init(
+        GlobalVar& gv, const Node& init_list,
+        std::vector<std::unique_ptr<GlobalVar>>& pending_globals) {
+    Class* il_cls = gv.type ? gv.type->class_def : nullptr;
+    if (!il_cls) return nullptr;
+    std::uint32_t begin_idx = 0;
+    TypePtr begin_t = nullptr;
+    if (!find_own_field(il_cls, "begin_", begin_idx, begin_t)) return nullptr;
+    if (!begin_t || begin_t->kind != TypeKind::Pointer
+        || !begin_t->pointee) return nullptr;
+    std::uint32_t size_idx = 0;
+    TypePtr size_t_ = nullptr;
+    if (!find_own_field(il_cls, "size_", size_idx, size_t_)) return nullptr;
+    if (begin_idx != 0 || size_idx != 1) return nullptr;
+    TypePtr elem = begin_t->pointee;
+
+    auto arr_init = make_node(IrKind::Construct, init_list);
+    arr_init->class_ref = nullptr;
+    std::uint32_t n = 0;
+    for (const auto& e : init_list.children) {
+        if (!e) continue;
+        auto rhs = to_rvalue(lower_expr(*e));
+        if (!rhs || rhs->kind == IrKind::Placeholder) return nullptr;
+        arr_init->children.push_back(std::move(rhs));
+        ++n;
+    }
+    TypePtr arr_type = module_->types.array_of(elem, n);
+    arr_init->type = arr_type;
+
+    auto arr_gv = std::make_unique<GlobalVar>();
+    std::string nm = "__il_garr_";
+    nm.append(std::to_string(temp_counter_++));
+    arr_gv->name = st_.intern(nm);
+    arr_gv->type = arr_type;
+    arr_gv->start_loc = init_list.start_loc;
+    arr_gv->init = std::move(arr_init);
+    GlobalVar* arr = arr_gv.get();
+    pending_globals.push_back(std::move(arr_gv));
+
+    // &__il_garr[0]
+    auto vr = make_node(IrKind::GlobalRef, init_list);
+    vr->global_ref = arr;
+    vr->type = arr_type;
+    auto idx0 = make_node(IrKind::IntConst, init_list);
+    idx0->int_value = 0;
+    idx0->type = module_->types.int_t(32, true);
+    auto subs = make_node(IrKind::Subscript, init_list);
+    subs->type = elem;
+    subs->children.push_back(std::move(vr));
+    subs->children.push_back(std::move(idx0));
+    auto addr = make_node(IrKind::UnaryOp, init_list);
+    addr->un_op = UnOp::AddrOf;
+    addr->type = begin_t;
+    addr->children.push_back(std::move(subs));
+
+    auto n_const = make_node(IrKind::IntConst, init_list);
+    n_const->int_value = static_cast<std::int64_t>(n);
+    n_const->type = size_t_;
+
+    auto out = make_node(IrKind::Construct, init_list);
+    out->class_ref = il_cls;
+    out->type = gv.type;
+    out->children.push_back(std::move(addr));
+    out->children.push_back(std::move(n_const));
+    return out;
 }
 
 // CB-47 call-site form. The arg is a brace-init `{e0, e1, ...}`

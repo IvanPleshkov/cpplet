@@ -1027,15 +1027,35 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // shape and the picker has its own error reporting.
             if (callee.kind == NodeKind::NameRef) {
                 IrNodePtr fp_expr = lower_expr(callee);
-                if (fp_expr && fp_expr->type
-                    && fp_expr->type->kind == TypeKind::Pointer
-                    && fp_expr->type->pointee
-                    && fp_expr->type->pointee->kind == TypeKind::Function) {
-                    TypePtr fn_t = fp_expr->type->pointee;
+                TypePtr cal_t = fp_expr ? fp_expr->type : nullptr;
+                // Peel a reference: `auto&& pred` deduced against a
+                // function argument carries Reference(Function) —
+                // or plain Function after collapse — while the
+                // runtime VALUE in the slot is the decayed function
+                // pointer either way (#495 some_of cluster).
+                if (cal_t && cal_t->kind == TypeKind::Reference
+                    && cal_t->pointee) {
+                    cal_t = cal_t->pointee;
+                }
+                TypePtr fn_t = nullptr;
+                if (cal_t && cal_t->kind == TypeKind::Pointer
+                    && cal_t->pointee
+                    && cal_t->pointee->kind == TypeKind::Function) {
+                    fn_t = cal_t->pointee;
+                } else if (cal_t && cal_t->kind == TypeKind::Function) {
+                    fn_t = cal_t;
+                }
+                if (fp_expr && fn_t) {
                     auto out = make_node(IrKind::Call, n);
                     out->callee = nullptr;
                     out->type = fn_t->return_type;
-                    out->children.push_back(to_rvalue(std::move(fp_expr)));
+                    IrNodePtr fp_rv = to_rvalue(std::move(fp_expr));
+                    // Normalise the callee-expr type to
+                    // Pointer(Function) so the indirect arg-binding
+                    // scan in `lower_call_args` finds the param
+                    // list regardless of the declared spelling.
+                    fp_rv->type = module_->types.pointer_to(fn_t);
+                    out->children.push_back(std::move(fp_rv));
                     lower_call_args(n, *out, /*this_arg=*/nullptr);
                     return out;
                 }

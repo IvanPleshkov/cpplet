@@ -1380,6 +1380,26 @@ NodePtr infer_type(const Node& expr,
             head->text = "initializer_list";
             head->start_loc = expr.start_loc;
             head->end_loc = expr.start_loc;
+            // Pin the head to std::initializer_list so consumers that
+            // introspect the receiver type (the requires-expr member
+            // check in constraint.cpp) resolve it from ANY scope —
+            // an unpinned head only resolves where `initializer_list`
+            // is visible unqualified, and the fail-open default then
+            // satisfied both cbegin/begin CPO overloads (#495).
+            {
+                LookupRequest req;
+                req.path = {std::string_view("std"),
+                            std::string_view("initializer_list")};
+                req.from_scope = &st.root();
+                req.kind = LookupKind::Ordinary;
+                LookupResult res = lookup(st, req);
+                for (const Declaration* d : res.candidates) {
+                    if (d && d->kind == DeclKind::Type) {
+                        head->resolved_decl = d;
+                        break;
+                    }
+                }
+            }
             tid->children.push_back(std::move(head));
             auto args = std::make_unique<Node>();
             args->kind = NodeKind::TemplateArgList;

@@ -619,6 +619,48 @@ bool same_operator_name(const Node& a, const Node& b) {
         && a.text == b.text;
 }
 
+// Structural equality of two type subtrees by SOURCE shape — kind,
+// identity fields, children. Deliberately spelling-based: it only
+// has to tell apart overloads whose in-class declaration and
+// out-of-line definition repeat the same parameter spellings
+// (`weekday::operator[](unsigned)` vs `…(last_spec)`), not prove
+// type identity — that stays the canonical speller's job.
+bool same_type_shape(const Node* a, const Node* b) {
+    if (!a || !b) return a == b;
+    if (a->kind != b->kind
+        || a->text != b->text
+        || a->punct_id != b->punct_id
+        || a->keyword_id != b->keyword_id) return false;
+    if (a->children.size() != b->children.size()) return false;
+    for (std::size_t i = 0; i < a->children.size(); ++i) {
+        if (!same_type_shape(a->children[i].get(),
+                             b->children[i].get())) return false;
+    }
+    return true;
+}
+
+// Do two ParamLists declare the same signature, comparing each
+// ParamDecl's TYPE subtree (child 0) and ignoring parameter names?
+bool same_param_shapes(const Node* a, const Node* b) {
+    if (!a || !b) return a == b;
+    std::vector<const Node*> pa, pb;
+    for (const auto& c : a->children) {
+        if (c && c->kind == NodeKind::ParamDecl) pa.push_back(c.get());
+    }
+    for (const auto& c : b->children) {
+        if (c && c->kind == NodeKind::ParamDecl) pb.push_back(c.get());
+    }
+    if (pa.size() != pb.size()) return false;
+    for (std::size_t i = 0; i < pa.size(); ++i) {
+        const Node* ta = pa[i]->children.empty()
+                             ? nullptr : pa[i]->children[0].get();
+        const Node* tb = pb[i]->children.empty()
+                             ? nullptr : pb[i]->children[0].get();
+        if (!same_type_shape(ta, tb)) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::DeclMods mods) {
@@ -685,11 +727,12 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             const Node& def_name = *name_n.children.back();
             const std::string_view method_name = def_name.text;
             const bool is_op = def_name.kind == NodeKind::OperatorName;
-            // Pick the unique-named in-class method. If multiple
-            // overloads exist we'd need full signature matching;
-            // that's a separate ticket — for now we attach to
-            // the first body-less match.
-            Function* target_fn = nullptr;
+            // Pick the in-class method this definition belongs to.
+            // A unique body-less name match wins outright; when the
+            // name is overloaded (the two `weekday::operator[]`s),
+            // fall back to comparing the declared parameter-type
+            // spellings against the definition's (#561 follow-on).
+            std::vector<Function*> name_hits;
             for (Function* m : target_class->methods) {
                 if (m->owning_class != target_class) continue;
                 if (is_op) {
@@ -705,8 +748,21 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                     continue;
                 }
                 if (m->body) continue;
-                if (target_fn) { target_fn = nullptr; break; }
-                target_fn = m;
+                name_hits.push_back(m);
+            }
+            Function* target_fn =
+                name_hits.size() == 1 ? name_hits.front() : nullptr;
+            if (name_hits.size() > 1) {
+                const Node* def_params = fn_ast.children[2].get();
+                for (Function* m : name_hits) {
+                    const Node* a = m->ast_back;
+                    const Node* mp =
+                        (a && a->children.size() >= 3)
+                            ? a->children[2].get() : nullptr;
+                    if (!same_param_shapes(mp, def_params)) continue;
+                    if (target_fn) { target_fn = nullptr; break; }
+                    target_fn = m;
+                }
             }
             if (target_fn) {
                 fn_ast_to_ir_.emplace(NodeKey{&fn_ast}, target_fn);
@@ -1247,6 +1303,13 @@ Class* Lowerer::class_for_qualifier(const Node& class_n) {
     // Accept a single bare `NameRef` (`Cls::m`) or the simple
     // two-component `Ns::Cls::m`; deeper paths fall through.
     const Declaration* class_decl = class_n.resolved_decl;
+    // A pre-pinned decl that is not a TYPE can't be the qualifier —
+    // the resolver may have bound the class-name component to the
+    // CTOR (registered under the class's own name, #561). Discard it
+    // and let the type-filtered lookup below re-derive the class.
+    if (class_decl && class_decl->kind != DeclKind::Type) {
+        class_decl = nullptr;
+    }
     if (!class_decl && class_n.kind == NodeKind::NameRef
         && current_scope_) {
         LookupRequest req;
@@ -1254,9 +1317,22 @@ Class* Lowerer::class_for_qualifier(const Node& class_n) {
         req.from_scope = current_scope_;
         req.kind = LookupKind::Ordinary;
         LookupResult res = lookup(st_, req);
-        if (res.found_any() && !res.is_ambiguous
-            && res.candidates.size() == 1) {
-            class_decl = res.candidates.front();
+        if (res.found_any() && !res.is_ambiguous) {
+            // A qualifier names a TYPE ([basic.lookup.qual]/1) — a
+            // ctor Declaration shares the class's name and used to
+            // break the unique-candidate requirement here (#561), so
+            // filter to Type-kind candidates and take the unique one.
+            const Declaration* type_pick = nullptr;
+            bool multiple_types = false;
+            for (const Declaration* d : res.candidates) {
+                if (!d || d->kind != DeclKind::Type) continue;
+                if (type_pick && type_pick != d) {
+                    multiple_types = true;
+                    break;
+                }
+                type_pick = d;
+            }
+            if (type_pick && !multiple_types) class_decl = type_pick;
         }
     }
     if (!class_decl || class_decl->kind != DeclKind::Type
@@ -1816,9 +1892,28 @@ IrNodePtr Lowerer::build_global_ctor_construct(
 // plain rvalue rather than a Block of assigns; for V1 we just
 // store the InitList as `Construct` if the type is a class).
 void Lowerer::lower_global_initializers() {
+    // Hidden IL backing arrays created mid-loop land here first —
+    // pushing into module_->globals while range-iterating it would
+    // invalidate the loop. Flushed below.
+    std::vector<std::unique_ptr<GlobalVar>> pending_il_globals;
     for (auto& gv : module_->globals) {
         if (!gv || !gv->ast_back) continue;
         const Node& vd = *gv->ast_back;
+        // initializer_list global (`constexpr auto a = {1, 2};`,
+        // #495) — must claim the InitList BEFORE the generic
+        // class-typed paths: the ctor path never matches (the
+        // (ptr, size) ctor is private and arity-mismatched) and the
+        // aggregate path would slot elements into begin_/size_.
+        if (gv->type && gv->type->kind == TypeKind::Struct
+            && gv->type->class_def
+            && vd.children.size() >= 3 && vd.children[2]
+            && vd.children[2]->kind == NodeKind::InitList) {
+            if (auto out = build_global_il_init(*gv, *vd.children[2],
+                                                pending_il_globals)) {
+                gv->init = std::move(out);
+                continue;
+            }
+        }
         // Class-typed globals get first refusal on the ctor path —
         // including the no-initializer form, which the generic
         // paths below skip entirely (`S g;` used to leave a
@@ -1917,6 +2012,9 @@ void Lowerer::lower_global_initializers() {
         if (ir && ir->kind != IrKind::Placeholder) {
             gv->init = std::move(ir);
         }
+    }
+    for (auto& p : pending_il_globals) {
+        module_->globals.push_back(std::move(p));
     }
 }
 

@@ -700,6 +700,16 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
     const Scope* current = nullptr;
     bool first_conflict = false;
     for (const Declaration* d : *first) {
+        // [basic.lookup.qual]/1 — a nested-name-specifier component
+        // is never a function or a variable; only types, namespaces
+        // and aliases can continue the chain. A constructor registers
+        // under the class's own name, so from inside the class (where
+        // #125 parks out-of-line member scopes) `W::at` used to step
+        // into the CTOR's function scope and lose the member (#561).
+        if (d->kind == DeclKind::Function
+            || d->kind == DeclKind::Variable) {
+            continue;
+        }
         Scope* d_scope = d->introduced_scope;
         if (!d_scope) d_scope = alias_target_scope(d);
         if (!d_scope) continue;

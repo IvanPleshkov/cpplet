@@ -3360,6 +3360,12 @@ void fold_intrinsics(Node& root, SymbolTable& st,
                      InstanceRegistry* registry,
                      Diagnostics* diagnostics,
                      bool final_pass) {
+    // Alias-shaped TYPE args of intrinsic calls and template-arg
+    // lists (`__is_convertible_to(T, common_reference_t<T, U>)`,
+    // fresh from a var-template/concept inline) must reduce to
+    // their underlying types before the peels below read them
+    // structurally (#494).
+    reduce_member_alias_args(root, st);
     bool deferred = false;
     walk(root, st, file_name, {}, nullptr, registry, diagnostics,
          /*fold_in_defaults=*/false, &deferred);

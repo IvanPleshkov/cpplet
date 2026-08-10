@@ -318,7 +318,18 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 if (!d->is_dependent) {
                     node.resolved_decl = d;
                 }
-            } else if (!defining && is_type_context(parent_kind)) {
+            } else if (!defining
+                       && (is_type_context(parent_kind)
+                           // A QualifiedName's head component (the only
+                           // one that reaches ordinary resolution — see
+                           // is_defining_name_slot) is a nested-name-
+                           // specifier, a type-only position per
+                           // [basic.lookup.qual]/1. Without the
+                           // preference, a class with any ctor leaves
+                           // `W` in `W::at` unpinned (ctor Function vs
+                           // injected-class-name Type), and the out-of-
+                           // line body never binds (#561).
+                           || parent_kind == NodeKind::QualifiedName)) {
                 // Type-position NameRef with multiple candidates —
                 // prefer the unique non-dependent, non-specialization
                 // Type Decl, ignoring Function / Variable candidates

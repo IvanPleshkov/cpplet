@@ -1,0 +1,22 @@
+// #495 — invoking a callable received through a REFERENCE-typed
+// template parameter (`auto&&` / `const auto&`): the deduced type is
+// Reference(Function) (or plain Function after collapse) while the
+// runtime slot holds the decayed pointer; the indirect-call branch
+// must peel and accept both. By-value always worked.
+constexpr bool is_one_f(int x) { return x == 1; }
+struct P { constexpr bool operator()(int x) const { return x == 2; } };
+
+constexpr bool by_fref(auto&& pred) { return pred(1); }
+constexpr bool by_cref(const auto& pred) { return pred(1); }
+constexpr bool functor_cref(const auto& pred) { return pred(2); }
+
+static_assert(by_fref(is_one_f));
+static_assert(by_cref(is_one_f));
+static_assert(functor_cref(P{}));
+
+int main() {
+    if (!by_fref(is_one_f)) return 1;
+    if (!by_cref(is_one_f)) return 2;
+    if (!functor_cref(P{})) return 3;
+    return 0;
+}

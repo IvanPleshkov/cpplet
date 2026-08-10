@@ -1,0 +1,29 @@
+// #494 — `Tmpl<Concrete>::member_alias` in template-argument
+// position must reduce to the underlying type before spec matching:
+// the symbolic QualifiedName used to fall through to the primary
+// (is_same_<duration<float>::rep> picked value=false).
+template<class T> struct is_same_ { static constexpr bool value = false; };
+template<> struct is_same_<float> { static constexpr bool value = true; };
+
+template<class Rep, class Period = int> class duration {
+public:
+    using rep = Rep;
+};
+
+using flt_dur = duration<float, long>;
+
+// Direct qualified member, alias-routed member, and the head-alias
+// (`milliseconds::rep`) forms.
+static_assert(is_same_<duration<float>::rep>::value);
+static_assert(is_same_<duration<float, long>::rep>::value);
+static_assert(is_same_<flt_dur::rep>::value);
+static_assert(!is_same_<duration<int>::rep>::value);
+
+// Inherited member alias through a base (the SFINAE-friendly trait
+// idiom `struct trait : impl<T> {}` keeps `type` on the base).
+template<class T> struct base_ { using type = T; };
+template<class T, class U> struct wrap : base_<T> {};
+static_assert(is_same_<wrap<float, int>::type>::value);
+static_assert(!is_same_<wrap<int, float>::type>::value);
+
+int main() { return 0; }

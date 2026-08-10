@@ -829,6 +829,12 @@ private:
     // VarDecl path so existing constexpr-only consumers keep
     // working).
     IrNodePtr build_il_var_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& init_list);
+    // Namespace-scope IL global (`constexpr auto a = {1, 2};`, #495):
+    // hidden global backing array (appended to pending_globals; the
+    // caller flushes into module_->globals after its loop) + a
+    // `Construct{&arr[0], N}` expression for the IL struct itself.
+    IrNodePtr build_global_il_init(GlobalVar& gv, const Node& init_list,
+                                   std::vector<std::unique_ptr<GlobalVar>>& pending_globals);
 
     // CB-47 call-site form. The arg is a brace-init `{e0, e1, ...}`
     // and the callee param's type is `initializer_list<E>`. We

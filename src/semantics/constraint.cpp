@@ -5,6 +5,7 @@
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/fold_variable_templates.h"
+#include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
@@ -277,7 +278,8 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
                                  const SubstitutionMap& outer_mapping,
                                  const SubstitutionPackMap& outer_packs,
                                  std::vector<NodePtr>& storage,
-                                 SubstitutionMap& inner_out) {
+                                 SubstitutionMap& inner_out,
+                                 SymbolTable& st) {
     if (args.kind != NodeKind::TemplateArgList) return false;
     if (!concept_d.template_decl_node) return false;
     const Node& td = *concept_d.template_decl_node;
@@ -301,6 +303,10 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
         SubstitutionResult sub = substitute(*args.children[i],
                                               outer_mapping, outer_packs);
         if (!sub.ok || !sub.tree) return false;
+        // Nested alias spellings survive substitution verbatim
+        // (`const remove_reference_t<int&>&`); reduce them so the
+        // concept body's atoms see the underlying types (#494).
+        reduce_alias_types_deep(sub.tree, st);
         inner_out[pn] = sub.tree.get();
         storage.push_back(std::move(sub.tree));
     }
@@ -399,7 +405,7 @@ NormalForm normalize(const Node& expr,
                 std::vector<NodePtr> storage;  // keeps `inner` alive
                 if (build_concept_arg_mapping(*cd, *expr.children[1],
                                                 mapping, packs,
-                                                storage, inner)) {
+                                                storage, inner, st)) {
                     return normalize(*body, inner, SubstitutionPackMap{},
                                       st, scope, mode, depth + 1,
                                       /*in_concept=*/true);
@@ -494,7 +500,7 @@ ConstraintResult eval_concept_id(const Node& tid,
     SubstitutionMap inner_mapping;
     std::vector<NodePtr> storage;   // keeps substituted args alive
     if (!build_concept_arg_mapping(*cd, *tid.children[1], mapping, pack_mapping,
-                                     storage, inner_mapping)) {
+                                     storage, inner_mapping, st)) {
         return {false, &tid};
     }
     return evaluate_constraint(*ce, inner_mapping, {}, st, scope);
@@ -1295,6 +1301,13 @@ ConstraintResult evaluate_constraint(const Node& expr,
             Node wrapper;
             wrapper.kind = NodeKind::ExprStmt;
             wrapper.children.push_back(std::move(sub.tree));
+            // `Tmpl<Concrete>::alias` / alias-template args must
+            // reduce before the fold's structural spec matching —
+            // `is_same_v<common_reference_t<A, B>, X>` inside a
+            // concept body otherwise always lands on the primary
+            // (#494; same ordering as the pipeline-level
+            // reduce_member_alias_args STEP).
+            reduce_member_alias_args_all(wrapper, st);
             // #371: the wrapper holds one expression and no
             // declaration, so the plain entry point collects empty
             // maps and folds nothing. Hand it the head's own live
@@ -1368,6 +1381,11 @@ ConstraintResult evaluate_constraint(const Node& expr,
     if (expr.kind == NodeKind::CallExpr) {
         SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
         if (sub.ok && sub.tree && sub.tree->kind == NodeKind::CallExpr) {
+            // Reduce alias-shaped TYPE args first —
+            // `__is_convertible_to(T, common_reference_t<T, U>)`
+            // straight from an inlined concept body is opaque to the
+            // intrinsic's structural peels (#494 concepts cluster).
+            reduce_member_alias_args_all(*sub.tree, st);
             NodePtr folded = semantics::try_fold_intrinsic_call(*sub.tree, st);
             if (folded && folded->kind == NodeKind::BoolLit) {
                 const bool v = (folded->keyword_id == KeywordId::True);
