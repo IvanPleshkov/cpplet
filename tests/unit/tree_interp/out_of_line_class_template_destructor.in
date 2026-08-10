@@ -1,0 +1,118 @@
+// The class-template half of the out-of-line DESTRUCTOR gap (the
+// plain-class half lives in out_of_line_destructor_body.in).
+//
+//     template <class T> C<T>::~C() { … }
+//
+// Two stacked causes, one per phase:
+//
+//   * the parser's `out-of-line-dtor-def` rule only accepted a
+//     `NameRef` / `QualifiedName` qualifier, so the class-template form
+//     (`C<T>`, a `TemplateId`) never matched any rule at all — its
+//     tokens were left loose in the TU, and `template-decl` had nothing
+//     to fold, so `--dump-ast` showed a bare `::`, `~`, NameRef,
+//     ParenGroup and Block sitting at Root;
+//   * `merge_out_of_line_template_members` — the #509/#548 splice that
+//     folds an out-of-line member back into the primary template's
+//     ClassBody — matched `FuncDef` and `CtorDef` only. A destructor
+//     parses to `OutOfLineDtorDef`, which carries its qualifier as a
+//     separate child (no `QualifiedName`), has no ParamList, and
+//     replaces a `DtorDecl` rather than a `FuncDecl`.
+//
+// The net effect was silent: the class kept the bodiless destructor its
+// in-class `~C();` DECLARATION seeded, so the body simply never ran and
+// nothing was reported. Cross-checked against g++ -std=c++20.
+//
+// Exit code says which assertion failed.
+
+int log_ = 0;
+
+void note(int v) { log_ = log_ * 10 + v; }
+
+// The definition is free to spell the template parameter differently —
+// the splice renames the body into the primary template's spelling.
+template <class T> struct Box {
+    T v;
+    Box(T a);
+    ~Box();
+    T get();
+};
+template <class U> Box<U>::Box(U a) { v = a; }
+template <class U> Box<U>::~Box() { note(v); }
+template <class U> U Box<U>::get() { return v; }
+
+// A non-type parameter alongside a type parameter, plus `noexcept` on
+// the out-of-line definition.
+template <class T, int N> struct Arr {
+    T first;
+    Arr(T a);
+    ~Arr() noexcept;
+};
+template <class T, int N> Arr<T, N>::Arr(T a) { first = a; }
+template <class T, int N> Arr<T, N>::~Arr() noexcept { note(first + N); }
+
+// `virtual ~D();` — the in-class declaration is wrapped in a
+// DeclModifierList, so the splice has to reach through it and leave the
+// `virtual` in place. Base-pointer delete must still reach the derived
+// destructor.
+template <class T> struct Base {
+    virtual ~Base();
+};
+template <class T> Base<T>::~Base() { note(1); }
+
+struct Derived : Base<int> {
+    ~Derived() { note(2); }
+};
+
+// A class template declared inside a namespace.
+namespace ns {
+template <class T> struct Res {
+    T held;
+    Res(T a);
+    ~Res();
+};
+template <class T> Res<T>::Res(T a) { held = a; }
+template <class T> Res<T>::~Res() { note(held); }
+}
+
+int main() {
+    log_ = 0;
+    {
+        Box<int> b(4);
+        if (b.get() != 4) return 1;
+    }
+    if (log_ != 4) return 2;
+
+    log_ = 0;
+    {
+        Arr<int, 3> a(5);
+        if (a.first != 5) return 3;
+    }
+    if (log_ != 8) return 4;
+
+    // Two instantiations of the same template each get their own body.
+    log_ = 0;
+    {
+        Box<int> b1(1);
+        Box<int> b2(2);
+        if (b1.get() + b2.get() != 3) return 5;
+    }
+    // Destroyed in reverse declaration order: 2 then 1.
+    if (log_ != 21) return 6;
+
+    log_ = 0;
+    {
+        Base<int>* p = new Derived();
+        delete p;
+    }
+    // Derived's own body first, then the out-of-line base destructor.
+    if (log_ != 21) return 7;
+
+    log_ = 0;
+    {
+        ns::Res<int> r(6);
+        if (r.held != 6) return 8;
+    }
+    if (log_ != 6) return 9;
+
+    return 0;
+}

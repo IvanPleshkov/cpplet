@@ -5,8 +5,14 @@ using namespace rules;
 
 namespace {
 
-// `[NameRef|QualifiedName, ::, ~, NameRef, ParenGroup, Block]` at decl
-// scope → OutOfLineDtorDef. Children = (Qualifier, NameRef, Block).
+// `[NameRef|QualifiedName|TemplateId, ::, ~, NameRef, ParenGroup, Block]`
+// at decl scope → OutOfLineDtorDef. Children = (Qualifier, NameRef, Block).
+//
+// The `TemplateId` qualifier is the out-of-line destructor of a class
+// TEMPLATE — `template <class T> C<T>::~C() { … }`. It reaches the same
+// shape as the plain form, only with `C<T>` where the plain form has a
+// bare `C`, and with a `TemplateParamList` sibling to its left that
+// `template-decl` folds over the result afterwards.
 //
 // The `~` between the qualifier and the dtor name prevents the
 // qualified-name rule from folding `Foo::~Foo` into a QualifiedName, and
@@ -17,7 +23,9 @@ class OutOfLineDtorDefRule : public Rule {
 public:
     std::string_view name() const override { return "out-of-line-dtor-def"; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody; }
-    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
+    bool accepts_first_kind(NodeKind k) const override {
+        return k == NodeKind::NameRef || k == NodeKind::TemplateId;
+    }
     std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* q = peek(p, i);
@@ -26,7 +34,8 @@ public:
         const Node* n = peek(p, i, 3);
         const Node* pg = peek(p, i, 4);
         if (!q || (q->kind != NodeKind::NameRef
-                   && q->kind != NodeKind::QualifiedName)) return {};
+                   && q->kind != NodeKind::QualifiedName
+                   && q->kind != NodeKind::TemplateId)) return {};
         if (!is_punct(colon, PunctuatorId::ScopeResolution)) return {};
         if (!is_punct(tilde, PunctuatorId::Tilde)) return {};
         if (!n || n->kind != NodeKind::NameRef) return {};

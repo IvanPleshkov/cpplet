@@ -443,6 +443,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         && dec->kind != NodeKind::FuncDef
         && dec->kind != NodeKind::CtorDecl
         && dec->kind != NodeKind::CtorDef
+        && dec->kind != NodeKind::OutOfLineDtorDef
         && dec->kind != NodeKind::TypedefDecl
         && dec->kind != NodeKind::UsingAliasDecl
         && dec->kind != NodeKind::ConceptDecl

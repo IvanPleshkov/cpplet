@@ -342,6 +342,75 @@ void carry_default_args(Node& decl, Node& def) {
     }
 }
 
+// The bodiless `DtorDecl` in `body`, reported through `out`. A class has
+// at most one destructor, so — unlike a member function — there is no
+// name/arity/type matching to do; the only question is whether the
+// in-class declaration is the bodiless form an out-of-line definition
+// completes. `= default` / `= delete` and an already-defined `DtorDef`
+// are all rejected: the out-of-line definition would be ill-formed, and
+// splicing over one would silently pick a winner.
+bool find_dtor_splice_target(Node& body, Slot& out) {
+    Slot found;
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < body.children.size(); ++i) {
+        Node* d = body.children[i].get();
+        if (!d) continue;
+        ChildList* list = &body.children;
+        std::size_t idx = i;
+        if (d->kind == NodeKind::DeclModifierList) {
+            // `virtual ~C();` — the declaration hides one level down;
+            // splice inside so the modifiers stay attached.
+            Node* inner = nullptr;
+            for (std::size_t k = 0; k < d->children.size(); ++k) {
+                if (d->children[k]
+                    && d->children[k]->kind == NodeKind::DtorDecl) {
+                    inner = d->children[k].get();
+                    list = &d->children;
+                    idx = k;
+                    break;
+                }
+            }
+            if (!inner) continue;
+            d = inner;
+        }
+        if (d->kind != NodeKind::DtorDecl) continue;
+        if (d->is_defaulted || d->is_deleted) return false;
+        if (++n > 1) return false;
+        found = Slot{list, idx};
+    }
+    if (n != 1) return false;
+    out = found;
+    return true;
+}
+
+// `template <class T> C<T>::~C() { … }` — the destructor sibling of the
+// member-function merge above. Its parse shape is `OutOfLineDtorDef`
+// (Qualifier, NameRef, Block): no `QualifiedName`, no ParamList, and the
+// in-class counterpart it replaces is a `DtorDecl`, not a `FuncDecl`, so
+// it gets its own path rather than a `DefLayout` row. Returns the
+// `DtorDef` to splice in, or null when the shape doesn't unambiguously
+// restate the primary declaration.
+NodePtr build_spliced_dtor_def(Node& def,
+                               const std::vector<std::string_view>& names,
+                               const std::vector<std::string_view>& class_names,
+                               std::string_view class_name) {
+    // `C<T>::~C` — the destructor name must be the class's own.
+    if (def.children[1]->text != class_name) return nullptr;
+    NodePtr name = std::move(def.children[1]);
+    NodePtr block = std::move(def.children[2]);
+    // Only the body can mention the definition's own spelling of the
+    // template parameters; the destructor name is the class's name.
+    if (names != class_names) rename_template_params(*block, names, class_names);
+    auto rep = std::make_unique<Node>();
+    rep->kind = NodeKind::DtorDef;
+    rep->start_loc = def.start_loc;
+    rep->end_loc = def.end_loc;
+    rep->is_noexcept = def.is_noexcept;
+    rep->children.push_back(std::move(name));
+    rep->children.push_back(std::move(block));
+    return rep;
+}
+
 // One declaration list (Root or a NamespaceBody).
 void process_decl_list(ChildList& decls) {
     std::vector<std::size_t> merged;
@@ -352,6 +421,35 @@ void process_decl_list(ChildList& decls) {
         if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
         Node& def = *d->children[1];
         const bool is_ctor = def.kind == NodeKind::CtorDef;
+        const bool is_dtor = def.kind == NodeKind::OutOfLineDtorDef;
+        if (is_dtor) {
+            // (Qualifier, NameRef, Block) — see `build_spliced_dtor_def`.
+            if (def.children.size() != 3) continue;
+            if (!def.children[0] || !def.children[1] || !def.children[2]) continue;
+            if (def.children[1]->kind != NodeKind::NameRef) continue;
+            if (def.children[2]->kind != NodeKind::Block) continue;
+
+            const std::vector<std::string_view> names = param_names(*d->children[0]);
+            if (names.empty()) continue;
+            std::string_view class_name;
+            if (!template_id_restates(*def.children[0], names, class_name)) continue;
+
+            std::vector<std::string_view> class_names;
+            Node* body = find_primary_class_body(decls, class_name, names.size(),
+                                                 class_names);
+            if (!body) continue;
+            Slot target;
+            if (!find_dtor_splice_target(*body, target)) continue;
+            NodePtr rep = build_spliced_dtor_def(def, names, class_names,
+                                                 class_name);
+            if (!rep) continue;
+            ChildList& list = *target.list;
+            auto pos = list.erase(
+                list.begin() + static_cast<std::ptrdiff_t>(target.idx));
+            list.insert(pos, std::move(rep));
+            merged.push_back(i);
+            continue;
+        }
         if (def.kind != NodeKind::FuncDef && !is_ctor) continue;
         DefLayout lay;
         if (!def_layout(def.kind, lay)) continue;
