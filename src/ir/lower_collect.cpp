@@ -2708,9 +2708,7 @@ void Lowerer::synthesize_implicit_constructors() {
             if (nm->kind != NodeKind::NameRef) continue;
             // `using A<int>::A;` — a class-template base spells its
             // qualifier as a TemplateId. The template-name child is
-            // what the ctor name has to match; the instantiated base
-            // `Class` is named with its arguments attached (`A<int>`),
-            // so `base_named` below matches on the head component.
+            // what the ctor name has to match.
             const Node* qual_name = qual;
             if (qual->kind == NodeKind::TemplateId) {
                 if (qual->children.empty() || !qual->children[0]) continue;
@@ -2730,12 +2728,36 @@ void Lowerer::synthesize_implicit_constructors() {
                        && bn.compare(0, want.size(), want) == 0
                        && bn[want.size()] == '<';
             };
+            // #559 — an instantiated base `Class` carries its arguments
+            // in its name (`A<char>`), so spell the qualifier the same
+            // way and match exactly. Matching on the head component
+            // alone would attribute `using A<char>::A;` to whichever
+            // `A<…>` base comes first, inheriting the wrong
+            // specialization's constructors and leaving the named base
+            // subobject default-initialized. Same hazard, same cure as
+            // the mem-init matcher (#547, lower_bodies.cpp).
+            std::string qual_canon;
             Class* base = nullptr;
-            for (std::size_t bi = 0; bi < c->bases.size(); ++bi) {
-                Class* b = c->bases[bi];
-                if (!b || !base_named(b->name, nm->text)) continue;
-                base = b;
-                break;
+            if (qual->kind == NodeKind::TemplateId
+                && canonicalize_template_id(*qual, qual_canon)) {
+                for (Class* b : c->bases) {
+                    if (b && b->name == qual_canon) { base = b; break; }
+                }
+            }
+            if (!base) {
+                // No exact spelling to match on: a plain NameRef
+                // qualifier (a non-template base, or the injected
+                // class name inside the template), or a TemplateId
+                // whose arguments don't spell the same as the
+                // instance's (an alias argument, an unfolded NTTP).
+                // Fall back to the bare template name, but only when
+                // it picks out exactly one base — so two
+                // specializations of one template can never swap.
+                for (Class* b : c->bases) {
+                    if (!b || !base_named(b->name, nm->text)) continue;
+                    if (base) { base = nullptr; break; }
+                    base = b;
+                }
             }
             if (!base) continue;
             if (base_slot_of(c, base) == SIZE_MAX) continue;

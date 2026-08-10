@@ -1,0 +1,135 @@
+// An inheriting constructor names ONE direct base, and a base list may
+// hold two specializations of the same class template:
+// `struct X : A<int>, A<char> { using A<char>::A; };`
+// ([namespace.udecl]/3, [class.inhctor.init]).
+//
+// Before #559 the matcher looked only at the qualifier's head NameRef
+// (`A`) and took the FIRST base whose name started with it, so the
+// using-declaration was attributed to `A<int>`: the wrong
+// specialization's constructors were inherited and the named `A<char>`
+// subobject stayed default-initialized, with no diagnostic.
+//
+// `tag` is sizeof(T), so each subobject records WHICH specialization's
+// constructor ran. Every exit code below was cross-checked against
+// g++ -std=c++17.
+
+template <class T>
+struct A {
+    int x;
+    int tag;
+    A() : x(0), tag(0) {}
+    A(int a) : x(a), tag((int)sizeof(T)) {}
+    A(int a, int b) : x(a * 10 + b), tag((int)sizeof(T)) {}
+};
+
+template <class T>
+struct P { int p; P() : p(0) {} P(int a) : p(a * 3) {} };
+
+// 1 — the reported shape: the SECOND base is the named one.
+struct X : A<int>, A<char> { using A<char>::A; };
+
+// 2 — the same base list, the FIRST base named.
+struct Y : A<int>, A<char> { using A<int>::A; };
+
+// 3 — base order reversed, the second base named: catches the
+//     head-match bug from the other direction.
+struct Z : A<char>, A<int> { using A<int>::A; };
+
+// 4 — single-base sanity: the head match and the exact match agree.
+struct S : A<int> { using A<int>::A; };
+
+// 5 — two DISTINCT templates as bases; the using-decl picks one.
+struct W : A<int>, P<int> { using P<int>::P; };
+
+// 6 — three specializations, the MIDDLE one named.
+struct T3 : A<int>, A<char>, A<long> { using A<char>::A; };
+
+// 7 — a derived constructor with the same signature hides the
+//     inherited one ([class.inhctor.init]/2) — and the base it hides
+//     it FOR is still the named one, so `A<char>` stays default-
+//     initialized while the 2-arg inherited ctor survives.
+struct HD : A<int>, A<char> {
+    int y;
+    using A<char>::A;
+    HD(int a) : y(a + 1) {}
+};
+
+// 8 — inheriting through a chain: G inherits X's inherited ctors,
+//     which still forward to X's `A<char>` subobject.
+struct G : X { using X::X; };
+
+int main() {
+    X x(7);
+    A<char>* xc = &x;
+    A<int>* xi = &x;
+    if (xc->x != 7) return 1;
+    if (xc->tag != 1) return 2;         // A<char>'s ctor ran
+    if (xi->x != 0) return 3;           // A<int> default-initialized
+    if (xi->tag != 0) return 4;
+
+    X x2(1, 2);                         // the 2-arg ctor too
+    A<char>* x2c = &x2;
+    A<int>* x2i = &x2;
+    if (x2c->x != 12) return 5;
+    if (x2c->tag != 1) return 6;
+    if (x2i->x != 0) return 7;
+
+    Y y(7);
+    A<int>* yi = &y;
+    A<char>* yc = &y;
+    if (yi->x != 7) return 8;
+    if (yi->tag != 4) return 9;         // A<int>'s ctor ran
+    if (yc->x != 0) return 10;
+    if (yc->tag != 0) return 11;
+
+    Z z(7);
+    A<int>* zi = &z;
+    A<char>* zc = &z;
+    if (zi->x != 7) return 12;
+    if (zi->tag != 4) return 13;
+    if (zc->x != 0) return 14;
+    if (zc->tag != 0) return 15;
+
+    S s(5);
+    if (s.x != 5) return 16;
+    if (s.tag != 4) return 17;
+
+    W w(4);
+    A<int>* wi = &w;
+    if (w.p != 12) return 18;           // P<int>'s ctor ran
+    if (wi->x != 0) return 19;          // A<int> default-initialized
+    if (wi->tag != 0) return 20;
+
+    T3 t3(6);
+    A<char>* tc = &t3;
+    A<int>* ti = &t3;
+    A<long>* tl = &t3;
+    if (tc->x != 6) return 21;
+    if (tc->tag != 1) return 22;
+    if (ti->x != 0) return 23;
+    if (tl->x != 0) return 24;
+
+    HD hd(3);                           // derived HD(int) wins
+    A<char>* hc = &hd;
+    A<int>* hi = &hd;
+    if (hd.y != 4) return 25;
+    if (hc->x != 0) return 26;
+    if (hi->x != 0) return 27;
+    HD hd2(1, 2);                       // inherited A<char>(int,int)
+    A<char>* h2c = &hd2;
+    A<int>* h2i = &hd2;
+    if (h2c->x != 12) return 28;
+    if (h2c->tag != 1) return 29;
+    if (h2i->x != 0) return 30;
+    if (h2i->tag != 0) return 31;
+
+    G g(8);
+    A<char>* gc = &g;
+    A<int>* gi = &g;
+    if (gc->x != 8) return 32;
+    if (gc->tag != 1) return 33;
+    if (gi->x != 0) return 34;
+    if (gi->tag != 0) return 35;
+
+    return 0;
+}
