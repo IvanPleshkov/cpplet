@@ -242,18 +242,45 @@ private:
     void _reverse_range(size_t lo, size_t hi) {
         while (lo + 1 < hi) {
             --hi;
-            T tmp = _at(lo);
-            _at(lo) = _at(hi);
-            _at(hi) = tmp;
+            T tmp = static_cast<T&&>(_at(lo));
+            _at(lo) = static_cast<T&&>(_at(hi));
+            _at(hi) = static_cast<T&&>(tmp);
             ++lo;
         }
     }
-    // Open a gap of `n` default-constructed slots at index `idx`,
-    // shifting everything from `idx` on to the right. Shared by the
-    // count+value and single-element inserts.
+    // Extend the back by `n` slots WITHOUT constructing or assigning a
+    // T into them. The storage model hands out already-constructed
+    // cells (`allocator::allocate` is `new T[n]`, see std/memory), so
+    // appending only has to make sure the covering chunks exist and
+    // bump `_size`. Routing through `push_back(T())` instead — what
+    // this used to do — demanded that T be *copy*-assignable
+    // (push_back's parameter is `const T&`), which [sequence.reqmts]
+    // does not require of `insert`: a move-only T failed here while
+    // working in std/vector (#536).
+    void _extend_back(size_t n) {
+        _ensure_map();
+        for (size_t k = 0; k < n; ++k) {
+            size_t total = _front_off + _size;
+            size_t node = _front_node + total / CHUNK;
+            if (node >= _map_cap) {
+                _grow_map(false);
+                node = _front_node + total / CHUNK;
+            }
+            if (_map[node].p == nullptr) _map[node].p = new T[CHUNK];
+            ++_size;
+        }
+    }
+    // Open a gap of `n` slots at index `idx`, shifting everything from
+    // `idx` on to the right. Shared by the count+value and
+    // single-element inserts. The shift is by MOVE — the standard
+    // requires only MoveInsertable + MoveAssignable of a sequence
+    // container's relocation ([container.reqmts]), and copy-shifting
+    // is the anti-pattern #524 purged from std/vector. Every caller
+    // overwrites [idx, idx + n) afterwards, so the moved-from slots
+    // left behind are never observed.
     void _open_gap(size_t idx, size_t n) {
-        for (size_t i = 0; i < n; ++i) push_back(T());
-        for (size_t i = _size; i > idx + n; --i) _at(i - 1) = _at(i - 1 - n);
+        _extend_back(n);
+        for (size_t i = _size; i > idx + n; --i) _at(i - 1) = static_cast<T&&>(_at(i - 1 - n));
     }
     void _free_all() {
         if (!_map) return;
@@ -421,6 +448,31 @@ public:
         chunk[off] = v;
         ++_size;
     }
+    // https://en.cppreference.com/w/cpp/container/deque/push_back
+    //
+    // The rvalue overload the standard mandates. Its absence made
+    // `d.push_back(std::move(x))` and every `emplace_back` fall back
+    // on the `const T&` form and COPY-assign into the slot (#536).
+    // Unlike std/vector's, this one needs no temporary: growth only
+    // reallocates the chunk *map*, never the element chunks, so `v`
+    // cannot be a reference into storage this call frees.
+    void push_back(T&& v) {
+        _ensure_map();
+        size_t total = _front_off + _size;
+        size_t node = _front_node + total / CHUNK;
+        size_t off = total % CHUNK;
+        if (node >= _map_cap) {
+            _grow_map(false);
+            node = _front_node + total / CHUNK;
+        }
+        T* chunk = _map[node].p;
+        if (chunk == nullptr) {
+            chunk = new T[CHUNK];
+            _map[node].p = chunk;
+        }
+        chunk[off] = static_cast<T&&>(v);
+        ++_size;
+    }
     void push_front(const T& v) {
         _ensure_map();
         if (_front_off == 0) {
@@ -509,9 +561,14 @@ public:
         _front_off = CHUNK / 2;
     }
 
+    // The closing shifts move rather than copy ([container.reqmts]
+    // asks only for MoveAssignable), then release the vacated tail
+    // slots the way `pop_back` does so an owning T frees its resource
+    // now instead of at the chunk's eventual `delete[]` (#536).
     iterator erase(const_iterator p) {
         size_type idx = p._idx;
-        for (size_type i = idx; i + 1 < _size; ++i) _at(i) = _at(i + 1);
+        for (size_type i = idx; i + 1 < _size; ++i) _at(i) = static_cast<T&&>(_at(i + 1));
+        _at(_size - 1) = T();
         --_size;
         return iterator(this, idx);
     }
@@ -519,7 +576,9 @@ public:
         size_type from = first._idx;
         size_type to = last._idx;
         size_type n = to - from;
-        for (size_type i = to; i < _size; ++i) _at(i - n) = _at(i);
+        if (n == 0) return iterator(this, from);
+        for (size_type i = to; i < _size; ++i) _at(i - n) = static_cast<T&&>(_at(i));
+        for (size_type i = _size - n; i < _size; ++i) _at(i) = T();
         _size -= n;
         return iterator(this, from);
     }

@@ -1,0 +1,118 @@
+// #536 — `std::deque` relocates by MOVE, and opens an insertion gap
+// without assigning a `T()` through a `const T&` parameter.
+//
+// Before the fix `_open_gap` grew the deque with `push_back(T())` —
+// whose parameter is `const T&`, so the slot was COPY-assigned — and
+// shifted the tail by copy assignment; `push_back` had no rvalue
+// overload at all, so even `d.push_back(M(1))` and `emplace_back`
+// copied. Net effect: a T that is movable but not copyable worked in
+// std/vector (whose relocation #524 already purged of copies) and
+// failed in deque. [container.reqmts] asks only for MoveAssignable of
+// the relocation path.
+//
+// `M` counts copy-construction and copy-assignment in a global, so
+// "did this path copy?" is observable; the move operations poison the
+// source (`v = -1`) so a mis-picked overload that steals an lvalue
+// shows up as a wrong value rather than a silent pass.
+
+#include <deque>
+#include <memory>
+
+int g_copies = 0;
+
+struct M {
+    int v;
+    M() : v(0) {}
+    M(int x) : v(x) {}
+    M(const M& o) : v(o.v) { g_copies = g_copies + 1; }
+    M(M&& o) : v(o.v) { o.v = -1; }
+    M& operator=(const M& o) { v = o.v; g_copies = g_copies + 1; return *this; }
+    M& operator=(M&& o) { v = o.v; o.v = -1; return *this; }
+};
+
+int main() {
+    std::deque<M> d;
+
+    // 1-2: rvalue push_back / emplace_back / push_front never copy.
+    d.push_back(M(1));
+    d.emplace_back(2);
+    d.push_front(M(0));
+    if (g_copies != 0) return 1;
+    if (d.size() != 3 || d[0].v != 0 || d[1].v != 1 || d[2].v != 2) return 2;
+
+    // 3-4: insert of an rvalue at the front — the gap-open and the
+    // three-element shift are all moves.
+    d.insert(d.begin(), M(9));
+    if (g_copies != 0) return 3;
+    if (d.size() != 4 || d[0].v != 9 || d[1].v != 0 || d[3].v != 2) return 4;
+
+    // 5-6: emplace at an interior position, same requirement.
+    d.emplace(d.begin(), 8);
+    if (g_copies != 0) return 5;
+    if (d.size() != 5 || d[0].v != 8 || d[1].v != 9 || d[4].v != 2) return 6;
+
+    // 7-8: single-element erase closes the hole by move.
+    d.erase(d.begin());
+    if (g_copies != 0) return 7;
+    if (d.size() != 4 || d[0].v != 9 || d[3].v != 2) return 8;
+
+    // 9-10: range erase, likewise.
+    std::deque<M>::iterator f = d.begin();
+    std::deque<M>::iterator l = d.begin();
+    ++l; ++l;
+    d.erase(f, l);
+    if (g_copies != 0) return 9;
+    if (d.size() != 2 || d[0].v != 1 || d[1].v != 2) return 10;
+
+    // 11-13: the rvalue overload must NOT swallow an lvalue: this one
+    // copies, and leaves the source intact.
+    M a(5);
+    d.push_back(a);
+    if (a.v != 5) return 11;
+    if (g_copies != 1) return 12;
+    if (d[2].v != 5) return 13;
+
+    // 14-15: the copy ctor copies element-by-element through the same
+    // `const T&` overload and does not gut its source.
+    std::deque<M> e(d);
+    if (d[0].v != 1 || d[2].v != 5) return 14;
+    if (e.size() != 3 || e[2].v != 5) return 15;
+
+    // 16-17: count+value insert copies the value (as the standard
+    // says) but must not consume it.
+    std::deque<M> c;
+    c.insert(c.begin(), 2, a);
+    if (a.v != 5) return 16;
+    if (c.size() != 2 || c[0].v != 5 || c[1].v != 5) return 17;
+
+    // 18-19: an erased element's slot is released immediately (the
+    // way pop_back releases it) rather than at the chunk's eventual
+    // `delete[]` — an owning T must drop its resource on erase.
+    std::shared_ptr<int> p(new int(7));
+    std::deque<std::shared_ptr<int>> sp;
+    sp.push_back(p);
+    sp.push_back(p);
+    if (p.use_count() != 3) return 18;
+    sp.erase(sp.begin());
+    if (p.use_count() != 2) return 19;
+
+    // 20-22: the gap-open now allocates chunks itself instead of
+    // leaning on push_back, so cover a gap that spans several CHUNKs
+    // (CHUNK is 4) and forces a map growth.
+    std::deque<int> g;
+    for (int i = 0; i < 10; ++i) g.push_back(i);
+    g.insert(g.begin(), 6, 42);
+    if (g.size() != 16) return 20;
+    for (int i = 0; i < 6; ++i) if (g[i] != 42) return 21;
+    for (int i = 0; i < 10; ++i) if (g[6 + i] != i) return 22;
+
+    // 23: erasing the only element leaves an empty, reusable deque.
+    std::deque<int> h;
+    h.push_back(1);
+    h.erase(h.begin());
+    if (!h.empty()) return 23;
+    h.push_back(5);
+    if (h.size() != 1 || h[0] != 5) return 24;
+
+    return 0;
+}
