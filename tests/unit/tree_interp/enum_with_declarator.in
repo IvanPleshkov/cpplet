@@ -1,0 +1,55 @@
+// #584 — an enum-specifier carrying a declarator, the enum
+// counterpart of #566's class fix. enum-decl used to demand `;`
+// immediately after the body, so every form below dropped the WHOLE
+// declaration (tag, enumerators, and variable all undeclared).
+//
+// The rule now folds only the enum-specifier and hands the type name
+// back through the skeleton/dispatcher trailing splice; an unnamed
+// head gets a synthetic `__anon_enum_N`. Declarators that a body
+// with enumerator VALUES forces through the late (rule-fixpoint)
+// path arrive pre-folded as assign-BinaryOps and are unfolded back
+// into the raw run var-decl/multi-decl expect — into binary-op's own
+// tombstone slots, so the layout matches the skeleton-time shape.
+
+// 1 — unnamed + declarator + init (the issue's repro).
+enum {RED, BLUE} e = RED;
+// 2 — named + declarator.
+enum C {GREEN, YELLOW} c = YELLOW;
+// 3 — typedef form (the std/stdatomic.h `memory_order` shape).
+typedef enum {relaxed, seq_cst} memory_order;
+// 4 — scoped enum + declarator.
+enum class SC {A, B} sc = SC::B;
+// 5 — enumerator VALUES + multi-declarator (the late-path shape).
+enum {X = 5, Y = 9} two = Y, three = X;
+// 6 — underlying type + declarator.
+enum : int {U1 = 7} withu = U1;
+// 7 — member field with default init inside a class.
+struct H { enum {IN_A, IN_B} tag = IN_B; };
+
+int main() {
+    if (e != RED) return 1;
+    if (c != YELLOW) return 2;
+    memory_order mo = seq_cst;
+    if (mo != seq_cst) return 3;
+    if (sc != SC::B) return 4;
+    if (two != 9 || three != 5) return 5;
+    if (withu != 7) return 6;
+    H h;
+    if (h.tag != H::IN_B) return 7;
+    // 8 — local enums: plain and with values.
+    enum LN {LA, LB} ln = LB;
+    if (ln != LB) return 8;
+    enum {L1 = 3, L2} le = L2;
+    if (le != 4) return 9;
+    // 9 — plain definitions unharmed: no declarator, forward decl use.
+    enum {P, Q};
+    if (Q != 1) return 10;
+    // 10 — a compound statement followed by an expression statement
+    //      must still fold as an ExprStmt (the deferral is keyed on
+    //      the enum head, not on any Block).
+    int z = 0;
+    { z = 1; }
+    z = z + 1;
+    if (z != 2) return 11;
+    return 0;
+}

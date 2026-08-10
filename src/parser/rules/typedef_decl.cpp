@@ -46,7 +46,10 @@ public:
         // `[typedef, VarDecl]` the rule was written for.
         std::size_t spec_idx = SIZE_MAX;
         if (const Node* spec = peek(p, i, v_off);
-            spec && spec->kind == NodeKind::ClassDecl) {
+            spec && (spec->kind == NodeKind::ClassDecl
+                     // `typedef enum { … } T;` — the enum counterpart,
+                     // folded by enum-decl the same way (#584).
+                     || spec->kind == NodeKind::EnumDecl)) {
             spec_idx = index_alive_offset(p, i, v_off);
             ++v_off;
         }

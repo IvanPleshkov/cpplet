@@ -146,3 +146,6 @@ RulePtr make_co_return_rule();
 // the spelling a pure function of the input. Called by
 // `parse_tokens_spike` — the parser's single entry point.
 void reset_anon_class_names();
+// Same scheme for unnamed enum-specifiers with a declarator
+// (`enum { RED } e;` → `__anon_enum_N`, rules/enum_decl.cpp, #584).
+void reset_anon_enum_names();

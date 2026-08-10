@@ -62,6 +62,28 @@ public:
                 const Node* prev = p.children[j].get();
                 if (!prev) continue;
                 if (prev->kind == NodeKind::ClassBody) return {};
+                // Same defer for an ENUM body (#584): its body is a
+                // plain Block, so require the enum head to its left —
+                // a bare Block (compound statement) must NOT defer.
+                // Walk left past the optional head parts
+                // (`: underlying-type`, the name, `class`/`struct`)
+                // looking for the `enum` keyword, a bounded few hops.
+                if (prev->kind == NodeKind::Block) {
+                    int hops = 0;
+                    for (std::size_t q = j; q-- > 0 && hops < 5; ) {
+                        const Node* h = p.children[q].get();
+                        if (!h) continue;
+                        ++hops;
+                        if (is_kw(h, KeywordId::Enum)) return {};
+                        const bool head_part =
+                            h->kind == NodeKind::NameRef
+                            || is_type_kind(h->kind)
+                            || is_punct(h, PunctuatorId::Colon)
+                            || is_kw(h, KeywordId::Class)
+                            || is_kw(h, KeywordId::Struct);
+                        if (!head_part) break;
+                    }
+                }
                 break;
             }
         }

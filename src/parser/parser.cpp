@@ -728,6 +728,7 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
     // Per-parse rule state (see parser/rules/all.h) — reset up front so a
     // synthetic name depends only on the input, not on process history.
     reset_anon_class_names();
+    reset_anon_enum_names();
     auto root = std::make_unique<Node>();
     root->kind = NodeKind::Root;
     if (!tokens.empty()) {
