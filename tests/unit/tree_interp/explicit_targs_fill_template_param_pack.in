@@ -1,0 +1,67 @@
+// #549 — explicit template arguments for a template parameter PACK were
+// pre-seeded into the scalar substitution map instead of the pack map
+// (`rank_template_candidate`, overload.cpp). A pack substitutes from the
+// pack map only, so `count<A, B, A>()` materialised an instance named
+// `count<>` with an EMPTY pack — and `resolve_overloads` pinned the call
+// site to it. `--dump-instance-symbols` showed the two side by side:
+// `count<> specialization` (picked) next to the correct `count<A, B, A>`.
+//
+// [temp.arg.explicit]/3: a parameter pack takes every remaining explicit
+// argument.
+//
+// The symptom depended on what the body did with the empty pack:
+//   - a fold expression never expanded -> `Placeholder` at run time;
+//   - `sizeof...(T)` silently read 0.
+// Both are masked when the pack is also deducible from the CALL args
+// (`f(1, 2, 3)`), which is why the existing pack tests never caught it.
+//
+// Exit codes below name the failing assertion. Cross-checked against
+// g++ -std=c++20 (exit 0, no output).
+
+struct A {};
+struct B {};
+struct N5 { static const int value = 5; };
+struct N7 { static const int value = 7; };
+
+// sizeof... over a type pack bound purely by explicit args.
+template<class... T> constexpr int count() { return sizeof...(T); }
+
+// A leading non-pack parameter must still take the first explicit arg.
+template<class T, class... R> constexpr int arity() { return 1 + sizeof...(R); }
+
+// Unary fold over a type pack — the shape that used to Placeholder.
+template<class... T> constexpr int total() { return (T::value + ...); }
+
+// Binary fold with an init operand, plus a real function parameter.
+template<class... T> constexpr int total_from(int i) { return (i + ... + T::value); }
+
+// A non-pack template parameter alongside, to pin that scalar binding
+// keeps working through the same pre-seed loop.
+template<class T, class... R> constexpr int head_value() { return T::value; }
+
+// NTTP pack.
+template<int... N> constexpr int sum() { return (N + ... + 0); }
+
+int main() {
+    // 1-3: pack length, including the empty and single-element cases.
+    if (count<A, B, A>() != 3) return 1;
+    if (count<A>() != 1) return 2;
+    if (count<>() != 0) return 3;
+
+    // 4-5: a leading scalar parameter does not eat into the pack.
+    if (arity<A>() != 1) return 4;
+    if (arity<A, B, A>() != 3) return 5;
+
+    // 6-7: folds over the explicitly-supplied pack.
+    if (total<N5, N7>() != 12) return 6;
+    if (total_from<N5>(7) != 12) return 7;
+
+    // 8: scalar + pack in one head.
+    if (head_value<N7, N5, N5>() != 7) return 8;
+
+    // 9-10: an NTTP pack binds the same way.
+    if (sum<1, 2, 3>() != 6) return 9;
+    if (sum<>() != 0) return 10;
+
+    return 0;
+}

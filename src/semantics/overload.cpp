@@ -2454,6 +2454,26 @@ int rank_template_candidate(const Declaration& cand,
                 ++filled;
                 continue;
             }
+            // A template parameter PACK takes every remaining explicit
+            // arg ([temp.arg.explicit]/3), and it binds through
+            // `out_pack_mapping` — the scalar map is keyed for one
+            // node per name and `materialize_one` spells the instance
+            // from the pack map for a pack param. Dropping the args in
+            // the scalar map left the pack empty, so `f<N5>()` on a
+            // `template<class... T>` materialised (and pinned to) an
+            // `f<>` instance whose body still held the unexpanded
+            // fold/`sizeof...` — a Placeholder at run time.
+            if (tp->is_pack) {
+                std::vector<const Node*>& pack =
+                    out_pack_mapping[name_node->text];
+                for (std::size_t k = filled;
+                     k < explicit_template_args->children.size(); ++k) {
+                    pack.push_back(
+                        explicit_template_args->children[k].get());
+                }
+                filled = explicit_template_args->children.size();
+                break;
+            }
             out_mapping[name_node->text] = &arg;
             ++filled;
         }

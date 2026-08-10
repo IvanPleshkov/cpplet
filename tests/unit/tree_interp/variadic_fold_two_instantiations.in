@@ -1,0 +1,36 @@
+// #549, second face — ONE variadic fold function template instantiated
+// TWICE in the same TU with different explicit argument lists. Both
+// calls used to share the single empty-pack `all_of<>` instance the
+// explicit-arg pre-seed minted, so the program died with
+// `cps-interp: expression kind not yet supported: Placeholder` (the
+// fold in that instance's body was never expanded). With an
+// `all_of<>()` call ordered first the symptom degraded to a silently
+// WRONG answer instead.
+//
+// Each instantiation in isolation returned the correct value, which is
+// why this looked for a long time like a "instantiate a fold template
+// only once" restriction rather than a bug in explicit-arg binding.
+//
+// Exit codes below name the failing assertion. Cross-checked against
+// g++ -std=c++20 (exit 0, no output).
+
+struct T1 { static const bool value = true; };
+struct F1 { static const bool value = false; };
+
+template<class... T> bool all_of() { return (T::value && ...); }
+template<class... T> bool any_of() { return (T::value || ...); }
+
+int main() {
+    // 1-4: four distinct instantiations of the same fold template.
+    if (!all_of<T1, T1>()) return 1;
+    if (all_of<T1, F1>()) return 2;
+    if (!all_of<>()) return 3;          // empty && fold is true
+    if (!all_of<T1>()) return 4;
+
+    // 5-7: the same for the || fold, whose empty value is false.
+    if (!any_of<F1, T1>()) return 5;
+    if (any_of<F1, F1>()) return 6;
+    if (any_of<>()) return 7;
+
+    return 0;
+}
