@@ -2083,6 +2083,17 @@ void Lowerer::synthesize_implicit_constructors() {
                 auto vb_block = make_node(IrKind::Block, *anchor);
                 for (Class* vb : c->virtual_subobjects) {
                     if (!vb) continue;
+                    if (inh_call && vb == inh_base) {
+                        // A virtual base whose ctors this class
+                        // inherits: forward to it here, still under
+                        // the most-derived guard — a non-most-derived
+                        // subobject must not re-initialise it
+                        // ([class.inhctor.init]/1, [class.base.init]/7).
+                        std::size_t islot = base_slot_of(c, vb);
+                        if (islot == SIZE_MAX) continue;
+                        vb_block->children.push_back((*inh_call)(islot));
+                        continue;
+                    }
                     Function* vc = pick_effective(vb, nullptr);
                     if (!vc) continue;
                     std::size_t slot = base_slot_of(c, vb);
@@ -2448,20 +2459,35 @@ void Lowerer::synthesize_implicit_constructors() {
             const Node* qual = tgt.children[tgt.children.size() - 2].get();
             const Node* nm   = tgt.children[tgt.children.size() - 1].get();
             if (!qual || !nm) continue;
-            if (qual->kind != NodeKind::NameRef
-                || nm->kind != NodeKind::NameRef) continue;
+            if (nm->kind != NodeKind::NameRef) continue;
+            // `using A<int>::A;` — a class-template base spells its
+            // qualifier as a TemplateId. The template-name child is
+            // what the ctor name has to match; the instantiated base
+            // `Class` is named with its arguments attached (`A<int>`),
+            // so `base_named` below matches on the head component.
+            const Node* qual_name = qual;
+            if (qual->kind == NodeKind::TemplateId) {
+                if (qual->children.empty() || !qual->children[0]) continue;
+                qual_name = qual->children[0].get();
+            }
+            if (qual_name->kind != NodeKind::NameRef) continue;
             // `using A::A;` — the last two components spell the same
             // name. `using A::f;` (an ordinary member) never does.
-            if (qual->text != nm->text) continue;
+            if (qual_name->text != nm->text) continue;
+            // A base's `Class` name is either the plain class name or
+            // an instance spelling `Name<args>`; both name the ctor
+            // `Name`.
+            auto base_named = [](std::string_view bn,
+                                 std::string_view want) {
+                if (bn == want) return true;
+                return bn.size() > want.size()
+                       && bn.compare(0, want.size(), want) == 0
+                       && bn[want.size()] == '<';
+            };
             Class* base = nullptr;
             for (std::size_t bi = 0; bi < c->bases.size(); ++bi) {
                 Class* b = c->bases[bi];
-                if (!b || b->name != nm->text) continue;
-                if (bi < c->base_is_virtual.size()
-                    && c->base_is_virtual[bi]) break;   // virtual base:
-                                                        // the forwarding
-                                                        // shape below
-                                                        // doesn't apply
+                if (!b || !base_named(b->name, nm->text)) continue;
                 base = b;
                 break;
             }

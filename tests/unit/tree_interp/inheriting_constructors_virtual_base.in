@@ -1,0 +1,57 @@
+// Inheriting constructors from a VIRTUAL base — `using A::A;` where
+// `A` is a virtual base ([class.inhctor.init]/1, [class.base.init]/7).
+// The non-virtual form landed with #507, which deliberately skipped a
+// virtual base: the forwarding call went into the direct-base loop,
+// which skips virtual bases entirely, so `B b(6)` found no ctor and
+// fell through to a scalar copy-init. The forwarding call now goes
+// into the virtual-base block instead, under the same __most_derived
+// guard the implicit default ctor uses — so an intermediate class's
+// inherited ctor must NOT re-initialise the shared base when a more
+// derived class already did.
+//
+// Every exit code below was cross-checked against g++ -std=c++17.
+
+struct A {
+    int x;
+    A() : x(0) {}
+    A(int v) : x(v) {}
+    A(int a, int b) : x(a * 10 + b) {}
+};
+
+// 1 — direct virtual base.
+struct B : virtual A { int y; using A::A; };
+
+// 2 — B is no longer the most-derived object: C initialises the shared
+//     virtual base itself and B's forwarding call is suppressed.
+struct C : B { int z; C(int v) : A(v * 2), z(v) {} };
+
+// 3 — a virtual class-template base (both #507 legs at once).
+template <class T>
+struct TA { T x; TA() : x(0) {} TA(T v) : x(v) {} };
+struct VT : virtual TA<int> { using TA<int>::TA; };
+
+// 4 — diamond: both intermediates inherit the shared base's ctors;
+//     the most-derived object initialises it exactly once.
+struct L : virtual A { using A::A; };
+struct R : virtual A { using A::A; };
+struct D : L, R { int w; D(int v) : A(v), w(v + 1) {} };
+
+int main() {
+    B b(6);
+    if (b.x != 6) return 1;
+    B b2(3, 4);
+    if (b2.x != 34) return 2;
+
+    C c(3);
+    if (c.x != 6) return 3;         // C's A(v*2) wins, B does not re-run
+    if (c.z != 3) return 4;
+
+    VT v(8);
+    if (v.x != 8) return 5;
+
+    D d(5);
+    if (d.x != 5) return 6;
+    if (d.w != 6) return 7;
+
+    return 0;
+}

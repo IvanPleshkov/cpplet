@@ -1,0 +1,84 @@
+// Inheriting constructors from a CLASS-TEMPLATE base —
+// `using A<int>::A;` / `using A<T>::A;` ([namespace.udecl]/3,
+// [class.inhctor.init]). The plain `using A::A;` form landed with
+// #507; the template-base spelling stayed dead because the qualifier
+// is a TemplateId, not a NameRef, and because the instantiated base
+// class is named `A<int>` while the ctor is named `A`. Before the fix
+// every case below fell through to a scalar copy-init and died with
+// "FieldAccess parent is not a struct value".
+//
+// Every exit code below was cross-checked against g++ -std=c++17.
+
+template <class T>
+struct A {
+    T x;
+    A() : x(0) {}
+    A(T a) : x(a) {}
+    A(T a, T b) : x(a * 10 + b) {}
+};
+
+// 1 — the plain case: a non-template derived class, template base.
+struct B : A<int> { using A<int>::A; };
+
+// 2 — a class template inheriting its dependent base's ctors.
+template <class T>
+struct BT : A<T> { using A<T>::A; };
+
+// 3 — the derived class's own members are initialised as by the
+//     implicit default ctor (member with a real ctor, member with a
+//     default member initializer).
+struct M { int v; M() : v(7) {} };
+struct C : A<int> { M m; int k = 5; using A<int>::A; };
+
+// 4 — a derived ctor with the same signature hides the inherited one
+//     ([class.inhctor.init]/2); the other inherited ctors survive.
+struct H : A<int> {
+    int y;
+    using A<int>::A;
+    H(int a) : y(a + 1) {}
+};
+
+// 5 — reference parameter, forwarded by binding rather than by value.
+template <class T>
+struct R { T x; R(const T& a) : x(a + 1) {} };
+struct RD : R<int> { using R<int>::R; };
+
+// 6 — inheriting through a chain: G inherits B's inherited ctors.
+struct G : B { using B::B; };
+
+int main() {
+    B b(6);
+    if (b.x != 6) return 1;
+    B b2(3, 4);
+    if (b2.x != 34) return 2;
+
+    BT<int> bt(9);
+    if (bt.x != 9) return 3;
+    BT<int> bt2(1, 2);
+    if (bt2.x != 12) return 4;
+
+    C c(2);
+    if (c.x != 2) return 5;
+    if (c.m.v != 7) return 6;       // member ctor still runs
+    if (c.k != 5) return 7;         // default member initializer intact
+
+    H h(4);
+    if (h.x != 0) return 8;         // derived H(int) wins, base default-init
+    if (h.y != 5) return 9;
+    H h2(3, 4);
+    if (h2.x != 34) return 10;      // inherited A(int,int) still reachable
+
+    int n = 4;
+    RD r(n);
+    if (r.x != 5) return 11;
+
+    G g(7);
+    if (g.x != 7) return 12;
+
+    // The base's copy ctor is NOT inherited — the derived class's own
+    // implicit copy ctor handles this, and the two must not collide.
+    B b3 = b;
+    if (b3.x != 6) return 13;
+
+    return 0;
+}
