@@ -122,6 +122,20 @@ public:
             // and a member function's trailing const must stay a loose
             // sibling for func-def's trailer walk to find.
             if (a->kind == NodeKind::FunctionType) return {};
+            // Mirror of the prefix path's qualified-name defer, on the
+            // LEFT side (#598): in `N::T const&` the run is still
+            // `N :: T const` when this rule reaches `T` — folding
+            // `[T, const]` here strands `N ::` and drops the whole
+            // declaration. Defer while a `::` sits immediately left of
+            // the type head; qualified-name will absorb it (including
+            // the deeper `ns::sub::V const` nest and the templated
+            // `N::X<T> const` head, which both pass through this
+            // intermediate shape) and the suffix fold then fires on the
+            // completed QualifiedName.
+            if (i > 0
+                && is_punct(peek(p, i, -1), PunctuatorId::ScopeResolution)) {
+                return {};
+            }
             auto rep = fresh(NodeKind::QualifiedType, *a, *b);
             rep->keyword_id = b->keyword_id;
             rep->children.push_back(std::move(p.children[i]));
