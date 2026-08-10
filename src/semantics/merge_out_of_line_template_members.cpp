@@ -286,6 +286,42 @@ std::string spell_params(const Node& fn,
     return out;
 }
 
+// The `template <> struct C<int> { … };` in `decls` — an explicit class
+// specialization — whose TemplateId spells exactly `want`. Unlike
+// `find_primary_class_body` there is nothing to restate: both sides
+// write concrete arguments, so the whole TemplateId goes through one
+// structural `spell_type`, which tells `C<int>` from `C<char>` and from
+// `C<int, int>` in a single comparison. A partial specialization is
+// excluded by the empty-parameter-list check — its head still declares
+// parameters, and an out-of-line member of one restates them.
+Node* find_class_spec_body(ChildList& decls, const Node& want) {
+    const std::vector<std::string_view> no_rename;
+    std::string want_sig;
+    spell_type(want, no_rename, no_rename, want_sig);
+    Node* found = nullptr;
+    for (auto& d : decls) {
+        if (!d || d->kind != NodeKind::TemplateDecl) continue;
+        if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
+        if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
+        if (!d->children[0]->children.empty()) continue;   // `template <>` only
+        Node& cd = *d->children[1];
+        if (cd.kind != NodeKind::ClassDecl) continue;
+        if (cd.children.empty() || !cd.children[0]) continue;
+        if (cd.children[0]->kind != NodeKind::TemplateId) continue;
+        std::string here;
+        spell_type(*cd.children[0], no_rename, no_rename, here);
+        if (here != want_sig) continue;
+        Node* body = nullptr;
+        for (auto& c : cd.children) {
+            if (c && c->kind == NodeKind::ClassBody) body = c.get();
+        }
+        if (!body) continue;              // forward declaration
+        if (found) return nullptr;        // ambiguous — leave it alone
+        found = body;
+    }
+    return found;
+}
+
 // The in-class declarator `decl` names the same member as the
 // out-of-line definition's declarator `def`. An ordinary member is a
 // `NameRef` compared by text; an operator is an `OperatorName`, whose
@@ -588,12 +624,120 @@ NodePtr build_spliced_dtor_def(Node& def,
     return rep;
 }
 
+// An out-of-line member definition of an explicit CLASS specialization
+// (#555):
+//
+//   template <class T> struct C { … };
+//   template <> struct C<int> { C(int); ~C(); int f() const; };
+//   C<int>::C(int a) : x(a) { }
+//   C<int>::~C() { }
+//   int C<int>::f() const { … }
+//
+// Once the class is explicitly specialized its members are ordinary
+// members, so — unlike every shape above — the definition carries NO
+// template head of its own; it is a plain namespace-scope definition
+// whose qualifier happens to be a `TemplateId`. That qualifier is the
+// blind spot #509 named: scope_builder's `out_of_line_owner_scope` and
+// the IR's `class_for_qualifier` understand a bare `NameRef` only, so
+// without this the specialization keeps its bodiless declarations and
+// the call dies with `function 'f' has no body`.
+//
+// Same equivalence #509 used, one target over: splice the definition
+// into the SPECIALIZATION's ClassBody. Both sides spell concrete
+// arguments, so there are no template parameters to rename and the two
+// rename vectors are handed in empty.
+//
+// Returns true when `decls[i]` was consumed and must be erased.
+bool try_merge_class_spec_member(ChildList& decls, std::size_t i) {
+    Node& def = *decls[i];
+    const std::vector<std::string_view> no_rename;
+
+    if (def.kind == NodeKind::OutOfLineDtorDef) {
+        // (Qualifier, NameRef, Block) — see `build_spliced_dtor_def`.
+        if (def.children.size() != 3) return false;
+        if (!def.children[0] || !def.children[1] || !def.children[2]) return false;
+        if (def.children[0]->kind != NodeKind::TemplateId) return false;
+        if (def.children[1]->kind != NodeKind::NameRef) return false;
+        if (def.children[2]->kind != NodeKind::Block) return false;
+        const Node& tid = *def.children[0];
+        if (tid.children.empty() || !tid.children[0]) return false;
+        if (tid.children[0]->kind != NodeKind::NameRef) return false;
+        Node* body = find_class_spec_body(decls, tid);
+        if (!body) return false;
+        Slot target;
+        if (!find_dtor_splice_target(*body, target)) return false;
+        NodePtr rep = build_spliced_dtor_def(def, no_rename, no_rename,
+                                             tid.children[0]->text);
+        if (!rep) return false;
+        ChildList& list = *target.list;
+        auto pos = list.erase(
+            list.begin() + static_cast<std::ptrdiff_t>(target.idx));
+        list.insert(pos, std::move(rep));
+        return true;
+    }
+
+    const bool is_ctor = def.kind == NodeKind::CtorDef;
+    if (def.kind != NodeKind::FuncDef && !is_ctor) return false;
+    DefLayout lay;
+    if (!def_layout(def.kind, lay)) return false;
+    if (def.children.size() <= lay.param_idx) return false;
+    if (!def.children[lay.name_idx]) return false;
+    if (is_ctor) {
+        // (Name, ParamList, [MemInitList], Block).
+        if (!def.children.back()
+            || def.children.back()->kind != NodeKind::Block) return false;
+    } else {
+        if (def.children.size() < 4 || !def.children[3]) return false;
+        if (def.children[3]->kind != NodeKind::Block) return false;
+    }
+
+    Node& qn = *def.children[lay.name_idx];
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) return false;
+    if (!qn.children[0] || !qn.children[1]) return false;
+    if (qn.children[0]->kind != NodeKind::TemplateId) return false;
+    if (qn.children[1]->kind != NodeKind::NameRef
+        && qn.children[1]->kind != NodeKind::OperatorName) return false;
+
+    Node* body = find_class_spec_body(decls, *qn.children[0]);
+    if (!body) return false;
+
+    // Pick the target BEFORE touching the definition (#514).
+    Slot target;
+    const NodeKind want = is_ctor ? NodeKind::CtorDecl : NodeKind::FuncDecl;
+    if (!find_splice_target(*body, want, *qn.children[1], param_count(def),
+                            spell_params(def, no_rename, no_rename), target)) {
+        return false;
+    }
+
+    // `C<int>::f` → `f`, then move the whole definition into the class.
+    NodePtr fn = std::move(decls[i]);
+    // Hoist the bare name out before overwriting the slot: the
+    // assignment destroys the QualifiedName the source unique_ptr
+    // lives in.
+    NodePtr bare_name = std::move(qn.children[1]);
+    fn->children[lay.name_idx] = std::move(bare_name);
+    carry_default_args(*target.node(), *fn);
+    // erase + insert, not assign: `ChildList` caches each child's kind.
+    ChildList& list = *target.list;
+    auto pos =
+        list.erase(list.begin() + static_cast<std::ptrdiff_t>(target.idx));
+    list.insert(pos, std::move(fn));
+    return true;
+}
+
 // One declaration list (Root or a NamespaceBody).
 void process_decl_list(ChildList& decls) {
     std::vector<std::size_t> merged;
     for (std::size_t i = 0; i < decls.size(); ++i) {
         NodePtr& d = decls[i];
-        if (!d || d->kind != NodeKind::TemplateDecl) continue;
+        if (!d) continue;
+        if (d->kind != NodeKind::TemplateDecl) {
+            // A definition with NO template head, qualified by a
+            // TemplateId — the member of an explicit class
+            // specialization (#555).
+            if (try_merge_class_spec_member(decls, i)) merged.push_back(i);
+            continue;
+        }
         if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
         if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
         // An out-of-line MEMBER template goes in one level deeper —

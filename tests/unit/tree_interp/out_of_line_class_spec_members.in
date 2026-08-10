@@ -1,0 +1,158 @@
+// Out-of-line member definitions of an explicit CLASS specialization
+// (#555).
+//
+//     template <class T> struct C { … };
+//     template <> struct C<int> { int f(); };
+//     int C<int>::f() { return 42; }
+//
+// Once the class is explicitly specialized its members are ordinary
+// members, so the definition carries NO template head of its own — it
+// is a plain namespace-scope definition whose qualifier happens to be a
+// `TemplateId`. That is the blind spot #509 named: scope_builder's
+// `out_of_line_owner_scope` and the IR's `class_for_qualifier`
+// understand a bare `NameRef` qualifier only. The specialization kept
+// the bodiless declarations its class body seeded and every call died
+// with `cps-interp: function 'f' has no body`.
+//
+// `merge_out_of_line_template_members` now applies the #509 equivalence
+// one target over: the definition is spliced into the SPECIALIZATION's
+// ClassBody. Both sides spell concrete template arguments, so there is
+// nothing to rename — the whole `TemplateId` is compared as one
+// structural spelling, which is also what keeps `C<int>` from claiming
+// `C<char>`'s definition.
+//
+// Cross-checked against g++ -std=c++17. Exit code says which assertion
+// failed.
+
+int log_ = 0;
+
+void note(int v) { log_ = log_ * 10 + v; }
+
+// The primary must keep its own body: only `C<int>` is specialized.
+template <class T> struct C {
+    int f() { return 1; }
+};
+template <> struct C<int> {
+    int f();
+};
+int C<int>::f() { return 42; }
+
+// A second specialization of the same primary — the two definitions
+// must not cross over. Members here cover the rest of the surface: a
+// constructor with a mem-initializer, a destructor, a `const` member,
+// and a same-arity overload set told apart by parameter type (#534's
+// spelled-type comparison, reached with no renaming map).
+template <> struct C<char> {
+    int x;
+    C(int a);
+    ~C();
+    int f() const;
+    int g(int a);
+    int g(double a);
+    int h(int a, int b = 7);
+};
+C<char>::C(int a) : x(a) { note(1); }
+C<char>::~C() { note(2); }
+int C<char>::f() const { return x + 1; }
+int C<char>::g(int a) { return a + 10; }
+int C<char>::g(double a) { return 100; }
+int C<char>::h(int a, int b) { return a * b; }
+
+// A conversion operator: its in-class declaration is a `FuncDecl` whose
+// name is an `OperatorName` carrying its identity in `keyword_id` /
+// `text` rather than in `punct_id` (#553).
+template <class T> struct Conv {
+    int v;
+};
+template <> struct Conv<int> {
+    int v;
+    Conv(int a);
+    operator int();
+};
+Conv<int>::Conv(int a) : v(a) { }
+Conv<int>::operator int() { return v * 2; }
+
+// A specialization declared inside a namespace: the merge pass walks
+// NamespaceBody decl lists too, and the definition has to find its
+// specialization within the SAME list.
+//
+// The constructor is deliberately left IN-CLASS here: an out-of-line
+// one would hit #557, an unrelated parser bug where a namespace-nested
+// out-of-line constructor stops parsing once any out-of-line
+// constructor precedes it at global scope (`C<char>::C` above would be
+// enough). It reproduces identically without this file's fix.
+namespace ns {
+template <class T> struct Res {
+    int get() { return 3; }
+};
+template <> struct Res<int> {
+    int held;
+    Res(int a) : held(a) { }
+    int get();
+};
+int Res<int>::get() { return held + 5; }
+}
+
+// A multi-argument primary — the comparison is over the whole argument
+// list, so `Pair<int, char>` must not answer for `Pair<char, int>`.
+template <class A, class B> struct Pair {
+    int tag() { return 0; }
+};
+template <> struct Pair<int, char> {
+    int tag();
+};
+template <> struct Pair<char, int> {
+    int tag();
+};
+int Pair<int, char>::tag() { return 12; }
+int Pair<char, int>::tag() { return 21; }
+
+int main() {
+    // 1. The specialization's out-of-line body runs; the primary's does
+    //    not leak into it, and is itself untouched.
+    C<int> a;
+    if (a.f() != 42) return 1;
+    C<double> b;
+    if (b.f() != 1) return 2;
+
+    // 2. Constructor body + mem-initializer, and a `const` member.
+    log_ = 0;
+    {
+        C<char> c(5);
+        if (log_ != 1) return 3;
+        if (c.x != 5) return 4;
+        if (c.f() != 6) return 5;
+
+        // 3. Same-arity overloads separated by parameter type.
+        if (c.g(1) != 11) return 6;
+        if (c.g(1.5) != 100) return 7;
+
+        // 4. A default argument spelled on the in-class declaration
+        //    travels with the spliced definition.
+        if (c.h(3) != 21) return 8;
+        if (c.h(3, 2) != 6) return 9;
+    }
+    // 5. The destructor body ran on scope exit.
+    if (log_ != 12) return 10;
+
+    // 6. An out-of-line conversion operator.
+    Conv<int> cv(4);
+    int n = cv;
+    if (n != 8) return 11;
+
+    // 7. Namespace-scoped specialization.
+    ns::Res<int> r(6);
+    if (r.get() != 11) return 12;
+    ns::Res<char> r2;
+    if (r2.get() != 3) return 13;
+
+    // 8. Two specializations of a two-parameter primary do not cross.
+    Pair<int, char> p1;
+    if (p1.tag() != 12) return 14;
+    Pair<char, int> p2;
+    if (p2.tag() != 21) return 15;
+    Pair<int, int> p3;
+    if (p3.tag() != 0) return 16;
+
+    return 0;
+}
