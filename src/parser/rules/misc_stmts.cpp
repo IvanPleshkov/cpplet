@@ -31,6 +31,15 @@ public:
 // class-base spec. Inside a Block neither shape competes — `?:` is
 // folded into a TernaryExpr long before this fires, and base specs
 // don't live in Block.
+//
+// `[NameRef, :, ;]` is the same statement with an EMPTY statement for
+// a body (`e:;`) — a very common way to write a landing pad right
+// before a `}`. There is no rule that folds a lone `;` into a
+// statement node, so `is_stmt_kind` used to reject it, the whole
+// label stayed unfolded, and the bare `NameRef` left behind in the
+// Block was reported as an undeclared identifier while `goto e`
+// found no label at all (#565). Fold it here and synthesise the
+// `EmptyStmt` body ourselves.
 class LabelStmtRule : public Rule {
 public:
     std::string_view name() const override { return "label-stmt"; }
@@ -45,10 +54,16 @@ public:
         const Node* body = peek(p, i, 2);
         if (!label || label->kind != NodeKind::NameRef) return {};
         if (!is_punct(colon, PunctuatorId::Colon)) return {};
-        if (!body || !is_stmt_kind(body->kind)) return {};
+        if (!body) return {};
+        const bool empty_body = is_punct(body, PunctuatorId::Semicolon);
+        if (!empty_body && !is_stmt_kind(body->kind)) return {};
         auto rep = fresh(NodeKind::LabelStmt, *label, *body);
         rep->children.push_back(std::move(p.children[i]));
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+        if (empty_body) {
+            rep->children.push_back(fresh(NodeKind::EmptyStmt, *body, *body));
+        } else {
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
+        }
         return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
     }
 };

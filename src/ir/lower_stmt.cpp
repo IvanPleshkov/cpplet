@@ -44,6 +44,11 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
         case NodeKind::LabelStmt:    out = lower_label(n); break;
         case NodeKind::TryStmt:      out = lower_try(n); break;
         case NodeKind::ExprStmt:     out = lower_expr_stmt(n); break;
+        // The empty statement (`e:;` — #565) does nothing at runtime;
+        // an empty Block is the IR's no-op. For-header slots keep
+        // their own EmptyStmt handling (lower_for) and never reach
+        // this dispatch.
+        case NodeKind::EmptyStmt:    out = make_node(IrKind::Block, n); break;
         case NodeKind::NewExpr: {
             // CB-149 — `::new (buf) T(args);` at statement position
             // sometimes appears as a bare `NewExpr` child of the

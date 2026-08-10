@@ -186,7 +186,8 @@ enum class NodeKind {
     AsmStmt,       // `asm ( "string" ) ;`. Single StringLit child (the asm body).
     ReturnStmt,
     ExprStmt,
-    EmptyStmt,     // a missing slot in a for-header (`for(;;)`); no children
+    EmptyStmt,     // a missing slot in a for-header (`for(;;)`), or the
+                   // empty statement body of a label (`e:;`); no children
     VarDecl,
     FieldDecl,     // type + name inside a ClassBody
     BitFieldDecl,  // `Type Name : Width ;` inside a ClassBody.

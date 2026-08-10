@@ -1,0 +1,65 @@
+// #565 — a label whose statement is the EMPTY statement (`e:;`) used
+// to be dropped by the parser: the label-stmt rule demanded a folded
+// statement after the `:`, a lone `;` is not one, so the label never
+// folded, `goto` could not see it, and the leftover bare NameRef was
+// reported as an undeclared identifier.
+// Exit code = the number of the assert that failed.
+
+// 1. Forward goto over code, landing on `e:;`.
+int forward() {
+    int x = 1;
+    goto e;
+    x = 999;        // skipped
+e:;
+    return x;
+}
+
+// 2. The label with the empty statement comes BEFORE the goto and is
+//    jumped back to.
+int backward() {
+    int n = 0;
+top:;
+    n = n + 1;
+    if (n < 3) goto top;
+    return n;
+}
+
+// 3. `done:;` is the last statement of a nested block.
+int last_in_block() {
+    int x = 0;
+    {
+        goto done;
+        x = 7;      // skipped
+    done:;
+    }
+    return x + 1;
+}
+
+// 4. An ordinary labelled statement still folds and still runs.
+int ordinary() {
+    int x = 2;
+    goto l;
+    x = 5;          // skipped
+l:  x = x * 10;
+    return x;
+}
+
+// 5. Two empty-statement labels in a row — the rule has to fire twice
+//    at the same block level.
+int siblings() {
+    int x = 0;
+    goto second;
+    x = 9;          // skipped
+first:;
+second:;
+    return x;
+}
+
+int main() {
+    if (forward() != 1) return 1;
+    if (backward() != 3) return 2;
+    if (last_in_block() != 1) return 3;
+    if (ordinary() != 20) return 4;
+    if (siblings() != 0) return 5;
+    return 0;
+}
