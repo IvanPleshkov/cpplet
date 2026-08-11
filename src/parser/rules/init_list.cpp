@@ -106,7 +106,13 @@ public:
                      && i >= 2
                      && (is_decl_scope_kind(p.kind)
                           || p.kind == NodeKind::Block
-                          || p.kind == NodeKind::ClassBody)) {
+                          || p.kind == NodeKind::ClassBody
+                          // For/if/while-header init or condition:
+                          // `for (int n{}; …)` (#600). Safe — an
+                          // expression can never juxtapose
+                          // `Type Name {…}` inside parens (default
+                          // args use `=`, not braces).
+                          || p.kind == NodeKind::ParenGroup)) {
                 const Node* prev2 = peek(p, i, -2);
                 if (prev2 && is_type_kind(prev2->kind)) ok = true;
                 // Mem-init brace-init shape: `: e_{42}` inside a

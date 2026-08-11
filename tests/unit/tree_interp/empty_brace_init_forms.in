@@ -1,0 +1,45 @@
+// #600 — empty brace-init declarator forms that used to drop:
+//   * `char* p{};` — brace-construct-expr took `*` as a multiply
+//     introducer and ate `p{}`; pointer-type also had no Block/
+//     InitList declarator terminator, so unary-prefix then claimed
+//     `* p` as a deref. Both legs fixed with the [stmt.ambig]-style
+//     declaration preference.
+//   * `for (int n{}; …)` — init-list's `Type Name {init}` branch
+//     didn't fire inside a ParenGroup, so the for-header init never
+//     became a VarDecl (the interpreter hit a Placeholder stmt).
+
+int main() {
+    // 1 — the issue's repro: pointer + empty braces.
+    char* p{};
+    if (p != nullptr) return 1;
+    // 2 — plain block-scope control (always worked).
+    int n{};
+    if (n != 0) return 2;
+    // 3 — pointer + non-empty braces.
+    int v = 5;
+    int* q{&v};
+    if (*q != 5) return 3;
+    // 4 — for-header brace-init.
+    int s = 0;
+    for (int i{}; i != 3; ++i) { s = s + 1; }
+    if (s != 3) return 4;
+    // 5 — for-header non-empty brace-init.
+    int t = 0;
+    for (int i{1}; i != 4; ++i) { t = t + i; }
+    if (t != 6) return 5;
+    // 6 — for-header pointer brace-init.
+    for (char* r{}; r == nullptr; ) { s = s + 10; break; }
+    if (s != 13) return 6;
+    // 7 — multiplication control: `*` before a brace-construct stays
+    //     an expression when the left operand is provably not a type
+    //     (a literal). `var * T{...}` is the shape sacrificed to the
+    //     declaration preference — a NameRef head is indistinguishable
+    //     from a type name without scope info.
+    struct M { int x; };
+    int m = 2 * M{21}.x;
+    if (m != 42) return 7;
+    // 8 — class-name pointer head with empty braces.
+    M* mp{};
+    if (mp != nullptr) return 8;
+    return 0;
+}

@@ -376,6 +376,19 @@ public:
                 default:
                     break;
             }
+        } else if (term && (term->kind == NodeKind::Block
+                             || term->kind == NodeKind::InitList)) {
+            // Brace-init declarator: `char* p{};` / `T* p{q};` (#600).
+            // The `{}` is a raw Block until init-list reclassifies it
+            // (or an InitList already, if init-list won the race).
+            // Without this terminator the named branch declines, and
+            // unary-prefix then claims `* p` as a deref while
+            // brace-construct-expr eats `p{}` — the declaration
+            // drops. The expression reading (`a * b{}` — multiply by
+            // a brace-construct temporary) loses to the ubiquitous
+            // pointer declarator, the same [stmt.ambig]-style
+            // preference as brace-construct-expr's star guard.
+            right_ok = true;
         } else if (term && term->kind == NodeKind::ParenGroup) {
             // `int* f(…)` — pointer return type of a function
             // declarator. Pointer-type folds the return type so the

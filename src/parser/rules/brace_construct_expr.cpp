@@ -113,6 +113,20 @@ public:
             // brace-init for the RHS doesn't fold and the surrounding
             // `binary-op` rule's defer-on-`{...}` guard ends up
             // stuck because RHS never becomes a non-type expr.
+            // `*` introduces expression position only as a BINARY
+            // multiply — `a * T{3}`. When the node BEFORE the `*` is a
+            // type-shape node, the star is a pointer declarator and
+            // `Type * name {}` is a declaration (`char* p{};`, #600);
+            // firing here reads it as `char * (p{})` and the whole
+            // declaration drops. Mirrors [stmt.ambig]'s declaration
+            // preference: `x * T{3}` as a discarded expression
+            // statement loses, the ubiquitous pointer-decl wins.
+            if (!ok_prev && is_punct(prev, PunctuatorId::Star)) {
+                const Node* before_star = peek(p, i, -2);
+                if (before_star && is_type_kind(before_star->kind)) {
+                    return {};
+                }
+            }
             if (!ok_prev && prev->kind == NodeKind::TokenPunct) {
                 switch (prev->punct_id) {
                     case PunctuatorId::Plus:
