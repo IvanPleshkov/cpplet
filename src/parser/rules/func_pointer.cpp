@@ -667,6 +667,21 @@ public:
         if (!is_punct(term, PunctuatorId::Greater)
             && !is_punct(term, PunctuatorId::RightShift)
             && !is_punct(term, PunctuatorId::Comma)) return {};
+        // A trailing `,` alone does NOT pin a template-arg-list — a
+        // multi-declarator list has commas too, and `T a(g), b(g);`
+        // (args that are NameRefs, so the paren passes for a param
+        // list) would fold `a(g)` into a FunctionType here, stranding
+        // the rest of the declaration (#599). Inside a real template-
+        // arg-list the slot's LEFT neighbour is the list opener `<` or
+        // a previous-arg separator `,`; a declarator's left neighbour
+        // is its decl-specifier type. Require the left pin for the
+        // comma-terminated case (`>` / `>>` stay as before — they
+        // close the list themselves).
+        if (is_punct(term, PunctuatorId::Comma)) {
+            const Node* prev = i > 0 ? peek(p, i, -1) : nullptr;
+            if (!is_punct(prev, PunctuatorId::Less)
+                && !is_punct(prev, PunctuatorId::Comma)) return {};
+        }
 
         if (pg->kind == NodeKind::ParenGroup) {
             if (!is_func_param_paren(pg)) return {};

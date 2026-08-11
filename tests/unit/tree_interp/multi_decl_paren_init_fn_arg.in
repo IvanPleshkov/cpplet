@@ -1,0 +1,37 @@
+// #599 — `T a(g), b(g);` lost the second and later declarators.
+// Root cause was in the PARSER, not template-ctor deduction: with a
+// NameRef argument, `(g)` passes for a parameter list, and
+// func-type-template-arg accepted a trailing `,` alone as proof of a
+// template-arg-list — folding `a(g)` into FunctionType(a, ParamList(g))
+// and stranding `, b(g)`. The fix requires the LEFT neighbour to pin
+// the list too (`<` or a previous-arg `,`); a declarator's left
+// neighbour is its decl-specifier type, so the fold declines.
+
+struct T {
+    int k;
+    template<class F> T(F f) { k = f(); }
+};
+struct S {
+    int k;
+    S(int v) { k = v; }
+};
+int g() { return 7; }
+
+// The original rule's purpose must keep working: a naked function
+// type as a template argument, comma-terminated with `<` or `,` on
+// the left.
+template<class F, class X> struct Holder { int tag; Holder() { tag = 1; } };
+Holder<int(int), int> h1;         // func-type first (prev is `<`)
+Holder<int, int(int)> h2;         // func-type last  (prev is `,`)
+
+int main() {
+    T a(g), b(g);                 // the issue's repro
+    if (a.k != 7) return 1;
+    if (b.k != 7) return 2;
+    S c(1), d(2), e(3);           // plain-ctor control (always worked)
+    if (c.k != 1 || d.k != 2 || e.k != 3) return 3;
+    T x(g);                       // single-declarator control
+    if (x.k != 7) return 4;
+    if (h1.tag != 1 || h2.tag != 1) return 5;
+    return 0;
+}
