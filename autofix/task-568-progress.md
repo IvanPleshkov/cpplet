@@ -17,6 +17,38 @@ Read this first, then re-run the stage repros.
 All six stages landed. Gates at close: unit 1317 pass / 0 fail,
 std 824 pass / 0 fail.
 
+## Session 2 (2026-08-12) — verification + close-out
+
+No code changes. Session 1 landed all six stages; this session
+independently re-verified them and closed the loop on the issue.
+
+- Rebuilt from a clean tree; issue repro (`throw std::runtime_error` /
+  `catch (const std::exception&)`, `-I std`) exits 7 as designed.
+- Re-ran both gates from scratch: **unit 1317 / 0**, **std 824 / 0**.
+- Confirmed every stage has the tests the plan asked for, and that the
+  `.exit` goldens encode real success signals (`try_catch_namespaced_base`
+  expecting 7 is the handler's `return b.tag`, not a broken state).
+- **Ablation check of the stage-A fix**: stubbed out the `current_scope_`
+  anchor in `resolve_class_bases`, rebuilt, and both stage-A tests went
+  red with the issue's exact headline output — `terminate called after
+  throwing an instance of 'runtime_error'` — plus a Placeholder lvalue
+  trap on the no-std repro. The one-line anchor is genuinely
+  load-bearing and the tests pin it. Fix restored, tree clean, both
+  green again.
+- Posted the per-stage close-out on #568 (comment 5272510794): stage
+  table with commits, the stage-A root cause, why stage F item 1 was
+  fixed rather than BLOCKED, how the IR-structural veto was respected,
+  and the residual/adjacent gaps below. Issue left OPEN and untitled-
+  changed, per the run rules.
+
+Nothing is BLOCKED. Residual work, none of it in #568's scope:
+`nested_exception`/`throw_with_nested`/`rethrow_if_nested` are still
+`throw 0;` stubs, and the three adjacent pre-existing gaps recorded in
+the stage C/E sections above (parenthesised comma expr in a var-decl
+initialiser; `= default` copy-assignment has no synthesized body;
+calling a function pointer straight out of a call expression) remain
+open and un-filed.
+
 ## Stage A — diagnosis (the gold; do not rediscover)
 
 The matcher, the unwinder, slicing and rethrow were all FINE. The bug was
