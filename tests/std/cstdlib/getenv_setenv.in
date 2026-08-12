@@ -1,0 +1,35 @@
+// `std::getenv` / `setenv` / `putenv` / `unsetenv` (the latter three are
+// POSIX extensions, not standard C++, but glibc exposes them via
+// <stdlib.h> and corpus C code relies on them). Backed by a private
+// in-process table (no OS environ here), so this only checks internal
+// round-trip behaviour, not inheritance from a real process environment.
+
+#include <cstdlib>
+#include <cstring>
+
+int main() {
+    if (std::getenv("CPPLET_TEST_VAR_1") != nullptr) return 1;
+
+    if (std::setenv("CPPLET_TEST_VAR_1", "bar", 1) != 0) return 2;
+    if (std::strcmp(std::getenv("CPPLET_TEST_VAR_1"), "bar") != 0) return 3;
+
+    // overwrite = 0 must not replace an existing value.
+    if (std::setenv("CPPLET_TEST_VAR_1", "baz", 0) != 0) return 4;
+    if (std::strcmp(std::getenv("CPPLET_TEST_VAR_1"), "bar") != 0) return 5;
+
+    // overwrite = 1 replaces it.
+    if (std::setenv("CPPLET_TEST_VAR_1", "baz", 1) != 0) return 6;
+    if (std::strcmp(std::getenv("CPPLET_TEST_VAR_1"), "baz") != 0) return 7;
+
+    char kv[] = "CPPLET_TEST_VAR_2=42";
+    if (std::putenv(kv) != 0) return 8;
+    if (std::strcmp(std::getenv("CPPLET_TEST_VAR_2"), "42") != 0) return 9;
+
+    if (std::unsetenv("CPPLET_TEST_VAR_2") != 0) return 10;
+    if (std::getenv("CPPLET_TEST_VAR_2") != nullptr) return 11;
+
+    // Unsetting a name that was never set is a no-op, not an error.
+    if (std::unsetenv("CPPLET_TEST_VAR_NEVER_SET") != 0) return 12;
+
+    return 0;
+}

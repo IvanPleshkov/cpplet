@@ -294,4 +294,28 @@ inline char* strerror(int errnum) {
     return msg;
 }
 
+// https://man7.org/linux/man-pages/man3/strdup.3.html (POSIX, not
+// standard C++, but glibc exposes both via <string.h>). The real libc
+// versions allocate with malloc so the result is freed with free();
+// that pairing isn't available here (malloc/free are unimplemented
+// stubs in <cstdlib> — no raw-heap-allocation primitive exists below
+// the `new`-expression path), so these allocate with `new[]` instead.
+// Guest code that only reads the result works identically; a later
+// `free()` on it will still hit the pre-existing malloc/free stub gap,
+// same as it would for any other malloc-shaped POSIX call.
+inline char* strdup(const char* str) {
+    size_t n = strlen(str);
+    char* p = new char[n + 1];
+    strcpy(p, str);
+    return p;
+}
+inline char* strndup(const char* str, size_t n) {
+    size_t len = 0;
+    while (len < n && str[len] != '\0') ++len;
+    char* p = new char[len + 1];
+    for (size_t i = 0; i < len; ++i) p[i] = str[i];
+    p[len] = '\0';
+    return p;
+}
+
 }  // namespace std

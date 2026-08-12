@@ -1,0 +1,29 @@
+// `std::strdup` / `strndup` (POSIX extensions, not standard C++, but
+// glibc exposes both via <string.h>). Allocated with `new[]` here since
+// malloc/free are unimplemented stubs (no raw-heap-allocation primitive
+// below the `new`-expression path) — freed with `delete[]` accordingly.
+
+#include <cstring>
+
+int main() {
+    char* d = std::strdup("hello world");
+    if (std::strcmp(d, "hello world") != 0) return 1;
+    d[0] = 'H';
+    if (std::strcmp(d, "Hello world") != 0) return 2;
+    delete[] d;
+
+    char* n = std::strndup("hello world", 5);
+    if (std::strcmp(n, "hello") != 0) return 3;
+    delete[] n;
+
+    // n shorter than the source: still copies the whole (short) string.
+    char* n2 = std::strndup("hi", 10);
+    if (std::strcmp(n2, "hi") != 0) return 4;
+    delete[] n2;
+
+    char* e = std::strdup("");
+    if (std::strcmp(e, "") != 0) return 5;
+    delete[] e;
+
+    return 0;
+}
