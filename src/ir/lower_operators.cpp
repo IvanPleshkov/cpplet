@@ -1,5 +1,6 @@
 #include "ir/lower_internal.h"
 
+#include "ir/arith_conv.h"
 #include "ir/callable_select.h"
 
 // Operator + member-access lowering and the shared receiver / class
@@ -1016,15 +1017,19 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             out->type = module_->types.bool_t();
             break;
         case BinOp::Add:
-            // `p + i` or `i + p` → pointer; otherwise lhs type.
-            out->type = l_ptr ? lt : (r_ptr ? rt : lt);
+            // `p + i` or `i + p` → pointer; otherwise the common type.
+            out->type = l_ptr ? lt : (r_ptr ? rt
+                                            : usual_arith_type(module_->types,
+                                                               lt, rt));
             break;
         case BinOp::Sub:
             // `p - i` → pointer; `p - q` → ptrdiff (int).
             if (l_ptr && r_ptr) {
                 out->type = module_->types.int_t(32, true);
-            } else {
+            } else if (l_ptr) {
                 out->type = lt;
+            } else {
+                out->type = usual_arith_type(module_->types, lt, rt);
             }
             break;
         case BinOp::BitShl:
@@ -1043,7 +1048,12 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
             break;
         }
         default:
-            out->type = lt;
+            // `*`, `/`, `%` and the bitwise ops: [expr.arith.conv] converts
+            // BOTH operands to their common type, and that — not the LEFT
+            // operand's type — is the type of the expression. Handing `lt`
+            // through made `int(90000) + 4049955000LL` an `int` expression,
+            // which the interpreter then wrapped to 32 bits (#637).
+            out->type = usual_arith_type(module_->types, lt, rt);
             break;
     }
     return out;

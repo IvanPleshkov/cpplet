@@ -1,0 +1,65 @@
+// [expr.arith.conv]: a binary arithmetic expression converts BOTH operands
+// to their common type, and that common type is the type of the expression.
+// Lowering used to hand the LEFT operand's type through as the result type
+// (`out->type = lt`), so every mixed-width expression with the NARROW
+// operand first was typed too narrow — `int(90000) + 4049955000LL` came out
+// an `int` expression and the interpreter's `narrow_int` then wrapped the
+// 64-bit sum to 32 bits. Silent arithmetic corruption, no diagnostic; the
+// same shape with the wide operand on the left was correct, which is why it
+// went unnoticed. #637.
+//
+// Fix: `usual_arith_type()` in [src/ir/arith_conv.h](src/ir/arith_conv.h) —
+// one rank-based helper, shared with the interpreter's
+// `common_int_shape` so the width an expression is TYPED with and the width
+// its result WRAPS to cannot drift apart again. Called from
+// `lower_binary_op`'s Add / Sub / default (`*`, `/`, `%`, bitwise) arms;
+// the pointer-arithmetic, shift and comparison arms keep their own rules.
+//
+// Every case below was cross-checked against g++ -std=c++17.
+
+int main() {
+    int n = 90000;
+    long long rest = 4049955000LL;
+
+    // 1 / 2: `+` both ways. Case 1 (wide operand first) always worked;
+    // case 2 is the reported bug.
+    if (rest + n != 4050045000LL) return 1;
+    if (n + rest != 4050045000LL) return 2;
+
+    // 3 / 4: `-` and `*` with the narrow operand first.
+    long long big = 3000000000LL;
+    if (n - big != -2999910000LL) return 3;
+    if (n * big != 270000000000000LL) return 4;
+
+    // 5: `/` with a wide right operand keeps 64-bit precision.
+    if (n / big != 0) return 5;
+
+    // 6: the bitwise ops widen too — `int | long long` must not drop bit 32.
+    long long bit32 = 4294967296LL;
+    if ((n | bit32) != 4295057296LL) return 6;
+
+    // 7: a narrow-first chain stays wide all the way through.
+    if (n + n + big != 3000180000LL) return 7;
+
+    // 8: unsigned meeting a strictly wider signed type converts to the
+    //    SIGNED type ([expr.arith.conv]/1.5.4), so the sum stays positive.
+    unsigned u = 4000000000u;
+    if (u + big != 7000000000LL) return 8;
+
+    // 9: same-rank mixed signedness still converts to unsigned.
+    unsigned v = 1u;
+    int m = -1;
+    if (m + v != 0u) return 9;
+
+    // 10 / 11: a floating-point operand wins in either position.
+    double d = 0.5;
+    if (n + d != 90000.5) return 10;
+    if (d + n != 90000.5) return 11;
+
+    // 12: same-width arithmetic still wraps at its own width — widening the
+    //     result type must not leak into an expression that never mixes.
+    unsigned w = 4000000000u;
+    if (w + w != 3705032704u) return 12;
+
+    return 0;
+}

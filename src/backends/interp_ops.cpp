@@ -3,6 +3,7 @@
 #include <functional>
 #include <variant>
 
+#include "ir/arith_conv.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/symbol_table.h"
@@ -26,27 +27,9 @@ std::int64_t to_int(const Value& v) {
     return 0;
 }
 
-// Width and signedness an integer operand/result has *after* the integer
-// promotions ([conv.prom]): everything narrower than `int` — bool, the char
-// types and short, signed or not — promotes to a 32-bit signed `int`, since
-// `int` represents all of their values. Wider types keep their own shape.
-// A non-integer (or missing) type is treated as the full 64-bit payload.
-static void promoted_int_shape(const Type* t, unsigned& bits, bool& sgn) {
-    bits = 64;
-    sgn = true;
-    if (t && t->kind == TypeKind::Bool) {
-        bits = 32;
-        return;
-    }
-    if (t && t->kind == TypeKind::Int) {
-        bits = t->int_.bits ? t->int_.bits : 64;
-        sgn = t->int_.sgn;
-    }
-    if (bits < 32) {                   // integer promotion: -> `int`
-        bits = 32;
-        sgn = true;
-    }
-}
+// `promoted_int_shape` / `common_int_shape` are shared with lowering —
+// ir/arith_conv.h, so the width an expression is *typed* with and the width
+// its result *wraps to* can never drift apart again (#637).
 
 // Wrap an integer result to `bits`/`sgn`, matching C++ modular integer
 // semantics ([basic.fundamental]: unsigned wraps mod 2^bits; signed overflow
@@ -76,40 +59,6 @@ static std::int64_t narrow_int(std::int64_t raw, const Type* t) {
     bool sgn = true;
     promoted_int_shape(t, bits, sgn);
     return narrow_bits(raw, bits, sgn);
-}
-
-// Width and signedness of the *common type* of two integer operands under the
-// usual arithmetic conversions ([expr.arith.conv]/1.5). Both operands promote
-// first, so anything narrower than `int` is already a signed 32-bit `int` by
-// the time we get here; only then does signedness matter. Conversion rank is
-// modelled by width, which is exact for the fundamental integer types the
-// interpreter sees.
-//
-// This is what decides whether a comparison or a division is signed — NOT
-// "either operand is unsigned" (#245). That old heuristic got two shapes
-// wrong: a promoted narrow unsigned operand (`unsigned char(0) > int(-1)` is
-// a *signed* compare, so true), and a lower-rank unsigned operand meeting a
-// wider signed one (`unsigned int(1) > (long long)-1` is signed, so true).
-static void common_int_shape(const Type* lt, const Type* rt,
-                             unsigned& bits, bool& sgn) {
-    unsigned lb = 0, rb = 0;
-    bool ls = true, rs = true;
-    promoted_int_shape(lt, lb, ls);
-    promoted_int_shape(rt, rb, rs);
-    if (ls == rs) {                    // same signedness: the higher rank wins
-        bits = lb > rb ? lb : rb;
-        sgn = ls;
-        return;
-    }
-    const unsigned ub = ls ? rb : lb;  // width of the unsigned operand
-    const unsigned sb = ls ? lb : rb;  // width of the signed operand
-    // Unsigned rank >= signed rank -> the unsigned type wins. Otherwise the
-    // signed type is strictly wider and represents every value of the
-    // unsigned one, so it wins. (The standard's third case — the unsigned
-    // counterpart of the signed type — needs a same-width-but-higher-rank
-    // pair, which cannot arise once rank is modelled by width.)
-    bits = ub >= sb ? ub : sb;
-    sgn = ub < sb;
 }
 
 void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
