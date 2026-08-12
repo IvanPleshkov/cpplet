@@ -58,6 +58,7 @@ void Lowerer::lower_bodies() {
         const Node& fn_ast = *job.fn_ast;
         const Node* body_ast = nullptr;
         const Node* mem_init_list = nullptr;
+        const Node* ctor_try_ast = nullptr;
         if (fn_ast.kind == NodeKind::FuncDef
             && fn_ast.children.size() >= 4) {
             body_ast = fn_ast.children[3].get();
@@ -79,12 +80,30 @@ void Lowerer::lower_bodies() {
             // body lowering can prepend per-mem-init assigns
             // (`: x(p*2), y(q+1)` → `this->x = p*2; this->y =
             // q+1;`) before the user-written ctor body runs.
+            // A ctor FUNCTION-TRY-BLOCK (`W(int v) try : m(v) {}
+            // catch (...) {}`) parses as
+            // `CtorDef(NameRef, ParamList, TryStmt(MemInitList?,
+            // Block, CatchClause+))` — there is no Block child at
+            // all, so the loop below found no body and the ctor was
+            // reported as declaration-only ("function 'W' has no
+            // body"). Take the TryStmt as the body and read the
+            // mem-init-list off it: per [except.ctor]/1 the
+            // mem-inits execute INSIDE the try, so its handlers see
+            // a throw from a member/base initializer. #568 stage D.
             for (const auto& c : fn_ast.children) {
                 if (!c) continue;
                 if (c->kind == NodeKind::MemInitList) {
                     mem_init_list = c.get();
                 } else if (c->kind == NodeKind::Block) {
                     body_ast = c.get();
+                } else if (c->kind == NodeKind::TryStmt) {
+                    body_ast = c.get();
+                    ctor_try_ast = c.get();
+                    for (const auto& tc : c->children) {
+                        if (tc && tc->kind == NodeKind::MemInitList) {
+                            mem_init_list = tc.get();
+                        }
+                    }
                 }
             }
         }
@@ -125,7 +144,60 @@ void Lowerer::lower_bodies() {
         // itself; an empty mem-init-list just means "no explicit
         // MemInits" and the function returns the implicit-call
         // block (possibly empty — merged as a no-op).
-        if (fn_ast.kind == NodeKind::CtorDef && body
+        if (ctor_try_ast && body && body->kind == IrKind::Try
+            && !body->children.empty() && body->children[0]
+            && body->children[0]->kind == IrKind::Block
+            && job.owning && job.fn->owning_class) {
+            // Ctor function-try-block. `lower_try` skips the
+            // MemInitList child, so the mem-inits arrive here as a
+            // prologue that must be spliced to the front of the TRY
+            // BODY, not ahead of the try: [except.ctor]/1 puts the
+            // initializers inside the handler's reach.
+            Node synth_empty_mil;
+            if (!mem_init_list) {
+                synth_empty_mil.kind = NodeKind::MemInitList;
+                synth_empty_mil.start_loc = fn_ast.start_loc;
+                synth_empty_mil.end_loc = fn_ast.end_loc;
+            }
+            IrNodePtr prologue = build_ctor_mem_init_prologue(
+                mem_init_list ? *mem_init_list : synth_empty_mil,
+                *job.fn);
+            IrNode& try_body = *body->children[0];
+            if (prologue) {
+                std::vector<IrNodePtr> merged;
+                merged.reserve(prologue->children.size()
+                                 + try_body.children.size());
+                for (auto& c : prologue->children) {
+                    merged.push_back(std::move(c));
+                }
+                for (auto& c : try_body.children) {
+                    merged.push_back(std::move(c));
+                }
+                try_body.children = std::move(merged);
+            }
+            // [except.handle]/15: flowing off the end of a handler
+            // of a CONSTRUCTOR's function-try-block rethrows the
+            // current exception — unlike an ordinary function, where
+            // it just returns. Model it structurally, as an operand-
+            // less IrKind::Throw appended to each handler body, so
+            // the rule lives in the IR and not in the interpreter.
+            // An earlier `return`/`throw` in the handler makes it
+            // unreachable, which is exactly the standard's shape.
+            for (std::size_t ci = 1; ci < body->children.size(); ++ci) {
+                IrNode* handler = body->children[ci].get();
+                if (!handler || handler->kind != IrKind::Catch) continue;
+                if (handler->children.empty() || !handler->children[0]
+                    || handler->children[0]->kind != IrKind::Block) continue;
+                auto rethrow = make_node(IrKind::Throw, *ctor_try_ast);
+                handler->children[0]->children.push_back(
+                    std::move(rethrow));
+            }
+            // Everything downstream (contract clauses, the
+            // interpreter's activation frame) expects a Block body.
+            auto wrap = make_node(IrKind::Block, *ctor_try_ast);
+            wrap->children.push_back(std::move(body));
+            body = std::move(wrap);
+        } else if (fn_ast.kind == NodeKind::CtorDef && body
             && body->kind == IrKind::Block
             && job.owning && job.fn->owning_class
             && !mem_init_list) {

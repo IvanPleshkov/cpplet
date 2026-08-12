@@ -1,0 +1,106 @@
+// Constructor function-try-block. `W(int v) try : m(v) {} catch (...)
+// {}` parses as CtorDef(NameRef, ParamList, TryStmt(...)) — there is no
+// Block child at all, so body lowering found no body and the ctor was
+// reported as declaration-only ("function 'W' has no body"), and the
+// scope builder never walked the TryStmt so the handler's parameter was
+// unresolved. #568 stage D.
+//
+// Semantics per [except.ctor]/1 and [except.handle]/15: the mem-inits
+// run INSIDE the try, so the handler sees a throw from a member or base
+// initializer as well as from the body; and flowing off the end of a
+// constructor's handler implicitly RETHROWS — unlike an ordinary
+// function-try-block, where it just returns.
+
+struct Err {
+    int code;
+};
+
+int boom(int v) {
+    if (v < 0) throw 7;
+    return v;
+}
+
+struct W {
+    int m;
+    W(int v) try : m(boom(v)) {
+        if (v == 99) throw 8;
+    } catch (int e) {
+        // Falls off the end → implicit rethrow of `e`.
+    }
+};
+
+struct Translating {
+    int m;
+    Translating(int v) try : m(boom(v)) {
+    } catch (int e) {
+        throw Err{e * 2};   // an explicit throw replaces the rethrow
+    }
+};
+
+struct Base {
+    int b;
+    Base(int v) : b(boom(v)) {}
+};
+
+struct Derived : Base {
+    int d;
+    Derived(int v) try : Base(v), d(v) {
+    } catch (int e) {
+    }
+};
+
+// Control: a PLAIN function-try-block falls off the end by RETURNING.
+int plain(int a) try {
+    if (a < 0) throw 1;
+    return a;
+} catch (int) {
+    return -1;
+}
+
+int main() {
+    // Non-throwing path: the mem-init still initialises the member.
+    W ok(3);
+    if (ok.m != 3) return 1;
+
+    // A throw from the MEM-INIT reaches the handler, which rethrows.
+    try {
+        W bad(-1);
+        return 2;
+    } catch (int e) {
+        if (e != 7) return 3;
+    }
+
+    // A throw from the BODY does the same.
+    try {
+        W bad(99);
+        return 4;
+    } catch (int e) {
+        if (e != 8) return 5;
+    }
+
+    // A handler may throw something else instead of rethrowing.
+    Translating tok(4);
+    if (tok.m != 4) return 6;
+    try {
+        Translating tbad(-1);
+        return 7;
+    } catch (const Err& e) {
+        if (e.code != 14) return 8;
+    }
+
+    // Base mem-inits are inside the try too.
+    Derived dok(2);
+    if (dok.b != 2) return 9;
+    if (dok.d != 2) return 10;
+    try {
+        Derived dbad(-1);
+        return 11;
+    } catch (int e) {
+        if (e != 7) return 12;
+    }
+
+    // The ordinary-function rule is unchanged.
+    if (plain(5) != 5) return 13;
+    if (plain(-1) != -1) return 14;
+    return 0;
+}

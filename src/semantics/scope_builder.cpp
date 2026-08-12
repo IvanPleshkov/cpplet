@@ -421,12 +421,19 @@ void register_ctor_or_dtor(SymbolTable& st, const Node& cd, Scope* parent,
                 p->location = pd->start_loc;
             }
         }
-        // Body block — last child.
+        // Body block — last child. A ctor function-try-block
+        // (`W(int v) try : m(v) {} catch (...) {}`) puts a TryStmt in
+        // the body slot instead, exactly as the FuncDef form does;
+        // recurse so the try-body's Block and each CatchClause get
+        // their own scopes, or the handler param stays unresolved.
+        // #568 stage D.
         const Node& body = *cd.children.back();
         if (body.kind == NodeKind::Block) {
             Scope* block_scope = st.make_scope(ScopeKind::Block, func_scope, &body);
             st.bind_node_scope(&body, block_scope);
             visit_children(st, body, block_scope);
+        } else if (body.kind == NodeKind::TryStmt) {
+            visit(st, body, func_scope);
         }
     }
 }
