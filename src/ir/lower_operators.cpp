@@ -421,6 +421,12 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     } else {
         target = resolve_binary_op_target(n);
     }
+    // #647 — runs HERE, not in the binding pass: the receiver's class
+    // is read back with `infer_type`, and at binding time
+    // `current_scope_` is still the function scope, so a local
+    // declared inside the body block isn't visible yet and every
+    // lookup comes back empty.
+    target = redirect_to_own_assign(n, target);
     if (target) {
         if (auto call = lower_overloaded_bin_op(n, target)) {
             // C++20 [over.match.oper]/9 rewritten candidate:

@@ -1,0 +1,87 @@
+// #647 — a derived class's own copy/move assignment operator, implicitly
+// declared when the user wrote none, HIDES the base's user-provided
+// `operator=` ([class.copy.assign]/1, [over.match.oper]/3).  Assigning
+// two derived objects must run the derived memberwise assignment: base
+// subobject via the base's operator=, then each direct member.  Before
+// the fix the site was pinned to the base operator, so the derived
+// members were left stale.  Exit code = the first failing check.
+int base_assigns = 0;
+int base_copies = 0;
+int base_moves = 0;
+struct B {
+  int x = 0;
+  B& operator=(const B& o) { base_assigns++; x = o.x; return *this; }
+};
+struct D : B { int y = 0; };
+
+struct MB {
+  int x = 0;
+  MB& operator=(const MB& o) { base_copies++; x = o.x; return *this; }
+  MB& operator=(MB&& o) { base_moves++; x = o.x; return *this; }
+};
+struct MD : MB { int y = 0; };
+
+struct A { int a = 0; A& operator=(const A& o) { a = o.a; return *this; } };
+struct M : A { int m = 0; };
+struct Z : M { int z = 0; };
+
+struct VB {
+  int x = 0;
+  virtual VB& assign(const VB& o) { x = o.x; return *this; }
+  virtual ~VB() {}
+};
+struct VD : VB { int y = 0; };
+
+int main() {
+  // 1-3: the derived members survive, and the user base operator runs once.
+  D a, b;
+  b.x = 40; b.y = 2;
+  a = b;
+  if (a.x != 40) return 1;
+  if (a.y != 2) return 2;
+  if (base_assigns != 1) return 3;
+
+  // 4-5: self-assignment through the synthesized derived operator.
+  a = a;
+  if (a.x != 40 || a.y != 2) return 4;
+  if (base_assigns != 2) return 5;
+
+  // 6-8: an rvalue right operand picks the base's MOVE assignment.
+  MD c, d;
+  d.x = 3; d.y = 4;
+  c = static_cast<MD&&>(d);
+  if (c.x != 3 || c.y != 4) return 6;
+  if (base_moves != 1) return 7;
+  if (base_copies != 0) return 8;
+
+  // 9: an lvalue right operand picks the base's COPY assignment.
+  MD e;
+  e = c;
+  if (e.x != 3 || e.y != 4 || base_copies != 1 || base_moves != 1) return 9;
+
+  // 10-11: three levels, only the root declares operator=.
+  Z p, q;
+  q.a = 1; q.m = 2; q.z = 3;
+  p = q;
+  if (p.a != 1 || p.m != 2) return 10;
+  if (p.z != 3) return 11;
+
+  // 12-13: the base operator still wins when the receiver IS the base
+  // (the #642 shape) — the redirect must not fire there.
+  D f, g;
+  f.y = 9; g.x = 5; g.y = 1;
+  B& rf = f;
+  rf = g;
+  if (f.x != 5) return 12;
+  if (f.y != 9) return 13;
+
+  // 14-15: a polymorphic hierarchy with no user operator= at all still
+  // assigns memberwise.
+  VD u, v;
+  v.x = 6; v.y = 8;
+  u = v;
+  if (u.x != 6) return 14;
+  if (u.y != 8) return 15;
+
+  return 0;
+}

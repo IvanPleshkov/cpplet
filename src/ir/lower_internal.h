@@ -1114,6 +1114,13 @@ private:
 
     Function* resolve_binary_op_target(const Node& n);
 
+    // #647 — a derived class's own (usually implicitly synthesized)
+    // `operator=` hides every base-class one. The AST resolver can
+    // only pin user-written declarations, so it pins the base's;
+    // this redirects such a site to the derived class's memberwise
+    // assignment. No-op for every other operator / receiver shape.
+    Function* redirect_to_own_assign(const Node& n, Function* target);
+
     Function* resolve_call_target_free(const Node& n, const Node& callee);
 
     // Redirect a body-less declaration Function to its same-signature

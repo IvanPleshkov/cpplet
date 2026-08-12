@@ -814,6 +814,113 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
     return target;
 }
 
+// #647 — [class.copy.assign]/1 + [over.match.oper]/3: a class's OWN
+// copy/move assignment operator, implicitly declared whenever the
+// user wrote none, HIDES every base-class `operator=`. The AST
+// resolver only ever sees user-WRITTEN declarations, so for
+// `D d1, d2; d1 = d2;` where `D : B` declares no `operator=` but `B`
+// provides one, it pins B's. Calling that assigns the B subobject and
+// silently leaves D's own members stale (the repro returned x=40,
+// y=0 instead of 40/2). The memberwise `D::operator=` that
+// `synthesize_implicit_constructors` builds — base-subobject call
+// plus per-member assign, #470 — is the target the standard names;
+// redirect to it here, after every recovery path above has had its
+// say.
+//
+// Deliberately narrow. Only a plain `=` whose RHS is the SAME class
+// as the receiver is redirected: `d = b` with a B-typed RHS is not a
+// copy-assignment of D (D's implicit `operator=(const D&)` isn't
+// viable for it) and must keep the base operator. When the derived
+// class has no own `operator=` — the implicit one was suppressed or
+// deleted, so synthesis produced nothing — the target is left alone.
+Function* Lowerer::redirect_to_own_assign(const Node& n, Function* target) {
+    if (!target || n.punct_id != PunctuatorId::Assign) return target;
+    if (n.children.size() < 2 || !n.children[0] || !n.children[1]) return target;
+    Class* base_cls = target->owning_class;
+    if (!base_cls || target->name != "operator=") return target;
+    // Cheap pre-gate: the redirect can only fire when the pinned
+    // operator's class is used as a base somewhere in the module.
+    // Keeps the two `infer_type` probes below off every ordinary
+    // `a = b` on a class that nothing derives from.
+    bool is_a_base = false;
+    for (const auto& c : module_->classes) {
+        if (!c || c.get() == base_cls) continue;
+        for (Class* b : c->bases) {
+            if (b == base_cls) { is_a_base = true; break; }
+        }
+        if (is_a_base) break;
+        for (Class* b : c->virtual_subobjects) {
+            if (b == base_cls) { is_a_base = true; break; }
+        }
+        if (is_a_base) break;
+    }
+    if (!is_a_base) return target;
+
+    auto class_from = [&](const Node* probe) -> Class* {
+        while (probe && (probe->kind == NodeKind::ReferenceType
+                          || probe->kind == NodeKind::QualifiedType)) {
+            if (probe->children.empty() || !probe->children[0]) return nullptr;
+            probe = probe->children[0].get();
+        }
+        if (!probe) return nullptr;
+        TypePtr irt = lower_type(*probe);
+        return (irt && irt->kind == TypeKind::Struct) ? irt->class_def
+                                                      : nullptr;
+    };
+    NodePtr lhs_t = infer_type(*n.children[0], st_, current_scope_);
+    Class* recv_cls = lhs_t ? class_from(lhs_t.get()) : nullptr;
+    if (!recv_cls || recv_cls == base_cls) return target;
+    NodePtr rhs_t = infer_type(*n.children[1], st_, current_scope_);
+    if (!rhs_t || class_from(rhs_t.get()) != recv_cls) return target;
+
+    // `base_cls` must really sit above the receiver — a same-named
+    // operator on an unrelated class is not a hiding relationship.
+    bool derived = false;
+    {
+        std::vector<Class*> work{recv_cls};
+        std::vector<Class*> seen;
+        for (std::size_t i = 0; i < work.size() && !derived; ++i) {
+            Class* c = work[i];
+            if (!c) continue;
+            bool dup = false;
+            for (Class* s : seen) {
+                if (s == c) { dup = true; break; }
+            }
+            if (dup) continue;
+            seen.push_back(c);
+            if (c == base_cls) { derived = true; break; }
+            for (Class* b : c->bases) {
+                if (b) work.push_back(b);
+            }
+            for (Class* b : c->virtual_subobjects) {
+                if (b) work.push_back(b);
+            }
+        }
+    }
+    if (!derived) return target;
+
+    const int want =
+        rhs_value_category(*n.children[1], rhs_t.get()) == 2 ? 2 : 1;
+    Function* pick = nullptr;
+    Function* fallback = nullptr;
+    for (Function* m : recv_cls->methods) {
+        if (!m || m->owning_class != recv_cls) continue;
+        if (m->name != "operator=") continue;
+        if (m->params.size() != 2 || !m->params[1]
+            || !m->params[1]->type) continue;
+        TypePtr pt = m->params[1]->type;
+        if (pt->kind != TypeKind::Reference) continue;
+        pt = pt->pointee;
+        if (!pt || pt->kind != TypeKind::Struct
+            || pt->class_def != recv_cls) continue;
+        const int rk = first_param_ref_kind(m);
+        if (rk == want) { pick = m; break; }
+        if (rk == 1 && !fallback) fallback = m;
+    }
+    if (!pick) pick = fallback;
+    return pick ? pick : target;
+}
+
 // Two-pass refactor (slice 2 — CallExpr with NameRef /
 // QualifiedName / TemplateId callee). Resolves a "free call"
 // (free function, static-resolved member call, template
