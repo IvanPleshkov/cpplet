@@ -1762,50 +1762,18 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         }
                     }
                 }
-                // An inherited target expects `this` to point at
-                // ITS owning class's subobject inside the enclosing
-                // object — except when the enclosing class is
-                // polymorphic, where narrowing to the base erases
-                // the derived identity virtual dispatch runs on.
-                // Same rule, same test, as the explicit-receiver
-                // path in `lower_member_call` (#543).
-                IrNodePtr recv;
-                if (target->owning_class != current_class_) {
-                    const bool keep_most_derived = [&] {
-                        if (!current_class_->vtable.empty()) return true;
-                        for (Function* m : current_class_->methods) {
-                            if (m && m->is_virtual) return true;
-                        }
-                        return false;
-                    }();
-                    std::vector<std::size_t> base_path;
-                    bool base_ambig = false;
-                    if (!keep_most_derived
-                        && path_to_subobject(current_class_,
-                                             target->owning_class,
-                                             base_path, base_ambig)
-                        && !base_ambig && !base_path.empty()) {
-                        IrNodePtr sub =
-                            synthesize_this_field_access(n, base_path);
-                        if (sub && sub->type
-                            && sub->type->kind == TypeKind::Struct
-                            && sub->type->class_def
-                                   == target->owning_class) {
-                            auto addr = make_node(IrKind::UnaryOp, n);
-                            addr->un_op = UnOp::AddrOf;
-                            addr->type =
-                                module_->types.pointer_to(sub->type);
-                            addr->children.push_back(std::move(sub));
-                            recv = std::move(addr);
-                        }
-                    }
-                }
-                if (!recv) {
-                    auto var_ref = make_node(IrKind::VarRef, n);
-                    var_ref->var_ref = this_var_;
-                    var_ref->type = this_var_->type;
-                    recv = to_rvalue(std::move(var_ref));
-                }
+                // An inherited target's OWN field accesses are
+                // relative to its owning class's subobject, but
+                // `this` itself always points at the enclosing
+                // method's (most-derived) receiver — narrowing it to
+                // the base subobject breaks virtual dispatch and any
+                // downcast the callee performs on `this` (#593). Same
+                // rule, same reasoning, as the explicit-receiver path
+                // in `lower_member_call` (#543).
+                auto var_ref = make_node(IrKind::VarRef, n);
+                var_ref->var_ref = this_var_;
+                var_ref->type = this_var_->type;
+                IrNodePtr recv = to_rvalue(std::move(var_ref));
                 // A virtual target still dispatches on the dynamic
                 // type of `*this` — `m()` is `this->m()`, and an
                 // override in a derived class must win. Emit the
@@ -2464,45 +2432,22 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             }
             report_deleted_use(loc, std::move(msg));
         }
-        // With the nested-subobject layout, an inherited method
-        // expects `this` to point at its OWNING class's subobject
-        // inside the derived storage. Compute the path from `cls`
-        // to the owning class and chain FieldAccess nodes onto
-        // `obj_ir` before taking its address.
-        Class* owning = method->owning_class
-                             ? method->owning_class : cls;
-        // …EXCEPT when the receiver is polymorphic: narrowing to the
-        // base subobject erases the derived identity that virtual
-        // dispatch runs on (the subobject value's type IS the base
-        // class), so `d.g()` calling a virtual `f()` inside an
-        // inherited `g` would never reach the override. Hand the
-        // most-derived pointer over instead — base-class field
-        // accesses are remapped against the runtime class, exactly
-        // as they already are when the same object is reached
-        // through a base pointer (`B* p = &d; p->g();`).
-        // (`cls->vtable` alone is not the polymorphism test: a class
-        // derived from a template-instance base carries the inherited
-        // virtuals in `methods` but gets no vtable of its own.)
-        const bool keep_most_derived = [&] {
-            if (!cls->vtable.empty()) return true;
-            for (Function* m : cls->methods) {
-                if (m && m->is_virtual) return true;
-            }
-            return false;
-        }();
-        TypePtr addr_pointee = module_->types.struct_of(
-            keep_most_derived ? cls : owning);
-        if (owning != cls && !keep_most_derived) {
-            std::vector<std::size_t> sub_path;
-            bool sub_ambig = false;
-            if (path_to_subobject(cls, owning, sub_path, sub_ambig)
-                && !sub_path.empty()) {
-                obj_ir = build_field_chain(std::move(obj_ir), cls,
-                                            sub_path,
-                                            /*subobj_after_first=*/true,
-                                            callee);
-            }
-        }
+        // With the nested-subobject layout, an inherited method's OWN
+        // field accesses are relative to its owning class's subobject
+        // — but `this` itself always points at the MOST-DERIVED
+        // object, never a pointer narrowed to that subobject.
+        // Narrowing broke two things: virtual dispatch (the subobject
+        // Value's type IS the base class, so a virtual call from
+        // inside an inherited method never reached an override) and
+        // any downcast performed inside the method body itself — the
+        // CRTP idiom `static_cast<Derived*>(this)->field` (#593): the
+        // narrowed subobject Value has no link back to the enclosing
+        // derived object, so a downcast from it can never reach a
+        // sibling field. Base-class field accesses inside the callee
+        // are remapped against the runtime (most-derived) class via
+        // the same KFieldBase machinery already used when the same
+        // object is reached through a base pointer (`B* p = &d; p->g();`).
+        TypePtr addr_pointee = module_->types.struct_of(cls);
 
         // Synthesise `this` argument as `AddrOf(obj)`. The object
         // must be an lvalue for AddrOf to make sense — in idiomatic

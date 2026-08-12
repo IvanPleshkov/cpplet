@@ -49,7 +49,10 @@ struct E : M {
     int f() override { return 8; }
 };
 
-// Non-polymorphic inheritance keeps the base-subobject narrowing.
+// Non-polymorphic inheritance: `this` still points at the
+// most-derived object (#593 removed the base-subobject narrowing
+// entirely, not just for polymorphic classes), and the base method's
+// own field access is remapped down to NB's subobject either way.
 struct NB {
     int x;
     NB() : x(3) {}

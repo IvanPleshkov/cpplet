@@ -1,0 +1,54 @@
+// #593 — a CRTP base method that downcasts `this` back to the
+// derived type (`static_cast<const Derived*>(this)->field`) trapped
+// with "cps-interp: FieldAccess index out of range". The interpreter
+// nests a non-virtual base as a subobject Value inside its derived
+// object; `this` inside an inherited base method used to be narrowed
+// to point AT that nested subobject, which has no link back to the
+// enclosing derived object, so a downcast from it could never reach
+// a sibling field. The fix (matching #543's virtual-dispatch fix)
+// always hands `this` the most-derived object pointer and lets
+// field accesses remap down against the runtime class instead.
+// Asserts are numbered; the exit code names the failing one.
+
+template <class D>
+struct view_interface {
+    constexpr int data() const {
+        return static_cast<const D*>(this)->begin();
+    }
+    constexpr bool empty() const {
+        return static_cast<const D*>(this)->begin()
+             == static_cast<const D*>(this)->end();
+    }
+    // Implicit-this call to a sibling method that itself downcasts —
+    // covers the second call site fixed alongside the explicit one.
+    constexpr bool empty2() const { return empty(); }
+};
+
+struct View : view_interface<View> {
+    int arr[3] = {1, 2, 3};
+    constexpr int begin() const { return arr[0]; }
+    constexpr int end() const { return arr[0] + 3; }
+};
+
+struct EmptyView : view_interface<EmptyView> {
+    constexpr int begin() const { return 0; }
+    constexpr int end() const { return 0; }
+};
+
+int main() {
+    constexpr View v{};
+    static_assert(v.data() == 1);
+    static_assert(!v.empty());
+    static_assert(!v.empty2());
+
+    View v2{};
+    if (v2.data() != 1) return 1;
+    if (v2.empty()) return 2;
+    if (v2.empty2()) return 3;
+
+    EmptyView ev{};
+    if (!ev.empty()) return 4;
+    if (!ev.empty2()) return 5;
+
+    return 0;
+}
