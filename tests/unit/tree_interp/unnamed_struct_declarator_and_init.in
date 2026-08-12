@@ -1,0 +1,22 @@
+// issue #588: unnamed struct with a declarator AND an initializer
+// (`struct { int x; } s = { 0 };`) — the narrower residue of #566
+// the issue worried had not been re-tested: a SINGLE-member class
+// body immediately followed by `= { ... }`. Already fixed on main
+// (verified against g++); this pins the exact shapes from the issue.
+
+// 1. Single member, namespace scope, with initializer.
+struct { int x; } s = { 7 };
+
+// 2. Union form (the issue notes union already worked either way).
+union { int x; float f; } u = { 9 };
+
+int main() {
+    if (s.x != 7) return 1;
+    if (u.x != 9) return 2;
+
+    // 3. Single member, function scope, with initializer.
+    struct { int y; } local = { 11 };
+    if (local.y != 11) return 3;
+
+    return 0;
+}

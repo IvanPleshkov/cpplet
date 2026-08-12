@@ -86,9 +86,27 @@ namespace {
 // would ever compose `__anon_class_0 *` into a PointerType. Accepting
 // them would only trade "declaration stays unfolded" for "declaration
 // folds into a stray BinaryOp `*`" — same failure, noisier tree.
+// A pre-folded `s = { ... }` init-declarator: BinaryOp(Assign, NameRef,
+// init). This shape appears at statement (Block) scope when the
+// declarator carries a brace-/copy-initializer — the assignment rule
+// eagerly folds `Name = Init` into a BinaryOp before this rule gets a
+// turn, since expression-statement folding is live there but not at
+// namespace/class scope. Mirrors enum-decl's identical #584 handling.
+bool is_assign_declarator(const Node* n) {
+    return n && n->kind == NodeKind::BinaryOp
+        && n->punct_id == PunctuatorId::Assign
+        && n->children.size() == 2
+        && n->children[0]
+        && n->children[0]->kind == NodeKind::NameRef
+        && n->children[1];
+}
+
 bool starts_declarator(const Node* n) {
     if (!n) return false;
-    return n->kind == NodeKind::NameRef || n->kind == NodeKind::TokenId;
+    if (n->kind == NodeKind::NameRef || n->kind == NodeKind::TokenId) {
+        return true;
+    }
+    return is_assign_declarator(n);
 }
 
 }  // namespace
@@ -173,6 +191,34 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     const bool declarator_form =
         !plain_definition && named_ok && starts_declarator(s);
     if (!plain_definition && !declarator_form) return std::nullopt;
+
+    if (declarator_form && is_assign_declarator(s)) {
+        // Unfold the pre-folded `s = Init` back into raw `s`, `=`,
+        // `Init` — var-decl / multi-decl fold `T a = 1, b = 2;` from
+        // raw tokens only. Mutating past the consumed region ([i,
+        // body_idx+1) here) is safe: commit only touches that range.
+        Node* c = p.children[s_idx].get();
+        NodePtr lhs = std::move(c->children[0]);
+        NodePtr rhs = std::move(c->children[1]);
+        auto eq = fresh(NodeKind::TokenPunct, *c, *c);
+        eq->punct_id = PunctuatorId::Assign;
+        p.children[s_idx] = std::move(lhs);
+        p.children.refresh_kind(s_idx);
+        if (s_idx + 2 < p.children.size()
+            && !p.children[s_idx + 1] && !p.children[s_idx + 2]) {
+            p.children[s_idx + 1] = std::move(eq);
+            p.children.refresh_kind(s_idx + 1);
+            p.children[s_idx + 2] = std::move(rhs);
+            p.children.refresh_kind(s_idx + 2);
+        } else {
+            p.children.insert(p.children.begin()
+                                  + static_cast<std::ptrdiff_t>(s_idx) + 1,
+                              std::move(eq));
+            p.children.insert(p.children.begin()
+                                  + static_cast<std::ptrdiff_t>(s_idx) + 2,
+                              std::move(rhs));
+        }
+    }
 
     // The class-specifier ends at the body in the declarator form; the
     // `;` belongs to the declaration that follows it.
