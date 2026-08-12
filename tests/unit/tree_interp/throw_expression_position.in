@@ -1,0 +1,69 @@
+// `throw` as a SUB-EXPRESSION. Per [expr.throw]/1 a throw-expression is
+// an expression of type void; [expr.cond]/2 gives the conditional
+// operator the type of the arm that is NOT a throw. Expression lowering
+// had no ThrowExpr case at all, so `x > 0 ? x : throw 42` became a
+// Placeholder and killed the interpreter. It now lowers to the same
+// structural IrKind::Throw the statement form uses. #568 stage C.
+//
+// Also pins `throw T{...}`: the throw-expr rule used to take the bare
+// type name and orphan the brace group.
+
+struct E {
+    int code;
+};
+
+int else_arm(int x) {
+    return x > 0 ? x : throw 42;
+}
+
+int then_arm(int x) {
+    return x < 0 ? throw 42 : x;
+}
+
+int both_arms(int x) {
+    return x > 0 ? throw 1 : throw 2;
+}
+
+int nested(int x) {
+    return x > 10 ? 1 : (x > 5 ? 2 : throw 99);
+}
+
+int in_comma(int x) {
+    return x > 0 ? 0 : (throw E{7}, 0);
+}
+
+int brace_operand(int x) {
+    if (x < 0) throw E{5};
+    return 0;
+}
+
+int main() {
+    // Normal (non-throwing) path keeps the other arm's value AND its
+    // type — a void result type here would break the return.
+    if (else_arm(3) != 3) return 1;
+    if (then_arm(3) != 3) return 2;
+    if (nested(11) != 1) return 3;
+    if (nested(7) != 2) return 4;
+    if (in_comma(1) != 0) return 5;
+    if (brace_operand(1) != 0) return 6;
+
+    try { else_arm(-1); return 7; } catch (int v) { if (v != 42) return 8; }
+    try { then_arm(-1); return 9; } catch (int v) { if (v != 42) return 10; }
+    try { both_arms(1); return 11; } catch (int v) { if (v != 1) return 12; }
+    try { both_arms(-1); return 13; } catch (int v) { if (v != 2) return 14; }
+    try { nested(1); return 15; } catch (int v) { if (v != 99) return 16; }
+
+    try {
+        in_comma(-1);
+        return 17;
+    } catch (const E& e) {
+        if (e.code != 7) return 18;
+    }
+    try {
+        brace_operand(-1);
+        return 19;
+    } catch (const E& e) {
+        if (e.code != 5) return 20;
+    }
+    return 0;
+}

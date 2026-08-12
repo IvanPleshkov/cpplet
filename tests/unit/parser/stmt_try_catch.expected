@@ -14,10 +14,11 @@
     (Block
       (TryStmt
         (Block
-          (ThrowExpr
-            (NameRef Worse))
-          (Block)
-          (TokenPunct ;))
+          (ExprStmt
+            (ThrowExpr
+              (CallExpr
+                (NameRef Worse)
+                (InitList)))))
         (CatchClause
           (ParamDecl
             (ReferenceType

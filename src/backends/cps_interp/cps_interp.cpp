@@ -2404,6 +2404,27 @@ private:
         }
     }
 
+    // Start an `IrKind::Throw`. Shared by the statement executor and
+    // the rvalue descent: per [expr.throw]/1 a throw-expression is an
+    // expression of type void, so the SAME structural IR node appears
+    // in both positions (`throw x;` and `c ? v : throw x`) and must
+    // behave identically. Either way the node completes abnormally —
+    // nothing is ever written to `reg_` — so the pending expression
+    // continuations are discarded by the unwinder.
+    void begin_throw(const IrNode& n) {
+        if (n.children.empty() || !n.children[0]) {
+            if (active_exceptions_.empty())
+                boom("`throw;` outside an active exception handler");
+            const auto& a = active_exceptions_.back();
+            uw_ = Unwind{Unwind::Throw, a.value, {}, a.type};
+            unwinding_ = true;
+        } else {
+            Ctrl k = mk(Ctrl::KThrow); k.type = n.children[0]->type;
+            push(std::move(k));
+            push(ev(n.children[0].get()));
+        }
+    }
+
     // ---- statement executor (reified) ----
     void exec_stmt(const IrNode& n) {
         switch (n.kind) {
@@ -2519,17 +2540,7 @@ private:
                     push(xs(n.children[0].get()));
                 break;
             case IrKind::Throw:
-                if (n.children.empty() || !n.children[0]) {
-                    if (active_exceptions_.empty())
-                        boom("`throw;` outside an active exception handler");
-                    const auto& a = active_exceptions_.back();
-                    uw_ = Unwind{Unwind::Throw, a.value, {}, a.type};
-                    unwinding_ = true;
-                } else {
-                    Ctrl k = mk(Ctrl::KThrow); k.type = n.children[0]->type;
-                    push(std::move(k));
-                    push(ev(n.children[0].get()));
-                }
+                begin_throw(n);
                 break;
             case IrKind::Try:
                 push(mk_node(Ctrl::FTry, &n));
@@ -2556,6 +2567,9 @@ private:
     // ---- rvalue descent (reified) ----
     void eval_rv(const IrNode& n) {
         switch (n.kind) {
+            // A throw-expression: same node, same semantics as the
+            // statement form ([expr.throw]/1). #568 stage C.
+            case IrKind::Throw:      begin_throw(n); return;
             case IrKind::IntConst:   reg_.type = n.type; reg_.payload = n.int_value; return;
             case IrKind::BoolConst:  reg_.type = n.type; reg_.payload = n.bool_value; return;
             case IrKind::FloatConst: reg_.type = n.type; reg_.payload = n.float_value; return;

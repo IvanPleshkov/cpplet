@@ -218,6 +218,22 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         return Match{std::move(rep), 1};
     }
     if (!is_expr_kind(next->kind)) return std::nullopt;
+    // `throw T{...}` — the operand is a brace-construct that has not
+    // folded yet. Taking the bare name now produces
+    // `ThrowExpr(NameRef T)` and orphans the brace group, which then
+    // lowers to a Placeholder. Defer to a later fixpoint round so the
+    // brace-construct rule can build the operand first. Nothing is
+    // lost if it never does: the throw simply stays unfolded, the same
+    // shape this rule would otherwise have wrecked.
+    if ((next->kind == NodeKind::NameRef
+          || next->kind == NodeKind::QualifiedName
+          || next->kind == NodeKind::TemplateId)) {
+        const Node* after = peek(p, i, 2);
+        if (after && (after->kind == NodeKind::Block
+                       || after->kind == NodeKind::InitList)) {
+            return std::nullopt;
+        }
+    }
     auto rep = fresh(NodeKind::ThrowExpr, *k, *next);
     rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
     return Match{std::move(rep), index_alive_offset(p, i, 1) + 1 - i};

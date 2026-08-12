@@ -107,6 +107,11 @@ public:
                 || is_punct(prev, PunctuatorId::LeftBrace)
                 || is_punct(prev, PunctuatorId::LeftParen)
                 || is_kw(prev, KeywordId::Return)
+                // `throw T{...}` — same expression-introducer role as
+                // `return`. The throw-expr rule defers while the brace
+                // group is still unfolded, so this is the only rule
+                // that can build the operand. #568 stage C.
+                || is_kw(prev, KeywordId::Throw)
                 || is_kw(prev, KeywordId::Case);
             // Also accept binary-op punctuators as expression-position
             // introducers. `a + T{x}` is valid; without this the

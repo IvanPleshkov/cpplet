@@ -891,10 +891,30 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             }
             return out;
         }
+        case NodeKind::ThrowExpr: {
+            // [expr.throw]/1: a throw-expression IS an expression, of
+            // type void. It lowers to the same structural IrKind::Throw
+            // a `throw expr;` statement does — the backend contract for
+            // exceptions is Try/Catch/Throw nodes plus cleanup vectors,
+            // so a throw in expression position must not become some
+            // interpreter-private construct. #568 stage C.
+            auto out = lower_throw(n);
+            out->type = module_->types.void_t();
+            return out;
+        }
         case NodeKind::TernaryExpr: {
             if (n.children.size() < 3) {
                 return placeholder(n, "ternary missing operand");
             }
+            // [expr.cond]/2: if exactly one arm is a throw-expression,
+            // the conditional's type is the OTHER arm's — the throw arm
+            // contributes no value and never completes normally. Note
+            // this asks the AST, not the lowered node, because the
+            // throw's own IR type is void either way.
+            const bool then_throws =
+                n.children[1] && n.children[1]->kind == NodeKind::ThrowExpr;
+            const bool else_throws =
+                n.children[2] && n.children[2]->kind == NodeKind::ThrowExpr;
             auto cond = to_rvalue(lower_expr(*n.children[0]));
             // Lower the arms without to_rvalue first so we can detect
             // the glvalue-glvalue shape ([expr.cond]/4-9) — when both
@@ -915,8 +935,10 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 if (arm->kind == IrKind::Ternary) return true;
                 return false;
             };
-            const bool then_is_lv = arm_is_glvalue(then_lv.get());
-            const bool else_is_lv = arm_is_glvalue(else_lv.get());
+            const bool then_is_lv =
+                !then_throws && arm_is_glvalue(then_lv.get());
+            const bool else_is_lv =
+                !else_throws && arm_is_glvalue(else_lv.get());
             const bool same_type = then_lv && else_lv
                 && then_lv->type && else_lv->type
                 && then_lv->type == else_lv->type;
@@ -938,7 +960,13 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // type as the result type. Tests in this stage
             // (factorial-ternary recursion, `is_constant_evaluated`)
             // always have homogeneous arm types.
-            out->type = then_e ? then_e->type : nullptr;
+            // A throw arm has type void and never yields a value, so
+            // the other arm names the result type ([expr.cond]/2).
+            if (then_throws && !else_throws) {
+                out->type = else_e ? else_e->type : nullptr;
+            } else {
+                out->type = then_e ? then_e->type : nullptr;
+            }
             out->children.push_back(std::move(cond));
             out->children.push_back(std::move(then_e));
             out->children.push_back(std::move(else_e));
