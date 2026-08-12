@@ -107,6 +107,17 @@ bool class_needs_ctor_call(Class* c, std::size_t argc) {
 // placeholder (#272).
 IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
                                     TypePtr target) {
+    // A REFERENCE member ([dcl.init.aggr]/4.3 binds it to the
+    // element, it does not copy the referent). The slot stores a
+    // `Value*` at the referent, so the element must yield its
+    // ADDRESS — route through `bind_ref` exactly like the mem-init
+    // path in lower_bodies.cpp does. Without this the proxy-reference
+    // idiom (`BitRef{word, mask}` returned by `operator[]`) copied
+    // `word`'s VALUE into the reference slot and every write through
+    // the proxy landed in that copy — silently lost (#641).
+    if (target && target->kind == TypeKind::Reference) {
+        return bind_ref(lower_expr(val_ast), target, val_ast);
+    }
     if (val_ast.kind == NodeKind::InitList && target) {
         if (target->kind == TypeKind::Struct && target->class_def) {
             if (class_needs_ctor_call(target->class_def,
@@ -1970,7 +1981,16 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             continue;
         }
 
-        auto value_ir = to_rvalue(lower_expr(*value_ast));
+        // A reference member binds, it does not copy (#641) — the
+        // slot holds a `Value*` at the referent. Same rule as
+        // `lower_aggregate_element` and the ctor mem-init path.
+        IrNodePtr value_ir;
+        if (field_type && field_type->kind == TypeKind::Reference) {
+            value_ir = bind_ref(lower_expr(*value_ast), field_type,
+                                *value_ast);
+        } else {
+            value_ir = to_rvalue(lower_expr(*value_ast));
+        }
         if (!value_ir) return false;
 
         auto assign = make_node(IrKind::Assign, *elem);

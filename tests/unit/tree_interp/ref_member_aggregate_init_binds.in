@@ -1,0 +1,110 @@
+// #641 regression — a REFERENCE member initialised by an aggregate
+// brace list must BIND to the element ([dcl.init.aggr]/4.3), not copy
+// the referent's value.
+//
+// `emit_class_aggregate_assigns` / `lower_aggregate_element` lowered
+// every element with a bare `to_rvalue`, so `R r{x}` stored a COPY of
+// `x`'s value in the reference slot (which holds a `Value*`). Reads
+// through the member then looked correct — the copy carries the right
+// initial value — while every WRITE through it landed in the copy and
+// was silently lost. The ctor mem-init path (`R(int& q) : w(q) {}`)
+// already routed through `bind_ref` and always worked, which is why
+// this hid for so long.
+//
+// The headline casualty is the vector<bool>/bitset proxy-reference
+// idiom: `operator[]` returns a temporary carrying `unsigned& w`, and
+// `b[i] = true` writes through it.
+
+struct Ref {
+    int& w;
+};
+
+struct RefM {
+    int& w;
+    int m;
+};
+
+struct CtorRef {
+    int& w;
+    CtorRef(int& q) : w(q) {}
+};
+
+struct BitRef {
+    unsigned& w;
+    unsigned m;
+    BitRef& operator=(bool b) {
+        if (b) w |= m; else w &= ~m;
+        return *this;
+    }
+};
+
+struct Bits {
+    unsigned word = 0;
+    BitRef operator[](int i) { return BitRef{word, 1u << i}; }
+};
+
+struct Outer {
+    Ref inner;
+    int tag;
+};
+
+int main() {
+    // 1 — the read side, which worked before the fix too.
+    int a = 5;
+    Ref r1{a};
+    if (r1.w != 5) return 1;
+
+    // 2 — the write side: it must reach `a`, not a copy.
+    Ref r2{a};
+    r2.w = 7;
+    if (a != 7) return 2;
+
+    // 3 — a later write through the original is seen by the member.
+    a = 11;
+    if (r2.w != 11) return 3;
+
+    // 4 — a reference member followed by a value member: the binding
+    //     must not shift the positional slots.
+    int b = 1;
+    RefM r4{b, 4};
+    r4.w |= r4.m;
+    if (b != 5) return 4;
+    if (r4.m != 4) return 4;
+
+    // 5 — designated form binds the same way.
+    int c = 0;
+    RefM r5{.w = c, .m = 8};
+    r5.w = 3;
+    if (c != 3) return 5;
+
+    // 6 — the ctor mem-init path (the control: always worked).
+    int d = 0;
+    CtorRef r6(d);
+    r6.w = 9;
+    if (d != 9) return 6;
+
+    // 7 — a nested aggregate's reference member binds through the
+    //     recursive decomposition too.
+    int e = 2;
+    Outer o{{e}, 40};
+    o.inner.w = 6;
+    if (e != 6) return 7;
+    if (o.tag != 40) return 7;
+
+    // 8 — the proxy-reference idiom end to end: the aggregate is a
+    //     PRVALUE returned by `operator[]` (the `Construct` path
+    //     rather than the block-assign path), and `operator=(bool)`
+    //     writes through its reference member into the owner.
+    Bits bits;
+    bits[1] = true;
+    bits[3] = true;
+    bits[5] = true;
+    if ((int)bits.word != 42) return 8;
+
+    // 9 — and the clearing half, so the writes are really landing in
+    //     `bits.word` rather than accumulating somewhere else.
+    bits[3] = false;
+    if ((int)bits.word != 34) return 9;
+
+    return 0;
+}
