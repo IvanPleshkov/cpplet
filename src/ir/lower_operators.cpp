@@ -244,6 +244,8 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
                 tmp_var_owned->type =
                     target->params[1]->type->pointee;
                 tmp_var_owned->start_loc = n.start_loc;
+                // #630 — full-expression temp, not a named local.
+                tmp_var_owned->is_temp = true;
                 Variable* tmp_var = tmp_var_owned.get();
                 current_fn_->locals.push_back(std::move(tmp_var_owned));
                 if (!block_locals_.empty()) {

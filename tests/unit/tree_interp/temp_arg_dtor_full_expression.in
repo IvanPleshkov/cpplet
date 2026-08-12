@@ -1,0 +1,57 @@
+// #630 — a temporary materialised as a call argument must be
+// destroyed at the end of the full-expression, not at block exit
+// (where the enclosing function's `return` expression has already
+// been evaluated and the dtor's effect is invisible).
+int alive = 0;
+
+struct T {
+    int v;
+    T(int x) : v(x) { alive++; }
+    T(const T& o) : v(o.v) { alive++; }
+    ~T() { alive--; }
+};
+
+int probe_ref(const T& t) { return t.v + alive; }
+int probe_val(T t) { return t.v + alive; }
+
+int main() {
+    // 1 — explicit temporary bound to a const-ref parameter, inside a
+    //     declaration statement. The temp is alive during the call
+    //     (r == 42) and dead right after it.
+    int r = probe_ref(T(41));
+    if (r != 42) return 1;
+    if (alive != 0) return 2;
+
+    // 2 — same, as a bare expression statement.
+    probe_ref(T(41));
+    if (alive != 0) return 3;
+
+    // 3 — by-value parameter fed from a temporary.
+    int r2 = probe_val(T(41));
+    if (r2 != 42) return 4;
+    if (alive != 0) return 5;
+
+    // 4 — implicit conversion: the temp is minted by the converting
+    //     constructor at the argument, never spelled in the source.
+    int r3 = probe_ref(41);
+    if (r3 != 42) return 6;
+    if (alive != 0) return 7;
+
+    // 5 — a named local still lives to the end of its block.
+    {
+        T t(7);
+        if (alive != 1) return 8;
+    }
+    if (alive != 0) return 9;
+
+    // 6 — a reference bound to a temporary in a declaration extends
+    //     the temp's lifetime to the reference's ([class.temporary]/6).
+    {
+        const T& kept = T(5);
+        if (kept.v != 5) return 10;
+        if (alive != 1) return 11;
+    }
+    if (alive != 0) return 12;
+
+    return 0;
+}

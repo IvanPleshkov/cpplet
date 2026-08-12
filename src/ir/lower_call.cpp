@@ -789,6 +789,15 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 var->type = cls_type;
                 var->start_loc = n.start_loc;
                 var->ast_back = &n;
+                // #630 — this slot backs a materialised temporary
+                // (`f(T(41))`), not a named local: `is_temp` is what
+                // tells lower_stmt's VarDecl full-expression frame to
+                // destroy it at the end of the declaration statement
+                // instead of at block exit. Without it the dtor was
+                // emitted on the enclosing Block, i.e. after the
+                // function's `return` expression had already been
+                // evaluated — every such temporary leaked.
+                var->is_temp = true;
                 Variable* tmp = var.get();
                 current_fn_->locals.push_back(std::move(var));
                 if (!block_locals_.empty()) {
@@ -1615,6 +1624,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     var->type = tcls_t;
                     var->start_loc = n.start_loc;
                     var->ast_back = &n;
+                    var->is_temp = true;  // #630 — full-expression temp
                     Variable* tmp = var.get();
                     current_fn_->locals.push_back(std::move(var));
                     if (!block_locals_.empty()) {
@@ -2648,6 +2658,7 @@ bool Lowerer::copy_construct_by_value_arg(IrNodePtr& arg, TypePtr param_t,
     var->type = param_t;
     var->start_loc = src.start_loc;
     var->ast_back = &src;
+    var->is_temp = true;  // #630 — dies with the full-expression
     Variable* tmp = var.get();
     current_fn_->locals.push_back(std::move(var));
 
@@ -2800,6 +2811,7 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     var->type = class_t;
     var->start_loc = src.start_loc;
     var->ast_back = &src;
+    var->is_temp = true;  // #630 — dies with the full-expression
     Variable* tmp = var.get();
     current_fn_->locals.push_back(std::move(var));
 
@@ -3006,6 +3018,7 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                     var->type = param_t;
                     var->start_loc = a->start_loc;
                     var->ast_back = a.get();
+                    var->is_temp = true;  // #630 — full-expression temp
                     Variable* tmp = var.get();
                     current_fn_->locals.push_back(std::move(var));
                     if (auto blk = build_il_ctor_call_block(
