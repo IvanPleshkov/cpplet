@@ -866,6 +866,21 @@ private:
     // fields can't be located (silently falls back to the bare
     // VarDecl path so existing constexpr-only consumers keep
     // working).
+    // Emit the statement(s) that populate one initializer_list
+    // backing-array slot (`arr_var[k]`) from a source element AST.
+    // The common case assigns a lowered rvalue; a nested brace
+    // element whose destination type needs a real constructor call
+    // (e.g. `std::map`'s `pair<const K, V>` element, #564)
+    // constructs directly into the slot via the same helper
+    // aggregate members use (`emit_member_ctor_call`) — a
+    // Value-copy here would alias/leak the ctor's own temporary.
+    // Appends into `block` and returns false if the element can't be
+    // lowered at all (caller then drops the whole init block).
+    bool emit_il_backing_elem(IrNode& block, const Node& elem_ast,
+                              TypePtr elem_type, Variable* arr_var,
+                              TypePtr arr_type, std::uint32_t k,
+                              const Node& loc_ast);
+
     IrNodePtr build_il_var_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& init_list);
     // Namespace-scope IL global (`constexpr auto a = {1, 2};`, #495):
     // hidden global backing array (appended to pending_globals; the

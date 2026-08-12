@@ -1,0 +1,40 @@
+// #564 — `std::map<K, V> m{{k0, v0}, {k1, v1}, ...}`: the init-list
+// ctor's per-element `pair<K, V>` elements need a real constructor
+// call (pair is not an aggregate), not a bare value assign. Also
+// covers the iterator `->first` / erase-loop shapes from the same
+// issue, once unblocked by the ctor fix.
+
+#include <map>
+#include <string>
+
+int main() {
+    std::map<int, std::string> c{{1, "one"}, {2, "two"}};
+    if (c.size() != 2) return 1;
+
+    // #544-class landmine: `c[k] != "..."` misdispatches the
+    // comparison operator when the LHS is a raw subscript result —
+    // bind a reference first (see subscript-result-lhs-misdispatches-
+    // operators.md). Not what this test is checking.
+    std::string& v1 = c[1];
+    std::string& v2 = c[2];
+    if (v1 != "one") return 2;
+    if (v2 != "two") return 3;
+
+    // shape 2 — iterator `->first` on a map iterator.
+    auto it = c.begin();
+    if (it->first != 1) return 4;
+
+    // shape 3 — erase-in-loop.
+    std::map<int, std::string> d{{1, "one"}, {2, "two"}, {3, "three"}};
+    for (auto dit = d.begin(); dit != d.end(); ) {
+        if (dit->first == 2) {
+            dit = d.erase(dit);
+        } else {
+            ++dit;
+        }
+    }
+    if (d.size() != 2) return 5;
+    if (d.contains(2)) return 6;
+
+    return 0;
+}

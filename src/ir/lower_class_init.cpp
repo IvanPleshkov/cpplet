@@ -368,6 +368,45 @@ bool Lowerer::find_own_field(Class* cls, std::string_view name,
 // fields can't be located (silently falls back to the bare
 // VarDecl path so existing constexpr-only consumers keep
 // working).
+// See declaration in lower_internal.h.
+bool Lowerer::emit_il_backing_elem(IrNode& block, const Node& elem_ast,
+                           TypePtr elem_type, Variable* arr_var,
+                           TypePtr arr_type, std::uint32_t k,
+                           const Node& loc_ast) {
+    auto subs = make_node(IrKind::Subscript, loc_ast);
+    subs->type = elem_type;
+    {
+        auto vr = make_node(IrKind::VarRef, loc_ast);
+        vr->var_ref = arr_var;
+        vr->type = arr_type;
+        subs->children.push_back(std::move(vr));
+    }
+    {
+        auto idx = make_node(IrKind::IntConst, loc_ast);
+        idx->int_value = static_cast<std::int64_t>(k);
+        idx->type = module_->types.int_t(32, true);
+        subs->children.push_back(std::move(idx));
+    }
+    if (elem_ast.kind == NodeKind::InitList
+        && elem_type && elem_type->kind == TypeKind::Struct
+        && elem_type->class_def
+        && class_needs_ctor_call(elem_type->class_def,
+                                 elem_ast.children.size())) {
+        return emit_member_ctor_call(block, elem_type->class_def,
+                                     *subs, elem_ast);
+    }
+    auto rhs = to_rvalue(lower_aggregate_element(elem_ast, elem_type));
+    if (!rhs) return false;
+    auto assign = make_node(IrKind::Assign, loc_ast);
+    assign->type = elem_type;
+    assign->children.push_back(std::move(subs));
+    assign->children.push_back(std::move(rhs));
+    auto stmt = make_node(IrKind::ExprStmt, loc_ast);
+    stmt->children.push_back(std::move(assign));
+    block.children.push_back(std::move(stmt));
+    return true;
+}
+
 IrNodePtr Lowerer::build_il_var_init_block(const Node& var_decl_ast,
                                    Variable* v_ptr,
                                    const Node& init_list) {
@@ -409,29 +448,10 @@ IrNodePtr Lowerer::build_il_var_init_block(const Node& var_decl_ast,
     for (std::uint32_t k = 0; k < n_elems; ++k) {
         const Node* elem_ast = init_list.children[k].get();
         if (!elem_ast) continue;
-        auto rhs = to_rvalue(lower_expr(*elem_ast));
-        if (!rhs) return nullptr;
-        auto subs = make_node(IrKind::Subscript, var_decl_ast);
-        subs->type = elem_type;
-        {
-            auto vr = make_node(IrKind::VarRef, var_decl_ast);
-            vr->var_ref = arr_var;
-            vr->type = arr_type;
-            subs->children.push_back(std::move(vr));
+        if (!emit_il_backing_elem(*block, *elem_ast, elem_type, arr_var,
+                                  arr_type, k, var_decl_ast)) {
+            return nullptr;
         }
-        {
-            auto idx = make_node(IrKind::IntConst, var_decl_ast);
-            idx->int_value = static_cast<std::int64_t>(k);
-            idx->type = module_->types.int_t(32, true);
-            subs->children.push_back(std::move(idx));
-        }
-        auto assign = make_node(IrKind::Assign, var_decl_ast);
-        assign->type = elem_type;
-        assign->children.push_back(std::move(subs));
-        assign->children.push_back(std::move(rhs));
-        auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
-        stmt->children.push_back(std::move(assign));
-        block->children.push_back(std::move(stmt));
     }
 
     // 2. User var — default-init (yields a zero-init IL slot).
@@ -635,25 +655,10 @@ IrNodePtr Lowerer::build_il_call_arg_block(const Node& init_list,
         for (std::uint32_t k = 0; k < n_elems; ++k) {
             const Node* elem_ast = init_list.children[k].get();
             if (!elem_ast) continue;
-            auto rhs = to_rvalue(lower_expr(*elem_ast));
-            if (!rhs) return nullptr;
-            auto subs = make_node(IrKind::Subscript, init_list);
-            subs->type = elem_type;
-            auto vr = make_node(IrKind::VarRef, init_list);
-            vr->var_ref = arr_var;
-            vr->type = arr_type;
-            subs->children.push_back(std::move(vr));
-            auto idx = make_node(IrKind::IntConst, init_list);
-            idx->int_value = static_cast<std::int64_t>(k);
-            idx->type = module_->types.int_t(32, true);
-            subs->children.push_back(std::move(idx));
-            auto assign = make_node(IrKind::Assign, init_list);
-            assign->type = elem_type;
-            assign->children.push_back(std::move(subs));
-            assign->children.push_back(std::move(rhs));
-            auto stmt = make_node(IrKind::ExprStmt, init_list);
-            stmt->children.push_back(std::move(assign));
-            eb->children.push_back(std::move(stmt));
+            if (!emit_il_backing_elem(*eb, *elem_ast, elem_type, arr_var,
+                                      arr_type, k, init_list)) {
+                return nullptr;
+            }
         }
     }
 
@@ -774,29 +779,10 @@ IrNodePtr Lowerer::build_il_ctor_call_block(const Node& var_decl_ast,
     for (std::uint32_t k = 0; k < n_elems; ++k) {
         const Node* elem_ast = init_list.children[k].get();
         if (!elem_ast) continue;
-        auto rhs = to_rvalue(lower_expr(*elem_ast));
-        if (!rhs) return nullptr;
-        auto subs = make_node(IrKind::Subscript, var_decl_ast);
-        subs->type = elem_type;
-        {
-            auto vr = make_node(IrKind::VarRef, var_decl_ast);
-            vr->var_ref = arr_var;
-            vr->type = arr_type;
-            subs->children.push_back(std::move(vr));
+        if (!emit_il_backing_elem(*block, *elem_ast, elem_type, arr_var,
+                                  arr_type, k, var_decl_ast)) {
+            return nullptr;
         }
-        {
-            auto idx = make_node(IrKind::IntConst, var_decl_ast);
-            idx->int_value = static_cast<std::int64_t>(k);
-            idx->type = module_->types.int_t(32, true);
-            subs->children.push_back(std::move(idx));
-        }
-        auto assign = make_node(IrKind::Assign, var_decl_ast);
-        assign->type = elem_type;
-        assign->children.push_back(std::move(subs));
-        assign->children.push_back(std::move(rhs));
-        auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
-        stmt->children.push_back(std::move(assign));
-        block->children.push_back(std::move(stmt));
     }
 
     // 3. Hidden IL local.
@@ -1659,13 +1645,44 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
         arg_irs.push_back(std::move(ir));
     }
     Function* ctor = pick_constructor(member_cls, arg_types);
+    // #544 / #564 — a ctor whose class-typed parameter the argument
+    // only reaches through that class's own converting ctor (e.g.
+    // `pair<int, string>{1, "one"}` — `const string&` param, `const
+    // char*` argument) is tried BEFORE the member-template fallback:
+    // `pair`'s templated forwarding ctor `pair(U1&&, U2&&)` also
+    // matches arity-2 and, deduced with a raw `const char*`, would
+    // otherwise win first — instantiating a form whose own mem-init
+    // prologue for `second(static_cast<U2&&>(y))` isn't reachable
+    // from this synthesized call site. Preferring the concrete
+    // `pair(const T1&, const T2&)` ctor with one explicit UDC hop
+    // for `second` avoids that fresh-instantiation bug entirely.
+    bool ctor_needs_conversion = false;
+    if (!ctor) {
+        ctor = pick_constructor_via_conversion(member_cls, arg_types);
+        ctor_needs_conversion = ctor != nullptr;
+    }
     if (!ctor && member_cls->ast_back) {
         ctor = try_instantiate_ctor_template(member_cls, init_list,
                                               init_list);
     }
-    // Declared-only / body-less defaulted ctors would trip "function
-    // has no body" in the interp — bail so the caller falls back.
-    if (!ctor || !ctor->body) return false;
+    if (!ctor) return false;
+    // Declared-only (`C();`) and body-less defaulted ctors have no
+    // executable body — bail so the caller falls back. A `CtorDef`
+    // with real source IS callable even though `ctor->body` is still
+    // null HERE: class-template members queue their body-lowering
+    // job lazily (on first use), which for a member reached only
+    // through this synthesized nested-init path can land LATER in
+    // `pending_bodies_` than the caller's own job — `ctor->body` gets
+    // filled before the interpreter ever runs, just not yet at this
+    // point in lowering (#564). Mirrors `build_class_ctor_call_block`.
+    if (!ctor->ast_back) return false;
+    {
+        const Node& cb = *ctor->ast_back;
+        if ((cb.kind == NodeKind::CtorDecl || cb.is_defaulted)
+            && !ctor->body) {
+            return false;
+        }
+    }
 
     TypePtr obj_type = module_->types.struct_of(member_cls);
     auto addr = make_node(IrKind::UnaryOp, init_list);
@@ -1679,13 +1696,23 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     call->children.push_back(std::move(addr));
     for (std::size_t i = 0; i < arg_irs.size(); ++i) {
         TypePtr ref_type = nullptr;
+        TypePtr param_type = nullptr;
         const std::size_t pidx = i + 1;  // +1 for synth `this`
         if (pidx < ctor->params.size()) {
             const Variable* p = ctor->params[pidx].get();
-            if (p && p->type
-                && p->type->kind == TypeKind::Reference) {
-                ref_type = p->type;
+            if (p && p->type) {
+                param_type = p->type;
+                if (p->type->kind == TypeKind::Reference) {
+                    ref_type = p->type;
+                }
             }
+        }
+        if (ctor_needs_conversion
+            && maybe_convert_arg_via_ctor(arg_irs[i], param_type,
+                                          init_list,
+                                          /*bind_reference=*/true)) {
+            call->children.push_back(std::move(arg_irs[i]));
+            continue;
         }
         if (ref_type) {
             call->children.push_back(
