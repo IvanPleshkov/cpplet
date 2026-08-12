@@ -1,0 +1,69 @@
+// Handler matching across the <stdexcept> hierarchy — the #568 headline.
+// Every std exception class derives from a base named in the enclosing
+// `std` namespace, and namespace-scoped base names resolved to null in
+// the IR, so the whole hierarchy was FLAT: `catch (const std::exception&)`
+// did not catch a thrown `std::runtime_error` and the throw escaped to
+// the host as `terminate called after throwing an instance of
+// 'runtime_error'`.
+
+#include <stdexcept>
+#include <cstring>
+
+int main() {
+    // 1 — the issue's own repro: catch the root of the hierarchy.
+    try {
+        throw std::runtime_error("boom");
+        return 1;
+    } catch (const std::exception& ex) {
+        if (std::strcmp(ex.what(), "boom") != 0) return 2;
+    }
+
+    // 3 — intermediate ancestor wins over the root when listed first.
+    try {
+        throw std::out_of_range("oor");
+        return 3;
+    } catch (const std::logic_error& ex) {
+        if (std::strcmp(ex.what(), "oor") != 0) return 4;
+    } catch (const std::exception&) {
+        return 5;
+    }
+
+    // 6 — the same throw caught two levels up.
+    try {
+        throw std::out_of_range("deep");
+        return 6;
+    } catch (const std::exception& ex) {
+        if (std::strcmp(ex.what(), "deep") != 0) return 7;
+    }
+
+    // 8 — catch by VALUE of a base: the derived object is sliced down
+    // to its `exception` subobject; what() then dispatches statically.
+    try {
+        throw std::range_error("sliced");
+        return 8;
+    } catch (std::exception ex) {
+        if (ex.what() == nullptr) return 9;
+    }
+
+    // 10 — an exact-type handler still wins ahead of its bases.
+    try {
+        throw std::overflow_error("exact");
+        return 10;
+    } catch (const std::overflow_error& ex) {
+        if (std::strcmp(ex.what(), "exact") != 0) return 11;
+    } catch (const std::runtime_error&) {
+        return 12;
+    }
+
+    // 13 — a base-POINTER handler must not catch a thrown object.
+    try {
+        throw std::underflow_error("obj");
+        return 13;
+    } catch (const std::exception*) {
+        return 14;
+    } catch (const std::exception& ex) {
+        if (std::strcmp(ex.what(), "obj") != 0) return 15;
+    }
+
+    return 0;
+}

@@ -1,0 +1,60 @@
+// Pointer-typed handler parameters. `catch (E* ex)` hit the classic
+// `Name * Name` ambiguity: the expression rules folded the paren
+// contents into a BinaryOp, the catch-clause rule never fired, and the
+// handler param was never registered — "use of undeclared identifier
+// 'ex'". The catch-clause rule now rescues the `*` declarator the same
+// way it already rescued `&` / `&&`. #568 stage A2.
+//
+// Also pins the matching rule: a POINTER handler must not catch a
+// thrown OBJECT of the same class, and a base-pointer handler must
+// catch a derived pointer.
+
+struct Base {
+    int tag;
+};
+
+struct Derived : Base {
+    int extra;
+};
+
+int by_pointer() {
+    Derived d;
+    d.tag = 3;
+    try {
+        throw &d;
+    } catch (Base* ex) {
+        return ex->tag;   // 3
+    }
+    return 90;
+}
+
+int const_pointer() {
+    Derived d;
+    d.tag = 4;
+    try {
+        throw &d;
+    } catch (const Derived* ex) {
+        return ex->tag;   // 4
+    }
+    return 91;
+}
+
+int pointer_handler_skips_value() {
+    Derived d;
+    d.tag = 5;
+    try {
+        throw d;          // an OBJECT, not a pointer
+    } catch (Base* ex) {
+        return 92;        // must NOT fire
+    } catch (const Base& ex) {
+        return ex.tag;    // 5
+    }
+    return 93;
+}
+
+int main() {
+    if (by_pointer() != 3) return 1;
+    if (const_pointer() != 4) return 2;
+    if (pointer_handler_skips_value() != 5) return 3;
+    return 0;
+}

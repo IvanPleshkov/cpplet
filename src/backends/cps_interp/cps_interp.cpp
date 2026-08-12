@@ -171,7 +171,13 @@ bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
     if (!thrown_type) return false;
     if (handler.type == thrown_type) return true;
     if (handler.class_ref) {
-        if (thrown_type->kind == TypeKind::Struct
+        // `handler.class_ref` is the class BEHIND the handler type, with
+        // any pointer already peeled by `class_of_catch_type` — so the
+        // handler's own kind decides which arm may fire. Without the
+        // Struct gate here `catch (const B*)` matched a thrown B VALUE
+        // (#568 stage A).
+        if (handler.type->kind == TypeKind::Struct
+            && thrown_type->kind == TypeKind::Struct
             && is_base_of(handler.class_ref, thrown_type->class_def)) return true;
         if (handler.type->kind == TypeKind::Pointer
             && thrown_type->kind == TypeKind::Pointer && thrown_type->pointee

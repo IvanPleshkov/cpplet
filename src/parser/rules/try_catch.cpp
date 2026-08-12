@@ -34,19 +34,39 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         }
     }
 
-    // Disambiguation rescue for `catch (T& name)` / `catch (T&& name)` where
-    // binary-op grabbed the `&`/`&&`.
+    // Disambiguation rescue for `catch (T& name)` / `catch (T&& name)` /
+    // `catch (T* name)` where binary-op grabbed the `&`/`&&`/`*`. The
+    // `*` form is the same `Name * Name` ambiguity the expression rules
+    // always lose: inside a catch-paren there is no expression reading,
+    // so the declarator interpretation is the only legal one. Without
+    // this leg the whole try-stmt failed to fold and the handler param
+    // never reached the scope builder — the corpus "use of undeclared
+    // identifier 'ex'" diagnostic (#568 stage A2).
     NodePtr rescued_param;
     if (!catch_all) {
-        auto build_ref_param = [&](NodePtr t_owned, NodePtr name_owned) {
+        auto build_decl_param = [&](NodeKind wrap, NodePtr t_owned,
+                                    NodePtr name_owned) {
             const Node& tn = *t_owned;
             const Node& nn = *name_owned;
-            auto ref_t = fresh(NodeKind::ReferenceType, tn, nn);
-            ref_t->children.push_back(std::move(t_owned));
-            auto pd = fresh(NodeKind::ParamDecl, *ref_t, nn);
-            pd->children.push_back(std::move(ref_t));
+            auto wrap_t = fresh(wrap, tn, nn);
+            wrap_t->children.push_back(std::move(t_owned));
+            auto pd = fresh(NodeKind::ParamDecl, *wrap_t, nn);
+            pd->children.push_back(std::move(wrap_t));
             pd->children.push_back(std::move(name_owned));
             return pd;
+        };
+        // `&`/`&&` build a ReferenceType, `*` a PointerType; anything
+        // else is not a declarator operator and is left alone.
+        auto wrap_kind_for = [](PunctuatorId pid) -> std::optional<NodeKind> {
+            switch (pid) {
+                case PunctuatorId::Amp:
+                case PunctuatorId::LogicalAnd:
+                    return NodeKind::ReferenceType;
+                case PunctuatorId::Star:
+                    return NodeKind::PointerType;
+                default:
+                    return std::nullopt;
+            }
         };
 
         if (pg->kind == NodeKind::ParenGroup && pg->children.size() == 3) {
@@ -54,13 +74,15 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             const Node* op = pg->children[1].get();
             const Node* nm_n = pg->children[2].get();
             if (t_n && t_n->kind == NodeKind::NameRef
-                && (is_punct(op, PunctuatorId::Amp)
-                     || is_punct(op, PunctuatorId::LogicalAnd))
+                && op && op->kind == NodeKind::TokenPunct
                 && nm_n && nm_n->kind == NodeKind::NameRef) {
-                auto& pg_mut = *p.children[index_alive_offset(p, i, 1)];
-                rescued_param = build_ref_param(
-                    std::move(pg_mut.children[0]),
-                    std::move(pg_mut.children[2]));
+                if (auto wk = wrap_kind_for(op->punct_id)) {
+                    auto& pg_mut = *p.children[index_alive_offset(p, i, 1)];
+                    rescued_param = build_decl_param(
+                        *wk,
+                        std::move(pg_mut.children[0]),
+                        std::move(pg_mut.children[2]));
+                }
             }
         }
         if (!rescued_param) {
@@ -74,17 +96,18 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
             }
             if (probe && probe->kind == NodeKind::BinaryOp
                 && probe->children.size() == 2
-                && (probe->punct_id == PunctuatorId::Amp
-                     || probe->punct_id == PunctuatorId::LogicalAnd)
                 && probe->children[0]
                 && probe->children[0]->kind == NodeKind::NameRef
                 && probe->children[1]
                 && probe->children[1]->kind == NodeKind::NameRef) {
-                auto& outer = *p.children[index_alive_offset(p, i, 1)];
-                auto& bin = *outer.children[0];
-                rescued_param = build_ref_param(
-                    std::move(bin.children[0]),
-                    std::move(bin.children[1]));
+                if (auto wk = wrap_kind_for(probe->punct_id)) {
+                    auto& outer = *p.children[index_alive_offset(p, i, 1)];
+                    auto& bin = *outer.children[0];
+                    rescued_param = build_decl_param(
+                        *wk,
+                        std::move(bin.children[0]),
+                        std::move(bin.children[1]));
+                }
             }
         }
     }

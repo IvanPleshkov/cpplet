@@ -1,0 +1,43 @@
+// Base-class handler matching when the hierarchy lives inside a
+// namespace. `resolve_class_bases` used to run with whatever
+// `current_scope_` the previous phase left behind — usually the ROOT
+// scope — so an unqualified base name declared in an enclosing
+// NAMESPACE resolved to null: the derived class got no base subobject,
+// lost every inherited field and method, and (the visible symptom) had
+// no is-base-of edge, so the handler below never matched and the throw
+// escaped to the host. #568 stage A; this is the std exception
+// hierarchy's failure reduced to two plain classes.
+//
+// The trigger needs a base with BOTH a user-declared constructor and a
+// virtual destructor — the shape of `std::exception` — because the
+// other shapes happened to leave `current_scope_` inside the namespace.
+
+namespace err {
+
+class Base {
+public:
+    int tag;
+    Base() : tag(0) {}
+    virtual ~Base() {}
+};
+
+class Derived : public Base {
+public:
+    int extra;
+    explicit Derived(int t) : extra(t) { tag = t; }
+};
+
+}  // namespace err
+
+int main() {
+    err::Derived d(7);
+    // The base subobject must exist at all: without it `tag` is not
+    // even a member of Derived.
+    if (d.tag != 7) return 1;
+    try {
+        throw d;
+    } catch (const err::Base& b) {
+        return b.tag;   // 7
+    }
+    return 2;
+}

@@ -117,6 +117,19 @@ void Lowerer::resolve_class_bases() {
     for (const auto& cls : module_->classes) {
         if (!cls) continue;
         const Node& cd = *cls->ast_back;
+        // Anchor `current_scope_` at the class's own scope for the
+        // duration of its base resolution. `resolve_class_decl`
+        // walks the scope CHAIN from `current_scope_`, so leaving it
+        // at whatever the previous class left behind (or at the
+        // root) makes an unqualified base name that lives in an
+        // enclosing NAMESPACE unresolvable: `namespace n { class E{};
+        // class R : public E {}; }` recorded a null base, and the
+        // derived class silently lost every inherited field, method
+        // and — the visible symptom — its is-base-of edge, so
+        // `catch (const E&)` never matched a thrown `R`. The whole
+        // std exception hierarchy was flat for the same reason (#568).
+        Scope* saved_scope = current_scope_;
+        if (Scope* cs = st_.scope_for(&cd)) current_scope_ = cs;
         for (const auto& child : cd.children) {
             if (!child) continue;
             if (child->kind == NodeKind::BaseSpec) {
@@ -129,6 +142,7 @@ void Lowerer::resolve_class_bases() {
                 }
             }
         }
+        current_scope_ = saved_scope;
     }
 }
 
