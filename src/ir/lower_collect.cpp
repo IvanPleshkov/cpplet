@@ -1825,10 +1825,16 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     // that guaranteed elision (and run a user copy ctor the standard
     // says never runs). An LVALUE source (`S g = other;`) does copy,
     // so keep those on the ctor path — the split is exactly the
-    // lvalue-shaped IR kinds.
+    // lvalue-shaped IR kinds. `ctor_pick_arg_type` (#592) now wraps a
+    // same-class PRVALUE arg's type in `Reference` too (its "prefer
+    // the move ctor" signal for `pick_constructor`), so peel that one
+    // level here before the same-class check — the switch below is
+    // the real lvalue/prvalue discriminator, not the type's kind.
+    TypePtr at0 = arg_types.empty() ? nullptr : arg_types[0];
+    if (at0 && at0->kind == TypeKind::Reference) at0 = at0->pointee;
     if (arg_irs.size() == 1 && arg_irs[0]
-        && arg_types[0] && arg_types[0]->kind == TypeKind::Struct
-        && arg_types[0]->class_def == cls) {
+        && at0 && at0->kind == TypeKind::Struct
+        && at0->class_def == cls) {
         switch (arg_irs[0]->kind) {
             case IrKind::VarRef:
             case IrKind::GlobalRef:

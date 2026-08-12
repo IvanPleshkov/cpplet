@@ -804,9 +804,13 @@ private:
     // variable (`void f(const S& x) { S r = x; }`) is an LVALUE
     // whose IR type is `Reference(Struct)` all the same. Peel the
     // reference for structurally-lvalue argument ASTs so the copy
-    // ctor wins there. CB-226.
-    static TypePtr ctor_pick_arg_type(const Node& arg_ast,
-                                      TypePtr ir_type);
+    // ctor wins there. CB-226. Conversely (#592), a BY-VALUE call
+    // result (`M f(); M m(f());`) is a PRVALUE but lowers to that same
+    // bare (non-Reference) Struct type, so it promotes the OTHER way
+    // — wrapped in `Reference` — for any arg AST that isn't
+    // structurally an lvalue, so the move ctor wins there too.
+    TypePtr ctor_pick_arg_type(const Node& arg_ast,
+                               TypePtr ir_type);
 
     // Emit `Block(VarDecl(default a), ExprStmt(Call(ctor, &a, args)))`
     // when `cls` has a user-declared ctor with matching arity. Returns

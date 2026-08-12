@@ -1,0 +1,61 @@
+// #592 — direct-init of a move-only type from a BY-VALUE call result
+// (`M m(f());` where `f()` returns `M`, not `M&`/`M&&`) picked the
+// deleted copy ctor instead of the move ctor.
+//
+// `f()`'s return is a genuine prvalue: its IR type lowers to a bare
+// `Struct(M)`, same as a plain lvalue variable of type M — nothing
+// marked it as an xvalue the way `static_cast<M&&>(x)` (Reference(M))
+// does, so `callable_select::ctor_param_score`'s same-class-struct
+// branch scored the copy ctor (100) over the move ctor (80) and
+// `pick_constructor` crowned a ctor with no body, which the earlier
+// deleted-ctor check should have kept off the table entirely.
+//
+// `ctor_pick_arg_type` now promotes a same-class PRVALUE arg (per
+// `value_category::is_lvalue_expr_shape`) to the `Reference` signal
+// too, so `f()`'s result reads as an xvalue and the move ctor wins.
+//
+// Companion coverage:
+//   - cb188_move_from_call_returning_ref.in: the call-returns-a-
+//     REFERENCE shape (already worked before this fix).
+//   - global_class_ctor_init.in: guarantees this promotion doesn't
+//     break `S g = S(6);`'s separate same-class-prvalue ELISION path
+//     (lower_collect.cpp), which must skip ctor selection entirely
+//     rather than route through the (now Reference-typed) move ctor.
+
+struct M {
+    int tag;
+    M() : tag(0) {}
+    M(const M&) = delete;
+    M(M&& o) noexcept : tag(o.tag + 100) { o.tag = -1; }
+};
+
+M f() {
+    M local;
+    local.tag = 5;
+    return local;
+}
+
+// A second type with BOTH ctors present (so the class stays
+// constructible any which way) checks the fix didn't overshoot and
+// start preferring move for genuine LVALUE args too.
+struct N {
+    int tag;
+    N() : tag(0) {}
+    N(const N& o) : tag(o.tag + 1) {}
+    N(N&& o) noexcept : tag(o.tag + 100) { o.tag = -1; }
+};
+
+int main() {
+    M m(f());
+    if (m.tag != 105) return 1;   // f()'s result: prvalue -> move ctor
+
+    N a;
+    a.tag = 5;
+    N b(a);                       // named variable: lvalue -> copy ctor
+    if (b.tag != 6) return 2;
+
+    N c(N());                     // temporary: prvalue -> move ctor
+    if (c.tag != 100) return 3;
+
+    return 0;
+}

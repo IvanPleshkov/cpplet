@@ -40,6 +40,19 @@ TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
         && value_category::is_lvalue_expr_shape(arg_ast)) {
         return ir_type->pointee;
     }
+    // #592 — the reverse direction. `pick_constructor`'s convention
+    // reads a bare (non-Reference) Struct arg type as "this argument
+    // is an lvalue", but a by-value call result (`f()` returning `M`
+    // by value) is a PRVALUE and lowers to that same bare Struct type
+    // — nothing marks it as an xvalue the way `static_cast<T&&>(x)`
+    // does. Left unpromoted, `M m(f());` scored the deleted copy ctor
+    // above the move ctor. Promote such args to the Reference signal
+    // so the move ctor wins.
+    if (ir_type
+        && ir_type->kind == TypeKind::Struct
+        && !value_category::is_lvalue_expr_shape(arg_ast)) {
+        return module_->types.reference_to(ir_type);
+    }
     return ir_type;
 }
 
