@@ -306,22 +306,47 @@ enum class IrKind {
                      // runs the wrapped statement (the parser wraps
                      // the statement following `Label:` into the
                      // LabelStmt's second child).
+    // ---- Exception handling: the backend contract ----------------
+    // EVERY exception semantic is representable HERE, in structural
+    // Try / Catch / Throw nodes plus the explicit per-scope `cleanup`
+    // vectors. A backend is required to implement unwinding from
+    // these nodes alone; nothing about matching, slicing, or
+    // constructor mem-init placement lives in backend-private state.
+    // The CPS interpreter's `Unwind` register and its FTry frames are
+    // one backend's implementation detail and must stay that way — a
+    // planned IR→C99 transpiler has no such register and has to be
+    // able to emit setjmp/longjmp (or a return-code discipline) from
+    // exactly this tree. Concretely, what the IR already carries:
+    //   - handler ORDER is child order under Try;
+    //   - handler MATCHING is `Catch::type` + `Catch::class_ref`
+    //     (null type = `catch(...)`), with base matching restricted
+    //     to public edges via `Class::base_is_public`;
+    //   - by-value handler SLICING is derivable from the class layout
+    //     (`Class::field_origin` subobject paths);
+    //   - RAII during unwinding is the `cleanup` vector every Block
+    //     already carries for return/break/continue;
+    //   - a constructor function-try-block's mem-inits are spliced
+    //     INTO the try body ([except.ctor]/1) and its implicit
+    //     rethrow is a real operand-less Throw appended to each
+    //     handler ([except.handle]/15) — not a flag the backend has
+    //     to know about.
+    // Adding an EH feature that only the interpreter can express is
+    // the one change to reject here.
     Throw,           // children: [(operand?)] — operand's type is
                      // the static exception type (post-decay). Bare
-                     // `throw;` rethrow has no operand and currently
-                     // halts the evaluator (re-throw side-table is a
-                     // step-6 task). Runtime: raises a C++-side
-                     // PendingException so the unwinding rides the
-                     // host stack — every enclosing Block's `try` /
-                     // `catch` runs its `cleanup` and rethrows, and
-                     // `IrKind::Try` peels the throw and binds the
-                     // stored object back into the matching handler.
+                     // `throw;` (no operand) is a RETHROW of the
+                     // exception whose handler is currently active;
+                     // it is also how the ctor-function-try-block's
+                     // implicit rethrow is spelled. In expression
+                     // position the same node has type void
+                     // ([expr.throw]/1) and simply never completes
+                     // normally.
     Try,             // children: [body_block, handler_1, handler_2, …].
-                     // Each handler is an IrKind::Catch. Runtime wraps
-                     // the body in a host-side try/catch; on caught
-                     // PendingException it walks handlers in order and
-                     // dispatches to the first whose declared type
-                     // matches the thrown object.
+                     // Each handler is an IrKind::Catch. On a throw
+                     // out of the body, handlers are tried in child
+                     // order and the first whose type matches runs;
+                     // no match means the unwind continues outward,
+                     // running each enclosing scope's `cleanup`.
     Catch,           // children: [body_block]. Payload:
                      //   - `type` — declared catch-type (post-decay,
                      //     ref/cv unwrapped to the bare type used for
@@ -329,6 +354,9 @@ enum class IrKind {
                      //   - `class_ref` — resolved Class* when the
                      //     catch-type is a struct (or Pointer-to-
                      //     struct); used for is-public-base-of checks.
+                     //     Note it is the class BEHIND the type, with
+                     //     any pointer peeled, so a matcher must read
+                     //     `type->kind` to know which form it has.
                      //   - `var_ref` — handler's bound Variable when
                      //     the catch declares a name (`catch(T e)`).
                      //     Null for unnamed handlers and wildcards.
@@ -521,6 +549,14 @@ struct Class {
     // multiple paths so its members appear exactly once in the most-
     // derived layout.
     std::vector<bool> base_is_virtual;
+    // Parallel to `bases`. True when the base is PUBLIC — either
+    // spelled `public`, or unspecified in a `struct`. Only exception
+    // handling consults it: [except.handle]/3 matches a handler
+    // against a base of the thrown type only when that base is
+    // public, so `catch (const B&)` must NOT catch a `D : private B`.
+    // Every other consumer of `bases` (member lookup, layout, vtable
+    // construction) walks all edges regardless of access. #568.
+    std::vector<bool> base_is_public;
     // Transitive set of virtual base subobjects, in deterministic
     // (declaration-order DFS) order. Each Class* appears at most once;
     // its `nv_fields` get inlined at the front of `fields` so the

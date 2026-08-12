@@ -1,0 +1,84 @@
+// Handler matching honours BASE ACCESS. [except.handle]/3 lets a
+// handler match a base of the thrown type only when that base is
+// PUBLIC, but `Class::bases` carried no access information, so
+// `catch (const B&)` caught a `struct D : private B`. The parser
+// already recorded the access keyword on BaseSpec; the IR now keeps it
+// in a `base_is_public` vector that ONLY exception matching reads —
+// member lookup, layout and vtable construction still walk every edge.
+// #568 stage F.
+
+struct B {
+    int tag;
+};
+
+struct Pub : public B {
+    Pub() { tag = 1; }
+};
+
+struct Prot : protected B {
+    Prot() { tag = 2; }
+};
+
+// Unspecified access: private for `class`, public for `struct`.
+class ClassDefault : B {
+public:
+    ClassDefault() { tag = 3; }
+};
+
+struct StructDefault : B {
+    StructDefault() { tag = 4; }
+};
+
+// Accessibility is not transitive through a non-public edge: B is a
+// public base of Far's base Mid, but Mid inherits it privately.
+struct Mid : private B {
+    Mid() { tag = 5; }
+};
+
+struct Far : public Mid {
+};
+
+int main() {
+    try {
+        throw Pub();
+    } catch (const B& b) {
+        if (b.tag != 1) return 1;
+    } catch (...) {
+        return 2;               // public base must match
+    }
+
+    try {
+        throw Prot();
+    } catch (const B&) {
+        return 3;               // protected base must NOT match
+    } catch (...) {
+    }
+
+    try {
+        throw ClassDefault();
+    } catch (const B&) {
+        return 4;               // `class` default is private
+    } catch (...) {
+    }
+
+    try {
+        throw StructDefault();
+    } catch (const B& b) {
+        if (b.tag != 4) return 5;   // `struct` default is public
+    } catch (...) {
+        return 6;
+    }
+
+    try {
+        throw Far();
+    } catch (const B&) {
+        return 7;               // blocked by the private edge below
+    } catch (...) {
+    }
+
+    // The inherited member itself is still reachable — access control
+    // is a matching rule here, not a layout change.
+    Pub p;
+    if (p.tag != 1) return 8;
+    return 0;
+}

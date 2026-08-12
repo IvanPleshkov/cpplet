@@ -11,8 +11,11 @@ Read this first, then re-run the stage repros.
 | B | stdexcept string ctors + owned what() | **DONE** a01667f |
 | C | throw as sub-expression | **DONE** 4852815 |
 | D | ctor function-try-block | **DONE** c710c25 |
-| E | std tail (uncaught_exceptions, exception_ptr, terminate) | todo |
-| F | conformance + docs + IR contract | todo |
+| E | std tail (uncaught_exceptions, exception_ptr, terminate) | **DONE** a6568ae |
+| F | conformance + docs + IR contract | **DONE** (this commit) |
+
+All six stages landed. Gates at close: unit 1317 pass / 0 fail,
+std 824 pass / 0 fail.
 
 ## Stage A — diagnosis (the gold; do not rediscover)
 
@@ -134,11 +137,59 @@ handler block gets an appended operand-less `IrKind::Throw` for the
 implicit rethrow ([except.handle]/15). Both are structural IR, per the
 architectural veto — no interpreter-side special case.
 
-## Next
+## Stage E — diagnosis
 
-Stage E — std tail. `std/exception`: `uncaught_exceptions()` hard-returns
-0 (interpreter has `active_exceptions_`, cps_interp.cpp ~424, whose depth
-could back it via an intrinsic); `exception_ptr` is a never-populated
-`void*` wrapper; `terminate`/`get_terminate`/`set_terminate` are
-`throw 0;` stubs. BLOCKED-comment per item is acceptable — name the
-missing primitive.
+`uncaught_exceptions()` is NOT the depth of `active_exceptions_`. That
+vector holds the exceptions currently BEING HANDLED (it backs `throw;`);
+[except.uncaught]/1 counts the opposite population — thrown but not yet
+handled. Added a dedicated `uncaught_count_`: ++ where an
+`Unwind::Throw` is raised (KThrow, bare-rethrow, rethrow_exception),
+-- where a handler is activated (FTry match) or the contract guard
+swallows a throw.
+
+`exception_ptr` is a 1-based handle into `captured_exceptions_`
+(copies of {Value, dynamic TypePtr}); `current_exception` captures
+`active_exceptions_.back()`, `rethrow_exception` re-raises from the
+table. `make_exception_ptr` needed NO new primitive — the standard's
+own throw-and-capture formulation works. `set_terminate`/`get_terminate`
+needed no interpreter support at all (a handler slot plus a call).
+All primitives are `extern "C" __cpplet_*` calls, i.e. ordinary IR
+Call nodes.
+
+**Pre-existing bug found on the way:** `unwind_one` had no
+`KPopException` case, so returning or throwing OUT of a catch block
+discarded the pop and left the exception on `active_exceptions_`
+forever — a later bare `throw;` would re-raise a stale exception.
+
+Not done (never in scope, still `throw 0;` stubs): `nested_exception`,
+`throw_with_nested`, `rethrow_if_nested`.
+
+Adjacent pre-existing gaps observed, NOT caused by this work:
+- `= default` copy-assignment gets no synthesized body ("function
+  'operator=' has no body"); spell the operator out in std/ headers.
+- Calling a function pointer straight out of a call expression
+  (`std::get_terminate()()`) lowers to a Placeholder; bind it to a
+  named variable first.
+
+## Stage F — what landed
+
+1. **Private/protected-base catch** was NOT invasive after all, so it
+   is fixed rather than BLOCKED-noted. The parser already parks the
+   access keyword on `BaseSpec::keyword_id` (Invalid = unspecified).
+   Added `Class::base_is_public` parallel to `bases`
+   (unspecified ⇒ public for `struct`, private for `class`,
+   [class.access.base]/2) and a separate `is_public_base_of` walk used
+   ONLY by `catch_matches` — every other consumer of `bases` (lookup,
+   layout, vtables) still walks all edges. Accessibility is gated per
+   edge, so a public base of a private base is unreachable too.
+2. **roadmap.md**: the B5 row's runtime half described the removed
+   tree-interp backend (host-side `PendingException` C++ throw,
+   `tree_interp.cpp` anchors, `find_subobject_path_in`) and claimed
+   ctor function-try-blocks were deferred. Corrected to cps_interp
+   reality; all 7 dead `src/backends/tree_interp/` links repointed.
+3. **IR EH contract** documented in the ir.h Try/Catch/Throw comment
+   block and mirrored in roadmap: structural Try/Catch/Throw +
+   `IrNode::cleanup` is what a backend implements unwinding from; the
+   CPS `Unwind` register and `FTry` frames are backend-private,
+   because the planned IR→C99 transpiler must emit setjmp/longjmp
+   from exactly this tree.

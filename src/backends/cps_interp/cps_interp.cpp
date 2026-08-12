@@ -63,11 +63,26 @@ std::string loc_suffix(const IrNode& n) {
          + std::to_string(n.start_loc.column) + ")";
 }
 
-bool is_base_of(const Class* base, const Class* derived) {
+// Is `base` reachable from `derived` through PUBLIC base edges only?
+// [except.handle]/3 lets a handler match a base of the thrown type
+// only when that base is public and unambiguous, so `catch (const B&)`
+// must not catch a `struct D : private B`. Accessibility is not
+// transitive through a non-public edge: a public base OF a private
+// base is not accessible from the most-derived class either, which is
+// why the recursion gates every edge on the way down.
+bool is_public_base_of(const Class* base, const Class* derived) {
     if (!base || !derived) return false;
     if (base == derived) return true;
-    for (Class* b : derived->bases)
-        if (b && is_base_of(base, b)) return true;
+    for (std::size_t i = 0; i < derived->bases.size(); ++i) {
+        Class* b = derived->bases[i];
+        if (!b) continue;
+        // Missing access data (a class built by a path that predates
+        // the parallel vector) is treated as public, keeping the old
+        // behaviour rather than silently dropping a handler.
+        const bool pub = i >= derived->base_is_public.size()
+                       || derived->base_is_public[i];
+        if (pub && is_public_base_of(base, b)) return true;
+    }
     return false;
 }
 bool is_vbase_slot(Class* cls, std::size_t i) {
@@ -178,11 +193,11 @@ bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
         // (#568 stage A).
         if (handler.type->kind == TypeKind::Struct
             && thrown_type->kind == TypeKind::Struct
-            && is_base_of(handler.class_ref, thrown_type->class_def)) return true;
+            && is_public_base_of(handler.class_ref, thrown_type->class_def)) return true;
         if (handler.type->kind == TypeKind::Pointer
             && thrown_type->kind == TypeKind::Pointer && thrown_type->pointee
             && thrown_type->pointee->kind == TypeKind::Struct
-            && is_base_of(handler.class_ref, thrown_type->pointee->class_def))
+            && is_public_base_of(handler.class_ref, thrown_type->pointee->class_def))
             return true;
     }
     return false;

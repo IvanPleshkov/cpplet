@@ -175,6 +175,22 @@ void Lowerer::resolve_one_base(Class& cls, const Node& base_spec) {
     }
     cls.bases.push_back(base);
     cls.base_is_virtual.push_back(is_virtual);
+    // Access: the BaseSpec rule parks the access keyword in
+    // `keyword_id`, leaving it Invalid when unspecified — in which
+    // case the default is public for a `struct` and private for a
+    // `class` ([class.access.base]/2). Only handler matching reads
+    // this back (#568 stage F).
+    bool is_public;
+    switch (base_spec.keyword_id) {
+        case KeywordId::Public:    is_public = true;  break;
+        case KeywordId::Private:
+        case KeywordId::Protected: is_public = false; break;
+        default:
+            is_public = cls.ast_back
+                && cls.ast_back->keyword_id == KeywordId::Struct;
+            break;
+    }
+    cls.base_is_public.push_back(is_public);
 }
 
 void Lowerer::flatten_class_fields(const Node& /*root*/) {
