@@ -170,6 +170,28 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
 // Each arg is bound according to the param's static type — by
 // value via `to_rvalue` for non-reference params, or via
 // `bind_ref` for `T&` / `const T&` params.
+void Lowerer::mark_virtual_operator_call(IrNode& call, Class* static_recv) {
+    Function* target = call.callee;
+    if (!target || !target->is_virtual) return;
+    call.kind = IrKind::VirtualCall;
+    // Same slot search as the named member-call path: prefer the
+    // receiver's static-class vtable (an override may sit at a
+    // different index than in the class that first declared it), and
+    // fall back to the target's own slot.
+    Class* cls = static_recv ? static_recv : target->owning_class;
+    int slot = -1;
+    if (cls) {
+        for (std::size_t i = 0; i < cls->vtable.size(); ++i) {
+            if (matches_override(cls->vtable[i], target)) {
+                slot = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    if (slot < 0) slot = target->vtable_slot;
+    if (slot >= 0) call.field_index = static_cast<std::uint32_t>(slot);
+}
+
 IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
     if (!target) return nullptr;
     // C++20 [over.match.oper]/3.4 — a synthesised REVERSED `==`
@@ -183,6 +205,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         IrNodePtr obj_ir = lower_expr(lhs_n);
         if (!obj_ir) return nullptr;
         obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
+        Class* recv_cls = class_of(*obj_ir);
         TypePtr this_t = module_->types.pointer_to(
             module_->types.struct_of(target->owning_class));
         auto addr = make_node(IrKind::UnaryOp, n);
@@ -193,6 +216,7 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         auto call = make_node(IrKind::Call, n);
         call->callee = target;
         call->type = target->return_type;
+        mark_virtual_operator_call(*call, recv_cls);
         call->children.push_back(std::move(addr));
 
         // The synth `operator<` style takes one explicit parameter
@@ -1115,6 +1139,7 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
                 auto call = make_node(IrKind::Call, n);
                 call->callee = target;
                 call->type = target->return_type;
+                mark_virtual_operator_call(*call, obj_cls);
                 call->children.push_back(std::move(addr));
                 // PostfixUnaryOp's dummy `int` param doesn't get
                 // emitted — the call site supplies just `this`.
@@ -1621,6 +1646,7 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
             auto call = make_node(IrKind::Call, n);
             call->callee = op_arrow;
             call->type = op_arrow->return_type;
+            mark_virtual_operator_call(*call, cls);
             call->children.push_back(std::move(this_addr));
             obj_ir = std::move(call);
         }
@@ -1776,10 +1802,12 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         if (recv->type) {
             this_addr->type = module_->types.pointer_to(recv->type);
         }
+        Class* recv_cls = class_of(*recv);
         this_addr->children.push_back(std::move(recv));
         auto call = make_node(IrKind::Call, n);
         call->callee = method;
         call->type = method->return_type;
+        mark_virtual_operator_call(*call, recv_cls);
         call->children.push_back(std::move(this_addr));
         call->children.push_back(std::move(arg));
         return call;
@@ -1832,6 +1860,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             auto call = make_node(IrKind::Call, n);
             call->callee = method;
             call->type = method->return_type;
+            mark_virtual_operator_call(*call, probe->class_def);
             call->children.push_back(std::move(this_addr));
             call->children.push_back(std::move(idx));
             return call;

@@ -245,6 +245,16 @@ private:
     // ignored for V1 — extend when a real program needs them.
     static bool matches_override(Function* base, Function* derived);
 
+    // #646 — a member OPERATOR reached through a base reference must
+    // dispatch on the receiver's dynamic type exactly like the named
+    // member-call path (`obj.f()`, lower_call.cpp). Every member-
+    // operator emitter builds a plain `Call` first; this retags it as
+    // a `VirtualCall` and stashes the vtable slot (computed against
+    // `static_recv`, the STATIC class of the receiver expression)
+    // when the picked target is virtual. A non-virtual target — and a
+    // receiver whose class we couldn't name — is left alone.
+    void mark_virtual_operator_call(IrNode& call, Class* static_recv);
+
     // Build each class's vtable. Classes are iterated in module order;
     // bases appear before derived (collect_classes preserves source
     // order, and C++ forbids inheriting from a not-yet-defined class),
