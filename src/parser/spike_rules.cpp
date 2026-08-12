@@ -422,6 +422,9 @@ std::vector<RulePtr> all_rules() {
     // namespace-decl can take their turn). The fixpoint driver re-runs
     // until everything settles.
     rules.push_back(make_namespace_decl_rule());
+    // `linkage-spec` recognises the braced `extern "C" { ... }` form —
+    // same body-folding story as namespace-decl just above (#589).
+    rules.push_back(make_linkage_spec_rule());
 
     return rules;
 }

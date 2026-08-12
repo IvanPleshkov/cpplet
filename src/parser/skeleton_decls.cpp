@@ -26,6 +26,7 @@ namespace class_decl_logic         { struct Match { NodePtr node; std::size_t co
 namespace ctor_def_logic           { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace ctor_decl_logic          { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 namespace namespace_decl_logic     { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
+namespace linkage_spec_logic       { struct Match { NodePtr node; std::size_t consumed; }; std::optional<Match> try_match(Node& p, std::size_t i); }
 // enum_decl_logic's Match carries a `trailing` slot for the
 // enum-specifier-with-declarator form (#584), same design as
 // class_decl_logic (#566). Keep the layout identical to the definition
@@ -171,6 +172,17 @@ bool try_decl_at(Node& parent, std::size_t i) {
                 case KeywordId::ContractAssert: {
                     return try_apply_at(*kw_decl_rules().contract_assert_stmt, parent, i);
                 }
+                case KeywordId::Extern:
+                    // Only the braced `extern "C" { ... }` shape folds
+                    // here; the unbraced `extern "C" decl;` / `extern
+                    // "C" ret f() {...}` forms are plain decl-modifier
+                    // prefixes, handled by decl-modifier in the main
+                    // fixpoint (#589).
+                    if (auto m = linkage_spec_logic::try_match(parent, i)) {
+                        commit_match(parent, i, *m, "linkage_spec_logic");
+                        return true;
+                    }
+                    return false;
                 case KeywordId::Template: {
                     // Two-phase: fold TemplateParamList first, then
                     // try to fold the wrapped decl recursively, then

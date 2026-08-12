@@ -111,6 +111,43 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
 
 }  // namespace namespace_decl_logic
 
+// `[extern, StringLit, Block]` (`extern "C" { ... }`) → the same
+// (NamespaceDecl (NamespaceBody ...)) shape the anonymous-namespace
+// branch above produces. This isn't a real namespace — it's a
+// linkage-specification block — but scope_builder's no-name-child path
+// [namespace.unnamed]-style already does exactly what we need here:
+// give the body its own scope, mark it inline, and let members become
+// visible unqualified from the enclosing scope (#589). The interpreter
+// backend doesn't model linkage/name-mangling, so the "C linkage" part
+// of `extern "C"` has no separate observable effect; only "declarations
+// inside are folded and visible" matters, and that's what this reuse
+// buys for free through every phase that already handles anonymous
+// namespaces. Unbraced `extern "C" decl;` / `extern "C" ret f() {...}`
+// are unaffected — they're plain siblings of whatever scope they sit
+// in and already fold normally there.
+namespace linkage_spec_logic {
+
+struct Match { NodePtr node; std::size_t consumed; };
+
+std::optional<Match> try_match(Node& p, std::size_t i) {
+    const Node* k = peek(p, i);
+    const Node* lang = peek(p, i + 1);
+    const Node* b = peek(p, i + 2);
+    if (!is_kw(k, KeywordId::Extern)) return std::nullopt;
+    if (!lang || lang->kind != NodeKind::StringLit) return std::nullopt;
+    if (!b || b->kind != NodeKind::Block) return std::nullopt;
+
+    auto inner_body = fresh(NodeKind::NamespaceBody, *b, *b);
+    for (auto& c : p.children[i + 2]->children) {
+        inner_body->children.push_back(std::move(c));
+    }
+    auto rep = fresh(NodeKind::NamespaceDecl, *k, *b);
+    rep->children.push_back(std::move(inner_body));
+    return Match{std::move(rep), 3};
+}
+
+}  // namespace linkage_spec_logic
+
 namespace {
 
 class NamespaceDeclRule : public Rule {
@@ -131,6 +168,25 @@ public:
     }
 };
 
+class LinkageSpecRule : public Rule {
+public:
+    std::string_view name() const override { return "linkage-spec"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
+    bool accepts_first_keyword_id(KeywordId kid) const override {
+        return kid == KeywordId::Extern;
+    }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody; }
+    std::size_t lookforward() const override { return 3; }
+    bool produces_raw_container() const override { return true; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (auto m = linkage_spec_logic::try_match(p, i)) {
+            return {m->consumed, std::move(m->node)};
+        }
+        return {};
+    }
+};
+
 }  // namespace
 
 RulePtr make_namespace_decl_rule() { return std::make_unique<NamespaceDeclRule>(); }
+RulePtr make_linkage_spec_rule() { return std::make_unique<LinkageSpecRule>(); }

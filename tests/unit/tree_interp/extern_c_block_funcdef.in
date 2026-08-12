@@ -1,0 +1,31 @@
+// issue #589: a function DEFINITION inside a braced `extern "C" { }`
+// block was dropped — the block was left as a raw sibling `Block`
+// (same NodeKind as a statement body), so the skeleton's decl-scope
+// walk never descended into it and the definition never folded into
+// a FuncDef. Fixed by recognising `[extern, StringLit, Block]` and
+// giving the block the same (NamespaceDecl (NamespaceBody ...)) shape
+// anonymous namespaces already use — members become visible
+// unqualified from the enclosing scope.
+extern "C" {
+    int add(int a, int b) { return a + b; }
+    int sub(int a, int b) { return a - b; }
+}
+
+// Unbraced single-declaration form already worked; keep it exercised
+// alongside the block form.
+extern "C" int mul(int a, int b);
+int mul(int a, int b) { return a * b; }
+
+namespace ns {
+    // extern "C" block nested inside a namespace — must still bind
+    // into ns's scope, reachable via qualified lookup.
+    extern "C" { int neg(int a) { return -a; } }
+}
+
+int main() {
+    if (add(2, 3) != 5) return 1;
+    if (sub(5, 2) != 3) return 2;
+    if (mul(4, 5) != 20) return 3;
+    if (ns::neg(7) != -7) return 4;
+    return 0;
+}
