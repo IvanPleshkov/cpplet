@@ -1179,6 +1179,90 @@ IrNodePtr Lowerer::wrap_return_with_post_checks(IrNodePtr ret_node,
     return wrapper;
 }
 
+namespace {
+
+// Did the source spell `~C()` for this class itself? An implicit
+// dtor's `ast_back` is the ClassDecl, so the node kind separates the
+// two.
+bool class_has_user_dtor(const Class* c) {
+    for (const Function* m : c->methods) {
+        if (!m || !m->is_destructor || m->owning_class != c) continue;
+        const Node* a = m->ast_back;
+        if (a && (a->kind == NodeKind::DtorDef
+                  || a->kind == NodeKind::DtorDecl
+                  || a->kind == NodeKind::OutOfLineDtorDef)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Does destroying a `c` object run anything at all? Every class gets
+// an implicit dtor synthesized, and its body stays EMPTY until
+// `append_member_destruction_to_dtors` fills it in — which happens
+// after body lowering, i.e. after this question is asked. So
+// `find_dtor(c) != nullptr` says nothing, and the subobject graph has
+// to be inspected directly. Only used to decide whether unrolling one
+// dtor call per array element is worth the IR: a false positive costs
+// N empty calls, never correctness.
+bool class_needs_dtor_call(const Class* c, int depth = 0) {
+    if (!c) return false;
+    if (depth > 8) return true;               // give up conservatively
+    if (class_has_user_dtor(c)) return true;
+    if (!c->virtual_subobjects.empty()) return true;
+    for (const Class* b : c->bases) {
+        if (class_needs_dtor_call(b, depth + 1)) return true;
+    }
+    for (const Field& f : c->fields) {
+        TypePtr t = f.type;
+        while (t && t->kind == TypeKind::Array) t = t->array.elem;
+        if (t && t->kind == TypeKind::Struct && t->class_def
+            && class_needs_dtor_call(t->class_def, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+bool Lowerer::array_element_needs_dtor_call(TypePtr arr_type) {
+    TypePtr elem = arr_type;
+    while (elem && elem->kind == TypeKind::Array) elem = elem->array.elem;
+    if (!elem || elem->kind != TypeKind::Struct || !elem->class_def) {
+        return false;
+    }
+    if (!find_dtor(elem->class_def)) return false;
+    return class_needs_dtor_call(elem->class_def);
+}
+
+void Lowerer::emit_array_dtor_calls(IrNode& seq, const IrNode& base_lvalue,
+                                    TypePtr arr_type, const Node& src) {
+    TypePtr elem = arr_type->array.elem;
+    if (!elem) return;
+    for (std::size_t k = arr_type->array.size; k-- > 0;) {
+        auto subscript = make_node(IrKind::Subscript, src);
+        subscript->type = elem;
+        subscript->children.push_back(clone_lvalue_ir(base_lvalue, src));
+        auto idx = make_node(IrKind::IntConst, src);
+        idx->int_value = static_cast<std::int64_t>(k);
+        idx->type = module_->types.int_t(32, true);
+        subscript->children.push_back(std::move(idx));
+        if (elem->kind == TypeKind::Array) {
+            emit_array_dtor_calls(seq, *subscript, elem, src);
+            continue;
+        }
+        Function* dtor = find_dtor(elem->class_def);
+        if (!dtor) continue;
+        const IrNode& slot = *subscript;
+        auto fresh = [&]() { return clone_lvalue_ir(slot, src); };
+        if (auto d = build_complete_destruction(elem->class_def, elem,
+                                                 dtor, fresh, src)) {
+            seq.children.push_back(std::move(d));
+        }
+    }
+}
+
 // Build the complete destruction sequence for a class-typed
 // local. The local is the most-derived object of its scope, so
 // after `Call(~T)` we emit one `Call(~V)` per virtual base
@@ -1187,8 +1271,21 @@ IrNodePtr Lowerer::wrap_return_with_post_checks(IrNodePtr ret_node,
 // populates one for every class, so a null here points at a
 // synthesis miss.
 IrNodePtr Lowerer::emit_local_dtor_call(Variable* local, const Node& src) {
-    if (!local || !local->type
-        || local->type->kind != TypeKind::Struct
+    if (!local || !local->type) return nullptr;
+    // An array-of-class local destroys element-wise, last slot first
+    // ([stmt.dcl]/3 — the elements are subobjects with the same
+    // storage duration as the array) (#629).
+    if (local->type->kind == TypeKind::Array) {
+        if (!array_element_needs_dtor_call(local->type)) return nullptr;
+        auto base = make_node(IrKind::VarRef, src);
+        base->var_ref = local;
+        base->type = local->type;
+        auto seq = make_node(IrKind::Block, src);
+        emit_array_dtor_calls(*seq, *base, local->type, src);
+        if (seq->children.empty()) return nullptr;
+        return seq;
+    }
+    if (local->type->kind != TypeKind::Struct
         || !local->type->class_def) {
         return nullptr;
     }
@@ -1317,6 +1414,14 @@ void Lowerer::emit_array_assigns(IrNode& block,
             emit_array_assigns(block, *sub_ast,
                                 std::move(subscript), inner_type, src);
         }
+        // Trailing elided slots of an inner dimension value-initialise
+        // ([dcl.init.aggr]/4) — for a class element that means its
+        // default ctor, not just the zero-fill `default_value` already
+        // gave us (#629).
+        if (elem_ast.children.size() < inner_len) {
+            emit_array_default_ctors(block, *lhs_prefix, elem_type,
+                                      elem_ast.children.size(), src);
+        }
         return;
     }
     // Array-of-class element with a nested brace list, e.g.
@@ -1349,6 +1454,57 @@ void Lowerer::emit_array_assigns(IrNode& block,
     auto stmt = make_node(IrKind::ExprStmt, src);
     stmt->children.push_back(std::move(assign));
     block.children.push_back(std::move(stmt));
+}
+
+const Node& Lowerer::synth_empty_init_list(const Node& src) {
+    auto n = std::make_unique<Node>();
+    n->kind = NodeKind::InitList;
+    n->start_loc = src.start_loc;
+    n->end_loc = src.end_loc;
+    synth_ast_nodes_.push_back(std::move(n));
+    return *synth_ast_nodes_.back();
+}
+
+bool Lowerer::emit_array_default_ctors(IrNode& block,
+                                       const IrNode& base_lvalue,
+                                       TypePtr arr_type,
+                                       std::size_t first,
+                                       const Node& src) {
+    if (!arr_type || arr_type->kind != TypeKind::Array) return false;
+    TypePtr elem = arr_type->array.elem;
+    if (!elem) return false;
+    // Only a class element has a constructor to run; a scalar slot is
+    // already zero-filled by the VarDecl's `default_value`, which is
+    // exactly what value-init asks for. Peel the remaining dimensions
+    // first so `E a[2][3];` is recognised off the outer array type.
+    TypePtr innermost = elem;
+    while (innermost && innermost->kind == TypeKind::Array) {
+        innermost = innermost->array.elem;
+    }
+    if (!innermost
+        || innermost->kind != TypeKind::Struct
+        || !innermost->class_def
+        || !class_needs_ctor_call(innermost->class_def, 0)) {
+        return false;
+    }
+    const Node& empty_init = synth_empty_init_list(src);
+    bool any = false;
+    for (std::size_t k = first; k < arr_type->array.size; ++k) {
+        auto subscript = make_node(IrKind::Subscript, src);
+        subscript->type = elem;
+        subscript->children.push_back(clone_lvalue_ir(base_lvalue, src));
+        auto idx = make_node(IrKind::IntConst, src);
+        idx->int_value = static_cast<std::int64_t>(k);
+        idx->type = module_->types.int_t(32, true);
+        subscript->children.push_back(std::move(idx));
+        if (elem->kind == TypeKind::Array) {
+            any |= emit_array_default_ctors(block, *subscript, elem, 0, src);
+        } else {
+            any |= emit_member_ctor_call(block, elem->class_def,
+                                          *subscript, empty_init);
+        }
+    }
+    return any;
 }
 
 IrNodePtr Lowerer::lower_var_decl(const Node& n) {
@@ -1657,7 +1813,53 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             emit_array_assigns(*block, *elem_ast,
                                 std::move(subscript), elem_type, n);
         }
+        // 3. Elements the brace list did not reach value-initialise.
+        //    For a class element that means running its default ctor
+        //    once per slot — `E arr[3] = {}` and `E arr[3] = {E(1)}`
+        //    both leave the tail to this loop (#629).
+        {
+            const std::size_t arr_len = v_ptr->type->array.size;
+            const std::size_t covered =
+                init_list.children.size() < arr_len
+                    ? init_list.children.size()
+                    : arr_len;
+            emit_array_default_ctors(*block, *make_var_ref(),
+                                      v_ptr->type, covered, n);
+            // This path returns early, so it also owns the scope-exit
+            // registration the generic tail would otherwise do.
+            if (array_element_needs_dtor_call(v_ptr->type)
+                && !block_locals_.empty()) {
+                block_locals_.back().push_back(v_ptr);
+            }
+        }
         return block;
+    }
+
+    // Default-init for array-of-class locals with no initializer:
+    // `E arr[3];`. [dcl.init]/general default-initialises each
+    // element, i.e. the element class's default ctor runs once per
+    // slot; without this the storage was merely zero-filled and the
+    // class invariant never established (#629). Mirrors the
+    // single-object CB-116 path below.
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Array
+        && n.children.size() == 2) {
+        auto block = make_node(IrKind::Block, n);
+        auto vd = make_node(IrKind::VarDecl, n);
+        vd->var_ref = v_ptr;
+        block->children.push_back(std::move(vd));
+        auto base = make_node(IrKind::VarRef, n);
+        base->var_ref = v_ptr;
+        base->type = v_ptr->type;
+        if (emit_array_default_ctors(*block, *base, v_ptr->type, 0, n)) {
+            if (array_element_needs_dtor_call(v_ptr->type)
+                && !block_locals_.empty()) {
+                block_locals_.back().push_back(v_ptr);
+            }
+            return block;
+        }
+        // No class element to construct — fall through to the plain
+        // VarDecl emission so the IR shape stays unchanged.
     }
 
     // Default-init for class-typed variables with no initializer:
@@ -2068,8 +2270,10 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // at scope exit. Reference locals don't own their referent and
     // are excluded — the bound object's owner runs its own dtor.
     if (v_ptr->type
-        && v_ptr->type->kind == TypeKind::Struct
-        && v_ptr->type->class_def
+        && ((v_ptr->type->kind == TypeKind::Struct
+             && v_ptr->type->class_def)
+            || (v_ptr->type->kind == TypeKind::Array
+                && array_element_needs_dtor_call(v_ptr->type)))
         && !block_locals_.empty()) {
         block_locals_.back().push_back(v_ptr);
     }

@@ -756,6 +756,17 @@ private:
     // synthesis miss.
     IrNodePtr emit_local_dtor_call(Variable* local, const Node& src);
 
+    // Is the innermost element of `arr_type` a class whose
+    // destruction actually runs code? Gate for the element-wise
+    // unrolling below — see the definition for why `find_dtor`
+    // alone can't answer it (#629).
+    bool array_element_needs_dtor_call(TypePtr arr_type);
+
+    // Append reverse-order per-element destruction for an
+    // array-typed lvalue to `seq`; recurses through nested
+    // dimensions (#629).
+    void emit_array_dtor_calls(IrNode& seq, const IrNode& base_lvalue, TypePtr arr_type, const Node& src);
+
     IrNodePtr lower_expr_stmt(const Node& n);
 
     IrNodePtr lower_throw(const Node& n);
@@ -768,6 +779,28 @@ private:
     // Otherwise builds an `Assign(lhs_prefix, lower_expr(elem_ast))`
     // ExprStmt.
     void emit_array_assigns(IrNode& block, const Node& elem_ast, IrNodePtr lhs_prefix, TypePtr elem_type, const Node& src);
+
+    // Per-element default/value-initialisation of an array-of-class
+    // slot ([dcl.init]/general: every element is default- resp.
+    // value-initialised, i.e. the element class's default ctor runs
+    // once per element). `base_lvalue` is the ARRAY's lvalue —
+    // `VarRef(arr)` at the top level, an outer `Subscript` chain for
+    // an inner dimension — and slots `[first, size)` get the call, so
+    // an explicit brace list covering the leading slots is not
+    // overwritten. Recurses through nested array dimensions. Returns
+    // true when at least one ctor call was emitted (#629).
+    bool emit_array_default_ctors(IrNode& block, const IrNode& base_lvalue, TypePtr arr_type, std::size_t first, const Node& src);
+
+    // An empty `InitList` the lowerer synthesises rather than reads
+    // from the parse tree — the "value-initialise this slot" argument
+    // list for `emit_member_ctor_call`. IR nodes keep a back-pointer
+    // to their source `Node` and `clone_lvalue_ir` re-stamps it, so
+    // the node has to stay alive for the whole of lowering; the
+    // stack-local spelling the CB-116 path uses does not. (Owned by
+    // the Lowerer, i.e. released once lowering finishes — nothing
+    // dereferences `IrNode::ast_back` after that point.)
+    const Node& synth_empty_init_list(const Node& src);
+    std::vector<std::unique_ptr<Node>> synth_ast_nodes_;
 
     IrNodePtr lower_var_decl(const Node& n);
 

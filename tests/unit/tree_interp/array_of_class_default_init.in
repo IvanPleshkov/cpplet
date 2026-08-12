@@ -1,0 +1,79 @@
+// #629 — every element of an array-of-class is default- resp.
+// value-initialised ([dcl.init]/general), and destroyed element-wise
+// in reverse order at scope exit. Both spellings used to run ZERO
+// constructors and ZERO destructors.
+int ctors = 0;
+int dtors = 0;
+int order[8];
+int on = 0;
+
+struct E {
+    int id;
+    E() { id = ctors; ctors++; }
+    ~E() { order[on] = id; on++; dtors++; }
+};
+
+struct Holder { E e; };
+
+struct Plain { int x; int y; };
+
+struct D { int v; ~D() { dtors++; } };
+
+int main() {
+    // 1. `E a[3];` — default-init runs the default ctor per element.
+    { E a[3]; if (ctors != 3) return 1; }
+    if (dtors != 3) return 2;
+
+    // 2. …and destroys last slot first.
+    if (order[0] != 2) return 3;
+    if (order[1] != 1) return 4;
+    if (order[2] != 0) return 5;
+
+    // 3. `E a[2] = {};` — value-init behaves identically.
+    ctors = 0; dtors = 0; on = 0;
+    { E a[2] = {}; if (ctors != 2) return 6; }
+    if (dtors != 2) return 7;
+
+    // 4. Two dimensions: one ctor/dtor per leaf element.
+    ctors = 0; dtors = 0; on = 0;
+    { E a[2][2]; if (ctors != 4) return 8; }
+    if (dtors != 4) return 9;
+
+    // 5. Element class whose own member needs construction — the
+    //    implicit default ctor counts too.
+    ctors = 0; dtors = 0; on = 0;
+    { Holder h[2]; if (ctors != 2) return 10; }
+    if (dtors != 2) return 11;
+
+    // 6. A brace list covering only the leading slots leaves the tail
+    //    to the default ctor. Only the per-element ids are asserted:
+    //    cpplet does not yet elide the `E()` prvalue into `a[0]`, so
+    //    the temporary still has a lifetime of its own and the ctor /
+    //    dtor TOTALS differ from a conforming implementation's. That
+    //    elision gap is independent of #629.
+    ctors = 0; dtors = 0; on = 0;
+    {
+        E a[3] = { E() };
+        if (a[0].id != 0) return 12;
+        if (a[1].id != 1) return 13;
+        if (a[2].id != 2) return 14;
+    }
+
+    // 7. Aggregate elements keep the zero-fill path (#597 shape).
+    {
+        Plain p[2] = {{1, 2}, {3, 4}};
+        if (p[0].x != 1) return 17;
+        if (p[1].y != 4) return 18;
+        Plain q[2];
+        q[0].x = 9;
+        if (q[0].x != 9) return 19;
+    }
+
+    // 8. Dtor-only element class: no ctor to run, but every slot is
+    //    still destroyed.
+    dtors = 0;
+    { D d[4]; }
+    if (dtors != 4) return 20;
+
+    return 0;
+}
