@@ -7,10 +7,10 @@ Read this first, then re-run the stage repros.
 
 | Stage | What | State |
 |---|---|---|
-| A | std-hierarchy handler matching (+A2 catch-param registration) | **DONE** |
-| B | stdexcept string ctors + owned what() | todo |
-| C | throw as sub-expression | todo |
-| D | ctor function-try-block | todo |
+| A | std-hierarchy handler matching (+A2 catch-param registration) | **DONE** 7318a8e |
+| B | stdexcept string ctors + owned what() | **DONE** a01667f |
+| C | throw as sub-expression | **DONE** 4852815 |
+| D | ctor function-try-block | **DONE** c710c25 |
 | E | std tail (uncaught_exceptions, exception_ptr, terminate) | todo |
 | F | conformance + docs + IR contract | todo |
 
@@ -73,9 +73,72 @@ levels + by-value + exact-beats-base). All red-before / green-after.
 
 Gates at stage A close: unit 1313 pass / 0 fail, std 821 pass / 0 fail.
 
+## Stage B — diagnosis
+
+`<stdexcept>` now stores the message in an owned `string` member (both
+ctor spellings feed it; `what()` returns `msg.c_str()`). Reusing
+`std::string` rather than hand-rolling a buffer keeps ownership,
+copying and the throw/catch round trip on already-tested machinery.
+`std/string` includes `stdexcept` and vice versa, but `#pragma once`
+plus the include order means `string` is fully parsed before the
+stdexcept class bodies, so a `string` member is legal there.
+
+**That needed a compiler fix first**, and it is the reusable gold:
+`build_ctor_mem_init_prologue` (lower_bodies.cpp) hand-builds its ctor
+Call and was the ONLY ctor-call site that never called
+`append_ctor_default_args`, so a member mem-init dropped every trailing
+DEFAULT argument. `: msg(w)` for a `std::string` member left
+`basic_string(const CharT*, const Allocator& = Allocator())`'s
+allocator slot empty → "use of uninitialised reference"; a plain
+`int n = 5` default bound 0. 12-line no-std repro is in the test.
+
+## Stage C — diagnosis
+
+`lower_expr` had no `ThrowExpr` case. Added one producing the same
+structural `IrKind::Throw`, typed void ([expr.throw]/1), plus the
+[expr.cond]/2 rule (a throw arm contributes no type and is never a
+glvalue). Interpreter: `exec_stmt` and `eval_rv` now share one
+`begin_throw`.
+
+Two PARSER legs were needed for `throw T{...}` — both pre-existing and
+independent of expression position:
+1. throw-expr took the bare type name and orphaned the brace group, so
+   even `throw E{7};` as a statement was a Placeholder. The rule now
+   defers when the operand is a name followed by a Block/InitList.
+2. brace-construct-expr did not list `throw` as an expression
+   introducer (it lists `return`, `case`, `=`, …).
+
+Golden `tests/unit/parser/stmt_try_catch.expected` encoded the OLD
+broken shape (`ThrowExpr(NameRef Worse)` + orphaned `(Block)` +
+`(TokenPunct ;)`); updated BY HAND to the correct
+`ExprStmt(ThrowExpr(CallExpr(Worse, InitList)))`.
+
+Adjacent pre-existing gap, NOT caused by this work and left alone:
+`int y = (c ? 0 : (0, 1));` — a parenthesised comma expression inside a
+var-decl initialiser fails to parse ("use of undeclared identifier
+'y'"). Reproduces without any throw.
+
+## Stage D — diagnosis
+
+Two sites, both keyed on "the ctor body slot can hold a TryStmt":
+- `lower_bodies.cpp` body-job loop only looked for a `Block` child of
+  CtorDef → no body found → "function 'W' has no body".
+- `register_ctor_or_dtor` (scope_builder.cpp) only recursed into a
+  `Block` body → the handler's param was never declared → "ambiguous or
+  unresolved name" in the handler. The FuncDef path (line ~197) already
+  had the TryStmt leg; the ctor path was copied from it.
+
+Semantics: the mem-init prologue is spliced into the TRY BODY (child 0
+of the Try node), not ahead of the try ([except.ctor]/1), and each
+handler block gets an appended operand-less `IrKind::Throw` for the
+implicit rethrow ([except.handle]/15). Both are structural IR, per the
+architectural veto — no interpreter-side special case.
+
 ## Next
 
-Stage B — `std/stdexcept`: every `explicit X(const string&)` is declared
-but never defined (lines ~14–73), and the `const char*` ctors store the
-raw pointer so `what()` has no owned storage. Repro:
-`throw std::runtime_error(std::string("x"))` → "Subscript on null pointer".
+Stage E — std tail. `std/exception`: `uncaught_exceptions()` hard-returns
+0 (interpreter has `active_exceptions_`, cps_interp.cpp ~424, whose depth
+could back it via an intrinsic); `exception_ptr` is a never-populated
+`void*` wrapper; `terminate`/`get_terminate`/`set_terminate` are
+`throw 0;` stubs. BLOCKED-comment per item is acceptable — name the
+missing primitive.
