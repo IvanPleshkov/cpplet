@@ -1316,11 +1316,13 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // arg-eval guard.
     std::vector<IrNodePtr> arg_irs;
     std::vector<TypePtr>   arg_types;
+    std::vector<const Node*> arg_asts;
     for (const auto& c : args_holder.children) {
         if (!c) continue;
         IrNodePtr ir = lower_expr(*c);
         if (!ir) return nullptr;
         arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
+        arg_asts.push_back(c.get());
         arg_irs.push_back(std::move(ir));
     }
     // Type-aware picker: filters by arity AND scores each
@@ -1510,6 +1512,13 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
                 bind_ref(std::move(arg_irs[i]), ref_type,
                           var_decl_ast));
         } else {
+            // #643 — a class-typed BY-VALUE ctor parameter (`T(S s)`)
+            // is initialised from the argument, so the copy ctor has
+            // to run, exactly as `lower_call_args` does it for an
+            // ordinary function call (#469/#475).
+            const Node& asrc = *arg_asts[i];
+            slice_to_base_subobject(arg_irs[i], param_type, asrc);
+            copy_construct_by_value_arg(arg_irs[i], param_type, asrc);
             call->children.push_back(to_rvalue(std::move(arg_irs[i])));
         }
     }
@@ -1637,11 +1646,13 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     // order of operations as `build_class_ctor_call_block`.
     std::vector<IrNodePtr> arg_irs;
     std::vector<TypePtr>   arg_types;
+    std::vector<const Node*> arg_asts;
     for (const auto& c : init_list.children) {
         if (!c) continue;
         IrNodePtr ir = lower_expr(*c);
         if (!ir) return false;
         arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
+        arg_asts.push_back(c.get());
         arg_irs.push_back(std::move(ir));
     }
     Function* ctor = pick_constructor(member_cls, arg_types);
@@ -1718,6 +1729,11 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
             call->children.push_back(
                 bind_ref(std::move(arg_irs[i]), ref_type, init_list));
         } else {
+            // #643 — by-value class parameter: copy-construct, as in
+            // `build_class_ctor_call_block` above.
+            const Node& asrc = *arg_asts[i];
+            slice_to_base_subobject(arg_irs[i], param_type, asrc);
+            copy_construct_by_value_arg(arg_irs[i], param_type, asrc);
             call->children.push_back(to_rvalue(std::move(arg_irs[i])));
         }
     }

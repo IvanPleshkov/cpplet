@@ -363,6 +363,13 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         if (rhs_by_ref) {
             rhs_ir = bind_ref(std::move(rhs_ir), rhs_pt, rhs_n);
         } else {
+            // #643 — a BY-VALUE class parameter on a member operator
+            // (`Buf& operator=(Buf o)`, the copy-and-swap idiom) is
+            // initialised from the RHS lvalue, so the copy ctor must
+            // run here exactly as it does at an ordinary call
+            // argument (`lower_call_args`, #469/#475).
+            slice_to_base_subobject(rhs_ir, rhs_pt, rhs_n);
+            copy_construct_by_value_arg(rhs_ir, rhs_pt, rhs_n);
             rhs_ir = to_rvalue(std::move(rhs_ir));
         }
         call->children.push_back(std::move(rhs_ir));
@@ -395,6 +402,10 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         if (by_ref) {
             arg = bind_ref(std::move(arg), pt, arg_n);
         } else {
+            // #643 — same rule for a free operator's by-value class
+            // parameters (`Q operator+(Q a, Q b)`).
+            slice_to_base_subobject(arg, pt, arg_n);
+            copy_construct_by_value_arg(arg, pt, arg_n);
             arg = to_rvalue(std::move(arg));
         }
         call->children.push_back(std::move(arg));

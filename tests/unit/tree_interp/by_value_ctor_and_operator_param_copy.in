@@ -1,0 +1,115 @@
+// #643 — a by-value class parameter must run the copy ctor at EVERY
+// call shape, not just an ordinary function call (#469 covered that
+// one). A constructor's by-value parameter and an operator's by-value
+// parameter used to alias-or-bitcopy the argument, so the copy-and-swap
+// idiom `Buf& operator=(Buf o)` counted one allocation short and any
+// ownership type's copy ctor silently never ran.
+
+int copies = 0;
+int dtors = 0;
+
+struct S {
+    int n;
+    S(int k) : n(k) {}
+    S(const S& o) : n(o.n) { ++copies; }
+    ~S() { ++dtors; }
+};
+
+// by-value parameter on a constructor
+struct T {
+    int n;
+    T(S s) : n(s.n) {}
+};
+
+// by-value parameter on a member operator (copy-and-swap shape)
+struct Buf {
+    int n;
+    Buf(int k) : n(k) {}
+    Buf(const Buf& o) : n(o.n) { ++copies; }
+    Buf& operator=(Buf o) { n = o.n; return *this; }
+};
+
+// by-value parameters on a free operator
+struct Q {
+    int n;
+    Q(int k) : n(k) {}
+    Q(const Q& o) : n(o.n) { ++copies; }
+};
+Q operator+(Q a, Q b) { return Q(a.n + b.n); }
+
+// the callee must not be able to reach back into the caller's object
+struct Poke {
+    int n;
+    Poke(S s) : n(0) { s.n = 99; n = s.n; }
+};
+
+int main() {
+    // 1) ctor by-value parameter from an LVALUE copies
+    {
+        S a(5);
+        T t(a);
+        if (t.n != 5) return 1;
+        if (copies != 1) return 2;
+    }
+    // 2) ctor by-value parameter from a PRVALUE elides ([dcl.init]/17.6.1)
+    copies = 0;
+    {
+        T t(S(6));
+        if (t.n != 6) return 3;
+        if (copies != 0) return 4;
+    }
+    // 3) the brace-init spelling behaves identically
+    copies = 0;
+    {
+        S a(7);
+        T t{a};
+        if (t.n != 7) return 5;
+        if (copies != 1) return 6;
+    }
+    // 4) the parameter is the callee's own object
+    copies = 0;
+    {
+        S a(8);
+        Poke p(a);
+        if (p.n != 99) return 7;
+        if (a.n != 8) return 8;
+        if (copies != 1) return 9;
+    }
+    // 5) copy-and-swap operator= — one copy for the by-value parameter
+    copies = 0;
+    {
+        Buf a(40), b(2);
+        a = b;
+        if (a.n != 2) return 10;
+        if (b.n != 2) return 11;
+        if (copies != 1) return 12;
+    }
+    // 6) an operator= parameter from a prvalue is still not copied
+    copies = 0;
+    {
+        Buf a(40);
+        a = Buf(3);
+        if (a.n != 3) return 13;
+        if (copies != 0) return 14;
+    }
+    // 7) a free operator copies both by-value parameters
+    copies = 0;
+    {
+        Q x(3), y(4);
+        Q z = x + y;
+        if (z.n != 7) return 15;
+        if (copies != 2) return 16;
+    }
+    // 8) each by-value parameter temp is destroyed exactly once:
+    //    a(1) + b(1) + the operator= parameter copy (1) = 3 dtors
+    copies = 0;
+    dtors = 0;
+    {
+        S a(1), b(2);
+        T t(a);
+        if (t.n != 1) return 17;
+    }
+    if (copies != 1) return 18;
+    if (dtors != 3) return 19;
+    return 0;
+}
