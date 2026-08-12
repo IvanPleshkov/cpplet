@@ -118,6 +118,27 @@ bool find_subobject_path(Class* cls, Class* target,
     out = std::move(hits.front());
     return true;
 }
+// Navigate `v` down to its `target` base subobject and return that
+// cell (`v` itself when its class already IS `target`). Null when
+// `v` isn't a struct, its class doesn't reach `target` through a
+// unique non-virtual path, or the payload doesn't have the slot.
+// The read-side twin of the catch-by-value slicing walk (#568).
+Value* subobject_slot(Value* v, Class* target) {
+    if (!v || !target) return nullptr;
+    if (!v->type || v->type->kind != TypeKind::Struct) return nullptr;
+    Class* cls = v->type->class_def;
+    if (!cls) return nullptr;
+    if (cls == target) return v;
+    std::vector<std::size_t> path;
+    if (!find_subobject_path(cls, target, path)) return nullptr;
+    Value* cur = v;
+    for (auto idx : path) {
+        auto* f = std::get_if<ValueList>(&cur->payload);
+        if (!f || idx >= f->size()) return nullptr;
+        cur = &(*f)[idx];
+    }
+    return cur;
+}
 // Rank a candidate override against the statically-resolved
 // call target: 3 = same signature, 2 = same arity, 1 = name
 // only, 0 = not a candidate. `params[0]` is the implicit `this`
@@ -2072,6 +2093,27 @@ private:
                         && (!dst->type || dst->type->kind != TypeKind::Reference)) {
                         if (auto* t = std::get_if<Value*>(&v.payload); t && *t)
                             v = **t;
+                    }
+                    // #642 — a class assignment is exactly as wide as the
+                    // STATIC type of its left operand. `re = rd` on two
+                    // `B&`s bound to `D` objects runs B's assignment
+                    // operator, which touches only the B subobject
+                    // ([class.copy.assign]); the whole-Value store below
+                    // would copy the source's derived members over the
+                    // target's (and retag the target as a D). Walk both
+                    // sides down to their `c.type` subobject and store
+                    // there. When neither walk moves — the ordinary
+                    // static-type == dynamic-type case — nothing changes.
+                    if (c.type && c.type->kind == TypeKind::Struct
+                        && c.type->class_def) {
+                        Value* dsub = subobject_slot(dst, c.type->class_def);
+                        Value* ssub = subobject_slot(&v, c.type->class_def);
+                        if (dsub && ssub && (dsub != dst || ssub != &v)) {
+                            *dsub = std::move(*ssub);
+                            dst->is_indeterminate = false;
+                            reg_ = *dsub;
+                            break;
+                        }
                     }
                     // `c = <int expr>` on a narrow destination stores the
                     // value truncated to the destination's width: the sum in

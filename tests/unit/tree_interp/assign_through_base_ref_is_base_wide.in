@@ -1,0 +1,49 @@
+// #642 — a class assignment is as wide as the STATIC type of its left
+// operand: `re = rd` on two `B&`s bound to `D` objects runs only B's
+// assignment, leaving the target's derived members alone
+// ([class.copy.assign]).  Exit code = the first failing check.
+int calls = 0;
+struct B { int x = 1; virtual ~B() {} };
+struct D : B { int y = 100; };
+struct U { int x = 1; U& operator=(const U& o) { calls++; x = o.x; return *this; } virtual ~U() {} };
+struct V : U { int y = 100; };
+struct M { int m = 0; };
+struct N : M { int n = 0; };
+struct O : N { int o = 0; };
+int main() {
+  // 1-3: implicit base assignment through base references.
+  D d; d.x = 42; d.y = 7;
+  D e;
+  B& rd = d; B& re = e;
+  re = rd;
+  if (e.x != 42) return 1;
+  if (e.y != 100) return 2;
+  // 3: self-assignment through a base reference is a no-op.
+  re = re;
+  if (e.x != 42 || e.y != 100) return 3;
+  // 4-5: slicing INTO a base object copies just the base subobject.
+  B b;
+  b = d;
+  if (b.x != 42) return 4;
+  if (d.y != 7) return 5;
+  // 6-7: same static type still copies the whole object.
+  D f; f = d;
+  if (f.x != 42 || f.y != 7) return 6;
+  // 8-10: a USER base operator= runs once and touches only its members.
+  V v1; v1.x = 5; v1.y = 6;
+  V v2;
+  U& u1 = v1; U& u2 = v2;
+  u2 = u1;
+  if (calls != 1) return 8;
+  if (v2.x != 5) return 9;
+  if (v2.y != 100) return 10;
+  // 11-13: non-polymorphic 3-level hierarchy, assigned at the middle.
+  O o1; o1.m = 1; o1.n = 2; o1.o = 3;
+  O o2;
+  N& n1 = o1; N& n2 = o2;
+  n2 = n1;
+  if (o2.m != 1) return 11;
+  if (o2.n != 2) return 12;
+  if (o2.o != 0) return 13;
+  return 0;
+}
