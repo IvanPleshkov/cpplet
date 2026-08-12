@@ -1,0 +1,51 @@
+// #613 — postfix ++/-- binds tighter than a prefix unary operator:
+// `*p++` is `*(p++)`, not `(*p)++`. Each assert's return code is its
+// number; exit 0 means every precedence case matched g++.
+int main() {
+  const char* q = "24";
+  char x = *q++;
+  if (x != '2') return 1;
+  if (*q != '4') return 2;
+
+  int a[4] = {7, 8, 9, 10};
+  int* ip = a;
+  int v = *ip++;
+  if (v != 7) return 3;
+  if (*ip != 8) return 4;
+
+  // prefix `-` over a postfix `++` on a deref
+  int w = -*ip++;
+  if (w != -8) return 5;
+  if (*ip != 9) return 6;
+
+  // `&*jp++` — address of the pre-increment element
+  int* jp = a;
+  int* kp = &*jp++;
+  if (kp != a) return 7;
+  if (jp != a + 1) return 8;
+
+  // plain prefix-over-postfix, no deref involved
+  int n = 3;
+  int m = -n++;
+  if (m != -3) return 9;
+  if (n != 4) return 10;
+
+  bool b = !n--;
+  if (b) return 11;
+  if (n != 3) return 12;
+
+  // postfix `--` under a deref
+  int* lp = a + 3;
+  int z = *lp--;
+  if (z != 10) return 13;
+  if (*lp != 9) return 14;
+
+  // the deferral must not disturb prefix ++/-- as a control-flow body
+  while (n) --n;
+  if (n != 0) return 15;
+  int c = 0;
+  if (n == 0) ++c;
+  if (c != 1) return 16;
+
+  return 0;
+}

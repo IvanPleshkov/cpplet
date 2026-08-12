@@ -35,6 +35,21 @@ public:
             const Node* maybe_lt = peek(p, i, 2);
             if (is_punct(maybe_lt, PunctuatorId::Less)) return {};
         }
+        // Postfix `++`/`--` binds tighter than prefix `*`/`&` —
+        // `*p++` is `*(p++)`, not `(*p)++` (#613). Defer when the
+        // slot after `operand` is a `++`/`--` so postfix-inc-dec
+        // folds the postfix chain first; unary fires on the
+        // resulting Expr on the next pass. Same precedence rule
+        // unary-logical-sign already applies to call/subscript
+        // suffixes. postfix-inc-dec always fires here (its only
+        // guard needs a control-flow keyword left of the operand,
+        // and our `*`/`&` occupies that slot), so this cannot
+        // deadlock into a mutual defer.
+        const Node* after = peek(p, i, 2);
+        if (is_punct(after, PunctuatorId::PlusPlus)
+            || is_punct(after, PunctuatorId::MinusMinus)) {
+            return {};
+        }
         if (i > 0) {
             const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) {

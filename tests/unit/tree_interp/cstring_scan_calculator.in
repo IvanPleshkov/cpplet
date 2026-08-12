@@ -1,0 +1,39 @@
+// #613 downstream — recursive-descent calculator over a global
+// `const char* p`, the C-string-walking idiom `char op = *p++;`.
+const char* p;
+
+int number() {
+  int v = 0;
+  while (*p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); ++p; }
+  return v;
+}
+
+int term() {
+  int v = number();
+  while (*p == '*' || *p == '/') {
+    char op = *p++;
+    int r = number();
+    if (op == '*') v = v * r; else v = v / r;
+  }
+  return v;
+}
+
+int expr() {
+  int v = term();
+  while (*p == '+' || *p == '-') {
+    char op = *p++;
+    int r = term();
+    if (op == '+') v = v + r; else v = v - r;
+  }
+  return v;
+}
+
+int main() {
+  p = "2+3*4";
+  if (expr() != 14) return 1;
+  p = "10-4/2";
+  if (expr() != 8) return 2;
+  p = "7";
+  if (expr() != 7) return 3;
+  return 0;
+}

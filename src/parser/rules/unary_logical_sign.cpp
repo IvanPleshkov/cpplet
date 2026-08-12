@@ -46,10 +46,18 @@ public:
         // `!eq(arr[0], 0)` shape-up as `CallExpr(UnaryOp(!, eq), …)`
         // because unary-logical-sign fired before func-call could
         // assemble its `ArgList` and claim the call.
+        // A trailing `++`/`--` is the same story: `-x++` is `-(x++)`
+        // (#613). Deferring is safe — postfix-inc-dec's only guard
+        // needs a control-flow keyword immediately left of its
+        // operand, and our prefix operator occupies that slot.
         const Node* after = peek(p, i, 2);
         if (after && (after->kind == NodeKind::ParenGroup
                        || after->kind == NodeKind::ParenExpr
                        || after->kind == NodeKind::BracketGroup)) {
+            return {};
+        }
+        if (is_punct(after, PunctuatorId::PlusPlus)
+            || is_punct(after, PunctuatorId::MinusMinus)) {
             return {};
         }
         if (i > 0) {
