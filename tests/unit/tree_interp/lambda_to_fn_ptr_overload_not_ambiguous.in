@@ -1,0 +1,28 @@
+// #591 — a non-capturing lambda converts to a function pointer via
+// [conv.fctptr]'s synthesized conversion function, whose target is
+// EXACTLY the closure's `operator()` signature. Two same-arity
+// overloads differing only by parameter ref-ness
+// (`int(*)(int)` vs `int(*)(const int&)`, matching std::valarray's
+// `apply` on the cppreference corpus) are therefore not ambiguous:
+// only the exact-signature one is a real candidate. The picker used
+// to score both the same generic Struct-arg/Pointer-param penalty,
+// tie, and report a bogus "non-virtual inheritance yields multiple
+// subobjects" diagnostic even though S has no bases at all.
+struct S {
+    int apply(int (*f)(int)) const { return f(10); }
+    int apply(int (*f)(const int&)) const { return f(20); }
+};
+
+int main() {
+    S s;
+    // 1: must pick the exact-signature overload (int(*)(int)), not
+    // report ambiguous and not pick the const-ref-param sibling.
+    if (s.apply([](int x){ return x * 2; }) != 20) return 1;
+
+    // 5: the reverse shape — the exact-signature overload is the
+    // const-ref one this time.
+    int r = s.apply([](const int& x){ return x + 1; });
+    if (r != 21) return 5;
+
+    return 0;
+}

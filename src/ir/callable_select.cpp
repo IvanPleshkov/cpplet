@@ -457,6 +457,41 @@ bool ctor_has_runtime_body(const Function* f) {
     return f->ast_back && f->ast_back->kind == NodeKind::CtorDef;
 }
 
+// #591 — a non-capturing closure converts to a function pointer via
+// [conv.fctptr]'s synthesized conversion function, whose target type
+// is EXACTLY the closure's `operator()` signature — not "any function
+// pointer". Two same-arity overloads differing only in parameter
+// reference-ness (`int(*)(int)` vs `int(*)(const int&)`) are therefore
+// not actually ambiguous: only the exact-signature one is even a
+// candidate. Without this, both scored the same generic
+// Struct-arg/Pointer-param penalty and tied, surfacing as a bogus
+// "non-virtual inheritance yields multiple subobjects" diagnostic.
+bool closure_matches_function_type(const Class* cls, const Type* fnt) {
+    if (!cls || !fnt || fnt->kind != TypeKind::Function) return false;
+    for (const Function* m : cls->methods) {
+        if (!m || m->name != "operator()") continue;
+        if (m->params.size() != fnt->param_types.size() + 1) continue;
+        // `m->return_type` may still be null here — the closure's
+        // own body/return-type lowering can run after this call site
+        // (the ambiguity recovery re-pick fires mid-`lower_call`).
+        // Param types are always populated by this point and are
+        // the actual source of the corpus ambiguity, so match on
+        // those alone; only compare return type when both sides
+        // have one.
+        if (m->return_type && fnt->return_type
+            && m->return_type != fnt->return_type) {
+            continue;
+        }
+        bool ok = true;
+        for (std::size_t i = 0; i < fnt->param_types.size(); ++i) {
+            const Variable* pv = m->params[i + 1].get();
+            if (!pv || pv->type != fnt->param_types[i]) { ok = false; break; }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
 // Site 6's ambiguity-recovery re-pick, moved verbatim from
 // lower_call.cpp's inline block (the arity gate now reads
 // `arity_window`; behavior unchanged).
@@ -626,6 +661,17 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                     // both scored 0 — and the call became
                     // an "ambiguous member" diagnostic.
                     sum += 15;
+                } else if (at->kind == TypeKind::Struct
+                           && pt_peeled->kind == TypeKind::Pointer
+                           && pt_peeled->pointee
+                           && pt_peeled->pointee->kind
+                                  == TypeKind::Function) {
+                    // Closure-to-function-pointer: only the ONE
+                    // overload whose signature matches
+                    // `operator()` exactly is a real candidate.
+                    sum += closure_matches_function_type(
+                               at->class_def, pt_peeled->pointee)
+                               ? 40 : -20;
                 } else if ((at->kind == TypeKind::Struct
                              || at->kind == TypeKind::Int
                              || at->kind == TypeKind::Float
