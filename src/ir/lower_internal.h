@@ -756,6 +756,15 @@ private:
     // synthesis miss.
     IrNodePtr emit_local_dtor_call(Variable* local, const Node& src);
 
+    // #640 — wrap a block-scope `static`/`thread_local` declaration in
+    // a run-once guard and register its program-exit destruction. See
+    // the definition (lower_stmt.cpp) for the emitted shape.
+    IrNodePtr wrap_static_local_once(IrNodePtr decl,
+                                     std::vector<Variable*> decl_locals,
+                                     const Node& src,
+                                     bool has_static,
+                                     bool has_thread_local);
+
     // Is the innermost element of `arr_type` a class whose
     // destruction actually runs code? Gate for the element-wise
     // unrolling below — see the definition for why `find_dtor`

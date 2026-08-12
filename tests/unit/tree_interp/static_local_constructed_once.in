@@ -1,0 +1,57 @@
+// #640 — [stmt.dcl]/4: a block-scope variable with static storage
+// duration is initialised the FIRST time control passes through its
+// declaration, and never again. Scalars were already gated by the
+// interpreter's VarDecl once-check; class types lower to a `VarDecl`
+// plus a SIBLING constructor call, and that sibling had no gate, so
+// every singleton / lazy cache / counter built on a local static
+// re-ran its constructor on each call.
+//
+// Assert-chain: exit code N names the failing check.
+
+int calls = 0;
+struct C { int tag; C() : tag(7) { calls++; } };
+
+void touch() { static C c; }
+
+// Two statics in one function need two independent guards.
+int seq = 0;
+struct Tr { int id; Tr(int i) : id(i) { seq = seq * 10 + i; } };
+void two() { static Tr a(1); static Tr b(2); }
+
+// A static local in a template gets one cell PER INSTANCE (CB-145),
+// and each of those still constructs exactly once.
+template <class T>
+int per_t() { static C c; return calls; }
+
+// The object's identity must be stable across calls.
+struct Box { int n; Box(int v) : n(v) {} };
+Box& shared() { static Box b(41); return b; }
+
+int main() {
+    touch();
+    if (calls != 1) return 1;
+    touch();
+    touch();
+    if (calls != 1) return 2;         // ctor must NOT re-run
+
+    two();
+    if (seq != 12) return 3;          // a then b, in declaration order
+    two();
+    two();
+    if (seq != 12) return 4;          // neither re-runs
+
+    // One more construction per distinct instantiation, once each.
+    per_t<int>();
+    per_t<int>();
+    if (calls != 2) return 5;
+    per_t<char>();
+    per_t<char>();
+    if (calls != 3) return 6;
+
+    // Same object every time: the mutation below must stick.
+    if (shared().n != 41) return 7;
+    shared().n = shared().n + 1;
+    if (shared().n != 42) return 8;
+    if (&shared() != &shared()) return 9;
+    return 0;
+}

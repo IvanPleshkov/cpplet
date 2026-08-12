@@ -724,6 +724,19 @@ struct Module {
     // Compile-time assertions to be checked by the constexpr pass.
     // Populated by lowering; consumed by `evaluate_static_asserts`.
     std::vector<StaticAssert>               static_asserts;
+    // [basic.start.term]/1 (#640) — destruction of function-local
+    // `static`s with a non-trivial destructor. One entry per such
+    // object; `stmt` destroys it given nothing but the object's
+    // static cell (no call frame). Order here is LOWERING order and
+    // carries no meaning: a backend must destroy in reverse order of
+    // the CONSTRUCTIONS it actually observed at run time, matching
+    // each observed object against `object`. An object whose
+    // declaration was never reached is never destroyed.
+    struct StaticLocalDtor {
+        Variable* object = nullptr;
+        IrNodePtr stmt;
+    };
+    std::vector<StaticLocalDtor> static_local_dtors;
     // Resolved `main`, if present. Backends use this as the entry
     // point for `--execute` mode.
     Function* entry = nullptr;

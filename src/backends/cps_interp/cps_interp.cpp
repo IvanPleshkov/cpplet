@@ -299,6 +299,12 @@ struct Shared {
     // repeated `tag<int>()` calls return the same address.
     std::unordered_map<const Variable*, std::unique_ptr<Value>> static_locals;
     std::unordered_set<const Variable*> static_inited;
+    // [basic.start.term]/1 (#640) — the function-local statics whose
+    // declaration was actually reached, in the order it happened.
+    // Destroyed in reverse at program exit. (This is order of START
+    // of initialisation; the standard says order of COMPLETION, which
+    // differs only when one static's initialiser constructs another.)
+    std::vector<const Variable*> static_init_order;
     // RuntimeHost lives on Shared (not per-Machine) because every
     // thread in a Process shares one IO/FS view. nullptr means
     // intrinsics fall back to direct host stdio or surface as
@@ -409,6 +415,30 @@ public:
         for (const auto& g : module_->globals) {
             if (!g || g->is_thread_local) continue;
             global_slot(g.get());
+        }
+    }
+
+    // [basic.start.term]/1 (#640) — destroy every function-local
+    // `static` that was actually constructed, in reverse order of
+    // construction, after the entry point returns. `static_init_order`
+    // is the run-time record of which declarations were reached (a
+    // static in a never-called function is never destroyed); the
+    // Module side only supplies the per-object dtor statement.
+    // Runs on the main thread's Machine — its `Shared` owns the static
+    // cells — with a fresh env: the objects live in
+    // `Shared::static_locals`, not in any call frame.
+    void run_static_local_dtors() {
+        if (!module_ || module_->static_local_dtors.empty()) return;
+        const auto& order = shared_->static_init_order;
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            const IrNode* stmt = nullptr;
+            for (const auto& d : module_->static_local_dtors)
+                if (d.object == *it) { stmt = d.stmt.get(); break; }
+            if (!stmt) continue;
+            envs_.push_back({});
+            push(xs(stmt));
+            trampoline();
+            envs_.pop_back();
         }
     }
 
@@ -2608,6 +2638,7 @@ private:
                         break;
                     }
                     shared_->static_inited.insert(n.var_ref);
+                    shared_->static_init_order.push_back(n.var_ref);
                     // Touch the slot so it exists before the init runs.
                     (void)static_slot(n.var_ref);
                     if (!n.children.empty() && n.children[0]) {
@@ -2986,6 +3017,14 @@ public:
         threads_[tid]->machine->init_globals_eagerly();
     }
 
+    // [basic.start.term]/1 (#640) — mirror of the above at the other
+    // end of the program: run the static-local destructors on main's
+    // Machine once every thread has finished.
+    void run_static_local_dtors_on(int tid) {
+        if (tid < 0 || tid >= static_cast<int>(threads_.size())) return;
+        threads_[tid]->machine->run_static_local_dtors();
+    }
+
     int spawn(const Function& fn, const std::vector<Value>& args) {
         auto t = std::make_unique<Thread>();
         t->machine = std::make_unique<Machine>(
@@ -3092,7 +3131,14 @@ Value CpsInterpBackend::evaluate(const Function& fn,
     // first statement of main.
     sched.init_globals_on(main_tid);
     sched.run();
-    return sched.main_result();
+    Value result = sched.main_result();
+    // [basic.start.term]/1 (#640) — main's return value is already
+    // latched, so a static's destructor cannot change it; it runs
+    // only when the program ends normally (an uncaught throw or a
+    // deadlock leaves `run()` via exception, which is `std::terminate`
+    // territory — no destruction).
+    sched.run_static_local_dtors_on(main_tid);
+    return result;
 }
 
 Value CpsInterpBackend::evaluate_expr(const IrNode& expr) {

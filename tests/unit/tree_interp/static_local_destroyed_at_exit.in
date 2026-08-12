@@ -1,0 +1,31 @@
+// #640 — [basic.start.term]/1: a block-scope static is destroyed at
+// program exit, in reverse order of construction, and only if its
+// declaration was actually reached. Before the fix its destructor was
+// registered on the enclosing block's RAII cleanup list, so it ran on
+// every RETURN from the function that declared it (destroying an
+// object that was still alive and would be handed out again).
+//
+// Output-based rather than assert-chain: the destructors run after
+// `main` has already returned, so an exit code cannot observe them.
+extern "C" long __cpplet_write_stdout(const char* p, long n);
+
+struct Tr {
+    char c;
+    Tr(char v) : c(v) {}
+    ~Tr() { char b[2]; b[0] = c; b[1] = 10; __cpplet_write_stdout(b, 2); }
+};
+
+// Called twice: `a`/`b` are constructed once, and destroyed once —
+// not on either return from `two()`.
+void two() { static Tr a('a'); static Tr b('b'); }
+
+// Never called: `z` is never constructed, so it must not be destroyed.
+void never() { static Tr z('z'); }
+
+int main() {
+    static Tr m('m');
+    two();
+    two();
+    // Constructed order: m, a, b  →  destroyed b, a, m.
+    return 0;
+}

@@ -128,7 +128,21 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 }
             }
             if (w) {
+                // A function-scope `static`/`thread_local` object has
+                // static storage duration, so its scope-exit cleanup
+                // must NOT land on the enclosing block. Lower the
+                // wrapped declaration inside a private `block_locals_`
+                // frame and take ownership of whatever it registered
+                // (#640).
+                const bool fn_static =
+                    (has_static_kw || has_thread_local_kw) && current_fn_;
+                if (fn_static) block_locals_.emplace_back();
                 out = lower_stmt(*w);
+                std::vector<Variable*> decl_locals;
+                if (fn_static) {
+                    decl_locals = std::move(block_locals_.back());
+                    block_locals_.pop_back();
+                }
                 // `static T x;` inside a function body — promote
                 // the resulting Variable to persistent storage.
                 // The interpreter routes its slot through a per-
@@ -136,10 +150,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 // the address stays stable across calls and the
                 // initializer runs exactly once. Required for the
                 // per-template-instance tag idiom (CB-145).
-                if (has_static_kw && out && out->kind == IrKind::VarDecl
-                    && out->var_ref) {
-                    out->var_ref->is_static = true;
-                }
+                //
                 // `thread_local T x;` — same stable-cell discipline
                 // as `static`, but the cell lives on the Machine
                 // (per-thread) rather than Shared (per-process). At
@@ -147,9 +158,17 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                 // static-storage too; the interp's `var_slot` checks
                 // `is_thread_local` first so the per-thread cell wins
                 // over the per-process one.
-                if (has_thread_local_kw && out && out->kind == IrKind::VarDecl
-                    && out->var_ref) {
-                    out->var_ref->is_thread_local = true;
+                //
+                // A scalar declaration lowers to a single `VarDecl`,
+                // which the interpreter already gates on first reach;
+                // anything that fans out (every class type with a
+                // constructor) needs the explicit once-guard built by
+                // `wrap_static_local_once` (#640).
+                if (fn_static) {
+                    out = wrap_static_local_once(std::move(out),
+                                                 std::move(decl_locals), n,
+                                                 has_static_kw,
+                                                 has_thread_local_kw);
                 }
             } else {
                 out = make_node(IrKind::Block, n);
@@ -1300,6 +1319,135 @@ IrNodePtr Lowerer::emit_local_dtor_call(Variable* local, const Node& src) {
     };
     return build_complete_destruction(
         cls, local->type, dtor, fresh_local_lvalue, src);
+}
+
+// [stmt.dcl]/4 + [basic.start.term]/1 (#640) — a block-scope variable
+// with static storage duration is initialised the FIRST time control
+// passes through its declaration and destroyed at program exit.
+//
+// The interpreter already gates a bare `VarDecl` on `static_inited`,
+// which covers scalars (`static int n = 0;`). Every class type with a
+// constructor lowers to more than one node — typically
+// `Block(VarDecl x, ExprStmt(Call ctor, &x))`, plus argument temps —
+// and the sibling statements have no gate at all, so the ctor re-ran
+// on every call. Rather than teach the interpreter about statement
+// groups, wrap the whole declaration in an explicit once-guard:
+//
+//     static bool __static_guard_N;            // gated VarDecl, false
+//     if (!__static_guard_N) {
+//         __static_guard_N = true;             // set BEFORE the init,
+//         <the declaration + its initialisation>   //  so re-entry sees
+//         <dtors of the initialiser's temps>       //  it as done
+//     }
+//
+// The guard shares the object's storage class, so a `thread_local`
+// object initialises once PER THREAD.
+//
+// Destruction goes on `Module::static_local_dtors` instead of the
+// enclosing block's cleanup list — a static outlives the call that
+// built it, so its dtor belongs at program exit, in reverse order of
+// the constructions the backend actually observed. `thread_local`
+// objects are left out: per-thread termination is not modelled.
+IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
+                                          std::vector<Variable*> decl_locals,
+                                          const Node& src,
+                                          bool has_static,
+                                          bool has_thread_local) {
+    if (!decl || !current_fn_) return decl;
+    // The declared object is the first non-temp `VarDecl` the
+    // declaration emitted; the temps around it belong to the
+    // initialiser's full-expression.
+    Variable* obj = nullptr;
+    auto probe = [&](const IrNode& node) {
+        if (!obj && node.kind == IrKind::VarDecl && node.var_ref
+            && !node.var_ref->is_temp) {
+            obj = node.var_ref;
+        }
+    };
+    probe(*decl);
+    if (!obj && decl->kind == IrKind::Block) {
+        for (const auto& c : decl->children) {
+            if (c) probe(*c);
+            if (obj) break;
+        }
+    }
+    if (!obj) return decl;
+    if (has_static) obj->is_static = true;
+    if (has_thread_local) obj->is_thread_local = true;
+
+    if (!has_thread_local) {
+        if (auto d = emit_local_dtor_call(obj, src))
+            module_->static_local_dtors.push_back({obj, std::move(d)});
+    }
+    // A single `VarDecl` is already gated by the backend's own
+    // first-reach check — leave the IR (and its goldens) exactly as
+    // it was. Only a declaration that fanned out into sibling
+    // statements needs the explicit guard.
+    if (decl->kind == IrKind::VarDecl && decl_locals.empty()) return decl;
+
+    auto guard = std::make_unique<Variable>();
+    std::string nm = "__static_guard_";
+    nm.append(std::to_string(temp_counter_++));
+    guard->name = st_.intern(nm);
+    guard->type = module_->types.bool_t();
+    guard->start_loc = src.start_loc;
+    guard->ast_back = &src;
+    guard->is_static = !has_thread_local;
+    guard->is_thread_local = has_thread_local;
+    Variable* gp = guard.get();
+    current_fn_->locals.push_back(std::move(guard));
+
+    auto guard_read = [&]() {
+        auto ref = make_node(IrKind::VarRef, src);
+        ref->var_ref = gp;
+        ref->type = gp->type;
+        auto load = make_node(IrKind::LValueToRValue, src);
+        load->type = gp->type;
+        load->children.push_back(std::move(ref));
+        return load;
+    };
+
+    auto not_yet = make_node(IrKind::UnaryOp, src);
+    not_yet->un_op = UnOp::LogicalNot;
+    not_yet->type = gp->type;
+    not_yet->children.push_back(guard_read());
+
+    auto set_true = make_node(IrKind::Assign, src);
+    set_true->type = gp->type;
+    {
+        auto lhs = make_node(IrKind::VarRef, src);
+        lhs->var_ref = gp;
+        lhs->type = gp->type;
+        auto rhs = make_node(IrKind::BoolConst, src);
+        rhs->bool_value = true;
+        rhs->type = gp->type;
+        set_true->children.push_back(std::move(lhs));
+        set_true->children.push_back(std::move(rhs));
+    }
+    auto set_stmt = make_node(IrKind::ExprStmt, src);
+    set_stmt->children.push_back(std::move(set_true));
+
+    auto body = make_node(IrKind::Block, src);
+    body->children.push_back(std::move(set_stmt));
+    body->children.push_back(std::move(decl));
+    for (auto it = decl_locals.rbegin(); it != decl_locals.rend(); ++it) {
+        if (*it == obj) continue;
+        if (auto d = emit_local_dtor_call(*it, src))
+            body->children.push_back(std::move(d));
+    }
+
+    auto gate = make_node(IrKind::If, src);
+    gate->children.push_back(std::move(not_yet));
+    gate->children.push_back(std::move(body));
+
+    auto out = make_node(IrKind::Block, src);
+    {
+        auto gdecl = make_node(IrKind::VarDecl, src);
+        gdecl->var_ref = gp;
+        out->children.push_back(std::move(gdecl));
+    }
+    out->children.push_back(std::move(gate));
+    return out;
 }
 
 IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
