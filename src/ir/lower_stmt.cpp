@@ -834,6 +834,23 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 expr = std::move(ctor);
             }
         }
+        // #605 — `return 42;` from a function returning a class type is
+        // copy-initialisation of the return object, so the converting
+        // ctor must run here. Nothing did: the Return carried the raw
+        // int, the caller received a scalar where a struct was promised
+        // and died on the first field read ("FieldAccess parent is not
+        // a struct value"). Same hole #266/#516 closed at argument
+        // sites, so route through the same helper — it already declines
+        // the cases that belong elsewhere (same class = copy, a
+        // base/derived pair = slicing, a ctor with no runtime body).
+        // `bind_reference=false`: a Reference return type never gets a
+        // temp minted for it here, that would return a dangling
+        // reference rather than fix anything.
+        if (ret_t && expr) {
+            maybe_convert_arg_via_ctor(expr, ret_t, n,
+                                       /*bind_reference=*/false,
+                                       /*allow_class_arg=*/true);
+        }
         if (ret_t && ret_t->kind == TypeKind::Reference) {
             // C11 / P2748 / C++26 — diagnose when the returned
             // expression is unambiguously a temporary or a local

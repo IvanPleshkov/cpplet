@@ -1,0 +1,43 @@
+// #605 — `return 42;` from a function whose return type is a class runs
+// the converting constructor: copy-initialisation of the return object.
+// Before the fix the Return carried the raw int and the caller trapped
+// with "FieldAccess parent is not a struct value" on the first field read.
+struct Opt {
+    int v;
+    bool has;
+    Opt(int x) : v(x), has(true) {}
+};
+
+// 1 — the broken leg: implicit conversion in the return.
+Opt implicit_conv() { return 42; }
+
+// 2 — explicit construction, always worked; must stay working.
+Opt explicit_ctor() { return Opt(7); }
+
+// 3 — auto-copy of a local, always worked; must stay working.
+Opt copy_local() { Opt t(9); return t; }
+
+// 4 — derived-to-base by value is slicing, NOT a converting ctor.
+struct B { int b; B() : b(1) {} };
+struct D : B { int d; D() : d(2) {} };
+B slice() { D d; return d; }
+
+// 5 — a converting ctor reached through an unrelated class operand.
+struct Meters { int m; Meters(int x) : m(x) {} };
+struct Feet { int f; Feet(const Meters& q) : f(q.m * 3) {} };
+Feet from_meters() { Meters q(5); return q; }
+
+int main() {
+    Opt a = implicit_conv();
+    if (!a.has) return 1;
+    if (a.v != 42) return 2;
+    Opt b = explicit_ctor();
+    if (b.v != 7) return 3;
+    Opt c = copy_local();
+    if (c.v != 9) return 4;
+    B s = slice();
+    if (s.b != 1) return 5;
+    Feet f = from_meters();
+    if (f.f != 15) return 6;
+    return 0;
+}
