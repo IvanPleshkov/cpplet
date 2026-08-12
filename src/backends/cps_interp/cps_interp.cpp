@@ -429,6 +429,21 @@ private:
     std::vector<Value*> coro_current_frame_;
     struct ActiveExc { Value value; TypePtr type; };
     std::vector<ActiveExc> active_exceptions_;
+    // [except.uncaught]/1 — an exception is UNCAUGHT from the moment
+    // its object is initialised until a handler for it is activated;
+    // a rethrown exception is uncaught again. This counts exactly
+    // those, and backs `std::uncaught_exceptions()` through the
+    // `__cpplet_uncaught_exceptions` intrinsic. It is NOT the depth of
+    // `active_exceptions_`, which counts the opposite population (the
+    // exceptions currently BEING HANDLED, for `throw;`).
+    int uncaught_count_ = 0;
+    // `std::exception_ptr` backing store. An exception_ptr is a
+    // 1-based index into this vector (0 == null); the entries are
+    // copies of the thrown Value plus its dynamic type, so a captured
+    // exception outlives the handler that captured it. Append-only:
+    // exception_ptr copies share the handle, and there is no
+    // refcount to know when the last one dies.
+    std::vector<ActiveExc> captured_exceptions_;
     std::vector<std::unique_ptr<Value>> exception_storage_;
     Value reg_;
     Place reg_place_;
@@ -743,6 +758,45 @@ private:
             // Silent termination — driver exits non-zero, no `cps-interp:`
             // prefix so the harness treats it as a real result, not UNSUP.
             throw std::runtime_error("");
+        }
+        if (nm == "__cpplet_current_exception") {
+            // signature: long __cpplet_current_exception().
+            // Captures the exception currently being HANDLED into the
+            // side table and returns a 1-based handle; 0 when called
+            // outside a handler ([propagation]/current_exception
+            // returns a null exception_ptr there).
+            out = Value{};
+            if (active_exceptions_.empty()) {
+                out.payload = std::int64_t{0};
+                return true;
+            }
+            captured_exceptions_.push_back(active_exceptions_.back());
+            out.payload = static_cast<std::int64_t>(
+                captured_exceptions_.size());
+            return true;
+        }
+        if (nm == "__cpplet_rethrow_exception") {
+            // signature: void __cpplet_rethrow_exception(long handle).
+            // Re-raises a captured exception with its original dynamic
+            // type, so handler matching downstream is unchanged.
+            out = Value{};
+            const std::int64_t h = args.empty() ? 0 : to_int(args[0]);
+            if (h <= 0
+                || static_cast<std::size_t>(h) > captured_exceptions_.size())
+                boom("rethrow_exception on a null exception_ptr");
+            const auto& e = captured_exceptions_[
+                static_cast<std::size_t>(h) - 1];
+            uw_ = Unwind{Unwind::Throw, e.value, {}, e.type};
+            unwinding_ = true;
+            ++uncaught_count_;
+            return true;
+        }
+        if (nm == "__cpplet_uncaught_exceptions") {
+            // signature: int __cpplet_uncaught_exceptions().
+            // Backs `std::uncaught_exceptions()` ([except.uncaught]).
+            out = Value{};
+            out.payload = static_cast<std::int64_t>(uncaught_count_);
+            return true;
         }
         // ---- Phase 6 cooperative-scheduler intrinsics ----
         if (nm == "__cpplet_thread_yield") {
@@ -2125,6 +2179,7 @@ private:
                 case Ctrl::KThrow:
                     uw_ = Unwind{Unwind::Throw, reg_, {}, c.type};
                     unwinding_ = true;
+                    ++uncaught_count_;
                     break;
                 case Ctrl::KPopException:
                     if (!active_exceptions_.empty()) active_exceptions_.pop_back();
@@ -2242,6 +2297,9 @@ private:
                     }
                     active_exceptions_.push_back({uw_.value, uw_.thrown_type});
                     unwinding_ = false;
+                    // Handler activated — the exception is no longer
+                    // uncaught ([except.uncaught]/1).
+                    if (uncaught_count_ > 0) --uncaught_count_;
                     Ctrl pop = mk(Ctrl::KPopException); pop.flag = storage_pushed;
                     push(std::move(pop));
                     if (!cc->children.empty() && cc->children[0])
@@ -2255,6 +2313,10 @@ private:
                 // det_tag=2 (evaluation_exception detection mode).
                 if (uw_.kind == Unwind::Throw) {
                     unwinding_ = false;
+                    // The contract guard swallows the throw the same
+                    // way a handler does — keep the uncaught count
+                    // balanced.
+                    if (uncaught_count_ > 0) --uncaught_count_;
                     finish_contract(*c.node, false, true);
                 }
                 break;
@@ -2284,6 +2346,19 @@ private:
                 } else {
                     boom("break/continue/goto escaped its function");
                 }
+                break;
+            case Ctrl::KPopException:
+                // Leaving a handler abnormally — `return` out of a
+                // catch block, or a throw from inside one. The pop is
+                // an ordinary continuation, so discarding it (what the
+                // default arm below used to do) left the exception on
+                // `active_exceptions_` forever: a later bare `throw;`
+                // would re-raise a stale exception, and
+                // `current_exception()` outside any handler answered
+                // non-null. #568 stage E.
+                if (!active_exceptions_.empty()) active_exceptions_.pop_back();
+                if (c.flag && !exception_storage_.empty())
+                    exception_storage_.pop_back();
                 break;
             default:
                 // Any continuation being unwound past — discard.
@@ -2418,6 +2493,8 @@ private:
             const auto& a = active_exceptions_.back();
             uw_ = Unwind{Unwind::Throw, a.value, {}, a.type};
             unwinding_ = true;
+            // A rethrown exception is uncaught again ([except.uncaught]/1).
+            ++uncaught_count_;
         } else {
             Ctrl k = mk(Ctrl::KThrow); k.type = n.children[0]->type;
             push(std::move(k));

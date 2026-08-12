@@ -1,0 +1,38 @@
+// `set_terminate` / `get_terminate` were `throw 0;` stubs. They are a
+// plain handler slot plus a call, so they need no interpreter support
+// at all: `terminate()` runs the installed handler and then ends the
+// program abnormally ([except.terminate]/2). #568 stage E.
+
+#include <exception>
+
+int hits = 0;
+
+void handler_a() { hits += 1; }
+void handler_b() { hits += 10; }
+
+int main() {
+    // No handler installed by default.
+    if (std::get_terminate() != nullptr) return 1;
+
+    // set_terminate returns the PREVIOUS handler.
+    std::terminate_handler prev = std::set_terminate(handler_a);
+    if (prev != nullptr) return 2;
+    if (std::get_terminate() != handler_a) return 3;
+
+    prev = std::set_terminate(handler_b);
+    if (prev != handler_a) return 4;
+    if (std::get_terminate() != handler_b) return 5;
+
+    // The slot holds a real callable, not a token. Bound to a named
+    // variable first: calling a function pointer straight out of a
+    // call expression (`std::get_terminate()()`) lowers to a
+    // Placeholder — an unrelated, pre-existing gap.
+    std::terminate_handler cur = std::get_terminate();
+    cur();
+    if (hits != 10) return 6;
+
+    // Restoring works.
+    std::set_terminate(nullptr);
+    if (std::get_terminate() != nullptr) return 7;
+    return 0;
+}

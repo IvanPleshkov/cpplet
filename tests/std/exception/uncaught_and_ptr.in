@@ -1,0 +1,90 @@
+// <exception> propagation library. `uncaught_exceptions()` hard-returned
+// 0, and `current_exception` / `rethrow_exception` / `make_exception_ptr`
+// were `throw 0;` stubs over a never-populated `void*`. All four are now
+// backed by interpreter primitives reached as ordinary named calls
+// (`__cpplet_uncaught_exceptions`, `__cpplet_current_exception`,
+// `__cpplet_rethrow_exception`) — no backend-private construct leaks
+// into the library. #568 stage E.
+
+#include <exception>
+#include <stdexcept>
+#include <cstring>
+
+int seen_in_dtor = -1;
+
+struct Probe {
+    ~Probe() { seen_in_dtor = std::uncaught_exceptions(); }
+};
+
+void throws_with_local() {
+    Probe p;
+    throw 5;
+}
+
+int main() {
+    // 1 — [except.uncaught]/1: nothing in flight outside a throw, and
+    // an exception stops being uncaught once its handler is entered.
+    if (std::uncaught_exceptions() != 0) return 1;
+    try {
+        throw 5;
+    } catch (int) {
+        if (std::uncaught_exceptions() != 0) return 2;
+    }
+    if (std::uncaught_exceptions() != 0) return 3;
+
+    // 4 — the count is 1 while a destructor runs DURING unwinding.
+    // This is the whole reason the function exists.
+    try {
+        throws_with_local();
+        return 4;
+    } catch (int) {
+    }
+    if (seen_in_dtor != 1) return 5;
+    if (std::uncaught_exceptions() != 0) return 6;
+
+    // 7 — current_exception is null outside a handler.
+    if (std::current_exception()) return 7;
+
+    // 8 — a captured exception outlives its handler and keeps its
+    // DYNAMIC type, so rethrowing it matches handlers as the original
+    // throw did.
+    std::exception_ptr p;
+    if (p) return 8;
+    try {
+        throw std::runtime_error("boom");
+    } catch (...) {
+        p = std::current_exception();
+    }
+    if (!p) return 9;
+    try {
+        std::rethrow_exception(p);
+        return 10;
+    } catch (const std::exception& ex) {
+        if (std::strcmp(ex.what(), "boom") != 0) return 11;
+    }
+
+    // 12 — copies compare equal and refer to the same exception.
+    std::exception_ptr q = p;
+    if (!(q == p)) return 12;
+    try {
+        std::rethrow_exception(q);
+        return 13;
+    } catch (const std::exception&) {
+    }
+
+    // 14 — make_exception_ptr, without an explicit throw at the call
+    // site.
+    std::exception_ptr r = std::make_exception_ptr(7);
+    if (!r) return 14;
+    try {
+        std::rethrow_exception(r);
+        return 15;
+    } catch (int v) {
+        if (v != 7) return 16;
+    }
+
+    // 17 — returning OUT of a handler must not leave the exception
+    // registered: current_exception is null again afterwards.
+    if (std::current_exception()) return 17;
+    return 0;
+}
