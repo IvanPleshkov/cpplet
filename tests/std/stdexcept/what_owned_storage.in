@@ -1,0 +1,67 @@
+// <stdexcept> message ownership. Every `explicit X(const string&)` was
+// declaration-only, so `throw runtime_error(std::string(...))` died with
+// "Subscript on null pointer"; the `const char*` constructors stored the
+// raw pointer, so what() had no storage of its own and could only ever
+// be valid for string literals. The message now lives in an owned
+// `string` member. #568 stage B.
+
+#include <stdexcept>
+#include <string>
+#include <cstring>
+
+int main() {
+    // 1 — string ctor, whole hierarchy, message read back through the
+    // class's own type.
+    std::logic_error le(std::string("logic"));
+    if (std::strcmp(le.what(), "logic") != 0) return 1;
+    std::runtime_error re(std::string("runtime"));
+    if (std::strcmp(re.what(), "runtime") != 0) return 2;
+    std::domain_error de(std::string("domain"));
+    if (std::strcmp(de.what(), "domain") != 0) return 3;
+    std::invalid_argument ia(std::string("invalid"));
+    if (std::strcmp(ia.what(), "invalid") != 0) return 4;
+    std::length_error len(std::string("length"));
+    if (std::strcmp(len.what(), "length") != 0) return 5;
+    std::out_of_range oor(std::string("range"));
+    if (std::strcmp(oor.what(), "range") != 0) return 6;
+    std::range_error rae(std::string("rangeerr"));
+    if (std::strcmp(rae.what(), "rangeerr") != 0) return 7;
+    std::overflow_error ofe(std::string("over"));
+    if (std::strcmp(ofe.what(), "over") != 0) return 8;
+    std::underflow_error ufe(std::string("under"));
+    if (std::strcmp(ufe.what(), "under") != 0) return 9;
+
+    // 10 — both ctor spellings, read back through a BASE pointer, so
+    // the virtual what() has to find the derived storage.
+    std::exception* b1 = &le;
+    if (std::strcmp(b1->what(), "logic") != 0) return 10;
+    std::exception* b2 = &ofe;
+    if (std::strcmp(b2->what(), "over") != 0) return 11;
+    std::logic_error from_literal("literal");
+    std::exception* b3 = &from_literal;
+    if (std::strcmp(b3->what(), "literal") != 0) return 12;
+
+    // 13 — the message OUTLIVES the argument it was built from. This is
+    // the whole point of owning it: the argument is routinely a
+    // temporary that is gone before the handler runs.
+    const char* held = nullptr;
+    std::runtime_error* owner = nullptr;
+    {
+        std::string tmp = "temp";
+        tmp += "orary";
+        owner = new std::runtime_error(tmp);
+        held = owner->what();
+        if (std::strcmp(held, "temporary") != 0) return 13;
+    }
+    if (std::strcmp(owner->what(), "temporary") != 0) return 14;
+    delete owner;
+
+    // 15 — through a throw/catch round trip, built from a temporary.
+    try {
+        throw std::out_of_range(std::string("oor-") + "msg");
+        return 15;
+    } catch (const std::exception& ex) {
+        if (std::strcmp(ex.what(), "oor-msg") != 0) return 16;
+    }
+    return 0;
+}

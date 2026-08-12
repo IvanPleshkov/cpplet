@@ -837,6 +837,16 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                             to_rvalue(std::move(arg_irs[i])));
                     }
                 }
+                // Trailing default arguments. `pick_constructor`
+                // accepts a ctor with more params than supplied args
+                // when the extra ones carry defaults, so a hand-built
+                // Call must fill them in — every other ctor-call site
+                // already does. `: msg(w)` for a `std::string` member
+                // left the `const Allocator& a = Allocator()` slot
+                // empty and the ctor body read an uninitialised
+                // reference; a plain `int n = 5` default bound 0
+                // instead. #568 stage B (same class of bug as #267).
+                append_ctor_default_args(*call, *fctor, arg_irs.size());
                 auto stmt = make_node(IrKind::ExprStmt, *c);
                 stmt->children.push_back(std::move(call));
                 block->children.push_back(std::move(stmt));

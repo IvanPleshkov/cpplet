@@ -1,0 +1,55 @@
+// Trailing default arguments of a MEMBER's constructor, called from a
+// mem-init. `pick_constructor` accepts a ctor with more params than
+// supplied args when the extras carry defaults, so every hand-built
+// ctor Call has to fill them in — the mem-init path was the one site
+// that did not. An `int n = 5` default bound 0, and a defaulted
+// REFERENCE param (`const A& a = A()`, the shape of
+// `basic_string(const CharT*, const Allocator& = Allocator())`) left
+// the ctor body reading an uninitialised reference and killed the
+// interpreter. #568 stage B; same class of bug as #267.
+
+struct A {
+    int z;
+    A() : z(5) {}
+};
+
+struct WithRefDefault {
+    const char* p;
+    int az;
+    WithRefDefault(const char* q, const A& a = A()) : p(q), az(a.z) {}
+};
+
+struct WithIntDefault {
+    int a;
+    int b;
+    WithIntDefault(int x, int y = 7) : a(x), b(y) {}
+};
+
+struct HolderRef {
+    WithRefDefault m;
+    explicit HolderRef(const char* w) : m(w) {}
+};
+
+struct HolderInt {
+    WithIntDefault m;
+    explicit HolderInt(int x) : m(x) {}
+};
+
+int main() {
+    HolderRef hr("boom");
+    if (hr.m.p[0] != 'b') return 1;
+    if (hr.m.az != 5) return 2;     // was: uninitialised reference
+
+    HolderInt hi(3);
+    if (hi.m.a != 3) return 3;
+    if (hi.m.b != 7) return 4;      // was: 0
+
+    // Explicitly supplied arguments still win over the default.
+    struct Holder2 {
+        WithIntDefault m;
+        Holder2() : m(1, 2) {}
+    } h2;
+    if (h2.m.a != 1) return 5;
+    if (h2.m.b != 2) return 6;
+    return 0;
+}

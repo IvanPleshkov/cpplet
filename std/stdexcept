@@ -7,70 +7,80 @@
 
 namespace std {
 
+// The message is stored in an OWNED `string`, not as the raw `const
+// char*` the constructor was handed. `what()` must stay valid for the
+// lifetime of the exception object ([exception]/2), and the argument of
+// the `string` overload is routinely a temporary — `throw
+// runtime_error(std::string("x") + y)` — whose buffer is gone before the
+// handler runs. Storing the pointer also made the `string` constructors
+// undefinable, which is why they were declaration-only stubs and
+// `throw runtime_error(std::string(...))` died with "Subscript on null
+// pointer" (#568 stage B).
+
 // https://en.cppreference.com/w/cpp/error/logic_error
 class logic_error : public exception {
-    const char* msg;
+    string msg;
 public:
-    explicit logic_error(const string& what_arg);
+    explicit logic_error(const string& what_arg) : msg(what_arg) {}
     explicit logic_error(const char* what_arg) : msg(what_arg) {}
-    const char* what() const noexcept override { return msg; }
+    const char* what() const noexcept override { return msg.c_str(); }
 };
 
 // https://en.cppreference.com/w/cpp/error/domain_error
 class domain_error : public logic_error {
 public:
-    explicit domain_error(const string& what_arg);
+    explicit domain_error(const string& what_arg) : logic_error(what_arg) {}
     explicit domain_error(const char* what_arg) : logic_error(what_arg) {}
 };
 
 // https://en.cppreference.com/w/cpp/error/invalid_argument
 class invalid_argument : public logic_error {
 public:
-    explicit invalid_argument(const string& what_arg);
+    explicit invalid_argument(const string& what_arg) : logic_error(what_arg) {}
     explicit invalid_argument(const char* what_arg) : logic_error(what_arg) {}
 };
 
 // https://en.cppreference.com/w/cpp/error/length_error
 class length_error : public logic_error {
 public:
-    explicit length_error(const string& what_arg);
+    explicit length_error(const string& what_arg) : logic_error(what_arg) {}
     explicit length_error(const char* what_arg) : logic_error(what_arg) {}
 };
 
 // https://en.cppreference.com/w/cpp/error/out_of_range
 class out_of_range : public logic_error {
 public:
-    explicit out_of_range(const string& what_arg);
+    explicit out_of_range(const string& what_arg) : logic_error(what_arg) {}
     explicit out_of_range(const char* what_arg) : logic_error(what_arg) {}
 };
 
 // https://en.cppreference.com/w/cpp/error/runtime_error
 class runtime_error : public exception {
-    const char* msg;
+    string msg;
 public:
-    explicit runtime_error(const string& what_arg);
+    explicit runtime_error(const string& what_arg) : msg(what_arg) {}
     explicit runtime_error(const char* what_arg) : msg(what_arg) {}
-    const char* what() const noexcept override { return msg; }
+    const char* what() const noexcept override { return msg.c_str(); }
 };
 
 // https://en.cppreference.com/w/cpp/error/range_error
 class range_error : public runtime_error {
 public:
-    explicit range_error(const string& what_arg);
+    explicit range_error(const string& what_arg) : runtime_error(what_arg) {}
     explicit range_error(const char* what_arg) : runtime_error(what_arg) {}
 };
 
 // https://en.cppreference.com/w/cpp/error/overflow_error
 class overflow_error : public runtime_error {
 public:
-    explicit overflow_error(const string& what_arg);
+    explicit overflow_error(const string& what_arg) : runtime_error(what_arg) {}
     explicit overflow_error(const char* what_arg) : runtime_error(what_arg) {}
 };
 
 // https://en.cppreference.com/w/cpp/error/underflow_error
 class underflow_error : public runtime_error {
 public:
-    explicit underflow_error(const string& what_arg);
+    explicit underflow_error(const string& what_arg) : runtime_error(what_arg) {}
     explicit underflow_error(const char* what_arg) : runtime_error(what_arg) {}
 };
 
