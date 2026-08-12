@@ -46,6 +46,14 @@ bool tree_has_dependent_name_ref(const Node& n);
 
 bool is_lvalue_kind(IrKind k);
 
+// A brace list initialising a class-typed slot picks a real
+// constructor when the class has a user-declared ctor the list's
+// element count can reach ([dcl.init.aggr]/4.2); otherwise the slot
+// decomposes as an aggregate. Shared between the class-member
+// aggregate builder (lower_class_init.cpp) and the top-level array
+// aggregate builder (lower_stmt.cpp's `emit_array_assigns`).
+bool class_needs_ctor_call(Class* c, std::size_t argc);
+
 class Lowerer {
 public:
     Lowerer(SymbolTable& st, Diagnostics& diag, InstanceRegistry& reg)

@@ -1,0 +1,49 @@
+// Array-of-class aggregate init with nested brace lists:
+// `P arr[2] = {{1,2},{3,4}};` (#597).
+//
+// `emit_array_assigns` (lower_stmt.cpp) recursed into a nested
+// InitList only when the element type was itself an Array (2D/3D
+// C-arrays); an array whose element type is a Struct fell through to
+// the generic `lower_expr(elem_ast)` path, which has no target type
+// for a bare InitList and produced a Placeholder — "expression kind
+// not yet supported: Placeholder" at runtime.
+//
+// Fix: when the element is an InitList and elem_type is a Struct,
+// decompose it the same way a class MEMBER's nested array field
+// already does (lower_class_init.cpp's `emit_class_aggregate_assigns`
+// / `emit_member_ctor_call`) — a real ctor call when the element
+// class needs one, else per-field Assigns.
+
+struct Aggregate { int a; int b; };
+
+struct WithCtor {
+    int a;
+    int b;
+    WithCtor(int x, int y) : a(x * 2), b(y + 1) {}
+};
+
+int main() {
+    // Plain aggregate element type.
+    Aggregate arr[2] = {{1, 2}, {3, 4}};
+    if (arr[0].a != 1 || arr[0].b != 2) return 1;
+    if (arr[1].a != 3 || arr[1].b != 4) return 2;
+
+    // Trailing elision: missing element zero-inits.
+    Aggregate trail[3] = {{5, 6}};
+    if (trail[0].a != 5 || trail[0].b != 6) return 3;
+    if (trail[1].a != 0 || trail[1].b != 0) return 4;
+    if (trail[2].a != 0 || trail[2].b != 0) return 5;
+
+    // Designated-init elements.
+    Aggregate des[2] = {{.a = 7, .b = 8}, {.a = 9, .b = 10}};
+    if (des[0].a != 7 || des[0].b != 8) return 6;
+    if (des[1].a != 9 || des[1].b != 10) return 7;
+
+    // Element class with a user-declared ctor: each brace list must
+    // run the ctor, not decompose as an aggregate.
+    WithCtor ctor_arr[2] = {{1, 2}, {3, 4}};
+    if (ctor_arr[0].a != 2 || ctor_arr[0].b != 3) return 8;
+    if (ctor_arr[1].a != 6 || ctor_arr[1].b != 5) return 9;
+
+    return 0;
+}

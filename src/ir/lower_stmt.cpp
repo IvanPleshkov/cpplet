@@ -1302,6 +1302,27 @@ void Lowerer::emit_array_assigns(IrNode& block,
         }
         return;
     }
+    // Array-of-class element with a nested brace list, e.g.
+    // `P arr[2] = {{1,2},{3,4}};` (#597). `lhs_prefix` is the
+    // per-slot lvalue (`Subscript(VarRef(arr), k)`); decompose the
+    // element the same way a class MEMBER's nested array field does
+    // (lower_class_init.cpp's `emit_class_aggregate_assigns`): a real
+    // ctor call when the element class needs one, else per-field
+    // Assigns via `emit_class_aggregate_assigns`.
+    if (elem_ast.kind == NodeKind::InitList
+        && elem_type
+        && elem_type->kind == TypeKind::Struct
+        && elem_type->class_def) {
+        if (class_needs_ctor_call(elem_type->class_def,
+                                   elem_ast.children.size())) {
+            emit_member_ctor_call(block, elem_type->class_def,
+                                   *lhs_prefix, elem_ast);
+        } else {
+            emit_class_aggregate_assigns(block, elem_type->class_def,
+                                          *lhs_prefix, elem_ast);
+        }
+        return;
+    }
     auto rhs = to_rvalue(lower_expr(elem_ast));
     if (!rhs) return;
     auto assign = make_node(IrKind::Assign, src);

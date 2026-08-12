@@ -85,7 +85,7 @@ static bool ctor_defaults_cover(const Function* m, std::size_t argc) {
 // no place to put a call statement, so it still bails. The implicit
 // copy/move ctors #466 synthesizes take the class itself and must not
 // count: counting them would reject every single-element nested brace.
-static bool class_needs_ctor_call(Class* c, std::size_t argc) {
+bool class_needs_ctor_call(Class* c, std::size_t argc) {
     for (Function* m : c->methods) {
         if (!m->is_constructor || m->owning_class != c) continue;
         if (!ctor_defaults_cover(m, argc)) continue;
