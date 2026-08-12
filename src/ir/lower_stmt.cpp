@@ -894,7 +894,10 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                                  && tn.children[0]
                                  && tn.children[0]->kind
                                          == NodeKind::ReferenceType);
-                        if (fn_local && !is_ref_typed) {
+                        // `static`/`thread_local` locals outlive the
+                        // frame — exempt them (#594).
+                        if (fn_local && !is_ref_typed
+                            && !expr_ast->resolved_decl->is_static_local) {
                             is_local_value = true;
                         }
                     } else if (vast->kind == NodeKind::ParamDecl

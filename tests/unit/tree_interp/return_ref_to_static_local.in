@@ -1,0 +1,27 @@
+// #594 — a function-local `static` (or `thread_local`) variable
+// outlives the call frame, so returning a reference to it is NOT
+// the P2748 dangling-local shape. The check in lower_stmt.cpp used
+// to key off "NameRef to a Block/Function-scope Variable of
+// non-reference type" without checking for the `static`/
+// `thread_local` modifier, so this pattern (a common singleton-
+// style accessor) was rejected on valid code.
+
+int& counter() {
+    static int c = 42;
+    return c;
+}
+
+int& tl_counter() {
+    thread_local int c = 7;
+    return c;
+}
+
+int main() {
+    int& r = counter();
+    r += 1;
+    int& r2 = counter();
+    int& tr = tl_counter();
+    // counter() was bumped to 43 and the SAME storage is read back
+    // through a second call; tl_counter() reads its own cell.
+    return (r2 == 43 && tr == 7) ? 0 : 1;
+}

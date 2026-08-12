@@ -1948,6 +1948,7 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             // Declaration just got registered.
             bool mod_virtual = false;
             bool mod_static = false;
+            bool mod_thread_local = false;
             bool mod_inline = false;
             bool mod_constexpr = false;
             bool mod_consteval = false;
@@ -1957,19 +1958,20 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 const Node& c = *node.children[k];
                 if (c.kind != NodeKind::TokenKw) continue;
                 switch (c.keyword_id) {
-                    case KeywordId::Virtual:   mod_virtual   = true; break;
-                    case KeywordId::Static:    mod_static    = true; break;
-                    case KeywordId::Inline:    mod_inline    = true; break;
-                    case KeywordId::Constexpr: mod_constexpr = true; break;
-                    case KeywordId::Consteval: mod_consteval = true; break;
-                    case KeywordId::Constinit: mod_constinit = true; break;
-                    case KeywordId::Mutable:   mod_mutable   = true; break;
+                    case KeywordId::Virtual:     mod_virtual      = true; break;
+                    case KeywordId::Static:      mod_static       = true; break;
+                    case KeywordId::ThreadLocal: mod_thread_local = true; break;
+                    case KeywordId::Inline:      mod_inline       = true; break;
+                    case KeywordId::Constexpr:   mod_constexpr    = true; break;
+                    case KeywordId::Consteval:   mod_consteval    = true; break;
+                    case KeywordId::Constinit:   mod_constinit    = true; break;
+                    case KeywordId::Mutable:     mod_mutable      = true; break;
                     default: break;
                 }
             }
-            const bool any_mod = mod_virtual || mod_static || mod_inline
-                || mod_constexpr || mod_consteval || mod_constinit
-                || mod_mutable;
+            const bool any_mod = mod_virtual || mod_static || mod_thread_local
+                || mod_inline || mod_constexpr || mod_consteval
+                || mod_constinit || mod_mutable;
             // Collect any AttributeList siblings (`[[nodiscard]]`,
             // `[[deprecated("reason")]]`, …) — Tier 15 metafunction
             // `annotations_of` reads these. Borrowed pointers; the
@@ -1989,6 +1991,14 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                         if (d->ast_node != &inner) continue;
                         if (mod_virtual) d->is_virtual = true;
                         if (mod_static && in_class) d->is_static_member = true;
+                        // Function/block-scope `static` or `thread_local`
+                        // variable: the storage outlives the frame, so a
+                        // returned reference to it is NOT a dangling-local
+                        // (P2748 exemption — #594).
+                        if ((mod_static || mod_thread_local) && !in_class
+                            && d->kind == DeclKind::Variable) {
+                            d->is_static_local = true;
+                        }
                         if (mod_inline) d->is_inline = true;
                         if (mod_constexpr) d->is_constexpr = true;
                         if (mod_consteval) d->is_consteval = true;
