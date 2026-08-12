@@ -1,0 +1,61 @@
+// [class.mi]/1 + [class.base.init]/13 — a virtual base subobject is
+// SHARED: the complete object holds exactly ONE of it, and only the
+// MOST-DERIVED constructor initialises it.
+//
+// Both halves used to be broken (#632):
+//   * `V()` ran once per PATH (D, L and R each constructed their own),
+//     so `vcount` came out 3 instead of 1. The IR side was already
+//     right — `build_ctor_mem_init_prologue` gates the virtual-base
+//     phase on the synthetic `__most_derived` local and tags every
+//     base-subobject ctor call `ctor_subobject_call = true` — but the
+//     interpreter never read the flag and bound the guard to `true`
+//     unconditionally.
+//   * Because each class along a path carries its own vbase slot in
+//     the nested layout, `L::setx` and `R::getx` wrote and read
+//     DIFFERENT `V`s. A vbase-slot field access now routes to the slot
+//     the most-derived class owns (`KFieldBase`), so both paths land
+//     on the one shared subobject.
+//
+// Exit codes cross-checked against g++ -std=c++17.
+
+int vcount = 0;
+int dcount = 0;
+
+struct V {
+    int x;
+    V() : x(7) { vcount++; }
+    ~V() { dcount++; }
+};
+
+struct L : virtual V { void setx(int v) { x = v; } };
+struct R : virtual V { int getx() { return x; } };
+struct D : L, R {};
+
+int main() {
+    {
+        D d;
+        // 1. The most-derived ctor runs V() exactly once.
+        if (vcount != 1) return 1;
+        if (d.x != 7) return 2;
+
+        // 2. A write through the L path is visible through the R path.
+        d.setx(5);
+        if (d.getx() != 5) return 3;
+
+        // 3. ... and so is a write through the complete object.
+        d.x = 9;
+        if (d.getx() != 9) return 4;
+
+        // 4. An intermediate class used as the most-derived object
+        //    still constructs its own V, and its V is independent of
+        //    d's.
+        L l;
+        if (vcount != 2) return 5;
+        l.setx(3);
+        if (l.x != 3) return 6;
+        if (d.getx() != 9) return 7;
+    }
+    // 5. One ~V per complete object — d's and l's, not one per path.
+    if (dcount != 2) return 8;
+    return 0;
+}

@@ -1,0 +1,34 @@
+// Companion to virtual_base_shared_subobject (#632), for a virtual
+// base reached through THREE levels and initialised by an explicit
+// mem-init with arguments.
+//
+// [class.base.init]/13: `D`'s `: V(4)` wins; the `: V(1)`, `: V(2)`
+// and `: V(3)` mem-inits of `L`, `M` and `R` are ignored while those
+// ctors run as base subobjects. Used as a most-derived object, `M`'s
+// own `: V(2)` does fire.
+//
+// Exit codes cross-checked against g++ -std=c++17.
+
+int vcount = 0;
+
+struct V { int x; V(int a) : x(a) { vcount++; } };
+
+struct L : virtual V { L() : V(1) {} };
+struct M : L        { M() : V(2) {} };
+struct R : virtual V { R() : V(3) {} };
+struct D : M, R     { D() : V(4) {} };
+
+int main() {
+    D d;
+    if (vcount != 1) return 1;
+    if (d.x != 4) return 2;
+
+    M m;
+    if (vcount != 2) return 3;
+    if (m.x != 2) return 4;
+
+    // d's subobject is untouched by m's.
+    m.x = 42;
+    if (d.x != 4) return 5;
+    return 0;
+}

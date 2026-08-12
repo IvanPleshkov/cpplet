@@ -85,12 +85,16 @@ bool is_public_base_of(const Class* base, const Class* derived) {
     }
     return false;
 }
+bool has_vbase(Class* cls, Class* vb) {
+    if (!cls || !vb) return false;
+    for (Class* v : cls->virtual_subobjects) if (v == vb) return true;
+    return false;
+}
 bool is_vbase_slot(Class* cls, std::size_t i) {
     if (!cls || i >= cls->field_origin.size()) return false;
     Class* o = cls->field_origin[i];
     if (!o || o == cls) return false;
-    for (Class* v : cls->virtual_subobjects) if (v == o) return true;
-    return false;
+    return has_vbase(cls, o);
 }
 bool find_subobject_path(Class* cls, Class* target,
                          std::vector<std::size_t>& out) {
@@ -1337,7 +1341,15 @@ private:
         return ptr_val(n.type, base);
     }
 
-    void enter_function(const Function& fn, const std::vector<Value>& args) {
+    // `most_derived` mirrors the callsite's `IrNode::ctor_subobject_call`
+    // (inverted): a ctor entered to initialise a BASE subobject binds its
+    // `__most_derived` guard to `false`, which is what makes the Phase-1
+    // virtual-base block in its prologue a no-op ([class.base.init]/13 —
+    // only the most-derived ctor initialises the virtual bases). Every
+    // other entry (complete-object construction, ordinary calls) is
+    // most-derived, hence the `true` default.
+    void enter_function(const Function& fn, const std::vector<Value>& args,
+                        bool most_derived = true) {
         // Debug aid (paired with CPPLET_HEAP_POISON): print every
         // entered function so the call sequence leading to a
         // poison trap is visible. Noisy by design; off by default.
@@ -1368,7 +1380,7 @@ private:
         }
         if (fn.most_derived_local) {
             Value md; md.type = fn.most_derived_local->type;
-            md.payload = true;
+            md.payload = most_derived;
             e.vars[fn.most_derived_local] = std::move(md);
         }
         envs_.push_back(std::move(e));
@@ -1742,19 +1754,39 @@ private:
                                             ? stat->field_origin[fn.field_index]
                                             : nullptr;
                         std::vector<std::size_t> path; bool ok = false;
-                        // Preferred route: walk down to the static
-                        // class's own subobject and index THERE —
-                        // `field_index` indexes `stat`'s flattened
-                        // layout, and a derived class may shadow the
-                        // field name, so a name lookup starting at
-                        // `dyn` would pick the derived member.
-                        ok = find_subobject_path(dyn, stat, path);
-                        if (ok) path.push_back(fn.field_index);
-                        else if (origin == stat)
-                            ok = find_field_path(
-                                dyn, stat->fields[fn.field_index].name, path);
-                        else if (origin)
+                        // A virtual base subobject is SHARED: however
+                        // many paths reach it, the complete object owns
+                        // exactly ONE ([class.mi]/1). Every class along
+                        // a path still carries its own vbase slot, so
+                        // routing `stat`'s slot through `stat`'s own
+                        // subobject would land on a per-path copy —
+                        // `L::setx` and `R::getx` in a `D : L, R` with
+                        // `virtual V` would then touch different `V`s.
+                        // Go straight to the vbase slot the most-derived
+                        // class owns instead; `find_subobject_path`
+                        // already skips nested vbase slots, so it finds
+                        // exactly that one (#632).
+                        const bool shared_vbase =
+                            origin && is_vbase_slot(stat, fn.field_index)
+                            && has_vbase(dyn, origin);
+                        if (shared_vbase) {
                             ok = find_subobject_path(dyn, origin, path);
+                        } else {
+                            // Preferred route: walk down to the static
+                            // class's own subobject and index THERE —
+                            // `field_index` indexes `stat`'s flattened
+                            // layout, and a derived class may shadow the
+                            // field name, so a name lookup starting at
+                            // `dyn` would pick the derived member.
+                            ok = find_subobject_path(dyn, stat, path);
+                            if (ok) path.push_back(fn.field_index);
+                            else if (origin == stat)
+                                ok = find_field_path(
+                                    dyn, stat->fields[fn.field_index].name,
+                                    path);
+                            else if (origin)
+                                ok = find_subobject_path(dyn, origin, path);
+                        }
                         if (ok) {
                             Value* cur = parent;
                             for (std::size_t step : path) {
@@ -2471,7 +2503,10 @@ private:
     // `this` for captureless-lambda fn-ptrs). 0 real args → enter directly.
     void start_call(const IrNode& n, const Function* callee,
                     std::vector<Value> seed) {
-        if (arg_count(n) == 0) { enter_function(*callee, seed); return; }
+        if (arg_count(n) == 0) {
+            enter_function(*callee, seed, !n.ctor_subobject_call);
+            return;
+        }
         Ctrl k = mk(Ctrl::KCallArg); k.node = &n; k.callee = callee;
         k.idx = 0; k.args = std::move(seed);
         push(std::move(k));
@@ -2490,7 +2525,8 @@ private:
             push(std::move(k));
             push(ev(arg_node(*call, next)));
         } else {
-            enter_function(*c.callee, c.args);
+            enter_function(*c.callee, c.args,
+                           !(c.node && c.node->ctor_subobject_call));
         }
     }
 
