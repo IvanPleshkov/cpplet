@@ -1,0 +1,39 @@
+// #639 — an explicitly QUALIFIED member call suppresses dynamic
+// dispatch ([expr.call], [expr.ref]): `B::f()` inside `D::f` must
+// call B's implementation directly. Routing it through the vtable
+// lands back in D::f, so the extend-the-base idiom used to be
+// unbounded self-recursion (the interpreter hung / OOMed).
+//
+// `this` still stays the most-derived receiver, so the *other*
+// virtual called from inside B::f (`g()`) keeps dispatching
+// dynamically and reaches D::g. Cross-checked against g++:
+//   D::f -> B::f (10 + D::g()==2 == 12) + w(100) -> 112
+// A::f reached from two levels down (C::f) covers the grandparent
+// qualifier as well.
+
+struct B {
+    int v;
+    B() : v(10) {}
+    virtual int f() const { return v + g(); }
+    virtual int g() const { return 1; }
+    virtual ~B() {}
+};
+
+struct D : B {
+    int w;
+    D() : w(100) {}
+    int f() const override { return B::f() + w; }
+    int g() const override { return 2; }
+};
+
+struct A2 { virtual int h() const { return 1; } virtual ~A2() {} };
+struct B2 : A2 { int h() const override { return A2::h() + 10; } };
+struct C2 : B2 { int h() const override { return A2::h() + B2::h() + 100; } };
+
+int main() {
+    D d;
+    if (d.f() != 112) return 1;
+    C2 c;
+    if (c.h() != 112) return 2;
+    return 0;
+}

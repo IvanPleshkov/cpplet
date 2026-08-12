@@ -840,6 +840,61 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
         auto it = fn_ast_to_ir_.find(NodeKey{resolved->ast_node});
         if (it != fn_ast_to_ir_.end()) target = it->second;
     }
+    // #639 — a CLASS-qualified callee inside a member body
+    // (`B::f()` in `D::f`) must resolve inside THAT class, not in
+    // the enclosing scope. The leaf `f` of the QualifiedName carries
+    // no `resolved_decl`, so without this the bare-name fallback
+    // below re-looks-up `f` from `current_scope_`, finds the
+    // *derived* override, and the extend-the-base idiom
+    // `return B::f() + 2;` becomes unbounded self-recursion (the
+    // interpreter hangs). Restricted to a qualifier naming the
+    // enclosing class or one of its bases: that is exactly the set
+    // of qualifiers this shape admits, and it keeps every other
+    // QualifiedName callee (`ns::f()`, `Trait<T>::get()`) on the
+    // ordinary route. `class_for_qualifier` is not usable here — the
+    // class name is shadowed in ordinary lookup by the destructor
+    // Declaration, which scope_builder registers under the bare
+    // class name (scope_builder.cpp:396).
+    if (!target && callee.kind == NodeKind::QualifiedName
+        && callee.children.size() >= 2 && name_node
+        && name_node->kind == NodeKind::NameRef && current_class_) {
+        const Node* qual = callee.children[callee.children.size() - 2].get();
+        Class* qcls = nullptr;
+        if (qual && qual->kind == NodeKind::NameRef && !qual->text.empty()) {
+            // Breadth-first over the enclosing class and its
+            // transitive bases; first name match wins.
+            std::vector<Class*> work{current_class_};
+            std::vector<Class*> seen;
+            for (std::size_t i = 0; i < work.size() && !qcls; ++i) {
+                Class* c = work[i];
+                if (!c) continue;
+                bool dup = false;
+                for (Class* s : seen) {
+                    if (s == c) { dup = true; break; }
+                }
+                if (dup) continue;
+                seen.push_back(c);
+                if (c->name == qual->text) { qcls = c; break; }
+                for (Class* b : c->bases) {
+                    if (b) work.push_back(b);
+                }
+            }
+        }
+        if (qcls) {
+            int argc = -1;
+            if (n.children.size() >= 2 && n.children[1]
+                && n.children[1]->kind == NodeKind::ArgList) {
+                argc = static_cast<int>(n.children[1]->children.size());
+            }
+            bool ambig = false;
+            Function* m = callable_select::find_method(
+                qcls, name_node->text, ambig,
+                /*receiver_is_const=*/current_fn_
+                    && current_fn_->is_const_method,
+                argc, /*receiver_is_rvalue=*/false);
+            if (m && !ambig) target = m;
+        }
+    }
     // Fallback for synth call sites that don't pre-populate
     // `resolved_decl` (e.g. `lower_coroutines` emitting
     // `__cpplet_set_current_frame(__frame)`): walk the scope

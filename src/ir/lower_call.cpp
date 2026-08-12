@@ -1780,7 +1780,22 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 // same VirtualCall shape the explicit-receiver path
                 // emits, with the slot taken from the enclosing
                 // class's vtable.
-                const IrKind call_kind = target->is_virtual
+                //
+                // #639 — UNLESS the callee is written as a qualified
+                // id: `B::f()` inside `D::f` is the canonical
+                // extend-the-base idiom, and [expr.call]/expr.ref
+                // says an explicitly qualified member name suppresses
+                // dynamic dispatch. Routing it through the vtable
+                // lands back in `D::f` → infinite recursion (the
+                // interpreter hangs / OOMs). `this` still stays the
+                // most-derived pointer, per the #593 rule above, so
+                // virtual calls made *inside* `B::f` keep dispatching
+                // dynamically and the callee's own base-subobject
+                // field reads are remapped at runtime.
+                const bool qualified_callee =
+                    callee.kind == NodeKind::QualifiedName;
+                const IrKind call_kind =
+                    (target->is_virtual && !qualified_callee)
                     ? IrKind::VirtualCall
                     : IrKind::Call;
                 auto out = make_node(call_kind, n);
