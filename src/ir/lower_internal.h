@@ -1294,6 +1294,12 @@ private:
 
     IrNodePtr lower_new_expr(const Node& n);
 
+    // `typeid(Type-or-Expr)` → IrKind::TypeId (#626). Static types
+    // spell their identity at lowering; a polymorphic-class glvalue
+    // operand becomes the runtime form reading the pointee's dynamic
+    // class. See the IrKind::TypeId comment for the contract.
+    IrNodePtr lower_typeid_expr(const Node& n);
+
     // Value-init constant for a scalar / pointer type (`T()` / `T{}`),
     // or null when `t` has no zero constant of its own. Shared by the
     // placement and non-placement `new` value-init paths.

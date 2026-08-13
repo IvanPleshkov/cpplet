@@ -265,7 +265,8 @@ struct Ctrl {
         // descend
         EvalRV, EvalPlace, ExecStmt,
         // expression continuations
-        KConvert, KLToR, KBinRhs, KBinComb, KAndRhs, KOrRhs, KUnaryVal,
+        KConvert, KDynCast, KTypeId, KLToR, KBinRhs, KBinComb, KAndRhs,
+        KOrRhs, KUnaryVal,
         KIncDec, KAddrOf, KDeref, KAssignDest, KAssignStore, KTernary,
         KTernaryPlace, KCallArg,
         KFieldBase, KMemPtrIdx, KMemPtrBase,
@@ -326,6 +327,15 @@ struct Shared {
     std::unordered_map<std::size_t, std::vector<std::size_t>> heap_free;
     std::vector<std::unique_ptr<std::vector<Value>>> string_pool;
     std::unordered_map<const IrNode*, Value*> string_pool_index;
+    // #626 — interned per-type `std::type_info` cells, keyed by the
+    // type's identity spelling (IrNode::text for the static form, the
+    // dynamic class's name for the runtime form). Pointer identity of
+    // the cell IS type identity — that's what type_info::operator==
+    // compares. Name char blocks live in `string_pool` alongside the
+    // literal blocks.
+    std::unordered_map<std::string, Value*> typeinfo_cells;
+    std::vector<std::unique_ptr<Value>> typeinfo_pool;
+    std::int64_t typeinfo_next_id = 1;
     // Issue #452 — element count of every contiguous block the
     // interpreter hands the guest a pointer into (heap allocations and
     // string-literal cells), keyed by the block's BASE cell. Read only
@@ -1395,6 +1405,68 @@ private:
         return false;
     }
 
+    // #626 — build/find the interned `std::type_info` cell for a type
+    // identity. `ti_cls` is the lowered std::type_info class from the
+    // TypeId node (null when <typeinfo> wasn't included — the cell is
+    // then typeless, which still supports pointer-identity compares).
+    // Field layout follows the guest class's own field list by NAME so
+    // std/typeinfo can reorder fields freely.
+    Value* typeinfo_cell(std::string_view name, const IrNode& dn) {
+        std::string key(name);
+        auto it = shared_->typeinfo_cells.find(key);
+        if (it != shared_->typeinfo_cells.end()) return it->second;
+        Class* ti_cls = dn.class_ref;
+        auto cell = std::make_unique<Value>();
+        if (ti_cls) {
+            cell->type = (dn.type && dn.type->pointee)
+                             ? dn.type->pointee : nullptr;
+            // Name char block (Int8 cells + NUL), interned alongside
+            // string literals.
+            TypePtr n_field_t = nullptr;
+            for (std::size_t i = 0; i < ti_cls->fields.size(); ++i) {
+                if (ti_cls->fields[i].name == "__n") {
+                    n_field_t = ti_cls->fields[i].type;
+                    break;
+                }
+            }
+            TypePtr char_t = (n_field_t && n_field_t->kind == TypeKind::Pointer)
+                                 ? n_field_t->pointee : nullptr;
+            auto chars = std::make_unique<std::vector<Value>>();
+            chars->reserve(key.size() + 1);
+            for (char ch : key) {
+                Value c; c.type = char_t;
+                c.payload = static_cast<std::int64_t>(
+                    static_cast<std::uint8_t>(ch));
+                chars->push_back(std::move(c));
+            }
+            Value term; term.type = char_t; term.payload = std::int64_t{0};
+            chars->push_back(std::move(term));
+            Value* chars_base = chars->data();
+            shared_->block_extent[chars_base] = key.size() + 1;
+            shared_->string_pool.push_back(std::move(chars));
+            ValueList fields;
+            fields.reserve(ti_cls->fields.size());
+            for (const auto& f : ti_cls->fields) {
+                Value fv; fv.type = f.type;
+                if (f.name == "__n") {
+                    fv.payload = chars_base;
+                } else if (f.name == "__id") {
+                    fv.payload = shared_->typeinfo_next_id++;
+                } else {
+                    fv.payload = std::int64_t{0};
+                }
+                fields.push_back(std::move(fv));
+            }
+            cell->payload = std::move(fields);
+        } else {
+            cell->payload = ValueList{};
+        }
+        Value* raw = cell.get();
+        shared_->typeinfo_pool.push_back(std::move(cell));
+        shared_->typeinfo_cells.emplace(std::move(key), raw);
+        return raw;
+    }
+
     Value eval_string_const(const IrNode& n) {
         auto it = shared_->string_pool_index.find(&n);
         if (it != shared_->string_pool_index.end())
@@ -1821,6 +1893,61 @@ private:
                 case Ctrl::ExecStmt: exec_stmt(*c.node); break;
 
                 case Ctrl::KConvert: reg_ = convert(reg_, c.type, c.flag); break;
+                case Ctrl::KDynCast: {
+                    // #624 — reg_ holds the operand pointer. Check the
+                    // pointee's DYNAMIC class (the same identity
+                    // virtual dispatch reads) against the target:
+                    // success iff the target IS the dynamic class or a
+                    // public base of it ([expr.dynamic.cast]/5); a
+                    // null target (`dynamic_cast<void*>`) always
+                    // succeeds to the most-derived object. Null in →
+                    // null out. No address adjustment: a base-
+                    // subobject pointer already points at the whole
+                    // object in the tagged-value model.
+                    const IrNode& dn = *c.node;
+                    auto* pp = std::get_if<Value*>(&reg_.payload);
+                    Value* ptr = pp ? *pp : nullptr;
+                    bool ok = false;
+                    if (ptr) {
+                        Class* dyn = (ptr->type
+                                       && ptr->type->kind == TypeKind::Struct)
+                                         ? ptr->type->class_def : nullptr;
+                        Class* tgt = dn.class_ref;
+                        ok = dyn && (!tgt || tgt == dyn
+                                      || is_public_base_of(tgt, dyn));
+                    }
+                    if (dn.int_value == 1 && !ok) {
+                        // Reference form has no null to return —
+                        // std::bad_cast once #568's throw machinery
+                        // is std-complete; loud abort until then.
+                        boom("dynamic_cast to reference failed "
+                             "(std::bad_cast)");
+                    }
+                    Value out_v;
+                    out_v.type = dn.type;
+                    out_v.payload = ok ? ptr : static_cast<Value*>(nullptr);
+                    reg_ = out_v;
+                    break;
+                }
+                case Ctrl::KTypeId: {
+                    // #626 runtime form — reg_ holds a pointer to the
+                    // polymorphic glvalue; identity is its DYNAMIC
+                    // class's name. typeid on a null glvalue is
+                    // std::bad_typeid ([expr.typeid]/3) — loud abort
+                    // until #568's throw machinery is std-complete.
+                    const IrNode& dn = *c.node;
+                    auto* pp = std::get_if<Value*>(&reg_.payload);
+                    Value* ptr = pp ? *pp : nullptr;
+                    if (!ptr) boom("typeid of null glvalue (std::bad_typeid)");
+                    Class* dyn = (ptr->type
+                                   && ptr->type->kind == TypeKind::Struct)
+                                     ? ptr->type->class_def : nullptr;
+                    if (!dyn) boom("typeid: receiver isn't a class object");
+                    Value v; v.type = dn.type;
+                    v.payload = typeinfo_cell(dyn->name, dn);
+                    reg_ = v;
+                    break;
+                }
                 case Ctrl::KLToR: {
                     reg_ = read_through(c.node, reg_place_.slot);
                     // #645 — the value copied out of a slot carries the
@@ -2987,6 +3114,24 @@ private:
                 push(ev(n.children[0].get()));
                 return;
             }
+            case IrKind::DynCast: {
+                Ctrl k = mk(Ctrl::KDynCast); k.node = &n;
+                push(std::move(k));
+                push(ev(n.children[0].get()));
+                return;
+            }
+            case IrKind::TypeId: {
+                if (n.int_value != 1) {
+                    // Static form: identity spelled at lowering.
+                    Value v; v.type = n.type;
+                    v.payload = typeinfo_cell(n.text, n);
+                    reg_ = v; return;
+                }
+                Ctrl k = mk(Ctrl::KTypeId); k.node = &n;
+                push(std::move(k));
+                push(ev(n.children[0].get()));
+                return;
+            }
             case IrKind::BinaryOp: {
                 if (n.bin_op == BinOp::LogicalAnd || n.bin_op == BinOp::LogicalOr) {
                     Ctrl k = mk(n.bin_op == BinOp::LogicalAnd ? Ctrl::KAndRhs
@@ -3203,7 +3348,13 @@ private:
                 }
                 boom("lvalue unary op not supported in cps");
             case IrKind::Call:
-            case IrKind::VirtualCall: {
+            case IrKind::VirtualCall:
+            // TypeId always, and DynCast in its reference form, yield
+            // Reference-typed `Value*` payloads — same place shape as
+            // a `T&`-returning call (`typeid(x).name()`,
+            // `dynamic_cast<D&>(b).member`). #624/#626.
+            case IrKind::TypeId:
+            case IrKind::DynCast: {
                 // A call returning `T&` yields a `Value*` — usable as lvalue.
                 if (!n.type || n.type->kind != TypeKind::Reference)
                     boom("non-reference call used as lvalue");

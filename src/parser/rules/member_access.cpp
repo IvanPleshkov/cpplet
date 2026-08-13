@@ -161,6 +161,17 @@ public:
             const Node* prev = peek(p, i, -1);
             if (prev && is_expr_kind(prev->kind)) return {};
         }
+        // The paren to our left may still BELONG to an unfolded
+        // `typeid` — `typeid (D) . name()` must fold as
+        // `TypeidExpr(D)` first and member-access on top of THAT;
+        // grabbing `(D).name` strands the keyword (#626). Mirror of
+        // func-call's decltype guard. (`sizeof (x).f` is NOT gated:
+        // there the grammar really does bind `.f` inside the operand.)
+        if ((obj->kind == NodeKind::ParenExpr
+              || obj->kind == NodeKind::ParenGroup)
+            && i > 0 && is_kw(peek(p, i, -1), KeywordId::Typeid)) {
+            return {};
+        }
         // Guard against a chain like `a->b[0]->c.d` collapsing the
         // inner `c.d` before subscript-expr forms `(a->b)[0]`. If the
         // lhs is a bare NameRef and the slot just before it is `->`

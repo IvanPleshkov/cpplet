@@ -72,6 +72,8 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::New:            return "New";
         case IrKind::Delete:         return "Delete";
         case IrKind::Convert:        return "Convert";
+        case IrKind::DynCast:        return "DynCast";
+        case IrKind::TypeId:         return "TypeId";
         case IrKind::Materialize:    return "Materialize";
         case IrKind::LValueToRValue: return "LValueToRValue";
         case IrKind::BinaryOp:       return "BinaryOp";

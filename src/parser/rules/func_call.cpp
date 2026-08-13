@@ -135,6 +135,20 @@ public:
         if (i > 0) {
             const Node* prev = peek(p, i, -1);
             if (is_kw(prev, KeywordId::Decltype)) return {};
+            // A callee directly behind `.` / `->` is a MEMBER name —
+            // the call folds on top of the MemberAccess, never
+            // standalone. Usually member-access (higher priority,
+            // earlier position) claims the triple first, but when the
+            // receiver only becomes expr-shaped mid-pass
+            // (`typeid(int).hash_code()` — TypeidExpr folds at
+            // position 0, then the same left-to-right scan reaches
+            // `hash_code ( )` before member-access ever sees the new
+            // receiver), firing here strands the receiver and the
+            // dot. #626.
+            if (is_punct(prev, PunctuatorId::Dot)
+                || is_punct(prev, PunctuatorId::Arrow)) {
+                return {};
+            }
             // One slot further out: `decltype ( … ) name ( params )`.
             // The paren to our left still belongs to the unfolded
             // `decltype`, so this is a function declarator with a

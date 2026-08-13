@@ -292,6 +292,35 @@ enum class IrKind {
                      // the heap-pool side table populated by array
                      // `new`.
     Convert,         // children: [expr]; `type` = target type
+    DynCast,         // `dynamic_cast` with a RUNTIME check (#624).
+                     // children: [ptr-rvalue]; `class_ref` = the
+                     // TARGET class (null = `dynamic_cast<void*>`,
+                     // which always succeeds to the most-derived
+                     // object); `type` = result type. `int_value == 1`
+                     // marks the REFERENCE form: failure is
+                     // ill-formed-at-runtime (std::bad_cast) instead
+                     // of a null result. Runtime rule: null in → null
+                     // out; else read the pointee's DYNAMIC class
+                     // (Value::type->class_def — the same identity
+                     // virtual dispatch uses) and succeed iff the
+                     // target IS that class or a public base of it
+                     // ([expr.dynamic.cast]/5). No address adjustment:
+                     // in the tagged-value model a base-subobject
+                     // pointer already points at the whole object.
+    TypeId,          // `typeid(...)` (#626). Yields a reference to
+                     // the INTERNED per-type `std::type_info` cell —
+                     // pointer identity is what operator== compares.
+                     // Static form (no children): `text` holds the
+                     // type's identity spelling, computed at lowering.
+                     // Runtime form (`int_value == 1`, one child = a
+                     // pointer to a polymorphic glvalue): the identity
+                     // is the pointee's DYNAMIC class name, read the
+                     // same way virtual dispatch reads it. `class_ref`
+                     // = the lowered std::type_info Class (null when
+                     // <typeinfo> wasn't included — comparisons then
+                     // degrade to builtin pointer equality, which is
+                     // still identity-correct); `type` = Reference(
+                     // Struct type_info) when the class is known.
     Materialize,     // children: [rvalue]; payload: `var_ref` (a
                      // synthetic Variable in the enclosing function's
                      // locals). Evaluates the rvalue and stashes it

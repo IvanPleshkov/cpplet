@@ -229,6 +229,79 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 return placeholder(n, "cast: missing parts");
             }
             TypePtr target_type = lower_type(*n.children[0]);
+            // #624 — dynamic_cast with a RUNTIME check. Only when the
+            // operand's static class is polymorphic ([expr.dynamic.
+            // cast]/6 — the non-polymorphic forms are static and keep
+            // the type-restamp path below). The check itself runs
+            // against the pointee Value's dynamic class — the same
+            // identity virtual dispatch reads — so a cross-cast to a
+            // wrong sibling now yields null instead of a silently
+            // non-null pointer.
+            if (n.keyword_id == KeywordId::DynamicCast && target_type) {
+                const auto static_class_of = [](TypePtr t) -> Class* {
+                    if (!t) return nullptr;
+                    if ((t->kind == TypeKind::Pointer
+                          || t->kind == TypeKind::Reference)
+                        && t->pointee
+                        && t->pointee->kind == TypeKind::Struct) {
+                        return t->pointee->class_def;
+                    }
+                    if (t->kind == TypeKind::Struct) return t->class_def;
+                    return nullptr;
+                };
+                if (target_type->kind == TypeKind::Pointer) {
+                    // Pointer form: `dynamic_cast<D*>(p)` /
+                    // `dynamic_cast<void*>(p)` — failure is null.
+                    IrNodePtr ptr = to_rvalue(lower_expr(*n.children[1]));
+                    if (!ptr) {
+                        return placeholder(n, "cast: operand didn't lower");
+                    }
+                    Class* src = static_class_of(ptr->type);
+                    Class* tgt = target_type->pointee
+                                     && target_type->pointee->kind
+                                            == TypeKind::Struct
+                                 ? target_type->pointee->class_def
+                                 : nullptr;
+                    if (src && !src->vtable.empty()) {
+                        auto dc = make_node(IrKind::DynCast, n);
+                        dc->type = target_type;
+                        dc->class_ref = tgt;
+                        dc->children.push_back(std::move(ptr));
+                        return dc;
+                    }
+                    // Non-polymorphic source: static form — restamp.
+                    ptr->type = target_type;
+                    return ptr;
+                }
+                if (target_type->kind == TypeKind::Reference
+                    && target_type->pointee
+                    && target_type->pointee->kind == TypeKind::Struct) {
+                    // Reference form: `dynamic_cast<D&>(b)` — failure
+                    // must throw std::bad_cast; until #568's throw
+                    // machinery is std-complete the interp aborts
+                    // loudly on the failure path instead (never a
+                    // silent wrong object).
+                    IrNodePtr operand_lv = lower_expr(*n.children[1]);
+                    if (!operand_lv) {
+                        return placeholder(n, "cast: operand didn't lower");
+                    }
+                    Class* src = static_class_of(operand_lv->type);
+                    if (src && !src->vtable.empty()) {
+                        IrNodePtr ref = bind_ref(std::move(operand_lv),
+                                                  target_type, n);
+                        auto dc = make_node(IrKind::DynCast, n);
+                        dc->type = target_type;
+                        dc->class_ref = target_type->pointee->class_def;
+                        dc->int_value = 1;   // reference form
+                        dc->children.push_back(std::move(ref));
+                        return dc;
+                    }
+                    // Non-polymorphic: fall through to the generic
+                    // reference-cast path below.
+                    // (operand_lv is discarded; the generic path
+                    // re-lowers the operand.)
+                }
+            }
             // Reference target (`static_cast<T&&>(lvalue)` /
             // `static_cast<const T&>(lvalue)`): the result is a
             // bound reference, not a value read. Route the
@@ -442,6 +515,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             return lower_member_access(n);
         case NodeKind::SubscriptExpr:
             return lower_subscript_expr(n);
+        case NodeKind::TypeidExpr:
+            return lower_typeid_expr(n);
         case NodeKind::NewExpr:
             return lower_new_expr(n);
         case NodeKind::DeleteExpr:
@@ -2246,6 +2321,156 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
     // fall back to a placeholder so the failure is loud and
     // obviously not-an-enum.
     return placeholder(n, "qualified-name expression: unsupported decl kind");
+}
+
+namespace {
+
+// Identity spelling for a runtime type (#626). This key must agree
+// between the STATIC leg (spelled from a lowered TypePtr here) and
+// the RUNTIME leg (the dynamic class's `Class::name` read by the
+// interpreter) — which is why a Struct spells exactly `class_def->
+// name` and nothing else. References and top-level cv never reach
+// this function: [expr.typeid]/5 strips them (the caller peels
+// Reference; the Type model carries no cv). Known caveat: same-named
+// nested classes collide here exactly as they do in canonical names
+// (#657) — one bug family, one future fix.
+void spell_runtime_type(TypePtr t, std::string& out) {
+    if (!t) { out += "<null>"; return; }
+    switch (t->kind) {
+        case TypeKind::Void:  out += "void"; return;
+        case TypeKind::Bool:  out += "bool"; return;
+        case TypeKind::Int: {
+            const int bits = t->int_.bits;
+            const bool sgn = t->int_.sgn;
+            if (sgn) {
+                switch (bits) {
+                    case 8:  out += "char";  return;
+                    case 16: out += "short"; return;
+                    case 32: out += "int";   return;
+                    case 64: out += "long";  return;
+                }
+            } else {
+                switch (bits) {
+                    case 8:  out += "unsigned char";  return;
+                    case 16: out += "unsigned short"; return;
+                    case 32: out += "unsigned int";   return;
+                    case 64: out += "unsigned long";  return;
+                }
+            }
+            out += (sgn ? "int" : "uint");
+            out += std::to_string(bits);
+            return;
+        }
+        case TypeKind::Float:
+            out += (t->float_.bits == 32 ? "float" : "double");
+            return;
+        case TypeKind::Pointer:
+            spell_runtime_type(t->pointee, out);
+            out += '*';
+            return;
+        case TypeKind::Reference:
+            // Shouldn't arrive (caller peels), but spell through
+            // rather than inventing a distinct identity.
+            spell_runtime_type(t->pointee, out);
+            return;
+        case TypeKind::Array:
+            spell_runtime_type(t->array.elem, out);
+            out += '[';
+            out += std::to_string(t->array.size);
+            out += ']';
+            return;
+        case TypeKind::Struct:
+            if (t->class_def) {
+                out.append(t->class_def->name.data(),
+                           t->class_def->name.size());
+            } else {
+                out += "<struct>";
+            }
+            return;
+        case TypeKind::Function: {
+            spell_runtime_type(t->return_type, out);
+            out += '(';
+            for (std::size_t i = 0; i < t->param_types.size(); ++i) {
+                if (i) out += ", ";
+                spell_runtime_type(t->param_types[i], out);
+            }
+            out += ')';
+            return;
+        }
+    }
+    out += "<type>";
+}
+
+}  // namespace
+
+IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
+    if (n.children.empty() || !n.children[0]) {
+        return placeholder(n, "typeid: missing operand");
+    }
+    const Node& op = *n.children[0];
+    // The lowered std::type_info class, when <typeinfo> was included.
+    // Null degrades gracefully: cells are typeless, and == falls back
+    // to builtin pointer equality — still identity-correct; only
+    // name()/hash_code() need the real class.
+    Class* ti_cls = nullptr;
+    for (const auto& c : module_->classes) {
+        if (c && c->name == "type_info") { ti_cls = c.get(); break; }
+    }
+    TypePtr result_t = ti_cls
+        ? module_->types.reference_to(module_->types.struct_of(ti_cls))
+        : nullptr;
+    const auto finish_static = [&](TypePtr t) -> IrNodePtr {
+        // [expr.typeid]/5 — references and top-level cv are stripped.
+        while (t && t->kind == TypeKind::Reference) t = t->pointee;
+        std::string spelled;
+        spell_runtime_type(t, spelled);
+        auto out = make_node(IrKind::TypeId, n);
+        out->type = result_t;
+        out->class_ref = ti_cls;
+        out->text = st_.intern(spelled);
+        return out;
+    };
+    // Type-shaped operand → static form.
+    const bool op_is_type =
+        op.kind == NodeKind::BuiltinType
+        || op.kind == NodeKind::PointerType
+        || op.kind == NodeKind::ReferenceType
+        || op.kind == NodeKind::ArrayType
+        || op.kind == NodeKind::QualifiedType
+        || op.kind == NodeKind::FunctionType
+        || ((op.kind == NodeKind::NameRef
+              || op.kind == NodeKind::QualifiedName
+              || op.kind == NodeKind::TemplateId)
+             && op.resolved_decl
+             && (op.resolved_decl->kind == DeclKind::Type
+                  || op.resolved_decl->kind == DeclKind::TypeAlias));
+    if (op_is_type) {
+        TypePtr t = lower_type(op);
+        if (!t) return placeholder(n, "typeid: type didn't lower");
+        return finish_static(t);
+    }
+    // Expression operand.
+    IrNodePtr e = lower_expr(op);
+    if (!e) return placeholder(n, "typeid: operand didn't lower");
+    TypePtr et = e->type;
+    while (et && et->kind == TypeKind::Reference) et = et->pointee;
+    if (et && et->kind == TypeKind::Struct && et->class_def
+        && !et->class_def->vtable.empty()) {
+        // Polymorphic glvalue — the ONE evaluated form ([expr.
+        // typeid]/3): read the pointee's dynamic class at run time.
+        IrNodePtr addr = bind_ref(std::move(e),
+                                   module_->types.reference_to(et), n);
+        auto out = make_node(IrKind::TypeId, n);
+        out->type = result_t;
+        out->class_ref = ti_cls;
+        out->int_value = 1;   // runtime form
+        out->children.push_back(std::move(addr));
+        return out;
+    }
+    // Non-polymorphic expression: unevaluated, identity is the
+    // STATIC type ([expr.typeid]/4). The lowered operand is
+    // discarded — its side effects must not run.
+    return finish_static(et);
 }
 
 }  // namespace detail

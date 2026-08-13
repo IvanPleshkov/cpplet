@@ -1,0 +1,49 @@
+// #626 — typeid + minimal std::type_info identity. `typeid(...)`
+// yields a reference to an INTERNED per-type cell (pointer identity
+// == type identity); a polymorphic glvalue operand reads the
+// pointee's DYNAMIC class — the same identity virtual dispatch and
+// dynamic_cast (#624) use. name() returns the identity spelling
+// (cpplet's readable names, not the Itanium mangling — tests 6/7/11
+// are cpplet-specific by design). Exit code N = failing case.
+#include <typeinfo>
+struct B { virtual ~B() {} };
+struct D : B {};
+struct Plain { int x; };
+bool same(const char* a, const char* b) {
+    while (*a && *b) { if (*a != *b) return false; ++a; ++b; }
+    return *a == *b;
+}
+int main() {
+    // 0: the issue repro — dynamic type through a polymorphic glvalue.
+    B* p = new D;
+    bool poly = (typeid(*p) == typeid(D));
+    bool stat = (typeid(int) == typeid(int));
+    bool diff = (typeid(int) != typeid(long));
+    delete p;
+    if (!(poly && stat && diff)) return 20;
+    // 1: polymorphic glvalue via reference.
+    D d;
+    B& br = d;
+    if (typeid(br) != typeid(D)) return 1;
+    // 2: static type of a non-polymorphic class expression.
+    Plain pl;
+    if (typeid(pl) != typeid(Plain)) return 2;
+    // 3: distinct classes stay distinct.
+    if (typeid(B) == typeid(D)) return 3;
+    // 4: hash_code identity + inequality.
+    if (typeid(int).hash_code() != typeid(int).hash_code()) return 4;
+    if (typeid(int).hash_code() == typeid(bool).hash_code()) return 5;
+    // 5: name() is a readable identity spelling.
+    if (!same(typeid(D).name(), "D")) return 6;
+    if (!same(typeid(int).name(), "int")) return 7;
+    // 6: pointer types are their own identities.
+    if (typeid(int*) == typeid(int)) return 8;
+    if (typeid(int*) != typeid(int*)) return 9;
+    // 7: references strip to the referenced type ([expr.typeid]/5).
+    if (typeid(int&) != typeid(int)) return 10;
+    // 8: dynamic identity dominates the static B* view.
+    B* hp = new D;
+    if (!same(typeid(*hp).name(), "D")) return 11;
+    delete hp;
+    return 0;
+}

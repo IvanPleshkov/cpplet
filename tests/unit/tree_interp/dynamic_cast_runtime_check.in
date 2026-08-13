@@ -1,0 +1,45 @@
+// #624 — dynamic_cast with a real RUNTIME check. Previously lowered
+// as a static cast (zero hits in src/), so a cross-cast to the wrong
+// sibling yielded a silently non-null pointer. The check runs against
+// the pointee Value's DYNAMIC class — the same identity virtual
+// dispatch reads — via is_public_base_of. Cross-checked against
+// g++ -std=c++20. Exit code N = failing case.
+struct B { int x; virtual ~B() {} };
+struct C { int y; virtual void g() {} virtual ~C() {} };
+struct D1 : B { int d1; };
+struct D2 : B { int d2; };
+struct M : B, C { int m; };
+int main() {
+    // 1: cross-cast to the wrong sibling → null (the issue repro).
+    B* p1 = new D1;
+    if (dynamic_cast<D2*>(p1) != nullptr) return 1;
+    // 2: correct downcast → non-null, fields reachable.
+    D1* d = dynamic_cast<D1*>(p1);
+    if (d == nullptr) return 2;
+    d->d1 = 7;
+    if (d->d1 != 7) return 3;
+    // 3: upcast always succeeds.
+    if (dynamic_cast<B*>(d) == nullptr) return 4;
+    // 4: null in → null out.
+    B* pn = nullptr;
+    if (dynamic_cast<D1*>(pn) != nullptr) return 5;
+    // 5: dynamic_cast<void*> → most-derived object, non-null.
+    if (dynamic_cast<void*>(p1) == nullptr) return 6;
+    // 6: multiple-inheritance cross-cast B* → C* through M.
+    B* pm = new M;
+    C* c = dynamic_cast<C*>(pm);
+    if (c == nullptr) return 7;
+    // 7: the same cross-cast on a non-M object fails.
+    if (dynamic_cast<C*>(p1) != nullptr) return 8;
+    // 8: reference form, success path writes through.
+    M m;
+    B& br = m;
+    C& cr = dynamic_cast<C&>(br);
+    cr.y = 5;
+    if (m.y != 5) return 9;
+    // 9: exact-type cast to self.
+    if (dynamic_cast<M*>(pm) == nullptr) return 10;
+    delete p1;
+    delete pm;
+    return 0;
+}

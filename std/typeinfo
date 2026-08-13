@@ -9,29 +9,36 @@ namespace std {
 
 // https://en.cppreference.com/w/cpp/types/type_info
 //
-// Bodies stay `throw 0` because the user-side dispatch for
-// `operator==` / `before` / `hash_code` on a *derived* type_info
-// is unreachable in cpplet: any user-defined operator== on a base
-// class is bypassed by the picker when invoked on a derived
-// instance — see CB-167. Since real type_info objects are always
-// derived (one subclass per type, materialised by `typeid()`),
-// these never actually dispatch. `name()` would be safe to
-// return "" but kept stubbed for consistency.
+// #626 — real minimal implementation. `typeid(...)` evaluates to a
+// reference to an INTERNED per-type cell built by the interpreter
+// (cps_interp's `typeinfo_cell`): one cell per type identity, so
+// address identity of the cell IS type identity — `operator==`
+// compares `this` against `&rhs` and needs no per-type state. The
+// interpreter fills the two data members by NAME (`__n`, `__id`), so
+// they can be reordered here but must not be renamed. `__n` points at
+// an interned NUL-terminated identity spelling (the dynamic class
+// name for polymorphic glvalues); `__id` is a process-unique ordinal
+// (stable within a run, not across runs — same contract as
+// hash_code).
 //
-// `std::type_index` works around this by comparing the stored
-// `type_info*` pointer directly rather than going through these
-// methods.
+// The earlier throw-0 stub cited CB-167 (derived-instance dispatch
+// bypassing base operator==) as the reason bodies couldn't work;
+// that no longer applies because cpplet's cells are exactly
+// `type_info`-typed, never derived.
 class type_info {
 public:
+    const char* __n;
+    size_t __id;
+
     virtual ~type_info() = default;
     // https://en.cppreference.com/w/cpp/types/type_info/operator_cmp
-    bool operator==(const type_info& rhs) const noexcept { throw 0; }
+    bool operator==(const type_info& rhs) const noexcept { return this == &rhs; }
     // https://en.cppreference.com/w/cpp/types/type_info/before
-    bool before(const type_info& rhs) const noexcept { throw 0; }
+    bool before(const type_info& rhs) const noexcept { return __id < rhs.__id; }
     // https://en.cppreference.com/w/cpp/types/type_info/hash_code
-    size_t hash_code() const noexcept { throw 0; }
+    size_t hash_code() const noexcept { return __id; }
     // https://en.cppreference.com/w/cpp/types/type_info/name
-    const char* name() const noexcept { throw 0; }
+    const char* name() const noexcept { return __n; }
 
     type_info(const type_info&) = delete;
     type_info& operator=(const type_info&) = delete;
