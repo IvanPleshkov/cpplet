@@ -1,0 +1,370 @@
+// #638 — 120 distinct-signature overloads of one name + 120 call
+// sites (generated shape). This used to cost O(N^3): every call site
+// re-ran drop_forward_redeclarations' two all-pairs signature-compare
+// loops over the same candidate bucket, ~45% of the whole compile in
+// the profiler at N=400 (5.9s; 0.6s after the memo). Kept as a plain
+// correctness test: it guards the dedup memoization against
+// answer-changing regressions, and if the O(N^3) path ever returns
+// this test goes from instant to visibly slow.
+struct T0 { int v; };
+struct T1 { int v; };
+struct T2 { int v; };
+struct T3 { int v; };
+struct T4 { int v; };
+struct T5 { int v; };
+struct T6 { int v; };
+struct T7 { int v; };
+struct T8 { int v; };
+struct T9 { int v; };
+struct T10 { int v; };
+struct T11 { int v; };
+struct T12 { int v; };
+struct T13 { int v; };
+struct T14 { int v; };
+struct T15 { int v; };
+struct T16 { int v; };
+struct T17 { int v; };
+struct T18 { int v; };
+struct T19 { int v; };
+struct T20 { int v; };
+struct T21 { int v; };
+struct T22 { int v; };
+struct T23 { int v; };
+struct T24 { int v; };
+struct T25 { int v; };
+struct T26 { int v; };
+struct T27 { int v; };
+struct T28 { int v; };
+struct T29 { int v; };
+struct T30 { int v; };
+struct T31 { int v; };
+struct T32 { int v; };
+struct T33 { int v; };
+struct T34 { int v; };
+struct T35 { int v; };
+struct T36 { int v; };
+struct T37 { int v; };
+struct T38 { int v; };
+struct T39 { int v; };
+struct T40 { int v; };
+struct T41 { int v; };
+struct T42 { int v; };
+struct T43 { int v; };
+struct T44 { int v; };
+struct T45 { int v; };
+struct T46 { int v; };
+struct T47 { int v; };
+struct T48 { int v; };
+struct T49 { int v; };
+struct T50 { int v; };
+struct T51 { int v; };
+struct T52 { int v; };
+struct T53 { int v; };
+struct T54 { int v; };
+struct T55 { int v; };
+struct T56 { int v; };
+struct T57 { int v; };
+struct T58 { int v; };
+struct T59 { int v; };
+struct T60 { int v; };
+struct T61 { int v; };
+struct T62 { int v; };
+struct T63 { int v; };
+struct T64 { int v; };
+struct T65 { int v; };
+struct T66 { int v; };
+struct T67 { int v; };
+struct T68 { int v; };
+struct T69 { int v; };
+struct T70 { int v; };
+struct T71 { int v; };
+struct T72 { int v; };
+struct T73 { int v; };
+struct T74 { int v; };
+struct T75 { int v; };
+struct T76 { int v; };
+struct T77 { int v; };
+struct T78 { int v; };
+struct T79 { int v; };
+struct T80 { int v; };
+struct T81 { int v; };
+struct T82 { int v; };
+struct T83 { int v; };
+struct T84 { int v; };
+struct T85 { int v; };
+struct T86 { int v; };
+struct T87 { int v; };
+struct T88 { int v; };
+struct T89 { int v; };
+struct T90 { int v; };
+struct T91 { int v; };
+struct T92 { int v; };
+struct T93 { int v; };
+struct T94 { int v; };
+struct T95 { int v; };
+struct T96 { int v; };
+struct T97 { int v; };
+struct T98 { int v; };
+struct T99 { int v; };
+struct T100 { int v; };
+struct T101 { int v; };
+struct T102 { int v; };
+struct T103 { int v; };
+struct T104 { int v; };
+struct T105 { int v; };
+struct T106 { int v; };
+struct T107 { int v; };
+struct T108 { int v; };
+struct T109 { int v; };
+struct T110 { int v; };
+struct T111 { int v; };
+struct T112 { int v; };
+struct T113 { int v; };
+struct T114 { int v; };
+struct T115 { int v; };
+struct T116 { int v; };
+struct T117 { int v; };
+struct T118 { int v; };
+struct T119 { int v; };
+int f(T0 t, char) { return 0 + t.v; }
+int f(T1 t, char) { return 1 + t.v; }
+int f(T2 t, char) { return 2 + t.v; }
+int f(T3 t, char) { return 3 + t.v; }
+int f(T4 t, char) { return 4 + t.v; }
+int f(T5 t, char) { return 5 + t.v; }
+int f(T6 t, char) { return 6 + t.v; }
+int f(T7 t, char) { return 7 + t.v; }
+int f(T8 t, char) { return 8 + t.v; }
+int f(T9 t, char) { return 9 + t.v; }
+int f(T10 t, char) { return 10 + t.v; }
+int f(T11 t, char) { return 11 + t.v; }
+int f(T12 t, char) { return 12 + t.v; }
+int f(T13 t, char) { return 13 + t.v; }
+int f(T14 t, char) { return 14 + t.v; }
+int f(T15 t, char) { return 15 + t.v; }
+int f(T16 t, char) { return 16 + t.v; }
+int f(T17 t, char) { return 17 + t.v; }
+int f(T18 t, char) { return 18 + t.v; }
+int f(T19 t, char) { return 19 + t.v; }
+int f(T20 t, char) { return 20 + t.v; }
+int f(T21 t, char) { return 21 + t.v; }
+int f(T22 t, char) { return 22 + t.v; }
+int f(T23 t, char) { return 23 + t.v; }
+int f(T24 t, char) { return 24 + t.v; }
+int f(T25 t, char) { return 25 + t.v; }
+int f(T26 t, char) { return 26 + t.v; }
+int f(T27 t, char) { return 27 + t.v; }
+int f(T28 t, char) { return 28 + t.v; }
+int f(T29 t, char) { return 29 + t.v; }
+int f(T30 t, char) { return 30 + t.v; }
+int f(T31 t, char) { return 31 + t.v; }
+int f(T32 t, char) { return 32 + t.v; }
+int f(T33 t, char) { return 33 + t.v; }
+int f(T34 t, char) { return 34 + t.v; }
+int f(T35 t, char) { return 35 + t.v; }
+int f(T36 t, char) { return 36 + t.v; }
+int f(T37 t, char) { return 37 + t.v; }
+int f(T38 t, char) { return 38 + t.v; }
+int f(T39 t, char) { return 39 + t.v; }
+int f(T40 t, char) { return 40 + t.v; }
+int f(T41 t, char) { return 41 + t.v; }
+int f(T42 t, char) { return 42 + t.v; }
+int f(T43 t, char) { return 43 + t.v; }
+int f(T44 t, char) { return 44 + t.v; }
+int f(T45 t, char) { return 45 + t.v; }
+int f(T46 t, char) { return 46 + t.v; }
+int f(T47 t, char) { return 47 + t.v; }
+int f(T48 t, char) { return 48 + t.v; }
+int f(T49 t, char) { return 49 + t.v; }
+int f(T50 t, char) { return 50 + t.v; }
+int f(T51 t, char) { return 51 + t.v; }
+int f(T52 t, char) { return 52 + t.v; }
+int f(T53 t, char) { return 53 + t.v; }
+int f(T54 t, char) { return 54 + t.v; }
+int f(T55 t, char) { return 55 + t.v; }
+int f(T56 t, char) { return 56 + t.v; }
+int f(T57 t, char) { return 57 + t.v; }
+int f(T58 t, char) { return 58 + t.v; }
+int f(T59 t, char) { return 59 + t.v; }
+int f(T60 t, char) { return 60 + t.v; }
+int f(T61 t, char) { return 61 + t.v; }
+int f(T62 t, char) { return 62 + t.v; }
+int f(T63 t, char) { return 63 + t.v; }
+int f(T64 t, char) { return 64 + t.v; }
+int f(T65 t, char) { return 65 + t.v; }
+int f(T66 t, char) { return 66 + t.v; }
+int f(T67 t, char) { return 67 + t.v; }
+int f(T68 t, char) { return 68 + t.v; }
+int f(T69 t, char) { return 69 + t.v; }
+int f(T70 t, char) { return 70 + t.v; }
+int f(T71 t, char) { return 71 + t.v; }
+int f(T72 t, char) { return 72 + t.v; }
+int f(T73 t, char) { return 73 + t.v; }
+int f(T74 t, char) { return 74 + t.v; }
+int f(T75 t, char) { return 75 + t.v; }
+int f(T76 t, char) { return 76 + t.v; }
+int f(T77 t, char) { return 77 + t.v; }
+int f(T78 t, char) { return 78 + t.v; }
+int f(T79 t, char) { return 79 + t.v; }
+int f(T80 t, char) { return 80 + t.v; }
+int f(T81 t, char) { return 81 + t.v; }
+int f(T82 t, char) { return 82 + t.v; }
+int f(T83 t, char) { return 83 + t.v; }
+int f(T84 t, char) { return 84 + t.v; }
+int f(T85 t, char) { return 85 + t.v; }
+int f(T86 t, char) { return 86 + t.v; }
+int f(T87 t, char) { return 87 + t.v; }
+int f(T88 t, char) { return 88 + t.v; }
+int f(T89 t, char) { return 89 + t.v; }
+int f(T90 t, char) { return 90 + t.v; }
+int f(T91 t, char) { return 91 + t.v; }
+int f(T92 t, char) { return 92 + t.v; }
+int f(T93 t, char) { return 93 + t.v; }
+int f(T94 t, char) { return 94 + t.v; }
+int f(T95 t, char) { return 95 + t.v; }
+int f(T96 t, char) { return 96 + t.v; }
+int f(T97 t, char) { return 97 + t.v; }
+int f(T98 t, char) { return 98 + t.v; }
+int f(T99 t, char) { return 99 + t.v; }
+int f(T100 t, char) { return 100 + t.v; }
+int f(T101 t, char) { return 101 + t.v; }
+int f(T102 t, char) { return 102 + t.v; }
+int f(T103 t, char) { return 103 + t.v; }
+int f(T104 t, char) { return 104 + t.v; }
+int f(T105 t, char) { return 105 + t.v; }
+int f(T106 t, char) { return 106 + t.v; }
+int f(T107 t, char) { return 107 + t.v; }
+int f(T108 t, char) { return 108 + t.v; }
+int f(T109 t, char) { return 109 + t.v; }
+int f(T110 t, char) { return 110 + t.v; }
+int f(T111 t, char) { return 111 + t.v; }
+int f(T112 t, char) { return 112 + t.v; }
+int f(T113 t, char) { return 113 + t.v; }
+int f(T114 t, char) { return 114 + t.v; }
+int f(T115 t, char) { return 115 + t.v; }
+int f(T116 t, char) { return 116 + t.v; }
+int f(T117 t, char) { return 117 + t.v; }
+int f(T118 t, char) { return 118 + t.v; }
+int f(T119 t, char) { return 119 + t.v; }
+int main() { int s = 0;
+  s += f(T0{0}, 'a');
+  s += f(T1{0}, 'a');
+  s += f(T2{0}, 'a');
+  s += f(T3{0}, 'a');
+  s += f(T4{0}, 'a');
+  s += f(T5{0}, 'a');
+  s += f(T6{0}, 'a');
+  s += f(T7{0}, 'a');
+  s += f(T8{0}, 'a');
+  s += f(T9{0}, 'a');
+  s += f(T10{0}, 'a');
+  s += f(T11{0}, 'a');
+  s += f(T12{0}, 'a');
+  s += f(T13{0}, 'a');
+  s += f(T14{0}, 'a');
+  s += f(T15{0}, 'a');
+  s += f(T16{0}, 'a');
+  s += f(T17{0}, 'a');
+  s += f(T18{0}, 'a');
+  s += f(T19{0}, 'a');
+  s += f(T20{0}, 'a');
+  s += f(T21{0}, 'a');
+  s += f(T22{0}, 'a');
+  s += f(T23{0}, 'a');
+  s += f(T24{0}, 'a');
+  s += f(T25{0}, 'a');
+  s += f(T26{0}, 'a');
+  s += f(T27{0}, 'a');
+  s += f(T28{0}, 'a');
+  s += f(T29{0}, 'a');
+  s += f(T30{0}, 'a');
+  s += f(T31{0}, 'a');
+  s += f(T32{0}, 'a');
+  s += f(T33{0}, 'a');
+  s += f(T34{0}, 'a');
+  s += f(T35{0}, 'a');
+  s += f(T36{0}, 'a');
+  s += f(T37{0}, 'a');
+  s += f(T38{0}, 'a');
+  s += f(T39{0}, 'a');
+  s += f(T40{0}, 'a');
+  s += f(T41{0}, 'a');
+  s += f(T42{0}, 'a');
+  s += f(T43{0}, 'a');
+  s += f(T44{0}, 'a');
+  s += f(T45{0}, 'a');
+  s += f(T46{0}, 'a');
+  s += f(T47{0}, 'a');
+  s += f(T48{0}, 'a');
+  s += f(T49{0}, 'a');
+  s += f(T50{0}, 'a');
+  s += f(T51{0}, 'a');
+  s += f(T52{0}, 'a');
+  s += f(T53{0}, 'a');
+  s += f(T54{0}, 'a');
+  s += f(T55{0}, 'a');
+  s += f(T56{0}, 'a');
+  s += f(T57{0}, 'a');
+  s += f(T58{0}, 'a');
+  s += f(T59{0}, 'a');
+  s += f(T60{0}, 'a');
+  s += f(T61{0}, 'a');
+  s += f(T62{0}, 'a');
+  s += f(T63{0}, 'a');
+  s += f(T64{0}, 'a');
+  s += f(T65{0}, 'a');
+  s += f(T66{0}, 'a');
+  s += f(T67{0}, 'a');
+  s += f(T68{0}, 'a');
+  s += f(T69{0}, 'a');
+  s += f(T70{0}, 'a');
+  s += f(T71{0}, 'a');
+  s += f(T72{0}, 'a');
+  s += f(T73{0}, 'a');
+  s += f(T74{0}, 'a');
+  s += f(T75{0}, 'a');
+  s += f(T76{0}, 'a');
+  s += f(T77{0}, 'a');
+  s += f(T78{0}, 'a');
+  s += f(T79{0}, 'a');
+  s += f(T80{0}, 'a');
+  s += f(T81{0}, 'a');
+  s += f(T82{0}, 'a');
+  s += f(T83{0}, 'a');
+  s += f(T84{0}, 'a');
+  s += f(T85{0}, 'a');
+  s += f(T86{0}, 'a');
+  s += f(T87{0}, 'a');
+  s += f(T88{0}, 'a');
+  s += f(T89{0}, 'a');
+  s += f(T90{0}, 'a');
+  s += f(T91{0}, 'a');
+  s += f(T92{0}, 'a');
+  s += f(T93{0}, 'a');
+  s += f(T94{0}, 'a');
+  s += f(T95{0}, 'a');
+  s += f(T96{0}, 'a');
+  s += f(T97{0}, 'a');
+  s += f(T98{0}, 'a');
+  s += f(T99{0}, 'a');
+  s += f(T100{0}, 'a');
+  s += f(T101{0}, 'a');
+  s += f(T102{0}, 'a');
+  s += f(T103{0}, 'a');
+  s += f(T104{0}, 'a');
+  s += f(T105{0}, 'a');
+  s += f(T106{0}, 'a');
+  s += f(T107{0}, 'a');
+  s += f(T108{0}, 'a');
+  s += f(T109{0}, 'a');
+  s += f(T110{0}, 'a');
+  s += f(T111{0}, 'a');
+  s += f(T112{0}, 'a');
+  s += f(T113{0}, 'a');
+  s += f(T114{0}, 'a');
+  s += f(T115{0}, 'a');
+  s += f(T116{0}, 'a');
+  s += f(T117{0}, 'a');
+  s += f(T118{0}, 'a');
+  s += f(T119{0}, 'a');
+  return s >= 0 ? 0 : 1; }

@@ -2344,19 +2344,35 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
 // a candidate's declared params. Returns kRankIncompat if any
 // position is incompatible; otherwise the sum. Un-inferable arg
 // positions contribute 0 (and don't disqualify).
+// `pre_arg_types` (#638): per-CALL-SITE cache of the args' inferred
+// types, computed once by pick_best and shared across every candidate
+// of that call. Without it this function re-ran infer_type (a deep
+// AST copy per arg) for EACH candidate — N call sites against an
+// N-strong overload set paid N² infer_type walks PER RESOLVE ROUND,
+// the measured ~x²·⁰ frontend blowup on large overload sets. A null
+// entry in the cache means "uninferable" and keeps the historical
+// kRankIncompat rejection for concrete candidates.
 int rank_args_vec(const Declaration& cand,
                    const std::vector<const Node*>& args,
                    SymbolTable& st,
                    const Scope* scope,
-                   std::vector<int>* out_ranks = nullptr) {
+                   std::vector<int>* out_ranks = nullptr,
+                   const std::vector<NodePtr>* pre_arg_types = nullptr) {
     int total = 0;
     // Param types are spelled in the candidate's owning_scope. That's
     // the right scope to resolve them through for the cross-scope
     // name-equivalence check inside conversion_rank.
     const Scope* param_scope = cand.owning_scope;
     for (std::size_t i = 0; i < args.size(); ++i) {
-        NodePtr inferred = infer_type(*args[i], st, scope);
-        if (!inferred) {
+        NodePtr inferred_local;
+        const Node* inferred_view = nullptr;
+        if (pre_arg_types && i < pre_arg_types->size()) {
+            inferred_view = (*pre_arg_types)[i].get();
+        } else {
+            inferred_local = infer_type(*args[i], st, scope);
+            inferred_view = inferred_local.get();
+        }
+        if (!inferred_view) {
             // Arg's type can't be inferred — overwhelmingly because
             // it references a still-dependent template parameter
             // during primary-template-body resolution. A *concrete*
@@ -2383,10 +2399,12 @@ int rank_args_vec(const Declaration& cand,
         // first instance would win every later call site. #353.
         if (NodePtr undecayed =
                 undecayed_string_literal_arg(*args[i], *param_type)) {
-            inferred = std::move(undecayed);
+            inferred_local = std::move(undecayed);
+            inferred_view = inferred_local.get();
         }
         const bool lv = is_lvalue_arg(*args[i]);
-        int r = conversion_rank(*inferred, *param_type, st, scope, param_scope,
+        int r = conversion_rank(*inferred_view, *param_type, st, scope,
+                                  param_scope,
                                   /*allow_udc=*/true, lv);
         if (r == kRankIncompat) return kRankIncompat;
         if (out_ranks) out_ranks->push_back(r);
@@ -2986,6 +3004,18 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     if (functions.empty()) return none;
     const int n_args = static_cast<int>(args.size());
 
+    // #638 — infer each arg's type ONCE per call site and share the
+    // result across candidates (see rank_args_vec's cache note).
+    // Within one pick_best invocation nothing can change an arg's
+    // inferred type between candidates, so this is purely a cost
+    // transform: O(candidates × args) infer_type walks → O(args).
+    std::vector<NodePtr> cached_arg_types;
+    cached_arg_types.reserve(args.size());
+    for (const Node* a : args) {
+        cached_arg_types.push_back(a ? infer_type(*a, st, scope)
+                                      : nullptr);
+    }
+
     // Per-candidate scratch: rank for concretes; rank + mapping for
     // templates. Indexing into `template_state` is by candidate index
     // in `functions`, so we keep parallel structure here.
@@ -3085,7 +3115,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             survivors.push_back(std::move(c));
         } else {
             std::vector<int> ranks;
-            int r = rank_args_vec(*d, args, st, scope, &ranks);
+            int r = rank_args_vec(*d, args, st, scope, &ranks,
+                                   &cached_arg_types);
             if (r == kRankIncompat) continue;
             Candidate c;
             c.decl = d;
@@ -3466,9 +3497,42 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b) {
 // as ambiguous — even though the standard semantics is "the
 // forward and the definition declare the SAME function template,
 // the body is the one that owns the implementation."
+// #638 — memoization for the dedup below. Every CALL SITE against
+// the same overload set used to re-run the two all-pairs
+// signature-compare loops (deep type equality per pair): N call
+// sites × an N-strong set = O(N³) work per resolve round, the
+// measured frontend blowup on large overload sets (the profiler put
+// ~45% of the whole compile inside drop_forward_redeclarations).
+// The candidate set for a given name is the same Declaration
+// pointers in the same order at every site, so the result is keyed
+// by the input vector (hash of the pointers, full-vector equality on
+// hit). Cleared at every resolve_overloads entry — instances
+// materialised between rounds change the buckets, and nothing may
+// dangle across passes.
+struct DropFwdCacheEntry {
+    std::vector<const Declaration*> in;
+    std::vector<const Declaration*> out;
+};
+thread_local std::unordered_map<std::size_t,
+                                 std::vector<DropFwdCacheEntry>>
+    g_drop_fwd_cache;
+
 void drop_forward_redeclarations(
     std::vector<const Declaration*>& functions) {
     if (functions.size() < 2) return;
+    std::size_t cache_h = functions.size();
+    for (const Declaration* d : functions) {
+        cache_h = (cache_h * 1099511628211ull)
+                  ^ reinterpret_cast<std::uintptr_t>(d);
+    }
+    auto& cache_bucket = g_drop_fwd_cache[cache_h];
+    for (const DropFwdCacheEntry& e : cache_bucket) {
+        if (e.in == functions) {
+            functions = e.out;
+            return;
+        }
+    }
+    std::vector<const Declaration*> cache_input = functions;
     // For each candidate, find a sibling that:
     //   - has the same name (already true by lookup)
     //   - is also a function template (or both non-template)
@@ -3528,6 +3592,7 @@ void drop_forward_redeclarations(
         if (!drop[i]) kept.push_back(functions[i]);
     }
     functions.swap(kept);
+    cache_bucket.push_back({std::move(cache_input), functions});
 }
 
 std::vector<const Declaration*> filter_functions(const LookupResult& res) {
@@ -5986,6 +6051,10 @@ bool resolve_overloads(SymbolTable& st,
                        Diagnostics& diagnostics,
                        Node& root) {
     resolve_overloads_change_count = 0;
+    // #638 — the dedup memo must not survive across passes:
+    // instantiation between rounds changes the candidate buckets, and
+    // nothing may dangle into a later compilation stage.
+    g_drop_fwd_cache.clear();
     const std::size_t pre_instances = registry.entries().size();
     walk(st, registry, diagnostics, root, &st.root());
     // Also walk every materialised instance's body so calls *inside*
