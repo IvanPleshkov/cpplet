@@ -1,0 +1,37 @@
+// #617 — the std <coroutine> surface end-to-end, task shape:
+// coroutine_handle<promise_type>::from_promise(*this) inside
+// get_return_object, the handle stored through an aggregate member,
+// resume()/done() through that member, h.destroy() in the owner's
+// dtor. Historically died with 'null pointer deref': `Task{h}` inside
+// the nested promise_type resolved to ~Task (the dtor entry,
+// registered under the bare class name, was visible to ordinary
+// lookup), so the returned object was garbage. Also asserts #273:
+// done() becomes true at the final suspend point.
+//
+// NOTE: kept to ONE coroutine type per TU on purpose — two nested
+// `promise_type`s in one TU still collide in the canonical-name
+// registry (both spell bare `promise_type`); that is a separate open
+// speller issue, see the generator twin test.
+#include <coroutine>
+
+struct Task {
+  struct promise_type {
+    Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  ~Task() { if (h) h.destroy(); }
+};
+Task f() { co_return; }
+
+int main() {
+  Task t = f();
+  if (!t.h) return 1;              // from_promise produced a real handle
+  if (t.h.done()) return 2;        // initial suspend: not done
+  t.h.resume();                    // co_return → final suspend
+  if (!t.h.done()) return 3;       // #273 through the std surface
+  return 0;
+}

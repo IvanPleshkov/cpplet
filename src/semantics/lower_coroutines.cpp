@@ -1,5 +1,7 @@
 #include "semantics/lower_coroutines.h"
 
+#include <climits>
+
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
 #include "semantics/declaration.h"
@@ -229,9 +231,36 @@ NodePtr rewrite_co_yield_stmt(Node& cy, Declaration* frame_decl) {
 // `__awaiter_init` / `__awaiter_final` / `__awaiter_yield` fields
 // whose types are looked up from the promise's `initial_suspend` /
 // `final_suspend` / `yield_value` method return types.
+// Literal for a state value; negatives get the UnaryOp-Minus shape
+// the rest of the pass uses (the parser never produces negative
+// IntegerLits, and downstream folding expects that invariant).
+NodePtr make_state_value(int v, const Node& src) {
+    auto lit = make_node(NodeKind::IntegerLit, src);
+    lit->int_value = v >= 0 ? v : -v;
+    if (v >= 0) return lit;
+    auto neg = make_node(NodeKind::UnaryOp, src);
+    neg->punct_id = PunctuatorId::Minus;
+    neg->children.push_back(std::move(lit));
+    return neg;
+}
+
+// Sentinel for `stored_state`: "write the dispatcher slot number".
+constexpr int kStoreSlotNumber = INT_MIN;
+
+// `stored_state` is what the suspension writes into `__frame->state`;
+// by default it is `state_K` (the dispatcher slot / label number).
+// The FINAL suspend point passes -1 instead: `done()` is defined as
+// "suspended at the final suspend point" and the interp spells that
+// `state == -1` — storing the slot number there clobbered the -1 set
+// at `__coro_final:` and `done()` never became true (#273). The
+// `__coro_resume_<K>` label keeps the slot number either way (a done
+// coroutine is never dispatched back in — see the -1 guard in
+// `build_resume_body`).
 std::vector<NodePtr> build_spilled_protocol(
         SymbolTable& st, NodePtr e, Declaration* frame_decl,
-        int state_K, std::string_view field_name, const Node& src) {
+        int state_K, std::string_view field_name, const Node& src,
+        int stored_state = kStoreSlotNumber) {
+    if (stored_state == kStoreSlotNumber) stored_state = state_K;
     std::vector<NodePtr> out;
     if (!e) return out;
 
@@ -264,9 +293,7 @@ std::vector<NodePtr> build_spilled_protocol(
         assign->punct_id = PunctuatorId::Assign;
         assign->children.push_back(
             make_arrow_access(frame_ref(frame_decl, src), "state", src));
-        auto k = make_node(NodeKind::IntegerLit, src);
-        k->int_value = state_K;
-        assign->children.push_back(std::move(k));
+        assign->children.push_back(make_state_value(stored_state, src));
         if_body->children.push_back(make_expr_stmt(std::move(assign), src));
     }
     {
@@ -301,7 +328,9 @@ std::vector<NodePtr> build_spilled_protocol(
 // the resume function's top dispatcher can target the label.
 std::vector<NodePtr> build_suspend_protocol(
         SymbolTable& st, NodePtr e, Declaration* frame_decl,
-        int state_K, const Node& src) {
+        int state_K, const Node& src,
+        int stored_state = kStoreSlotNumber) {
+    if (stored_state == kStoreSlotNumber) stored_state = state_K;
     std::vector<NodePtr> out;
     if (!e) return out;
 
@@ -320,9 +349,7 @@ std::vector<NodePtr> build_suspend_protocol(
         assign->punct_id = PunctuatorId::Assign;
         assign->children.push_back(
             make_arrow_access(frame_ref(frame_decl, src), "state", src));
-        auto k = make_node(NodeKind::IntegerLit, src);
-        k->int_value = state_K;
-        assign->children.push_back(std::move(k));
+        assign->children.push_back(make_state_value(stored_state, src));
         if_body->children.push_back(make_expr_stmt(std::move(assign), src));
     }
     // E.await_suspend(__frame) — passing the void*-equivalent frame
@@ -1590,6 +1617,22 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                             std::string_view final_spill_field) {
     auto out = make_block(src);
 
+    // `if (__frame->state == -1) return;` — resuming a coroutine
+    // suspended at its final suspend point is UB ([expr.await]/4);
+    // make it a harmless no-op instead of falling through the
+    // dispatcher into a re-run of the body. #273.
+    {
+        auto cmp = make_node(NodeKind::BinaryOp, src);
+        cmp->punct_id = PunctuatorId::Equal;
+        cmp->children.push_back(
+            make_arrow_access(frame_ref(frame_param, src), "state", src));
+        cmp->children.push_back(make_state_value(-1, src));
+        auto if_stmt = make_node(NodeKind::IfStmt, src);
+        if_stmt->children.push_back(std::move(cmp));
+        if_stmt->children.push_back(make_return_stmt(nullptr, src));
+        out->children.push_back(std::move(if_stmt));
+    }
+
     // Dispatcher: `if (__frame->state == k) goto __coro_resume_k;`
     // for each assigned suspend state.
     for (int k = 1; k <= max_state; ++k) {
@@ -1667,14 +1710,20 @@ NodePtr build_resume_body(SymbolTable& st, const Node& src,
                                 "final_suspend", src),
             {}, src);
         std::vector<NodePtr> fin_proto;
+        // stored_state = -1: suspending HERE is what `done()` means.
+        // The `state = -1` written at `__coro_final:` above must
+        // survive the suspension instead of being clobbered by the
+        // slot number (#273).
         if (!final_spill_field.empty()) {
             fin_proto = build_spilled_protocol(st, std::move(fin_call),
                                                   frame_param, final_state,
-                                                  final_spill_field, src);
+                                                  final_spill_field, src,
+                                                  /*stored_state=*/-1);
         } else {
             fin_proto = build_suspend_protocol(st, std::move(fin_call),
                                                   frame_param,
-                                                  final_state, src);
+                                                  final_state, src,
+                                                  /*stored_state=*/-1);
         }
         for (auto& s : fin_proto) out->children.push_back(std::move(s));
     }

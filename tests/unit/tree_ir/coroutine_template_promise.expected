@@ -1047,6 +1047,16 @@
                 (UnaryOp Deref
                   (LValueToRValue
                     (VarRef __frame)))))
+            (UnaryOp Neg
+              (IntConst 1)))
+          (Return))
+        (If
+          (BinaryOp Eq
+            (LValueToRValue
+              (FieldAccess __CoroFrame_foo.state
+                (UnaryOp Deref
+                  (LValueToRValue
+                    (VarRef __frame)))))
             (IntConst 1))
           (Goto __coro_resume_1))
         (If
@@ -1151,7 +1161,8 @@
                   (UnaryOp Deref
                     (LValueToRValue
                       (VarRef __frame))))
-                (IntConst 2)))
+                (UnaryOp Neg
+                  (IntConst 1))))
             (Block
               (ExprStmt
                 (Call await_suspend

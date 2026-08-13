@@ -1,0 +1,71 @@
+// #273 — done() must become true when the coroutine suspends at its
+// FINAL suspend point. The final-suspend protocol used to clobber the
+// `state = -1` written at `__coro_final:` with the suspend-slot
+// number, so `__cpplet_coro_done` (state == -1) never fired and every
+// `while (!done())` generator loop spun forever. Also covers the #273
+// dispatcher guard: resume() on a done coroutine is UB per
+// [expr.await]/4 — cpplet makes it a harmless no-op instead of
+// falling through the dispatcher into a re-run of the body.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* frame);
+bool __cpplet_coro_done(void* frame);
+void __cpplet_coro_destroy(void* frame);
+
+int side_effects = 0;
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_always initial_suspend() { return {}; }
+        suspend_always final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen gen() {
+    ++side_effects;
+    co_yield 10;
+    co_yield 20;
+}
+
+int main() {
+    Gen g = gen();
+    if (__cpplet_coro_done(g.frame)) return 1;   // initial suspend: not done
+    __cpplet_coro_resume(g.frame);               // runs body → yield 10
+    if (__cpplet_coro_done(g.frame)) return 2;
+    if (*g.current_ptr != 10) return 3;
+    __cpplet_coro_resume(g.frame);               // → yield 20
+    if (__cpplet_coro_done(g.frame)) return 4;
+    if (*g.current_ptr != 20) return 5;
+    __cpplet_coro_resume(g.frame);               // body ends → FINAL suspend
+    if (!__cpplet_coro_done(g.frame)) return 6;  // #273: must be done now
+    if (side_effects != 1) return 7;
+    __cpplet_coro_resume(g.frame);               // UB per std; cpplet: no-op
+    if (!__cpplet_coro_done(g.frame)) return 8;  // still done
+    if (side_effects != 1) return 9;             // body did NOT re-run
+    __cpplet_coro_destroy(g.frame);
+    if (!__cpplet_coro_done(g.frame)) return 10;
+    return 0;
+}

@@ -1,0 +1,40 @@
+// #617 — the owner's generator idiom through std <coroutine>:
+// from_promise round-trip, handle in an aggregate member, co_yield in
+// a while(true), resume()/done()/promise().current pulling 12 fib
+// values. One coroutine type per TU (see from_promise_task.in's note
+// on the nested-promise_type canonical-name collision).
+#include <coroutine>
+
+struct Gen {
+  struct promise_type {
+    int current;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int v) { current = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  ~Gen() { if (h) h.destroy(); }
+};
+Gen fib() {
+  int a = 0, b = 1;
+  while (true) {
+    co_yield a;
+    int n = a + b;
+    a = b;
+    b = n;
+  }
+}
+
+int main() {
+  Gen g = fib();
+  int last = -1;
+  for (int i = 0; i < 12; ++i) {
+    g.h.resume();
+    if (g.h.done()) return 10 + i;
+    last = g.h.promise().current;
+  }
+  return last == 89 ? 0 : 1;       // fib(11) = 89
+}
