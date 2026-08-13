@@ -1,0 +1,48 @@
+// #649 — copy-initialisation from a class prvalue of ANOTHER class must
+// run the target's converting constructor, not bit-copy the source value
+// into the destination's storage. Each assert returns its own code.
+struct A {
+    int v;
+    A(int x) : v(x) {}
+};
+
+struct B {
+    int v;
+    B(A a) : v(a.v + 1) {}
+};
+
+// Different layout than A — a bit-copy here used to trap the interpreter
+// with "FieldAccess index out of range" instead of silently reading wrong.
+struct Wide {
+    int v;
+    int extra;
+    Wide(A a) : v(a.v + 1), extra(7) {}
+};
+
+A make_a() { return A(10); }
+
+int main() {
+    // 1 — the issue's repro: copy-init from a temporary of another class.
+    B b = A(41);
+    if (b.v != 42) return 1;
+
+    // 2 — direct-init control, correct before the fix and after.
+    B d(A(41));
+    if (d.v != 42) return 2;
+
+    // 3 — copy-init from a NAMED object of the other class.
+    A named(41);
+    B n = named;
+    if (n.v != 42) return 3;
+
+    // 4 — copy-init from a call returning the other class by value.
+    B c = make_a();
+    if (c.v != 11) return 4;
+
+    // 5 — different-layout target: both fields must be the target's.
+    Wide w = A(41);
+    if (w.v != 42) return 5;
+    if (w.extra != 7) return 6;
+
+    return 0;
+}

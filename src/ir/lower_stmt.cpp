@@ -2611,6 +2611,28 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                                          v_ptr->type, n);
             const bool is_ref = v_ptr->type
                 && v_ptr->type->kind == TypeKind::Reference;
+            // #649 — copy-init from a class PRVALUE of an unrelated
+            // class (`B b = A(41);`). `apply_user_conversion` above
+            // only covers the source-side direction (a conversion
+            // OPERATOR on A); the target-side converting ctor `B(A)`
+            // had no site at all here, so the A value was dropped
+            // bitwise into b's slot. Same-layout classes read back
+            // silently wrong, different-layout ones trapped in
+            // "FieldAccess index out of range". Route through the
+            // very helper the argument (#516) and return (#605) sites
+            // use — it declines same-class (a copy), base/derived
+            // pairs (slicing, handled just below), and any ctor whose
+            // parameter doesn't actually name the source's class.
+            // Gated on a class source so the non-class arms of the
+            // helper (int / pointer / array → class) keep belonging
+            // to the literal-only CB-146 branch above; widening them
+            // here would change existing lowerings.
+            if (!is_ref && init && init->type
+                && init->type->kind == TypeKind::Struct) {
+                maybe_convert_arg_via_ctor(init, v_ptr->type, n,
+                                           /*bind_reference=*/false,
+                                           /*allow_class_arg=*/true);
+            }
             // #475 — `B b = d;` with `d` a `D`: narrow to the base
             // subobject so the local holds a real `B`, not a `D`
             // Value relabelled `B`. Reference locals bind the whole
