@@ -825,8 +825,8 @@ std::optional<std::size_t> unhidden_subobject_count(
 // declaration merges into the lookup set and the call is genuinely
 // ambiguous (#515). Route-budget overflow answers true, keeping the
 // pre-#515 dominance behaviour rather than inventing an ambiguity.
-// True when `cls`'s body carries a member using-declaration naming
-// `name` (`using Base::f;`). Such a declaration merges the base's
+// How many member using-declarations in `cls`'s body name `name`
+// (`using Base::f;`). Each such declaration merges one base's
 // overload set into the derived class's ([namespace.udecl]/14), so
 // the derived's own same-name member no longer hides the whole
 // inherited set — only a derived declaration with the SAME signature
@@ -835,13 +835,17 @@ std::optional<std::size_t> unhidden_subobject_count(
 // inheriting-ctor synthesis in `lower_collect` does. The
 // `qual == name` form is `using A::A;` (an inherited constructor),
 // which that synthesis owns and this merge must not touch.
-bool has_member_using_decl(const Class* cls, std::string_view name) {
-    if (!cls || !cls->ast_back) return false;
+// `has_member_using_decl` below is the boolean view; the count itself
+// is what lets `repick_candidates` tell a FULLY covered multi-owner
+// set apart from a partially covered one.
+std::size_t count_member_using_decls(const Class* cls, std::string_view name) {
+    if (!cls || !cls->ast_back) return 0;
     const ::Node* body = nullptr;
     for (const auto& ch : cls->ast_back->children) {
         if (ch && ch->kind == NodeKind::ClassBody) { body = ch.get(); break; }
     }
-    if (!body) return false;
+    if (!body) return 0;
+    std::size_t hits = 0;
     for (const auto& ch : body->children) {
         if (!ch || ch->kind != NodeKind::UsingDirective) continue;
         if (ch->keyword_id == KeywordId::Namespace
@@ -852,14 +856,31 @@ bool has_member_using_decl(const Class* cls, std::string_view name) {
         if (tgt.children.size() < 2) continue;
         const ::Node* qual = tgt.children[tgt.children.size() - 2].get();
         const ::Node* nm = tgt.children.back().get();
-        if (!qual || !nm || nm->kind != NodeKind::NameRef) continue;
+        if (!qual || !nm) continue;
+        // `using A::operator();` — the leaf is an OperatorName, not a
+        // NameRef, and carries its identity in `punct_id` (empty
+        // `text`). Only the call operator is spelled here; the other
+        // operators reach this lookup under their own IR names and
+        // none of them can be the target of the callable-object
+        // dispatch this probe serves. #609.
+        if (nm->kind == NodeKind::OperatorName) {
+            if (nm->punct_id != PunctuatorId::LeftParen) continue;
+            if (name != "operator()") continue;
+            ++hits;
+            continue;
+        }
+        if (nm->kind != NodeKind::NameRef) continue;
         if (nm->text != name) continue;
         if (qual->kind == NodeKind::NameRef && qual->text == nm->text) {
             continue;                       // `using A::A;`
         }
-        return true;
+        ++hits;
     }
-    return false;
+    return hits;
+}
+
+bool has_member_using_decl(const Class* cls, std::string_view name) {
+    return count_member_using_decls(cls, name) > 0;
 }
 
 bool owner_hidden_on_all_paths(const Class* from, const Class* target,
@@ -906,8 +927,28 @@ std::vector<Function*> repick_candidates(Class* cls,
     if (inherited.size() < 2) return {};
     const Class* owner = inherited.front()->owning_class;
     if (!owner) return {};
+    std::vector<const Class*> owners;
     for (Function* m : inherited) {
-        if (m->owning_class != owner) return {};
+        if (!m->owning_class) return {};
+        if (std::find(owners.begin(), owners.end(), m->owning_class)
+            == owners.end()) {
+            owners.push_back(m->owning_class);
+        }
+    }
+    if (owners.size() > 1) {
+        // [P5b] normally declines here: two owners, neither hiding the
+        // other, is the merged-lookup-set ambiguity (#515). A member
+        // using-declaration per owner changes the verdict —
+        // [namespace.udecl]/14 makes each named base's overloads
+        // members of THIS class, so the union is one rankable overload
+        // set. `struct X : A, B { using A::f; using B::f; };` is the
+        // hand-written shape; the `overloaded` idiom's expanded
+        // `using Ts::operator()...;` is the same thing per pack
+        // element (#609). Requiring one using-declaration per owner
+        // keeps a PARTIALLY covered set (`using A::f;` only) reporting
+        // the ambiguity it still has.
+        if (count_member_using_decls(cls, name) < owners.size()) return {};
+        return inherited;
     }
     const std::vector<const Class*> no_hiders;
     const std::optional<std::size_t> n =

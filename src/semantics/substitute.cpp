@@ -817,7 +817,18 @@ NodePtr walk(const Node& subtree,
                     ok = false;
                 }
             } else {
-                if (c.kind != NodeKind::NameRef) ok = false;
+                // The LAST slot is the member being named, and a
+                // member can be an operator — `using Ts::operator()...;`
+                // substitutes to `A::operator()`, whose leaf is an
+                // OperatorName. Treating that as a substitution
+                // failure pruned the whole class instance (#609).
+                // Intermediate slots are nested-name-specifiers and
+                // stay NameRef-only.
+                const bool last = i + 1 == out->children.size();
+                if (c.kind != NodeKind::NameRef
+                    && !(last && c.kind == NodeKind::OperatorName)) {
+                    ok = false;
+                }
             }
         }
     }

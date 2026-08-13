@@ -53,8 +53,22 @@ public:
             rep->children.push_back(std::move(p.children[cur]->children[0]));
             return {cur + 1 - i, std::move(rep)};
         }
-        if (!name || (name->kind != NodeKind::NameRef
-                       && name->kind != NodeKind::QualifiedName)) return {};
+        // `using Ts::operator()...;` — a pack using-declaration. By
+        // the time this rule can fire, `pack-expansion` has already
+        // wrapped the qualified name (its right-context guard accepts
+        // the trailing `;`), so the name slot arrives as
+        // `PackExpansion(QualifiedName)`. Build the UsingDirective
+        // around the PATTERN and put the PackExpansion back on the
+        // outside: expanding a ClassBody slot into one UsingDirective
+        // per pack element is what `substitute()` already knows how
+        // to do at instantiation time.
+        const bool packed =
+            name && name->kind == NodeKind::PackExpansion
+            && name->children.size() == 1 && name->children[0]
+            && (name->children[0]->kind == NodeKind::NameRef
+                 || name->children[0]->kind == NodeKind::QualifiedName);
+        if (!packed && (!name || (name->kind != NodeKind::NameRef
+                       && name->kind != NodeKind::QualifiedName))) return {};
         const Node* term = peek(p, cur + 1);
         // Refuse if `=` follows — that's the using-alias form.
         if (is_punct(term, PunctuatorId::Assign)) return {};
@@ -62,6 +76,13 @@ public:
 
         auto rep = fresh(NodeKind::UsingDirective, *k, *term);
         rep->keyword_id = kind;
+        if (packed) {
+            NodePtr pe = std::move(p.children[cur]);
+            rep->children.push_back(std::move(pe->children[0]));
+            pe->children.clear();
+            pe->children.push_back(std::move(rep));
+            return {cur + 2 - i, std::move(pe)};
+        }
         rep->children.push_back(std::move(p.children[cur]));
         return {cur + 2 - i, std::move(rep)};
     }

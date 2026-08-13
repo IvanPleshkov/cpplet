@@ -47,6 +47,7 @@ public:
         // opening the ClassBody, which by this point has already folded
         // into a ClassBody node).
         std::vector<NodePtr> bases;
+        bool saw_pack = false;
         std::size_t cur = i + 1;
         while (true) {
             KeywordId access = KeywordId::Invalid;
@@ -71,11 +72,20 @@ public:
                 break;
             }
             const Node* base = peek(p, cur);
-            if (!base || (base->kind != NodeKind::NameRef
-                          && base->kind != NodeKind::QualifiedName
+            // `: public Ts..., Base` — when a comma follows the
+            // ellipsis the `pack-expansion` rule gets there first and
+            // hands us a ready-made PackExpansion. Accept it and
+            // re-wrap below so both spellings end up with the same
+            // `PackExpansion(BaseSpec(name))` shape.
+            const bool pre_expanded =
+                base && base->kind == NodeKind::PackExpansion
+                && base->children.size() == 1 && base->children[0];
+            const Node* base_name = pre_expanded ? base->children[0].get() : base;
+            if (!base_name || (base_name->kind != NodeKind::NameRef
+                          && base_name->kind != NodeKind::QualifiedName
                           // `: integral_constant<size_t, 2>` — the
                           // base class is itself a TemplateId.
-                          && base->kind != NodeKind::TemplateId)) {
+                          && base_name->kind != NodeKind::TemplateId)) {
                 if (bases.empty()) return {};
                 // Trailing comma or malformed shape — bail.
                 return {};
@@ -87,27 +97,60 @@ public:
             // ripen — e.g. a CallExpr argument). Defer so the
             // BaseSpec captures the full `Tmpl<args>` form on the
             // next pass instead of swallowing the bare name.
-            if ((base->kind == NodeKind::NameRef
-                  || base->kind == NodeKind::QualifiedName)
+            if (!pre_expanded
+                && (base->kind == NodeKind::NameRef
+                     || base->kind == NodeKind::QualifiedName)
                 && is_punct(peek(p, cur, 1), PunctuatorId::Less)) {
                 return {};
             }
-            auto entry = fresh(NodeKind::BaseSpec, *colon, *base);
+            // `struct X : Ts... {}` — a pack-expanded base. The
+            // `pack-expansion` rule can't fold `Ts...` here (the slot
+            // after the ellipsis is the ClassBody, not one of its
+            // accepted terminators), so absorb the ellipsis and wrap
+            // the finished BaseSpec instead. Wrapping the BaseSpec —
+            // rather than the base NAME — is what makes `substitute()`
+            // splice one BaseSpec per pack element into the enclosing
+            // BaseSpecList at instantiation time.
+            const std::size_t ell_idx = index_alive_offset(p, cur, 1);
+            const Node* ell = ell_idx == static_cast<std::size_t>(-1)
+                                  ? nullptr : p.children[ell_idx].get();
+            const bool trailing_ellipsis =
+                !pre_expanded && is_punct(ell, PunctuatorId::Ellipsis);
+
+            auto entry = fresh(NodeKind::BaseSpec, *colon, *base_name);
             entry->keyword_id = access;
             entry->int_value = is_virtual ? 1 : 0;
-            entry->children.push_back(std::move(p.children[cur]));
+            NodePtr slot = std::move(p.children[cur]);
+            entry->children.push_back(pre_expanded
+                                          ? std::move(slot->children[0])
+                                          : std::move(slot));
+            cur = ell_idx == static_cast<std::size_t>(-1) ? cur + 1 : ell_idx;
+            if (pre_expanded || trailing_ellipsis) {
+                auto pe = fresh(NodeKind::PackExpansion, *colon,
+                                 trailing_ellipsis ? *ell : *base);
+                pe->children.push_back(std::move(entry));
+                entry = std::move(pe);
+                saw_pack = true;
+            }
+            if (trailing_ellipsis) {
+                const std::size_t after = index_alive_offset(p, cur, 1);
+                cur = after == static_cast<std::size_t>(-1) ? cur + 1 : after;
+            }
             bases.push_back(std::move(entry));
-            ++cur;
             // Optional comma → continue; otherwise stop.
             if (is_punct(peek(p, cur), PunctuatorId::Comma)) {
-                ++cur;
+                const std::size_t after = index_alive_offset(p, cur, 1);
+                cur = after == static_cast<std::size_t>(-1) ? cur + 1 : after;
                 continue;
             }
             break;
         }
 
         std::size_t consumed = cur - i;
-        if (bases.size() == 1) {
+        // A lone pack-expanded base still needs the BaseSpecList
+        // wrapper: the expansion turns one slot into N BaseSpecs, and
+        // only a list node has room for them.
+        if (bases.size() == 1 && !saw_pack) {
             return {consumed, std::move(bases.front())};
         }
         auto list = fresh(NodeKind::BaseSpecList, *colon, *bases.back());

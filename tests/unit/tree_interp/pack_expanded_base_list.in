@@ -1,0 +1,40 @@
+// #609 — a pack-expanded base list (`struct X : Ts...`) must fold and
+// instantiate one base per pack element. Covers the lone-pack form,
+// a pack after a fixed base, and a pack BEFORE a fixed base (that
+// spelling reaches the base-spec rule as a ready-made PackExpansion,
+// because a comma follows the ellipsis).
+struct Base { int z = 7; };
+struct A { int a = 1; int f() { return a + 10; } };
+struct B { int b = 2; int g() { return b + 20; } };
+
+template <typename... Ts> struct Lone : Ts... {};
+template <typename... Ts> struct Head : Base, public Ts... {};
+template <typename... Ts> struct Tail : public Ts..., Base {};
+
+int main() {
+    // 1 — lone pack, three elements.
+    Lone<A, B> l;
+    if (l.a != 1) return 1;
+    if (l.b != 2) return 2;
+    if (l.f() != 11) return 3;
+    if (l.g() != 22) return 4;
+
+    // 2 — single-element pack still expands.
+    Lone<A> one;
+    if (one.f() != 11) return 5;
+
+    // 3 — fixed base first, then the pack.
+    Head<A, B> h;
+    if (h.z != 7) return 6;
+    if (h.a + h.b != 3) return 7;
+
+    // 4 — pack first, then a fixed base.
+    Tail<A, B> t;
+    if (t.z != 7) return 8;
+    if (t.a + t.b != 3) return 9;
+
+    // 5 — an empty pack leaves the fixed base alone.
+    Head<> e;
+    if (e.z != 7) return 10;
+    return 0;
+}

@@ -1282,6 +1282,18 @@ private:
     // …) trip the bare same-name ambiguity check.
     Function* find_method(Class* cls, std::string_view name, bool& out_ambiguous, bool receiver_is_const = false, int call_arg_count = -1, bool receiver_is_rvalue = false);
 
+    // Callable-object dispatch (`obj(args)`) asks `find_method` for
+    // `operator()` with nothing but an ARITY, so a class carrying an
+    // overload SET of call operators — the `overloaded` idiom's
+    // `using Ts::operator()...;`, but equally a hand-written
+    // `struct X : A, B { using A::operator(); using B::operator(); };`
+    // — comes back ambiguous and the call lands at "call target
+    // unresolved". Recover with the same type-scored re-pick the
+    // member-call path uses (#541 policies [P5]/[P7]). `n` is the
+    // CallExpr; returns nullptr when the set stays genuinely
+    // ambiguous. #609.
+    Function* repick_call_operator(Class* cls, const Node& n);
+
     Class* class_of(const IrNode& expr);
 
     IrNodePtr lower_member_access(const Node& n);

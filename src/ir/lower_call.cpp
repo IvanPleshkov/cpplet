@@ -936,6 +936,26 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
     return nullptr;
 }
 
+Function* Lowerer::repick_call_operator(Class* cls, const Node& n) {
+    if (!cls) return nullptr;
+    if (n.children.size() < 2 || !n.children[1]
+        || n.children[1]->kind != NodeKind::ArgList) {
+        return nullptr;
+    }
+    std::vector<Function*> hits =
+        callable_select::repick_candidates(cls, std::string_view("operator()"));
+    if (hits.size() < 2) return nullptr;
+    const Node& args_ast = *n.children[1];
+    std::vector<TypePtr> arg_types;
+    arg_types.reserve(args_ast.children.size());
+    for (const auto& a : args_ast.children) {
+        if (!a) { arg_types.push_back(nullptr); continue; }
+        IrNodePtr lowered = lower_expr(*a);
+        arg_types.push_back(lowered ? lowered->type : nullptr);
+    }
+    return callable_select::repick_method_by_score(hits, args_ast, arg_types);
+}
+
 IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "call-expr missing parts");
     // CB-214: `static_cast<D&&>(name)(args)` — the rvalue-D
@@ -1222,6 +1242,9 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                                                     ambiguous,
                                                     ast_receiver_is_const(callee),
                                                     operator_arg_count);
+                    if (!method && ambiguous) {
+                        method = repick_call_operator(cls, n);
+                    }
                     if (method) {
                         auto var_ref = make_node(IrKind::VarRef, n);
                         var_ref->var_ref = recv_var;
@@ -1278,6 +1301,9 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                                                     ambiguous,
                                                     ast_receiver_is_const(callee),
                                                     operator_arg_count);
+                    if (!method && ambiguous) {
+                        method = repick_call_operator(cls, n);
+                    }
                     if (method) {
                         TypePtr recv_type = recv_ir->type;
                         auto this_addr = make_node(IrKind::UnaryOp, n);
