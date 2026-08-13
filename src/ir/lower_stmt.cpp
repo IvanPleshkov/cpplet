@@ -1965,6 +1965,38 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         && n.children.size() >= 3
         && n.children[2]) {
         const Node* init = n.children[2].get();
+        // P0960 (C++20) — when NO constructor matches, direct-init
+        // with parentheses falls back to AGGREGATE initialisation:
+        // `S s(1, 2.0)` on a ctor-less `struct S { int a; double b; }`
+        // means exactly what `S s{1, 2.0}` means (#604). Route the
+        // arg holder into the very same block builder the brace form
+        // uses — its children already are the element list.
+        // Narrowing is permitted here (unlike braces) and brace
+        // elision is not, but neither distinction is observable in
+        // the assigns this emits. The one shape that must NOT take
+        // this route is a single argument of the class's own type:
+        // that is a copy, not a one-element aggregate. It normally
+        // binds the implicit copy ctor above, so this only guards
+        // the residue.
+        auto paren_aggregate = [&](const Node& args_holder) -> IrNodePtr {
+            std::size_t live = 0;
+            const Node* only = nullptr;
+            for (const auto& c : args_holder.children) {
+                if (!c) continue;
+                ++live;
+                only = c.get();
+            }
+            if (live == 1 && only) {
+                IrNodePtr probe = lower_expr(*only);
+                TypePtr t = probe ? probe->type : nullptr;
+                while (t && t->kind == TypeKind::Reference) t = t->pointee;
+                if (t && t->kind == TypeKind::Struct
+                    && t->class_def == v_ptr->type->class_def) {
+                    return nullptr;
+                }
+            }
+            return build_class_brace_init_block(n, v_ptr, args_holder);
+        };
         // ArgList nested inside ParenGroup — `A a(8, 9)`.
         if (init->kind == NodeKind::ParenGroup
             && !init->children.empty()
@@ -1972,6 +2004,12 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             && init->children[0]->kind == NodeKind::ArgList) {
             if (auto block = build_class_ctor_call_block(
                     n, v_ptr, *init->children[0])) {
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return block;
+            }
+            if (auto block = paren_aggregate(*init->children[0])) {
                 if (!block_locals_.empty()) {
                     block_locals_.back().push_back(v_ptr);
                 }
@@ -1987,6 +2025,12 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // sole argument.
             if (auto block = build_class_ctor_call_block(
                     n, v_ptr, *init)) {
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return block;
+            }
+            if (auto block = paren_aggregate(*init)) {
                 if (!block_locals_.empty()) {
                     block_locals_.back().push_back(v_ptr);
                 }

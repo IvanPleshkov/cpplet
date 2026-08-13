@@ -1,0 +1,33 @@
+struct Inner { int x; int y; };
+struct Outer { Inner i; int z; };
+struct WithCtor { int v; WithCtor(int a, int b) { v = a * 100 + b; } };
+struct One { int a; };
+int main() {
+  // 1 aggregate with two members, parenthesized (P0960)
+  struct Pair2 { int a; double b; };
+  Pair2 p(1, 2.5);
+  if (p.a != 1) return 1;
+  if (p.b != 2.5) return 2;
+  // 3 nested aggregate member, parenthesized outer
+  Outer o(Inner{4, 5}, 6);
+  if (o.i.x != 4) return 3;
+  if (o.i.y != 5) return 4;
+  if (o.z != 6) return 5;
+  // 6 single-element parenthesized aggregate init
+  One n(7);
+  if (n.a != 7) return 6;
+  // 7 trailing member omitted -> value-initialised
+  Pair2 q(8);
+  if (q.a != 8) return 7;
+  if (q.b != 0.0) return 8;
+  // 9 a real constructor still wins over the aggregate fallback
+  WithCtor w(2, 3);
+  if (w.v != 203) return 9;
+  // 10 single argument of the class's own type is still a COPY
+  One c(n);
+  if (c.a != 7) return 10;
+  // 11 narrowing is permitted in the parenthesized form
+  Pair2 r(9, 3);
+  if (r.b != 3.0) return 11;
+  return 0;
+}
