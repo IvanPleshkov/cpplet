@@ -84,6 +84,14 @@ public:
 // accepted predecessor even though `is_stmt_kind` accepts it — a folded
 // Block also appears mid-declaration (`auto f = []{ … };`, `enum E { …
 // };`), where the trailing `;` still belongs to the enclosing rule.
+//
+// The BODY position needs its own leg (#654). In `while (a--) ;`,
+// `for (…) ;`, `if (a) ; else ;` and `do ; while (c);` the null
+// statement follows the loop/if HEAD, not a finished statement, so the
+// predecessor test above correctly declines and nothing else folds it —
+// expr-stmt then mis-claimed the head's own `ParenExpr` plus the `;` as
+// a single ExprStmt and the whole loop reached lowering as a
+// Placeholder. `body_position` recognises exactly those left contexts.
 class EmptyStmtRule : public Rule {
 public:
     std::string_view name() const override { return "empty-stmt"; }
@@ -96,10 +104,54 @@ public:
         if (!is_punct(sc, PunctuatorId::Semicolon)) return {};
         const Node* prev = peek_prev_alive(p, i);
         if (prev && prev->kind != NodeKind::EmptyStmt
-            && (prev->kind == NodeKind::Block || !is_stmt_kind(prev->kind))) {
+            && (prev->kind == NodeKind::Block || !is_stmt_kind(prev->kind))
+            && !body_position(p, i, prev)) {
             return {};
         }
         return {1, fresh(NodeKind::EmptyStmt, *sc, *sc)};
+    }
+
+private:
+    // True when the `;` at `i` sits in a statement BODY slot, i.e. its
+    // left context is a just-folded loop/if head.
+    static bool body_position(const Node& p, std::size_t i, const Node* prev) {
+        // `do ;` and `else ;` — the keyword is the whole head.
+        if (is_kw(prev, KeywordId::Do) || is_kw(prev, KeywordId::Else))
+            return true;
+        // `if (c) ;` / `while (c) ;` / `switch (c) ;` lift their
+        // condition to a ParenExpr; a for-header stays a ParenGroup.
+        if (prev->kind != NodeKind::ParenExpr
+            && prev->kind != NodeKind::ParenGroup) return false;
+        // Hop back over the head's optional parts to the introducing
+        // keyword: `[[likely]]` attributes and `if constexpr`'s
+        // `constexpr`.
+        long back = -2;
+        const Node* head = peek(p, i, back);
+        while (head && (head->kind == NodeKind::AttributeList
+                        || is_kw(head, KeywordId::Constexpr))) {
+            head = peek(p, i, --back);
+        }
+        if (!head || head->kind != NodeKind::TokenKw) return false;
+        switch (head->keyword_id) {
+            case KeywordId::If:
+            case KeywordId::For:
+            case KeywordId::Switch:
+                return true;
+            case KeywordId::While:
+                // `while (c) ;` is a loop with a null body only if this
+                // `while` is not the trailer of a do-statement, whose
+                // own `;` is the statement terminator. A do-statement
+                // that has already folded left no `do` keyword behind,
+                // so a live one at this level means do-stmt is still
+                // waiting for this semicolon.
+                for (std::size_t j = i; j-- > 0; ) {
+                    const Node* n = p.children[j].get();
+                    if (n && is_kw(n, KeywordId::Do)) return false;
+                }
+                return true;
+            default:
+                return false;
+        }
     }
 };
 

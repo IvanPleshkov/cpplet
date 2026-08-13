@@ -152,6 +152,14 @@ inline bool is_stmt_kind(NodeKind k) {
         case NodeKind::TryStmt:
         case NodeKind::Block:
         case NodeKind::ContractAssertStmt:
+        // A folded null statement (#574's `empty-stmt`) is a statement
+        // like any other — without this the loop/if rules refused it as
+        // a BODY and `while (a--) ;` never folded (#654). `EmptyStmt`
+        // only ever appears where a statement was written, so no rule
+        // gains a shape it should have declined: the for-header slots
+        // that also carry `EmptyStmt` live inside a ParenGroup, which
+        // `empty-stmt` does not enter and the body tests never see.
+        case NodeKind::EmptyStmt:
             return true;
         default:
             return false;
