@@ -332,13 +332,30 @@ std::int64_t array_extent(Node& array_ty, const Node& range_expr,
     if (!decl || decl->kind != NodeKind::VarDecl || decl->children.size() < 3) {
         return -1;
     }
-    if (!decl->children[2] || decl->children[2]->kind != NodeKind::InitList) {
-        return -1;
+    const Node* init = decl->children[2].get();
+    if (!init) return -1;
+    std::int64_t n = -1;
+    if (init->kind == NodeKind::InitList) {
+        n = static_cast<std::int64_t>(init->children.size());
+    } else if (init->kind == NodeKind::StringLit) {
+        // `char a[] = "abc";` — the bound is the literal's code-unit
+        // count plus its terminating null ([dcl.init.string]/1). The
+        // decoded payload is raw little-endian bytes, `bits / 8` of
+        // them per unit; the width comes from the source prefix the
+        // lexer stashed on `keyword_id` (#618).
+        std::size_t stride = 1;
+        switch (init->keyword_id) {
+            case KeywordId::WCharT:
+            case KeywordId::Char32T: stride = 4; break;
+            case KeywordId::Char16T: stride = 2; break;
+            default:                 stride = 1; break;
+        }
+        n = static_cast<std::int64_t>(init->text.size() / stride) + 1;
     }
+    if (n < 0) return -1;
     Node* decl_array = decl->children[0] ? as_array_type(*decl->children[0])
                                           : nullptr;
     if (!decl_array || decl_array->children.size() != 1) return -1;
-    auto n = static_cast<std::int64_t>(decl->children[2]->children.size());
     decl_array->children.push_back(make_int_lit(n, *decl_array));
     return n;
 }

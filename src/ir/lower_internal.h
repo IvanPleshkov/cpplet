@@ -54,6 +54,34 @@ bool is_lvalue_kind(IrKind k);
 // aggregate builder (lower_stmt.cpp's `emit_array_assigns`).
 bool class_needs_ctor_call(Class* c, std::size_t argc);
 
+// Element width/signedness of a character or string literal, taken
+// from the source-level encoding prefix the lexer stashed on
+// `keyword_id` (`wrap_token_as_node`). Bare `'a'` / `"a"` and the
+// `u8` forms are byte-sized, `u` is 2 bytes, `L` / `U` are 4.
+// Shared by the literal lowering, `sizeof` and the string-literal
+// array-extent deduction so all three agree (#607 / #618).
+inline void char_lit_element_shape(const Node& n, int& bits, bool& sgn) {
+    switch (n.keyword_id) {
+        case KeywordId::WCharT:  bits = 32; sgn = true;  break;
+        case KeywordId::Char32T: bits = 32; sgn = false; break;
+        case KeywordId::Char16T: bits = 16; sgn = false; break;
+        case KeywordId::Char8T:  bits = 8;  sgn = false; break;
+        case KeywordId::Char:
+        default:                 bits = 8;  sgn = true;  break;
+    }
+}
+
+// Number of code units a `StringLit`'s decoded payload holds, NOT
+// counting the terminating null. `text` is raw little-endian bytes,
+// one cell per `bits / 8` of them.
+inline std::size_t string_lit_units(const Node& n) {
+    int bits = 8;
+    bool sgn = true;
+    char_lit_element_shape(n, bits, sgn);
+    const std::size_t stride = static_cast<std::size_t>(bits) / 8;
+    return stride ? n.text.size() / stride : n.text.size();
+}
+
 class Lowerer {
 public:
     Lowerer(SymbolTable& st, Diagnostics& diag, InstanceRegistry& reg)

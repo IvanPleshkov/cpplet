@@ -148,17 +148,24 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // Character literal — `text` holds the decoded UTF-8
             // bytes (single code unit for ASCII, multi-byte for
             // higher Unicode that we treat as the byte sequence's
-            // first cell). Plain `'a'` is `int` per [lex.ccon]/3
-            // but cpplet's tree-interp doesn't distinguish int8 vs
-            // int32 at the Value level — we keep the canonical
-            // `int` type so arithmetic with char operands matches
-            // the standard's integer promotion.
+            // first cell). Plain `'a'` is `char`, NOT `int`
+            // ([lex.ccon]/2 — C++ differs from C here), so
+            // `sizeof('a') == 1` (#607); the prefixed forms take
+            // their element type from the same `keyword_id` slot
+            // the string-literal rule uses. Arithmetic still
+            // behaves like `int` because the usual arithmetic
+            // conversions promote anything narrower than `int`
+            // first (arith_conv.h).
             auto out = make_node(IrKind::IntConst, n);
             out->int_value = n.text.empty()
                               ? 0
                               : static_cast<std::int64_t>(
                                     static_cast<std::uint8_t>(n.text[0]));
-            out->type = module_->types.int_t(32, true);
+            int lit_bits = 8;
+            bool lit_signed = true;
+            char_lit_element_shape(n, lit_bits, lit_signed);
+            out->type = module_->types.int_t(
+                static_cast<std::uint8_t>(lit_bits), lit_signed);
             return out;
         }
         case NodeKind::NullPtrLit: {
@@ -184,14 +191,7 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // and the `string-literal` rule).
             int char_bits = 8;
             bool char_is_signed = true;
-            switch (n.keyword_id) {
-                case KeywordId::WCharT:  char_bits = 32; char_is_signed = true;  break;
-                case KeywordId::Char32T: char_bits = 32; char_is_signed = false; break;
-                case KeywordId::Char16T: char_bits = 16; char_is_signed = false; break;
-                case KeywordId::Char8T:  char_bits = 8;  char_is_signed = false; break;
-                case KeywordId::Char:
-                default:                 char_bits = 8;  char_is_signed = true;  break;
-            }
+            char_lit_element_shape(n, char_bits, char_is_signed);
             auto out = make_node(IrKind::StringConst, n);
             out->text = n.text;
             // Stash the element width on the IR node so the
@@ -1034,6 +1034,22 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     // operand is a type, not an expression, so
                     // route through `lower_type` directly.
                     operand_type = lower_type(op);
+                } else if (op.kind == NodeKind::StringLit) {
+                    // A string literal is an ARRAY of N+1 code units
+                    // ([lex.string]/14), not the pointer it decays to
+                    // everywhere else in this lowering — `sizeof` is
+                    // one of the two contexts where the decay does not
+                    // happen (#618). Build the array type here rather
+                    // than letting `lower_expr` hand back the decayed
+                    // `const char*`, which measured the pointer.
+                    int lit_bits = 8;
+                    bool lit_signed = true;
+                    char_lit_element_shape(op, lit_bits, lit_signed);
+                    operand_type = module_->types.array_of(
+                        module_->types.int_t(
+                            static_cast<std::uint8_t>(lit_bits), lit_signed),
+                        static_cast<std::uint32_t>(
+                            string_lit_units(op) + 1));
                 } else {
                     IrNodePtr operand_ir = lower_expr(op);
                     if (operand_ir) operand_type = operand_ir->type;

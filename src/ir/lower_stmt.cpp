@@ -1746,6 +1746,25 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                     n.children[2]->children.size()));
         }
     }
+    // `char a[] = "hi";` — same size-deduced shape, but the extent
+    // comes from the literal's code units plus its terminating null
+    // ([dcl.init.string]/1), not from a brace list. Without this the
+    // local stayed typed `?` and every use of it Placeholder'd (#618).
+    if (!v->type
+        && n.children[0]
+        && n.children[0]->kind == NodeKind::ArrayType
+        && !n.children[0]->children.empty()
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::StringLit) {
+        TypePtr elem = lower_type(*n.children[0]->children[0]);
+        if (elem) {
+            v->type = module_->types.array_of(
+                elem,
+                static_cast<std::uint32_t>(
+                    string_lit_units(*n.children[2]) + 1));
+        }
+    }
     v->start_loc = n.start_loc;
     v->ast_back = &n;
     Variable* v_ptr = v.get();
@@ -1975,6 +1994,73 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             }
         }
     }
+    // String-literal init of a character array: `char a[] = "hi";` /
+    // `char a[7] = "hi";`. [dcl.init.string]/1 copies the literal's
+    // code units INTO the array — it is not a pointer store. Storing
+    // the `StringConst` straight into an array-typed slot left the
+    // storage holding a pointer value, so `a[1]` trapped "Subscript
+    // base isn't an array value" (#618). Desugar to the same
+    // per-element Assign block the brace-list path builds; the tail
+    // (the null terminator and any slots past the literal) is already
+    // zero from `default_value`.
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Array
+        && v_ptr->type->array.elem
+        && v_ptr->type->array.elem->kind == TypeKind::Int
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::StringLit) {
+        const Node& lit = *n.children[2];
+        int lit_bits = 8;
+        bool lit_signed = true;
+        char_lit_element_shape(lit, lit_bits, lit_signed);
+        const std::size_t stride = static_cast<std::size_t>(lit_bits) / 8;
+        const std::size_t units = string_lit_units(lit);
+        TypePtr elem_type = v_ptr->type->array.elem;
+        auto block = make_node(IrKind::Block, n);
+        auto vd = make_node(IrKind::VarDecl, n);
+        vd->var_ref = v_ptr;
+        block->children.push_back(std::move(vd));
+        for (std::size_t k = 0;
+             k < units && k < v_ptr->type->array.size; ++k) {
+            // Reassemble one code unit from the raw little-endian
+            // bytes `text` holds, then sign-extend it the way the
+            // element type reads it back.
+            std::uint64_t raw = 0;
+            for (std::size_t b = 0; b < stride; ++b) {
+                raw |= static_cast<std::uint64_t>(
+                           static_cast<std::uint8_t>(lit.text[k * stride + b]))
+                       << (8 * b);
+            }
+            std::int64_t value = static_cast<std::int64_t>(raw);
+            if (lit_signed && lit_bits < 64
+                && (raw >> (lit_bits - 1)) & 1u) {
+                value -= (static_cast<std::int64_t>(1) << lit_bits);
+            }
+            auto vr = make_node(IrKind::VarRef, n);
+            vr->var_ref = v_ptr;
+            vr->type = v_ptr->type;
+            auto subscript = make_node(IrKind::Subscript, n);
+            subscript->type = elem_type;
+            subscript->children.push_back(std::move(vr));
+            auto idx_const = make_node(IrKind::IntConst, n);
+            idx_const->int_value = static_cast<std::int64_t>(k);
+            idx_const->type = module_->types.int_t(32, true);
+            subscript->children.push_back(std::move(idx_const));
+            auto ch = make_node(IrKind::IntConst, n);
+            ch->int_value = value;
+            ch->type = elem_type;
+            auto assign = make_node(IrKind::Assign, n);
+            assign->type = elem_type;
+            assign->children.push_back(std::move(subscript));
+            assign->children.push_back(std::move(ch));
+            auto stmt = make_node(IrKind::ExprStmt, n);
+            stmt->children.push_back(std::move(assign));
+            block->children.push_back(std::move(stmt));
+        }
+        return block;
+    }
+
     // Multi-element brace-init for arrays: `int v[3] = {1, 2, 3};`,
     // including nested forms like `int v[2][3] = {{1,2,3},{4,5,6}};`
     // and trailing-elision shapes like `int v[3][2] = {{1,2}};`
