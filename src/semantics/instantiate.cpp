@@ -647,6 +647,12 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
     // Pick spec (or fall back to primary).
     const Node* body_class = primary->ast_node;
     SubstitutionMap mapping;
+    // #615: the spec's pack bindings must ride along — dropping them
+    // leaves any `Ts...` in the alias RHS unexpanded (an EMPTY pack
+    // then never erases its PackExpansion), and the reduced type
+    // (`List<int, Ts...>`) is not identity-equal to its spelled form
+    // (`List<int>`), so `Same<A, A>`-style partial specs can't match.
+    SubstitutionPackMap pack_mapping;
     // CB-212 / heap-use-after-free fix: `SpecMatch::spec_mapping`
     // holds raw `const Node*`s into trees that `SpecMatch::
     // mapping_storage` deep-owns. Move the storage out into a
@@ -664,6 +670,7 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
             && sm.spec->ast_node->kind == NodeKind::ClassDecl) {
             body_class = sm.spec->ast_node;
             mapping = std::move(sm.spec_mapping);
+            pack_mapping = std::move(sm.spec_pack_mapping);
             mapping_storage = std::move(sm.mapping_storage);
         }
     }
@@ -740,7 +747,8 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
                 || m->children.empty() || !m->children[0]) {
                 continue;
             }
-            SubstitutionResult bs = substitute(*m->children[0], mapping);
+            SubstitutionResult bs =
+                substitute(*m->children[0], mapping, pack_mapping);
             if (!bs.ok || !bs.tree) continue;
             auto qn = std::make_unique<Node>();
             qn->kind = NodeKind::QualifiedName;
@@ -759,7 +767,7 @@ NodePtr try_reduce_qname_member(const Node& qname, SymbolTable& st) {
         }
         return nullptr;
     }
-    SubstitutionResult sr = substitute(*alias_target, mapping);
+    SubstitutionResult sr = substitute(*alias_target, mapping, pack_mapping);
     if (!sr.ok || !sr.tree) return nullptr;
     sr.tree->start_loc = qname.start_loc;
     sr.tree->end_loc = qname.end_loc;
