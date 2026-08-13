@@ -1,5 +1,7 @@
 #include "ir/lower_internal.h"
 
+#include <algorithm>
+
 #include "semantics/value_category.h"
 
 // Statement + variable-declaration lowering.
@@ -320,12 +322,105 @@ IrNodePtr Lowerer::contextual_to_bool(IrNodePtr cond, const Node& src) {
     return call;
 }
 
+// A controlling condition is a full-expression ([intro.execution]/5):
+// the temporaries it materialises are destroyed as soon as its value is
+// known — before the selected branch, and once per round of a loop —
+// not at the enclosing block's exit, where an RAII counter or a lock
+// released by a dtor has long stopped mattering (#652). There is no
+// statement to hang a cleanup tail on, so the condition wraps itself:
+//
+//     ExprBlock{ Block{ ExprStmt(Materialize(cond)) }  // cleanup: dtors
+//                LValueToRValue(VarRef __tmp) }
+//
+// The Materialize parks the finished condition value in a temp so the
+// dtors can run before the block yields it. They go on the inner
+// Block's CLEANUP list rather than inline, because `cleanup_live` is
+// what skips a temp that this evaluation never bound — the untaken arm
+// of `if (c ? T(1) : T(2))` would otherwise destroy an unbound slot.
+//
+// Only temps a `Construct` in THIS condition initialised are shortened.
+// The other kind — a slot `make_materialize` fills with a raw value copy
+// of some class prvalue (a by-value call return, say) — never ran a
+// constructor, and its payload can still alias the object it was copied
+// from; destroying it on time turns an invisible leak into a visible
+// double release. Those keep the block-exit lifetime they have always
+// had, which is the residue #630 deferred.
+static void collect_construct_temps(const IrNode& n,
+                                    std::vector<Variable*>& out) {
+    if (n.kind == IrKind::Construct && n.var_ref) out.push_back(n.var_ref);
+    for (const auto& c : n.children) {
+        if (c) collect_construct_temps(*c, out);
+    }
+    for (const auto& c : n.cleanup) {
+        if (c) collect_construct_temps(*c, out);
+    }
+}
+
+IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
+    block_locals_.emplace_back();
+    IrNodePtr cond = contextual_to_bool(to_rvalue(lower_expr(cond_ast)),
+                                         cond_ast);
+    std::vector<Variable*> frame = std::move(block_locals_.back());
+    block_locals_.pop_back();
+    std::vector<Variable*> constructed;
+    if (cond) collect_construct_temps(*cond, constructed);
+    // Anything that is not a constructor-initialised full-expression
+    // temp keeps the enclosing frame's lifetime.
+    std::vector<Variable*> temps;
+    for (Variable* v : frame) {
+        const bool own = v && v->is_temp
+            && std::find(constructed.begin(), constructed.end(), v)
+                != constructed.end();
+        if (own) temps.push_back(v);
+        else if (!block_locals_.empty()) block_locals_.back().push_back(v);
+    }
+    auto give_back = [&]() {
+        if (block_locals_.empty()) return;
+        for (Variable* v : temps) block_locals_.back().push_back(v);
+    };
+    if (temps.empty()) return cond;
+    if (!cond || !cond->type) { give_back(); return cond; }
+    TypePtr ct = cond->type;
+    IrNodePtr mat = make_materialize(std::move(cond), ct, cond_ast);
+    if (!mat || mat->kind != IrKind::Materialize || !mat->var_ref) {
+        // No enclosing function to hold the temp — leave the lifetime
+        // as it was rather than emitting a half-built condition.
+        give_back();
+        return mat;
+    }
+    Variable* slot = mat->var_ref;
+    // Degenerate shape: the condition IS the constructed temp (a class
+    // with no `operator bool`, so `contextual_to_bool` had nothing to
+    // call). `make_materialize` then reuses that very slot, and running
+    // its dtor here would leave the block yielding a destroyed object.
+    if (std::find(temps.begin(), temps.end(), slot) != temps.end()) {
+        give_back();
+        return mat->children.empty() ? nullptr
+                                     : std::move(mat->children[0]);
+    }
+    auto stmt = make_node(IrKind::ExprStmt, cond_ast);
+    stmt->children.push_back(std::move(mat));
+    auto scope = make_node(IrKind::Block, cond_ast);
+    scope->children.push_back(std::move(stmt));
+    for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
+        if (auto dtor = emit_local_dtor_call(*it, cond_ast)) {
+            scope->cleanup.push_back(std::move(dtor));
+        }
+    }
+    auto blk = make_node(IrKind::ExprBlock, cond_ast);
+    blk->type = ct;
+    blk->children.push_back(std::move(scope));
+    auto vr = make_node(IrKind::VarRef, cond_ast);
+    vr->var_ref = slot;
+    vr->type = ct;
+    blk->children.push_back(to_rvalue(std::move(vr)));
+    return blk;
+}
+
 IrNodePtr Lowerer::lower_if(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "if missing parts");
     auto out = make_node(IrKind::If, n);
-    out->children.push_back(
-        contextual_to_bool(to_rvalue(lower_expr(*n.children[0])),
-                            *n.children[0]));
+    out->children.push_back(lower_condition(*n.children[0]));
     out->children.push_back(lower_stmt(*n.children[1]));
     if (n.children.size() >= 3 && n.children[2]) {
         out->children.push_back(lower_stmt(*n.children[2]));
@@ -339,10 +434,10 @@ IrNodePtr Lowerer::lower_while(const Node& n) {
     // Same contextual conversion as `lower_if` — `while (opt)` on a
     // class with `operator bool()` must call it, else the interp's
     // `to_bool` sees the raw struct payload and the loop never runs
-    // (#430).
-    out->children.push_back(
-        contextual_to_bool(to_rvalue(lower_expr(*n.children[0])),
-                            *n.children[0]));
+    // (#430). The wrapper also gives the condition its own
+    // full-expression frame, so a temporary built to test the loop dies
+    // once per round instead of accumulating until block exit (#652).
+    out->children.push_back(lower_condition(*n.children[0]));
     // Empty marker: a `break` in this body targets the loop, even when
     // the loop itself sits inside a `switch`.
     break_ctx_.emplace_back();
@@ -365,9 +460,7 @@ IrNodePtr Lowerer::lower_do(const Node& n) {
     break_ctx_.emplace_back();
     IrNodePtr body = lower_stmt(*n.children[0]);
     break_ctx_.pop_back();
-    out->children.push_back(
-        contextual_to_bool(to_rvalue(lower_expr(*n.children[1])),
-                            *n.children[1]));
+    out->children.push_back(lower_condition(*n.children[1]));
     out->children.push_back(std::move(body));
     return out;
 }
@@ -392,10 +485,10 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     }
     if (cond_expr) {
         // `for (; opt; …)` needs the same contextual conversion as
-        // `if` / `while` (#430); a missing condition lowers to a
-        // non-class node and passes through untouched.
-        for_node->children.push_back(
-            contextual_to_bool(to_rvalue(lower_expr(*cond_expr)), *cond_expr));
+        // `if` / `while` (#430), and the same per-round full-expression
+        // frame for its temporaries (#652); a missing condition lowers
+        // to a non-class node and passes through untouched.
+        for_node->children.push_back(lower_condition(*cond_expr));
     } else {
         // Omitted condition (`for (init; ; iter)`, `for (;;)`) —
         // [stmt.for]/1 makes the implied test always `true`. The slot

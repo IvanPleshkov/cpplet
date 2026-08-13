@@ -813,6 +813,13 @@ private:
     // synthesis miss.
     IrNodePtr emit_local_dtor_call(Variable* local, const Node& src);
 
+    // #652 — lower the controlling expression of an `if` / `while` /
+    // `for` / `do` as its own full-expression: class temporaries born
+    // while evaluating it die once its value is known, before the
+    // branch or the loop body runs. See the definition (lower_stmt.cpp)
+    // for the emitted shape.
+    IrNodePtr lower_condition(const Node& cond_ast);
+
     // #640 — wrap a block-scope `static`/`thread_local` declaration in
     // a run-once guard and register its program-exit destruction. See
     // the definition (lower_stmt.cpp) for the emitted shape.
@@ -1539,10 +1546,26 @@ private:
             if (arm->kind == IrKind::Ternary) return true;
             return false;
         };
+        // #652 — the same distribution is what a ternary with CLASS
+        // PRVALUE arms needs, for a different reason. `c ? T(1) : T(2)`
+        // bound to a `const T&` used to materialise the whole ternary
+        // into a fresh temp, on top of the per-arm temp each
+        // `Construct` already owns: one constructor call, two live
+        // destructor entries, so an RAII counter went negative. Bind
+        // each arm instead — the taken arm's own temp becomes the
+        // result object (guaranteed elision), and the untaken arm's
+        // temp is never bound, which the interpreter's `cleanup_live`
+        // check already skips. Arms may be mixed (one glvalue, one
+        // prvalue): both forms yield a `Value*`, which is all the
+        // Ternary needs.
+        auto arm_binds_directly = [&](const IrNode* arm) {
+            if (arm_is_glvalue(arm)) return true;
+            return arm && arm->kind == IrKind::Construct && arm->var_ref;
+        };
         if (expr->kind == IrKind::Ternary
             && expr->children.size() == 3
-            && arm_is_glvalue(expr->children[1].get())
-            && arm_is_glvalue(expr->children[2].get())) {
+            && arm_binds_directly(expr->children[1].get())
+            && arm_binds_directly(expr->children[2].get())) {
             auto then_addr = bind_ref(std::move(expr->children[1]),
                                        ref_type, src);
             auto else_addr = bind_ref(std::move(expr->children[2]),
@@ -1805,6 +1828,24 @@ private:
     IrNodePtr make_materialize(IrNodePtr rvalue, TypePtr underlying,
                                const Node& src) {
         if (!current_fn_ || !rvalue || !underlying) return rvalue;
+        // #652 — a `Construct` carrying `var_ref` ALREADY owns a
+        // registered temp slot: KConstructFinish builds the object in
+        // that slot and yields a copy of it. Minting a second temp here
+        // gives the one constructed object two destructor entries in
+        // the scope's cleanup tail (only one of which was ever matched
+        // by a constructor call), so `if (T(5).v == 5)` ran `~T` twice
+        // — an RAII counter went NEGATIVE. Reuse the existing slot;
+        // guaranteed copy elision ([class.temporary]/1) says the
+        // prvalue initialises the result object directly anyway. Same
+        // reasoning as `bind_ref`'s #451 carve-out one function up.
+        if (rvalue->kind == IrKind::Construct && rvalue->var_ref
+            && rvalue->var_ref->type == underlying) {
+            auto mat = make_node(IrKind::Materialize, src);
+            mat->var_ref = rvalue->var_ref;
+            mat->type = underlying;
+            mat->children.push_back(std::move(rvalue));
+            return mat;
+        }
         auto var = std::make_unique<Variable>();
         std::string nm = "__tmp_";
         nm.append(std::to_string(temp_counter_++));

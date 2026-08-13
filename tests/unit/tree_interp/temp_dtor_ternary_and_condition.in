@@ -1,0 +1,101 @@
+// #652 — a class prvalue materialised in a ternary arm or in an
+// if/while/for condition must be constructed and destroyed exactly
+// once, at the end of its full-expression.
+//
+// Two defects met here. Each such prvalue got a SECOND temp slot on top
+// of the one its `Construct` already owned, filled by a raw value copy
+// rather than a copy constructor — one constructor paired with two
+// destructor entries, so an RAII counter went NEGATIVE. And a condition
+// had no full-expression frame at all, so what it built lived to block
+// exit: a loop condition constructed one object per round and destroyed
+// exactly one of them.
+int alive = 0;
+
+struct T {
+    int v;
+    T(int x) : v(x) { alive = alive + 1; }
+    T(const T& o) : v(o.v) { alive = alive + 1; }
+    ~T() { alive = alive - 1; }
+};
+
+int use(const T& t) { return t.v; }
+
+int main() {
+    bool c = true;
+
+    // 1 — ternary arm bound to a const-ref parameter. The chosen arm is
+    //     built once, the other arm is never built, and exactly one
+    //     destructor runs at the end of the full-expression.
+    use(c ? T(1) : T(2));
+    if (alive != 0) return 1;
+    use(!c ? T(1) : T(2));
+    if (alive != 0) return 2;
+
+    // 2 — the value each arm yields is the arm's own object, not a
+    //     stale copy of the other's.
+    int a = use(c ? T(1) : T(2));
+    int b = use(!c ? T(1) : T(2));
+    if (a != 1) return 3;
+    if (b != 2) return 4;
+    if (alive != 0) return 5;
+
+    // 3 — nested ternary in the else arm.
+    if (use(!c ? T(1) : (c ? T(2) : T(3))) != 2) return 6;
+    if (alive != 0) return 7;
+
+    // 4 — a reference bound to a ternary prvalue extends the chosen
+    //     temporary's lifetime to the reference's ([class.temporary]/6):
+    //     alive inside the block, gone after it.
+    {
+        const T& r = c ? T(4) : T(5);
+        if (r.v != 4) return 8;
+        if (alive != 1) return 9;
+    }
+    if (alive != 0) return 10;
+
+    // 5 — temporary in an `if` condition dies before the branch runs.
+    if (T(6).v == 6) {
+        if (alive != 0) return 11;
+    } else {
+        return 12;
+    }
+    if (alive != 0) return 13;
+
+    // 6 — temporary in a `while` condition, rebuilt and destroyed every
+    //     round; three rounds must not leave three live objects behind.
+    int n = 0;
+    while (T(7).v == 7) {
+        n = n + 1;
+        if (alive != 0) return 14;
+        if (n == 3) break;
+    }
+    if (n != 3) return 15;
+    if (alive != 0) return 16;
+
+    // 7 — temporary in a `do`-`while` condition.
+    int m = 0;
+    do { m = m + 1; } while (T(m).v < 3);
+    if (m != 3) return 17;
+    if (alive != 0) return 18;
+
+    // 8 — temporary in a `for` condition and in a `for` body.
+    int s = 0;
+    for (int i = 0; T(i).v < 3; i = i + 1) { s = s + T(i).v; }
+    if (s != 3) return 19;
+    if (alive != 0) return 20;
+
+    // 9 — lifetimes that must NOT change: a named local lives to the
+    //     end of its block, and a ternary over two lvalues yields one
+    //     of them rather than a copy.
+    {
+        T x(8);
+        T y(9);
+        if (alive != 2) return 21;
+        if (use(c ? x : y) != 8) return 22;
+        if (use(!c ? x : y) != 9) return 23;
+        if (alive != 2) return 24;
+    }
+    if (alive != 0) return 25;
+
+    return 0;
+}
