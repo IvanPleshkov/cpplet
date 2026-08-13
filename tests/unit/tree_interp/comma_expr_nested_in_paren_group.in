@@ -1,0 +1,32 @@
+// #634 — a parenthesised comma expression nested inside another
+// ParenGroup deadlocked the parser: comma-expr only fired in an
+// unambiguous ARGUMENT slot (index 0 or right after a `,`), so the
+// `:` arm of a ternary and the RHS of a binary operator were never
+// folded and the whole declaration was dropped.
+int add(int a, int b) { return a + b; }
+
+int main() {
+    bool c = false;
+
+    // 1 — the issue's shape: comma expression in a ternary arm.
+    int y = (c ? 0 : (0, 1));
+    if (y != 1) return 1;
+
+    // 2 — right operand of a binary operator, one level in.
+    int z = (1 + (0, 1));
+    if (z != 2) return 2;
+
+    // 3 — the argument-slot shapes keep working.
+    int w = ((0, 1));
+    if (w != 1) return 3;
+
+    // 4 — a real call in the same slots is still a call, not a
+    //     comma expression.
+    int r = (c ? 0 : add(1, 2));
+    if (r != 3) return 4;
+
+    int s = (1 + add(1, 2));
+    if (s != 4) return 5;
+
+    return 0;
+}
