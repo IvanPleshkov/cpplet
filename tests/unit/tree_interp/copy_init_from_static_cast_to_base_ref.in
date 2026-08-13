@@ -1,0 +1,66 @@
+// #650 — copy-initialising a base-class value from `static_cast<Base&>(d)`
+// used to yield a ZEROED object: the reference cast hands the copy the
+// whole `D` payload, which then gets relabelled `B`, so every base field
+// reads 0. Each assert returns its own code.
+struct B {
+    int x;
+    B(int v) : x(v) {}
+    virtual int f() const { return x; }
+    virtual ~B() {}
+};
+
+struct D : B {
+    D(int v) : B(v) {}
+    int f() const override { return x * 2; }
+};
+
+// Non-polymorphic pair — the same defect, without a vtable in play.
+struct P { int a; P(int v) : a(v) {} };
+struct Q : P { int b; Q(int v) : P(v), b(v + 1) {} };
+
+// Two-level chain, so the sliced base is not the immediate base.
+struct M : D { M(int v) : D(v) {} };
+
+int main() {
+    D d(21);
+
+    // 1 — the issue's repro. `val` is a real `B`, so `val.f()` dispatches
+    //     statically to B::f and reads the copied `x`.
+    B val = static_cast<B&>(d);
+    if (val.f() != 21) return 1;
+
+    // 2 — the field probe from the issue.
+    B val2 = static_cast<B&>(d);
+    if (val2.x != 21) return 2;
+
+    // 3 — the no-cast control must keep working.
+    B plain = d;
+    if (plain.f() != 21) return 3;
+
+    // 4 — the reference itself still designates the DERIVED object, so
+    //     virtual dispatch through it stays dynamic.
+    B& r = static_cast<B&>(d);
+    if (r.f() != 42) return 4;
+    if (r.x != 21) return 5;
+
+    // 6 — non-polymorphic classes.
+    Q q(7);
+    P pv = static_cast<P&>(q);
+    if (pv.a != 7) return 6;
+
+    // 7 — the copy is independent of the source.
+    pv.a = 99;
+    if (q.a != 7) return 7;
+
+    // 8 — grandparent base through a two-level chain.
+    M m(5);
+    B gb = static_cast<B&>(m);
+    if (gb.x != 5) return 8;
+
+    // 9 — a same-class reference cast still copies the whole object.
+    B base(3);
+    B same = static_cast<B&>(base);
+    if (same.x != 3) return 9;
+
+    return 0;
+}

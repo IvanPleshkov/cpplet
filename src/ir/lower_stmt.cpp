@@ -2633,6 +2633,44 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                                            /*bind_reference=*/false,
                                            /*allow_class_arg=*/true);
             }
+            // #650 — `B val = static_cast<B&>(d);`. The reference-cast
+            // lowering (lower_expr's NamedCast branch) yields a MARKED
+            // AddrOf of the derived lvalue: a `B&` that designates the
+            // whole `D`. That is the deliberate by-reference convention
+            // — the parent Value keeps its `D` type so member access and
+            // virtual dispatch remap static→dynamic through it — but
+            // copy-INITIALISING a value from it is the one context where
+            // it is wrong: the interp's KVarBind derefs the reference and
+            // relabels the whole `D` payload as a `B`, so `val` reads
+            // back all zeros. Peel the synthetic wrap (the same
+            // `int_value == 1` marker the binary-op operand path uses,
+            // CB-207) so `slice_to_base_subobject` just below sees the
+            // `D` lvalue and narrows to the real base subobject —
+            // producing the identical IR the no-cast form `B val = d;`
+            // already produces. Deliberately gated on the source class
+            // actually deriving from the target: an unrelated or
+            // same-class cast keeps its current lowering untouched.
+            if (!is_ref && init && v_ptr->type
+                && v_ptr->type->kind == TypeKind::Struct
+                && v_ptr->type->class_def
+                && init->kind == IrKind::UnaryOp
+                && init->un_op == UnOp::AddrOf
+                && init->int_value == 1
+                && init->children.size() == 1 && init->children[0]
+                && init->children[0]->type
+                && init->children[0]->type->kind == TypeKind::Struct
+                && init->children[0]->type->class_def
+                && init->children[0]->type->class_def
+                       != v_ptr->type->class_def) {
+                std::vector<std::size_t> base_path;
+                bool base_ambiguous = false;
+                if (path_to_subobject(init->children[0]->type->class_def,
+                                      v_ptr->type->class_def, base_path,
+                                      base_ambiguous)
+                    && !base_ambiguous && !base_path.empty()) {
+                    init = std::move(init->children[0]);
+                }
+            }
             // #475 — `B b = d;` with `d` a `D`: narrow to the base
             // subobject so the local holds a real `B`, not a `D`
             // Value relabelled `B`. Reference locals bind the whole
