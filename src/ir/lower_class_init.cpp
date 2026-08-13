@@ -1474,7 +1474,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
             msg.append(ctor->ast_back->deleted_reason.data(),
                         ctor->ast_back->deleted_reason.size());
         }
-        report_deleted_use(loc, std::move(msg));
+        report_lowering_error(loc, std::move(msg));
     }
     // Declared-only (`C();`) and BODY-LESS defaulted ctors have no
     // executable body — calling them would later trip "function has

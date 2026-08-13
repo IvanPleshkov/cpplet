@@ -1,0 +1,66 @@
+// #656 companion — the flip side of
+// `explicit_conversion_not_a_builtin_operand.in`. Suppressing explicit
+// conversion functions in the #619 built-in-operand picker must NOT
+// take away the positions where [conv.general]/4 contextually converts
+// to bool: `if` / `while` / `for` conditions, `!`, `&&`, `||`. The
+// last two are the ones the fix has to carve out by hand — they reach
+// the SAME `lower_binary_op` tail as `+` does, so a blanket
+// "explicit is never a candidate" rule would silently break every
+// `if (p && q)` over smart pointers / optionals.
+//
+// Also pinned here: an implicit conversion sibling still converts for
+// the built-in operators, and direct-initialisation still sees the
+// explicit one.
+//
+// The second carve-out is the NON-arithmetic opposite operand. Reaching
+// the built-in tail only means cpplet found no user `operator@`, not
+// that the program declares none — `std::function`'s
+// `operator==(const function&, nullptr_t)` is currently unreachable
+// (its `const function<R(Args...)>&` parameter never folds into a
+// ParamDecl — #661), so refusing the conversion for `f == nullptr` would
+// reject a valid program. Those shapes stay permissive — deliberately
+// still accepts-invalid, so there is nothing correct to assert here;
+// `tests/std/functional/function_basic.in` is what pins the carve-out.
+
+struct E {
+    int v;
+    explicit operator bool() const { return v != 0; }
+};
+
+struct I {
+    int v;
+    operator int() const { return v; }
+};
+
+int main() {
+    E t{2};
+    E f{0};
+    I i{5};
+
+    // 1..3 — plain contextual conditions.
+    if (!t) return 1;
+    if (f) return 2;
+    while (f) return 3;
+
+    // 4 — `for` condition slot.
+    int spins = 0;
+    for (; f; ) { spins++; }
+    if (spins != 0) return 4;
+
+    // 5..8 — `&&` / `||`, class operand on either side, class on both.
+    if (!(t && true)) return 5;
+    if (!(true && t)) return 6;
+    if (!(f || t)) return 7;
+    if (f && t) return 8;
+
+    // 9 — an implicit conversion is unaffected by the explicit filter.
+    if (i + 1 != 6) return 9;
+    if (i * 2 != 10) return 10;
+
+    // 11 — direct-initialisation is a candidate position for explicit.
+    bool b(t);
+    if (!b) return 11;
+    if (!static_cast<bool>(t)) return 12;
+
+    return 0;
+}

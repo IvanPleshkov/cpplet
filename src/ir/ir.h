@@ -704,6 +704,16 @@ struct Function {
     // `lower_var_decl` reads this when picking which Function to
     // dispatch to for `A a{args}` / `A a(args)` brace / paren-init.
     bool is_constructor = false;
+    // #656 — `explicit` on the declaration. Threaded from the
+    // DeclModifierList by `collect_mods`. Consumed today only by the
+    // #619 built-in-operand picker, which must not reach an explicit
+    // conversion function ([over.match.conv]/1: explicit conversion
+    // functions are candidates only for direct-initialisation and
+    // contextual conversions). The other implicit-conversion sites
+    // (`apply_user_conversion`'s copy-init / by-value-argument
+    // callers, `pick_constructor`) still ignore it — silence there is
+    // not validity, it is an unclosed accepts-invalid hole.
+    bool is_explicit = false;
     // CB-155 — set on Functions that were synthesised via
     // member-template ctor instantiation
     // (`try_instantiate_ctor_template`). Distinguishes a per-T

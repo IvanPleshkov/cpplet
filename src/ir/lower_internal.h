@@ -254,7 +254,7 @@ public:
                 break;
             }
         }
-        // Needs `module_->entry` — see `report_deleted_use`.
+        // Needs `module_->entry` — see `report_lowering_error`.
         flush_deferred_deleted_diags();
         return std::move(module_);
     }
@@ -321,6 +321,8 @@ private:
         bool is_inline = false;
         bool is_virtual = false;
         bool is_friend = false;
+        // #656 — `explicit` conversion function / constructor.
+        bool is_explicit = false;
         // `static` on a class member function suppresses the implicit
         // `this` parameter; allocator_traits's `allocate` /
         // `deallocate` / `construct` / `destroy` are the path
@@ -1644,6 +1646,15 @@ private:
                      || t->kind == TypeKind::Pointer);
     }
 
+    // The scalar kinds that are ARITHMETIC — `is_scalar_kind` minus
+    // Pointer. #656 keys the explicit-conversion filter on this: an
+    // arithmetic opposite operand pins the built-in candidate set down
+    // to the usual-arithmetic-conversions family.
+    static bool is_arithmetic_kind(const TypePtr& t) {
+        return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
+                     || t->kind == TypeKind::Float);
+    }
+
     // Is `m` a conversion function (`operator T`)? Conversion-op decls
     // are synthesised with a name of the form `operator <target>`, so
     // the space after `operator` is the marker — but `operator new` /
@@ -1677,11 +1688,15 @@ private:
     }
 
     // `cls`'s conversion operator producing exactly `dst`, or null.
-    static Function* find_scalar_conversion_op(Class* cls, TypePtr dst) {
+    // `allow_explicit == false` restricts the search to the candidate
+    // set of an IMPLICIT conversion ([over.match.conv]/1) — see #656.
+    static Function* find_scalar_conversion_op(Class* cls, TypePtr dst,
+                                               bool allow_explicit = true) {
         if (!cls || !is_scalar_kind(dst)) return nullptr;
         for (Function* m : cls->methods) {
             if (!m || m->owning_class != cls) continue;
             if (!is_conversion_op(m)) continue;
+            if (!allow_explicit && m->is_explicit) continue;
             if (!same_scalar_type(m->return_type, dst)) continue;
             return m;
         }
@@ -1702,10 +1717,21 @@ private:
     // exact match) returns null and the caller leaves the operand
     // alone — a wrong pick would be a silent wrong value, which is the
     // very class of bug this closes.
-    static TypePtr pick_builtin_operand_conversion(Class* cls,
-                                                   TypePtr other) {
+    //
+    // #656 — `allow_explicit == false` drops explicit conversion
+    // functions from the candidate set ([over.match.conv]/1), so a
+    // class whose only conversion is `explicit operator bool` finds no
+    // destination. When suppressing one is the ONLY reason none was
+    // found, `*blocked` names it, so the caller can reject the program
+    // instead of silently feeding a struct to a scalar `BinaryOp`. The
+    // policy for WHEN to suppress lives with the caller —
+    // `convert_class_operands_for_builtin` documents it.
+    static TypePtr pick_builtin_operand_conversion(
+            Class* cls, TypePtr other, bool allow_explicit = true,
+            Function** blocked = nullptr) {
         if (!cls) return nullptr;
-        if (is_scalar_kind(other) && find_scalar_conversion_op(cls, other)) {
+        if (is_scalar_kind(other)
+            && find_scalar_conversion_op(cls, other, allow_explicit)) {
             return other;
         }
         TypePtr only = nullptr;
@@ -1713,9 +1739,14 @@ private:
             if (!m || m->owning_class != cls) continue;
             if (!is_conversion_op(m)) continue;
             if (!is_scalar_kind(m->return_type)) continue;
+            if (!allow_explicit && m->is_explicit) {
+                if (blocked && !*blocked) *blocked = m;
+                continue;
+            }
             if (!only) { only = m->return_type; continue; }
             if (!same_scalar_type(only, m->return_type)) return nullptr;
         }
+        if (only && blocked) *blocked = nullptr;
         return only;
     }
 
@@ -1789,8 +1820,32 @@ private:
     // class operand reaches only via a conversion. Without this the
     // struct operand fed a scalar `BinaryOp` and the interpreter
     // silently produced 0.
+    //
+    // #656 — an EXPLICIT conversion function is NOT in the candidate
+    // set of an implicit conversion ([over.match.conv]/1), so
+    // `explicit operator bool` must not let a class operand reach the
+    // built-in `+`. Two carve-outs keep the rule one-sided, i.e. only
+    // firing where the built-in candidate set is provably what's left:
+    //
+    //   * `&&` / `||` contextually convert their operands to bool
+    //     ([conv.general]/4), where an explicit conversion function IS
+    //     a candidate. Every `if (p && q)` over a smart pointer /
+    //     optional depends on this.
+    //   * the suppression only applies when the OTHER operand is
+    //     arithmetic. Reaching this tail means cpplet found no
+    //     user-declared `operator@` — which is NOT the same claim as
+    //     "the program declares none": `std::function`'s
+    //     `operator==(const function&, nullptr_t)` is unreachable
+    //     today because its `const function<R(Args...)>&` parameter
+    //     never folds into a ParamDecl (#661, a separate parser gap;
+    //     this carve-out goes away when it closes). Refusing there
+    //     would reject
+    //     a VALID program, so the pointer / class / nullptr operand
+    //     shapes keep the old permissive behaviour until the operator
+    //     lookup they depend on is trustworthy. Silence is not
+    //     validity — this closes the reported hole, not the family.
     void convert_class_operands_for_builtin(IrNodePtr& lhs, IrNodePtr& rhs,
-                                            const Node& src) {
+                                            const Node& src, BinOp op) {
         auto peel = [](const IrNodePtr& e) -> TypePtr {
             if (!e || !e->type) return nullptr;
             TypePtr t = e->type;
@@ -1802,13 +1857,28 @@ private:
         // way round.
         const TypePtr lt = peel(lhs);
         const TypePtr rt = peel(rhs);
+        const bool contextual =
+            op == BinOp::LogicalAnd || op == BinOp::LogicalOr;
         auto conv = [&](IrNodePtr& side, const TypePtr& self,
                         const TypePtr& other) {
             if (!self || self->kind != TypeKind::Struct
                 || !self->class_def) return;
-            TypePtr dst = pick_builtin_operand_conversion(self->class_def,
-                                                          other);
-            if (!dst) return;
+            const bool allow_explicit = contextual || !is_arithmetic_kind(other);
+            Function* blocked = nullptr;
+            TypePtr dst = pick_builtin_operand_conversion(
+                self->class_def, other, allow_explicit, &blocked);
+            if (!dst) {
+                if (blocked) {
+                    std::string msg = "no implicit conversion from '";
+                    msg.append(self->class_def->name.data(),
+                               self->class_def->name.size());
+                    msg += "' to a built-in operand type: '";
+                    msg.append(blocked->name.data(), blocked->name.size());
+                    msg += "' is explicit";
+                    report_lowering_error(diag_loc(src), std::move(msg));
+                }
+                return;
+            }
             side = apply_user_conversion(std::move(side), dst, src);
         };
         conv(lhs, lt, rt);
@@ -1913,6 +1983,13 @@ private:
     // C8 / P2573 — deleted-use diagnostics
     // =========================================================================
 
+    static DiagnosticLocation diag_loc(const Node& n) {
+        DiagnosticLocation loc;
+        loc.line = n.start_loc.line;
+        loc.column = n.start_loc.column;
+        return loc;
+    }
+
     // Implicit instantiation of a class template instantiates member
     // DECLARATIONS only; a member function's DEFINITION is instantiated
     // when it is odr-used ([temp.inst]/2,3). cpplet materialises every
@@ -1927,7 +2004,15 @@ private:
     // `flush_deferred_deleted_diags` once the whole module exists. Non-
     // instance contexts (ordinary functions, `main`, plain classes) are
     // reported immediately, as before.
-    void report_deleted_use(const DiagnosticLocation& loc, std::string msg) {
+    //
+    // The deferral is not specific to deleted uses — any lowering-time
+    // "this program is ill-formed" verdict raised inside an eagerly
+    // materialised instance body needs it, so #656's explicit-
+    // conversion rejection routes through the same entry point (which
+    // is why it is spelled `report_lowering_error`, not
+    // `report_deleted_use`).
+    void report_lowering_error(const DiagnosticLocation& loc,
+                               std::string msg) {
         // Instance classes are named by the canonical speller, so a
         // '<' in the owning class's name is the template-instance tell
         // (same test as `lower_collect` / `lower_expr` use).
@@ -2093,7 +2178,7 @@ private:
     // #493 — deleted-use diagnostics raised while lowering the body of
     // a template-instance member, keyed by that member. Emitted at the
     // end of `lower()` only for members reachable from the entry point.
-    // See `report_deleted_use`.
+    // See `report_lowering_error`.
     struct DeferredDiag {
         DiagnosticLocation loc;
         std::string msg;

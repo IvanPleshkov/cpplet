@@ -597,6 +597,7 @@ Lowerer::DeclMods Lowerer::collect_mods(const Node& dml) {
             case KeywordId::Inline:    m.is_inline    = true; break;
             case KeywordId::Virtual:   m.is_virtual   = true; break;
             case KeywordId::Friend:    m.is_friend    = true; break;
+            case KeywordId::Explicit:  m.is_explicit  = true; break;
             case KeywordId::Static:    m.is_static    = true; break;
             default: break;
         }
@@ -1137,6 +1138,7 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
     fn->is_consteval = mods.is_consteval;
     fn->is_inline    = mods.is_inline;
     fn->is_virtual   = mods.is_virtual;
+    fn->is_explicit  = mods.is_explicit;
     fn->is_noexcept  = fn_ast.is_noexcept;
     // Trailing `const` on a member function lands on the FuncDef's
     // `keyword_id`. We only treat methods (owning != null) as
@@ -1247,6 +1249,7 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
     fn->is_consteval = mods.is_consteval;
     fn->is_inline    = mods.is_inline;
     fn->is_noexcept  = ctor_ast.is_noexcept;
+    fn->is_explicit  = mods.is_explicit;
     fn->is_constructor = true;
     fn->start_loc = ctor_ast.start_loc;
     fn->ast_back = &ctor_ast;

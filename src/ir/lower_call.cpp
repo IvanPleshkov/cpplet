@@ -1114,7 +1114,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     msg.append(fn_ast->deleted_reason.data(),
                                 fn_ast->deleted_reason.size());
                 }
-                report_deleted_use(loc, std::move(msg));
+                report_lowering_error(loc, std::move(msg));
             }
         }
         if (!target) {
@@ -2578,7 +2578,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 msg.append(method->ast_back->deleted_reason.data(),
                             method->ast_back->deleted_reason.size());
             }
-            report_deleted_use(loc, std::move(msg));
+            report_lowering_error(loc, std::move(msg));
         }
         // With the nested-subobject layout, an inherited method's OWN
         // field accesses are relative to its owning class's subobject

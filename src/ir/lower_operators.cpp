@@ -1115,7 +1115,7 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // candidates are what's left; a class operand reaches them through
     // its conversion function. Must run before `to_rvalue`, which would
     // otherwise wrap the struct lvalue and hide it from the conversion.
-    convert_class_operands_for_builtin(lhs_lo, rhs_lo, n);
+    convert_class_operands_for_builtin(lhs_lo, rhs_lo, n, op);
     // #611 — `mp == nullptr` / `mp != nullptr` on a pointer to DATA
     // member. That carrier is an integer index biased so 0 is the null
     // one, and the interpreter's mixed pointer/non-pointer compare

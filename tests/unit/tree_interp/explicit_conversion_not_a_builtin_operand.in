@@ -1,0 +1,32 @@
+// #656 regression — an EXPLICIT conversion function must not be
+// reachable from the built-in operator candidate set.
+//
+// #619 taught `lower_binary_op`'s fall-through tail to route a class
+// operand through the class's conversion function, but the IR
+// `Function` carried no `is_explicit` flag, so
+// `find_scalar_conversion_op` could not tell the two apart. A class
+// whose ONLY conversion is `explicit operator bool()` therefore
+// converted for arithmetic and `e + 1` quietly evaluated to 2.
+//
+// [over.match.conv]/1: an explicit conversion function is a candidate
+// only for direct-initialisation and contextual conversions, so every
+// line below is ill-formed. Each one is reported; the program never
+// runs (the `return 99` would otherwise be the observable result).
+//
+// The contextual positions that DO see an explicit conversion (`if`,
+// `while`, `!`, `&&`, `||`) live in
+// `explicit_conversion_contextual_positions.in`.
+
+struct E {
+    int v;
+    explicit operator bool() const { return v != 0; }
+};
+
+int main() {
+    E e{1};
+    int a = e + 1;
+    int b = 2 - e;
+    int c = (e < 1);
+    int d = (e & 1);
+    return a + b + c + d + 99;
+}

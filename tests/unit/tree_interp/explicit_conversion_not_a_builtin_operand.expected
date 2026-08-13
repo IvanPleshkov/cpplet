@@ -1,0 +1,4 @@
+<unknown>:27:13: error: no implicit conversion from 'E' to a built-in operand type: 'operator bool' is explicit
+<unknown>:28:13: error: no implicit conversion from 'E' to a built-in operand type: 'operator bool' is explicit
+<unknown>:29:14: error: no implicit conversion from 'E' to a built-in operand type: 'operator bool' is explicit
+<unknown>:30:14: error: no implicit conversion from 'E' to a built-in operand type: 'operator bool' is explicit
