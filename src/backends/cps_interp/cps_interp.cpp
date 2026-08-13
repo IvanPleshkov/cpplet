@@ -278,7 +278,7 @@ struct Ctrl {
         KVCallThis, KVCallArg, KCallPlace, KContract,
         // statement continuations
         KVarBind, KRet, KIfBranch, KLoopHead, KLoopCheck, KForStep,
-        KResumeUnwind, KThrow, KPopException,
+        KResumeUnwind, KThrow, KPopException, KUnbindTemps,
         // frame markers
         FActivation, FScope, FLoop, FTry, FContract,
     } tag;
@@ -1613,6 +1613,25 @@ private:
     // order (the list is already in order; reverse-push for LIFO).
     void push_scope_cleanup(const IrNode* block,
                             const Variable* skip = nullptr) {
+        if (block->cleanup.empty()) return;
+        // Bindings are never erased by KVarBind, and `cleanup_live` tests
+        // only presence — so a frame that is evaluated MORE than once (a
+        // loop condition's #652 wrapper, a loop-body block) would see last
+        // round's temp still "live" even on a round that short-circuited
+        // past its Construct, and destroy it a second time. After the
+        // dtors run, drop the temp bindings; named locals keep the old
+        // presence semantics (intra-block goto resumes without cleanup,
+        // so their bindings are never dropped mid-scope).
+        bool any_temp = false;
+        for (const auto& c : block->cleanup) {
+            Variable* v = cleanup_target(c.get());
+            if (v && v->is_temp) { any_temp = true; break; }
+        }
+        if (any_temp) {
+            Ctrl ub = mk(Ctrl::KUnbindTemps);
+            ub.node = block;
+            push(std::move(ub));   // deepest — runs after every dtor
+        }
         for (auto it = block->cleanup.rbegin(); it != block->cleanup.rend(); ++it)
             if (*it && cleanup_live(it->get())
                 && (!skip || cleanup_target(it->get()) != skip)) push(xs(it->get()));
@@ -2507,6 +2526,15 @@ private:
                     if (!active_exceptions_.empty()) active_exceptions_.pop_back();
                     if (c.flag && !exception_storage_.empty())
                         exception_storage_.pop_back();
+                    break;
+                case Ctrl::KUnbindTemps:
+                    // See push_scope_cleanup — the block's temp dtors have
+                    // just run; drop their bindings so a re-evaluation of
+                    // this frame starts from "unbound".
+                    for (const auto& cl : c.node->cleanup) {
+                        Variable* v = cleanup_target(cl.get());
+                        if (v && v->is_temp) envs_.back().vars.erase(v);
+                    }
                     break;
                 case Ctrl::FLoop:
                     // Loop completed normally.

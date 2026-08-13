@@ -1,0 +1,53 @@
+// #652 review follow-up — a frame that is evaluated MORE than once (a
+// loop condition's full-expression wrapper, a loop-body block) must not
+// destroy LAST round's temporary on a round whose evaluation
+// short-circuited past (or ternary-selected away from) its Construct.
+// Bindings are never erased by KVarBind and cleanup_live tests only
+// presence, so the stale binding passed the liveness check and the
+// dtor ran again: `alive` went negative (a double release for an
+// owning type). KUnbindTemps now drops temp bindings once their dtors
+// have run.
+// Exit codes: 1/2 short-circuit condition, 3/4/5 alternating ternary
+// in a condition, 6/7/8 alternating ternary in a loop body. 0 = OK.
+int alive = 0;
+int drops = 0;
+struct T {
+    int v;
+    T(int x) { v = x; alive = alive + 1; }
+    ~T() { alive = alive - 1; if (alive < 0) drops = drops + 1; }
+};
+int use(const T& t) { return t.v; }
+int main() {
+    // 1) short-circuited loop condition: the last round's `i < 3` is
+    //    false, T(i) is never constructed — and must not be destroyed.
+    int i = 0;
+    while (i < 3 && T(i).v >= 0) { i = i + 1; }
+    if (alive != 0) return 1;
+    if (drops != 0) return 2;
+
+    // 2) alternating ternary inside a repeatedly evaluated condition:
+    //    each round binds one arm; the other arm's binding from an
+    //    EARLIER round is stale and must stay untouched.
+    int j = 0;
+    int acc = 0;
+    while (j < 4) {
+        if (use((j % 2) ? T(10) : T(20)) > 0) acc = acc + 1;
+        j = j + 1;
+    }
+    if (acc != 4) return 3;
+    if (alive != 0) return 4;
+    if (drops != 0) return 5;
+
+    // 3) the same alternation in a loop BODY block (reference-bound,
+    //    lifetime extended to the round's block exit).
+    int k = 0;
+    while (k < 4) {
+        const T& r = (k % 2) ? T(1) : T(2);
+        acc = acc + r.v;
+        k = k + 1;
+    }
+    if (acc != 4 + 6) return 6;
+    if (alive != 0) return 7;
+    if (drops != 0) return 8;
+    return 0;
+}
