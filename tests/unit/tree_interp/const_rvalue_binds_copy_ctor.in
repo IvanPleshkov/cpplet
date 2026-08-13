@@ -1,0 +1,69 @@
+// #648 — a CONST rvalue (`const S&&`) must not bind to the move
+// constructor `S(S&&)`: binding would drop const ([dcl.init.ref]/5),
+// so the only viable candidate is `S(const S&)` — a const lvalue
+// reference binds any rvalue. This is exactly why `std::move` on a
+// const object silently copies.
+//
+// Pre-fix the IR ctor picker read any `Reference`-typed argument as
+// "xvalue → prefer the move ctor" with no const test at all, so a
+// const object was MOVED FROM: mutation through const, and a double
+// free in an ownership type.
+//
+// The control cases below pin the normal path: a non-const xvalue
+// still moves, and a plain lvalue still copies.
+
+int copies = 0;
+int moves = 0;
+
+struct S {
+    S() {}
+    S(const S&) { copies++; }
+    S(S&&) { moves++; }
+};
+
+const S&& as_const_rvalue(const S& s) { return static_cast<const S&&>(s); }
+
+int main() {
+    // 1 — const xvalue via an explicit cast: copy, not move.
+    {
+        copies = 0; moves = 0;
+        const S a;
+        S b = static_cast<const S&&>(a);
+        (void)b;
+        if (copies != 1) return 1;
+        if (moves != 0) return 2;
+    }
+
+    // 2 — control: a NON-const xvalue still moves.
+    {
+        copies = 0; moves = 0;
+        S a;
+        S b = static_cast<S&&>(a);
+        (void)b;
+        if (copies != 0) return 3;
+        if (moves != 1) return 4;
+    }
+
+    // 3 — control: a plain lvalue still copies.
+    {
+        copies = 0; moves = 0;
+        S a;
+        S b = a;
+        (void)b;
+        if (copies != 1) return 5;
+        if (moves != 0) return 6;
+    }
+
+    // 4 — the same rule through a call whose declared return type is
+    // `const S&&` (the shape `std::move` of a const object produces).
+    {
+        copies = 0; moves = 0;
+        const S a;
+        S b = as_const_rvalue(a);
+        (void)b;
+        if (copies != 1) return 7;
+        if (moves != 0) return 8;
+    }
+
+    return 0;
+}

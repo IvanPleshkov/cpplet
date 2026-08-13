@@ -64,6 +64,58 @@ inline bool is_lvalue_ref_type(const Node* t) {
         && t->punct_id == PunctuatorId::Amp;
 }
 
+// True iff the type node `t` denotes a `const`-qualified type at the
+// top level. One leading ReferenceType is peeled first — the const in
+// `const S&&` sits on the REFERRED-TO type, which is exactly the
+// qualification [dcl.init.ref] compares against a reference parameter.
+// Nested QualifiedType wrappers (`const volatile S`) are walked.
+inline bool is_const_qualified_type(const Node* t) {
+    if (t && t->kind == NodeKind::ReferenceType) {
+        t = t->children.empty() ? nullptr : t->children[0].get();
+    }
+    while (t && t->kind == NodeKind::QualifiedType) {
+        if (t->keyword_id == KeywordId::Const) return true;
+        t = t->children.empty() ? nullptr : t->children[0].get();
+    }
+    return false;
+}
+
+// True iff the expression `e` is known to have a `const`-qualified
+// type, judged syntactically from the shapes that carry a readable
+// type node. Used to answer the reference-binding half of
+// [dcl.init.ref]/5: an rvalue-reference parameter (`S&&`) binds only a
+// NON-const rvalue, so `static_cast<const S&&>(x)` — and `std::move`
+// of a const object, whose instantiated return type spells the same
+// thing — must fall back to the `const S&` copy constructor (#648).
+//
+// Same contract as `is_lvalue_expr_shape`: it answers true only for
+// shapes it can pin, and false ("not known to be const") otherwise.
+inline bool is_const_qualified_expr_shape(const Node& e) {
+    switch (e.kind) {
+        case NodeKind::ParenExpr:
+            return !e.children.empty() && e.children[0]
+                && is_const_qualified_expr_shape(*e.children[0]);
+        case NodeKind::NamedCast:
+        case NodeKind::CastExpr:
+            // Both node kinds keep the target type in `children[0]`.
+            return !e.children.empty()
+                && is_const_qualified_type(e.children[0].get());
+        case NodeKind::CallExpr: {
+            // Read the const off the callee's declared return type,
+            // the same pin `is_lvalue_expr_shape` uses for the
+            // value-category half.
+            const Declaration* d = e.resolved_decl;
+            if (!d && !e.children.empty() && e.children[0]) {
+                d = e.children[0]->resolved_decl;
+            }
+            if (!d || !d->ast_node) return false;
+            return is_const_qualified_type(func_return_slot(*d->ast_node));
+        }
+        default:
+            return false;
+    }
+}
+
 // True iff the expression `e` is an lvalue, judged syntactically.
 //
 // Named sources (NameRef, member-access, subscript, `*p`, prefix

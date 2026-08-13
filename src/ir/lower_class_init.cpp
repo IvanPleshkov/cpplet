@@ -40,6 +40,23 @@ TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
         && value_category::is_lvalue_expr_shape(arg_ast)) {
         return ir_type->pointee;
     }
+    // #648 — the CONST rvalue. `pick_constructor`'s convention reads a
+    // `Reference` arg type as "this argument is an xvalue, prefer the
+    // move ctor", but [dcl.init.ref]/5 lets an `S&&` parameter bind
+    // only a NON-const rvalue: binding `const S&&` to it would drop
+    // const, so the only viable candidate is `S(const S&)` (a const
+    // lvalue ref binds any rvalue). That is exactly why `std::move` on
+    // a const object silently copies. Drop the xvalue signal so the
+    // copy ctor scores above the move ctor; without it, cpplet moved
+    // out of a const object — mutating through const and double-freeing
+    // in ownership types.
+    if (ir_type
+        && ir_type->kind == TypeKind::Reference
+        && ir_type->pointee
+        && !value_category::is_lvalue_expr_shape(arg_ast)
+        && value_category::is_const_qualified_expr_shape(arg_ast)) {
+        return ir_type->pointee;
+    }
     // #592 — the reverse direction. `pick_constructor`'s convention
     // reads a bare (non-Reference) Struct arg type as "this argument
     // is an lvalue", but a by-value call result (`f()` returning `M`
