@@ -1367,6 +1367,36 @@ void Lowerer::find_field_collect(Class* cls, std::string_view name,
     }
 }
 
+bool Lowerer::qualified_member_path(Class* recv_cls, const Node& qualifier,
+                                    std::string_view name,
+                                    std::vector<std::size_t>& out_path,
+                                    bool& out_ambiguous) {
+    out_ambiguous = false;
+    out_path.clear();
+    if (!recv_cls) return false;
+    Class* qual_cls = class_for_qualifier(qualifier);
+    if (!qual_cls) return false;
+    std::vector<std::size_t> base_path;
+    if (qual_cls != recv_cls
+        && !path_to_subobject(recv_cls, qual_cls, base_path, out_ambiguous)) {
+        return false;
+    }
+    // The two halves compose into one path because `path_to_subobject`
+    // and `find_field_collect` index the same layout at each level.
+    // `Subobj` mode for the second half skips the vbase slots
+    // duplicated inside a nested subobject; when the qualifier names
+    // the receiver's own class there is no descent yet, so the
+    // complete layout still applies.
+    std::vector<std::vector<std::size_t>> hits;
+    find_field_collect(qual_cls, name,
+                       base_path.empty() ? Mode::Complete : Mode::Subobj,
+                       base_path, hits);
+    if (hits.empty()) return false;
+    if (hits.size() > 1) { out_ambiguous = true; return false; }
+    out_path = std::move(hits.front());
+    return true;
+}
+
 bool Lowerer::is_vbase_slot(Class* cls, std::size_t slot_idx) {
     if (!cls || slot_idx >= cls->field_origin.size()) return false;
     Class* origin = cls->field_origin[slot_idx];
@@ -1638,7 +1668,24 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
     }
     const Node& obj_ast = *n.children[0];
     const Node& field_ast = *n.children[1];
-    if (field_ast.kind != NodeKind::NameRef) {
+    // #627 — `d.B1::x`: the member slot is a `QualifiedName` naming
+    // the base subobject the member belongs to. This is the only way
+    // to reach a member two bases declare under the same name (the
+    // unqualified `d.x` correctly reports an ambiguity), and it also
+    // reads/writes a specific base's copy in a diamond. The qualifier
+    // names a base; the leaf names the member inside it.
+    const Node* qualifier = nullptr;
+    const Node* leaf = &field_ast;
+    if (field_ast.kind == NodeKind::QualifiedName) {
+        if (field_ast.children.size() < 2) {
+            return placeholder(n, "member-access qualified name malformed");
+        }
+        qualifier = field_ast.children[field_ast.children.size() - 2].get();
+        leaf = field_ast.children.back().get();
+        if (!qualifier || !leaf || leaf->kind != NodeKind::NameRef) {
+            return placeholder(n, "member-access qualified name malformed");
+        }
+    } else if (field_ast.kind != NodeKind::NameRef) {
         return placeholder(n, "member-access name not NameRef");
     }
     IrNodePtr obj_ir = lower_expr(obj_ast);
@@ -1695,6 +1742,18 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
 
     std::vector<std::size_t> path;
     bool ambiguous = false;
+    if (qualifier) {
+        if (qualified_member_path(cls, *qualifier, leaf->text,
+                                   path, ambiguous)) {
+            return build_field_chain(std::move(obj_ir), cls, path,
+                                      /*subobj_after_first=*/true, n);
+        }
+        if (ambiguous) {
+            emit_ambiguous_member(n, *cls, leaf->text);
+            return placeholder(n, "ambiguous member access");
+        }
+        return placeholder(n, "qualified member is not a data field");
+    }
     if (find_field(cls, field_ast.text, path, ambiguous)) {
         return build_field_chain(std::move(obj_ir), cls, path,
                                   /*subobj_after_first=*/true, n);

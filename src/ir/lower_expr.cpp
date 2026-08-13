@@ -2198,6 +2198,22 @@ IrNodePtr Lowerer::lower_qualified_name(const Node& n) {
             && d->owning_scope->kind == ScopeKind::Class) {
             std::vector<std::size_t> path;
             bool ambiguous = false;
+            // #627 — when the qualifier names a BASE, it selects which
+            // subobject's copy is meant. `find_field` below ignores the
+            // qualifier entirely, so with the same name in two bases it
+            // reported an ambiguity and `B1::x` Placeholdered; with the
+            // name in a base AND in the derived class it silently read
+            // the derived one. Try the qualifier-scoped walk first and
+            // fall back to the unqualified one on any miss.
+            if (n.children.size() >= 2
+                && n.children[n.children.size() - 2]
+                && qualified_member_path(current_class_,
+                                         *n.children[n.children.size() - 2],
+                                         n.children.back()->text,
+                                         path, ambiguous)) {
+                return synthesize_this_field_access(n, path);
+            }
+            ambiguous = false;
             if (find_field(current_class_, n.children.back()->text,
                            path, ambiguous)) {
                 return synthesize_this_field_access(n, path);

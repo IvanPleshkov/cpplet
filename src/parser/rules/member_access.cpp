@@ -54,9 +54,16 @@ public:
         // deduction-guide trailing return type (`pair(T1, T2) ->
         // pair<T1, T2>;` — `->` followed by a TemplateId, then
         // `;` rather than parens, is the trailing-return shape).
+        // #627 — explicit qualification disambiguates a member that
+        // several bases declare: `d.B1::x`, `d.B2::x`. `B1::x` folds
+        // to a `QualifiedName` long before we get here (qualified-name
+        // sits far above member-access in priority), so without this
+        // the whole `d . QualifiedName` triple never folded and the
+        // statement rules swallowed the qualified half on its own.
         if (!member) return {};
         if (member->kind != NodeKind::NameRef
-            && member->kind != NodeKind::TemplateId) return {};
+            && member->kind != NodeKind::TemplateId
+            && member->kind != NodeKind::QualifiedName) return {};
         if (member->kind == NodeKind::TemplateId) {
             const Node* after_member = peek(p, i, member_off + 1);
             if (!after_member

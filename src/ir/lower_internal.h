@@ -1204,6 +1204,15 @@ private:
 
     void find_field_collect(Class* cls, std::string_view name, Mode mode, std::vector<std::size_t> path_so_far, std::vector<std::vector<std::size_t>>& hits);
 
+    // #627 — `Qual::member` against a receiver of class `recv_cls`
+    // (`d.B1::x`, or the implicit-`this` spelling `B1::x` inside a
+    // member body). The qualifier names the base subobject the member
+    // is looked up in, so navigate there first and search only from
+    // that base — which is what makes a name TWO bases declare
+    // reachable at all. Returns a single field path in the same
+    // layout `build_field_chain` walks.
+    bool qualified_member_path(Class* recv_cls, const Node& qualifier, std::string_view name, std::vector<std::size_t>& out_path, bool& out_ambiguous);
+
     static bool is_vbase_slot(Class* cls, std::size_t slot_idx);
 
     // Does the source-level type carried by `decl_ast` (a ParamDecl /

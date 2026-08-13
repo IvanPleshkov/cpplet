@@ -1,0 +1,57 @@
+// #627 — `d.B1::x` explicitly qualifies WHICH base subobject a member
+// comes from ([expr.ref], [class.access.base]).  It is the only way to
+// reach a member two bases declare under the same name, and it also
+// selects the base's copy when a derived class hides the name.  Both
+// the object-expression spelling (`d.B1::x`, `p->B1::x`) and the
+// implicit-`this` spelling inside a member body (`B1::x`) are covered,
+// for reads and for writes.  Exit code = the first failing check.
+struct B1 { int x = 40; };
+struct B2 { int x = 2; };
+struct D : B1, B2 {
+  int sum() const { return B1::x + B2::x; }
+  void bump() { B1::x = B1::x + 1; B2::x = B2::x + 1; }
+};
+struct E : D {};
+struct B { int x = 1; };
+struct H : B { int x = 2; int base_x() const { return B::x; } };
+struct V { int v = 7; };
+struct L : virtual V {};
+struct R : virtual V {};
+struct Dia : L, R {};
+int main() {
+  // 1-2: read each same-named base member through the object.
+  D d;
+  if (d.B1::x != 40) return 1;
+  if (d.B2::x != 2) return 2;
+  // 3-4: write through the qualified lvalue, one base at a time.
+  d.B1::x = 41;
+  if (d.B1::x != 41) return 3;
+  if (d.B2::x != 2) return 4;
+  // 5-6: same through a pointer, and via a base reference as a control.
+  D* p = &d;
+  p->B2::x = 5;
+  B2& as2 = d;
+  if (as2.x != 5) return 5;
+  if (d.B1::x + as2.x != 46) return 6;
+  // 7-8: implicit-`this` spelling inside a member body, read and write.
+  D d2;
+  if (d2.sum() != 42) return 7;
+  d2.bump();
+  if (d2.sum() != 44) return 8;
+  // 9: the qualifier is found through a grandchild too.
+  E e;
+  if (e.B1::x + e.B2::x != 42) return 9;
+  // 10-12: the qualifier beats name hiding — `B::x` is the base's copy.
+  H h;
+  if (h.x != 2) return 10;
+  if (h.B::x != 1) return 11;
+  if (h.base_x() != 1) return 12;
+  h.B::x = 9;
+  if (h.B::x != 9 || h.x != 2) return 13;
+  // 14-15: a virtual base has one shared copy, reachable by its name.
+  Dia g;
+  if (g.V::v != 7) return 14;
+  g.V::v = 8;
+  if (g.v != 8) return 15;
+  return 0;
+}
