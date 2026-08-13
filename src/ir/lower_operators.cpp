@@ -2021,7 +2021,32 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         return call;
     }
     IrNodePtr base = lower_expr(*n.children[0]);
-    IrNodePtr idx  = to_rvalue(lower_expr(*n.children[1]));
+    IrNodePtr raw_idx = lower_expr(*n.children[1]);
+    // #612 — [expr.sub]: `E1[E2]` is `*((E1)+(E2))`, so the operands
+    // are commutative and `1[xs]` means `xs[1]`. The parser folds the
+    // literal-headed form into a SubscriptExpr with the roles swapped;
+    // put the array/pointer operand back on the base side here. Only
+    // the built-in form commutes — a class receiver keeps its operand
+    // order (its `operator[]` may legitimately take a pointer index),
+    // so a Struct base never swaps and the class branch below can keep
+    // reading the index AST from `n.children[1]`.
+    if (base && raw_idx && base->type && raw_idx->type) {
+        auto peel = [](const TypePtr& t) {
+            return (t->kind == TypeKind::Reference && t->pointee) ? t->pointee
+                                                                  : t;
+        };
+        const TypePtr base_probe = peel(base->type);
+        const TypePtr idx_probe  = peel(raw_idx->type);
+        const bool base_indexable = base_probe->kind == TypeKind::Array
+                                    || base_probe->kind == TypeKind::Pointer
+                                    || base_probe->kind == TypeKind::Struct;
+        const bool idx_indexable = idx_probe->kind == TypeKind::Array
+                                   || idx_probe->kind == TypeKind::Pointer;
+        if (!base_indexable && idx_indexable) {
+            std::swap(base, raw_idx);
+        }
+    }
+    IrNodePtr idx = to_rvalue(std::move(raw_idx));
     if (!base || !idx) return placeholder(n, "subscript: child didn't lower");
     if (!base->type) return placeholder(n, "subscript: base has no type");
     TypePtr elem_type = nullptr;
