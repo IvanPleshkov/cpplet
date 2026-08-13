@@ -1,0 +1,57 @@
+// #651 — [stmt.dcl]/4: if the initializer of a block-scope static
+// exits by throwing an exception, the variable is NOT considered
+// initialised and initialisation is retried the next time control
+// passes through the declaration. The #640 once-guard was raised
+// BEFORE the initializer ran and never lowered again, so a failed
+// construction was permanently recorded as done: the next call handed
+// out a zero-filled object, and [basic.start.term]/1 then destroyed
+// that never-constructed object at exit.
+//
+// Output-based rather than an assert-chain: the exit-time destructors
+// run after `main` has already returned, so an exit code cannot see
+// them. Both halves are covered here — the retry, and the destructor
+// that must NOT fire for an object whose constructor never completed.
+extern "C" long __cpplet_write_stdout(const char* p, long n);
+
+void say(char c) { char b[2]; b[0] = c; b[1] = 10; __cpplet_write_stdout(b, 2); }
+
+// Throws on the first pass only: the second pass must construct it.
+int armed = 1;
+struct Retried {
+    Retried() { if (armed) { armed = 0; throw 1; } say('G'); }
+    ~Retried() { say('g'); }
+};
+
+// Never completes: no pass constructs it, so nothing may destroy it.
+struct Doomed {
+    Doomed() { throw 2; }
+    ~Doomed() { say('b'); }
+};
+
+// The scalar shape takes the other route — the backend's own
+// first-reach gate on the VarDecl, not the lowered once-guard.
+int seen = 0;
+int compute() { if (seen == 0) { seen = 1; throw 3; } return 7; }
+
+void use_retried() { static Retried r; }
+void use_doomed() { static Doomed d; }
+int use_scalar() { static int n = compute(); return n; }
+
+int main() {
+    try { use_retried(); } catch (int) { say('1'); }
+    use_retried();                                   // retried -> G
+
+    try { use_doomed(); } catch (int) { say('2'); }
+    try { use_doomed(); } catch (int) { say('3'); }  // retried, throws again
+
+    int v = 0;
+    try { v = use_scalar(); } catch (int) { say('4'); }
+    v = use_scalar();                                // retried -> 7
+    if (v != 7) say('X');
+
+    // Recursion is unchanged: the flag still goes up before the
+    // initializer, so a re-entrant pass sees the declaration as done
+    // instead of constructing twice or hanging.
+    say('.');
+    return 0;
+}

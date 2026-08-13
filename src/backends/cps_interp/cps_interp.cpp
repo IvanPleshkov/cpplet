@@ -2,6 +2,7 @@
 
 #include "runtime/runtime_host.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -476,6 +477,14 @@ public:
         }
     }
 
+    // Read a lowered once-flag without materialising its cell: a guard
+    // that was never reached has no entry and reads false (#651).
+    bool guard_is_set(const Variable* g) const {
+        auto it = shared_->static_locals.find(g);
+        if (it == shared_->static_locals.end() || !it->second) return false;
+        return to_bool(*it->second);
+    }
+
     // [basic.start.term]/1 (#640) — destroy every function-local
     // `static` that was actually constructed, in reverse order of
     // construction, after the entry point returns. `static_init_order`
@@ -490,9 +499,14 @@ public:
         const auto& order = shared_->static_init_order;
         for (auto it = order.rbegin(); it != order.rend(); ++it) {
             const IrNode* stmt = nullptr;
+            const Variable* guard = nullptr;
             for (const auto& d : module_->static_local_dtors)
-                if (d.object == *it) { stmt = d.stmt.get(); break; }
+                if (d.object == *it) { stmt = d.stmt.get(); guard = d.guard; break; }
             if (!stmt) continue;
+            // Reaching the declaration is not constructing the object:
+            // an initializer that threw left the once-flag false and
+            // there is nothing to destroy (#651).
+            if (guard && !guard_is_set(guard)) continue;
             envs_.push_back({});
             push(xs(stmt));
             trampoline();
@@ -2483,6 +2497,27 @@ private:
         Ctrl c = std::move(ctrl_.back());
         ctrl_.pop_back();
         switch (c.tag) {
+            case Ctrl::KVarBind: {
+                // [stmt.dcl]/4 (#651) — the initializer of a
+                // block-scope static exited by throwing, so the object
+                // is NOT initialised and the next pass through the
+                // declaration must try again. `static_inited` went up
+                // before the initializer ran (that is what stops a
+                // RECURSIVE re-entry from constructing twice); undo it
+                // here, on the one path where a retry is required.
+                // Class-typed statics take the IR once-guard route
+                // instead — their ctor is a sibling statement, not this
+                // VarDecl's operand.
+                if (uw_.kind == Unwind::Throw && c.node
+                    && c.node->kind == IrKind::VarDecl && c.node->var_ref
+                    && c.node->var_ref->is_static) {
+                    const Variable* v = c.node->var_ref;
+                    shared_->static_inited.erase(v);
+                    auto& ord = shared_->static_init_order;
+                    ord.erase(std::remove(ord.begin(), ord.end(), v), ord.end());
+                }
+                break;
+            }
             case Ctrl::FScope: {
                 // Goto targeting a Label in THIS block: resume there with no
                 // cleanup (locals stay in scope — intra-block jump).

@@ -1564,9 +1564,23 @@ IrNodePtr Lowerer::emit_local_dtor_call(Variable* local, const Node& src) {
 //     static bool __static_guard_N;            // gated VarDecl, false
 //     if (!__static_guard_N) {
 //         __static_guard_N = true;             // set BEFORE the init,
-//         <the declaration + its initialisation>   //  so re-entry sees
-//         <dtors of the initialiser's temps>       //  it as done
-//     }
+//         try {                                //  so RE-ENTRY sees it
+//             <the declaration + its initialisation>   //  as done
+//             <dtors of the initialiser's temps>
+//         } catch (...) {
+//             __static_guard_N = false;        // ...but a THROW undoes
+//             throw;                           //  it: [stmt.dcl]/4
+//         }                                    //  retries on the next
+//     }                                        //  pass (#651)
+//
+// The two paths out of the initialiser are deliberately different.
+// Recursive re-entry must NOT construct twice (UB, but a second
+// construction or a hang is the worst possible answer), so the flag
+// goes up front. An initializer that exits by throwing, by contrast,
+// leaves the object unconstructed and the standard requires the next
+// pass to try again — hence the catch-all that lowers the flag and
+// rethrows. The flag doubles as the "was it constructed?" record for
+// the exit-time destructor: `Module::StaticLocalDtor::guard`.
 //
 // The guard shares the object's storage class, so a `thread_local`
 // object initialises once PER THREAD.
@@ -1603,15 +1617,19 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
     if (has_static) obj->is_static = true;
     if (has_thread_local) obj->is_thread_local = true;
 
-    if (!has_thread_local) {
-        if (auto d = emit_local_dtor_call(obj, src))
-            module_->static_local_dtors.push_back({obj, std::move(d)});
-    }
     // A single `VarDecl` is already gated by the backend's own
     // first-reach check — leave the IR (and its goldens) exactly as
     // it was. Only a declaration that fanned out into sibling
     // statements needs the explicit guard.
-    if (decl->kind == IrKind::VarDecl && decl_locals.empty()) return decl;
+    const bool needs_guard =
+        !(decl->kind == IrKind::VarDecl && decl_locals.empty());
+    if (!needs_guard) {
+        if (!has_thread_local) {
+            if (auto d = emit_local_dtor_call(obj, src))
+                module_->static_local_dtors.push_back({obj, std::move(d), nullptr});
+        }
+        return decl;
+    }
 
     auto guard = std::make_unique<Variable>();
     std::string nm = "__static_guard_";
@@ -1624,6 +1642,11 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
     guard->is_thread_local = has_thread_local;
     Variable* gp = guard.get();
     current_fn_->locals.push_back(std::move(guard));
+
+    if (!has_thread_local) {
+        if (auto d = emit_local_dtor_call(obj, src))
+            module_->static_local_dtors.push_back({obj, std::move(d), gp});
+    }
 
     auto guard_read = [&]() {
         auto ref = make_node(IrKind::VarRef, src);
@@ -1640,29 +1663,46 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
     not_yet->type = gp->type;
     not_yet->children.push_back(guard_read());
 
-    auto set_true = make_node(IrKind::Assign, src);
-    set_true->type = gp->type;
-    {
+    auto set_guard = [&](bool to) {
+        auto assign = make_node(IrKind::Assign, src);
+        assign->type = gp->type;
         auto lhs = make_node(IrKind::VarRef, src);
         lhs->var_ref = gp;
         lhs->type = gp->type;
         auto rhs = make_node(IrKind::BoolConst, src);
-        rhs->bool_value = true;
+        rhs->bool_value = to;
         rhs->type = gp->type;
-        set_true->children.push_back(std::move(lhs));
-        set_true->children.push_back(std::move(rhs));
-    }
-    auto set_stmt = make_node(IrKind::ExprStmt, src);
-    set_stmt->children.push_back(std::move(set_true));
+        assign->children.push_back(std::move(lhs));
+        assign->children.push_back(std::move(rhs));
+        auto stmt = make_node(IrKind::ExprStmt, src);
+        stmt->children.push_back(std::move(assign));
+        return stmt;
+    };
 
-    auto body = make_node(IrKind::Block, src);
-    body->children.push_back(std::move(set_stmt));
-    body->children.push_back(std::move(decl));
+    auto init = make_node(IrKind::Block, src);
+    init->children.push_back(std::move(decl));
     for (auto it = decl_locals.rbegin(); it != decl_locals.rend(); ++it) {
         if (*it == obj) continue;
         if (auto d = emit_local_dtor_call(*it, src))
-            body->children.push_back(std::move(d));
+            init->children.push_back(std::move(d));
     }
+
+    // catch (...) { __static_guard_N = false; throw; } — [stmt.dcl]/4
+    // retry (#651). `type`/`class_ref`/`var_ref` all null is the
+    // wildcard handler; the operand-less Throw is a real rethrow.
+    auto handler_body = make_node(IrKind::Block, src);
+    handler_body->children.push_back(set_guard(false));
+    handler_body->children.push_back(make_node(IrKind::Throw, src));
+    auto handler = make_node(IrKind::Catch, src);
+    handler->children.push_back(std::move(handler_body));
+
+    auto guarded = make_node(IrKind::Try, src);
+    guarded->children.push_back(std::move(init));
+    guarded->children.push_back(std::move(handler));
+
+    auto body = make_node(IrKind::Block, src);
+    body->children.push_back(set_guard(true));
+    body->children.push_back(std::move(guarded));
 
     auto gate = make_node(IrKind::If, src);
     gate->children.push_back(std::move(not_yet));

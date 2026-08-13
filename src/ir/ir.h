@@ -828,9 +828,18 @@ struct Module {
     // the CONSTRUCTIONS it actually observed at run time, matching
     // each observed object against `object`. An object whose
     // declaration was never reached is never destroyed.
+    //
+    // `guard` is the once-flag the lowerer wrapped the declaration in
+    // ([stmt.dcl]/4, #651). Reaching the declaration is NOT the same
+    // as constructing the object: an initializer that exits by
+    // throwing leaves the flag false and the object unconstructed, so
+    // a backend must destroy only when the flag reads true. Null when
+    // the declaration needed no explicit guard (a bare `VarDecl` the
+    // backend already gates on its own first-reach check).
     struct StaticLocalDtor {
         Variable* object = nullptr;
         IrNodePtr stmt;
+        Variable* guard = nullptr;
     };
     std::vector<StaticLocalDtor> static_local_dtors;
     // Resolved `main`, if present. Backends use this as the entry
