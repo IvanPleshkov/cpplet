@@ -35,7 +35,14 @@ namespace {
 // picker seeds those args into the candidate's mapping before
 // deduction so non-deducible NTTPs (`f<0>(x)` where `I` is a NTTP)
 // still resolve.
-bool spell_tid_canonical(const Node& n, std::string& out);
+// `allow_owner_prefix` (#657): mirrors the engine's rule — a NameRef
+// naming a class-NESTED plain Type spells with its enclosing-class
+// qualification, except as a non-first QualifiedName component
+// (where the path already spells it). MUST stay byte-identical to
+// canonical_name.cpp's spell_impl on these shapes; both route the
+// prefix through canonical::spell_owner_class_prefix.
+bool spell_tid_canonical(const Node& n, std::string& out,
+                          bool allow_owner_prefix = true);
 
 // Recursive companion to `spell_tid_canonical` that strips
 // trailing args the instantiator default-filled
@@ -208,7 +215,8 @@ bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
 // entirely (regressed cb105_trait_chain_iterator_alias when this
 // was delegated to the engine). The CB-110 peel below is restricted
 // to namespace-scope builtin aliases for exactly that reason.
-bool spell_tid_canonical(const Node& n, std::string& out) {
+bool spell_tid_canonical(const Node& n, std::string& out,
+                          bool allow_owner_prefix) {
     switch (n.kind) {
         case NodeKind::NameRef:
             // CB-110: peel namespace-scope `using X = BuiltinType;`
@@ -244,13 +252,23 @@ bool spell_tid_canonical(const Node& n, std::string& out) {
                     return spell_tid_canonical(*tgt, out);
                 }
             }
+            // #657 — enclosing-class qualification for a nested
+            // Type; byte-identical to the engine's NameRef leg.
+            // Class-scope ALIASES stay bare (cb105).
+            if (allow_owner_prefix && n.resolved_decl
+                && n.resolved_decl->kind == DeclKind::Type) {
+                canonical::spell_owner_class_prefix(*n.resolved_decl, out);
+            }
             out.append(n.text.data(), n.text.size());
             return true;
         case NodeKind::QualifiedName:
             for (std::size_t i = 0; i < n.children.size(); ++i) {
                 if (i) out += "::";
                 if (!n.children[i]
-                    || !spell_tid_canonical(*n.children[i], out)) return false;
+                    || !spell_tid_canonical(*n.children[i], out,
+                                            /*allow_owner_prefix=*/i == 0)) {
+                    return false;
+                }
             }
             return true;
         case NodeKind::TemplateId: {

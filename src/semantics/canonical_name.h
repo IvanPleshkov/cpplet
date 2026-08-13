@@ -5,6 +5,8 @@
 #include <functional>
 #include <string>
 
+struct Declaration;
+
 namespace canonical {
 
 // CB-212: pre-spell hook. Applied to each TEMPLATE-ARG node (the
@@ -69,5 +71,17 @@ bool spell(const Node& n, std::string& out);
 // FunctionType param spelling, etc.). When `pre_arg` is empty or
 // returns null for a given node, the arg is spelled verbatim.
 bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg);
+
+// #657 — enclosing-CLASS qualification for a nested type. When `d`
+// is declared directly inside a class (or a chain of classes),
+// appends `Outer::[Inner::…]` — outermost first — and returns true.
+// Namespaces are NOT part of this prefix (the #357 namespace
+// decoration is a separate, deliberate mechanism). Shared by the
+// engine's NameRef leg AND overload.cpp's hand-rolled
+// `spell_tid_canonical` so both spell a nested class identically:
+// without it, `Task::promise_type` and `Gen::promise_type` both
+// spelled bare `promise_type` and collapsed to ONE
+// `coroutine_handle<promise_type>` registry instance.
+bool spell_owner_class_prefix(const ::Declaration& d, std::string& out);
 
 }  // namespace canonical

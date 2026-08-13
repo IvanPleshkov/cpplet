@@ -1,8 +1,8 @@
 // #617 — the owner's generator idiom through std <coroutine>:
 // from_promise round-trip, handle in an aggregate member, co_yield in
 // a while(true), resume()/done()/promise().current pulling 12 fib
-// values. One coroutine type per TU (see from_promise_task.in's note
-// on the nested-promise_type canonical-name collision).
+// values. (The two-types-in-one-TU shape is covered by
+// from_promise_two_types.in since #657.)
 #include <coroutine>
 
 struct Gen {

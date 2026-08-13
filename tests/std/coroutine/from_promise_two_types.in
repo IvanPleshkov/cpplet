@@ -1,0 +1,63 @@
+// #657 (coroutine face) — TWO coroutine types in one TU, each with a
+// nested `promise_type`. Both used to spell bare `promise_type` in
+// canonical names, collapsing to ONE coroutine_handle instance; the
+// loser's promise() returned the WRONG promise type and member reads
+// trapped. Now each nested promise_type keys its own instance
+// (coroutine_handle<Task::promise_type> / <Gen::promise_type>).
+// This is exactly the shape from_promise_task.in +
+// from_promise_generator.in had to avoid before the fix.
+#include <coroutine>
+
+struct Task {
+  struct promise_type {
+    Task get_return_object() { return Task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  ~Task() { if (h) h.destroy(); }
+};
+Task f() { co_return; }
+
+struct Gen {
+  struct promise_type {
+    int current;
+    Gen get_return_object() { return Gen{std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    std::suspend_always initial_suspend() { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int v) { current = v; return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+  std::coroutine_handle<promise_type> h;
+  ~Gen() { if (h) h.destroy(); }
+};
+Gen fib() {
+  int a = 0, b = 1;
+  while (true) {
+    co_yield a;
+    int n = a + b;
+    a = b;
+    b = n;
+  }
+}
+
+int main() {
+  {
+    Task t = f();
+    if (!t.h) return 1;
+    if (t.h.done()) return 2;
+    t.h.resume();
+    if (!t.h.done()) return 3;
+  }
+  Gen g = fib();
+  int last = -1;
+  for (int i = 0; i < 12; ++i) {
+    g.h.resume();
+    if (g.h.done()) return 10 + i;
+    last = g.h.promise().current;
+  }
+  return last == 89 ? 0 : 4;
+}

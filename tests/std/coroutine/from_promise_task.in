@@ -8,10 +8,10 @@
 // lookup), so the returned object was garbage. Also asserts #273:
 // done() becomes true at the final suspend point.
 //
-// NOTE: kept to ONE coroutine type per TU on purpose — two nested
-// `promise_type`s in one TU still collide in the canonical-name
-// registry (both spell bare `promise_type`); that is a separate open
-// speller issue, see the generator twin test.
+// (Historical note: this test was originally kept to ONE coroutine
+// type per TU because two nested `promise_type`s collided in the
+// canonical-name registry — fixed by #657; the combined shape now
+// lives in from_promise_two_types.in.)
 #include <coroutine>
 
 struct Task {

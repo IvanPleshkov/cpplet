@@ -2,10 +2,42 @@
 
 #include "semantics/declaration.h"
 #include "semantics/fold_constants.h"
+#include "semantics/scope.h"
 
 #include <cstdint>
+#include <vector>
 
 namespace canonical {
+
+bool spell_owner_class_prefix(const ::Declaration& d, std::string& out) {
+    // Collect enclosing classes innermost-first, then emit reversed.
+    // DELIBERATELY narrow: the prefix applies only when the whole
+    // owner chain is concrete NON-TEMPLATE classes (the
+    // `Task::promise_type` shape #657 is about). A template PRIMARY
+    // or a materialised INSTANCE as the owner is excluded — spelling
+    // those produced dependent-looking keys
+    // (`span<T, N>::element_type`) that the instantiation fixpoint
+    // re-requested each round, self-nesting without bound
+    // (`span<span<…>::element_type, …>`, the span-suite timeout).
+    // Instance-nested types keep their historical bare spelling.
+    std::vector<std::string_view> owners;
+    const Scope* s = d.owning_scope;
+    while (s && s->kind == ScopeKind::Class) {
+        const ::Declaration* oc = s->owning_decl;
+        if (!oc || oc->name.empty()) return false;
+        if (oc->template_decl_node) return false;   // template primary
+        if (oc->name.find('<') != std::string_view::npos) {
+            return false;                            // instance name
+        }
+        owners.push_back(oc->name);
+        s = oc->owning_scope;
+    }
+    for (auto it = owners.rbegin(); it != owners.rend(); ++it) {
+        out.append(it->data(), it->size());
+        out += "::";
+    }
+    return !owners.empty();
+}
 
 namespace {
 
@@ -104,8 +136,15 @@ bool spell_builtin_type(const Node& n, std::string& out) {
 }  // namespace
 
 namespace {
+// `allow_owner_prefix` (#657): whether a NameRef naming a class-
+// nested Type gets its enclosing-class qualification. True
+// everywhere except the non-first components of a QualifiedName —
+// there the qualification is already spelled by the preceding
+// components (`Task::promise_type` must not become
+// `Task::Task::promise_type`).
 bool spell_impl(const Node& n, std::string& out,
-                const PreSpellHook* pre_arg);
+                const PreSpellHook* pre_arg,
+                bool allow_owner_prefix = true);
 }
 
 bool spell(const Node& n, std::string& out) {
@@ -118,7 +157,8 @@ bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg) {
 
 namespace {
 bool spell_impl(const Node& n, std::string& out,
-                const PreSpellHook* pre_arg);
+                const PreSpellHook* pre_arg,
+                bool allow_owner_prefix);
 
 // Spell a single template-arg, consulting `pre_arg` first.
 // Returning the reduced shape's spelling on a successful
@@ -263,7 +303,8 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
 }
 
 bool spell_impl(const Node& n, std::string& out,
-                const PreSpellHook* pre_arg) {
+                const PreSpellHook* pre_arg,
+                bool allow_owner_prefix) {
     switch (n.kind) {
         case NodeKind::BuiltinType:
             return spell_builtin_type(n, out);
@@ -281,6 +322,17 @@ bool spell_impl(const Node& n, std::string& out,
                     out += scratch;
                     return true;
                 }
+            }
+            // #657 — a class-NESTED Type spells with its enclosing-
+            // class qualification: `Task::promise_type` and
+            // `Gen::promise_type` are distinct identities and must
+            // mint distinct registry keys. Restricted to plain Type
+            // declarations — a class-scope ALIAS keeps its bare name
+            // (the cb105 contract: instance member keys use the
+            // alias spelling).
+            if (allow_owner_prefix && n.resolved_decl
+                && n.resolved_decl->kind == DeclKind::Type) {
+                spell_owner_class_prefix(*n.resolved_decl, out);
             }
             out.append(n.text.data(), n.text.size());
             return true;
@@ -313,8 +365,13 @@ bool spell_impl(const Node& n, std::string& out,
                 }
             }
             for (std::size_t i = 0; i < n.children.size(); ++i) {
+                // Non-first components: qualification already spelled
+                // by the preceding path — suppress the #657 prefix.
                 if (!n.children[i]
-                    || !spell_impl(*n.children[i], out, pre_arg)) return false;
+                    || !spell_impl(*n.children[i], out, pre_arg,
+                                   /*allow_owner_prefix=*/i == 0)) {
+                    return false;
+                }
                 if (i + 1 < n.children.size()) out += "::";
             }
             return true;

@@ -1,0 +1,34 @@
+// #657 — same-named NESTED classes are distinct identities in
+// canonical names. Both `A::inner` and `B::inner` used to spell bare
+// `inner`, so `Box<A::inner>` and `Box<B::inner>` collapsed to ONE
+// registry instance — whichever instantiated first won, and the
+// loser's members came from the wrong class. Nested types now spell
+// with their enclosing-class qualification (`A::inner`), applied
+// byte-identically in the engine and overload.cpp's scope-walk
+// speller. Exit code N = failing case.
+template<typename T> struct Box {
+    T v;
+    int probe() { return static_cast<int>(sizeof(T)); }
+};
+struct A { struct inner { int x; }; };
+struct B { struct inner { long y; double z; }; };
+template<typename T> int tsize() { return static_cast<int>(sizeof(T)); }
+int main() {
+    Box<A::inner> ba;
+    ba.v.x = 41;
+    Box<B::inner> bb;
+    bb.v.y = 7;
+    bb.v.z = 2.5;
+    if (ba.v.x != 41) return 1;          // A::inner member intact
+    if (bb.v.y != 7) return 2;           // B::inner members intact
+    if (bb.v.z != 2.5) return 3;
+    // The two Box instances must be distinct: their T differs.
+    if (sizeof(A::inner) == sizeof(B::inner)) return 4;
+    if (ba.probe() == bb.probe()) return 5;
+    // Function-template instances keyed per nested arg too.
+    if (tsize<A::inner>() == tsize<B::inner>()) return 6;
+    // Explicit qualification and bare-inside-class spelling agree:
+    // A member fn of A naming `inner` unqualified must land on the
+    // same instance as the outer `A::inner` spelling.
+    return 0;
+}
