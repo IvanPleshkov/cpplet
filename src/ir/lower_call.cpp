@@ -2656,6 +2656,57 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         }
     }
 
+    // #620 — indirect call through an arbitrary function-pointer
+    // EXPRESSION: `ops[0](args)` off a dispatch table, `(*g)(args)`,
+    // `t.handler(args)` on a fn-ptr member. The NameRef spelling has
+    // its own branch far above (it must lose to the named-callee
+    // picker first); every other expression shape lands here, after
+    // all the class-callable readings have been tried, so the check
+    // is simply "does this expression evaluate to a function
+    // pointer". Same emission as the NameRef leg: `callee == nullptr`
+    // with the pointer expression as child 0.
+    {
+        IrNodePtr fp_expr = lower_expr(callee);
+        // `(*g)(args)` / `(**g)(args)`: dereferencing a function
+        // pointer yields a function lvalue that decays straight back
+        // to the same pointer ([conv.func]), so drop the Deref rather
+        // than emitting one — reading through it traps.
+        while (fp_expr && fp_expr->kind == IrKind::UnaryOp
+               && fp_expr->un_op == UnOp::Deref
+               && fp_expr->children.size() == 1
+               && fp_expr->children[0]) {
+            IrNode& inner = *fp_expr->children[0];
+            TypePtr it = inner.type;
+            if (it && it->kind == TypeKind::Reference && it->pointee) {
+                it = it->pointee;
+            }
+            if (!it || it->kind != TypeKind::Pointer || !it->pointee
+                || it->pointee->kind != TypeKind::Function) break;
+            fp_expr = std::move(fp_expr->children[0]);
+        }
+        TypePtr cal_t = fp_expr ? fp_expr->type : nullptr;
+        if (cal_t && cal_t->kind == TypeKind::Reference && cal_t->pointee) {
+            cal_t = cal_t->pointee;
+        }
+        TypePtr fn_t = nullptr;
+        if (cal_t && cal_t->kind == TypeKind::Pointer && cal_t->pointee
+            && cal_t->pointee->kind == TypeKind::Function) {
+            fn_t = cal_t->pointee;
+        } else if (cal_t && cal_t->kind == TypeKind::Function) {
+            fn_t = cal_t;
+        }
+        if (fp_expr && fn_t) {
+            auto out = make_node(IrKind::Call, n);
+            out->callee = nullptr;
+            out->type = fn_t->return_type;
+            IrNodePtr fp_rv = to_rvalue(std::move(fp_expr));
+            fp_rv->type = module_->types.pointer_to(fn_t);
+            out->children.push_back(std::move(fp_rv));
+            lower_call_args(n, *out, /*this_arg=*/nullptr);
+            return out;
+        }
+    }
+
     return placeholder(n, "call callee shape not yet lowered");
 }
 

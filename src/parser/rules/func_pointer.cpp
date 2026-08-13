@@ -76,26 +76,101 @@ void emit_multi_decl_tail(RuleResult& r, std::vector<NodePtr> mods,
     r.trailing_extra.push_back(std::move(base_type));
 }
 
+// The `(*…)` declarator slot, matched. Three shapes reach us — the
+// third one is the ARRAY-of-function-pointers declarator a dispatch
+// table spells, `void (*ops[2])()`. #620.
+//
+//   ParenExpr{UnaryOp(*, NameRef)}                  — plain fn ptr
+//   ParenExpr{UnaryOp(*, SubscriptExpr(name, N))}   — sized array
+//   ParenGroup{UnaryOp(*, NameRef), BracketGroup…}  — `[]`, unsized:
+//       an empty bracket never folds into a SubscriptExpr, so the slot
+//       stays a raw group and paren-expr can't lift it.
+//
+// `dims` comes back INNERMOST-FIRST, i.e. the order a type must wrap
+// them in: `ops[2][3]` is an array of 2 arrays of 3, so the `[3]`
+// wrap goes on first. A subscript chain nests left
+// (`SubscriptExpr(SubscriptExpr(ops, 2), 3)`), so walking it outward-in
+// already yields that order; trailing BracketGroups are in source
+// order and get reversed. Each dim node is a SubscriptExpr (size at
+// child 1) or a BracketGroup (size at child 0); either may be empty
+// for an unsized dimension.
+struct PtrDeclarator {
+    Node* name_parent = nullptr;  // its children[0] is the NameRef
+    std::vector<Node*> dims;
+};
+
+bool match_ptr_declarator(Node& declarator, PtrDeclarator* out) {
+    Node* unary = nullptr;
+    if (declarator.kind == NodeKind::ParenExpr
+        && declarator.children.size() == 1) {
+        unary = declarator.children[0].get();
+    } else if (declarator.kind == NodeKind::ParenGroup
+               && declarator.children.size() >= 2) {
+        unary = declarator.children[0].get();
+        for (std::size_t j = declarator.children.size(); j-- > 1;) {
+            Node* bg = declarator.children[j].get();
+            if (!bg || bg->kind != NodeKind::BracketGroup) return false;
+            if (bg->children.size() > 1) return false;
+            if (bg->children.size() == 1
+                && !is_expr_kind(bg->children[0]->kind)) return false;
+            out->dims.push_back(bg);
+        }
+    } else {
+        return false;
+    }
+    if (!unary || unary->kind != NodeKind::UnaryOp
+        || unary->punct_id != PunctuatorId::Star
+        || unary->children.size() != 1) return false;
+
+    Node* name_parent = unary;
+    Node* cur = unary->children[0].get();
+    while (cur && cur->kind == NodeKind::SubscriptExpr) {
+        if (cur->children.empty() || cur->children.size() > 2) return false;
+        if (cur->children.size() == 2
+            && !is_expr_kind(cur->children[1]->kind)) return false;
+        out->dims.push_back(cur);
+        name_parent = cur;
+        cur = cur->children[0].get();
+    }
+    if (!cur || cur->kind != NodeKind::NameRef) return false;
+    out->name_parent = name_parent;
+    return true;
+}
+
+// Wrap `elem` in one ArrayType per collected dimension. Consumes the
+// size expressions out of the (owned) declarator nodes, so this must
+// run before the NameRef is moved out of `name_parent`.
+NodePtr wrap_in_array_dims(NodePtr elem, const std::vector<Node*>& dims) {
+    for (Node* d : dims) {
+        const std::size_t size_at =
+            (d->kind == NodeKind::SubscriptExpr) ? 1 : 0;
+        auto arr = fresh(NodeKind::ArrayType, *elem, *d);
+        arr->children.push_back(std::move(elem));
+        if (d->children.size() > size_at) {
+            arr->children.push_back(std::move(d->children[size_at]));
+        }
+        elem = std::move(arr);
+    }
+    return elem;
+}
+
 // `Type (*Name)(Params) [= Init] ;` → VarDecl.
 class FuncPointerDeclRule : public Rule {
 public:
     std::string_view name() const override { return "func-pointer-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
-    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenExpr; }
+    // ParenGroup joins ParenExpr for the unsized-array declarator
+    // `T (*ops[])(…)`, whose empty bracket keeps the slot unfolded.
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenExpr || k == NodeKind::ParenGroup; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody || k == NodeKind::Block; }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
-        const Node* declarator = peek(p, i, 1);
-        if (!declarator || declarator->kind != NodeKind::ParenExpr
-            || declarator->children.size() != 1) return {};
-        const Node& inner = *declarator->children[0];
-        if (inner.kind != NodeKind::UnaryOp
-            || inner.punct_id != PunctuatorId::Star
-            || inner.children.size() != 1) return {};
-        const Node& name_n = *inner.children[0];
-        if (name_n.kind != NodeKind::NameRef) return {};
+        const std::size_t decl_at = index_alive_offset(p, i, 1);
+        if (decl_at == static_cast<std::size_t>(-1)) return {};
+        PtrDeclarator declr;
+        if (!match_ptr_declarator(*p.children[decl_at], &declr)) return {};
         const Node* params_pg = peek(p, i, 2);
         if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
 
@@ -139,12 +214,14 @@ public:
         fn_type->is_noexcept = spec_noexcept;
         auto ptr = wrap_in_pointer(std::move(fn_type));
 
+        // `(*ops[2])(…)` declares an ARRAY of function pointers — wrap
+        // the pointer type in one ArrayType per dimension. #620.
+        ptr = wrap_in_array_dims(std::move(ptr), declr.dims);
+
         auto vd = fresh(NodeKind::VarDecl, *ptr, *p.children[k]);
         vd->children.push_back(std::move(ptr));
-        // Extract the NameRef out of the ParenExpr-UnaryOp shape.
-        auto name_owned = std::move(
-            p.children[index_alive_offset(p, i, 1)]->children[0]->children[0]);
-        vd->children.push_back(std::move(name_owned));
+        // Extract the NameRef out of the `(*name…)` declarator shape.
+        vd->children.push_back(std::move(declr.name_parent->children[0]));
         if (init_idx != SIZE_MAX) {
             vd->children.push_back(std::move(p.children[init_idx]));
         }
