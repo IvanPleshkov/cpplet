@@ -120,6 +120,7 @@ RulePtr make_out_of_line_dtor_rule();
 RulePtr make_func_decl_rule();
 RulePtr make_func_def_rule();
 RulePtr make_func_param_rescue_rule();
+RulePtr make_array_ref_param_rule();
 RulePtr make_conversion_op_decl_rule();
 RulePtr make_alignas_spec_rule();
 RulePtr make_decl_modifier_rule();

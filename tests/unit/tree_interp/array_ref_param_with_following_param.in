@@ -1,0 +1,53 @@
+// #616 — a `T (&a)[N]` parameter FOLLOWED by another parameter used to
+// break the whole param-list fold, stranding the definition ("use of
+// undeclared identifier"). Covers all four declarator shapes: named
+// reference, unnamed reference, pointer-to-array, and a reference in
+// trailing (non-first) position — plus the expression control that
+// wears the same silhouette, `take(pick(&x)[0], 40)`.
+
+template <typename T, int N, typename Cmp>
+void isort(T (&a)[N], Cmp less) {
+    for (int i = 1; i < N; ++i) {
+        T v = a[i];
+        int j = i - 1;
+        while (j >= 0 && less(v, a[j])) { a[j + 1] = a[j]; --j; }
+        a[j + 1] = v;
+    }
+}
+
+template <typename T, int N>
+int sum(T (&a)[N], int extra) {
+    int s = extra;
+    for (int i = 0; i < N; ++i) s += a[i];
+    return s;
+}
+
+template <typename T, int N>
+int cnt(T (&)[N], int extra) { return N + extra; }
+
+template <typename T, int N>
+int first(T (*a)[N], int extra) { return (*a)[0] + extra; }
+
+template <typename T, int N>
+int back(int extra, T (&a)[N]) { return a[N - 1] + extra; }
+
+int nontempl(int (&a)[3], int k) { return a[0] + k; }
+
+int* pick(int* p) { return p; }
+int take(int v, int w) { return v + w; }
+
+int main() {
+    int xs[4] = {9, 3, 7, 1};
+    isort(xs, [](int a, int b) { return a < b; });
+    if (xs[0] != 1) return 1;                 // 1: isort did not sort
+    if (xs[3] != 9) return 2;                 // 2: isort did not sort
+    int ys[3] = {1, 2, 3};
+    if (sum(ys, 10) != 16) return 3;          // 3: named array-ref param
+    if (cnt(ys, 10) != 13) return 4;          // 4: unnamed array-ref param
+    if (first(&ys, 10) != 11) return 5;       // 5: pointer-to-array param
+    if (back(10, ys) != 13) return 6;         // 6: array-ref in 2nd position
+    if (nontempl(ys, 39) != 40) return 7;     // 7: non-template array-ref
+    int x = 2;
+    if (take(pick(&x)[0], 40) != 42) return 8;  // 8: control, real call args
+    return 0;
+}

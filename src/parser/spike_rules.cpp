@@ -54,6 +54,10 @@ std::vector<RulePtr> all_rules() {
     //
     // `func-pointer-param` fires very high priority.
     rules.push_back(make_func_pointer_param_rule());
+    // Same slot-level contract as `func-pointer-param`: decode one
+    // `T (&a)[N]` / `T (*a)[N]` parameter of a multi-parameter list
+    // into a ParamDecl so `param-list` can fold the group (#616).
+    rules.push_back(make_array_ref_param_rule());
     rules.push_back(make_attribute_list_rule());
     // `init-list` re-classifies an expression-position `{ … }` Block
     // as an InitList; must run after `block` (which forms the Block)

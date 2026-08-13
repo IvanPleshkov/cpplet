@@ -276,8 +276,128 @@ public:
     }
 };
 
+// Build `ParamDecl(ReferenceType|PointerType(ArrayType(ty, size_n))
+// [, name])` — the decoded form of a `ty (&name)[size_n]` /
+// `ty (*name)[size_n]` parameter declarator.
+NodePtr make_array_param_decl(const Node& ty, const Node& size_n,
+                               PunctuatorId ptr_or_ref, const Node* name_n) {
+    auto arr = fresh(NodeKind::ArrayType, ty, size_n);
+    arr->children.push_back(deep_copy(ty));
+    arr->children.push_back(deep_copy(size_n));
+    auto wrap = fresh(ptr_or_ref == PunctuatorId::Star
+                          ? NodeKind::PointerType
+                          : NodeKind::ReferenceType,
+                      ty, size_n);
+    if (ptr_or_ref == PunctuatorId::Amp) wrap->punct_id = PunctuatorId::Amp;
+    wrap->children.push_back(std::move(arr));
+    auto pd = fresh(NodeKind::ParamDecl, ty, name_n ? *name_n : size_n);
+    pd->children.push_back(std::move(wrap));
+    if (name_n) pd->children.push_back(deep_copy(*name_n));
+    return pd;
+}
+
+// Same reference/pointer-to-array parameter declarator as the rescue
+// above — `T (&a)[N]` / `T (*a)[N]` / their unnamed forms — but as ONE
+// slot of a MULTI-parameter list: `void isort(T (&a)[N], Cmp less)`.
+//
+// The single-param form folds into a ParenExpr, which
+// `func-param-rescue` claims from the enclosing declaration. With a
+// second parameter the group keeps its commas and stays a ParenGroup,
+// so nothing ever decodes the declarator and `param-list` bails at its
+// non-type first slot — the whole definition then strands as loose
+// siblings (#616). Rewriting the slot in place into a `ParamDecl` hands
+// the rest to `param-list`, which carries a pre-folded ParamDecl slot
+// through unchanged (same contract `func-pointer-param` uses).
+class ArrayRefParamRule : public Rule {
+public:
+    std::string_view name() const override { return "array-ref-param"; }
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::ParenGroup;
+    }
+    std::size_t lookforward() const override { return 3; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        // `is_pack` marks a ParenGroup whose left context is an
+        // unambiguous function declarator (`Type Name (`). Without it
+        // shape A below is indistinguishable from the expression
+        // `f(g(&x)[2], y)` — a call whose first argument subscripts a
+        // call result.
+        if (p.kind != NodeKind::ParenGroup || !p.is_pack) return {};
+        // Multi-parameter form only: a lone `T (&a)[N]` parameter is
+        // already handled (via the ParenExpr it folds into) by
+        // `func-param-rescue`, and claiming it here first would change
+        // that working path for no gain.
+        bool has_comma = false;
+        for (const auto& c : p.children) {
+            if (is_punct(c.get(), PunctuatorId::Comma)) {
+                has_comma = true;
+                break;
+            }
+        }
+        if (!has_comma) return {};
+        const Node* n = peek(p, i);
+        if (!n) return {};
+        // Shape A — named declarator. `T (&a)` parsed as a call and
+        // `[N]` as a subscript:
+        //   `SubscriptExpr(CallExpr(T, ArgList(UnaryOp &|*(a))), N)`.
+        if (n->kind == NodeKind::SubscriptExpr
+            && n->children.size() == 2
+            && n->children[0] && n->children[1]
+            && n->children[0]->kind == NodeKind::CallExpr
+            && n->children[0]->children.size() == 2) {
+            const Node& call = *n->children[0];
+            const Node& callee = *call.children[0];
+            const Node& arglist = *call.children[1];
+            const Node& size_n = *n->children[1];
+            if (is_type_kind(callee.kind)
+                && arglist.kind == NodeKind::ArgList
+                && arglist.children.size() == 1
+                && arglist.children[0]
+                && arglist.children[0]->kind == NodeKind::UnaryOp
+                && (arglist.children[0]->punct_id == PunctuatorId::Amp
+                     || arglist.children[0]->punct_id == PunctuatorId::Star)
+                && arglist.children[0]->children.size() == 1
+                && arglist.children[0]->children[0]
+                && arglist.children[0]->children[0]->kind == NodeKind::NameRef
+                && (size_n.kind == NodeKind::NameRef
+                     || size_n.kind == NodeKind::IntegerLit)) {
+                return {1, make_array_param_decl(
+                               callee, size_n, arglist.children[0]->punct_id,
+                               arglist.children[0]->children[0].get())};
+            }
+            return {};
+        }
+        // Shape B — unnamed declarator `T (&)[N]` / `T (*)[N]`. With no
+        // inner expression to fold, the three pieces stay peer siblings
+        // of the parameter group: `[Type, ParenGroup{&|*}, BracketGroup{N}]`.
+        if (!is_type_kind(n->kind)) return {};
+        const Node* mark = peek(p, i, 1);
+        const Node* dim = peek(p, i, 2);
+        if (!mark || !dim) return {};
+        if (mark->kind != NodeKind::ParenGroup
+            || mark->children.size() != 1
+            || (!is_punct(mark->children[0].get(), PunctuatorId::Amp)
+                 && !is_punct(mark->children[0].get(), PunctuatorId::Star))) {
+            return {};
+        }
+        if (dim->kind != NodeKind::BracketGroup
+            || dim->children.size() != 1
+            || !dim->children[0]
+            || (dim->children[0]->kind != NodeKind::NameRef
+                 && dim->children[0]->kind != NodeKind::IntegerLit)) return {};
+        const std::size_t last = index_alive_offset(p, i, 2);
+        if (last == static_cast<std::size_t>(-1)) return {};
+        return {last + 1 - i,
+                make_array_param_decl(*n, *dim->children[0],
+                                       mark->children[0]->punct_id, nullptr)};
+    }
+};
+
 }  // namespace
 
 RulePtr make_func_param_rescue_rule() {
     return std::make_unique<FuncParamRescueRule>();
+}
+
+RulePtr make_array_ref_param_rule() {
+    return std::make_unique<ArrayRefParamRule>();
 }

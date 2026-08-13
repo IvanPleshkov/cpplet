@@ -11196,58 +11196,53 @@
                     (ReferenceType
                       (NameRef T))
                     (NameRef tmp))))))))
-      (TemplateParamList
-        (TemplateTypeParam class
-          (NameRef T))
-        (TemplateNonTypeParam
-          (NameRef size_t)
-          (NameRef N)))
-      (TokenKw constexpr)
-      (BuiltinType void)
-      (NameRef swap)
-      (ParenGroup pack
-        (SubscriptExpr
-          (CallExpr
-            (NameRef T)
-            (ArgList
-              (UnaryOp &
-                (NameRef a))))
-          (NameRef N))
-        (TokenPunct ,)
-        (SubscriptExpr
-          (CallExpr
-            (NameRef T)
-            (ArgList
-              (UnaryOp &
-                (NameRef b))))
-          (NameRef N)))
-      (NoexceptExpr
-        (TemplateId
-          (NameRef is_nothrow_swappable_v)
-          (TemplateArgList
-            (NameRef T))))
-      (Block
-        (ForStmt
-          (VarDecl
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T))
+          (TemplateNonTypeParam
             (NameRef size_t)
-            (NameRef i)
-            (IntegerLit 0))
-          (ExprStmt
-            (BinaryOp <
-              (NameRef i)
-              (NameRef N)))
-          (UnaryOp ++
-            (NameRef i))
-          (ExprStmt
-            (CallExpr
-              (NameRef swap)
-              (ArgList
-                (SubscriptExpr
-                  (NameRef a)
+            (NameRef N)))
+        (DeclModifierList
+          (TokenKw constexpr)
+          (FuncDef
+            (BuiltinType void)
+            (NameRef swap)
+            (ParamList
+              (ParamDecl
+                (ReferenceType
+                  (ArrayType
+                    (NameRef T)
+                    (NameRef N)))
+                (NameRef a))
+              (ParamDecl
+                (ReferenceType
+                  (ArrayType
+                    (NameRef T)
+                    (NameRef N)))
+                (NameRef b)))
+            (Block
+              (ForStmt
+                (VarDecl
+                  (NameRef size_t)
+                  (NameRef i)
+                  (IntegerLit 0))
+                (ExprStmt
+                  (BinaryOp <
+                    (NameRef i)
+                    (NameRef N)))
+                (UnaryOp ++
                   (NameRef i))
-                (SubscriptExpr
-                  (NameRef b)
-                  (NameRef i)))))))
+                (ExprStmt
+                  (CallExpr
+                    (NameRef swap)
+                    (ArgList
+                      (SubscriptExpr
+                        (NameRef a)
+                        (NameRef i))
+                      (SubscriptExpr
+                        (NameRef b)
+                        (NameRef i))))))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
