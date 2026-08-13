@@ -1,0 +1,107 @@
+// #573 — a co_yield DIRECTLY inside a `case`.
+//
+// `flatten_co_control_flow` never flattened SwitchStmt, so the suspend
+// labels of a co_* in a case body stayed one Block below the resume
+// dispatcher's gotos, which only walk UP: the coroutine died with
+// `break/continue/goto escaped its function`. The flattener now keeps
+// the SwitchStmt as a pure dispatcher (`case A: goto __swcase_K_i;`)
+// and hoists every case body into the enclosing statement list, so the
+// labels become siblings of the dispatcher's gotos and the case-body
+// locals become ordinary top-level locals that `spill_locals` moves to
+// the heap frame.
+//
+// Covered here: fallthrough between cases (no goto is inserted between
+// hoisted bodies), `break` inside a case (rewritten to the hoisted end
+// label), a case body that is a Block with its own local, a nested
+// switch (its `break` binds to the INNER end label), and reaching the
+// statement after the switch.
+
+struct suspend_never {
+    bool await_ready() { return true; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+struct suspend_always {
+    bool await_ready() { return false; }
+    void await_suspend() {}
+    void await_resume() {}
+};
+
+void* __cpplet_current_frame();
+void __cpplet_coro_resume(void* p);
+
+struct Gen {
+    void* frame;
+    int* current_ptr;
+    struct promise_type {
+        int current;
+        Gen get_return_object() {
+            Gen g;
+            g.frame = __cpplet_current_frame();
+            g.current_ptr = &current;
+            return g;
+        }
+        suspend_never initial_suspend() { return {}; }
+        suspend_never final_suspend() { return {}; }
+        suspend_always yield_value(int v) { current = v; return {}; }
+        void return_void() {}
+        void unhandled_exception() {}
+    };
+};
+
+Gen counts(int k, int j) {
+    int base = 10;
+    switch (k) {
+    case 1:
+        co_yield base + 1;          // 11 — then falls through to case 2
+    case 2: {
+        int bonus = 2;
+        co_yield base + bonus;      // 12 — `bonus` survives the suspend
+        break;
+    }
+    case 3:
+        switch (j) {
+        case 7:
+            co_yield base + 7;      // 17
+            break;                  // binds to the INNER switch's end
+        default:
+            co_yield base;          // 10
+            break;
+        }
+        co_yield base + 3;          // 13 — the inner break lands here
+        break;
+    }
+    co_yield base + 9;              // 19 — also the no-case-matched path
+    co_return;
+}
+
+int next(Gen& g) {
+    __cpplet_coro_resume(g.frame);
+    return *g.current_ptr;
+}
+
+int main() {
+    // k == 1: 11, fallthrough to 12, break, 19.
+    Gen a = counts(1, 0);
+    if (*a.current_ptr != 11) return 1;
+    if (next(a) != 12) return 2;
+    if (next(a) != 19) return 3;
+
+    // k == 3, j == 7: inner case → 17, inner break → 13, break, 19.
+    Gen b = counts(3, 7);
+    if (*b.current_ptr != 17) return 4;
+    if (next(b) != 13) return 5;
+    if (next(b) != 19) return 6;
+
+    // k == 3, j == 0: inner default → 10, then 13, 19.
+    Gen c = counts(3, 0);
+    if (*c.current_ptr != 10) return 7;
+    if (next(c) != 13) return 8;
+    if (next(c) != 19) return 9;
+
+    // No case matches and there is no `default:` — skip the body.
+    Gen d = counts(99, 0);
+    if (*d.current_ptr != 19) return 10;
+
+    return 42;
+}

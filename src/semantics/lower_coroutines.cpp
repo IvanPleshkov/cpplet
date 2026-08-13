@@ -661,6 +661,33 @@ std::vector<NodePtr> flatten_for_with_co(SymbolTable& st, Node& fs);
 // top of the body).
 std::vector<NodePtr> flatten_do_with_co(SymbolTable& st, Node& ds);
 
+// Convert
+//   switch (cond) { case A: X; break; default: Y; }
+// into
+//   switch (cond) {          // dispatch only — no user code left
+//       case A:  goto __swcase_K_0;
+//       default: goto __swcase_K_1;
+//   }
+//   goto __sw_end_K;         // no case matched and no `default:`
+//   __swcase_K_0: {}
+//   X;                       // `break` → `goto __sw_end_K`
+//   __swcase_K_1: {}
+//   Y;
+//   __sw_end_K: {}
+//
+// Unlike the loop flatteners this one KEEPS a real SwitchStmt for the
+// dispatch itself — the IR lowerer already turns it into a
+// subject-temp + `if (subj == c) goto` chain (lower_stmt.cpp
+// `lower_switch`), so replicating the case-comparison semantics
+// (subject materialisation, integral promotion of the case constants)
+// at AST level would only duplicate it. What matters for #573 is that
+// the case BODIES move up to the enclosing statement list, where the
+// resume dispatcher's walk-up goto can reach their suspend labels.
+//
+// Fallthrough survives for free: consecutive case bodies are emitted
+// in source order with nothing but a label between them.
+std::vector<NodePtr> flatten_switch_with_co(SymbolTable& st, Node& ss);
+
 // Walk `node` recursively, replacing any IfStmt that contains a
 // `co_*` construct in its then/else branches with the flat form.
 // Stops at nested function-shaped boundaries.
@@ -705,6 +732,23 @@ void flatten_co_control_flow(SymbolTable& st, Node& node) {
         }
         if (c.kind == NodeKind::ForStmt && body_has_co(c)) {
             std::vector<NodePtr> rep = flatten_for_with_co(st, c);
+            if (!rep.empty()) {
+                node.children.erase(node.children.begin() + i);
+                for (std::size_t j = 0; j < rep.size(); ++j) {
+                    node.children.insert(node.children.begin() + i + j,
+                                            std::move(rep[j]));
+                }
+                --i;
+                continue;
+            }
+        }
+        // #573 — a co_* directly inside a `case` (as opposed to inside
+        // a switch that merely sits in a co-bearing loop body). Only
+        // sound when the parent is a statement list, for the same
+        // positional-slot reason as the bare-Block splice below.
+        if (node.kind == NodeKind::Block && c.kind == NodeKind::SwitchStmt
+            && body_has_co(c)) {
+            std::vector<NodePtr> rep = flatten_switch_with_co(st, c);
             if (!rep.empty()) {
                 node.children.erase(node.children.begin() + i);
                 for (std::size_t j = 0; j < rep.size(); ++j) {
@@ -899,6 +943,106 @@ std::vector<NodePtr> flatten_do_with_co(SymbolTable& st, Node& ds) {
         out.push_back(std::move(if_goto));
     }
     out.push_back(make_label_stmt(end_lbl, nullptr, ds));
+
+    // Recurse for further nested control flow inside the splice.
+    for (NodePtr& p : out) {
+        if (p) flatten_co_control_flow(st, *p);
+    }
+    return out;
+}
+
+// Rewrite `break;` → `goto end_label;` for the breaks owned by ONE
+// switch, i.e. stopping at every nested statement that swallows a
+// break of its own ([stmt.break]/1: an iteration statement or another
+// switch). `continue` is deliberately untouched: it never belongs to a
+// switch, so either an enclosing flattened loop already claimed it
+// (`rewrite_break_continue` descends through SwitchStmt for exactly
+// that reason) or it still belongs to a real loop that is still there.
+void rewrite_switch_break(Node& node, std::string_view end_label) {
+    switch (node.kind) {
+        case NodeKind::LambdaExpr:
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDef:
+        case NodeKind::WhileStmt:
+        case NodeKind::ForStmt:
+        case NodeKind::DoStmt:
+        case NodeKind::SwitchStmt:
+            return;
+        default:
+            break;
+    }
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (!node.children[i]) continue;
+        Node& c = *node.children[i];
+        if (c.kind == NodeKind::BreakStmt) {
+            node.children[i] = make_goto_stmt(end_label, c);
+            continue;
+        }
+        rewrite_switch_break(c, end_label);
+    }
+}
+
+std::vector<NodePtr> flatten_switch_with_co(SymbolTable& st, Node& ss) {
+    // SwitchStmt children: (cond, body-Block).
+    std::vector<NodePtr> out;
+    if (ss.children.size() < 2 || !ss.children[1]
+        || ss.children[1]->kind != NodeKind::Block) {
+        return out;
+    }
+    Node& body = *ss.children[1];
+    int k = ++flatten_label_counter;
+    std::string_view end_lbl = st.intern("__sw_end_" + std::to_string(k));
+
+    // The case bodies keep their `break`s only until here — rewrite
+    // them against the hoisted end label before anything moves, so a
+    // `break` nested inside an `if` in a case body is found too.
+    rewrite_switch_break(body, end_lbl);
+
+    // Pass 1 — name one label per case/default label, in source order.
+    std::vector<std::string_view> labels(body.children.size());
+    for (std::size_t i = 0; i < body.children.size(); ++i) {
+        const Node* c = body.children[i].get();
+        if (!c) continue;
+        if (c->kind == NodeKind::CaseLabel
+            || c->kind == NodeKind::DefaultLabel) {
+            labels[i] = st.intern("__swcase_" + std::to_string(k) + "_"
+                                    + std::to_string(i));
+        }
+    }
+
+    // Pass 2 — the dispatcher keeps the original cond and the original
+    // case/default labels, but every body statement is replaced by a
+    // single `goto` to the hoisted label.
+    auto dispatch_body = make_block(body);
+    for (std::size_t i = 0; i < body.children.size(); ++i) {
+        if (labels[i].empty()) continue;
+        dispatch_body->children.push_back(std::move(body.children[i]));
+        dispatch_body->children.push_back(
+            make_goto_stmt(labels[i], *dispatch_body->children.back()));
+    }
+    auto dispatch = make_node(NodeKind::SwitchStmt, ss);
+    dispatch->children.push_back(std::move(ss.children[0]));
+    dispatch->children.push_back(std::move(dispatch_body));
+    out.push_back(std::move(dispatch));
+
+    // Falling out of the dispatcher means "no case matched and there
+    // is no default" — skip the whole body. Emitted unconditionally:
+    // with a `default:` present the dispatcher always jumps and this
+    // goto is simply dead.
+    out.push_back(make_goto_stmt(end_lbl, ss));
+
+    // Pass 3 — the body, hoisted flat. Statements ahead of the first
+    // case label (legal, unreachable) land between the goto above and
+    // the first hoisted label, so they stay unreachable.
+    for (std::size_t i = 0; i < body.children.size(); ++i) {
+        if (!labels[i].empty()) {
+            out.push_back(make_label_stmt(labels[i], nullptr, ss));
+            continue;
+        }
+        if (body.children[i]) out.push_back(std::move(body.children[i]));
+    }
+    out.push_back(make_label_stmt(end_lbl, nullptr, ss));
 
     // Recurse for further nested control flow inside the splice.
     for (NodePtr& p : out) {
