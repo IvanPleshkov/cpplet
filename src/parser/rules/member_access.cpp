@@ -22,48 +22,7 @@ std::string_view spell_member_operator(const Node& n) {
     // conversion operator. Neither is a member-call spelling.
     if (n.keyword_id != KeywordId::Invalid) return {};
     if (n.punct_id == PunctuatorId::Invalid) return {};
-    switch (n.punct_id) {
-        case PunctuatorId::Plus:             return "operator+";
-        case PunctuatorId::Minus:            return "operator-";
-        case PunctuatorId::Star:             return "operator*";
-        case PunctuatorId::Slash:            return "operator/";
-        case PunctuatorId::Percent:          return "operator%";
-        case PunctuatorId::Amp:              return "operator&";
-        case PunctuatorId::Pipe:             return "operator|";
-        case PunctuatorId::Caret:            return "operator^";
-        case PunctuatorId::Tilde:            return "operator~";
-        case PunctuatorId::LogicalNot:       return "operator!";
-        case PunctuatorId::Assign:           return "operator=";
-        case PunctuatorId::Less:             return "operator<";
-        case PunctuatorId::Greater:          return "operator>";
-        case PunctuatorId::Equal:            return "operator==";
-        case PunctuatorId::NotEqual:         return "operator!=";
-        case PunctuatorId::LessEqual:        return "operator<=";
-        case PunctuatorId::GreaterEqual:     return "operator>=";
-        case PunctuatorId::Spaceship:        return "operator<=>";
-        case PunctuatorId::LogicalAnd:       return "operator&&";
-        case PunctuatorId::LogicalOr:        return "operator||";
-        case PunctuatorId::LeftShift:        return "operator<<";
-        case PunctuatorId::RightShift:       return "operator>>";
-        case PunctuatorId::PlusAssign:       return "operator+=";
-        case PunctuatorId::MinusAssign:      return "operator-=";
-        case PunctuatorId::StarAssign:       return "operator*=";
-        case PunctuatorId::SlashAssign:      return "operator/=";
-        case PunctuatorId::PercentAssign:    return "operator%=";
-        case PunctuatorId::AmpAssign:        return "operator&=";
-        case PunctuatorId::PipeAssign:       return "operator|=";
-        case PunctuatorId::CaretAssign:      return "operator^=";
-        case PunctuatorId::LeftShiftAssign:  return "operator<<=";
-        case PunctuatorId::RightShiftAssign: return "operator>>=";
-        case PunctuatorId::PlusPlus:         return "operator++";
-        case PunctuatorId::MinusMinus:       return "operator--";
-        case PunctuatorId::Arrow:            return "operator->";
-        case PunctuatorId::ArrowStar:        return "operator->*";
-        case PunctuatorId::Comma:            return "operator,";
-        case PunctuatorId::LeftParen:        return "operator()";
-        case PunctuatorId::LeftBracket:      return "operator[]";
-        default:                             return {};
-    }
+    return spell_operator_punct(n.punct_id);
 }
 
 // `Expr . NameRef` or `Expr -> NameRef` → MemberAccess. Tighter

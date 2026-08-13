@@ -175,6 +175,47 @@ bool operator_kw_is_member_spelling(
     return false;
 }
 
+// #655 — the FREE-call spelling `operator+(a, b)`. Same idea one form
+// over: an `operator` keyword immediately preceded by an expression
+// anchor that can never open a declarator (`=` `,` `;` `==` `!=`
+// `return` / `co_return`) is a callee, so its `(...)` holds ARGUMENTS
+// and must not be marked as a param-list context. Anything else — a
+// return type to the left, `::` qualification, `*` / `&` of a
+// declarator — keeps the declarator reading. Mirrors the left-pin the
+// operator-name rule applies when it spells the callee NameRef.
+bool operator_kw_is_expression_pinned(
+    const std::vector<NodePtr>& sibs, std::size_t kw) {
+    for (std::size_t k = kw; k-- > 0;) {
+        const Node* s = sibs[k].get();
+        if (!s) continue;
+        if (s->kind == NodeKind::TokenPunct) {
+            switch (s->punct_id) {
+                case PunctuatorId::Assign:
+                case PunctuatorId::Comma:
+                case PunctuatorId::Semicolon:
+                case PunctuatorId::Equal:
+                case PunctuatorId::NotEqual:
+                case PunctuatorId::LogicalNot:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        if (s->kind == NodeKind::TokenKw) {
+            return s->keyword_id == KeywordId::Return
+                || s->keyword_id == KeywordId::CoReturn;
+        }
+        return false;
+    }
+    // The keyword opens its frame (`bump(operator+(a, a))`,
+    // `{ operator+(a, b); }`): no declarator can START with
+    // `operator` — a declaration always carries a return type (or a
+    // qualifier) to its left, and a conversion operator never reaches
+    // this scan (the walk from `(` breaks on its non-punct type
+    // token). Expression.
+    return true;
+}
+
 // Close the top frame and merge into the parent frame as a group node.
 void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
     PrefoldFrame top = std::move(stack.back());
@@ -264,7 +305,8 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                     ++scanned;
                     if (s->kind == NodeKind::TokenKw
                         && s->keyword_id == KeywordId::Operator) {
-                        if (!operator_kw_is_member_spelling(sibs, k)) {
+                        if (!operator_kw_is_member_spelling(sibs, k)
+                            && !operator_kw_is_expression_pinned(sibs, k)) {
                             decl_context = true;
                         }
                         break;

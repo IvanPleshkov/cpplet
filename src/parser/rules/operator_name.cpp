@@ -77,6 +77,63 @@ public:
         if (arg->kind == NodeKind::TokenPunct
             && is_overloadable_punct(arg->punct_id)) {
             rep->punct_id = arg->punct_id;
+            // #655 — explicit call of a FREE operator function:
+            // `operator+(a, b)`. In that position the pair must become
+            // the NameRef spelling downstream stages resolve (mirror
+            // of member-access's #622 leg), or the enclosing statement
+            // never folds. A LEFT PIN is required (the #598/#599
+            // lesson): only anchors that cannot open a declarator
+            // convert — `=` `,` `;` `==` `!=` `return`, or the head
+            // position of an argument/init slot. Everything else
+            // (return type to the left, `*`/`&` of a declarator,
+            // `::` qualification, `.`/`->` member form) keeps the
+            // OperatorName shape for func-def / func-decl /
+            // qualified-name / member-access to claim. The call tail
+            // is also required, like #622: a free operator name is
+            // only ever usable as a callee.
+            // The rule fires on pass 1, when the call tail may still
+            // be the raw `(` token — accept both the folded and the
+            // raw silhouette.
+            const Node* tail = peek(p, i, 2);
+            if (tail && (tail->kind == NodeKind::ParenGroup
+                          || tail->kind == NodeKind::ParenExpr
+                          || is_punct(tail, PunctuatorId::LeftParen))) {
+                bool expr_pin = false;
+                const Node* prev = (i > 0) ? peek(p, i, -1) : nullptr;
+                if (prev) {
+                    if (prev->kind == NodeKind::TokenPunct) {
+                        switch (prev->punct_id) {
+                            case PunctuatorId::Assign:
+                            case PunctuatorId::Comma:
+                            case PunctuatorId::Semicolon:
+                            case PunctuatorId::Equal:
+                            case PunctuatorId::NotEqual:
+                            case PunctuatorId::LogicalNot:
+                                expr_pin = true;
+                                break;
+                            default:
+                                break;
+                        }
+                    } else if (is_kw(prev, KeywordId::Return)
+                                || is_kw(prev, KeywordId::CoReturn)) {
+                        expr_pin = true;
+                    }
+                } else {
+                    expr_pin = p.kind == NodeKind::ParenGroup
+                        || p.kind == NodeKind::ParenExpr
+                        || p.kind == NodeKind::ArgList
+                        || p.kind == NodeKind::InitList
+                        || p.kind == NodeKind::Block;
+                }
+                if (expr_pin) {
+                    std::string_view sp = spell_operator_punct(arg->punct_id);
+                    if (!sp.empty()) {
+                        auto nr = fresh(NodeKind::NameRef, *kw, *arg);
+                        nr->text = sp;
+                        return {2, std::move(nr)};
+                    }
+                }
+            }
         } else if (arg->kind == NodeKind::ParenGroup
                     && arg->children.empty()) {
             rep->punct_id = PunctuatorId::LeftParen;

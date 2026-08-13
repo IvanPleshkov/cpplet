@@ -179,6 +179,7 @@ public:
             // can recognise the constrained form.
             if (t->kind == NodeKind::NameRef
                 && j < p.children.size()
+                && peek(p, j)   // slot j may be a tombstone (#314)
                 && peek(p, j)->kind == NodeKind::BuiltinType
                 && peek(p, j)->keyword_id == KeywordId::Auto) {
                 auto synth = fresh(NodeKind::ConstrainedAutoType,

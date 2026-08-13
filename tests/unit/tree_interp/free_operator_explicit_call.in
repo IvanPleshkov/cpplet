@@ -1,0 +1,39 @@
+// #655 — explicit call of a FREE operator function: operator+(a, b).
+// The [operator, @] pair in an expression position must spell to the
+// NameRef callee ("operator+") the resolver already knows (mirror of
+// the #622 member leg), and the prefold CB-191 heuristic must not mark
+// the following (a, b) as a param-list context. The left pin (=, ',',
+// ';', ==, !=, '!', return, argument head) keeps every declarator
+// position — T operator+(...), N::operator+, T* / T& returns — on the
+// OperatorName path.
+// Exit codes: 1 init form, 2 == form via !, 3 argument position,
+// 4 comma-arg position, 5 return form, 6 implicit spelling still
+// works, 7 member spelling still works, 8 statement position. 0 = OK.
+int sink = 0;
+struct P {
+    int x;
+    P operator*(P o) { P r; r.x = x * o.x; return r; }
+};
+P operator+(P a, P b) { P r; r.x = a.x + b.x; return r; }
+bool operator==(P a, P b) { return a.x == b.x; }
+int take(P p) { return p.x; }
+int pick(int n, P p) { return n + p.x; }
+void bump(P p) { sink = sink + p.x; }
+P mk(int v) { P p; p.x = v; return p; }
+int main() {
+    P a = mk(3);
+    P b = mk(4);
+    P c = operator+(a, b);
+    if (c.x != 7) return 1;
+    if (!operator==(c, c)) return 2;
+    if (take(operator+(a, b)) != 7) return 3;
+    if (pick(10, operator+(b, b)) != 18) return 4;
+    P d = mk(1);
+    if (!(operator+(a, d) == mk(4))) return 5;
+    if (!(a + b == c)) return 6;
+    if (a.operator*(b).x != 12) return 7;
+    bump(operator+(a, a));
+    operator+(a, b);
+    if (sink != 6) return 8;
+    return 0;
+}
