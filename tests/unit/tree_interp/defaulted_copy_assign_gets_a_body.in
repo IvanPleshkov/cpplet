@@ -1,0 +1,142 @@
+// #635 — an explicitly `= default`-ed copy/move assignment operator must
+// get the memberwise body of [class.copy.assign]/12.  cpplet synthesized
+// one only when some subobject needed a real `operator=` call; for a
+// class whose members are all scalars the declaration stayed bodiless
+// and calling it died with "function 'operator=' has no body".  The
+// declaration is user-written, so a callsite pins it and it MUST be
+// defined — unlike the purely implicit operator, whose call-free body is
+// equivalent to the built-in bitwise assignment.
+// Exit code = the first failing check.
+int base_assigns = 0;
+int member_assigns = 0;
+
+// (1) scalar members only — the shape that used to have no body at all.
+struct S {
+  int x = 1;
+  int y = 2;
+  S& operator=(const S&) = default;
+};
+
+// (2) defaulted move assignment alongside a defaulted copy assignment.
+struct M {
+  int v = 0;
+  M& operator=(const M&) = default;
+  M& operator=(M&&) = default;
+};
+
+// (3) a member with a user-written operator= still gets the real call,
+//     and the scalar sibling is still copied.
+struct Log {
+  int n = 0;
+  Log& operator=(const Log& o) { member_assigns++; n = o.n + 100; return *this; }
+};
+struct Holder {
+  Log l;
+  int k = 0;
+  Holder& operator=(const Holder&) = default;
+};
+
+// (4) base subobject goes through the base's operator=.
+struct B {
+  int b = 0;
+  B& operator=(const B& o) { base_assigns++; b = o.b + 10; return *this; }
+};
+struct D : B {
+  int d = 0;
+  D& operator=(const D&) = default;
+};
+
+// (5) empty class, array member, and a polymorphic class: the memberwise
+//     body must not disturb the vtable pointer.
+struct E { E& operator=(const E&) = default; };
+struct A { int a[3] = {1, 2, 3}; A& operator=(const A&) = default; };
+struct V {
+  int p = 0;
+  virtual int f() const { return 1; }
+  V& operator=(const V&) = default;
+  virtual ~V() {}
+};
+struct W : V { int q = 0; int f() const override { return 2; } };
+
+// (6) the same class in a NAMESPACE, assigned from a call rvalue.  A
+// body-less member declaration introduces no function scope, so the
+// return/param types used to lower to `?` (the collect walk's scope
+// cursor sat at the global root and never reached `ns`).  With an
+// unknown param type the callsite could not tell the parameter is a
+// reference and passed the temporary by value — "use of uninitialised
+// reference".  This is the shape `std::exception_ptr` has.
+namespace ns {
+class Q {
+  long h_;
+public:
+  Q() noexcept : h_(0) {}
+  explicit Q(long h) noexcept : h_(h) {}
+  Q(const Q& o) noexcept : h_(o.h_) {}
+  Q& operator=(const Q&) noexcept = default;
+  long get() const noexcept { return h_; }
+};
+Q make() noexcept { return Q(7); }
+}  // namespace ns
+
+int main() {
+  S s1, s2;
+  s1.x = 42;
+  s1.y = 7;
+  s2 = s1;
+  if (s2.x != 42) return 1;
+  if (s2.y != 7) return 2;
+
+  M m1, m2;
+  m1.v = 5;
+  m2 = m1;
+  if (m2.v != 5) return 3;
+  M m3;
+  m3 = static_cast<M&&>(m1);
+  if (m3.v != 5) return 4;
+
+  Holder h1, h2;
+  h1.l.n = 3;
+  h1.k = 9;
+  h2 = h1;
+  if (h2.l.n != 103) return 5;
+  if (h2.k != 9) return 6;
+  if (member_assigns != 1) return 7;
+
+  D d1, d2;
+  d1.b = 1;
+  d1.d = 2;
+  d2 = d1;
+  if (d2.b != 11) return 8;
+  if (d2.d != 2) return 9;
+  if (base_assigns != 1) return 10;
+
+  E e1, e2;
+  e2 = e1;
+
+  A x, y;
+  x.a[1] = 9;
+  y = x;
+  if (y.a[1] != 9) return 11;
+  if (y.a[2] != 3) return 12;
+
+  V v1, v2;
+  v1.p = 5;
+  v2 = v1;
+  if (v2.p != 5) return 13;
+  if (v2.f() != 1) return 14;
+
+  W w;
+  V* pv = &w;
+  if (pv->f() != 2) return 15;
+  *pv = v1;
+  if (w.p != 5) return 16;
+  if (pv->f() != 2) return 17;
+
+  ns::Q q1, q2;
+  q1 = ns::make();
+  if (q1.get() != 7) return 18;
+  q2 = q1;
+  if (q2.get() != 7) return 19;
+
+  return 0;
+}

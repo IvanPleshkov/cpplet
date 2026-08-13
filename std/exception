@@ -85,14 +85,7 @@ public:
     exception_ptr(nullptr_t) noexcept : __h(0) {}
     explicit exception_ptr(long h) noexcept : __h(h) {}
     exception_ptr(const exception_ptr& o) noexcept : __h(o.__h) {}
-    // Spelled out rather than `= default`: cpplet does not synthesize
-    // a body for a defaulted copy-assignment operator yet, and a
-    // body-less callee is a runtime error ("function 'operator=' has
-    // no body") the moment an exception_ptr is assigned.
-    exception_ptr& operator=(const exception_ptr& o) noexcept {
-        __h = o.__h;
-        return *this;
-    }
+    exception_ptr& operator=(const exception_ptr&) noexcept = default;
     ~exception_ptr() = default;
     explicit operator bool() const noexcept { return __h != 0; }
     long __handle() const noexcept { return __h; }

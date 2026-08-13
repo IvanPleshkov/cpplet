@@ -1082,6 +1082,21 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
     Scope* saved_scope = current_scope_;
     if (Scope* fn_scope = st_.scope_for(&fn_ast)) {
         current_scope_ = fn_scope;
+    } else if (owning && owning->ast_back) {
+        // A body-LESS member declaration (`P& operator=(const P&)
+        // = default;`, an in-class declaration defined out of line)
+        // introduces no function scope, so the line above leaves
+        // `current_scope_` wherever the collect walk left it — the
+        // global root. `resolve_class_decl`'s scope walk then never
+        // reaches a class living in a namespace and both the return
+        // and the param types lower to `?`; the callsite in turn
+        // can't tell the param is a reference and passes an rvalue
+        // by value ("use of uninitialised reference"). Anchor at the
+        // owning class's scope, exactly as the ctor path below does
+        // for the same reason (CB-214).
+        if (Scope* cs = st_.scope_for(owning->ast_back)) {
+            current_scope_ = cs;
+        }
     }
 
     auto fn = std::make_unique<Function>();
@@ -2590,10 +2605,19 @@ void Lowerer::synthesize_implicit_constructors() {
             if (want_move && move_op) return move_op;
             return copy_op;
         };
+        // `always` = the target is a user-WRITTEN `= default`
+        // declaration (#635). Such a function exists in the AST, so a
+        // callsite pins it and MUST find a body; the memberwise
+        // sequence below is that body even when no slot needs a real
+        // call. For the implicitly-declared operator the opposite is
+        // right: a call-free body means the class assigns bitwise, so
+        // the caller discards the Function and the built-in Assign
+        // path handles the site.
         auto build_assign_body = [&](bool is_move, Variable* this_v,
-                                      Variable* other_v) -> IrNodePtr {
+                                      Variable* other_v,
+                                      bool always = false) -> IrNodePtr {
             auto body = make_node(IrKind::Block, *anchor);
-            bool any_call = false;
+            bool any_call = always;
             for (std::size_t i = 0; i < c->fields.size(); ++i) {
                 TypePtr ft = c->fields[i].type;
                 if (!ft) continue;
@@ -2681,7 +2705,8 @@ void Lowerer::synthesize_implicit_constructors() {
             if (fillable(fill_copy_assign)) {
                 fill_copy_assign->body = build_assign_body(
                     false, fill_copy_assign->params[0].get(),
-                    fill_copy_assign->params[1].get());
+                    fill_copy_assign->params[1].get(),
+                    /*always=*/true);
             }
         } else if (!has_copy_assign && !has_move_assign && !has_move) {
             Function* fn = new_assign_fn(false);
@@ -2693,7 +2718,8 @@ void Lowerer::synthesize_implicit_constructors() {
             if (fillable(fill_move_assign)) {
                 fill_move_assign->body = build_assign_body(
                     true, fill_move_assign->params[0].get(),
-                    fill_move_assign->params[1].get());
+                    fill_move_assign->params[1].get(),
+                    /*always=*/true);
             }
         } else if (!has_move_assign && !has_copy_assign
                    && !has_copy && !has_move && !has_own_dtor) {
