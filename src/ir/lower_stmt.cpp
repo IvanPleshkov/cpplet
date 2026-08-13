@@ -270,7 +270,7 @@ IrNodePtr Lowerer::lower_block(const Node& n) {
     auto out = make_node(IrKind::Block, n);
     block_locals_.emplace_back();
     for (const auto& c : n.children) {
-        if (c) out->children.push_back(lower_stmt(*c));
+        if (c) append_stmt_flattening_labels(out->children, lower_stmt(*c));
     }
     // Scope-exit dtor calls — reverse declaration order. Lives in
     // `cleanup`, not in `children`: the interpreter's Block evaluator
@@ -588,7 +588,7 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
             out->children.push_back(make_label(labels[i], *c));
             continue;
         }
-        out->children.push_back(lower_stmt(*c));
+        append_stmt_flattening_labels(out->children, lower_stmt(*c));
     }
     break_ctx_.pop_back();
 
@@ -657,6 +657,28 @@ IrNodePtr Lowerer::lower_label(const Node& n) {
         out->children.push_back(lower_stmt(*n.children[1]));
     }
     return out;
+}
+
+// See the declaration in lower_internal.h. `c: d: stmt;` parses as
+// `LabelStmt(c, LabelStmt(d, stmt))` and used to lower to the same
+// nesting, but the interpreter only scans a Block's DIRECT children
+// for a Goto's target label — so `goto d` matched nothing, unwound
+// past `main` and died with "goto escaped its function". Emit the
+// spine flat instead: `Label c` (no body) followed by
+// `Label d (stmt)`, both siblings in the enclosing Block. Executing
+// a bodiless Label is a no-op, so fall-through semantics are
+// unchanged; only the Goto scan sees a difference. #575.
+void Lowerer::append_stmt_flattening_labels(std::vector<IrNodePtr>& out,
+                                            IrNodePtr stmt) {
+    while (stmt && stmt->kind == IrKind::Label
+           && stmt->children.size() == 1 && stmt->children[0]
+           && stmt->children[0]->kind == IrKind::Label) {
+        IrNodePtr inner = std::move(stmt->children[0]);
+        stmt->children.clear();
+        out.push_back(std::move(stmt));
+        stmt = std::move(inner);
+    }
+    out.push_back(std::move(stmt));
 }
 
 // Strip top-level Reference from a catch-clause type so the

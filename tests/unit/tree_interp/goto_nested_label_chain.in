@@ -1,0 +1,72 @@
+// #575 — `c: d: stmt;` parses (and used to lower) as a NESTED label:
+// `Label(c, Label(d, stmt))`. The interpreter's Goto resume scan only
+// matches a Label among a Block's DIRECT children, so `goto d` found
+// nothing, unwound past every frame and died with
+// "break/continue/goto escaped its function". Lowering now splits the
+// spine into sibling Labels, so every name in a chain is reachable.
+// Exit code = the number of the assert that failed.
+
+// 1. Two labels on one statement; the goto targets the INNER one.
+int chain_two() {
+    int y = 0;
+    goto d;
+c: d: y = y + 1;
+    if (y < 2) goto c;
+    return y;
+}
+
+// 2. Three deep — every name in the chain is its own jump target.
+int chain_three() {
+    int n = 0;
+    goto m;
+k: l: m: n = n + 10;
+    if (n == 10) goto l;
+    if (n == 20) goto k;
+    return n;
+}
+
+// 3. A chain inside a switch body: the switch lowers its own case
+//    labels flat into one Block, and a user label chain spliced
+//    alongside them has to be flattened the same way.
+int chain_in_switch(int v) {
+    int r = 0;
+    switch (v) {
+        case 1:
+        a: b: r = r + 1;
+            if (r < 3) goto a;
+            break;
+        default:
+            r = 100;
+    }
+    return r;
+}
+
+// 4. The goto lives in a nested block and the chain is in the
+//    enclosing one — the jump unwinds a scope before the scan runs.
+int jump_out_of_nested_block() {
+    int s = 0;
+    {
+        s = 1;
+        goto q;
+    }
+p: q: s = s + 5;
+    if (s == 6) goto p;
+    return s;
+}
+
+// 5. A chain nobody jumps to still just falls through once.
+int fallthrough_no_goto() {
+    int t = 0;
+u: v: t = t + 7;
+    return t;
+}
+
+int main() {
+    if (chain_two() != 2) return 1;
+    if (chain_three() != 30) return 2;
+    if (chain_in_switch(1) != 3) return 3;
+    if (chain_in_switch(9) != 100) return 4;
+    if (jump_out_of_nested_block() != 11) return 5;
+    if (fallthrough_no_goto() != 7) return 6;
+    return 0;
+}

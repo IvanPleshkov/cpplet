@@ -754,6 +754,17 @@ private:
     // enclosing Block targets when dispatching a Goto.
     IrNodePtr lower_label(const Node& n);
 
+    // Append one lowered statement to a Block's child list, splitting
+    // a chain of labels on the same statement (`c: d: stmt;`) into
+    // SIBLING Labels: the outer names become bare markers and the
+    // innermost one keeps the body. The interpreter's Goto resume
+    // scan (cps_interp.cpp `unwind_one`, Ctrl::FScope) only matches a
+    // Label among a Block's DIRECT children, so a label nested inside
+    // another Label was invisible and `goto d` escaped the whole
+    // function. #575.
+    void append_stmt_flattening_labels(std::vector<IrNodePtr>& out,
+                                       IrNodePtr stmt);
+
     // Strip top-level Reference from a catch-clause type so the
     // host-side matcher compares against the bare underlying type.
     // `catch (const T&)` matches the same set of thrown objects as
