@@ -57,6 +57,21 @@ bool is_lvalue_expr(const Node& e) {
     }
 }
 
+// [dcl.type.decltype]/1: an UNPARENTHESIZED id-expression or class
+// member access names an entity, so `decltype` yields that entity's
+// declared type — no reference wrap even though the expression is an
+// lvalue. Every other lvalue operand yields `T&`.
+//
+// Only the `decltype(auto)` RETURN-type leg goes through this; the
+// var-decl leg above keeps its older shape-based approximation (which
+// wraps a bare NameRef too) because a committed resolved-ast golden
+// pins that behaviour.
+bool decltype_names_an_entity(const Node& e) {
+    return e.kind == NodeKind::NameRef
+        || e.kind == NodeKind::QualifiedName
+        || e.kind == NodeKind::MemberAccess;
+}
+
 // True iff the `auto`-anchor wrapper chain contains a
 // `ReferenceType`, i.e. the user wrote `auto&` / `auto&&` /
 // `const auto&` etc. — anything where the wrapper supplies the
@@ -294,7 +309,20 @@ void resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
     }
     // Same decay rule as for var-decl auto.
     if (is_decltype_auto(type)) {
-        // no-op
+        // `decltype(auto) f() { return (g); }` deduces `int&` —
+        // the parenthesized operand is an lvalue, not an entity name,
+        // so [dcl.type.decltype]/1 gives `T&`. `return g;` (bare
+        // id-expression) stays `int`. #628.
+        if (!decltype_names_an_entity(*returns.front())
+            && is_lvalue_expr(*returns.front())
+            && inferred->kind != NodeKind::ReferenceType) {
+            auto ref = std::make_unique<Node>();
+            ref->kind = NodeKind::ReferenceType;
+            ref->start_loc = inferred->start_loc;
+            ref->end_loc = inferred->end_loc;
+            ref->children.push_back(std::move(inferred));
+            inferred = std::move(ref);
+        }
     } else if (wrapper_chain_has_reference(type)) {
         inferred = strip_top_reference(std::move(inferred));
     } else {

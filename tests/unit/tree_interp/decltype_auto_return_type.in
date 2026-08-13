@@ -1,0 +1,30 @@
+// #628 — `decltype(auto)` (and `decltype(expr)`) in the return-type
+// slot must fold into a FuncDef; func-call used to claim `name(...)`
+// before decltype-expr could form the type, so the whole definition
+// was dropped ("use of undeclared identifier").
+//
+// Deduction follows [dcl.type.decltype]/1: a PARENTHESIZED operand is
+// an lvalue -> `int&`; a bare id-expression names the entity -> `int`.
+
+int g = 40;
+
+decltype(auto) ref() { return (g); }   // int&
+decltype(auto) val() { return g; }     // int
+decltype(g) plain() { return g; }      // int
+
+int main() {
+    // 1: write through the returned reference must hit `g`.
+    ref() += 2;
+    if (g != 42) return 1;
+
+    // 2: the by-value leg returns a copy — mutating it leaves `g`.
+    int x = val();
+    x++;
+    if (g != 42) return 2;
+    if (x != 43) return 3;
+
+    // 3: plain `decltype(expr)` return type still folds and works.
+    if (plain() != 42) return 4;
+
+    return 0;
+}

@@ -135,6 +135,20 @@ public:
         if (i > 0) {
             const Node* prev = peek(p, i, -1);
             if (is_kw(prev, KeywordId::Decltype)) return {};
+            // One slot further out: `decltype ( … ) name ( params )`.
+            // The paren to our left still belongs to the unfolded
+            // `decltype`, so this is a function declarator with a
+            // decltype return type, not a call. Defer until
+            // decltype-expr folds the pair into a DecltypeExpr — the
+            // is_type_kind look-behind below then keeps us away for
+            // good. Without this, func-call (registered ahead of
+            // decltype-expr) claims `name(params)` first and the
+            // whole definition never folds (#628).
+            if (prev && (prev->kind == NodeKind::ParenGroup
+                         || prev->kind == NodeKind::ParenExpr)
+                && is_kw(peek(p, i, -2), KeywordId::Decltype)) {
+                return {};
+            }
         }
         // Look-behind: a type-shaped thing immediately to our left
         // means this isn't a call but a function declarator — defer
