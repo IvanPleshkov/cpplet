@@ -266,7 +266,8 @@ struct Ctrl {
         EvalRV, EvalPlace, ExecStmt,
         // expression continuations
         KConvert, KLToR, KBinRhs, KBinComb, KAndRhs, KOrRhs, KUnaryVal,
-        KIncDec, KAddrOf, KDeref, KAssignDest, KAssignStore, KTernary, KCallArg,
+        KIncDec, KAddrOf, KDeref, KAssignDest, KAssignStore, KTernary,
+        KTernaryPlace, KCallArg,
         KFieldBase, KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
         KConstructArg, KConstructFinish,
         KNewAlloc, KNewCtorArg, KNewFinish, KNewPlace, KNewCopy,
@@ -2245,6 +2246,12 @@ private:
                 case Ctrl::KTernary:
                     push(ev(to_bool(reg_) ? c.node : c.aux));
                     break;
+                case Ctrl::KTernaryPlace:
+                    // [expr.cond]/4: with two lvalue operands of the same
+                    // type the conditional IS an lvalue — only the chosen
+                    // arm is evaluated, and it is evaluated as a place.
+                    push(evp(to_bool(reg_) ? c.node : c.aux));
+                    break;
                 case Ctrl::KCallArg: kont_call_arg(std::move(c)); break;
                 case Ctrl::KVCallThis: {
                     // reg_ = receiver pointer; resolve the dynamic override.
@@ -3131,6 +3138,15 @@ private:
                     boom("non-reference call used as lvalue");
                 Ctrl k = mk(Ctrl::KCallPlace);
                 push(std::move(k)); push(ev(&n));
+                return;
+            }
+            case IrKind::Ternary: {
+                if (n.children.size() < 3 || !n.children[1] || !n.children[2])
+                    boom("ternary lvalue: missing arm");
+                Ctrl k = mk(Ctrl::KTernaryPlace);
+                k.node = n.children[1].get(); k.aux = n.children[2].get();
+                push(std::move(k));
+                push(ev(n.children[0].get()));
                 return;
             }
             case IrKind::ExprBlock: {

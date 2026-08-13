@@ -46,6 +46,14 @@ bool tree_has_dependent_name_ref(const Node& n);
 
 bool is_lvalue_kind(IrKind k);
 
+// Did `lower_expr` build this Ternary in its glvalue form
+// ([expr.cond]/4)? Mirrors the predicate used there: both arms
+// glvalue and of the same lowered type. Such a node names one of
+// its operands rather than a value, so it must NOT be materialised
+// into a temp (#610) — a write through `(c ? s1 : s2).m` has to
+// land in the chosen operand.
+bool is_glvalue_ternary(const IrNode& n);
+
 // A brace list initialising a class-typed slot picks a real
 // constructor when the class has a user-declared ctor the list's
 // element count can reach ([dcl.init.aggr]/4.2); otherwise the slot
@@ -1570,6 +1578,7 @@ private:
         if (is_lvalue_kind(expr->kind)) return expr;
         if (expr->kind == IrKind::UnaryOp
             && expr->un_op == UnOp::Deref) return expr;
+        if (is_glvalue_ternary(*expr)) return expr;
         TypePtr underlying = expr->type;
         return make_materialize(std::move(expr), underlying, src);
     }

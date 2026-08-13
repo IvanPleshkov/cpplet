@@ -65,6 +65,22 @@ bool is_lvalue_kind(IrKind k) {
     }
 }
 
+bool is_glvalue_ternary(const IrNode& n) {
+    if (n.kind != IrKind::Ternary || n.children.size() != 3) return false;
+    auto arm_is_glvalue = [](const IrNode* arm) {
+        if (!arm) return false;
+        if (is_lvalue_kind(arm->kind)) return true;
+        if (arm->kind == IrKind::UnaryOp
+            && arm->un_op == UnOp::Deref) return true;
+        if (arm->kind == IrKind::Ternary) return true;
+        return false;
+    };
+    return arm_is_glvalue(n.children[1].get())
+        && arm_is_glvalue(n.children[2].get())
+        && n.children[1]->type
+        && n.children[1]->type == n.children[2]->type;
+}
+
 }  // namespace detail
 
 std::unique_ptr<Module> lower_to_ir(const Node& root,
