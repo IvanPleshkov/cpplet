@@ -157,6 +157,24 @@ bool detect_class_head_raw(const std::vector<NodePtr>& siblings,
     return found_class;
 }
 
+// #622 — `recv.operator@(args)` / `recv->operator@(args)` is a CALL,
+// not an operator declarator: the two prefold silhouettes below both
+// key on a nearby `operator` keyword, and a member spelling matches
+// them exactly. The one thing a declarator can never have is a `.` /
+// `->` immediately before the keyword, so test that. `sibs[kw]` is the
+// `operator` keyword; walk back over tombstones to its live neighbour.
+bool operator_kw_is_member_spelling(
+    const std::vector<NodePtr>& sibs, std::size_t kw) {
+    for (std::size_t k = kw; k-- > 0;) {
+        const Node* s = sibs[k].get();
+        if (!s) continue;
+        return s->kind == NodeKind::TokenPunct
+            && (s->punct_id == PunctuatorId::Dot
+                 || s->punct_id == PunctuatorId::Arrow);
+    }
+    return false;
+}
+
 // Close the top frame and merge into the parent frame as a group node.
 void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
     PrefoldFrame top = std::move(stack.back());
@@ -204,16 +222,18 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
             if (prev->kind == NodeKind::ParenGroup
                 && prev->children.empty()) {
                 const Node* pre_prev = nullptr;
+                std::size_t pre_prev_k = 0;
                 if (sibs.size() >= 2) {
                     for (std::size_t k = sibs.size() - 1; k-- > 0;) {
                         if (sibs[k]) {
-                            pre_prev = sibs[k].get(); break;
+                            pre_prev = sibs[k].get(); pre_prev_k = k; break;
                         }
                     }
                 }
                 if (pre_prev
                     && pre_prev->kind == NodeKind::TokenKw
-                    && pre_prev->keyword_id == KeywordId::Operator) {
+                    && pre_prev->keyword_id == KeywordId::Operator
+                    && !operator_kw_is_member_spelling(sibs, pre_prev_k)) {
                     decl_context = true;
                 }
             }
@@ -244,7 +264,9 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                     ++scanned;
                     if (s->kind == NodeKind::TokenKw
                         && s->keyword_id == KeywordId::Operator) {
-                        decl_context = true;
+                        if (!operator_kw_is_member_spelling(sibs, k)) {
+                            decl_context = true;
+                        }
                         break;
                     }
                     // Stop if we hit something that clearly isn't

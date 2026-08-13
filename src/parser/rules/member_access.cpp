@@ -5,6 +5,67 @@ using namespace rules;
 
 namespace {
 
+// #622 — the explicit member-operator spelling `it.operator->()`.
+// `operator@` folds to its own OperatorName node, which no downstream
+// stage recognises in a member slot: scope-builder registers an
+// operator member under the STRING key `"operator->"` (scope_builder's
+// `operator_name_text`) and both the resolver and the IR member-call
+// path key on a NameRef's `text`. So spell the operator here and hand
+// the rest of the pipeline the NameRef it already knows how to
+// resolve. Only the punctuator operators are spelled — a conversion
+// operator (`obj.operator int()`) needs an interned composite string
+// the parser has no pool for, and is left unfolded.
+std::string_view spell_member_operator(const Node& n) {
+    // `operator new[]` / `operator delete[]` set punct_id=LeftBracket
+    // as their array-form marker alongside keyword_id — never an
+    // `operator[]`. A keyword_id also marks a builtin-target
+    // conversion operator. Neither is a member-call spelling.
+    if (n.keyword_id != KeywordId::Invalid) return {};
+    if (n.punct_id == PunctuatorId::Invalid) return {};
+    switch (n.punct_id) {
+        case PunctuatorId::Plus:             return "operator+";
+        case PunctuatorId::Minus:            return "operator-";
+        case PunctuatorId::Star:             return "operator*";
+        case PunctuatorId::Slash:            return "operator/";
+        case PunctuatorId::Percent:          return "operator%";
+        case PunctuatorId::Amp:              return "operator&";
+        case PunctuatorId::Pipe:             return "operator|";
+        case PunctuatorId::Caret:            return "operator^";
+        case PunctuatorId::Tilde:            return "operator~";
+        case PunctuatorId::LogicalNot:       return "operator!";
+        case PunctuatorId::Assign:           return "operator=";
+        case PunctuatorId::Less:             return "operator<";
+        case PunctuatorId::Greater:          return "operator>";
+        case PunctuatorId::Equal:            return "operator==";
+        case PunctuatorId::NotEqual:         return "operator!=";
+        case PunctuatorId::LessEqual:        return "operator<=";
+        case PunctuatorId::GreaterEqual:     return "operator>=";
+        case PunctuatorId::Spaceship:        return "operator<=>";
+        case PunctuatorId::LogicalAnd:       return "operator&&";
+        case PunctuatorId::LogicalOr:        return "operator||";
+        case PunctuatorId::LeftShift:        return "operator<<";
+        case PunctuatorId::RightShift:       return "operator>>";
+        case PunctuatorId::PlusAssign:       return "operator+=";
+        case PunctuatorId::MinusAssign:      return "operator-=";
+        case PunctuatorId::StarAssign:       return "operator*=";
+        case PunctuatorId::SlashAssign:      return "operator/=";
+        case PunctuatorId::PercentAssign:    return "operator%=";
+        case PunctuatorId::AmpAssign:        return "operator&=";
+        case PunctuatorId::PipeAssign:       return "operator|=";
+        case PunctuatorId::CaretAssign:      return "operator^=";
+        case PunctuatorId::LeftShiftAssign:  return "operator<<=";
+        case PunctuatorId::RightShiftAssign: return "operator>>=";
+        case PunctuatorId::PlusPlus:         return "operator++";
+        case PunctuatorId::MinusMinus:       return "operator--";
+        case PunctuatorId::Arrow:            return "operator->";
+        case PunctuatorId::ArrowStar:        return "operator->*";
+        case PunctuatorId::Comma:            return "operator,";
+        case PunctuatorId::LeftParen:        return "operator()";
+        case PunctuatorId::LeftBracket:      return "operator[]";
+        default:                             return {};
+    }
+}
+
 // `Expr . NameRef` or `Expr -> NameRef` → MemberAccess. Tighter
 // binding than any binary op, so this rule sits above `binary-op` in
 // priority.
@@ -60,17 +121,33 @@ public:
         // sits far above member-access in priority), so without this
         // the whole `d . QualifiedName` triple never folded and the
         // statement rules swallowed the qualified half on its own.
+        // #622 — the explicit member-operator spelling
+        // `it.operator->()` / `obj.operator()(a)` / `obj.operator[](i)`.
+        // `operator@` folds to a standalone OperatorName (operator-name
+        // sits above member-access in priority), so without accepting it
+        // in the member slot the `recv . operator@` triple never folded
+        // and the enclosing statement was left as loose tokens. Gated on
+        // a call tail like the TemplateId case: an OperatorName member
+        // is only ever usable as the callee of a call, and the gate
+        // keeps us clear of any declarator shape.
         if (!member) return {};
         if (member->kind != NodeKind::NameRef
             && member->kind != NodeKind::TemplateId
-            && member->kind != NodeKind::QualifiedName) return {};
-        if (member->kind == NodeKind::TemplateId) {
+            && member->kind != NodeKind::QualifiedName
+            && member->kind != NodeKind::OperatorName) return {};
+        std::string_view op_member_text;
+        if (member->kind == NodeKind::TemplateId
+            || member->kind == NodeKind::OperatorName) {
             const Node* after_member = peek(p, i, member_off + 1);
             if (!after_member
                 || (after_member->kind != NodeKind::ParenGroup
                      && after_member->kind != NodeKind::ParenExpr)) {
                 return {};
             }
+        }
+        if (member->kind == NodeKind::OperatorName) {
+            op_member_text = spell_member_operator(*member);
+            if (op_member_text.empty()) return {};
         }
         // Guard against eating a function-call argument tail.
         // For chains like `a.foo(5).bar()`, after `(5)` has folded to
@@ -120,6 +197,15 @@ public:
             rep->is_destructor_name = true;
             rep->children.push_back(std::move(p.children[name_idx]));
             return {name_idx + 1 - i, std::move(rep)};
+        }
+        if (!op_member_text.empty()) {
+            // Replace the OperatorName with the NameRef spelling every
+            // downstream stage keys on (#622). The text is a static
+            // literal, so the string_view outlives the AST.
+            auto name = fresh(NodeKind::NameRef, *member, *member);
+            name->text = op_member_text;
+            rep->children.push_back(std::move(name));
+            return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};
         }
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 2)]));
         return {index_alive_offset(p, i, 2) + 1 - i, std::move(rep)};

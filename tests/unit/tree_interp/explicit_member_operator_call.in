@@ -1,0 +1,48 @@
+// #622 — the explicit member-operator spelling `obj.operator@(args)`.
+// The operator name has to reach the member-call path as an ordinary
+// member name, and the argument list must not be mistaken for an
+// operator DECLARATOR's parameter list (which is what a nearby
+// `operator` keyword used to mean at prefold time).
+struct It {
+    int v;
+    int* operator->() { return &v; }
+};
+
+struct F {
+    int base;
+    int operator()(int x) const { return base + x; }
+    int operator[](int i) const { return base * i; }
+    int operator+(int x) const { return base + x + 1; }
+    bool operator==(int x) const { return base == x; }
+    F& operator=(const F& o) { base = o.base + 1; return *this; }
+};
+
+int main() {
+    It i{42};
+    if (*i.operator->() != 42) return 1;
+    It* pi = &i;
+    if (*pi->operator->() != 42) return 2;
+
+    F f{40};
+    // Literal arguments — the paren group lifts to a ParenExpr.
+    if (f.operator()(2) != 42) return 3;
+    if (f.operator[](2) != 80) return 4;
+    if (f.operator+(1) != 42) return 5;
+    if (!f.operator==(40)) return 6;
+
+    // Named arguments — this is the shape that used to fold as an
+    // unnamed parameter list instead of a call argument list.
+    int k = 2;
+    if (f.operator()(k) != 42) return 7;
+    if (f.operator[](k) != 80) return 8;
+    if (f.operator+(k) != 43) return 9;
+
+    F g{41};
+    f.operator=(g);
+    if (f.base != 42) return 10;
+
+    // The ordinary implicit spellings still dispatch.
+    if (f(0) != 42) return 11;
+    if (f[1] != 42) return 12;
+    return 0;
+}
