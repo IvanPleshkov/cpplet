@@ -1,0 +1,29 @@
+// #601 — destructor calls where the spelled name is an ALIAS of the
+// receiver's class (`using Str = Basic<char>`; `p->~T()` with T=Str,
+// or direct `t.~Str()`). The name after `~` only has to denote the
+// receiver's type: dispatch must land on the receiver class's own
+// destructor entry, and a class with no dtor entry (trivial) must
+// no-op instead of trapping on a Placeholder. This is the
+// allocator_traits::construct `p->~T()` leg that broke every
+// `std::vector<std::string>` brace-init. Exit code N = failing case.
+int g = 0;
+template<typename C> struct Basic { int v; ~Basic() { g += v; } };
+using Str = Basic<char>;
+template<typename T> void destroy_at(T* p) { p->~T(); }
+struct Plain { int v; };
+using PlainAlias = Plain;
+using PlainAlias2 = int;
+int main() {
+    Str s{7};
+    destroy_at(&s);              // alias-bound T: dtor must RUN
+    if (g != 7) return 1;
+    Str t{5};
+    t.~Str();                    // direct alias-named dtor (unpinned name)
+    if (g != 12) return 2;
+    Plain q{1};
+    destroy_at<PlainAlias>(&q);  // trivial dtor via alias: no-op, no trap
+    int x = 0;
+    int* xp = &x;
+    xp->~PlainAlias2();          // still-scalar pseudo-dtor stays a no-op
+    return 0;
+}

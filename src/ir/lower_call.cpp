@@ -2159,16 +2159,13 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         }
         const Node& method_ast = *method_ast_ptr;
         // Pseudo-destructor call on a non-class receiver
-        // (`p->~int()` after `T = int` substitution) — no
-        // class scope exists, no dtor to invoke, the call is a
-        // no-op per [expr.call]/5. Materialise an `IntConst(0)`
-        // typed `void`; ExprStmt wrappers discard the value.
-        if (is_dtor_call && !method_ast.resolved_decl) {
-            auto noop = make_node(IrKind::IntConst, n);
-            noop->int_value = 0;
-            noop->type = module_->types.void_t();
-            return noop;
-        }
+        // (`p->~int()` after `T = int` substitution) — no class
+        // scope exists, no dtor to invoke, the call is a no-op per
+        // [expr.call]/5. Decided BELOW at the `class_of` check, not
+        // here: an unpinned dtor NAME is not evidence of a scalar
+        // receiver — `t.~Str()` through an alias of a class-template
+        // instance arrives unpinned too, and no-op'ing it here
+        // skipped a real destructor (#601).
         if (!is_dtor_call && method_ast.kind != NodeKind::NameRef) {
             return placeholder(n, "member-call method not NameRef");
         }
@@ -2251,7 +2248,18 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             obj_ir = std::move(deref);
         }
         Class* cls = class_of(*obj_ir);
-        if (!cls) return placeholder(n, "member-call on non-class type");
+        if (!cls) {
+            // The deferred [expr.call]/5 no-op: a destructor call
+            // whose receiver really is non-class (scalar pseudo-
+            // destructor). See the comment above `method_ast`.
+            if (is_dtor_call) {
+                auto noop = make_node(IrKind::IntConst, n);
+                noop->int_value = 0;
+                noop->type = module_->types.void_t();
+                return noop;
+            }
+            return placeholder(n, "member-call on non-class type");
+        }
 
         // Receiver const-ness from the source-level AST — IR
         // types don't carry cv, so we ask the source. The dot
@@ -2326,6 +2334,30 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             method = find_method(cls, lookup_name, ambiguous,
                                   recv_is_const, call_arg_count,
                                   recv_is_rvalue);
+            // #601: `p->~T()` where T is bound to an ALIAS of the
+            // receiver's class (`using Str = Basic<char>`, T = Str)
+            // spells `~Str`, which matches no method entry — the
+            // dtor is registered as `~Basic<char>`. The name after
+            // `~` only has to denote the receiver's type, so on a
+            // miss dispatch to the receiver class's own destructor
+            // entry directly.
+            if (!method && is_dtor_call) {
+                for (Function* m : cls->methods) {
+                    if (m && m->is_destructor) { method = m; break; }
+                }
+                // No dtor entry at all — the class's destructor is
+                // trivial/implicit, and invoking it is a no-op
+                // ([class.dtor]/13 pseudo-dtor semantics). Without
+                // this, `p->~T()` on a trivially-destructible class
+                // type spelled via an alias lands on the "method
+                // not found" Placeholder and traps at run time.
+                if (!method) {
+                    auto noop = make_node(IrKind::IntConst, n);
+                    noop->int_value = 0;
+                    noop->type = module_->types.void_t();
+                    return noop;
+                }
+            }
         }
         // Ambiguity tiebreak: when two same-name methods exist
         // at the same const-ness (e.g. `push_back(const T&)` +
