@@ -280,9 +280,9 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             //    uses, with the implicit `this` parameter spelled out
             //    first so `lower_call_args`' indirect param-type walk
             //    lines up with the `Function*` a `FuncAddr` yields;
-            //  * pointer to DATA member → a plain 64-bit index into
-            //    the owning class's flattened field vector (`-1` for a
-            //    null member pointer), which is what
+            //  * pointer to DATA member → a plain 64-bit +1-biased
+            //    index into the owning class's flattened field vector
+            //    (`0` is the null member pointer), which is what
             //    `IrKind::MemberPtrAccess` consumes.
             if (t.children.size() < 2) return nullptr;
             const Node& pointee = *t.children[0];
@@ -608,7 +608,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                                 // dependent resolved_decl.
                                                 Scope* saved = current_scope_;
                                                 current_scope_ = sc;
-                                                TypePtr r;
+                                                TypePtr r = nullptr;
                                                 if (ad.kind == NodeKind::UsingAliasDecl
                                                     && ad.children.size() >= 2) {
                                                     r = lower_type(*ad.children[1]);
@@ -674,7 +674,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                 // CB-202(c) path above.
                                 Scope* saved = current_scope_;
                                 current_scope_ = inst_scope;
-                                TypePtr r;
+                                TypePtr r = nullptr;
                                 if (ad.kind == NodeKind::UsingAliasDecl
                                     && ad.children.size() >= 2) {
                                     r = lower_type(*ad.children[1]);
@@ -968,31 +968,6 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                                         break;
                                     }
                                 }
-                                // Identity-stub gate: `using type = T;`
-                                // where T is one of the primary's
-                                // template params. The fallback can
-                                // safely substitute and return for
-                                // BuiltinType / class args (CB-29's
-                                // CTBase usage), but reference- /
-                                // cv-qualified args land on the
-                                // semantically wrong answer (stub
-                                // doesn't actually decay). In those
-                                // cases bail and let the caller see
-                                // null — matches the pre-fix
-                                // behaviour that the make_pair_basic
-                                // test relied on.
-                                auto is_identity_stub =
-                                    [&](const Node& target_body) -> bool {
-                                    if (target_body.kind != NodeKind::NameRef) {
-                                        return false;
-                                    }
-                                    return mapping.count(target_body.text) != 0;
-                                };
-                                auto arg_has_ref_or_cv =
-                                    [](const Node& arg) -> bool {
-                                    return arg.kind == NodeKind::ReferenceType
-                                        || arg.kind == NodeKind::QualifiedType;
-                                };
                                 if (body) {
                                     for (const auto& m : body->children) {
                                         if (!m) continue;
