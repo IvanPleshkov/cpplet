@@ -1546,6 +1546,88 @@ private:
         return make_materialize(std::move(expr), underlying, src);
     }
 
+    // The scalar destinations a conversion operator can produce.
+    static bool is_scalar_kind(const TypePtr& t) {
+        return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
+                     || t->kind == TypeKind::Float
+                     || t->kind == TypeKind::Pointer);
+    }
+
+    // Is `m` a conversion function (`operator T`)? Conversion-op decls
+    // are synthesised with a name of the form `operator <target>`, so
+    // the space after `operator` is the marker — but `operator new` /
+    // `operator delete` share that spelling and are allocation
+    // functions, not conversions.
+    static bool is_conversion_op(const Function* m) {
+        if (!m || !m->return_type) return false;
+        if (m->name.size() < 9) return false;
+        if (m->name.substr(0, 9) != "operator ") return false;
+        if (m->name == "operator()" || m->name == "operator=") return false;
+        if (m->name.rfind("operator new", 0) == 0) return false;
+        if (m->name.rfind("operator delete", 0) == 0) return false;
+        return true;
+    }
+
+    // Do two scalar types name the same conversion destination?
+    static bool same_scalar_type(const TypePtr& a, const TypePtr& b) {
+        if (!a || !b || a->kind != b->kind) return false;
+        if (a->kind == TypeKind::Int && a->int_.bits != b->int_.bits) {
+            return false;
+        }
+        if (a->kind == TypeKind::Pointer) {
+            if (!a->pointee || !b->pointee) return false;
+            if (a->pointee->kind != b->pointee->kind) return false;
+            if (a->pointee->kind == TypeKind::Int
+                && a->pointee->int_.bits != b->pointee->int_.bits) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // `cls`'s conversion operator producing exactly `dst`, or null.
+    static Function* find_scalar_conversion_op(Class* cls, TypePtr dst) {
+        if (!cls || !is_scalar_kind(dst)) return nullptr;
+        for (Function* m : cls->methods) {
+            if (!m || m->owning_class != cls) continue;
+            if (!is_conversion_op(m)) continue;
+            if (!same_scalar_type(m->return_type, dst)) continue;
+            return m;
+        }
+        return nullptr;
+    }
+
+    // #619 — [over.match.oper]/2: when a BUILT-IN operator gets a
+    // class operand, the built-in candidates are reached through the
+    // class's conversion functions. Pick the scalar type the operand
+    // should convert to, given `other` (the opposite operand's type,
+    // possibly null or itself class-typed).
+    //
+    // Two rules, deliberately narrow:
+    //   1. if the class converts to exactly the other operand's scalar
+    //      type, that is the destination (`f + 0` → `operator int`);
+    //   2. otherwise the class's UNIQUE scalar conversion operator.
+    // Anything ambiguous (two distinct scalar conversion targets and no
+    // exact match) returns null and the caller leaves the operand
+    // alone — a wrong pick would be a silent wrong value, which is the
+    // very class of bug this closes.
+    static TypePtr pick_builtin_operand_conversion(Class* cls,
+                                                   TypePtr other) {
+        if (!cls) return nullptr;
+        if (is_scalar_kind(other) && find_scalar_conversion_op(cls, other)) {
+            return other;
+        }
+        TypePtr only = nullptr;
+        for (Function* m : cls->methods) {
+            if (!m || m->owning_class != cls) continue;
+            if (!is_conversion_op(m)) continue;
+            if (!is_scalar_kind(m->return_type)) continue;
+            if (!only) { only = m->return_type; continue; }
+            if (!same_scalar_type(only, m->return_type)) return nullptr;
+        }
+        return only;
+    }
+
     // User-defined conversion: run `expr`'s class conversion
     // operator when `expr` is class-typed and `dst` is a different
     // type the class knows how to produce. Two arms — class →
@@ -1564,43 +1646,20 @@ private:
     IrNodePtr apply_user_conversion(IrNodePtr expr, TypePtr dst,
                                     const Node& src) {
         if (!expr || !expr->type || !dst) return expr;
-        if (expr->type->kind != TypeKind::Struct
-            || !expr->type->class_def) return expr;
-        Class* cls = expr->type->class_def;
+        // A `const F&` parameter reaches here typed `Reference(Struct)`;
+        // the referent's class owns the conversion operator and `AddrOf`
+        // over a reference-typed lvalue already yields a pointer to the
+        // referent (same shape `lower_unary_op` builds for a member
+        // operator on a reference receiver).
+        TypePtr self = expr->type;
+        if (self->kind == TypeKind::Reference && self->pointee) {
+            self = self->pointee;
+        }
+        if (self->kind != TypeKind::Struct || !self->class_def) return expr;
+        Class* cls = self->class_def;
         Function* op_fn = nullptr;
-        if (dst->kind == TypeKind::Int || dst->kind == TypeKind::Bool
-            || dst->kind == TypeKind::Float
-            || dst->kind == TypeKind::Pointer) {
-            for (Function* m : cls->methods) {
-                if (!m || m->owning_class != cls) continue;
-                if (m->name.size() < 9) continue;
-                if (m->name.substr(0, 9) != "operator ") continue;
-                if (m->name == "operator()"
-                    || m->name == "operator=") continue;
-                // `operator new` / `operator delete` share the
-                // `operator <space>` spelling but are allocation
-                // functions, not conversions.
-                if (m->name.rfind("operator new", 0) == 0) continue;
-                if (m->name.rfind("operator delete", 0) == 0) continue;
-                if (!m->return_type) continue;
-                if (m->return_type->kind != dst->kind) continue;
-                if (m->return_type->kind == TypeKind::Int
-                    && m->return_type->int_.bits
-                          != dst->int_.bits) continue;
-                if (m->return_type->kind == TypeKind::Pointer) {
-                    // Pointee identity check — `operator int*()` and
-                    // `operator double*()` on the same class would
-                    // both kind-match but only the one whose pointee
-                    // matches the destination is the conversion.
-                    if (!m->return_type->pointee || !dst->pointee) continue;
-                    if (m->return_type->pointee->kind
-                          != dst->pointee->kind) continue;
-                    if (m->return_type->pointee->kind == TypeKind::Int
-                        && m->return_type->pointee->int_.bits
-                              != dst->pointee->int_.bits) continue;
-                }
-                op_fn = m; break;
-            }
+        if (is_scalar_kind(dst)) {
+            op_fn = find_scalar_conversion_op(cls, dst);
         } else if (dst->kind == TypeKind::Struct && dst->class_def
                    && dst->class_def != cls) {
             // Same class is a plain copy; base/derived slicing and
@@ -1629,6 +1688,40 @@ private:
         call->type = op_fn->return_type;
         call->children.push_back(std::move(this_addr));
         return call;
+    }
+
+    // #619 — route the class operands of a BUILT-IN binary operator
+    // through their conversion functions. Called from
+    // `lower_binary_op`'s fall-through tail, i.e. only once overload
+    // resolution has failed to find a user-declared `operator@`; what
+    // is left is [over.match.oper]'s built-in candidate set, which a
+    // class operand reaches only via a conversion. Without this the
+    // struct operand fed a scalar `BinaryOp` and the interpreter
+    // silently produced 0.
+    void convert_class_operands_for_builtin(IrNodePtr& lhs, IrNodePtr& rhs,
+                                            const Node& src) {
+        auto peel = [](const IrNodePtr& e) -> TypePtr {
+            if (!e || !e->type) return nullptr;
+            TypePtr t = e->type;
+            if (t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+            return t;
+        };
+        // Both destinations are picked from the ORIGINAL operand types,
+        // so a class-on-both-sides `a + b` sees the same pair either
+        // way round.
+        const TypePtr lt = peel(lhs);
+        const TypePtr rt = peel(rhs);
+        auto conv = [&](IrNodePtr& side, const TypePtr& self,
+                        const TypePtr& other) {
+            if (!self || self->kind != TypeKind::Struct
+                || !self->class_def) return;
+            TypePtr dst = pick_builtin_operand_conversion(self->class_def,
+                                                          other);
+            if (!dst) return;
+            side = apply_user_conversion(std::move(side), dst, src);
+        };
+        conv(lhs, lt, rt);
+        conv(rhs, rt, lt);
     }
 
     // Build a `Materialize(rvalue)` node backed by a freshly-

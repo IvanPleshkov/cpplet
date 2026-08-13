@@ -1047,6 +1047,11 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     };
     auto lhs_lo = peel_cast_addrof(lower_expr(*n.children[0]));
     auto rhs_lo = peel_cast_addrof(lower_expr(*n.children[1]));
+    // #619 — no user-declared `operator@` matched, so the built-in
+    // candidates are what's left; a class operand reaches them through
+    // its conversion function. Must run before `to_rvalue`, which would
+    // otherwise wrap the struct lvalue and hide it from the conversion.
+    convert_class_operands_for_builtin(lhs_lo, rhs_lo, n);
     out->children.push_back(to_rvalue(std::move(lhs_lo)));
     out->children.push_back(to_rvalue(std::move(rhs_lo)));
     const TypePtr lt = out->children[0] ? out->children[0]->type : nullptr;

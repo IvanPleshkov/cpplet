@@ -1,0 +1,76 @@
+// #619 regression — a class operand of a BUILT-IN binary operator was
+// never routed through the class's conversion function. `f + 0` lowered
+// to `(BinaryOp Add (LValueToRValue (VarRef f)) (IntConst 0))` with the
+// STRUCT feeding a scalar Add, and the interpreter silently produced 0.
+//
+// [over.match.oper]/2: when no user-declared `operator@` is viable, the
+// built-in candidates are — and a class operand reaches them only via a
+// conversion function. `lower_binary_op`'s fall-through tail now applies
+// `operator int()` / `operator double()` / ... to each class operand
+// before building the scalar BinaryOp.
+//
+// Note the copy-init direction (`int v = f;`) already worked, which is
+// what made this a silent-wrong-value bug rather than a hard failure.
+
+struct F {
+    int v;
+    F(int x) : v(x) {}
+    operator int() const { return v; }
+};
+
+struct D {
+    double d;
+    D(double x) : d(x) {}
+    operator double() const { return d; }
+};
+
+// The issue's `Frac` shape: a second, EXPLICIT conversion operator sits
+// next to the implicit one. `explicit operator bool` is not a candidate
+// for the built-in `+`, so `a + 1` is `operator int` — and the picker
+// gets there by matching the other operand's type exactly. (When two
+// conversion targets are genuinely both viable the standard calls the
+// call ambiguous; cpplet has no diagnostic for that yet, so the picker
+// simply leaves such an operand alone.)
+struct A {
+    int n;
+    A(int x) : n(x) {}
+    operator int() const { return n; }
+    explicit operator bool() const { return n != 0; }
+};
+
+int by_ref(const F& f) { return f + 0; }
+
+int main() {
+    F f(42);
+
+    // 1 — the issue's own snippet.
+    if (f + 0 != 42) return 1;
+    // 2 — the other arithmetic ops, class on either side.
+    if (f * 2 != 84) return 2;
+    if (100 - f != 58) return 3;
+    if (f / 2 != 21) return 4;
+    if ((f % 5) != 2) return 5;
+    // 6..8 — relational / equality, and both operands class-typed.
+    if (!(f < 100)) return 6;
+    if (!(f == 42)) return 7;
+    F g(7);
+    if (!(g < f)) return 8;
+    // 9 — bitwise and shift.
+    if ((f & 15) != 10) return 9;
+    if ((g << 1) != 14) return 10;
+    // 11 — logical operators take the converted value as a condition.
+    if (!(f && g)) return 11;
+    // 12 — a `const F&` operand converts through the referent's class.
+    if (by_ref(f) != 42) return 12;
+    // 13 — floating conversion target.
+    D d(2.5);
+    if (d * 2.0 != 5.0) return 13;
+    // 14 — an explicit sibling conversion doesn't derail the pick.
+    A a(3);
+    if (a + 1 != 4) return 14;
+    if (!a) return 16;
+    // 15 — copy-init, the direction that already worked.
+    int v = f;
+    if (v != 42) return 15;
+    return 0;
+}
