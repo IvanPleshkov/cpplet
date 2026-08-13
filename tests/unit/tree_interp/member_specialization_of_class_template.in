@@ -1,0 +1,61 @@
+// #556 — `template <> R C<Arg>::m(...) { ... }`: an explicit
+// specialization of ONE member of a class template, with no explicit
+// specialization of the class itself. Each assert returns its own
+// number so a failure names the shape.
+template <class T>
+struct Bare {
+    int f();
+};
+// The primary only DECLARES `f`; the specialization is its only body
+// for `Bare<int>` — this used to die with `function 'f' has no body`.
+template <>
+int Bare<int>::f() { return 42; }
+
+template <class T>
+struct Both {
+    T v;
+    int f();
+    int g(int a);
+    int g(double a);
+    int h() const;
+};
+template <class T> int Both<T>::f() { return 1; }
+template <class T> int Both<T>::g(int a) { return a; }
+template <class T> int Both<T>::g(double) { return 100; }
+template <class T> int Both<T>::h() const { return 7; }
+// The primary defines every member out of line; the specializations
+// override those bodies for `Both<int>` only.
+template <> int Both<int>::f() { return v + 40; }
+template <> int Both<int>::g(int a) { return a + 1000; }
+template <> int Both<int>::h() const { return 9; }
+
+template <class T, int N>
+struct Nt {
+    int f(int a);
+};
+template <class T, int N> int Nt<T, N>::f(int a) { return a + N; }
+template <> int Nt<int, 5>::f(int a) { return a + 500; }
+
+int main() {
+    Bare<int> b;
+    if (b.f() != 42) return 1;
+
+    Both<int> bi;
+    bi.v = 2;
+    Both<char> bc;
+    if (bi.f() != 42) return 2;          // specialized: v + 40
+    if (bc.f() != 1) return 3;           // primary
+    if (bi.g(1) != 1001) return 4;       // specialized overload
+    if (bi.g(2.0) != 100) return 5;      // sibling overload, not specialized
+    if (bc.g(1) != 1) return 6;          // primary
+    if (bi.h() != 9) return 7;           // const member, specialized
+    if (bc.h() != 7) return 8;           // const member, primary
+
+    Nt<int, 5> n5;
+    Nt<char, 5> c5;
+    Nt<int, 6> n6;
+    if (n5.f(1) != 501) return 9;        // the specialized argument list
+    if (c5.f(1) != 6) return 10;         // differs in the type argument
+    if (n6.f(1) != 7) return 11;         // differs in the NTTP
+    return 0;
+}

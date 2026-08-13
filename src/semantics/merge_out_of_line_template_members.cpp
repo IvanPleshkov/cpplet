@@ -350,7 +350,13 @@ bool same_member_name(const Node& decl, const Node& def) {
 // can't place is left exactly as the parser produced it (#514) — a
 // half-rewritten put-back used to register its bare name as a
 // namespace-scope function template.
-bool find_splice_target(Node& body, NodeKind want, const Node& name,
+//
+// `want_alt` widens the accepted declaration kind: the instance-side
+// splice (#556) targets a member that may already carry a body, because
+// the primary defined it (in class or out of line), so it accepts both
+// `FuncDecl` and `FuncDef`.
+bool find_splice_target(Node& body, NodeKind want, NodeKind want_alt,
+                        const Node& name,
                         std::size_t nparams, const std::string& def_sig,
                         Slot& out) {
     const std::vector<std::string_view> no_rename;
@@ -362,7 +368,7 @@ bool find_splice_target(Node& body, NodeKind want, const Node& name,
         Slot slot;
         if (!inner_decl_slot(body.children, i, slot)) continue;
         const Node* fn = slot.node();
-        if (!fn || fn->kind != want) continue;
+        if (!fn || (fn->kind != want && fn->kind != want_alt)) continue;
         if (fn->children.size() <= lay.param_idx) continue;
         if (!fn->children[lay.name_idx]) continue;
         if (!same_member_name(*fn->children[lay.name_idx], name)) continue;
@@ -381,6 +387,12 @@ bool find_splice_target(Node& body, NodeKind want, const Node& name,
         return true;
     }
     return false;
+}
+
+bool find_splice_target(Node& body, NodeKind want, const Node& name,
+                        std::size_t nparams, const std::string& def_sig,
+                        Slot& out) {
+    return find_splice_target(body, want, want, name, nparams, def_sig, out);
 }
 
 // The `ParamDecl` children of a function's ParamList, in order.
@@ -647,9 +659,18 @@ NodePtr build_spliced_dtor_def(Node& def,
 // arguments, so there are no template parameters to rename and the two
 // rename vectors are handed in empty.
 //
-// Returns true when `decls[i]` was consumed and must be erased.
-bool try_merge_class_spec_member(ChildList& decls, std::size_t i) {
-    Node& def = *decls[i];
+// Returns true when the definition was consumed, so the caller's
+// `decls[i]` must be erased.
+//
+// `src` owns the definition and is what gets moved into the class on a
+// hit; it is `decls[i]` for the bare form above, and the wrapped
+// definition of a `template <>` head for the member-specialization form
+// (`template <> int C<int>::f() { … }`, #556) — an explicit
+// specialization of a member of an explicitly specialized class, whose
+// members are ordinary members even though the definition restates the
+// head.
+bool try_merge_class_spec_member(ChildList& decls, NodePtr& src) {
+    Node& def = *src;
     const std::vector<std::string_view> no_rename;
 
     if (def.kind == NodeKind::OutOfLineDtorDef) {
@@ -710,7 +731,7 @@ bool try_merge_class_spec_member(ChildList& decls, std::size_t i) {
     }
 
     // `C<int>::f` → `f`, then move the whole definition into the class.
-    NodePtr fn = std::move(decls[i]);
+    NodePtr fn = std::move(src);
     // Hoist the bare name out before overwriting the slot: the
     // assignment destroys the QualifiedName the source unique_ptr
     // lives in.
@@ -735,11 +756,24 @@ void process_decl_list(ChildList& decls) {
             // A definition with NO template head, qualified by a
             // TemplateId — the member of an explicit class
             // specialization (#555).
-            if (try_merge_class_spec_member(decls, i)) merged.push_back(i);
+            if (try_merge_class_spec_member(decls, d)) merged.push_back(i);
             continue;
         }
         if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
         if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
+        if (d->children[0]->children.empty()) {
+            // `template <> … C<int>::m(…) { … }` — an explicit member
+            // specialization (#556). When `C<int>` is ALSO explicitly
+            // specialized as a class, this is just #555's shape wearing
+            // a head, and the same splice applies. Otherwise there is no
+            // ClassBody yet: leave the node alone for
+            // `collect_member_specializations` to hand to the
+            // instantiator.
+            if (try_merge_class_spec_member(decls, d->children[1])) {
+                merged.push_back(i);
+            }
+            continue;
+        }
         // An out-of-line MEMBER template goes in one level deeper —
         // inside the in-class head — so it gets its own path. Runs
         // first: leg (a) reaches here as a lone head over a `C::f`
@@ -864,10 +898,102 @@ void walk(Node& n) {
     }
 }
 
+// The `template <> R C<int>::m(…) { … }` shape, if `d` is one: the
+// qualifier TemplateId and the definition come back through `out`.
+// The empty template head is what tells a member SPECIALIZATION from
+// the out-of-line member definition of a primary (`template <class T>
+// R C<T>::m()`), which `process_decl_list` already merged away.
+bool member_specialization_of(const Node& d, MemberSpecialization& out) {
+    if (d.kind != NodeKind::TemplateDecl) return false;
+    if (d.children.size() < 2 || !d.children[0] || !d.children[1]) return false;
+    if (d.children[0]->kind != NodeKind::TemplateParamList) return false;
+    if (!d.children[0]->children.empty()) return false;
+    const Node& def = *d.children[1];
+    // Functions only: a specialized constructor names the class, not a
+    // member, and a specialized static data member is a VarDecl — both
+    // need a target the ClassBody splice below cannot address.
+    if (def.kind != NodeKind::FuncDef) return false;
+    if (def.children.size() < 4) return false;
+    if (!def.children[1] || !def.children[3]) return false;
+    if (def.children[3]->kind != NodeKind::Block) return false;
+    const Node& qn = *def.children[1];
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) return false;
+    if (!qn.children[0] || !qn.children[1]) return false;
+    if (qn.children[0]->kind != NodeKind::TemplateId) return false;
+    if (qn.children[1]->kind != NodeKind::NameRef
+        && qn.children[1]->kind != NodeKind::OperatorName) return false;
+    out.qualifier = qn.children[0].get();
+    out.def = &def;
+    return true;
+}
+
+// Declaration lists only: [temp.expl.spec]/2 requires an explicit
+// specialization at namespace scope, so there is no reason to descend
+// into class bodies or function bodies — and this runs on every
+// instantiation round, so the walk stays shallow on purpose.
+void collect_walk(const Node& n, std::vector<MemberSpecialization>& out) {
+    if (n.kind != NodeKind::Root && n.kind != NodeKind::NamespaceBody) return;
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        MemberSpecialization ms;
+        if (member_specialization_of(*c, ms)) {
+            out.push_back(ms);
+            continue;
+        }
+        for (const auto& g : c->children) {
+            if (g && g->kind == NodeKind::NamespaceBody) collect_walk(*g, out);
+        }
+    }
+}
+
 }  // namespace
 
 void merge_out_of_line_template_members(Node& root) {
     walk(root);
+}
+
+void collect_member_specializations(const Node& root,
+                                    std::vector<MemberSpecialization>& out) {
+    collect_walk(root, out);
+}
+
+bool splice_member_specialization(Node& class_decl, const Node& def) {
+    if (class_decl.kind != NodeKind::ClassDecl) return false;
+    if (def.kind != NodeKind::FuncDef || def.children.size() < 4) return false;
+    if (!def.children[1]) return false;
+    const Node& qn = *def.children[1];
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) return false;
+    if (!qn.children[1]) return false;
+    Node* body = nullptr;
+    for (auto& c : class_decl.children) {
+        if (c && c->kind == NodeKind::ClassBody) body = c.get();
+    }
+    if (!body) return false;
+    const Node& bare = *qn.children[1];
+
+    // The instance's members are already substituted, so both sides
+    // spell concrete types and there is nothing to rename. The target
+    // may be a bodiless FuncDecl (the primary only declared it) or a
+    // FuncDef (the primary defined it, in class or out of line — the
+    // specialization overrides that body for this instance only).
+    const std::vector<std::string_view> no_rename;
+    Slot target;
+    if (!find_splice_target(*body, NodeKind::FuncDecl, NodeKind::FuncDef,
+                            bare, param_count(def),
+                            spell_params(def, no_rename, no_rename), target)) {
+        return false;
+    }
+    // Copy, never move: the same specialization has to survive every
+    // re-materialisation of the instance.
+    NodePtr fn = deep_copy(def);
+    fn->children[1] = deep_copy(bare);
+    carry_default_args(*target.node(), *fn);
+    // erase + insert, not assign: `ChildList` caches each child's kind.
+    ChildList& list = *target.list;
+    auto pos =
+        list.erase(list.begin() + static_cast<std::ptrdiff_t>(target.idx));
+    list.insert(pos, std::move(fn));
+    return true;
 }
 
 }  // namespace semantics

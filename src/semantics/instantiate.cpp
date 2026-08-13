@@ -8,6 +8,7 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/lookup.h"
+#include "semantics/merge_out_of_line_template_members.h"
 #include "semantics/resolver.h"
 #include "semantics/scope.h"
 #include "semantics/scope_builder.h"
@@ -1871,6 +1872,39 @@ Instance* InstanceRegistry::add(std::string name, NodePtr tree, int depth,
 
 namespace {
 
+// #556 — explicit specializations of a SINGLE class-template member
+// (`template <> int C<int>::f() { … }`). There is no `C<int>` ClassBody
+// in the source for the merge pass to splice into, so the definitions
+// are collected here (refreshed at the top of every `instantiate_all`
+// round, since earlier rounds can rewrite the TU) and applied to each
+// freshly substituted class tree in `materialize_one`, just before that
+// tree reaches the scope builder — so the specialized body is scoped,
+// resolved and lowered exactly like an in-class member of the instance.
+thread_local std::vector<semantics::MemberSpecialization> g_member_specs;
+
+// Apply every collected specialization whose qualifier spells the same
+// canonical name as this instance. Runs BEFORE `register_declaration`:
+// splicing afterwards would leave the bodiless declaration's
+// `Declaration` in the class scope alongside the new one.
+// The instance is offered under two spellings because `materialize_one`
+// may decorate its own: `bare` is what `spell_canonical` produced,
+// `canonical` may carry the #357 namespace prefix. The qualifier in the
+// source (`C<int>`) spells like the bare one.
+void apply_member_specializations(SymbolTable& st,
+                                  const std::string& canonical,
+                                  const std::string& bare,
+                                  Node& class_tree) {
+    if (g_member_specs.empty()) return;
+    if (class_tree.kind != NodeKind::ClassDecl) return;
+    for (const semantics::MemberSpecialization& ms : g_member_specs) {
+        if (!ms.qualifier || !ms.def) continue;
+        std::string key;
+        spell_with_st(*ms.qualifier, key, st);
+        if (key != canonical && key != bare) continue;
+        semantics::splice_member_specialization(class_tree, *ms.def);
+    }
+}
+
 // Type slot of a variable-like Declaration's AST node. Returns null
 // when the ast_node isn't a VarDecl / ParamDecl shape, or when the
 // type slot is missing.
@@ -3384,6 +3418,10 @@ Instance* materialize_one(const Node& template_decl,
         // matching Decl by ast_node identity below. CB-72.
     }
 
+    // #556: an explicit specialization of one member replaces that
+    // member's substituted body before anything downstream sees it.
+    apply_member_specializations(st, canonical, bare_canonical, *inst->tree);
+
     register_declaration(st, *inst->tree, outer);
 
     // Recover the freshly-added Declaration so the Instance has a
@@ -3545,6 +3583,12 @@ int instantiate_all(SymbolTable& st,
     // can drain nested TemplateId requests without an explicit
     // root parameter.
     registry.set_root_ast(&root);
+    // #556 — refresh the member-specialization table for this round.
+    // Shallow (declaration lists only) and re-collected each call: the
+    // resolve/instantiate fixpoint keeps rewriting `root`, and the
+    // entries are borrowed pointers into it.
+    g_member_specs.clear();
+    semantics::collect_member_specializations(root, g_member_specs);
     // USER-written template args of the `Tmpl<Args>::alias` shape
     // (`is_same_v<duration<float, milli>::rep, float>`) never went
     // through any reduction — the in-args pass below only ran on

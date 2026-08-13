@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 struct Node;
 
 namespace semantics {
@@ -39,5 +41,39 @@ namespace semantics {
 // Constructors/destructors are out of scope: their out-of-line form
 // parses to CtorDef/OutOfLineDtorDef, not FuncDef.
 void merge_out_of_line_template_members(Node& root);
+
+// An explicit specialization of ONE member of a class template, with no
+// explicit specialization of the class itself (#556):
+//
+//     template <class T> struct C { int f(); };
+//     template <> int C<int>::f() { return 42; }
+//
+// has no ClassBody to splice into at merge time — `C<int>` only exists
+// once the instantiator materialises it, and splicing into the primary
+// would hand `C<char>::f` the specialized body too. So the merge pass
+// only COLLECTS these definitions; the instantiator applies them to the
+// substituted class tree of the matching instance, just before that
+// tree is handed to the scope builder.
+//
+// `collect_member_specializations` gathers every namespace-scope
+// `template <> … C<Args>::m(…) { … }` reachable from `root` (Root and
+// nested NamespaceBody declaration lists only — a member specialization
+// may not appear at block or class scope). Each entry pairs the
+// qualifier `TemplateId` (`C<int>`, for canonical-name matching) with
+// the definition itself.
+struct MemberSpecialization {
+    const Node* qualifier = nullptr;   // the `C<int>` TemplateId
+    const Node* def = nullptr;         // the FuncDef holding the body
+};
+void collect_member_specializations(const Node& root,
+                                    std::vector<MemberSpecialization>& out);
+
+// Replace the member `def` defines inside the already-substituted class
+// tree `class_decl` (an instance's `ClassDecl`) with `def`'s body. The
+// definition is copied, so one specialization can serve repeated
+// materialisations of the same instance. Returns false — leaving
+// `class_decl` untouched — when the class has no unique member matching
+// the definition's name and parameter types.
+bool splice_member_specialization(Node& class_decl, const Node& def);
 
 }  // namespace semantics
