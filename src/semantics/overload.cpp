@@ -15,6 +15,7 @@
 #include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -2595,6 +2596,81 @@ int rank_template_candidate(const Declaration& cand,
             (void)nm;
         }
     }
+    // Same idiom, the other spelling: the gate rides the TYPE of a
+    // NON-type parameter rather than a defaulted type parameter —
+    // `template<class T, typename enable_if<P<T>, int>::type = 0>`.
+    // Substituting the bound `T` yields `enable_if<false, int>::type`,
+    // which selects the EMPTY primary; [temp.deduct] makes that missing
+    // member a substitution failure that REMOVES the candidate, not a
+    // hard error. Nothing downstream notices — the qualifier is never
+    // instantiated — so the disabled arm survived and won on
+    // declaration order. #606.
+    //
+    // Gate: only fires when the qualifier's PRIMARY template provably
+    // declares no member of that name, i.e. the member can only come
+    // from a specialisation that the arguments select. A qualifier
+    // whose primary does declare it (`typename Traits<T>::size_type`),
+    // a non-template qualifier, or an unresolvable head are all left
+    // alone.
+    {
+        const Node& tps = *template_decl.children[0];
+        for (const auto& tp : tps.children) {
+            if (!tp || tp->kind != NodeKind::TemplateNonTypeParam) continue;
+            if (tp->children.empty() || !tp->children[0]) continue;
+            const Node& ptype = *tp->children[0];
+            if (ptype.kind != NodeKind::QualifiedName
+                || ptype.children.size() != 2) continue;
+            const Node* qual = ptype.children[0].get();
+            const Node* leaf = ptype.children[1].get();
+            if (!qual || !leaf || leaf->kind != NodeKind::NameRef) continue;
+            if (qual->kind != NodeKind::TemplateId
+                || qual->children.size() < 2 || !qual->children[0]
+                || !qual->children[1]) continue;
+            const Node& args_list = *qual->children[1];
+            if (args_list.kind != NodeKind::TemplateArgList
+                || args_list.children.empty()
+                || !args_list.children[0]) continue;
+            const Node* hn = qual->children[0].get();
+            if (hn->kind == NodeKind::QualifiedName
+                && !hn->children.empty() && hn->children.back()) {
+                hn = hn->children.back().get();
+            }
+            if (!hn || hn->kind != NodeKind::NameRef) continue;
+            const Declaration* prim = hn->resolved_decl;
+            if (!prim) {
+                LookupRequest req;
+                req.path = {hn->text};
+                req.from_scope = const_cast<Scope*>(scope);
+                req.kind = LookupKind::TypeOnly;
+                LookupResult res = lookup(st, req);
+                for (const Declaration* d : res.candidates) {
+                    if (d && d->kind == DeclKind::Type) { prim = d; break; }
+                }
+            }
+            if (!prim || !prim->is_template || !prim->introduced_scope) continue;
+            const Scope* member_scope = prim->introduced_scope;
+            if (member_scope->kind == ScopeKind::TemplateParams) {
+                for (Scope* c : member_scope->children) {
+                    if (c && c->kind == ScopeKind::Class) {
+                        member_scope = c;
+                        break;
+                    }
+                }
+            }
+            const auto* hit = member_scope->find_direct(leaf->text);
+            if (hit && !hit->empty()) continue;
+            // The member lives only in a specialisation, so the leading
+            // template argument is the selector. Evaluate it through the
+            // constraint evaluator — the same folding path the block
+            // above uses, which fails OPEN on shapes it can't
+            // introspect, so an unrecognised selector never rejects.
+            ConstraintResult cr = evaluate_constraint(*args_list.children[0],
+                                                      out_mapping,
+                                                      out_pack_mapping,
+                                                      st, scope);
+            if (!cr.satisfied) return kRankIncompat;
+        }
+    }
 
     std::vector<const Node*> param_decls;
     for (const auto& c : param_list.children) {
@@ -3276,6 +3352,45 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b) {
     if (pa->children.size() != pb->children.size()) return false;
     const auto ma = tparam_index_map(a);
     const auto mb = tparam_index_map(b);
+    // [temp.over.link]/6: the TYPES of non-type template parameters are
+    // part of a function template's signature — `tparam_kinds_match`
+    // above only compares parameter KINDS. Two `f(T)` templates
+    // differing solely in a `typename enable_if<P<T>, int>::type` NTTP
+    // slot (the pre-C++20 SFINAE idiom) are distinct overloads, not a
+    // redeclaration pair; treating them as one dropped whichever arm
+    // was declared second, leaving the surviving arm's predicate to
+    // decide the call on its own. #606.
+    {
+        auto tpl = [](const Declaration* d) -> const Node* {
+            if (!d || !d->template_decl_node) return nullptr;
+            const Node& td = *d->template_decl_node;
+            if (td.children.empty() || !td.children[0]
+                || td.children[0]->kind != NodeKind::TemplateParamList) {
+                return nullptr;
+            }
+            return td.children[0].get();
+        };
+        const Node* ta = tpl(a);
+        const Node* tb = tpl(b);
+        // `tparam_kinds_match` above already proved the per-slot kinds
+        // agree, but it skips null children while building its vector,
+        // so bound the walk by the shorter raw list.
+        if (ta && tb) {
+            const std::size_t n = std::min(ta->children.size(),
+                                            tb->children.size());
+            for (std::size_t i = 0; i < n; ++i) {
+                const Node* xa = ta->children[i].get();
+                const Node* xb = tb->children[i].get();
+                if (!xa || !xb) continue;
+                if (xa->kind != NodeKind::TemplateNonTypeParam) continue;
+                if (xa->children.empty() || xb->children.empty()) continue;
+                if (!types_equal_modulo_tparams(*xa->children[0],
+                                                 *xb->children[0], ma, mb)) {
+                    return false;
+                }
+            }
+        }
+    }
     for (std::size_t i = 0; i < pa->children.size(); ++i) {
         const Node* xa = pa->children[i].get();
         const Node* xb = pb->children[i].get();

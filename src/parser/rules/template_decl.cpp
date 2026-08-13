@@ -85,6 +85,63 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         }
         if (!expect_param) return std::nullopt;
 
+        // `typename Q::N [Name] [= default-expr]` — here `typename`
+        // introduces a typename-specifier naming the TYPE of a
+        // NON-type parameter, not a type-parameter. A type-parameter's
+        // name is always an unqualified identifier, so a QualifiedName
+        // directly after the keyword can only be the pre-C++20 SFINAE
+        // idiom `template<class T, typename enable_if<C, int>::type = 0>`
+        // (#606). Must be tested before the `typename T` branch below,
+        // which would otherwise claim the keyword alone and then bail
+        // on the QualifiedName it left behind — taking the whole
+        // template head down with it, so `f` was registered as a plain
+        // non-template and every arm collapsed onto one signature.
+        if (is_kw(x, KeywordId::Typename)
+            && k + 1 < gt_idx
+            && peek(p, k + 1)
+            && peek(p, k + 1)->kind == NodeKind::QualifiedName) {
+            Slot s; s.kind = Kind::NonTypeParam;
+            s.type_or_inner_idx = k + 1;
+            std::size_t consume = 2;
+            if (k + consume < gt_idx
+                && is_punct(peek(p, k + consume), PunctuatorId::Ellipsis)) {
+                s.is_pack = true;
+                ++consume;
+            }
+            const Node* name = peek(p, k + consume);
+            // CB-74 shape: `N = <expr>` pre-folded into a BinaryOp by
+            // an earlier-priority assignment rule.
+            if (name && name->kind == NodeKind::BinaryOp
+                && name->punct_id == PunctuatorId::Assign
+                && name->children.size() == 2
+                && name->children[0]
+                && name->children[0]->kind == NodeKind::NameRef
+                && name->children[1]
+                && is_expr_kind(name->children[1]->kind)) {
+                s.name_idx = k + consume;
+                s.binary_assign_slot = true;
+                ++consume;
+            } else {
+                // The name is optional here — the idiom above leaves the
+                // parameter unnamed.
+                if (name && name->kind == NodeKind::NameRef) {
+                    s.name_idx = k + consume;
+                    ++consume;
+                }
+                if (k + consume < gt_idx
+                    && is_punct(peek(p, k + consume), PunctuatorId::Assign)) {
+                    const Node* def = peek(p, k + consume + 1);
+                    if (!def || !is_expr_kind(def->kind)) return std::nullopt;
+                    s.default_idx = k + consume + 1;
+                    consume += 2;
+                }
+            }
+            slots.push_back(s);
+            k += consume;
+            expect_param = false;
+            continue;
+        }
+
         // typename T / class T [= default-type]
         if (x && x->kind == NodeKind::TokenKw
             && (x->keyword_id == KeywordId::Typename
@@ -336,9 +393,12 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                 break;
             }
             case Kind::NonTypeParam: {
+                const Node& ntp_end = (s.name_idx != SIZE_MAX)
+                    ? *p.children[s.name_idx]
+                    : *p.children[s.type_or_inner_idx];
                 auto ntp = fresh(NodeKind::TemplateNonTypeParam,
                                   *p.children[s.type_or_inner_idx],
-                                  *p.children[s.name_idx]);
+                                  ntp_end);
                 ntp->is_pack = s.is_pack;
                 if (s.fnptr_params_idx != SIZE_MAX) {
                     // `R (*F)(Params)` → type PointerType(FunctionType(R,
@@ -383,7 +443,24 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                     param_list->children.push_back(std::move(ntp));
                     break;
                 }
-                ntp->children.push_back(std::move(p.children[s.name_idx]));
+                if (s.name_idx != SIZE_MAX) {
+                    ntp->children.push_back(std::move(p.children[s.name_idx]));
+                } else {
+                    // Unnamed non-type parameter (`typename enable_if<C,
+                    // int>::type = 0`). Every consumer of
+                    // TemplateNonTypeParam reads children[1] as the name,
+                    // so give it a placeholder rather than a short child
+                    // list — an unnamed parameter is unreferenceable, and
+                    // the position index keeps it unique inside the head.
+                    static constexpr std::string_view kAnon[] = {
+                        "__nttp0", "__nttp1", "__nttp2", "__nttp3",
+                        "__nttp4", "__nttp5", "__nttp6", "__nttp7",
+                    };
+                    auto nm2 = fresh(NodeKind::NameRef, *ntp, *ntp);
+                    nm2->text = kAnon[param_list->children.size()
+                                      % (sizeof(kAnon) / sizeof(kAnon[0]))];
+                    ntp->children.push_back(std::move(nm2));
+                }
                 if (s.default_idx != SIZE_MAX) {
                     ntp->children.push_back(std::move(p.children[s.default_idx]));
                 }
