@@ -1,0 +1,31 @@
+// #602 — `new T(static_cast<T&&>(x))` for a class T with no
+// user-declared ctors: the cast lowers to a Reference-typed RVALUE
+// (AddrOf), which the implicit-copy branch of lower_new_expr passed
+// to to_rvalue unpeeled — the ADDRESS was copied into the heap slot
+// and the first member read trapped "FieldAccess parent is not a
+// struct value". Lvalue reference-param uses (t3) must keep the
+// interp's read-through behaviour. Exit code N = failing case.
+struct B { int v; };
+int t1() { B b{41}; B* p = new B(b); int r = p->v; delete p; return r; }
+int t2() { B b{42}; B* p = new B(static_cast<B&&>(b)); int r = p->v; delete p; return r; }
+int t3(B&& b) { B* p = new B(b); int r = p->v; delete p; return r; }
+int t4(B&& b) { B* p = new B(static_cast<B&&>(b)); int r = p->v; delete p; return r; }
+// The make_unique shape from the issue: explicit-arg variadic
+// factory forwarding into new T(...).
+template<typename T> struct Box { T v; };
+template<class T, class... A>
+T* mymake(A&&... a) { return new T(static_cast<A&&>(a)...); }
+int t5() {
+    Box<int>* p = mymake<Box<int>>(Box<int>{45});
+    int r = p->v;
+    delete p;
+    return r;
+}
+int main() {
+    if (t1() != 41) return 1;
+    if (t2() != 42) return 2;
+    if (t3(B{43}) != 43) return 3;
+    if (t4(B{44}) != 44) return 4;
+    if (t5() != 45) return 5;
+    return 0;
+}

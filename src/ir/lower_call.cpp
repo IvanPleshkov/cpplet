@@ -241,6 +241,20 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 }
                 if (arg_t && arg_t->kind == TypeKind::Struct
                     && arg_t->class_def == cls) {
+                    // #602: peel a Reference-typed RVALUE arg
+                    // through Deref before the copy — see the
+                    // heap-new implicit-copy twin below.
+                    if (arg_irs[0]->type
+                        && arg_irs[0]->type->kind
+                                == TypeKind::Reference
+                        && !is_lvalue_kind(arg_irs[0]->kind)) {
+                        auto dr = make_node(IrKind::UnaryOp, n);
+                        dr->un_op = UnOp::Deref;
+                        dr->type = arg_irs[0]->type->pointee;
+                        dr->children.push_back(
+                            std::move(arg_irs[0]));
+                        arg_irs[0] = std::move(dr);
+                    }
                     auto init_rv = to_rvalue(std::move(arg_irs[0]));
                     auto deref = make_node(IrKind::UnaryOp, n);
                     deref->un_op = UnOp::Deref;
@@ -583,6 +597,27 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 }
                 if (arg_t && arg_t->kind == TypeKind::Struct
                     && arg_t->class_def == cls) {
+                    // #602: a Reference-typed RVALUE arg (`new T(
+                    // static_cast<T&&>(x))` — the cast lowers to
+                    // AddrOf) is an ADDRESS that to_rvalue passes
+                    // through untouched, so the pointer bits get
+                    // copied into the slot and the first member
+                    // read traps "parent is not a struct value".
+                    // Peel through Deref. Lvalue shapes (a bare
+                    // ref-param use) must NOT be peeled: their
+                    // LValueToRValue already auto-derefs to the
+                    // referent value in the interp.
+                    if (arg_irs[0]->type
+                        && arg_irs[0]->type->kind
+                                == TypeKind::Reference
+                        && !is_lvalue_kind(arg_irs[0]->kind)) {
+                        auto deref = make_node(IrKind::UnaryOp, n);
+                        deref->un_op = UnOp::Deref;
+                        deref->type = arg_irs[0]->type->pointee;
+                        deref->children.push_back(
+                            std::move(arg_irs[0]));
+                        arg_irs[0] = std::move(deref);
+                    }
                     out->int_value = 5;   // class-implicit-copy
                                           // marker
                     out->class_ref = cls;
