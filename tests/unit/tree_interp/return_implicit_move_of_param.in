@@ -1,0 +1,57 @@
+// #621 — [class.copy.elision]/3: copy-initialising the return object
+// from a NAMED automatic object (a by-value parameter, or a local)
+// first overload-resolves with that name treated as an rvalue, so the
+// move ctor wins. cpplet always probed the ctor picker with the
+// "lvalue" signal and picked the copy ctor. Same site, same defect:
+// an operand that is ALREADY an xvalue (`static_cast<S&&>(s)`) lowers
+// to the same bare `Reference(Struct)` an lvalue-ref bind does and
+// also copied. A reference-typed source stays on the copy path.
+int copies = 0, moves = 0;
+
+struct S {
+    int v;
+    S() : v(0) {}
+    S(const S& o) : v(o.v) { copies++; }
+    S(S&& o) : v(o.v) { moves++; }
+};
+
+S pass(S s) { return s; }                      // implicit move
+S cast(S s) { return static_cast<S&&>(s); }    // explicit xvalue
+S byref(const S& s) { return s; }              // lvalue — must copy
+S& ident(S& s) { return s; }
+S via_lref(S& s) { return ident(s); }          // lvalue-ref call — copy
+
+int main() {
+    S src;
+    src.v = 7;
+
+    // 1 copy for the by-value argument, then a MOVE out of `return s;`.
+    copies = 0; moves = 0;
+    S a = pass(src);
+    if (a.v != 7) return 1;
+    if (copies != 1) return 2;
+    if (moves != 1) return 3;
+
+    // Same, through an explicit `static_cast<S&&>`.
+    copies = 0; moves = 0;
+    S b = cast(src);
+    if (b.v != 7) return 4;
+    if (copies != 1) return 5;
+    if (moves != 1) return 6;
+
+    // A `const S&` parameter returned by value is an LVALUE: copy.
+    copies = 0; moves = 0;
+    S c = byref(src);
+    if (c.v != 7) return 7;
+    if (copies != 1) return 8;
+    if (moves != 0) return 9;
+
+    // A call returning `S&` is an lvalue too: copy.
+    copies = 0; moves = 0;
+    S d = via_lref(src);
+    if (d.v != 7) return 10;
+    if (copies != 1) return 11;
+    if (moves != 0) return 12;
+
+    return 0;
+}

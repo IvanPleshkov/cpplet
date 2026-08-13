@@ -1,5 +1,7 @@
 #include "ir/lower_internal.h"
 
+#include "semantics/value_category.h"
+
 // Statement + variable-declaration lowering.
 //
 //   lower_stmt                  — top-level dispatcher.
@@ -1042,10 +1044,70 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                         && expr->un_op == UnOp::Deref)
                     || (expr->type
                         && expr->type->kind == TypeKind::Reference);
+                // #621 — [class.copy.elision]/3 implicit move. When
+                // the operand is a bare NAME of an automatic object
+                // (a by-value parameter, or a block-local that did
+                // not take the NRVO stamp above), the copy-init of
+                // the return object first overload-resolves with the
+                // operand treated as an RVALUE — so the move ctor
+                // wins when one exists. `pick_constructor`'s
+                // convention spells that with a `Reference(Struct)`
+                // probe (bare `Struct` = lvalue, see #592); the
+                // scorer falls back to the copy ctor by itself when
+                // the class has no move ctor, which is exactly the
+                // standard's second overload-resolution round.
+                // Deliberately NOT extended to reference-typed
+                // VARIABLES: a `const S&` param returned by value is
+                // an lvalue and must copy (the #469 victim above).
+                bool implicit_move = false;
+                // The test reads the VARIABLE's declared type, not
+                // the expression's: `return static_cast<S&&>(s);`
+                // lowers to the same bare `VarRef s` retyped to
+                // `Reference(Struct)`, and it must move too. A
+                // reference-typed VARIABLE (the `const S&` param)
+                // fails the test and keeps copying.
+                if (expr->kind == IrKind::VarRef && expr->var_ref
+                    && expr->var_ref->type
+                    && expr->var_ref->type->kind == TypeKind::Struct) {
+                    for (const auto& p : current_fn_->params) {
+                        if (p.get() == expr->var_ref) {
+                            implicit_move = true;
+                            break;
+                        }
+                    }
+                    for (const auto& frame : block_locals_) {
+                        if (implicit_move) break;
+                        for (Variable* v : frame) {
+                            if (v == expr->var_ref) {
+                                implicit_move = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                // An operand that is already an XVALUE —
+                // `return std::move(s);` / `return
+                // static_cast<S&&>(s);` — moves for the plain
+                // [expr.call]/[dcl.init] reason, no elision rule
+                // needed. Both lower to a bare `Reference(Struct)`
+                // (an AddrOf, or a call to a `T&&`-returning
+                // function), which the IR cannot tell from an
+                // lvalue-ref bind — so ask the shared SYNTACTIC
+                // classifier about the operand AST instead. It
+                // answers "lvalue" for `static_cast<S&>(x)` and for
+                // a `S&`-returning call, which keeps the #469
+                // `const string&` victim on the copy path.
+                if (!implicit_move && expr->type
+                    && expr->type->kind == TypeKind::Reference
+                    && !value_category::is_lvalue_expr_shape(operand)) {
+                    implicit_move = true;
+                }
                 Function* cc = nullptr;
                 if (lvalue_shape) {
+                    TypePtr self = module_->types.struct_of(ret_t->class_def);
                     std::vector<TypePtr> probe{
-                        module_->types.struct_of(ret_t->class_def)};
+                        implicit_move ? module_->types.reference_to(self)
+                                      : self};
                     cc = pick_constructor(ret_t->class_def, probe);
                     if (cc && !cc->body
                         && !(cc->ast_back
