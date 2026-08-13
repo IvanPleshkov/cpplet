@@ -46,7 +46,11 @@ public:
     bool accepts_parent_kind(NodeKind k) const override {
         return k == NodeKind::Root
             || k == NodeKind::NamespaceBody
-            || k == NodeKind::ClassBody;
+            || k == NodeKind::ClassBody
+            // Block: `alignas(T) char buf[N];` is a block-declaration
+            // too — without this the specifier stays a loose statement
+            // sibling and lowers to a Placeholder (#631).
+            || k == NodeKind::Block;
     }
     std::size_t lookforward() const override { return 4; }
     RuleResult apply(Node& p, std::size_t i) const override {

@@ -1,0 +1,46 @@
+// #631: `alignas(...)` on a block-scope declaration used to stay a loose
+// statement sibling (the alignas-spec rule only ran at Root/namespace/
+// class scope), so the specifier AND the declaration lowered to
+// Placeholders. Alignment itself is not modelled by the interpreter —
+// the specifier is accepted and ignored.
+
+struct T {
+    int v;
+    T(int x) : v(x) {}
+    ~T() {}
+};
+
+void* operator new(unsigned long, void* p) { return p; }
+
+int main() {
+    // 1: plain aligned buffer, indexed after the declaration.
+    alignas(int) char b[4];
+    b[0] = 42;
+    if (b[0] != 42) return 1;
+
+    // 2: alignas on a scalar with an initialiser.
+    alignas(16) int x = 7;
+    if (x != 7) return 2;
+
+    // 3: alignas on a local class definition.
+    struct alignas(8) P { int a; };
+    P p;
+    p.a = 3;
+    if (p.a != 3) return 3;
+
+    // 4: the placement-new-into-aligned-buffer idiom end to end.
+    alignas(T) unsigned char buf[sizeof(T)];
+    T* q = new (buf) T(42);
+    int r = q->v;
+    q->~T();
+    if (r != 42) return 4;
+
+    // 5: alignas inside a nested block.
+    if (x == 7) {
+        alignas(4) char inner[2];
+        inner[1] = 9;
+        if (inner[1] != 9) return 5;
+    }
+
+    return 0;
+}
