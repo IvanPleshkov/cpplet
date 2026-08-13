@@ -73,7 +73,11 @@ bool is_glvalue_ternary(const IrNode& n) {
         if (is_lvalue_kind(arm->kind)) return true;
         if (arm->kind == IrKind::UnaryOp
             && arm->un_op == UnOp::Deref) return true;
-        if (arm->kind == IrKind::Ternary) return true;
+        // A nested ternary arm is a glvalue only if IT satisfies the
+        // same rule — a mixed nested ternary is a prvalue, and
+        // counting it as a glvalue here makes the OUTER ternary skip
+        // materialization and trap on a legal program (#610).
+        if (arm->kind == IrKind::Ternary) return is_glvalue_ternary(*arm);
         return false;
     };
     return arm_is_glvalue(n.children[1].get())
