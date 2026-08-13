@@ -1,0 +1,63 @@
+// #644 — `decltype((x))` of a PARENTHESISED lvalue is `int&`, not
+// `int` ([dcl.type.decltype]/1.2: an unparenthesised id-expression
+// gives the DECLARED type, a parenthesised lvalue gives `T&`).
+// cpplet dropped the distinction: `lower_type`'s DecltypeExpr arm
+// only knew `DecltypeExpr(NameRef)` and answered null for the
+// ParenExpr wrapper, so the local got no type at all, bound as a
+// copy, and writes through the alias never reached the referent.
+//
+// Assert-chain: exit code N names the failing numbered case.
+
+struct S { int m; };
+
+int global = 7;
+
+int bump(int p) {
+    decltype((p)) rp = p;
+    rp = rp + 1;
+    return p;
+}
+
+int main() {
+    // 1. parenthesised local -> int&: the write reaches `x`.
+    int x = 0;
+    decltype((x)) r = x;
+    r = 42;
+    if (x != 42) return 1;
+
+    // 2. the unparenthesised form still copies.
+    decltype(x) c = x;
+    c = 7;
+    if (x != 42) return 2;
+
+    // 3. parenthesised member access.
+    S s;
+    s.m = 1;
+    decltype((s.m)) rm = s.m;
+    rm = 9;
+    if (s.m != 9) return 3;
+
+    // 4. a parenthesised prvalue keeps its value type.
+    decltype((1 + 2)) pv = 5;
+    pv = 6;
+    if (pv != 6) return 4;
+
+    // 5. parenthesised global.
+    decltype((global)) rg = global;
+    rg = 11;
+    if (global != 11) return 5;
+
+    // 6. parenthesised parameter, aliased inside the callee.
+    if (bump(3) != 4) return 6;
+
+    // 7. parenthesised subscript.
+    int arr[3];
+    arr[0] = 0;
+    arr[1] = 0;
+    arr[2] = 0;
+    decltype((arr[1])) ra = arr[1];
+    ra = 8;
+    if (arr[1] != 8) return 7;
+
+    return 0;
+}
