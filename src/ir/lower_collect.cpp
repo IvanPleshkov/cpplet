@@ -286,15 +286,45 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                     f.name = m->children[1]->text;
                     f.type = lower_type(*m->children[0]);
                     f.start_loc = m->start_loc;
+                    // A BitFieldDecl's children are
+                    // `[Type, Name, Width, Init?]` — one slot MORE
+                    // than a plain member, so the default-member
+                    // initializer sits at children[3], not [2]
+                    // (#625: reading the width as the initializer
+                    // made `unsigned b : 5;` start life at 5).
+                    std::size_t init_idx = 2;
+                    if (m->kind == NodeKind::BitFieldDecl) {
+                        init_idx = 3;
+                        // [class.bit]: a store truncates to the
+                        // field's width and a read extracts exactly
+                        // those bits. Model that by narrowing the
+                        // field's storage type to N bits — every
+                        // binding point (assignment, var init,
+                        // parameter, return) already masks/sign-
+                        // extends an integer to its destination
+                        // type's width, and `promoted_int_shape`
+                        // gives the sub-`int` bit-field the [conv.
+                        // prom]/5 promotion to `int` in arithmetic.
+                        // Unnamed bit-fields (`unsigned : 3;`) keep
+                        // a whole slot as padding: children[1] is
+                        // the width, not a name, so nothing can
+                        // refer to them anyway.
+                        if (m->children[1]->kind == NodeKind::NameRef
+                            && m->children.size() >= 3
+                            && m->children[2]) {
+                            f.type = narrow_to_bit_field(
+                                f.type, *m->children[2]);
+                        }
+                    }
                     cls->nv_fields.push_back(std::move(f));
                     cls->nv_field_origin.push_back(cls.get());
                     // Capture the optional default-member
-                    // initializer (`= 5;` / `{42};`) — sits at
-                    // children[2] when present. Lowered later in
-                    // `lower_member_initializers`.
+                    // initializer (`= 5;` / `{42};`). Lowered later
+                    // in `lower_member_initializers`.
                     const Node* init_ast = nullptr;
-                    if (m->children.size() >= 3 && m->children[2]) {
-                        init_ast = m->children[2].get();
+                    if (m->children.size() > init_idx
+                        && m->children[init_idx]) {
+                        init_ast = m->children[init_idx].get();
                     }
                     cls->nv_field_init_ast.push_back(init_ast);
                 }
@@ -458,6 +488,32 @@ bool Lowerer::is_data_member_decl(const Node& n) {
     return n.kind == NodeKind::VarDecl
         || n.kind == NodeKind::FieldDecl
         || n.kind == NodeKind::BitFieldDecl;
+}
+
+TypePtr Lowerer::narrow_to_bit_field(TypePtr declared, const Node& width) {
+    // Only integers carry a width worth narrowing: `bool f : 1;` is
+    // already a one-bit cell, and a non-fundamental declared type is
+    // not a legal bit-field type in the first place. A width the
+    // constant evaluator can't reach (dependent, or not yet folded)
+    // leaves the declared type alone — that is the pre-#625 behaviour
+    // and the safe direction, since an over-wide field only fails to
+    // truncate.
+    if (!declared || declared->kind != TypeKind::Int) return declared;
+    std::int64_t bits = -1;
+    if (width.kind == NodeKind::IntegerLit) {
+        bits = width.int_value;
+    } else {
+        std::unordered_map<std::string_view, std::int64_t> vars;
+        std::unordered_set<const Node*> active_calls;
+        if (auto v = eval_int_constexpr(width, vars, active_calls)) {
+            bits = *v;
+        }
+    }
+    const std::uint8_t declared_bits =
+        declared->int_.bits ? declared->int_.bits : 64;
+    if (bits <= 0 || bits >= declared_bits) return declared;
+    return module_->types.int_t(static_cast<std::uint8_t>(bits),
+                                declared->int_.sgn);
 }
 
 const Node* Lowerer::find_classbody(const Node& cd) {

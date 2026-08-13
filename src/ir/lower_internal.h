@@ -304,6 +304,12 @@ private:
 
     static bool is_data_member_decl(const Node& n);
 
+    // #625 — storage type of a bit-field member: the declared integer
+    // type narrowed to the declared width, so the existing
+    // narrow-on-store rule truncates writes and reads come back with
+    // exactly the field's bits.
+    TypePtr narrow_to_bit_field(TypePtr declared, const Node& width);
+
     static const Node* find_classbody(const Node& cd);
 
     // =========================================================================

@@ -1,0 +1,41 @@
+struct F {
+    unsigned a : 3;
+    unsigned b : 5;
+    int s : 4;
+    unsigned : 2;      // unnamed padding
+    int wide : 20;
+};
+struct D { int x : 4 = 7; int y : 8; };
+
+int main() {
+    // 1: store truncates to the field width, neighbours untouched
+    F f{};
+    f.b = 31;
+    f.a = 9;                       // 9 & 7 == 1
+    if (f.a != 1u) return 1;
+    if (f.b != 31u) return 2;
+    // 3: a signed bit-field sign-extends on read
+    f.s = 9;                       // 4 bits, two's complement -> -7
+    if (f.s != -7) return 3;
+    f.s = 7;
+    if (f.s != 7) return 4;
+    // 5: sub-int bit-fields promote to int in arithmetic
+    if (f.a * 100 + f.b != 131) return 5;
+    if (f.a - 3 != -2) return 6;
+    // 7: increment wraps at the field width
+    f.a = 7;
+    f.a++;
+    if (f.a != 0u) return 7;
+    f.a += 10;                     // 10 & 7 == 2
+    if (f.a != 2u) return 8;
+    // 9: a wide field keeps its value
+    f.wide = 500000;
+    if (f.wide != 500000) return 9;
+    if (f.a != 2u) return 10;
+    // 11: default member initializer, now read from the right slot
+    D d;
+    if (d.x != 7) return 11;
+    d.y = 200;                     // 8-bit signed -> -56
+    if (d.y != -56) return 12;
+    return 0;
+}
