@@ -1,0 +1,47 @@
+// #574 — a lone `;` is an empty statement. No parser rule folded it,
+// so the token survived into lowering and the interpreter died with
+// `statement kind not yet supported: Placeholder`. Both shapes from
+// the issue are covered: a bare `;` in a block, and the `case K:;` /
+// `default:;` markers corpus code writes before a closing brace.
+//
+// The `case 0:;` arm must FALL THROUGH into `case 1:` (an empty
+// statement is not a break), and `case 2:;` / `default:;` must fall
+// out of the switch — cross-checked against g++, which returns 0 for
+// this program.
+//
+// `e:;` (the labelled form) already worked via #565's label rule and
+// is kept here as a control.
+
+int side = 0;
+
+int bump(int n) { side += n; return side; }
+
+int classify(int i) {
+    switch (i) {
+        case 0:;
+        case 1:
+            return 10;
+        case 2:;
+        default:;
+    }
+    return 20;
+}
+
+int main() {
+    ;
+    int a = 1;
+    ;;
+    if (a == 1) { ; }
+    ;
+    while (a < 3) { ; a = a + 1; ; }
+    for (int k = 0; k < 2; k = k + 1) { ; bump(1); ; }
+    ;
+    if (classify(0) != 10) return 1;
+    if (classify(1) != 10) return 2;
+    if (classify(2) != 20) return 3;
+    if (classify(7) != 20) return 4;
+    if (a != 3) return 5;
+    if (side != 2) return 6;
+    e:;
+    return 0;
+}

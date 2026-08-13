@@ -106,6 +106,7 @@ RulePtr make_continue_stmt_rule();
 RulePtr make_goto_stmt_rule();
 RulePtr make_label_stmt_rule();
 RulePtr make_asm_stmt_rule();
+RulePtr make_empty_stmt_rule();
 RulePtr make_expr_stmt_rule();
 
 RulePtr make_base_spec_rule();

@@ -68,6 +68,41 @@ public:
     }
 };
 
+// A LONE `;` inside a Block → EmptyStmt (#574).
+//
+// Every other statement rule swallows its own terminating `;`, so a
+// semicolon that is still sitting in a Block *after* the statement in
+// front of it has folded is an empty statement — `{ ; return 0; }` and
+// the `case K:;` / `default:;` markers that corpus code writes before a
+// closing brace. Without this rule the token survived to lowering and
+// died with `statement kind not yet supported: Placeholder`.
+//
+// The "already folded in front of it" test is what keeps this rule from
+// stealing a terminator some other rule is still waiting for: `return 0
+// ;` only reaches here once `return 0` is an unfolded fragment, and an
+// `IntegerLit` predecessor is rejected. `Block` is deliberately NOT an
+// accepted predecessor even though `is_stmt_kind` accepts it — a folded
+// Block also appears mid-declaration (`auto f = []{ … };`, `enum E { …
+// };`), where the trailing `;` still belongs to the enclosing rule.
+class EmptyStmtRule : public Rule {
+public:
+    std::string_view name() const override { return "empty-stmt"; }
+    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
+    bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Semicolon; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Block; }
+    std::size_t lookforward() const override { return 1; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* sc = peek(p, i);
+        if (!is_punct(sc, PunctuatorId::Semicolon)) return {};
+        const Node* prev = peek_prev_alive(p, i);
+        if (prev && prev->kind != NodeKind::EmptyStmt
+            && (prev->kind == NodeKind::Block || !is_stmt_kind(prev->kind))) {
+            return {};
+        }
+        return {1, fresh(NodeKind::EmptyStmt, *sc, *sc)};
+    }
+};
+
 // `[asm, ParenExpr/ParenGroup{string}, ;]` → AsmStmt(StringLit).
 // Body content is recorded for visibility; we don't interpret it.
 class AsmStmtRule : public Rule {
@@ -102,3 +137,4 @@ public:
 RulePtr make_goto_stmt_rule()  { return std::make_unique<GotoStmtRule>(); }
 RulePtr make_label_stmt_rule() { return std::make_unique<LabelStmtRule>(); }
 RulePtr make_asm_stmt_rule()   { return std::make_unique<AsmStmtRule>(); }
+RulePtr make_empty_stmt_rule() { return std::make_unique<EmptyStmtRule>(); }

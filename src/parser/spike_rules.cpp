@@ -340,6 +340,10 @@ std::vector<RulePtr> all_rules() {
     rules.push_back(make_goto_stmt_rule());
     rules.push_back(make_label_stmt_rule());
     rules.push_back(make_asm_stmt_rule());
+    // `empty-stmt` folds a leftover `;` in a Block. Registered after
+    // every statement rule that swallows its own terminator so that in
+    // a single pass those get first refusal on the semicolon (#574).
+    rules.push_back(make_empty_stmt_rule());
     // `catch-clause` and `try-stmt` are statement-tier rules.
     // catch-clause must precede try-stmt so try-stmt sees fully-
     // formed CatchClause siblings to absorb. Both fire before
