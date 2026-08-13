@@ -1,0 +1,53 @@
+// #572: qualified lookup through a class-TEMPLATE base used to pin to
+// the PRIMARY template's member instead of the instance's, because
+// `scope_builder` records only the primary Declaration for a TemplateId
+// base spec. An inherited static member FUNCTION then lowered to
+// "call target unresolved" (the IR's re-pin is object-bound, so a
+// static call with no object never got remapped) and an inherited
+// nested TYPE was dropped entirely (the primary-scope filter let only
+// Functions through). Both now resolve through the registered instance.
+// Exit 42 = all assertions passed; N = assertion N failed.
+template <typename T>
+struct TB {
+    static int tv() { return 3; }
+    static int sv;
+    struct N { int a; };
+    using value_type = T;
+};
+template <typename T> int TB<T>::sv = 7;
+
+struct DT : TB<int> {};
+
+// A dependent base inside a template still resolves the nested type.
+template <typename T>
+struct TD2 : TB<T> {
+    int via_n() { typename TB<T>::N n; n.a = 5; return n.a; }
+};
+
+// Two levels: the template base is a grandparent.
+struct Leaf : DT {};
+
+int main() {
+    // 1. Inherited static member function, qualified through the derived.
+    if (DT::tv() != 3) return 1;
+    // 2. Inherited nested type, qualified through the derived.
+    DT::N n;
+    n.a = 9;
+    if (n.a != 9) return 2;
+    // 3. Inherited static data member still reads (CB-222 shape).
+    if (DT::sv != 7) return 3;
+    // 4. Inherited member alias names the SUBSTITUTED type.
+    DT::value_type v = 4;
+    if (v != 4) return 4;
+    // 5. The direct instance spelling keeps working.
+    if (TB<int>::tv() != 3) return 5;
+    // 6. Nested type through a dependent base.
+    TD2<int> d;
+    if (d.via_n() != 5) return 6;
+    // 7. Inherited through a two-level chain.
+    if (Leaf::tv() != 3) return 7;
+    Leaf::N ln;
+    ln.a = 2;
+    if (ln.a != 2) return 8;
+    return 42;
+}

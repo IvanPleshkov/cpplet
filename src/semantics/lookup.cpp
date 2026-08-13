@@ -377,6 +377,79 @@ bool is_value_decl(const Declaration& d) {
         || d.kind == DeclKind::Enumerator;
 }
 
+// Resolve a class-TEMPLATE base to the scope of its INSTANTIATED
+// class. `struct DT : TB<int>` records the PRIMARY template's
+// Declaration in `derived->bases` (scope_builder's CB-211 base
+// lambda), whose `introduced_scope` is the TemplateParams wrapper —
+// the members one level down are the UNSUBSTITUTED ones. What the
+// program actually inherits lives in the registered instance
+// `TB<int>`: instantiate.cpp registers it as a Declaration under its
+// canonical name in the primary's owning scope, with a proper Class
+// scope holding the substituted members.
+//
+// Re-spell that canonical name from the derived class's own
+// BaseSpec (the only place the base's template arguments survive)
+// and look the instance up, exactly the way `alias_target_scope`
+// lands on an instance for `using A = Cls<int>;` (#572).
+//
+// Returns null before the instance exists (a lookup during an early
+// resolve round, or a dependent base inside a template body) — the
+// caller then falls back to the primary's scope.
+Scope* instantiated_base_scope(const Declaration* derived,
+                               const Declaration* base) {
+    if (!derived || !base || !derived->ast_node || !base->owning_scope) {
+        return nullptr;
+    }
+    const Node& cd = *derived->ast_node;
+    if (cd.kind != NodeKind::ClassDecl) return nullptr;
+    Scope* found = nullptr;
+    auto try_spec = [&](const Node& bs) {
+        if (found || bs.children.empty() || !bs.children[0]) return;
+        const Node& name = *bs.children[0];
+        if (name.kind != NodeKind::TemplateId
+            || name.children.empty() || !name.children[0]) {
+            return;
+        }
+        // The TemplateId head is a bare NameRef (`TB<int>`) or a
+        // QualifiedName (`ns::TB<int>`); either way the registry
+        // bucket uses the bare leaf, which is `base->name`.
+        const Node& head = *name.children[0];
+        std::string_view leaf;
+        if (head.kind == NodeKind::NameRef) {
+            leaf = head.text;
+        } else if (head.kind == NodeKind::QualifiedName
+                   && !head.children.empty()
+                   && head.children.back()
+                   && head.children.back()->kind == NodeKind::NameRef) {
+            leaf = head.children.back()->text;
+        }
+        if (leaf.empty() || leaf != base->name) return;
+        std::string spelled;
+        if (!spell_type_canonical_with_defaults(name, spelled)) return;
+        const auto* bucket = base->owning_scope->find_direct(spelled);
+        if (!bucket) return;
+        for (Declaration* inst : *bucket) {
+            if (!inst || inst->kind != DeclKind::Type) continue;
+            Scope* s = inst->introduced_scope;
+            if (s && s->kind == ScopeKind::Class) {
+                found = s;
+                return;
+            }
+        }
+    };
+    for (const auto& c : cd.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::BaseSpec) {
+            try_spec(*c);
+        } else if (c->kind == NodeKind::BaseSpecList) {
+            for (const auto& bs : c->children) {
+                if (bs && bs->kind == NodeKind::BaseSpec) try_spec(*bs);
+            }
+        }
+    }
+    return found;
+}
+
 // Walk the (transitive) public bases of a Class scope's `owning_decl`,
 // collecting any direct hits for `name` from each base's class scope.
 // `out` is appended in declaration order. `seen` guards against
@@ -425,13 +498,25 @@ void collect_from_bases(const Declaration* cls,
             // `lower_qualified_name`, which fires only on an
             // unresolved name (regression test
             // tree_interp/static_member_from_template_base).
+            //
+            // Once the instance exists, prefer it: its members are
+            // substituted, so every DeclKind is safe to inherit —
+            // static member functions get a real IR body to pin
+            // (`DT::tv()` used to Placeholder), nested types get a
+            // usable definition (`DT::N`), and a static data member
+            // resolves to the instance's own initialiser rather than
+            // the dependent one (#572).
             bool primary_scope = false;
             if (base_scope->kind == ScopeKind::TemplateParams) {
-                for (Scope* c : base_scope->children) {
-                    if (c && c->kind == ScopeKind::Class) {
-                        base_scope = c;
-                        primary_scope = true;
-                        break;
+                if (Scope* inst = instantiated_base_scope(cls, base)) {
+                    base_scope = inst;
+                } else {
+                    for (Scope* c : base_scope->children) {
+                        if (c && c->kind == ScopeKind::Class) {
+                            base_scope = c;
+                            primary_scope = true;
+                            break;
+                        }
                     }
                 }
             }
