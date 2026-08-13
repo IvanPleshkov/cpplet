@@ -1,0 +1,40 @@
+// #617 root cause — [class.dtor]/1: a destructor has no name and is
+// never found by name lookup. cpplet registers dtors in the class
+// scope under the BARE class name (for the kind-aware `p->~T()`
+// paths), and ordinary lookup used to surface that entry: inside the
+// class — any member, or a member of a NESTED class — `T2{...}`
+// resolved to the DESTRUCTOR and lowered to a dtor call, so the
+// object was never constructed (this killed every
+// coroutine_handle::from_promise round-trip, where `Task{h}` sits
+// inside the nested promise_type). Exit code N = failing case.
+int g = 0;
+struct T2 {
+    int v;
+    ~T2() { ++g; }
+    struct inner {
+        T2 get() { return T2{7}; }           // nested-class member
+    };
+    T2 clone() { return T2{v + 1}; }         // own member body
+};
+struct Derived : T2 {
+    // Base's dtor entry must not leak into derived lookup either.
+    T2 wrap() { return T2{40}; }
+};
+int main() {
+    T2::inner m;
+    {
+        T2 a = m.get();
+        if (g != 0) return 1;                // no phantom dtor call
+        if (a.v != 7) return 2;              // object really constructed
+        T2 b = a.clone();
+        if (g != 0) return 3;
+        if (b.v != 8) return 4;
+        Derived d;
+        d.v = 0;
+        T2 c = d.wrap();
+        if (c.v != 40) return 5;
+        if (g != 0) return 6;
+    }
+    if (g != 4) return 7;                    // a, b, c, d destroyed once each
+    return 0;
+}

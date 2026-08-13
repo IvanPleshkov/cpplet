@@ -1,5 +1,7 @@
 #include "semantics/lookup.h"
 
+#include <algorithm>
+
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
 #include "semantics/scope.h"
@@ -602,11 +604,50 @@ void collect_from_using_directives(const Scope* ns,
 // distinct base paths surfaces as `LookupResult::is_ambiguous` via
 // the `ambiguous_out` parameter.
 thread_local std::vector<Declaration*> tls_union;
+
+// [class.dtor]/1 — a destructor has no name and is never found by
+// name lookup. cpplet registers dtors in the class scope under the
+// BARE class name (scope_builder's register_ctor_or_dtor skips the
+// `~` decoration) so the kind-aware paths (`p->~T()` pseudo-dtor
+// member calls) can reach them via find_direct; ordinary lookup must
+// treat those entries as invisible. Without this, inside the class —
+// any member body, or a member of a NESTED class — the bare class
+// name resolved to the DESTRUCTOR before the walk ever reached the
+// class's own declaration: `Task{h}` inside `promise_type::
+// get_return_object` lowered to a call to ~Task, which is how every
+// coroutine_handle::from_promise round-trip died (#617).
+bool is_invisible_dtor_entry(const Declaration* d) {
+    return d && d->ast_node
+        && (d->ast_node->kind == NodeKind::DtorDef
+            || d->ast_node->kind == NodeKind::DtorDecl);
+}
+
+thread_local std::vector<Declaration*> tls_direct_nodtor;
 const std::vector<Declaration*>* walk_chain(const Scope* from,
                                             std::string_view name,
                                             bool& ambiguous_out) {
     for (const Scope* s = from; s != nullptr; s = s->parent) {
         const auto* direct = s->find_direct(name);
+        // Strip invisible dtor entries from the direct hit; a bucket
+        // holding ONLY the dtor must not stop the outward walk (the
+        // injected-class-name / enclosing-scope declaration is what
+        // the name means there).
+        if (direct) {
+            bool any_dtor = false;
+            for (Declaration* d : *direct) {
+                if (is_invisible_dtor_entry(d)) { any_dtor = true; break; }
+            }
+            if (any_dtor) {
+                tls_direct_nodtor.clear();
+                for (Declaration* d : *direct) {
+                    if (!is_invisible_dtor_entry(d)) {
+                        tls_direct_nodtor.push_back(d);
+                    }
+                }
+                direct = tls_direct_nodtor.empty() ? nullptr
+                                                    : &tls_direct_nodtor;
+            }
+        }
         const bool has_using = !s->using_directives.empty();
         const bool has_bases = (s->kind == ScopeKind::Class
                                  && s->owning_decl
@@ -688,6 +729,14 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             // was present AND distinct base paths disagreed.
             if (before == 0 && base_ambiguous) ambiguous_out = true;
         }
+        // Same invisibility rule for the union path — a base class's
+        // dtor entry (collect_from_bases) must not surface either.
+        tls_union.erase(
+            std::remove_if(tls_union.begin(), tls_union.end(),
+                           [](Declaration* d) {
+                               return is_invisible_dtor_entry(d);
+                           }),
+            tls_union.end());
         if (!tls_union.empty()) return &tls_union;
     }
     return nullptr;
