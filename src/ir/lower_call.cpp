@@ -2573,55 +2573,28 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         return out;
     }
 
-    // IIFE: `[]{ body }(args)`. The callee is a LambdaExpr that
-    // `lower_lambdas` has synthesised into a closure class with
-    // an `operator()`. Lower the LambdaExpr as a prvalue (yields
-    // a value of the closure type), materialise it so it has
-    // addressable storage, then dispatch the implicit-`this`
-    // call to the closure's `operator()`. Same shape as the
-    // CallExpr-callee branch below.
-    if (callee.kind == NodeKind::LambdaExpr) {
-        IrNodePtr recv_ir = lower_expr(callee);
-        if (recv_ir && recv_ir->type
-            && recv_ir->type->kind == TypeKind::Struct
-            && recv_ir->type->class_def) {
-            Class* cls = recv_ir->type->class_def;
-            bool ambiguous = false;
-            int op_arg_count = -1;
-            if (n.children.size() >= 2 && n.children[1]
-                && n.children[1]->kind == NodeKind::ArgList) {
-                op_arg_count = static_cast<int>(
-                    n.children[1]->children.size());
-            }
-            Function* method = find_method(cls,
-                                            std::string_view("operator()"),
-                                            ambiguous,
-                                            ast_receiver_is_const(callee),
-                                            op_arg_count);
-            if (method) {
-                recv_ir = materialize_if_class_prvalue(std::move(recv_ir), n);
-                auto this_addr = make_node(IrKind::UnaryOp, n);
-                this_addr->un_op = UnOp::AddrOf;
-                this_addr->type =
-                    module_->types.pointer_to(recv_ir->type);
-                this_addr->children.push_back(std::move(recv_ir));
-                auto out = make_node(IrKind::Call, n);
-                out->callee = method;
-                out->type = method->return_type;
-                out->children.push_back(std::move(this_addr));
-                lower_call_args(n, *out, /*this_arg=*/nullptr);
-                return out;
-            }
-        }
-    }
-
-    // Prvalue-callable dispatch: `T{args}(call-args)` /
-    // `make_obj()(call-args)` where the callee is a CallExpr
-    // producing a class-typed prvalue with `operator()`. Lower
-    // the inner CallExpr (yields the prvalue), materialise it
-    // to a temp so it has addressable storage, then synthesise
-    // the implicit-`this` member call against the temp.
-    if (callee.kind == NodeKind::CallExpr) {
+    // Callable-EXPRESSION dispatch: the callee is an expression
+    // whose static type is a class carrying `operator()`. Three
+    // shapes share this code:
+    //   * the IIFE `[]{ body }(args)` — `lower_lambdas` has already
+    //     synthesised the closure class, so the LambdaExpr lowers to
+    //     a prvalue of it;
+    //   * the prvalue forms `T{args}(call-args)` /
+    //     `make_obj()(call-args)`, where the callee is a CallExpr;
+    //   * #623 — any other lvalue expression: `cs[0](2)` off an
+    //     array of functors (the dispatch-table shape), `(*p)(2)`,
+    //     `(c ? a : b)(2)`.
+    // Lower the callee, materialise it if (and only if) it is a
+    // prvalue so it has addressable storage — an lvalue passes
+    // through, so the call runs against the real object, not a copy
+    // — then synthesise the implicit-`this` member call.
+    //
+    // NameRef/QualifiedName callees are excluded on purpose: a named
+    // callee has its own readings far above (the overload picker,
+    // the class-typed-variable functor branch) and must keep losing
+    // to them, exactly as it does for the fn-ptr branch below.
+    if (callee.kind != NodeKind::NameRef
+        && callee.kind != NodeKind::QualifiedName) {
         IrNodePtr recv_ir = lower_expr(callee);
         if (recv_ir && recv_ir->type
             && recv_ir->type->kind == TypeKind::Struct

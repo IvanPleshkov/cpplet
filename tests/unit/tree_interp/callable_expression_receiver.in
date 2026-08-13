@@ -1,0 +1,91 @@
+// #623 — `operator()` invoked directly on an EXPRESSION receiver.
+//
+// `lower_call_expr`'s callable-object readings each keyed on a
+// specific callee spelling: a NameRef naming a class-typed variable,
+// a LambdaExpr (IIFE), a CallExpr (the `T{...}(args)` prvalue form).
+// Every other expression shape fell past all of them and off the end
+// of the function into the `"call callee shape not yet lowered"`
+// placeholder, so the dispatch-table idiom
+//
+//     Calc cs[2] = { {40}, {20} };  cs[0](2)
+//
+// died at run time with "expression kind not yet supported:
+// Placeholder" — even though `Calc& c = cs[0]; c(2)` (a NameRef
+// receiver) worked. The three spelling-specific branches are now one
+// branch keyed on the lowered callee's TYPE: any non-NameRef callee
+// whose static type is a class carrying `operator()` dispatches, with
+// the receiver materialised only when it is a prvalue (an lvalue
+// element must be called in place, not on a copy).
+//
+// Second half of the fix: overload selection between the
+// `T f(...)` / `T f(...) const` pair. `ast_receiver_is_const` had no
+// SubscriptExpr case, so `cb[0](1)` on a `const Calc cb[]` picked the
+// NON-const `operator()` and mutated a const object. The element of
+// an array of const objects is const, which also needed
+// `decl_ast_type_is_const` to peel the ArrayType off the decl before
+// reading the qualifier.
+//
+// Assert chain: exit code N names the failing check.
+
+struct Calc {
+    int base;
+    int operator()(int x) const { return base + x; }
+};
+
+struct Counting {
+    int n;
+    int operator()(int x) { n += x; return n; }          // non-const
+    int operator()(int x) const { return n - x; }        // const
+};
+
+struct Nullary {
+    int operator()() const { return 7; }
+};
+
+Nullary make_nullary() { return Nullary{}; }
+
+int main() {
+    // 1. The issue's shape: call on an array element, directly.
+    Calc cs[2] = { {40}, {20} };
+    if (cs[0](2) != 42) return 1;
+    if (cs[1](2) != 22) return 2;
+
+    // 2. The element is a real lvalue, not a copy — a mutating
+    //    operator() has to be visible in the array afterwards.
+    Counting cnt[2] = { {5}, {9} };
+    if (cnt[0](3) != 8) return 3;
+    if (cnt[0].n != 8) return 4;
+    if (cnt[0](1) != 9) return 5;
+
+    // 3. A const element picks the const overload.
+    const Counting fixed_[1] = { {100} };
+    if (fixed_[0](1) != 99) return 6;
+
+    // 4. Same through a pointer-to-const, where the const lives on
+    //    the pointee rather than on an array declarator.
+    const Counting* cp = cnt;
+    if (cp[0](2) != 7) return 7;        // n is 9 after check 5
+
+    // 5. Other expression receivers that used to placeholder:
+    //    a dereferenced pointer and a glvalue conditional.
+    Calc a{1};
+    Calc b{2};
+    Calc* pa = &a;
+    if ((*pa)(10) != 11) return 8;
+    bool pick_a = true;
+    if ((pick_a ? a : b)(10) != 11) return 9;
+    if ((!pick_a ? a : b)(10) != 12) return 10;
+
+    // 6. The two shapes that already worked keep working: the
+    //    prvalue-returning call and the IIFE both still dispatch.
+    if (make_nullary()() != 7) return 11;
+    if (Nullary{}() != 7) return 12;
+    if ([](int x) { return x + 1; }(41) != 42) return 13;
+
+    // 7. And so does the NameRef receiver, which is deliberately
+    //    still routed by the named-callee branches above.
+    Calc& ref = cs[1];
+    if (ref(3) != 23) return 14;
+
+    return 0;
+}

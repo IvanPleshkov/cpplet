@@ -1541,7 +1541,11 @@ bool Lowerer::is_vbase_slot(Class* cls, std::size_t slot_idx) {
 bool Lowerer::decl_ast_type_is_const(const Node& decl_ast) {
     if (decl_ast.children.empty() || !decl_ast.children[0]) return false;
     const Node* ty = decl_ast.children[0].get();
-    if (ty->kind == NodeKind::ReferenceType) {
+    if (ty->kind == NodeKind::ReferenceType
+        || ty->kind == NodeKind::ArrayType) {
+        // `const T& r` / `const T a[N]` — the const sits on the
+        // element type, and an element of an array of const objects
+        // is itself const, so peel one level and read it there.
         if (ty->children.empty() || !ty->children[0]) return false;
         ty = ty->children[0].get();
     }
@@ -1638,6 +1642,17 @@ bool Lowerer::ast_receiver_is_const(const Node& expr) {
                     && f.resolved_decl && f.resolved_decl->ast_node) {
                     return decl_ast_type_is_const(*f.resolved_decl->ast_node);
                 }
+            }
+            return false;
+        case NodeKind::SubscriptExpr:
+            // `a[i]` — the element is const when what is indexed is:
+            // an array of const objects (the NameRef leg sees it once
+            // `decl_ast_type_is_const` peels the ArrayType) or a
+            // pointer to const. Needed by #623's `cs[0](2)`, where
+            // the element is the `operator()` receiver.
+            if (!expr.children.empty() && expr.children[0]) {
+                return ast_receiver_is_const(*expr.children[0])
+                    || ast_pointer_deref_is_const(*expr.children[0]);
             }
             return false;
         case NodeKind::CallExpr: {
