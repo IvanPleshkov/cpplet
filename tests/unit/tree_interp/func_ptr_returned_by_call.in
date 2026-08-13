@@ -1,0 +1,71 @@
+// #636 — calling a function pointer that a CALL produced:
+// `get()(args)`, the `std::get_terminate()()` shape. The callee
+// expression is a CallExpr typed as a function pointer; the
+// indirect-call leg used to accept only a NameRef callee, so this
+// stranded on "call callee shape not yet lowered" and died at run
+// time with "expression kind not yet supported: Placeholder", while
+// binding to a named variable first (`FP p = get(); p();`) worked.
+int add(int a, int b) { return a + b; }
+int sub(int a, int b) { return a - b; }
+int val() { return 5; }
+
+int counter = 0;
+void bump() { counter = counter + 1; }
+
+using FP2 = int (*)(int, int);
+using FP0 = int (*)();
+using VP = void (*)();
+using FPP = FP0 (*)();
+
+FP2 get2() { return add; }
+FP2 pick(int i) { return i == 0 ? add : sub; }
+FP0 outer() { return val; }
+FPP chain() { return outer; }
+VP getv() { return bump; }
+
+struct H {
+    FP2 p;
+    FP2 getp() { return p; }
+};
+
+FP2 table[2] = {add, sub};
+FP2 from_table(int i) { return table[i]; }
+
+int main() {
+    // 1: the reported shape — immediate call of a call result
+    if (get2()(20, 22) != 42) return 1;
+
+    // 2: void result, observed through a global
+    getv()();
+    if (counter != 1) return 2;
+
+    // 3: the callee call takes arguments of its own
+    if (pick(0)(40, 2) != 42) return 3;
+    if (pick(1)(44, 2) != 42) return 4;
+
+    // 5: explicit deref of the call result — [conv.func] decays it
+    //    straight back to the same pointer
+    if ((*get2())(20, 22) != 42) return 5;
+
+    // 6: three links — a call returning a pointer to a function
+    //    returning a pointer to a function
+    if (chain()()() != 5) return 6;
+
+    // 7: member function returning a fn pointer
+    H h;
+    h.p = add;
+    if (h.getp()(1, 2) != 3) return 7;
+
+    // 8: the returned pointer came out of a table, not a literal name
+    if (from_table(0)(1, 2) != 3) return 8;
+    if (from_table(1)(5, 2) != 3) return 9;
+
+    // 10: a conditional over two call results is still callable
+    if ((true ? get2() : pick(1))(1, 1) != 2) return 10;
+
+    // 11: control — binding to a named variable first (always worked)
+    FP2 p = get2();
+    if (p(30, 12) != 42) return 11;
+
+    return 0;
+}
