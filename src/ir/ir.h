@@ -178,7 +178,38 @@ struct Value {
     // the value, never from address proximity.
     Value* prov_base = nullptr;
     std::size_t prov_count = 0;
+
+    // Issue #645 — SUBOBJECT ANCHOR: where this pointer sits inside a
+    // complete object, in BYTES. The interpreter's storage model is one
+    // `Value` cell per scalar/subobject, so the host distance between
+    // two cells says nothing about the C++ byte distance between the
+    // objects they hold: `&s.c - &s.a` is 2 cells but 8 bytes, and `&s`
+    // is not even in the same host buffer as `&s.a`. `obj_root` names
+    // the cell of the complete object the pointer was derived from and
+    // `obj_off` the byte offset reached inside it, so a pointer
+    // difference (and any `(char*)` view of it) can be answered in the
+    // same units `sizeof` reports.
+    //
+    // Like `prov_base`, the anchor travels with the VALUE: an ordinary
+    // whole-`Value` copy carries it, and the paths that build a fresh
+    // pointer (`p ± n`, `++p`, an IR `Convert`) shift/copy it
+    // explicitly. `obj_root` is only ever COMPARED, never dereferenced,
+    // so a dangling root is harmless.
+    //
+    // A null `obj_root` means "unknown position" — pointer difference
+    // then falls back to the raw cell distance, which is still right
+    // for the homogeneous-element case it has always handled.
+    Value* obj_root = nullptr;
+    std::int64_t obj_off = 0;
 };
+
+// Byte size of an IR type, and the byte offset of `Class::fields[i]`
+// inside its class. -1 when the layout isn't computable (incomplete
+// struct, function type, void). Padding is not modelled — these are
+// the same numbers `sizeof` folds to, which is the point: member
+// address arithmetic and `sizeof` must agree (#645).
+std::int64_t type_byte_size(TypePtr t);
+std::int64_t field_byte_offset(const Class* cls, std::size_t index);
 
 // =============================================================================
 // IR nodes — tree of expressions / statements inside a Function body

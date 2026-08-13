@@ -47,6 +47,12 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
 void check_ptr_bounds(const Value& carrier, Value* p, std::int64_t idx,
                       const char* what, const FailFn& fail);
 
+// Issue #645 — byte size of what a pointer/reference type points at,
+// -1 when `t` isn't one or the pointee has no computable layout
+// (`void*`, an incomplete class). The step size for shifting a
+// pointer's `Value::obj_off` anchor.
+std::int64_t ptr_elem_bytes(TypePtr t);
+
 // Pure unary-op compute for the VALUE-operand operators (`-`, `!`, `~`,
 // unary `+`). Place-based unary ops (`++`/`--`/`&`/`*`) stay in each
 // backend's lvalue path since they need slot access.

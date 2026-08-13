@@ -92,6 +92,59 @@ static void carry_prov(Value& out, const Value& from) {
     out.prov_count = from.prov_count;
 }
 
+// Byte size of what a pointer/reference type points at; -1 when it
+// isn't a pointer or the pointee has no computable layout (`void*`,
+// an incomplete class).
+std::int64_t ptr_elem_bytes(TypePtr t) {
+    if (!t) return -1;
+    if (t->kind != TypeKind::Pointer && t->kind != TypeKind::Reference)
+        return -1;
+    TypePtr pointee = t->pointee;
+    // `&container[i]` lowers to an AddrOf over a `T&`-returning call,
+    // and the AddrOf node keeps the reference in its type:
+    // `Pointer(Reference(T))`. The object being stepped over is still
+    // a `T` — without this peel `&_data[0] + 1` would advance by a
+    // pointer width instead of `sizeof(T)`.
+    if (pointee && pointee->kind == TypeKind::Reference)
+        pointee = pointee->pointee;
+    return type_byte_size(pointee);
+}
+
+// Issue #645 — `q = p + k` moves `k * sizeof(*p)` BYTES along the same
+// complete object, so the anchor shifts by that much. Without a known
+// element size we cannot say where `q` landed, and leaving the old
+// offset in place would be worse than saying nothing: `q` would claim
+// to be at `p`'s position and a later difference would report 0.
+static void carry_anchor(Value& out, const Value& from, std::int64_t k) {
+    const std::int64_t elem = ptr_elem_bytes(from.type);
+    if (!from.obj_root || elem <= 0) return;   // stays unanchored
+    out.obj_root = from.obj_root;
+    out.obj_off = from.obj_off + k * elem;
+}
+
+// Issue #645 — `p - q` in units of the pointee type.
+//
+// The raw host distance `(*lp) - (*rp)` counts interpreter CELLS, and
+// a cell is one scalar or one subobject whatever its width. That is
+// the right answer only when both pointers walk the same homogeneous
+// run of cells with a pointee type that is exactly one cell wide —
+// true for `&a[i] - &a[j]`, false the moment a `(char*)` (or any other
+// retyping) cast is involved, and meaningless across the members of a
+// struct. When both sides carry a byte anchor into the SAME complete
+// object we can answer in bytes and divide by the real element size,
+// which is what makes `(char*)&s.c - (char*)&s` equal 8 and agree with
+// `sizeof(S)`. Otherwise the cell distance stays as the fallback.
+static std::int64_t ptr_diff(const Value& l, const Value& r) {
+    Value* const lp = *std::get_if<Value*>(&l.payload);
+    Value* const rp = *std::get_if<Value*>(&r.payload);
+    if (l.obj_root && l.obj_root == r.obj_root) {
+        std::int64_t elem = ptr_elem_bytes(l.type);
+        if (elem <= 0) elem = ptr_elem_bytes(r.type);
+        if (elem > 0) return (l.obj_off - r.obj_off) / elem;
+    }
+    return lp - rp;
+}
+
 Value apply_bin_op(BinOp op, const Value& l, const Value& r,
                    TypePtr result_type, const FailFn& fail) {
     // Function-pointer equality (`fp == nullptr` / `fp == gp`).
@@ -126,17 +179,19 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
             if (lp && !rp) {
                 const std::int64_t k = to_int(r);
                 check_ptr_bounds(l, *lp, k, "pointer arithmetic", fail);
-                out.payload = *lp + k; carry_prov(out, l); return out;
+                out.payload = *lp + k; carry_prov(out, l);
+                carry_anchor(out, l, k); return out;
             }
             if (rp && !lp) {
                 const std::int64_t k = to_int(l);
                 check_ptr_bounds(r, *rp, k, "pointer arithmetic", fail);
-                out.payload = *rp + k; carry_prov(out, r); return out;
+                out.payload = *rp + k; carry_prov(out, r);
+                carry_anchor(out, r, k); return out;
             }
             fail("cannot add two pointers"); return out;
         }
         if (op == BinOp::Sub) {
-            if (lp && rp) { out.payload = (*lp) - (*rp); return out; }
+            if (lp && rp) { out.payload = ptr_diff(l, r); return out; }
             if (lp && !rp) {
                 const std::int64_t k = to_int(r);
                 // Negate through uint64: `p - INT64_MIN` would overflow
@@ -144,7 +199,8 @@ Value apply_bin_op(BinOp op, const Value& l, const Value& r,
                 const std::int64_t step = static_cast<std::int64_t>(
                     0u - static_cast<std::uint64_t>(k));
                 check_ptr_bounds(l, *lp, step, "pointer arithmetic", fail);
-                out.payload = *lp - k; carry_prov(out, l); return out;
+                out.payload = *lp - k; carry_prov(out, l);
+                carry_anchor(out, l, step); return out;
             }
             fail("invalid pointer subtraction"); return out;
         }

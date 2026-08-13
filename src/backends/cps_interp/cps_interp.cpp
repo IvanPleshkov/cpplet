@@ -23,7 +23,32 @@ namespace {
     throw std::runtime_error("cps-interp: " + m);
 }
 
-struct Place { Value* slot = nullptr; };
+// An lvalue: the cell it designates, plus (issue #645) where that cell
+// sits in BYTES inside the complete object it belongs to. `root` is the
+// cell of that complete object and `off` the byte offset reached from
+// it, so `&place` can mint a pointer that knows its own position and a
+// later `p - q` / `(char*)p - (char*)q` can answer in the units
+// `sizeof` uses. A null `root` means "position unknown"; every place
+// the interpreter forms from a variable, a global, a temporary or a
+// pointer target starts a fresh anchor at itself, since a slot is
+// always the start of SOME complete object.
+struct Place {
+    Value* slot = nullptr;
+    Value* root = nullptr;
+    std::int64_t off = 0;
+};
+
+// The anchor a place hands to a subobject reached inside it. Falls back
+// to anchoring at the place's own slot: unanchored or not, that slot is
+// the start of the object we are about to index into.
+inline Value* anchor_root(const Place& p) { return p.root ? p.root : p.slot; }
+inline std::int64_t anchor_off(const Place& p) { return p.root ? p.off : 0; }
+
+// The place a pointer/reference VALUE designates, inheriting the
+// anchor the pointer carries (#645).
+inline Place place_at(Value* target, const Value& ptr) {
+    return Place{target, ptr.obj_root, ptr.obj_off};
+}
 
 std::string render_type(const Type& t) {
     switch (t.kind) {
@@ -595,6 +620,8 @@ private:
             // its provenance too or a heap pointer in a global loses it.
             cell->prov_base = v.prov_base;
             cell->prov_count = v.prov_count;
+            cell->obj_root = v.obj_root;      // #645 — same reason
+            cell->obj_off = v.obj_off;
             cell->payload = std::move(v.payload);
         }
         return cell;
@@ -624,6 +651,8 @@ private:
             // its provenance too or a heap pointer in a global loses it.
             cell->prov_base = v.prov_base;
             cell->prov_count = v.prov_count;
+            cell->obj_root = v.obj_root;      // #645 — same reason
+            cell->obj_off = v.obj_off;
             cell->payload = std::move(v.payload);
         }
         return cell;
@@ -784,6 +813,11 @@ private:
         if (std::holds_alternative<Value*>(out.payload)) {
             out.prov_base = v.prov_base;
             out.prov_count = v.prov_count;
+            // #645 — a byte offset is type-independent, so it survives
+            // any retyping cast unchanged. This is precisely what lets
+            // `(char*)&s.c - (char*)&s` be answered in bytes.
+            out.obj_root = v.obj_root;
+            out.obj_off = v.obj_off;
         }
         return out;
     }
@@ -1646,6 +1680,12 @@ private:
             v.prov_base = base;
             v.prov_count = it->second;
         }
+        // #645 — every `base` handed here is the FIRST cell of some
+        // object (a fresh allocation, a `this` target, an array
+        // element), so it anchors a byte offset of 0. Unlike
+        // provenance this needs no block registration: the anchor only
+        // has to identify the object, not its extent.
+        if (base) { v.obj_root = base; v.obj_off = 0; }
         return v;
     }
     // Begin collecting ctor args for `new T(args)` (mode 3) / placement
@@ -1779,9 +1819,27 @@ private:
                 case Ctrl::ExecStmt: exec_stmt(*c.node); break;
 
                 case Ctrl::KConvert: reg_ = convert(reg_, c.type, c.flag); break;
-                case Ctrl::KLToR:    reg_ = read_through(c.node, reg_place_.slot); break;
+                case Ctrl::KLToR: {
+                    reg_ = read_through(c.node, reg_place_.slot);
+                    // #645 — the value copied out of a slot carries the
+                    // SLOT's type, i.e. the variable's declared type. A
+                    // pointer-to-pointer cast (`(char*)p`) is lowered as
+                    // a pure type-restamp on this LValueToRValue node —
+                    // no `Convert` — so for a pointer read the node's
+                    // static type is the authority on what the value now
+                    // points at, and pointer arithmetic has to step in
+                    // THAT type's units.
+                    if (c.type && c.type->kind == TypeKind::Pointer
+                        && std::holds_alternative<Value*>(reg_.payload))
+                        reg_.type = c.type;
+                    break;
+                }
                 case Ctrl::KAddrOf: {
                     Value v; v.type = c.type; v.payload = reg_place_.slot;
+                    // #645 — `&x` is where a place's byte position
+                    // becomes a pointer's.
+                    v.obj_root = anchor_root(reg_place_);
+                    v.obj_off = anchor_off(reg_place_);
                     reg_ = v; break;
                 }
                 case Ctrl::KDeref: {
@@ -1792,6 +1850,28 @@ private:
                 case Ctrl::KFieldBase: {
                     Value* parent = reg_place_.slot;
                     if (!parent) boom("FieldAccess on null place");
+                    // #645 — the subobject's byte position is the
+                    // parent's plus the field's offset in the parent's
+                    // layout. `sub_place` walks it one step at a time
+                    // so the runtime-remap path below (which may
+                    // descend several base subobjects) accumulates the
+                    // same way the direct path does.
+                    const Place parent_pl = reg_place_;
+                    auto sub_place = [](const Place& base, std::size_t idx,
+                                        Value* cell) {
+                        Place out{cell, nullptr, 0};
+                        Class* bc = (base.slot && base.slot->type
+                                     && base.slot->type->kind
+                                            == TypeKind::Struct)
+                                        ? base.slot->type->class_def
+                                        : nullptr;
+                        const std::int64_t fo = field_byte_offset(bc, idx);
+                        if (fo >= 0) {
+                            out.root = anchor_root(base);
+                            out.off = anchor_off(base) + fo;
+                        }
+                        return out;
+                    };
                     auto* fields = std::get_if<ValueList>(&parent->payload);
                     if (!fields) boom("FieldAccess parent is not a struct value");
                     const IrNode& fn = *c.node;
@@ -1839,35 +1919,39 @@ private:
                                 ok = find_subobject_path(dyn, origin, path);
                         }
                         if (ok) {
-                            Value* cur = parent;
+                            Place cur_pl = parent_pl;
                             for (std::size_t step : path) {
-                                auto* f = std::get_if<ValueList>(&cur->payload);
+                                auto* f = std::get_if<ValueList>(
+                                    &cur_pl.slot->payload);
                                 if (!f || step >= f->size())
                                     boom("FieldAccess: runtime path out of range");
-                                cur = &(*f)[step];
+                                cur_pl = sub_place(cur_pl, step, &(*f)[step]);
                             }
+                            Value* cur = cur_pl.slot;
                             if (fn.type && fn.type->kind == TypeKind::Reference) {
                                 auto* t = std::get_if<Value*>(&cur->payload);
                                 // Bound ref → deref; unbound (first
                                 // write at mem-init) → slot itself.
-                                if (t && *t) reg_place_.slot = *t;
-                                else reg_place_.slot = cur;
-                            } else reg_place_.slot = cur;
+                                if (t && *t) reg_place_ = place_at(*t, *cur);
+                                else reg_place_ = cur_pl;
+                            } else reg_place_ = cur_pl;
                             break;
                         }
                     }
                     if (fn.field_index >= fields->size())
                         boom("FieldAccess index out of range");
                     Value* slot = &(*fields)[fn.field_index];
+                    const Place slot_pl =
+                        sub_place(parent_pl, fn.field_index, slot);
                     if (fn.type && fn.type->kind == TypeKind::Reference) {
                         auto* tgt = std::get_if<Value*>(&slot->payload);
                         // Auto-deref a bound reference field. An UNBOUND
                         // ref field (null payload) — possible during
                         // ctor mem-init for the first write — yields the
                         // slot itself so the assign writes through to it.
-                        if (tgt && *tgt) reg_place_.slot = *tgt;
-                        else reg_place_.slot = slot;
-                    } else reg_place_.slot = slot;
+                        if (tgt && *tgt) reg_place_ = place_at(*tgt, *slot);
+                        else reg_place_ = slot_pl;
+                    } else reg_place_ = slot_pl;
                     break;
                 }
                 case Ctrl::KSubIndex: {
@@ -1885,11 +1969,23 @@ private:
                 case Ctrl::KSubBase: {
                     std::int64_t idx = to_int(c.held);
                     if (c.flag) {
-                        auto* elems = std::get_if<ValueList>(&reg_place_.slot->payload);
+                        const Place base_pl = reg_place_;
+                        auto* elems = std::get_if<ValueList>(&base_pl.slot->payload);
                         if (!elems) boom("Subscript base isn't an array value");
                         if (idx < 0 || static_cast<std::size_t>(idx) >= elems->size())
                             boom("Subscript index out of range");
-                        reg_place_.slot = &(*elems)[static_cast<std::size_t>(idx)];
+                        Value* cell = &(*elems)[static_cast<std::size_t>(idx)];
+                        reg_place_ = Place{cell, nullptr, 0};
+                        // #645 — `a[i]` is `i * sizeof(elem)` bytes into
+                        // the array's own position.
+                        const Type* at = base_pl.slot->type;
+                        const std::int64_t es =
+                            (at && at->kind == TypeKind::Array)
+                                ? type_byte_size(at->array.elem) : -1;
+                        if (es > 0) {
+                            reg_place_.root = anchor_root(base_pl);
+                            reg_place_.off = anchor_off(base_pl) + idx * es;
+                        }
                     } else {
                         auto* tgt = std::get_if<Value*>(&reg_.payload);
                         if (!tgt || !*tgt) boom("Subscript on null pointer");
@@ -1897,7 +1993,10 @@ private:
                         // off the host `Value*`, walking past the block's
                         // buffer into unrelated interpreter state.
                         check_ptr_bounds(reg_, *tgt, idx, "Subscript", fail);
-                        reg_place_.slot = *tgt + idx;
+                        reg_place_ = place_at(*tgt + idx, reg_);
+                        const std::int64_t es = ptr_elem_bytes(reg_.type);
+                        if (reg_place_.root && es > 0) reg_place_.off += idx * es;
+                        else reg_place_ = Place{*tgt + idx, nullptr, 0};
                     }
                     break;
                 }
@@ -1906,13 +2005,13 @@ private:
                     Value v = reg_; if (mn.type) v.type = mn.type;
                     auto [it, _] = envs_.back().vars.insert_or_assign(
                         mn.var_ref, std::move(v));
-                    reg_place_.slot = &it->second;
+                    reg_place_ = Place{&it->second, &it->second, 0};
                     break;
                 }
                 case Ctrl::KDerefPlace: {
                     auto* p = std::get_if<Value*>(&reg_.payload);
                     if (!p || !*p) boom("null pointer deref");
-                    reg_place_.slot = *p; break;
+                    reg_place_ = place_at(*p, reg_); break;
                 }
                 case Ctrl::KReadPlace:
                     reg_ = read_through(c.node, reg_place_.slot);
@@ -2198,7 +2297,7 @@ private:
                     // ref-returning call: reg_ holds a Value* — that's the place.
                     auto* t = std::get_if<Value*>(&reg_.payload);
                     if (!t || !*t) boom("reference-returning call yielded null");
-                    reg_place_.slot = *t;
+                    reg_place_ = place_at(*t, reg_);
                     break;
                 }
                 case Ctrl::KContract:
@@ -2510,6 +2609,14 @@ private:
             const auto fail = [](const std::string& m) { boom(m); };
             check_ptr_bounds(*p.slot, before, delta, "pointer arithmetic", fail);
             Value* after = before + delta;
+            // #645 — the step moves one element, i.e. `sizeof(*p)`
+            // bytes; the slot's own anchor advances with it. Unknown
+            // element size drops the anchor rather than leaving a stale
+            // offset behind (see `carry_anchor` in interp_ops.cpp).
+            const std::int64_t es = ptr_elem_bytes(p.slot->type);
+            const std::int64_t off_before = p.slot->obj_off;
+            if (p.slot->obj_root && es > 0) p.slot->obj_off += delta * es;
+            else { p.slot->obj_root = nullptr; p.slot->obj_off = 0; }
             p.slot->payload = after;   // in-place: the slot keeps its provenance
             Value out; out.type = resultType;
             out.payload = is_pre ? after : before;
@@ -2517,6 +2624,8 @@ private:
             // pointer inherits the slot's provenance.
             out.prov_base = p.slot->prov_base;
             out.prov_count = p.slot->prov_count;
+            out.obj_root = p.slot->obj_root;
+            out.obj_off = is_pre ? p.slot->obj_off : off_before;
             return out;
         }
         // A floating slot must be stepped in floating point: routing it
@@ -2794,6 +2903,7 @@ private:
             }
             case IrKind::LValueToRValue: {
                 Ctrl k = mk(Ctrl::KLToR); k.node = n.children[0].get();
+                k.type = n.type;   // #645 — see KLToR
                 push(std::move(k));
                 push(evp(n.children[0].get()));
                 return;
@@ -2972,12 +3082,17 @@ private:
                     && n.var_ref->type->kind == TypeKind::Reference) {
                     auto* tgt = std::get_if<Value*>(&slot->payload);
                     if (!tgt || !*tgt) boom("use of uninitialised reference");
-                    reg_place_.slot = *tgt; return;
+                    // The reference cell holds the pointer Value that
+                    // bound it, anchor and all — a reference to `s.b`
+                    // keeps naming its position inside `s` (#645).
+                    reg_place_ = place_at(*tgt, *slot); return;
                 }
-                reg_place_.slot = slot; return;
+                reg_place_ = Place{slot, slot, 0}; return;
             }
-            case IrKind::GlobalRef:
-                reg_place_.slot = global_slot(n.global_ref); return;
+            case IrKind::GlobalRef: {
+                Value* g = global_slot(n.global_ref);
+                reg_place_ = Place{g, g, 0}; return;
+            }
             case IrKind::FieldAccess: {
                 Ctrl k = mk(Ctrl::KFieldBase); k.node = &n;
                 push(std::move(k)); push(evp(n.children[0].get())); return;

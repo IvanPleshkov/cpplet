@@ -1,0 +1,70 @@
+// Issue #645 — a pointer difference is measured in the units the type
+// system says, not in interpreter cells. The interpreter stores one
+// `Value` cell per scalar/subobject, so before the byte anchor
+// (`Value::obj_root`/`obj_off`) `(char*)&s.c - (char*)&s` reported the
+// host distance between two unrelated cells — 155 / 14 / 202 depending
+// on the run — while `sizeof(S)` said 12.
+//
+// Every expectation below is what g++ produces for the classic
+// 4-byte-int layout, which is also the layout `sizeof_of_type` models
+// (no padding). Silent + exit 0 is the pass.
+
+struct S { int a; int b; int c; };
+struct B { int x; };
+struct D : B { int y; };
+
+int main() {
+    // Members of one object, viewed as bytes, agree with sizeof.
+    S s{1, 2, 3};
+    if (sizeof(S) != 12) return 1;
+    if ((char*)&s.a - (char*)&s != 0) return 2;
+    if ((char*)&s.b - (char*)&s != 4) return 3;
+    if ((char*)&s.c - (char*)&s != 8) return 4;
+    if ((char*)&s.c - (char*)&s.a != 8) return 5;
+    if ((char*)&s.a - (char*)&s.c != -8) return 6;
+
+    // Array elements: the element count is unchanged, the byte view is
+    // now scaled by the element size.
+    int a[5] = {0, 1, 2, 3, 4};
+    int* p = &a[0];
+    int* q = &a[3];
+    if (q - p != 3) return 7;
+    if ((char*)q - (char*)p != 12) return 8;
+    if ((char*)&a[3] - (char*)&a[0] != 12) return 9;
+
+    // Pointer stepping keeps the anchor in step.
+    int* r = p;
+    ++r; ++r;
+    if (r - p != 2) return 10;
+    if ((char*)r - (char*)p != 8) return 11;
+    if ((p + 4) - p != 4) return 12;
+    if ((char*)(p + 4) - (char*)p != 16) return 13;
+
+    // Heap blocks.
+    int* h = new int[6];
+    if ((h + 5) - h != 5) return 14;
+    if ((char*)(h + 5) - (char*)h != 20) return 15;
+    delete[] h;
+
+    // Array of class type: element stride is sizeof(S), and a member of
+    // an element is addressable relative to the whole array.
+    S arr[3];
+    if (&arr[2] - &arr[0] != 2) return 16;
+    if ((char*)&arr[2] - (char*)&arr[0] != 24) return 17;
+    if ((char*)&arr[1].c - (char*)&arr[0] != 20) return 18;
+
+    // A base subobject sits at offset 0; the derived member follows it.
+    D d; d.x = 1; d.y = 2;
+    if ((char*)&d.x - (char*)&d != 0) return 19;
+    if ((char*)&d.y - (char*)&d != 4) return 20;
+
+    // A reference bound to a member keeps that member's position.
+    int& br = s.b;
+    if ((char*)&br - (char*)&s != 4) return 21;
+
+    // char arrays are unscaled — the shape that always worked.
+    char cb[8];
+    if (&cb[5] - &cb[0] != 5) return 22;
+
+    return 0;
+}

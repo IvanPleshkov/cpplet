@@ -19,7 +19,6 @@
 //     `sizeof(T)` constexpr folds.
 
 namespace ir {
-namespace detail {
 
 // Compute the byte size of an IR type for `sizeof` / `alignof`
 // folding. Returns -1 when the type's layout isn't computable
@@ -33,7 +32,13 @@ namespace detail {
 //     sizes. cpplet's IR doesn't yet model padding; for
 //     `sizeof(T) >= N` probes the underestimate is fine. A
 //     true layout pass can refine this later.
-std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {
+//
+// Free function rather than a `Lowerer` member (it reads nothing but
+// the type) because the interpreter needs the very same numbers to
+// answer member address arithmetic — `(char*)&s.c - (char*)&s` must
+// agree with `sizeof(S)`, and it can only do that if both come from
+// one layout rule (#645).
+std::int64_t type_byte_size(TypePtr t) {
     if (!t) return -1;
     switch (t->kind) {
         case TypeKind::Void:      return -1;
@@ -44,7 +49,7 @@ std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {
         case TypeKind::Reference: return 8;
         case TypeKind::Array: {
             if (!t->array.elem) return -1;
-            std::int64_t elem = sizeof_of_type(t->array.elem);
+            std::int64_t elem = type_byte_size(t->array.elem);
             if (elem < 0) return -1;
             return elem * static_cast<std::int64_t>(t->array.size);
         }
@@ -52,7 +57,7 @@ std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {
             if (!t->class_def) return -1;
             std::int64_t total = 0;
             for (const auto& f : t->class_def->fields) {
-                std::int64_t fs = sizeof_of_type(f.type);
+                std::int64_t fs = type_byte_size(f.type);
                 if (fs < 0) return -1;
                 total += fs;
             }
@@ -61,6 +66,28 @@ std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {
         case TypeKind::Function:  return 8;  // fn-ptr-sized
     }
     return -1;
+}
+
+// Byte offset of `cls->fields[index]`: the sum of the preceding
+// fields' sizes, which is exactly the layout `type_byte_size` sums
+// over. A base subobject occupies one leading `fields` entry of its
+// own struct type, so this walks bases and own members alike. -1 when
+// any preceding field's size is unknown.
+std::int64_t field_byte_offset(const Class* cls, std::size_t index) {
+    if (!cls || index >= cls->fields.size()) return -1;
+    std::int64_t off = 0;
+    for (std::size_t i = 0; i < index; ++i) {
+        std::int64_t fs = type_byte_size(cls->fields[i].type);
+        if (fs < 0) return -1;
+        off += fs;
+    }
+    return off;
+}
+
+namespace detail {
+
+std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {
+    return type_byte_size(t);
 }
 
 void Lowerer::mark_lower_type_cache_eligible(const Node& n) {
