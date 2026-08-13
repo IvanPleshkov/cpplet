@@ -1260,12 +1260,43 @@ const Node* reduce_structural_alias(const Node& t) {
     return nullptr;
 }
 
+// #658 — the same TYPE DECLARATION spelled two ways: a namespace-
+// qualified receiver type (`ns::TI`, a QualifiedName — what
+// infer_type hands back from the VarDecl's type slot) vs the bare
+// in-scope spelling (`TI`, a NameRef — how the member operator's
+// param is written inside the class). Structural `types_equal` can
+// never see that identity; the resolver's pins can. Only plain Type
+// pins participate — aliases keep going through the existing peel
+// machinery, which understands alias→target identity.
+const Declaration* pinned_type_decl(const Node& n) {
+    const Declaration* d = nullptr;
+    if (n.kind == NodeKind::NameRef) {
+        d = n.resolved_decl;
+    } else if (n.kind == NodeKind::QualifiedName) {
+        d = n.resolved_decl;
+        if (!d && !n.children.empty() && n.children.back()) {
+            d = n.children.back()->resolved_decl;
+        }
+    }
+    if (!d || d->kind != DeclKind::Type) return nullptr;
+    return d;
+}
+bool same_pinned_type(const Node& a, const Node& b) {
+    const Declaration* da = pinned_type_decl(a);
+    if (!da) return false;
+    const Declaration* db = pinned_type_decl(b);
+    if (!db) return false;
+    if (da == db) return true;
+    return da->ast_node && da->ast_node == db->ast_node;
+}
+
 int conversion_rank(const Node& arg_type, const Node& param_type,
                      SymbolTable& st, const Scope* scope,
                      const Scope* param_scope,
                      bool allow_udc,
                      bool arg_is_lvalue) {
     if (types_equal(arg_type, param_type)) return kRankExact;
+    if (same_pinned_type(arg_type, param_type)) return kRankExact;
     if (const Node* ra = reduce_structural_alias(arg_type)) {
         return conversion_rank(*ra, param_type, st, scope, param_scope,
                                 allow_udc, arg_is_lvalue);
@@ -1276,7 +1307,8 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
     }
     const Node& a = strip_const(arg_type);
     const Node& p = strip_const(param_type);
-    if ((&a != &arg_type || &p != &param_type) && types_equal(a, p)) {
+    if ((&a != &arg_type || &p != &param_type)
+        && (types_equal(a, p) || same_pinned_type(a, p))) {
         return kRankCvAdjust;
     }
     // Side-channel alias peel — runs only when the surface

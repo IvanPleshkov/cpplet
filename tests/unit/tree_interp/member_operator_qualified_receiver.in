@@ -1,0 +1,38 @@
+// #658 — a member operator invoked in OPERATOR form on a variable
+// whose declared type is namespace-qualified (`ns::TI a(...)`). The
+// receiver's inferred type is a QualifiedName while the operator's
+// param spells the bare in-scope name — structural types_equal can
+// never match the pair, pick_best rejected the only candidate, and
+// the comparison silently degraded to a builtin bitwise struct
+// compare (wrong answer, no diagnostic). conversion_rank now also
+// accepts same-DECLARATION identity via the resolver's pins.
+// std::type_index's operator== was the live victim. Exit code N =
+// failing case.
+namespace ns {
+struct TI {
+    const int* t;
+    TI(const int& r) : t(&r) {}
+    bool operator==(const TI& o) const { return t == o.t; }
+    bool operator<(const TI& o) const { return t < o.t; }
+};
+struct Wr {
+    int v;
+    Wr(int x) : v(x) {}
+    Wr operator+(const Wr& o) const { return Wr(v + o.v); }
+};
+}
+int g1 = 1, g2 = 2;
+int main() {
+    ns::TI a(g1);
+    ns::TI b(g2);
+    ns::TI a2(g1);
+    if (a == b) return 1;            // distinct referents: not equal
+    if (!(a == a2)) return 2;        // same referent: equal
+    // Mixed spelling: qualified receiver, unqualified-typed temp arg.
+    if (!(a == ns::TI(g1))) return 3;
+    // A second operator through the same path.
+    ns::Wr w1(30), w2(12);
+    ns::Wr sum = w1 + w2;
+    if (sum.v != 42) return 4;
+    return 0;
+}
