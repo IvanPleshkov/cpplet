@@ -1,0 +1,2 @@
+cpplet: contract violation: pre ([P2900], C++26) (at 12:19)
+cpplet: contract violation: contract_assert ([P2900], C++26) (at 22:5)

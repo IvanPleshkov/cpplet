@@ -1,0 +1,24 @@
+// C2 / P2900 P8 — `-fcontracts=observe` evaluates the predicate and,
+// on a violation, REPORTS it and keeps going. Regression for #633:
+// observe used to evaluate the predicate and then stay silent, which
+// made it observably identical to `ignore` and defeated its
+// log-and-continue rollout purpose.
+//
+// The TU does not include <contracts>, so there is no
+// `__cpp_contracts_invoke` to route through — this pins the built-in
+// fallback diagnostic, which prints the same line the terminating
+// semantics do and then lets execution continue.
+
+int square(int x) pre(x >= 0) {
+    return x * x;
+}
+
+int main() {
+    // `pre` fires (x < 0) — reported, then the body still runs and
+    // returns 9.
+    int s = square(-3);
+    // A body-statement assertion fires too; both violations are
+    // reported, neither terminates.
+    contract_assert(s == 0);
+    return s - 9;  // 0 — proves execution continued past both
+}

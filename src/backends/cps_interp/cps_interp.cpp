@@ -1829,6 +1829,29 @@ private:
             if (*it) invoke(own_dtor(*it));
     }
 
+    // The built-in violation diagnostic, used when the TU never included
+    // <contracts> so there is no `__cpp_contracts_invoke` to route through.
+    static std::string builtin_violation_text(const IrNode& n) {
+        std::string msg = "contract violation: ";
+        msg += (n.int_value == 0) ? "pre"
+             : (n.int_value == 1) ? "post" : "contract_assert";
+        msg += " ([P2900], C++26)";
+        msg += loc_suffix(n);
+        return msg;
+    }
+
+    // Write to the program's stderr the same way the
+    // `__cpplet_write_stderr` intrinsic does — through the runtime host
+    // when one is installed, straight to the host stream otherwise.
+    void write_stderr_str(const std::string& s) {
+        if (auto* h = shared_->runtime_host) {
+            h->write_stderr(s.data(), static_cast<std::int64_t>(s.size()));
+        } else {
+            std::fwrite(s.data(), 1, s.size(), stderr);
+            std::fflush(stderr);
+        }
+    }
+
     // C2 / P2900 — predicate already evaluated to `ok`. On failure, run the
     // handler (nested machine) and/or terminate per the TU semantic.
     void finish_contract(const IrNode& n, bool ok, bool predicate_threw) {
@@ -1873,13 +1896,18 @@ private:
                 unwinding_ = true;
                 return;
             }
-            std::string msg = "contract violation: ";
-            msg += (n.int_value == 0) ? "pre"
-                 : (n.int_value == 1) ? "post" : "contract_assert";
-            msg += " ([P2900], C++26)";
-            msg += loc_suffix(n);
-            throw std::runtime_error(msg);
+            throw std::runtime_error(builtin_violation_text(n));
         }
+        // `observe` with no handler in the TU (#633). The handler branch
+        // above already returned when it ran; getting here means the TU
+        // never included <contracts>, so nothing has reported the
+        // violation yet. P2900's observe semantic is "report, then
+        // continue" — without this line observe is observably identical
+        // to ignore, which defeats its log-and-continue rollout purpose.
+        // Same text the terminating fallback throws with, so the only
+        // difference between the two modes is that this one keeps going.
+        if (!handler_called)
+            write_stderr_str("cpplet: " + builtin_violation_text(n) + "\n");
     }
 
     void push_loop_advance(const IrNode* loop) {
