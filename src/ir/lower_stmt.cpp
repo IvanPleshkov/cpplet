@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "ir/callable_select.h"
 #include "semantics/value_category.h"
 
 // Statement + variable-declaration lowering.
@@ -1194,6 +1195,56 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                         if (implicit_move) break;
                         for (Variable* v : frame) {
                             if (v == expr->var_ref) {
+                                implicit_move = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                // #653 / P1825 (C++20) — the implicitly-movable set
+                // also covers entities of RVALUE-REFERENCE type:
+                // `S take(S&& s) { return s; }` moves. The IR
+                // collapses `T&` and `T&&` into one
+                // `TypeKind::Reference`, so the `&&`-ness has to
+                // come from the shared ParamDecl/VarDecl AST probe
+                // (`param_is_rvalue_ref`, #466) — an lvalue-ref
+                // variable (the #469 `const string&` victim) fails
+                // it and keeps copying. Automatic storage duration
+                // is still required — but a REFERENCE local never
+                // enters `block_locals_` (that list only tracks
+                // objects needing a scope-exit dtor), so automatic
+                // storage is read off `current_fn_` directly, minus
+                // the `static`/`thread_local` locals that outlive
+                // the frame (#594).
+                if (!implicit_move && expr->kind == IrKind::VarRef
+                    && expr->var_ref && expr->var_ref->type
+                    && expr->var_ref->type->kind == TypeKind::Reference
+                    && expr->var_ref->type->pointee
+                    && expr->var_ref->type->pointee->kind
+                            == TypeKind::Struct
+                    && callable_select::param_is_rvalue_ref(
+                            *expr->var_ref)
+                    // `const S&&` IS implicitly movable, but the
+                    // first overload-resolution round cannot bind a
+                    // const rvalue to `S(S&&)`, so the standard's
+                    // second round (the copy ctor) is the answer —
+                    // same [dcl.init.ref]/5 gate as #648.
+                    && !(expr->var_ref->ast_back
+                         && !expr->var_ref->ast_back->children.empty()
+                         && value_category::is_const_qualified_type(
+                                expr->var_ref->ast_back
+                                    ->children[0].get()))) {
+                    for (const auto& p : current_fn_->params) {
+                        if (p.get() == expr->var_ref) {
+                            implicit_move = true;
+                            break;
+                        }
+                    }
+                    if (!implicit_move
+                        && !expr->var_ref->is_static
+                        && !expr->var_ref->is_thread_local) {
+                        for (const auto& l : current_fn_->locals) {
+                            if (l.get() == expr->var_ref) {
                                 implicit_move = true;
                                 break;
                             }

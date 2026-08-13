@@ -1,0 +1,86 @@
+// #653 — P1825 (C++20) widened [class.copy.elision]/3: the
+// implicitly-movable set also covers an entity of RVALUE-REFERENCE
+// type. `S take(S&& s) { return s; }` therefore moves, where #621
+// only covered by-value params and non-reference locals. Two gates
+// stay closed: an LVALUE-reference variable is still an lvalue (it
+// copies — the #469 `const string&` victim), and a `const S&&` is
+// implicitly movable but cannot bind `S(S&&)`, so the standard's
+// second overload-resolution round hands it to the copy ctor.
+int copies = 0, moves = 0;
+
+struct S {
+    int v;
+    S() : v(0) {}
+    S(const S& o) : v(o.v) { copies++; }
+    S(S&& o) : v(o.v) { moves++; }
+};
+
+struct C {                      // copy-only: no move ctor at all
+    int v;
+    C() : v(0) {}
+    C(const C& o) : v(o.v) { copies++; }
+};
+
+S take(S&& s) { return s; }               // rvalue-ref param  -> move
+S local(S& a) {                           // rvalue-ref local   -> move
+    S&& r = static_cast<S&&>(a);
+    return r;
+}
+C copy_only(C&& c) { return c; }          // no move ctor       -> copy
+S const_rref(const S&& s) { return s; }   // const rvalue ref   -> copy
+S lref(S& s) { return s; }                // lvalue ref         -> copy
+S other(S&& s, S& t) { return t; }        // returns the OTHER name
+
+int main() {
+    S src;
+    src.v = 7;
+
+    // An rvalue-reference PARAMETER is implicitly movable.
+    copies = 0; moves = 0;
+    S a = take(static_cast<S&&>(src));
+    if (a.v != 7) return 1;
+    if (copies != 0) return 2;
+    if (moves != 1) return 3;
+
+    // So is an rvalue-reference LOCAL — which never enters the
+    // scope-exit dtor list, so the automatic-storage test cannot be
+    // that list.
+    copies = 0; moves = 0;
+    S b = local(src);
+    if (b.v != 7) return 4;
+    if (copies != 0) return 5;
+    if (moves != 1) return 6;
+
+    // No move ctor: the second overload-resolution round picks the
+    // copy ctor rather than failing.
+    C csrc;
+    csrc.v = 5;
+    copies = 0; moves = 0;
+    C c = copy_only(static_cast<C&&>(csrc));
+    if (c.v != 5) return 7;
+    if (copies != 1) return 8;
+    if (moves != 0) return 9;
+
+    // `const S&&` cannot bind `S(S&&)` -> copy.
+    copies = 0; moves = 0;
+    S d = const_rref(static_cast<const S&&>(src));
+    if (d.v != 7) return 10;
+    if (copies != 1) return 11;
+    if (moves != 0) return 12;
+
+    // An LVALUE-reference parameter is unchanged: copy.
+    copies = 0; moves = 0;
+    S e = lref(src);
+    if (e.v != 7) return 13;
+    if (copies != 1) return 14;
+    if (moves != 0) return 15;
+
+    // The rvalue-ref param must not "infect" a sibling lvalue ref.
+    copies = 0; moves = 0;
+    S f = other(static_cast<S&&>(src), src);
+    if (f.v != 7) return 16;
+    if (copies != 1) return 17;
+    if (moves != 0) return 18;
+
+    return 0;
+}
