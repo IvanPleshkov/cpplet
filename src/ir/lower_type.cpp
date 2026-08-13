@@ -271,6 +271,35 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
             }
             return a.function_of(ret, std::move(params));
         }
+        case NodeKind::MemberPointerType: {
+            // `T C::*` — children = (pointee type, class qualifier).
+            // Two carriers, because the two flavours have nothing in
+            // common at run time (#611):
+            //  * pointer to member FUNCTION → the same
+            //    `Pointer(Function(...))` an ordinary function pointer
+            //    uses, with the implicit `this` parameter spelled out
+            //    first so `lower_call_args`' indirect param-type walk
+            //    lines up with the `Function*` a `FuncAddr` yields;
+            //  * pointer to DATA member → a plain 64-bit index into
+            //    the owning class's flattened field vector (`-1` for a
+            //    null member pointer), which is what
+            //    `IrKind::MemberPtrAccess` consumes.
+            if (t.children.size() < 2) return nullptr;
+            const Node& pointee = *t.children[0];
+            if (pointee.kind != NodeKind::FunctionType) {
+                return a.int_t(64, true);
+            }
+            TypePtr fn_t = lower_type(pointee);
+            if (!fn_t || fn_t->kind != TypeKind::Function) return nullptr;
+            Class* cls = class_for_qualifier(*t.children[1]);
+            if (!cls) return nullptr;
+            std::vector<TypePtr> params;
+            params.reserve(fn_t->param_types.size() + 1);
+            params.push_back(a.pointer_to(a.struct_of(cls)));
+            for (TypePtr pt : fn_t->param_types) params.push_back(pt);
+            return a.pointer_to(
+                a.function_of(fn_t->return_type, std::move(params)));
+        }
         case NodeKind::ReferenceType:
             return t.children.empty()
                 ? nullptr

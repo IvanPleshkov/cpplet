@@ -1165,6 +1165,11 @@ private:
 
     IrNodePtr lower_binary_op(const Node& n);
 
+    // Pointer-to-member support (#611), shared with `lower_call_expr`
+    // for the `(obj.*pf)(args)` shape. See lower_operators.cpp.
+    NodePtr member_pointer_type_of(const Node& expr, const Node*& out_mpt);
+    IrNodePtr lower_member_ptr_access(const Node& n);
+
     Function* resolve_unary_op_target(const Node& n);
 
     IrNodePtr lower_unary_op(const Node& n);

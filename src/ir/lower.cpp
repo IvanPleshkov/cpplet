@@ -57,6 +57,7 @@ bool is_lvalue_kind(IrKind k) {
         case IrKind::VarRef:
         case IrKind::GlobalRef:
         case IrKind::FieldAccess:
+        case IrKind::MemberPtrAccess:
         case IrKind::Subscript:
         case IrKind::Materialize:
             return true;

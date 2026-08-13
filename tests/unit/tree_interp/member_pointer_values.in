@@ -1,0 +1,69 @@
+// #611 — pointer-to-member VALUES at run time: `&C::m` produces one,
+// `.*` / `->*` consume one. Both flavours (data member, member
+// function) and both spellings of the access operator.
+// Exit code = the first failing check.
+struct S {
+  int a = 40;
+  int b = 7;
+  int f(int x) { return a + x; }
+  int g() { return b * 2; }
+};
+
+// A member pointer survives being passed as an ordinary parameter.
+int read_through(S& s, int S::*pm) { return s.*pm; }
+
+struct Base { int x = 1; virtual int v() { return 11; } virtual ~Base() {} };
+struct Derived : Base { int y = 2; int v() override { return 22; } };
+
+int main() {
+  int S::*pm = &S::a;
+  int S::*pn = &S::b;
+  int (S::*pf)(int) = &S::f;
+  int (S::*pg)() = &S::g;
+  S s;
+  S* p = &s;
+
+  if (s.*pm != 40) return 1;         // 1: data member, `.*`
+  if (s.*pn != 7) return 2;          // 2: a second member — the index
+                                     //    really is per-member
+  if (p->*pm != 40) return 3;        // 3: data member, `->*`
+
+  s.*pm = 5;                         // 4: `.*` is an lvalue — writes land
+  if (s.a != 5) return 4;
+  p->*pn = 9;                        // 5: same for `->*`
+  if (s.b != 9) return 5;
+
+  if ((s.*pf)(2) != 7) return 6;     // 6: member function, `.*` (a=5, +2)
+  if ((p->*pg)() != 18) return 7;    // 7: member function, `->*` (b=9, *2)
+
+  if (read_through(s, pn) != 9) return 8;   // 8: as a call argument
+  pm = pn;                                  // 9: assignable like any value
+  if (s.*pm != 9) return 9;
+
+  // 10: an `int Base::*` used on a DERIVED object indexes the Base
+  // subobject, not slot 0 of `Derived`.
+  int Base::*px = &Base::x;
+  int Derived::*py = &Derived::y;
+  Derived d;
+  if (d.*px != 1) return 10;
+  if (d.*py != 2) return 11;
+
+  // 12: a pointer to a VIRTUAL member function still dispatches on the
+  // receiver's dynamic type ([expr.mptr.oper]/4).
+  int (Base::*pv)() = &Base::v;
+  Base& r = d;
+  if ((r.*pv)() != 22) return 12;
+  Base bb;
+  if ((bb.*pv)() != 11) return 13;
+
+  // 14: a null member pointer tests false and a live one tests true —
+  // including `&S::<first member>`, whose index is 0.
+  int S::*pz = nullptr;
+  if (pz) return 14;
+  if (pz != nullptr) return 15;
+  pz = &S::a;
+  if (!pz) return 16;
+  if (pz == nullptr) return 17;
+
+  return 0;
+}

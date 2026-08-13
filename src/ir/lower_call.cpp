@@ -977,6 +977,62 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         }
     }
 
+    // #611 — `(obj.*pf)(args)` / `(ptr->*pf)(args)`: a call through a
+    // pointer to member FUNCTION. Such a pointer's runtime value IS
+    // the `Function*` a `FuncAddr` yields, so this is the ordinary
+    // indirect-call shape (`callee == nullptr`, children[0] = the
+    // function-pointer expression) with the receiver's address handed
+    // over as an explicit first argument — `int_value = 1` tells the
+    // interpreter not to seed a `this` of its own.
+    {
+        const Node* pm_callee = &callee;
+        while (pm_callee->kind == NodeKind::ParenExpr
+               && pm_callee->children.size() == 1
+               && pm_callee->children[0]) {
+            pm_callee = pm_callee->children[0].get();
+        }
+        if (pm_callee->kind == NodeKind::BinaryOp
+            && pm_callee->children.size() >= 2
+            && (pm_callee->punct_id == PunctuatorId::DotStar
+                 || pm_callee->punct_id == PunctuatorId::ArrowStar)) {
+            const Node* mpt = nullptr;
+            NodePtr mpt_owner =
+                member_pointer_type_of(*pm_callee->children[1], mpt);
+            Class* cls = mpt ? class_for_qualifier(*mpt->children[1])
+                             : nullptr;
+            if (cls && mpt->children[0]->kind == NodeKind::FunctionType) {
+                IrNodePtr fn_ir =
+                    to_rvalue(lower_expr(*pm_callee->children[1]));
+                IrNodePtr this_ir;
+                if (pm_callee->punct_id == PunctuatorId::ArrowStar) {
+                    this_ir = to_rvalue(lower_expr(*pm_callee->children[0]));
+                } else {
+                    IrNodePtr obj = materialize_if_class_prvalue(
+                        lower_expr(*pm_callee->children[0]), *pm_callee);
+                    auto addr = make_node(IrKind::UnaryOp, *pm_callee);
+                    addr->un_op = UnOp::AddrOf;
+                    addr->type = module_->types.pointer_to(
+                        module_->types.struct_of(cls));
+                    addr->children.push_back(std::move(obj));
+                    this_ir = std::move(addr);
+                }
+                if (fn_ir && this_ir && fn_ir->type
+                    && fn_ir->type->kind == TypeKind::Pointer
+                    && fn_ir->type->pointee
+                    && fn_ir->type->pointee->kind == TypeKind::Function) {
+                    auto out = make_node(IrKind::Call, n);
+                    out->callee = nullptr;
+                    out->int_value = 1;
+                    out->type = fn_ir->type->pointee->return_type;
+                    out->children.push_back(std::move(fn_ir));
+                    out->children.push_back(std::move(this_ir));
+                    lower_call_args(n, *out, /*this_arg=*/nullptr);
+                    return out;
+                }
+            }
+        }
+    }
+
     // Free call (or static-resolved member call) via NameRef.
     // TemplateId callees (`f<args>(call_args)`) share the path —
     // `resolve_callee` has pinned `resolved_decl` on both the
@@ -2632,6 +2688,7 @@ bool Lowerer::copy_construct_by_value_arg(IrNodePtr& arg, TypePtr param_t,
         case IrKind::VarRef:
         case IrKind::GlobalRef:
         case IrKind::FieldAccess:
+        case IrKind::MemberPtrAccess:
         case IrKind::Subscript:
             break;
         case IrKind::UnaryOp:

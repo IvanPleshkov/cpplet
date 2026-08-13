@@ -64,6 +64,7 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::GlobalRef:      return "GlobalRef";
         case IrKind::FieldAccess:    return "FieldAccess";
         case IrKind::Subscript:      return "Subscript";
+        case IrKind::MemberPtrAccess: return "MemberPtrAccess";
         case IrKind::Call:           return "Call";
         case IrKind::VirtualCall:    return "VirtualCall";
         case IrKind::FuncAddr:       return "FuncAddr";
@@ -208,6 +209,11 @@ void dump_node(std::ostream& out, const IrNode& n, int indent) {
             } else {
                 out << '#' << n.field_index;
             }
+            break;
+        case IrKind::MemberPtrAccess:
+            // `MemberPtrAccess ClassName` — the index is a child
+            // expression, so there is no member name to print.
+            out << ' ' << (n.class_ref ? n.class_ref->name : "?");
             break;
         case IrKind::Call:
             if (n.callee) out << ' ' << n.callee->name;

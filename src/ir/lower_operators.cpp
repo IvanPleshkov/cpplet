@@ -114,6 +114,7 @@ bool Lowerer::slice_to_base_subobject(IrNodePtr& expr, TypePtr target_t,
         case IrKind::VarRef:
         case IrKind::GlobalRef:
         case IrKind::FieldAccess:
+        case IrKind::MemberPtrAccess:
         case IrKind::Subscript:
         case IrKind::Materialize:
             break;
@@ -413,6 +414,61 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
     return call;
 }
 
+// #611 — the type of a pointer-to-member expression, as an AST
+// `MemberPointerType` node. The returned `NodePtr` OWNS the inferred
+// tree; `out_mpt` borrows into it and is null when `expr` isn't a
+// pointer to member.
+NodePtr Lowerer::member_pointer_type_of(const Node& expr,
+                                        const Node*& out_mpt) {
+    out_mpt = nullptr;
+    NodePtr owner = infer_type(expr, st_, current_scope_);
+    const Node* cur = owner.get();
+    while (cur && (cur->kind == NodeKind::QualifiedType
+                   || cur->kind == NodeKind::ReferenceType)) {
+        cur = cur->children.empty() ? nullptr : cur->children[0].get();
+    }
+    if (cur && cur->kind == NodeKind::MemberPointerType
+        && cur->children.size() >= 2) {
+        out_mpt = cur;
+    }
+    return owner;
+}
+
+// #611 — `obj .* mp` / `ptr ->* mp` where `mp` points to a DATA
+// member. Returns null when the operands don't have that shape (a
+// member-FUNCTION pointer included: `p .* pf` is only ever the callee
+// of a call, and `lower_call_expr` owns that shape), leaving the
+// caller's Placeholder to name the failure.
+IrNodePtr Lowerer::lower_member_ptr_access(const Node& n) {
+    const Node* mpt = nullptr;
+    NodePtr mpt_owner = member_pointer_type_of(*n.children[1], mpt);
+    if (!mpt) return nullptr;
+    if (mpt->children[0]->kind == NodeKind::FunctionType) return nullptr;
+    Class* cls = class_for_qualifier(*mpt->children[1]);
+    TypePtr member_t = lower_type(*mpt->children[0]);
+    if (!cls || !member_t) return nullptr;
+
+    IrNodePtr obj = lower_expr(*n.children[0]);
+    if (!obj) return nullptr;
+    if (n.punct_id == PunctuatorId::ArrowStar) {
+        auto deref = make_node(IrKind::UnaryOp, n);
+        deref->un_op = UnOp::Deref;
+        deref->type = module_->types.struct_of(cls);
+        deref->children.push_back(to_rvalue(std::move(obj)));
+        obj = std::move(deref);
+    } else {
+        // `f() .* mp` — a class prvalue needs storage before a
+        // subobject of it can be named.
+        obj = materialize_if_class_prvalue(std::move(obj), n);
+    }
+    auto out = make_node(IrKind::MemberPtrAccess, n);
+    out->class_ref = cls;
+    out->type = member_t;
+    out->children.push_back(std::move(obj));
+    out->children.push_back(to_rvalue(lower_expr(*n.children[1])));
+    return out;
+}
+
 IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "binary-op missing parts");
     // Overload-resolved class operator (e.g. defaulted `<=>` derives
@@ -438,6 +494,14 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // declared inside the body block isn't visible yet and every
     // lookup comes back empty.
     target = redirect_to_own_assign(n, target);
+    // `obj .* mp` / `ptr ->* mp` on a pointer to DATA member (#611).
+    // `.*` is not overloadable at all and `->*` only is for class
+    // operands, so this sits behind the target lookup: a pinned
+    // `operator->*` still wins.
+    if (!target && (n.punct_id == PunctuatorId::DotStar
+                    || n.punct_id == PunctuatorId::ArrowStar)) {
+        if (auto mp = lower_member_ptr_access(n)) return mp;
+    }
     if (target) {
         if (auto call = lower_overloaded_bin_op(n, target)) {
             // C++20 [over.match.oper]/9 rewritten candidate:
@@ -1052,6 +1116,30 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
     // its conversion function. Must run before `to_rvalue`, which would
     // otherwise wrap the struct lvalue and hide it from the conversion.
     convert_class_operands_for_builtin(lhs_lo, rhs_lo, n);
+    // #611 — `mp == nullptr` / `mp != nullptr` on a pointer to DATA
+    // member. That carrier is an integer index biased so 0 is the null
+    // one, and the interpreter's mixed pointer/non-pointer compare
+    // reads any non-pointer payload as a null pointer — so a live index
+    // would compare EQUAL to `nullptr`. Turn the literal into the
+    // integer null instead, and the ordinary integer compare is right.
+    if (op == BinOp::Eq || op == BinOp::Ne) {
+        auto null_to_zero_index = [&](IrNodePtr& lit, const IrNodePtr& other,
+                                      const Node& other_ast) {
+            if (!lit || lit->kind != IrKind::NullPtrConst) return;
+            if (!other || !other->type || other->type->kind != TypeKind::Int)
+                return;
+            const Node* mpt = nullptr;
+            NodePtr mpt_owner = member_pointer_type_of(other_ast, mpt);
+            if (!mpt || mpt->children[0]->kind == NodeKind::FunctionType)
+                return;
+            auto zero = make_node(IrKind::IntConst, n);
+            zero->int_value = 0;
+            zero->type = module_->types.int_t(64, true);
+            lit = std::move(zero);
+        };
+        null_to_zero_index(lhs_lo, rhs_lo, *n.children[1]);
+        null_to_zero_index(rhs_lo, lhs_lo, *n.children[0]);
+    }
     out->children.push_back(to_rvalue(std::move(lhs_lo)));
     out->children.push_back(to_rvalue(std::move(rhs_lo)));
     const TypePtr lt = out->children[0] ? out->children[0]->type : nullptr;
@@ -1109,6 +1197,44 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
 
 IrNodePtr Lowerer::lower_unary_op(const Node& n) {
     if (n.children.empty()) return placeholder(n, "unary-op missing operand");
+    // `&C::m` where `m` is a non-static DATA member — a pointer-to-data
+    // -member literal, not an address ([expr.unary.op]/4). Its value is
+    // the member's index in `C`'s field vector (#611). This has to run
+    // BEFORE the operand is lowered: `C::m` on its own is not an
+    // expression, and lowering it yields a Placeholder. The member-
+    // FUNCTION spelling needs nothing here — `C::f` already lowers to a
+    // `FuncAddr`, which the `AddrOf`-of-`FuncAddr` fold below returns
+    // unchanged.
+    if (n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Amp
+        && n.children[0]
+        && n.children[0]->kind == NodeKind::QualifiedName
+        && n.children[0]->children.size() >= 2) {
+        const Node& qn = *n.children[0];
+        const Node& member = *qn.children.back();
+        Class* cls = class_for_qualifier(*qn.children[qn.children.size() - 2]);
+        std::vector<std::size_t> path;
+        bool ambiguous = false;
+        if (cls && find_field(cls, member.text, path, ambiguous)
+            && !ambiguous) {
+            // A member inherited from a base sits one level down in the
+            // layout, so its position is a PATH, not an index — the
+            // one-integer encoding can't carry it. Fall through and let
+            // the Placeholder say so rather than pointing at the wrong
+            // field.
+            if (path.size() == 1) {
+                auto out = make_node(IrKind::IntConst, n);
+                // Biased by one so that ZERO means "null member
+                // pointer" — a null `int C::*` has to test false and
+                // `&C::<first member>` has to test true, and both are
+                // spelled `if (pm)` ([conv.bool]). `nullptr` is a
+                // Value*-payload null, which `to_int` also flattens
+                // to 0, so the two spellings agree.
+                out->int_value = static_cast<std::int64_t>(path[0]) + 1;
+                out->type = module_->types.int_t(64, true);
+                return out;
+            }
+        }
+    }
     // Overload-resolved class operator (e.g. iterator's
     // `operator*` / `operator++` / `operator++(int)`): route
     // through a regular `Call` to the picked function. For a
@@ -1625,6 +1751,7 @@ static bool ir_may_have_side_effects(const IrNode& n) {
         case IrKind::FuncAddr:
             return false;
         case IrKind::FieldAccess:
+        case IrKind::MemberPtrAccess:
         case IrKind::LValueToRValue:
         case IrKind::Convert:
         case IrKind::Subscript:

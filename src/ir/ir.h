@@ -240,11 +240,30 @@ enum class IrKind {
                      // through the contiguous Value cells the
                      // pointer points into). Element type lives in
                      // `type`.
+    MemberPtrAccess, // `obj .* mp` / `ptr ->* mp` for a POINTER-TO-DATA
+                     // -MEMBER (#611). children: [object, index];
+                     // payload: `class_ref` (the member pointer's
+                     // class, i.e. the class whose flattened field
+                     // vector `index` indexes); lvalue. `index` is an
+                     // ordinary integer expression evaluated at run
+                     // time — that is the whole point, and the only
+                     // difference from `FieldAccess`, whose index is
+                     // fixed at lowering time. Everything downstream
+                     // (base-subobject remap when the object's dynamic
+                     // class is derived from `class_ref`, reference-
+                     // field auto-deref, `#645` byte anchoring) is the
+                     // shared `FieldAccess` behaviour. `type` is the
+                     // member's type.
     Call,            // children: [args...], payload: callee.
                      // Indirect-call form: `callee == nullptr` and
                      // `children[0]` is an expression producing a
                      // `Function*` value (function pointer or member-
                      // pointer decay); `children[1..N]` are the args.
+                     // `int_value == 1` on that form marks a call
+                     // through a POINTER TO MEMBER FUNCTION (#611):
+                     // `children[1]` is the `this` argument the call
+                     // site supplies explicitly, so the interpreter
+                     // must NOT seed an empty one of its own.
     FuncAddr,        // payload: `callee` (Function*). Produces an
                      // rvalue function pointer of type
                      // `Pointer(Function(ret, params))`. Emitted by

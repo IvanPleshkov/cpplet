@@ -268,7 +268,8 @@ struct Ctrl {
         KConvert, KLToR, KBinRhs, KBinComb, KAndRhs, KOrRhs, KUnaryVal,
         KIncDec, KAddrOf, KDeref, KAssignDest, KAssignStore, KTernary,
         KTernaryPlace, KCallArg,
-        KFieldBase, KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
+        KFieldBase, KMemPtrIdx, KMemPtrBase,
+        KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
         KConstructArg, KConstructFinish,
         KNewAlloc, KNewCtorArg, KNewFinish, KNewPlace, KNewCopy,
         KNewArrayCtor, KDelete, KCallTarget,
@@ -1848,111 +1849,30 @@ private:
                     if (!p || !*p) boom("null pointer deref");
                     reg_ = **p; break;
                 }
-                case Ctrl::KFieldBase: {
-                    Value* parent = reg_place_.slot;
-                    if (!parent) boom("FieldAccess on null place");
-                    // #645 — the subobject's byte position is the
-                    // parent's plus the field's offset in the parent's
-                    // layout. `sub_place` walks it one step at a time
-                    // so the runtime-remap path below (which may
-                    // descend several base subobjects) accumulates the
-                    // same way the direct path does.
-                    const Place parent_pl = reg_place_;
-                    auto sub_place = [](const Place& base, std::size_t idx,
-                                        Value* cell) {
-                        Place out{cell, nullptr, 0};
-                        Class* bc = (base.slot && base.slot->type
-                                     && base.slot->type->kind
-                                            == TypeKind::Struct)
-                                        ? base.slot->type->class_def
-                                        : nullptr;
-                        const std::int64_t fo = field_byte_offset(bc, idx);
-                        if (fo >= 0) {
-                            out.root = anchor_root(base);
-                            out.off = anchor_off(base) + fo;
-                        }
-                        return out;
-                    };
-                    auto* fields = std::get_if<ValueList>(&parent->payload);
-                    if (!fields) boom("FieldAccess parent is not a struct value");
-                    const IrNode& fn = *c.node;
-                    Class* stat = fn.class_ref;
-                    Class* dyn = (parent->type
-                                  && parent->type->kind == TypeKind::Struct)
-                                     ? parent->type->class_def : nullptr;
-                    if (stat && dyn && stat != dyn
-                        && fn.field_index < stat->fields.size()) {
-                        Class* origin = (fn.field_index < stat->field_origin.size())
-                                            ? stat->field_origin[fn.field_index]
-                                            : nullptr;
-                        std::vector<std::size_t> path; bool ok = false;
-                        // A virtual base subobject is SHARED: however
-                        // many paths reach it, the complete object owns
-                        // exactly ONE ([class.mi]/1). Every class along
-                        // a path still carries its own vbase slot, so
-                        // routing `stat`'s slot through `stat`'s own
-                        // subobject would land on a per-path copy —
-                        // `L::setx` and `R::getx` in a `D : L, R` with
-                        // `virtual V` would then touch different `V`s.
-                        // Go straight to the vbase slot the most-derived
-                        // class owns instead; `find_subobject_path`
-                        // already skips nested vbase slots, so it finds
-                        // exactly that one (#632).
-                        const bool shared_vbase =
-                            origin && is_vbase_slot(stat, fn.field_index)
-                            && has_vbase(dyn, origin);
-                        if (shared_vbase) {
-                            ok = find_subobject_path(dyn, origin, path);
-                        } else {
-                            // Preferred route: walk down to the static
-                            // class's own subobject and index THERE —
-                            // `field_index` indexes `stat`'s flattened
-                            // layout, and a derived class may shadow the
-                            // field name, so a name lookup starting at
-                            // `dyn` would pick the derived member.
-                            ok = find_subobject_path(dyn, stat, path);
-                            if (ok) path.push_back(fn.field_index);
-                            else if (origin == stat)
-                                ok = find_field_path(
-                                    dyn, stat->fields[fn.field_index].name,
-                                    path);
-                            else if (origin)
-                                ok = find_subobject_path(dyn, origin, path);
-                        }
-                        if (ok) {
-                            Place cur_pl = parent_pl;
-                            for (std::size_t step : path) {
-                                auto* f = std::get_if<ValueList>(
-                                    &cur_pl.slot->payload);
-                                if (!f || step >= f->size())
-                                    boom("FieldAccess: runtime path out of range");
-                                cur_pl = sub_place(cur_pl, step, &(*f)[step]);
-                            }
-                            Value* cur = cur_pl.slot;
-                            if (fn.type && fn.type->kind == TypeKind::Reference) {
-                                auto* t = std::get_if<Value*>(&cur->payload);
-                                // Bound ref → deref; unbound (first
-                                // write at mem-init) → slot itself.
-                                if (t && *t) reg_place_ = place_at(*t, *cur);
-                                else reg_place_ = cur_pl;
-                            } else reg_place_ = cur_pl;
-                            break;
-                        }
-                    }
-                    if (fn.field_index >= fields->size())
-                        boom("FieldAccess index out of range");
-                    Value* slot = &(*fields)[fn.field_index];
-                    const Place slot_pl =
-                        sub_place(parent_pl, fn.field_index, slot);
-                    if (fn.type && fn.type->kind == TypeKind::Reference) {
-                        auto* tgt = std::get_if<Value*>(&slot->payload);
-                        // Auto-deref a bound reference field. An UNBOUND
-                        // ref field (null payload) — possible during
-                        // ctor mem-init for the first write — yields the
-                        // slot itself so the assign writes through to it.
-                        if (tgt && *tgt) reg_place_ = place_at(*tgt, *slot);
-                        else reg_place_ = slot_pl;
-                    } else reg_place_ = slot_pl;
+                case Ctrl::KFieldBase:
+                    enter_field_place(*c.node, c.node->field_index);
+                    break;
+                case Ctrl::KMemPtrIdx: {
+                    // #611 — the member-pointer operand has been
+                    // evaluated (an index); now evaluate the object as
+                    // a place and index it.
+                    Ctrl kb = mk(Ctrl::KMemPtrBase);
+                    kb.node = c.node; kb.held = reg_;
+                    push(std::move(kb));
+                    push(evp(c.node->children[0].get()));
+                    break;
+                }
+                case Ctrl::KMemPtrBase: {
+                    // The member-pointer value is the field index
+                    // biased by one, so 0 is the null member pointer
+                    // (`to_int` also flattens a `nullptr` payload to
+                    // 0) — dereferencing it is undefined
+                    // ([expr.mptr.oper]/4), so trap loudly.
+                    const std::int64_t idx = to_int(c.held);
+                    if (idx <= 0)
+                        boom("access through a null pointer to member");
+                    enter_field_place(*c.node,
+                                      static_cast<std::size_t>(idx - 1));
                     break;
                 }
                 case Ctrl::KSubIndex: {
@@ -2315,6 +2235,14 @@ private:
                     if (!fp || !*fp) boom("indirect call through null fn-ptr");
                     const Function* callee = *fp;
                     std::vector<Value> seed;
+                    // #611 — a call through a pointer to member
+                    // function supplies `this` itself (children[1]);
+                    // seeding an empty one here would shift every
+                    // argument by a slot.
+                    if (c.node && c.node->int_value == 1) {
+                        start_call(*c.node, callee, std::move(seed));
+                        break;
+                    }
                     if (callee->owning_class && !callee->params.empty()
                         && callee->params[0]
                         && callee->params[0]->name == "this")
@@ -2687,6 +2615,121 @@ private:
                                          : loop->children[1].get();
     }
 
+    // The lvalue of a class field: `fn.class_ref`-relative field
+    // `index` of the object currently in `reg_place_`. Shared by
+    // `IrKind::FieldAccess` (index fixed at lowering time) and
+    // `IrKind::MemberPtrAccess` (index computed at run time from a
+    // pointer-to-data-member value, #611) — the base-subobject
+    // remap, reference-field auto-deref and #645 byte anchoring
+    // below are identical for both and must stay that way.
+    void enter_field_place(const IrNode& fn, std::size_t index) {
+        Value* parent = reg_place_.slot;
+        if (!parent) boom("FieldAccess on null place");
+        // #645 — the subobject's byte position is the
+        // parent's plus the field's offset in the parent's
+        // layout. `sub_place` walks it one step at a time
+        // so the runtime-remap path below (which may
+        // descend several base subobjects) accumulates the
+        // same way the direct path does.
+        const Place parent_pl = reg_place_;
+        auto sub_place = [](const Place& base, std::size_t idx,
+                            Value* cell) {
+            Place out{cell, nullptr, 0};
+            Class* bc = (base.slot && base.slot->type
+                         && base.slot->type->kind
+                                == TypeKind::Struct)
+                            ? base.slot->type->class_def
+                            : nullptr;
+            const std::int64_t fo = field_byte_offset(bc, idx);
+            if (fo >= 0) {
+                out.root = anchor_root(base);
+                out.off = anchor_off(base) + fo;
+            }
+            return out;
+        };
+        auto* fields = std::get_if<ValueList>(&parent->payload);
+        if (!fields) boom("FieldAccess parent is not a struct value");
+        
+        Class* stat = fn.class_ref;
+        Class* dyn = (parent->type
+                      && parent->type->kind == TypeKind::Struct)
+                         ? parent->type->class_def : nullptr;
+        if (stat && dyn && stat != dyn
+            && index < stat->fields.size()) {
+            Class* origin = (index < stat->field_origin.size())
+                                ? stat->field_origin[index]
+                                : nullptr;
+            std::vector<std::size_t> path; bool ok = false;
+            // A virtual base subobject is SHARED: however
+            // many paths reach it, the complete object owns
+            // exactly ONE ([class.mi]/1). Every class along
+            // a path still carries its own vbase slot, so
+            // routing `stat`'s slot through `stat`'s own
+            // subobject would land on a per-path copy —
+            // `L::setx` and `R::getx` in a `D : L, R` with
+            // `virtual V` would then touch different `V`s.
+            // Go straight to the vbase slot the most-derived
+            // class owns instead; `find_subobject_path`
+            // already skips nested vbase slots, so it finds
+            // exactly that one (#632).
+            const bool shared_vbase =
+                origin && is_vbase_slot(stat, index)
+                && has_vbase(dyn, origin);
+            if (shared_vbase) {
+                ok = find_subobject_path(dyn, origin, path);
+            } else {
+                // Preferred route: walk down to the static
+                // class's own subobject and index THERE —
+                // `field_index` indexes `stat`'s flattened
+                // layout, and a derived class may shadow the
+                // field name, so a name lookup starting at
+                // `dyn` would pick the derived member.
+                ok = find_subobject_path(dyn, stat, path);
+                if (ok) path.push_back(index);
+                else if (origin == stat)
+                    ok = find_field_path(
+                        dyn, stat->fields[index].name,
+                        path);
+                else if (origin)
+                    ok = find_subobject_path(dyn, origin, path);
+            }
+            if (ok) {
+                Place cur_pl = parent_pl;
+                for (std::size_t step : path) {
+                    auto* f = std::get_if<ValueList>(
+                        &cur_pl.slot->payload);
+                    if (!f || step >= f->size())
+                        boom("FieldAccess: runtime path out of range");
+                    cur_pl = sub_place(cur_pl, step, &(*f)[step]);
+                }
+                Value* cur = cur_pl.slot;
+                if (fn.type && fn.type->kind == TypeKind::Reference) {
+                    auto* t = std::get_if<Value*>(&cur->payload);
+                    // Bound ref → deref; unbound (first
+                    // write at mem-init) → slot itself.
+                    if (t && *t) reg_place_ = place_at(*t, *cur);
+                    else reg_place_ = cur_pl;
+                } else reg_place_ = cur_pl;
+                return;
+            }
+        }
+        if (index >= fields->size())
+            boom("FieldAccess index out of range");
+        Value* slot = &(*fields)[index];
+        const Place slot_pl =
+            sub_place(parent_pl, index, slot);
+        if (fn.type && fn.type->kind == TypeKind::Reference) {
+            auto* tgt = std::get_if<Value*>(&slot->payload);
+            // Auto-deref a bound reference field. An UNBOUND
+            // ref field (null payload) — possible during
+            // ctor mem-init for the first write — yields the
+            // slot itself so the assign writes through to it.
+            if (tgt && *tgt) reg_place_ = place_at(*tgt, *slot);
+            else reg_place_ = slot_pl;
+        } else reg_place_ = slot_pl;
+        return;
+    }
+
     // Begin a call with the resolved callee and any seed args (e.g. a null
     // `this` for captureless-lambda fn-ptrs). 0 real args → enter directly.
     void start_call(const IrNode& n, const Function* callee,
@@ -2712,6 +2755,27 @@ private:
             k.idx = next; k.args = std::move(acc);
             push(std::move(k));
             push(ev(arg_node(*call, next)));
+        } else if (c.node && c.node->int_value == 1
+                   && c.node->kind == IrKind::Call && !c.node->callee
+                   && c.callee && c.callee->is_virtual && !c.args.empty()) {
+            // #611 — a call through a pointer to member function
+            // dispatches on the receiver's DYNAMIC type
+            // ([expr.mptr.oper]/4). The receiver is args[0], which
+            // only exists once every argument has been evaluated —
+            // hence the re-resolve here rather than in `KCallTarget`,
+            // where the member pointer's static target is all we have.
+            const Function* actual = c.callee;
+            auto* pp = std::get_if<Value*>(&c.args[0].payload);
+            if (pp && *pp && (*pp)->type
+                && (*pp)->type->kind == TypeKind::Struct) {
+                if (Function* dyn = dynamic_method_lookup(
+                        (*pp)->type->class_def, c.callee)) {
+                    actual = dyn;
+                }
+            }
+            if (!actual->body) boom("pure virtual function called");
+            enter_function(*actual, c.args,
+                           !(c.node && c.node->ctor_subobject_call));
         } else {
             enter_function(*c.callee, c.args,
                            !(c.node && c.node->ctor_subobject_call));
@@ -2903,6 +2967,7 @@ private:
             }
             case IrKind::GlobalRef: reg_ = *global_slot(n.global_ref); return;
             case IrKind::FieldAccess:
+            case IrKind::MemberPtrAccess:
             case IrKind::Subscript:
             case IrKind::Materialize: {
                 Ctrl k = mk(Ctrl::KReadPlace); k.node = &n;
@@ -3103,6 +3168,12 @@ private:
             case IrKind::FieldAccess: {
                 Ctrl k = mk(Ctrl::KFieldBase); k.node = &n;
                 push(std::move(k)); push(evp(n.children[0].get())); return;
+            }
+            case IrKind::MemberPtrAccess: {
+                // #611 — index first (children[1] is the member-pointer
+                // value), object second, mirroring `Subscript`.
+                Ctrl k = mk(Ctrl::KMemPtrIdx); k.node = &n;
+                push(std::move(k)); push(ev(n.children[1].get())); return;
             }
             case IrKind::Subscript: {
                 Ctrl k = mk(Ctrl::KSubIndex); k.node = &n;
