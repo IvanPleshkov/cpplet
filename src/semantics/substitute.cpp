@@ -37,10 +37,18 @@ const Node* find_pack_name_in_pattern(
 // to drive parallel-expansion of patterns like
 // `static_cast<Args&&>(args)...` where Args and args are sibling
 // packs of equal length and must expand together.
+// `skip_nested_expansions` is for callers whose pattern is NOT itself
+// wrapped in a `PackExpansion` (fold-expression patterns). There an
+// inner `ys...` is a separate expansion that must expand fully at
+// every fold position, so its pack name must not join the lockstep
+// set. `expand_pack` passes false: it already stripped the outer
+// `...`, and a pack name under a further nested expansion is a
+// pack-of-packs shape cpplet doesn't model anyway.
 void collect_pack_names_in_pattern(
     const Node& pattern,
     const SubstitutionPackMap& pack_mapping,
-    std::vector<std::string_view>& out) {
+    std::vector<std::string_view>& out,
+    bool skip_nested_expansions = false) {
     if (pattern.kind == NodeKind::NameRef
         && pack_mapping.count(pattern.text)) {
         for (std::string_view existing : out) {
@@ -49,8 +57,15 @@ void collect_pack_names_in_pattern(
         out.push_back(pattern.text);
         return;
     }
+    if (skip_nested_expansions
+        && pattern.kind == NodeKind::PackExpansion) {
+        return;
+    }
     for (const auto& c : pattern.children) {
-        if (c) collect_pack_names_in_pattern(*c, pack_mapping, out);
+        if (c) {
+            collect_pack_names_in_pattern(*c, pack_mapping, out,
+                                          skip_nested_expansions);
+        }
     }
 }
 
@@ -659,13 +674,43 @@ NodePtr walk(const Node& subtree,
         }
 
         if (pack_side) {
-            const Node* pack_ref =
-                find_pack_name_in_pattern(*pack_side, pack_mapping);
-            if (pack_ref) {
-                const std::string_view pack_name = pack_ref->text;
-                auto pit = pack_mapping.find(pack_name);
-                if (pit != pack_mapping.end()) {
-                    const auto& elements = pit->second;
+            // #614 — a fold pattern may reference SEVERAL packs at once
+            // (`(s.add(static_cast<Xs&&>(xs)), ...)` names both the type
+            // pack `Xs` and the value pack `xs`). They expand in
+            // lockstep, so every one of them has to be rebound per
+            // position; binding only the first left the others as bare
+            // unsubstituted NameRefs, which lowered to a Placeholder.
+            // Same rule `expand_pack` already applies to `...` patterns.
+            std::vector<std::string_view> pack_names;
+            collect_pack_names_in_pattern(*pack_side, pack_mapping,
+                                          pack_names,
+                                          /*skip_nested_expansions=*/true);
+            if (pack_names.empty()) {
+                // Every pack reference sat under a nested `...`, so the
+                // fold itself has no pack to iterate. Keep the old
+                // single-pack behaviour for that (ill-formed) shape
+                // rather than silently leaving the FoldExpr unexpanded.
+                if (const Node* pack_ref =
+                        find_pack_name_in_pattern(*pack_side,
+                                                   pack_mapping)) {
+                    pack_names.push_back(pack_ref->text);
+                }
+            }
+            // [temp.variadic]/8 — lockstep packs must be equally long.
+            // On a mismatch fall through unexpanded rather than emit a
+            // truncated chain.
+            bool lengths_ok = true;
+            for (std::size_t i = 1; i < pack_names.size(); ++i) {
+                if (pack_mapping.find(pack_names[i])->second.size()
+                    != pack_mapping.find(pack_names[0])->second.size()) {
+                    lengths_ok = false;
+                    break;
+                }
+            }
+            if (!pack_names.empty() && lengths_ok) {
+                {
+                    const auto& elements =
+                        pack_mapping.find(pack_names[0])->second;
                     // CB-153 — empty-pack unary fold. Per
                     // [expr.prim.fold]/3, only `&&` / `||` / `,`
                     // admit empty unary folds with respective
@@ -711,9 +756,12 @@ NodePtr walk(const Node& subtree,
                     }
                     std::vector<NodePtr> expanded;
                     expanded.reserve(elements.size());
-                    for (const Node* elem : elements) {
+                    for (std::size_t i = 0; i < elements.size(); ++i) {
                         SubstitutionMap per_iter = mapping;
-                        per_iter[pack_name] = elem;
+                        for (std::string_view pn : pack_names) {
+                            per_iter[pn] =
+                                pack_mapping.find(pn)->second[i];
+                        }
                         expanded.push_back(
                             walk(*pack_side, per_iter, pack_mapping,
                                   injected,

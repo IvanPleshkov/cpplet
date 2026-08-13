@@ -1,0 +1,47 @@
+// #614 — a fold-expression pattern may name MORE THAN ONE pack:
+// `(s.add(static_cast<Xs&&>(xs)), ...)` references the template type
+// pack `Xs` and the function value pack `xs`, and the two must expand
+// in lockstep. The expander bound only the FIRST pack name it found in
+// the pattern (the cast's type leg), so `xs` stayed a bare
+// unsubstituted NameRef in every expanded term and lowering produced a
+// Placeholder: "expression kind not yet supported: Placeholder".
+
+struct Sink {
+    int total = 0;
+    void add(int x) { total = total * 10 + x; }   // digit append: order-sensitive
+};
+
+// The issue's spelling — perfect forwarding inside a comma fold.
+template<typename S, typename... Xs>
+void feed(S& s, Xs&&... xs) { (s.add(static_cast<Xs&&>(xs)), ...); }
+
+// Same two-pack pattern under a `+` fold, by-value pack.
+template<typename... Xs>
+int sum(Xs... xs) { return (static_cast<Xs>(xs) + ...); }
+
+// The type leg must still substitute PER ELEMENT, not once: each cast
+// picks a different `tag` overload, and the tags are distinct powers of
+// two so the total identifies the multiset of types actually used.
+int tag(int) { return 1; }
+int tag(char) { return 2; }
+int tag(double) { return 4; }
+template<typename... Xs>
+int tags(Xs... xs) { return (tag(static_cast<Xs>(xs)) + ...); }
+
+int main() {
+    Sink s;
+    feed(s, 1, 2, 3);
+    if (s.total != 123) return 1;               // 111 = every term bound to xs[0]
+
+    Sink one;
+    feed(one, 7);
+    if (one.total != 7) return 2;               // single-element pack
+
+    Sink none;
+    feed(none);
+    if (none.total != 0) return 3;              // empty pack
+
+    if (sum(10, 32) != 42) return 4;
+    if (tags(1, 'c', 2.0) != 7) return 5;       // 3 = type leg never expanded
+    return 0;
+}
