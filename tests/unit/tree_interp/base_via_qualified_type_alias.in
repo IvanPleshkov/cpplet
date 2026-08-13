@@ -1,0 +1,71 @@
+// #580 regression — a base class named through a NAMESPACE-QUALIFIED
+// type alias was silently dropped, so the derived class inherited
+// nothing. Sibling of base_via_type_alias.in, which covers the
+// UNQUALIFIED spelling (#428).
+//
+// Root cause: the #428 alias peel in `resolve_one_base`
+// (src/ir/lower_collect.cpp) sat inside the `if (d && d->ast_node)`
+// block, i.e. it only fired when `resolve_class_decl` returned an
+// alias Declaration. That happens for a bare NameRef base, but the
+// QualifiedName arm of `resolve_class_decl` funnels its lookup hits
+// through `pick_best_class`, which keeps only Type Decls whose
+// `ast_node` is a ClassDecl — an alias hit is dropped and the arm
+// returns NULL. So for `struct D : ns::PA {}` the peel never ran,
+// `Class::bases` recorded a null base, and every inherited member
+// lowered to a Placeholder ("member is not a data field") —
+// a runtime trap, with no compile-time diagnostic.
+//
+// Fix: run the same `lower_type` peel whenever a QualifiedName base
+// failed to resolve to a class; `lower_type` chases the qualifier
+// path and the alias chain both.
+
+namespace ns {
+struct P {
+    int p;
+    int twice() { return p + p; }
+};
+using PA = P;               // alias-declaration
+typedef P PT;               // typedef
+
+template <class T>
+struct TB {
+    T v;
+    T thrice() { return v + v + v; }
+};
+using TA = TB<int>;         // alias to a template instance
+}
+
+struct D : ns::PA { int y; };       // qualified alias-declaration base
+struct E : ns::PT { int y; };       // qualified typedef base
+struct F : ns::TA { int z; };       // qualified alias to a template instance
+
+struct Outer {
+    struct In { int a; };
+    using InA = In;
+};
+struct G : Outer::InA { int b; };   // class-qualified alias base
+
+int main() {
+    D d; d.p = 5; d.y = 2;
+    if (d.p + d.y != 7) return 1;           // inherited field + own field
+    if (d.twice() != 10) return 2;          // inherited method
+
+    E e; e.p = 3; e.y = 4;
+    if (e.p + e.y != 7) return 3;
+    if (e.twice() != 6) return 4;
+
+    F f; f.v = 3; f.z = 4;
+    if (f.thrice() != 9) return 5;
+    if (f.thrice() + f.z != 13) return 6;
+
+    G g; g.a = 1; g.b = 6;
+    if (g.a + g.b != 7) return 7;
+
+    // The base subobject must be reachable as a base, not just
+    // field-flattened: a pointer to it sees the same storage.
+    ns::PA* pb = &d;
+    pb->p = 9;
+    if (d.p != 9) return 8;
+
+    return 0;
+}

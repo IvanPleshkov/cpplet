@@ -173,6 +173,23 @@ void Lowerer::resolve_one_base(Class& cls, const Node& base_spec) {
             if (bt && bt->kind == TypeKind::Struct) base = bt->class_def;
         }
     }
+    // #580 — the same alias peel for a base spelled through a
+    // QUALIFIED name (`namespace ns { struct P{}; using PA = P; }
+    // struct D : ns::PA {};`). The QualifiedName arm of
+    // `resolve_class_decl` runs its lookup hits through
+    // `pick_best_class`, which keeps only Type Decls whose
+    // `ast_node` is a ClassDecl — an alias hit is dropped and `d`
+    // comes back NULL, so the unqualified peel above (guarded on
+    // `d->ast_node`) never fires. The base was recorded null and
+    // the derived class silently lost its whole base subobject:
+    // every inherited member lowered to a Placeholder. `lower_type`
+    // chases the qualifier path and the alias chain both, so it
+    // lands on the underlying class here exactly as it does for the
+    // unqualified spelling.
+    if (!base && name.kind == NodeKind::QualifiedName) {
+        TypePtr bt = lower_type(name);
+        if (bt && bt->kind == TypeKind::Struct) base = bt->class_def;
+    }
     cls.bases.push_back(base);
     cls.base_is_virtual.push_back(is_virtual);
     // Access: the BaseSpec rule parks the access keyword in
