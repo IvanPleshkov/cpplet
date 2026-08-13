@@ -685,6 +685,23 @@ struct Function {
     // exact param-type match for each arg or falls through to
     // re-instantiate.
     bool is_template_instance = false;
+    // #569 — trailing requires-clause on a (non-template) member of
+    // a class template. Members whose NON-dependent clause evaluated
+    // FALSE are dropped at collection time and never appear in the
+    // method list; the two flags describe the survivors:
+    //   constraint_satisfied — non-dependent clause evaluated TRUE
+    //     (an instance member). Beats an unconstrained same-name
+    //     sibling in `find_method` — the more-constrained overload
+    //     wins ([over.match.best]).
+    //   constraint_dependent — the clause still names dependent
+    //     template params (the PRIMARY's speculative lowering, e.g.
+    //     ranges::repeat_view's constrained `end`). Undecidable
+    //     here; `find_method` prefers an unconstrained sibling
+    //     instead of reporting an ambiguous member. Instances lower
+    //     their own substituted copies, so the primary's pick is
+    //     never what runs for a concrete object.
+    bool constraint_satisfied = false;
+    bool constraint_dependent = false;
     // Synthetic local that carries the `__most_derived` flag for a
     // ctor's frame (Itanium-style "complete vs sub-object" ctor
     // discrimination, per [class.base.init]/13 — virtual bases are

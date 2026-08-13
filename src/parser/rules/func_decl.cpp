@@ -127,13 +127,15 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         }
     }
     std::size_t req_kw_idx = SIZE_MAX;
-    std::size_t req_expr_idx = SIZE_MAX;
+    std::size_t req_last_idx = SIZE_MAX;
     if (is_kw(p.children[after_pg].get(), KeywordId::Requires)) {
-        const Node* e = peek(p, after_pg, 1);
-        if (!e || !is_expr_kind(e->kind)) return std::nullopt;
+        // #569 — scan the whole (possibly unfolded) `expr ((&&||)
+        // expr)*` chain; see func_def.cpp's twin leg.
+        const std::size_t last = scan_requires_clause(p, after_pg);
+        if (last == static_cast<std::size_t>(-1)) return std::nullopt;
         req_kw_idx = after_pg;
-        req_expr_idx = index_alive_offset(p, after_pg, 1);
-        after_pg = index_alive_offset(p, after_pg, 2);
+        req_last_idx = last;
+        after_pg = index_alive_offset(p, last, 1);
         if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     }
     const Node* term = p.children[after_pg].get();
@@ -154,12 +156,9 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     }
     rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
     rep->children.push_back(take_param_list_from(*p.children[index_alive_offset(p, i, 2)]));
-    if (req_expr_idx != SIZE_MAX) {
-        const Node& kw_n = *peek(p, req_kw_idx);
-        const Node& expr_n = *peek(p, req_expr_idx);
-        auto rc = fresh(NodeKind::RequiresClause, kw_n, expr_n);
-        rc->children.push_back(std::move(p.children[req_expr_idx]));
-        rep->children.push_back(std::move(rc));
+    if (req_kw_idx != SIZE_MAX) {
+        rep->children.push_back(
+            take_requires_clause(p, req_kw_idx, req_last_idx));
     }
     // C2 / P2900 — extract the clauses now that we're committing.
     std::vector<NodePtr> contract_clauses;

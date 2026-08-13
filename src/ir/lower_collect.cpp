@@ -1099,8 +1099,39 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         }
     }
 
+    // #569 — a trailing requires-clause on a member of a class
+    // template (the clause is the FuncDef/FuncDecl's LAST child).
+    // Non-dependent clause (an instance's substituted copy, or a
+    // non-template class): evaluate it now — FALSE means the member
+    // does not exist in this class at all, so don't collect it.
+    // Still-dependent clause (the primary's speculative lowering):
+    // undecidable — collect, but mark it so `find_method` prefers an
+    // unconstrained same-name sibling over an ambiguity error.
+    bool req_satisfied = false;
+    bool req_dependent = false;
+    if (!fn_ast.children.empty()
+        && fn_ast.children.back()
+        && fn_ast.children.back()->kind == NodeKind::RequiresClause
+        && !fn_ast.children.back()->children.empty()
+        && fn_ast.children.back()->children[0]) {
+        const Node& req_expr = *fn_ast.children.back()->children[0];
+        if (detail::tree_has_dependent_name_ref(req_expr)) {
+            req_dependent = true;
+        } else {
+            const SubstitutionMap no_map;
+            const SubstitutionPackMap no_packs;
+            ConstraintResult cr = evaluate_constraint(
+                req_expr, no_map, no_packs, st_,
+                current_scope_ ? current_scope_ : &st_.root());
+            if (!cr.satisfied) return;
+            req_satisfied = true;
+        }
+    }
+
     auto fn = std::make_unique<Function>();
     fn->name = fn_name;
+    fn->constraint_satisfied = req_satisfied;
+    fn->constraint_dependent = req_dependent;
     fn->return_type = lower_type(*fn_ast.children[0]);
     fn->is_constexpr = mods.is_constexpr;
     fn->is_consteval = mods.is_consteval;

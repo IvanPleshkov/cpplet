@@ -2082,7 +2082,7 @@ struct __find_first_of_fn {
 // A "range-ish" first argument for CPO overload splitting: the 2-arg
 // `(It, S)` and `(R&&, Pred)` forms collide on arity, so the pair
 // form excludes range arguments explicitly. Leading requires-clause
-// position per #569 (trailing multi-token clauses don't reduce).
+// position is a stylistic choice (trailing works too since #569).
 template<class T> concept __cpo_rangeish =
     requires(T&& t) { std::ranges::begin(t); std::ranges::end(t); };
 struct __adjacent_find_fn {

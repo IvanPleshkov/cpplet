@@ -17,20 +17,64 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     std::size_t cur = i + 1;
     const Node* maybe_pg = peek(p, cur);
     bool has_params = false;
-    // Discriminator vs trailing-requires-clause: when preceded by a
-    // ParamList/ParenGroup, we're after a function signature and the
-    // `{ body }` belongs to the function, not to this requires-expr.
+    // Discriminator vs trailing-requires-clause: when the signature's
+    // parameter list sits to our LEFT, we're a clause on a function
+    // declarator and the `{ body }` belongs to the function, not to
+    // this requires-expr. The ParamList/ParenGroup is not always the
+    // immediate neighbour — any declarator-tail piece may intervene
+    // ([dcl.fct]: cv-/ref-qualifier, exception-spec, override/final,
+    // `-> T`), and `void f() const requires (C) { body }` used to
+    // slip past the one-step check, the rule then reading `(C)` as a
+    // requirement-parameter-list and swallowing the function body as
+    // the requirement body (#569).
     bool trailing_clause_context = false;
-    if (i > 0) {
-        const Node* before = peek(p, i, -1);
-        if (before
-            && (before->kind == NodeKind::ParamList
-                 || before->kind == NodeKind::ParenGroup)) {
-            trailing_clause_context = true;
+    {
+        long back = -1;
+        while (true) {
+            const Node* b = peek(p, i, back);
+            if (!b) break;
+            if (b->kind == NodeKind::ParamList
+                || b->kind == NodeKind::ParenGroup) {
+                trailing_clause_context = true;
+                break;
+            }
+            const bool tail_piece =
+                is_kw(b, KeywordId::Const)
+                || is_kw(b, KeywordId::Volatile)
+                || is_kw(b, KeywordId::Noexcept)
+                || is_punct(b, PunctuatorId::Amp)
+                || is_punct(b, PunctuatorId::LogicalAnd)
+                || is_punct(b, PunctuatorId::Arrow)
+                || (b->kind == NodeKind::NameRef
+                     && (b->text == "override" || b->text == "final"))
+                // noexcept(expr)'s argument, when already folded.
+                || b->kind == NodeKind::ParenExpr
+                // trailing-return type between `->` and `requires`.
+                || is_type_kind(b->kind);
+            if (!tail_piece) break;
+            --back;
         }
     }
+    // In trailing-clause context a parenthesised group holding ONE
+    // already-reduced expression is the clause's `(constraint)`, not
+    // a requirement-parameter-list — refuse it so the declarator
+    // rules fold the clause. A real parameter list (`requires (T v)
+    // { ... }` in the same trailing position) has declarator-shaped
+    // contents, never a single folded expression.
+    const auto paren_is_single_expr = [](const Node* g) {
+        if (!g || g->kind != NodeKind::ParenGroup) return false;
+        const Node* only = nullptr;
+        for (const auto& c : g->children) {
+            if (!c) continue;
+            if (only) return false;
+            only = c.get();
+        }
+        return only && is_expr_kind(only->kind);
+    };
     if (maybe_pg
-        && (maybe_pg->kind == NodeKind::ParenGroup
+        && ((maybe_pg->kind == NodeKind::ParenGroup
+              && !(trailing_clause_context
+                    && paren_is_single_expr(maybe_pg)))
              || (maybe_pg->kind == NodeKind::ParenExpr
                   && !trailing_clause_context))) {
         has_params = true;

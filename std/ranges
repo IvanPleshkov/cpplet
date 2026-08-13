@@ -87,12 +87,10 @@ struct __end_fn {
 // Spec: returns ranges::begin(possibly-const(t)). cpplet uses member
 // `.cbegin()` when present, else falls through to begin on a const
 // view.
-// NOTE: the requires-clauses below are in the LEADING position
-// (between template<> and the signature) deliberately: cpplet's
-// parser folds a TRAILING clause only when it is a single
-// already-reduced expression node, so `requires requires {...} &&
-// (...)` after the cv-qualifier silently fails to reduce the whole
-// member (#569). Revert to the trailing spelling when that closes.
+// NOTE: the requires-clauses below use the LEADING position (between
+// template<> and the signature) as a stylistic choice. The trailing
+// spelling works too since #569 closed (repeat_view's constrained
+// `end() const requires (...)` below is the in-vivo trailing case).
 template<class T> concept __has_member_cbegin = requires(const T& t) { t.cbegin(); };
 template<class T> concept __has_member_cend = requires(const T& t) { t.cend(); };
 template<class T> concept __has_member_begin_c = requires(const T& t) { t.begin(); };

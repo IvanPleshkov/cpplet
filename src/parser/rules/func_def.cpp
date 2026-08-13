@@ -107,13 +107,17 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         }
     }
     std::size_t req_kw_idx = SIZE_MAX;
-    std::size_t req_expr_idx = SIZE_MAX;
+    std::size_t req_last_idx = SIZE_MAX;
     if (is_kw(p.children[after_pg].get(), KeywordId::Requires)) {
-        const Node* e = peek(p, after_pg, 1);
-        if (!e || !is_expr_kind(e->kind)) return std::nullopt;
+        // #569 — the clause may be an unfolded `expr ((&&||) expr)*`
+        // chain (binary-op's brace-init defer keeps a concept-id
+        // followed by the function body unreduced); scan the whole
+        // chain instead of demanding one pre-folded expression.
+        const std::size_t last = scan_requires_clause(p, after_pg);
+        if (last == static_cast<std::size_t>(-1)) return std::nullopt;
         req_kw_idx = after_pg;
-        req_expr_idx = index_alive_offset(p, after_pg, 1);
-        after_pg = index_alive_offset(p, after_pg, 2);
+        req_last_idx = last;
+        after_pg = index_alive_offset(p, last, 1);
         if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     }
     const Node* b = p.children[after_pg].get();
@@ -133,12 +137,9 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
     rep->children.push_back(take_param_list_from(*p.children[index_alive_offset(p, i, 2)]));
     rep->children.push_back(std::move(p.children[after_pg]));
-    if (req_expr_idx != SIZE_MAX) {
-        const Node& kw_n = *peek(p, req_kw_idx);
-        const Node& expr_n = *peek(p, req_expr_idx);
-        auto rc = fresh(NodeKind::RequiresClause, kw_n, expr_n);
-        rc->children.push_back(std::move(p.children[req_expr_idx]));
-        rep->children.push_back(std::move(rc));
+    if (req_kw_idx != SIZE_MAX) {
+        rep->children.push_back(
+            take_requires_clause(p, req_kw_idx, req_last_idx));
     }
     // C2 / P2900 — now that we're committing, extract the contract
     // clauses (mutates `p`) and append them so the FuncDef child

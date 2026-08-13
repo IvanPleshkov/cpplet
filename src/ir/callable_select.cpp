@@ -1160,6 +1160,39 @@ Function* find_method(Class* cls, std::string_view name,
         return n && *n > 1;
     };
 
+    // #569 — constraint tier. Among same-name candidates: a member
+    // whose non-dependent requires-clause evaluated TRUE
+    // (`constraint_satisfied`, set at collection; FALSE ones were
+    // never collected) is MORE constrained than an unconstrained
+    // sibling and wins ([over.match.best] — repeat_view's
+    // constrained/unconstrained `end` pair); one whose clause is
+    // still DEPENDENT (the primary's speculative lowering) is
+    // undecidable — prefer an unconstrained sibling over reporting
+    // a bogus "ambiguous member". Soft: never empties the set.
+    auto filter_by_constraint = [](std::vector<Function*>& hits) {
+        if (hits.size() <= 1) return;
+        std::vector<Function*> sat;
+        for (Function* m : hits) {
+            if (m->constraint_satisfied) sat.push_back(m);
+        }
+        if (!sat.empty()) {
+            hits = std::move(sat);
+            return;
+        }
+        bool any_dependent = false;
+        bool any_plain = false;
+        for (Function* m : hits) {
+            if (m->constraint_dependent) any_dependent = true;
+            else any_plain = true;
+        }
+        if (!any_dependent || !any_plain) return;
+        std::vector<Function*> kept;
+        for (Function* m : hits) {
+            if (!m->constraint_dependent) kept.push_back(m);
+        }
+        hits = std::move(kept);
+    };
+
     // [P5] OwnShadowsInherited — methods owned by `cls` shadow
     // inherited same-name methods entirely.
     std::vector<Function*> own_hits;
@@ -1190,10 +1223,12 @@ Function* find_method(Class* cls, std::string_view name,
             filter_by_arity(own_hits);
             filter_by_derived_most_owner(own_hits);
             filter_by_ref_qualifier(own_hits);
+            filter_by_constraint(own_hits);
             return pick_by_const(own_hits);
         }
         filter_by_arity(own_hits);
         filter_by_ref_qualifier(own_hits);
+        filter_by_constraint(own_hits);
         return pick_by_const(own_hits);
     }
 
@@ -1210,6 +1245,7 @@ Function* find_method(Class* cls, std::string_view name,
     filter_by_derived_most_owner(inherited_hits);
     filter_by_arity(inherited_hits);
     filter_by_ref_qualifier(inherited_hits);
+    filter_by_constraint(inherited_hits);
     Function* picked = pick_by_const(inherited_hits);
     if (picked && !out_ambiguous
         && owner_reached_by_multiple_subobjects(picked, all_inherited)) {

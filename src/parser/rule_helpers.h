@@ -511,6 +511,107 @@ inline void take_contract_clauses(Node& parent, std::size_t idx,
     }
 }
 
+// #569 — trailing requires-clause scan/take pair (same split as the
+// contract-clause helpers above). The clause grammar is `requires
+// constraint-logical-or-expression` ([dcl.decl]/4). A single already-
+// reduced expression is the common folded shape, but a conjunction /
+// disjunction (`requires A<T> && B<T> { body }`) reaches the
+// declarator UNfolded: `binary-op` deliberately defers when the right
+// operand is a type-shape node immediately followed by a Block (its
+// brace-init guard), and a concept-id before the function body is
+// exactly that silhouette. So the declarator rules fold the chain
+// themselves:
+//   (1) `scan_requires_clause` — pure peek. `idx` must sit on the
+//       `requires` keyword; returns the PHYSICAL index of the LAST
+//       chain term of `expr ((&& | ||) expr)*`, or npos when the
+//       shape isn't a clause (first term unreduced).
+//   (2) `take_requires_clause` — builds `RequiresClause(tree)` from
+//       the scanned range, folding left-associatively with `&&`
+//       binding tighter than `||` ([expr.log.and]/[expr.log.or]),
+//       moving the terms out of `parent`. Caller consumes the range.
+inline std::size_t scan_requires_clause(const Node& parent,
+                                         std::size_t req_kw_idx) {
+    const std::size_t first = index_alive_offset(parent, req_kw_idx, 1);
+    if (first == static_cast<std::size_t>(-1)) {
+        return static_cast<std::size_t>(-1);
+    }
+    const Node* term = parent.children[first].get();
+    if (!term || !is_expr_kind(term->kind)) {
+        return static_cast<std::size_t>(-1);
+    }
+    std::size_t last = first;
+    while (true) {
+        const std::size_t op_idx = index_alive_offset(parent, last, 1);
+        if (op_idx == static_cast<std::size_t>(-1)) break;
+        const Node* op = parent.children[op_idx].get();
+        if (!is_punct(op, PunctuatorId::LogicalAnd)
+            && !is_punct(op, PunctuatorId::LogicalOr)) {
+            break;
+        }
+        const std::size_t next_idx = index_alive_offset(parent, op_idx, 1);
+        if (next_idx == static_cast<std::size_t>(-1)) break;
+        const Node* next = parent.children[next_idx].get();
+        if (!next || !is_expr_kind(next->kind)) break;
+        last = next_idx;
+    }
+    return last;
+}
+
+inline NodePtr take_requires_clause(Node& parent,
+                                     std::size_t req_kw_idx,
+                                     std::size_t last_term_idx) {
+    const Node& kw_n = *parent.children[req_kw_idx];
+    const Node& last_n = *parent.children[last_term_idx];
+    auto rc = std::make_unique<Node>();
+    rc->kind = NodeKind::RequiresClause;
+    rc->start_loc = kw_n.start_loc;
+    rc->end_loc = last_n.end_loc;
+
+    // Re-walk the scanned chain, collecting terms and operators.
+    std::vector<NodePtr> terms;
+    std::vector<PunctuatorId> ops;
+    std::size_t cur = index_alive_offset(parent, req_kw_idx, 1);
+    terms.push_back(std::move(parent.children[cur]));
+    while (cur != last_term_idx) {
+        const std::size_t op_idx = index_alive_offset(parent, cur, 1);
+        ops.push_back(parent.children[op_idx]->punct_id);
+        parent.children[op_idx].reset();
+        cur = index_alive_offset(parent, op_idx, 1);
+        terms.push_back(std::move(parent.children[cur]));
+    }
+
+    const auto join = [](NodePtr l, NodePtr r, PunctuatorId op) {
+        auto b = std::make_unique<Node>();
+        b->kind = NodeKind::BinaryOp;
+        b->punct_id = op;
+        b->start_loc = l->start_loc;
+        b->end_loc = r->end_loc;
+        b->children.push_back(std::move(l));
+        b->children.push_back(std::move(r));
+        return b;
+    };
+    // Two tiers: fold `&&` runs first, `||` joins the runs.
+    std::vector<NodePtr> or_terms;
+    NodePtr cur_and = std::move(terms[0]);
+    for (std::size_t k = 0; k < ops.size(); ++k) {
+        if (ops[k] == PunctuatorId::LogicalAnd) {
+            cur_and = join(std::move(cur_and), std::move(terms[k + 1]),
+                           PunctuatorId::LogicalAnd);
+        } else {
+            or_terms.push_back(std::move(cur_and));
+            cur_and = std::move(terms[k + 1]);
+        }
+    }
+    or_terms.push_back(std::move(cur_and));
+    NodePtr tree = std::move(or_terms[0]);
+    for (std::size_t k = 1; k < or_terms.size(); ++k) {
+        tree = join(std::move(tree), std::move(or_terms[k]),
+                    PunctuatorId::LogicalOr);
+    }
+    rc->children.push_back(std::move(tree));
+    return rc;
+}
+
 inline std::size_t absorb_exception_spec(const Node& parent,
                                           std::size_t idx,
                                           bool* out_is_noexcept = nullptr) {
