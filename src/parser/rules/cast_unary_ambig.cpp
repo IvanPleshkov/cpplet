@@ -61,11 +61,22 @@ public:
                 // named-cast keyword (`static_cast` / `dynamic_cast`
                 // / `const_cast` / `reinterpret_cast`). Only those
                 // four exist with this exact `kw < T > (arg)` shape.
+                //
+                // #660 — the walk MUST use the tombstone-skipping
+                // 3-arg `peek`. A multi-word cast target folds N type
+                // keywords into ONE `BuiltinType` and leaves N-1
+                // tombstones behind until end-of-step compaction; with
+                // raw-index peeks the walk hit a null, bailed, and the
+                // guard silently stopped applying — so
+                // `static_cast<unsigned long long>(sv) & m` ate the
+                // named-cast's arg wrapper while the single-word
+                // `static_cast<unsigned>(sv) & m` (no tombstones)
+                // folded fine.
                 std::size_t depth = 1;
-                std::size_t k = i - 1;
-                while (k > 0 && depth > 0) {
-                    --k;
-                    const Node* tk = peek(p, k);
+                long back = 1;  // slot i-1 is the `>` already counted
+                while (depth > 0) {
+                    ++back;
+                    const Node* tk = peek(p, i, -back);
                     if (!tk) break;
                     if (is_punct(tk, PunctuatorId::Greater)) {
                         ++depth;
@@ -73,8 +84,8 @@ public:
                         --depth;
                     }
                 }
-                if (depth == 0 && k > 0) {
-                    const Node* kw = peek(p, k, -1);
+                if (depth == 0) {
+                    const Node* kw = peek(p, i, -(back + 1));
                     if (kw && kw->kind == NodeKind::TokenKw
                         && (kw->keyword_id == KeywordId::StaticCast
                             || kw->keyword_id == KeywordId::DynamicCast

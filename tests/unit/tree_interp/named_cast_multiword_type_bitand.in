@@ -1,0 +1,54 @@
+// #660 — a named cast to a MULTI-WORD type followed by binary `&`.
+// The `&` used to be eaten as a cast-of-unary ambiguity because the
+// guard that recognises `static_cast<T> (arg)` walked back over the
+// `< … >` with raw-index peeks; a multi-word target folds N type
+// keywords into one BuiltinType and leaves N-1 tombstones behind, so
+// the walk bailed and the named cast never folded. Single-word
+// targets (no tombstones) and `|` / `+` (not cast-of-unary operators)
+// always worked.
+int main() {
+    long long sv = 5;
+    unsigned long long m = 15;
+
+    // 1 — the reported shape: declaration context, 3-word target.
+    unsigned long long u = static_cast<unsigned long long>(sv) & m;
+    if (u != 5) return 1;
+
+    // 2 — 2-word target, still one tombstone.
+    unsigned long long v = static_cast<unsigned long>(sv) & m;
+    if (v != 5) return 2;
+
+    // 3 — signed 2-word target.
+    long long w = static_cast<long long>(sv) & 12;
+    if (w != 4) return 3;
+
+    // 4 — expression context (used to reach the interp as a Placeholder).
+    if ((static_cast<unsigned long long>(sv) & m) != 5) return 4;
+
+    // 5 — `auto` slot, so the declared type can't be doing the work.
+    auto a = static_cast<unsigned long long>(sv) & m;
+    if (a != 5) return 5;
+
+    // 6 — `*` is the other cast-of-unary operator.
+    unsigned long long b = static_cast<unsigned long long>(sv) * m;
+    if (b != 75) return 6;
+
+    // 7 — controls that already passed: single-word target, `|`, `+`.
+    if ((static_cast<unsigned>(sv) & m) != 5) return 7;
+    if ((static_cast<unsigned long long>(sv) | m) != 15) return 8;
+    if ((static_cast<unsigned long long>(sv) + m) != 20) return 9;
+
+    // 8 — a nested named cast inside the arg wrapper.
+    long long& r = sv;
+    unsigned long long c =
+        static_cast<unsigned long long>(const_cast<long long&>(r)) & m;
+    if (c != 5) return 10;
+
+    // 9 — reinterpret_cast to a multi-word pointer type, dereferenced.
+    unsigned long long q = 12;
+    unsigned long long* pq = &q;
+    unsigned long long d = *reinterpret_cast<unsigned long long*>(pq) & m;
+    if (d != 12) return 11;
+
+    return 0;
+}
