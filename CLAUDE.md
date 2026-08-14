@@ -103,10 +103,11 @@ docs/pipeline-inventory.md.
    order on the repro; the first dump that looks wrong names the module.
 3. Read that module's **docs/maps/*.md** (entry points, landmines, debug
    recipe, hotspots with file:line) BEFORE opening any source file.
-4. Diagnostics are LIMITED but real since #257-#264: eight `validate_*`
+4. Diagnostics are LIMITED but real since #257-#264: nine `validate_*`
    passes (compiler.cpp run_pipeline, PRE segment; one Diagnostics sink;
    error → exit 1, program never runs) cover undeclared names/calls,
-   void misuse, brace narrowing, access control, const violations,
+   void misuse, brace narrowing, unrelated pointer conversions, access
+   control, const violations,
    ambiguous calls, redefinitions/case-labels/arity — each deliberately
    one-sided (fires only on provably-pinned shapes; SILENCE IS NOT
    VALIDITY). The parser emits only two fatals — the #298 depth one and

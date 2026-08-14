@@ -1,0 +1,48 @@
+// #576 — binding a pointer to an object pointer of an unrelated type is
+// ill-formed ([conv.ptr]/[dcl.init.general]). cpplet used to accept every
+// shape below silently and round-trip the value at run time (the laxness
+// class that hid #342's `T** tm = _map;` for a year); the
+// `validate_pointer_init` pass now rejects them before lowering.
+//
+// Four diagnostics are expected, in source order: initialization,
+// the reverse initialization, assignment, and a by-value argument.
+// Everything in `still_fine()` is a legal conversion and must stay silent.
+
+struct W {
+    int* p;
+};
+
+struct Base {
+    int b;
+};
+
+struct Derived : Base {
+    int d;
+};
+
+int takes_ipp(int** a) {
+    return a != 0;
+}
+
+int still_fine() {
+    int i = 0;
+    int* pi = &i;
+    const int* cpi = pi;     // added cv-qualification
+    void* vp = pi;           // to void*
+    int** ppi = &pi;         // one more level, same base
+    Derived dv;
+    Base* pb = &dv;          // derived -> base
+    Derived* pd = &dv;
+    Derived* pd2 = pd;       // identical
+    return (cpi != 0) + (vp != 0) + (ppi != 0) + (pb != 0) + (pd2 != 0);
+}
+
+int main() {
+    W w;
+    W* wp = &w;
+    int** t = wp;
+    W* back = t;
+    int** t2 = 0;
+    t2 = wp;
+    return takes_ipp(wp) + still_fine();
+}

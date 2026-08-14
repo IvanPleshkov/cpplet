@@ -1,0 +1,379 @@
+#include "semantics/validate_pointer_init.h"
+
+#include "diagnostics/diagnostics.h"
+#include "lexer/token.h"
+#include "parser/ast.h"
+#include "semantics/declaration.h"
+#include "semantics/scope.h"
+#include "semantics/symbol_table.h"
+#include "semantics/lookup.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+DiagnosticLocation loc_of(const Node& n) {
+    DiagnosticLocation loc;
+    loc.line = static_cast<std::uint32_t>(n.start_loc.line);
+    loc.column = static_cast<std::uint32_t>(n.start_loc.column);
+    return loc;
+}
+
+const Node* child_at(const Node& n, std::size_t i) {
+    return i < n.children.size() ? n.children[i].get() : nullptr;
+}
+
+// A fully pinned-down object-pointer spelling: `depth` levels of `*`
+// over either a builtin type (`kw` + `mods`) or a class *definition*
+// (`cls`). cv-qualifiers are peeled and deliberately ignored — adding a
+// `const` never makes a conversion ill-formed in the direction this
+// pass judges, and dropping one is a laxness the pass leaves alone.
+struct PtrSpell {
+    int depth = 0;
+    const Declaration* cls = nullptr;
+    KeywordId kw = KeywordId::Invalid;
+    std::uint8_t mods = 0;
+    bool is_void = false;
+};
+
+// Exactly one declaration for `path` as seen from `s`, or null.
+// Ambiguity and overload sets both mean "not pinned down".
+const Declaration* sole(SymbolTable& st, const std::vector<std::string>& path,
+                        Scope* s) {
+    if (path.empty()) return nullptr;
+    LookupRequest req;
+    req.path.reserve(path.size());
+    for (const std::string& c : path) req.path.push_back(c);
+    req.from_scope = s;
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (res.is_ambiguous || res.candidates.size() != 1) return nullptr;
+    return res.candidates[0];
+}
+
+// The class definition a bare identifier stands for. Templates,
+// specializations, aliases, enums and forward declarations all fail —
+// only a non-template class whose body is present gets through.
+const Declaration* class_definition(SymbolTable& st, std::string_view name,
+                                    Scope* from) {
+    if (name.empty()) return nullptr;
+    const Declaration* cls =
+        sole(st, std::vector<std::string>{std::string(name)}, from);
+    if (!cls || cls->kind != DeclKind::Type) return nullptr;
+    if (cls->is_dependent || cls->is_template) return nullptr;
+    if (!cls->introduced_scope
+        || cls->introduced_scope->kind != ScopeKind::Class) {
+        return nullptr;
+    }
+    if (!cls->ast_node || cls->ast_node->kind != NodeKind::ClassDecl) {
+        return nullptr;
+    }
+    return cls;
+}
+
+// Peel a written type slot into a `PtrSpell`. Returns false for every
+// shape the pass refuses to reason about: references, arrays, function
+// and member-pointer types, template-ids, qualified names, aliases,
+// enums, `auto`, and any name that does not pin down.
+bool spell_type(SymbolTable& st, const Node* type, Scope* from,
+                PtrSpell& out) {
+    const Node* t = type;
+    for (int guard = 0; guard < 32; ++guard) {
+        if (!t) return false;
+        if (t->kind == NodeKind::QualifiedType) {
+            t = child_at(*t, 0);
+            continue;
+        }
+        if (t->kind == NodeKind::PointerType) {
+            ++out.depth;
+            t = child_at(*t, 0);
+            continue;
+        }
+        break;
+    }
+    if (!t) return false;
+    if (t->kind == NodeKind::BuiltinType) {
+        if (t->keyword_id == KeywordId::Auto) return false;
+        out.kw = t->keyword_id;
+        out.mods = t->type_modifiers;
+        out.is_void = (t->keyword_id == KeywordId::Void);
+        return true;
+    }
+    if (t->kind == NodeKind::NameRef) {
+        out.cls = class_definition(st, t->text, from);
+        return out.cls != nullptr;
+    }
+    return false;
+}
+
+// `cls` and every class reachable through its base list. Returns false
+// when any base spec fails to resolve — an unresolved base could be the
+// missing link that makes the conversion legal, so the caller must stay
+// silent.
+bool collect_bases(SymbolTable& st, const Declaration& cls,
+                   std::vector<const Declaration*>& out, int depth) {
+    if (depth > 8) return false;
+    out.push_back(&cls);
+    const Node* decl = cls.ast_node;
+    if (!decl) return false;
+    for (const auto& c : decl->children) {
+        if (!c) continue;
+        const Node* spec = nullptr;
+        if (c->kind == NodeKind::BaseSpec) {
+            spec = c.get();
+        } else if (c->kind == NodeKind::BaseSpecList) {
+            for (const auto& b : c->children) {
+                if (!b) continue;
+                if (b->kind != NodeKind::BaseSpec) return false;
+                const Node* nm = child_at(*b, b->children.size() - 1);
+                if (!nm || nm->kind != NodeKind::NameRef) return false;
+                const Declaration* base =
+                    class_definition(st, nm->text, cls.owning_scope);
+                if (!base) return false;
+                if (!collect_bases(st, *base, out, depth + 1)) return false;
+            }
+            continue;
+        } else {
+            continue;
+        }
+        const Node* nm = child_at(*spec, spec->children.size() - 1);
+        if (!nm || nm->kind != NodeKind::NameRef) return false;
+        const Declaration* base =
+            class_definition(st, nm->text, cls.owning_scope);
+        if (!base) return false;
+        if (!collect_bases(st, *base, out, depth + 1)) return false;
+    }
+    return true;
+}
+
+bool related_by_inheritance(SymbolTable& st, const Declaration& a,
+                            const Declaration& b) {
+    std::vector<const Declaration*> chain;
+    if (!collect_bases(st, a, chain, 0)) return true;   // unknown → related
+    for (const Declaration* d : chain) {
+        if (d == &b) return true;
+    }
+    chain.clear();
+    if (!collect_bases(st, b, chain, 0)) return true;
+    for (const Declaration* d : chain) {
+        if (d == &a) return true;
+    }
+    return false;
+}
+
+// The two spellings are PROVABLY not inter-convertible.
+bool provably_unrelated(SymbolTable& st, const PtrSpell& a,
+                        const PtrSpell& b) {
+    if (a.depth < 1 || b.depth < 1) return false;
+    if (a.is_void || b.is_void) return false;
+    if (a.depth != b.depth) return true;
+    if (a.cls && b.cls) {
+        if (a.cls == b.cls) return false;
+        return !related_by_inheritance(st, *a.cls, *b.cls);
+    }
+    if (a.cls || b.cls) return true;   // class vs. builtin
+    return a.kw != b.kw || a.mods != b.mods;
+}
+
+std::string spell_text(const PtrSpell& s) {
+    std::string base;
+    if (s.cls) {
+        base = std::string(s.cls->name);
+    } else {
+        if (s.mods & kTypeModUnsigned) base += "unsigned ";
+        else if (s.mods & kTypeModSigned) base += "signed ";
+        if (s.mods & kTypeModLongLong) base += "long long ";
+        else if (s.mods & kTypeModLong) base += "long ";
+        else if (s.mods & kTypeModShort) base += "short ";
+        base += keyword_spelling(s.kw);
+    }
+    for (int i = 0; i < s.depth; ++i) base += '*';
+    return base;
+}
+
+struct Checker {
+    SymbolTable& st;
+    Diagnostics& diag;
+
+    // The declared type of a bare identifier, spelled from the scope the
+    // identifier was DECLARED in (a different `C` may be visible at the
+    // use site).
+    bool spell_var(const Node& name, Scope* s, PtrSpell& out) const {
+        if (name.kind != NodeKind::NameRef || name.text.empty()) return false;
+        const Declaration* var =
+            sole(st, std::vector<std::string>{std::string(name.text)}, s);
+        if (!var || var->kind != DeclKind::Variable) return false;
+        if (var->is_dependent) return false;
+        const Node* decl = var->ast_node;
+        if (!decl) return false;
+        if (decl->kind != NodeKind::VarDecl
+            && decl->kind != NodeKind::ParamDecl) {
+            return false;
+        }
+        Scope* type_scope = var->owning_scope ? var->owning_scope : s;
+        return spell_type(st, child_at(*decl, 0), type_scope, out);
+    }
+
+    // A pinned-down operand: a bare identifier, or `&` applied to one.
+    bool spell_operand(const Node& e, Scope* s, PtrSpell& out) const {
+        if (e.kind == NodeKind::NameRef) return spell_var(e, s, out);
+        if (e.kind == NodeKind::UnaryOp && e.punct_id == PunctuatorId::Amp
+            && e.children.size() == 1 && e.children[0]) {
+            if (!spell_var(*e.children[0], s, out)) return false;
+            // `&obj` on a class that overloads `operator&` is a user
+            // call, not an address-of — its result type is unknown here.
+            if (out.depth == 0 && out.cls && out.cls->introduced_scope) {
+                const auto* ovl =
+                    out.cls->introduced_scope->find_direct("operator&");
+                if (ovl && !ovl->empty()) return false;
+            }
+            ++out.depth;
+            return true;
+        }
+        return false;
+    }
+
+    // `target_type` is written in `type_scope` (the same scope as the
+    // use site for a local declaration, the function's scope for a
+    // parameter); `source` is read from the use site `s`.
+    void check(const Node& target_type, const Node& source, Scope* s,
+               const Node& at, Scope* type_scope) const {
+        PtrSpell want;
+        PtrSpell got;
+        if (!spell_type(st, &target_type, type_scope, want)) return;
+        if (want.depth < 1) return;
+        if (!spell_operand(source, s, got)) return;
+        if (!provably_unrelated(st, want, got)) return;
+        diag.error(loc_of(at),
+                   "cannot convert '" + spell_text(got) + "' to '"
+                       + spell_text(want) + "'");
+    }
+
+    void check_var_decl(const Node& n, Scope* s) const {
+        if (n.children.size() != 3) return;
+        const Node* type = child_at(n, 0);
+        const Node* name = child_at(n, 1);
+        const Node* init = child_at(n, 2);
+        if (!type || !name || !init) return;
+        if (name->kind != NodeKind::NameRef) return;
+        if (init->kind == NodeKind::InitList) {
+            if (init->children.size() != 1 || !init->children[0]) return;
+            init = init->children[0].get();
+        }
+        check(*type, *init, s, *init, s);
+    }
+
+    void check_assign(const Node& n, Scope* s) const {
+        if (n.punct_id != PunctuatorId::Assign) return;
+        if (n.children.size() != 2) return;
+        const Node* lhs = child_at(n, 0);
+        const Node* rhs = child_at(n, 1);
+        if (!lhs || !rhs) return;
+        if (lhs->kind != NodeKind::NameRef || lhs->text.empty()) return;
+        const Declaration* var =
+            sole(st, std::vector<std::string>{std::string(lhs->text)}, s);
+        if (!var || var->kind != DeclKind::Variable || var->is_dependent) return;
+        const Node* decl = var->ast_node;
+        if (!decl) return;
+        if (decl->kind != NodeKind::VarDecl
+            && decl->kind != NodeKind::ParamDecl) {
+            return;
+        }
+        const Node* type = child_at(*decl, 0);
+        if (!type) return;
+        Scope* type_scope = var->owning_scope ? var->owning_scope : s;
+        PtrSpell want;
+        PtrSpell got;
+        if (!spell_type(st, type, type_scope, want)) return;
+        if (want.depth < 1) return;
+        if (!spell_operand(*rhs, s, got)) return;
+        if (!provably_unrelated(st, want, got)) return;
+        diag.error(loc_of(*rhs),
+                   "cannot convert '" + spell_text(got) + "' to '"
+                       + spell_text(want) + "'");
+    }
+
+    // `f(a, b)` where `f` is a bare identifier that ordinary lookup pins
+    // to exactly one non-template free/member function whose parameter
+    // list is a plain, defaulted-argument-free, non-variadic match for
+    // the argument count. Overload sets, function pointers, functors,
+    // member-access callees and default arguments all fail this.
+    void check_call(const Node& n, Scope* s) const {
+        const Node* callee = child_at(n, 0);
+        const Node* args = child_at(n, 1);
+        if (!callee || !args) return;
+        if (callee->kind != NodeKind::NameRef || callee->text.empty()) return;
+        if (args->kind != NodeKind::ArgList) return;
+        const Declaration* fn =
+            sole(st, std::vector<std::string>{std::string(callee->text)}, s);
+        if (!fn || fn->kind != DeclKind::Function) return;
+        if (fn->is_dependent || fn->is_template) return;
+        const Node* def = fn->ast_node;
+        if (!def) return;
+        if (def->kind != NodeKind::FuncDef && def->kind != NodeKind::FuncDecl) {
+            return;
+        }
+        const Node* params = nullptr;
+        for (const auto& c : def->children) {
+            if (c && c->kind == NodeKind::ParamList) {
+                if (params) return;   // two — not pinned down
+                params = c.get();
+            }
+        }
+        if (!params) return;
+        if (params->children.size() != args->children.size()) return;
+        Scope* param_scope = fn->owning_scope ? fn->owning_scope : s;
+        for (std::size_t i = 0; i < params->children.size(); ++i) {
+            const Node* p = params->children[i].get();
+            const Node* a = args->children[i].get();
+            if (!p || !a) return;
+            // Exactly `type name` — a default argument, a pack, an
+            // unnamed or abbreviated parameter all bail out.
+            if (p->kind != NodeKind::ParamDecl) return;
+            if (p->children.size() != 2) return;
+            if (p->is_pack) return;
+            const Node* ptype = child_at(*p, 0);
+            const Node* pname = child_at(*p, 1);
+            if (!ptype || !pname || pname->kind != NodeKind::NameRef) return;
+        }
+        for (std::size_t i = 0; i < params->children.size(); ++i) {
+            const Node* ptype = child_at(*params->children[i], 0);
+            const Node* a = args->children[i].get();
+            if (ptype && a) check(*ptype, *a, s, *a, param_scope);
+        }
+    }
+
+    void walk(Node& n, Scope* outer) const {
+        // No dependent context is judged.
+        if (n.kind == NodeKind::TemplateDecl) return;
+        Scope* s = st.scope_for(&n);
+        if (!s) s = outer;
+        switch (n.kind) {
+            case NodeKind::VarDecl:
+                check_var_decl(n, s);
+                break;
+            case NodeKind::BinaryOp:
+                check_assign(n, s);
+                break;
+            case NodeKind::CallExpr:
+                check_call(n, s);
+                break;
+            default:
+                break;
+        }
+        for (auto& c : n.children) {
+            if (c) walk(*c, s);
+        }
+    }
+};
+
+}  // namespace
+
+void validate_pointer_init(SymbolTable& st, Diagnostics& diag, Node& root) {
+    Checker ck{st, diag};
+    ck.walk(root, &st.root());
+}

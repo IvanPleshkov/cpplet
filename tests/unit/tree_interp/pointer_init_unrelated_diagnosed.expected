@@ -1,0 +1,4 @@
+<unknown>:43:15: error: cannot convert 'W*' to 'int**'
+<unknown>:44:15: error: cannot convert 'int**' to 'W*'
+<unknown>:46:10: error: cannot convert 'W*' to 'int**'
+<unknown>:47:22: error: cannot convert 'W*' to 'int**'

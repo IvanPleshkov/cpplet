@@ -36,6 +36,7 @@
 #include "semantics/validate_designated_inits.h"
 #include "semantics/validate_member_access.h"
 #include "semantics/validate_narrowing.h"
+#include "semantics/validate_pointer_init.h"
 #include "semantics/validate_redefinitions.h"
 #include "semantics/validate_undeclared_names.h"
 #include "semantics/validate_void_usage.h"
@@ -724,6 +725,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("validate_void_usage", validate_void_usage(st, diagnostics_, *root));
     STEP("validate_undeclared_names", validate_undeclared_names(st, diagnostics_, *root));
     STEP("validate_narrowing", validate_narrowing(st, diagnostics_, *root));
+    STEP("validate_pointer_init", validate_pointer_init(st, diagnostics_, *root));
     STEP("validate_member_access", validate_member_access(st, diagnostics_, *root));
     STEP("validate_const_correctness", validate_const_correctness(st, diagnostics_, *root));
     STEP("validate_ambiguous_calls", validate_ambiguous_calls(st, diagnostics_, *root));

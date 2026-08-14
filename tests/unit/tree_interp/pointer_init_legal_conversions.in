@@ -1,0 +1,38 @@
+// #576 companion — every pointer conversion `validate_pointer_init` must
+// stay silent about still compiles and runs. Added cv-qualification, a
+// conversion to `void*`, an extra pointer level over the same base, a
+// derived-to-base bind (both directly and through a parameter), an
+// identical-type copy, and a bind through a type alias.
+
+struct Base {
+    int b;
+};
+
+struct Derived : Base {
+    int d;
+};
+
+using PInt = int*;
+
+int takes_base(Base* p) {
+    return p != 0;
+}
+
+int main() {
+    int i = 7;
+    int* pi = &i;
+    const int* cpi = pi;
+    void* vp = pi;
+    int** ppi = &pi;
+    PInt alias = pi;
+    int* from_alias = alias;
+
+    Derived dv;
+    Derived* pd = &dv;
+    Derived* pd2 = pd;
+    Base* pb = &dv;
+    Base* pb2 = pd;
+
+    return (cpi != 0) + (vp != 0) + (ppi != 0) + (from_alias != 0)
+         + (pd2 != 0) + (pb != 0) + (pb2 != 0) + takes_base(pd);
+}
