@@ -1,0 +1,54 @@
+// #666 — [temp.variadic]/7: when the pattern of a pack expansion names
+// two (or more) bound parameter packs, they expand in lockstep and must
+// have the SAME length; a mismatch makes the program ill-formed at the
+// point of instantiation (g++: "mismatched argument pack lengths while
+// expanding ...").
+//
+// Before the fix `substitute` just left the fold / expansion unexpanded:
+// executing the instance tripped the interpreter's bare "expression kind
+// not yet supported: Placeholder", and an instance nobody ran was
+// accepted in silence. Now the mismatch is marked on the surviving node
+// and the lowerer reports it.
+//
+// The equal-length controls below must stay silent — the diagnostic is
+// one-sided and fires only where substitution PROVED the lengths differ.
+
+template <class...> struct P {};
+
+template <class... Xs> int count(Xs... xs) { return sizeof...(xs); }
+
+// 1 — fold expression over two packs of different lengths (3 vs 2).
+template <class... As, class... Bs>
+int fold_mismatch(P<As...>, P<Bs...>) {
+    return ((sizeof(As) + sizeof(Bs)) + ...);
+}
+
+// 2 — plain `...` expansion (call arguments) over two packs of
+//     different lengths (3 vs 2).
+template <class... As, class... Bs>
+int args_mismatch(P<As...>, P<Bs...>) {
+    return count((int)(sizeof(As) + sizeof(Bs))...);
+}
+
+// 3 — control: same two-pack shapes with EQUAL lengths still expand.
+template <class... As, class... Bs>
+int fold_ok(P<As...>, P<Bs...>) {
+    return ((sizeof(As) + sizeof(Bs)) + ...);
+}
+
+template <class... As, class... Bs>
+int args_ok(P<As...>, P<Bs...>) {
+    return count((int)(sizeof(As) + sizeof(Bs))...);
+}
+
+int main() {
+    P<int, char, long> three;
+    P<int, char> two;
+    P<char, int> two_b;
+
+    int a = fold_mismatch(three, two);
+    int b = args_mismatch(three, two);
+    int c = fold_ok(two, two_b);
+    int d = args_ok(two, two_b);
+    return a + b + c + d;
+}

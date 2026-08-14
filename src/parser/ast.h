@@ -846,6 +846,14 @@ struct NodePayload {
     // still recognise default-filled args inside substituted bodies'
     // copies of an outer-use-site TID.
     bool is_default_filled_arg = false;
+    // #666 / [temp.variadic]/7 — set by `substitute` on a `FoldExpr` or
+    // `PackExpansion` whose pattern named two (or more) bound packs of
+    // DIFFERENT lengths. Lockstep expansion is impossible there, so the
+    // node is kept unexpanded and marked instead; the IR lowerer turns
+    // the mark into an "mismatched argument pack lengths" error rather
+    // than a silent Placeholder. Carried by `deep_copy` / `substitute`
+    // so the verdict survives into the instance body that is lowered.
+    bool pack_length_mismatch = false;
     // Phase-1 / late-binding back-pointer to the resolved `Declaration`.
     // Populated by two paths:
     //  * `mark_dependent_names` — captures the **phase-1 binding** on

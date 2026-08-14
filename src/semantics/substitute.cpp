@@ -151,6 +151,18 @@ std::vector<NodePtr> expand_pack(
             pack_size = sz;
             first_size = false;
         } else if (sz != pack_size) {
+            // Ill-formed per [temp.variadic]/7. Keep the expansion
+            // shape and MARK it so the lowerer reports the mismatch —
+            // dropping the child silently made the whole expansion
+            // disappear from the instance (#666).
+            auto kept = std::make_unique<Node>();
+            kept->kind = NodeKind::PackExpansion;
+            kept->start_loc = expansion.start_loc;
+            kept->end_loc = expansion.end_loc;
+            kept->pack_length_mismatch = true;
+            kept->children.push_back(deep_copy(pattern));
+            out.clear();
+            out.push_back(std::move(kept));
             return out;
         }
     }
@@ -698,12 +710,15 @@ NodePtr walk(const Node& subtree,
             }
             // [temp.variadic]/8 — lockstep packs must be equally long.
             // On a mismatch fall through unexpanded rather than emit a
-            // truncated chain.
+            // truncated chain, and MARK the node: the program is
+            // ill-formed, so the lowerer reports it instead of quietly
+            // emitting a Placeholder for the surviving fold (#666).
             bool lengths_ok = true;
             for (std::size_t i = 1; i < pack_names.size(); ++i) {
                 if (pack_mapping.find(pack_names[i])->second.size()
                     != pack_mapping.find(pack_names[0])->second.size()) {
                     lengths_ok = false;
+                    out->pack_length_mismatch = true;
                     break;
                 }
             }

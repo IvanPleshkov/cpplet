@@ -1384,6 +1384,19 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             return eb;
         }
         default:
+            // #666 / [temp.variadic]/7 — `substitute` proved that this
+            // fold / pack expansion names bound packs of different
+            // lengths, so no lockstep expansion exists and the program
+            // is ill-formed. Without this the unexpanded node reached
+            // the interpreter as a bare Placeholder ("expression kind
+            // not yet supported") — or, for an instance nobody runs,
+            // was accepted in silence.
+            if (n.pack_length_mismatch) {
+                report_lowering_error(diag_loc(n),
+                    "mismatched argument pack lengths while expanding a "
+                    "pack expansion");
+                return placeholder(n, "mismatched argument pack lengths");
+            }
             return placeholder(n, "unsupported expression kind");
     }
 }
