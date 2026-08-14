@@ -1,0 +1,68 @@
+// #585 — an anonymous union/struct member declares its members in the
+// ENCLOSING class ([class.union.anon]/1). scope_builder injected the
+// names into the class scope but the IR layout skipped them, so every
+// use lowered to `Placeholder "member is not a data field"`.
+// Each union is only ever read through the member last written —
+// cpplet gives every union member its own slot, so overlap is not
+// exercised here.
+
+struct S {
+    int tag;
+    union { int i; double d; };
+    S(int t, int v) : tag(t) { i = v; }
+    int get() const { return i + tag; }
+};
+
+// Anonymous struct nested inside an anonymous union (tagged-variant
+// idiom) — the injection has to be transitive.
+struct N {
+    union { struct { int a; int b; }; };
+    int c;
+};
+
+// A member of anonymous class TYPE that names an object is a different
+// shape: the parser synthesises `__anon_class_N` plus a VarDecl, so it
+// must keep its own subobject rather than being flattened.
+struct O {
+    int head;
+    union { int i; long l; } u;
+};
+
+template <class T>
+struct V {
+    int tag;
+    union { T v; };
+    int f() { v = 7; return v + tag; }
+};
+
+int main() {
+    // 1 — member access, mem-init'd sibling, and a const method.
+    S s(1, 41);
+    if (s.get() != 42) return 1;
+
+    // 2 — nested anonymous struct.
+    N n;
+    n.a = 2;
+    n.b = 3;
+    n.c = 4;
+    if (n.a + n.b + n.c != 9) return 2;
+
+    // 3 — named object of anonymous type still nests.
+    O o;
+    o.head = 5;
+    o.u.i = 6;
+    if (o.head + o.u.i != 11) return 3;
+
+    // 4 — aggregate init reaches the injected slot.
+    S a2(0, 0);
+    a2.tag = 1;
+    a2.i = 2;
+    if (a2.tag + a2.i != 3) return 4;
+
+    // 5 — anonymous union inside a class template.
+    V<int> v;
+    v.tag = 1;
+    if (v.f() != 8) return 5;
+
+    return 0;
+}

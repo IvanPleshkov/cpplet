@@ -274,78 +274,109 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
             if (Scope* cs = st_.scope_for(cls->ast_back)) {
                 current_scope_ = cs;
             }
-            for (const auto& c : body->children) {
-                if (!c) continue;
-                // A non-static data member may still carry a
-                // declaration modifier — `mutable int cache;` — and
-                // the parser then wraps the VarDecl in a
-                // `DeclModifierList`. Without peeling the wrapper the
-                // member never enters the layout, so every use of it
-                // lowers to `Placeholder "member is not a data
-                // field"`. `static` members are storage rather than
-                // layout (collect_static_data_members owns them) and
-                // a hidden friend is not a member at all, so both
-                // stay excluded. #499.
-                const Node* m = c.get();
-                bool modifiers_ok = true;
-                while (m && m->kind == NodeKind::DeclModifierList) {
-                    DeclMods mods = collect_mods(*m);
-                    if (mods.is_static || mods.is_friend) {
-                        modifiers_ok = false;
-                        break;
-                    }
-                    m = wrapped_decl(*m);
-                }
-                if (!modifiers_ok || !m) continue;
-                if (is_data_member_decl(*m)) {
-                    if (m->children.size() < 2) continue;
-                    Field f;
-                    f.name = m->children[1]->text;
-                    f.type = lower_type(*m->children[0]);
-                    f.start_loc = m->start_loc;
-                    // A BitFieldDecl's children are
-                    // `[Type, Name, Width, Init?]` — one slot MORE
-                    // than a plain member, so the default-member
-                    // initializer sits at children[3], not [2]
-                    // (#625: reading the width as the initializer
-                    // made `unsigned b : 5;` start life at 5).
-                    std::size_t init_idx = 2;
-                    if (m->kind == NodeKind::BitFieldDecl) {
-                        init_idx = 3;
-                        // [class.bit]: a store truncates to the
-                        // field's width and a read extracts exactly
-                        // those bits. Model that by narrowing the
-                        // field's storage type to N bits — every
-                        // binding point (assignment, var init,
-                        // parameter, return) already masks/sign-
-                        // extends an integer to its destination
-                        // type's width, and `promoted_int_shape`
-                        // gives the sub-`int` bit-field the [conv.
-                        // prom]/5 promotion to `int` in arithmetic.
-                        // Unnamed bit-fields (`unsigned : 3;`) keep
-                        // a whole slot as padding: children[1] is
-                        // the width, not a name, so nothing can
-                        // refer to them anyway.
-                        if (m->children[1]->kind == NodeKind::NameRef
-                            && m->children.size() >= 3
-                            && m->children[2]) {
-                            f.type = narrow_to_bit_field(
-                                f.type, *m->children[2]);
+            // Walk the member list. Recursive because an ANONYMOUS
+            // union / struct member (`union { int i; long l; };`)
+            // declares no type name and no object — [class.union.anon]
+            // says its members are members of the ENCLOSING class, so
+            // its body's data members must land in this class's
+            // layout. `scope_builder::register_struct_decl` already
+            // injects those names into the enclosing class SCOPE
+            // (same `children.front() == ClassBody` test), so without
+            // the matching layout injection lookup succeeded while
+            // the field did not exist and every use lowered to
+            // `Placeholder "member is not a data field"` (#585).
+            std::function<void(const Node&)> collect_body =
+                [&](const Node& b) {
+                for (const auto& c : b.children) {
+                    if (!c) continue;
+                    // A non-static data member may still carry a
+                    // declaration modifier — `mutable int cache;` — and
+                    // the parser then wraps the VarDecl in a
+                    // `DeclModifierList`. Without peeling the wrapper the
+                    // member never enters the layout, so every use of it
+                    // lowers to `Placeholder "member is not a data
+                    // field"`. `static` members are storage rather than
+                    // layout (collect_static_data_members owns them) and
+                    // a hidden friend is not a member at all, so both
+                    // stay excluded. #499.
+                    const Node* m = c.get();
+                    bool modifiers_ok = true;
+                    while (m && m->kind == NodeKind::DeclModifierList) {
+                        DeclMods mods = collect_mods(*m);
+                        if (mods.is_static || mods.is_friend) {
+                            modifiers_ok = false;
+                            break;
                         }
+                        m = wrapped_decl(*m);
                     }
-                    cls->nv_fields.push_back(std::move(f));
-                    cls->nv_field_origin.push_back(cls.get());
-                    // Capture the optional default-member
-                    // initializer (`= 5;` / `{42};`). Lowered later
-                    // in `lower_member_initializers`.
-                    const Node* init_ast = nullptr;
-                    if (m->children.size() > init_idx
-                        && m->children[init_idx]) {
-                        init_ast = m->children[init_idx].get();
+                    if (!modifiers_ok || !m) continue;
+                    // Anonymous union / struct member: no name child, so
+                    // the ClassBody is the first child. Recurse — an
+                    // anonymous struct nested in an anonymous union (the
+                    // common tagged-variant idiom) injects transitively.
+                    // A member of anonymous CLASS TYPE that does declare
+                    // an object (`union { int i; } u;`) is NOT this
+                    // shape: the parser gives it a synthetic
+                    // `__anon_class_N` name child and a separate VarDecl,
+                    // which the data-member arm below picks up as usual.
+                    if (m->kind == NodeKind::ClassDecl
+                        && !m->children.empty()
+                        && m->children.front()
+                        && m->children.front()->kind == NodeKind::ClassBody) {
+                        collect_body(*m->children.front());
+                        continue;
                     }
-                    cls->nv_field_init_ast.push_back(init_ast);
+                    if (is_data_member_decl(*m)) {
+                        if (m->children.size() < 2) continue;
+                        Field f;
+                        f.name = m->children[1]->text;
+                        f.type = lower_type(*m->children[0]);
+                        f.start_loc = m->start_loc;
+                        // A BitFieldDecl's children are
+                        // `[Type, Name, Width, Init?]` — one slot MORE
+                        // than a plain member, so the default-member
+                        // initializer sits at children[3], not [2]
+                        // (#625: reading the width as the initializer
+                        // made `unsigned b : 5;` start life at 5).
+                        std::size_t init_idx = 2;
+                        if (m->kind == NodeKind::BitFieldDecl) {
+                            init_idx = 3;
+                            // [class.bit]: a store truncates to the
+                            // field's width and a read extracts exactly
+                            // those bits. Model that by narrowing the
+                            // field's storage type to N bits — every
+                            // binding point (assignment, var init,
+                            // parameter, return) already masks/sign-
+                            // extends an integer to its destination
+                            // type's width, and `promoted_int_shape`
+                            // gives the sub-`int` bit-field the [conv.
+                            // prom]/5 promotion to `int` in arithmetic.
+                            // Unnamed bit-fields (`unsigned : 3;`) keep
+                            // a whole slot as padding: children[1] is
+                            // the width, not a name, so nothing can
+                            // refer to them anyway.
+                            if (m->children[1]->kind == NodeKind::NameRef
+                                && m->children.size() >= 3
+                                && m->children[2]) {
+                                f.type = narrow_to_bit_field(
+                                    f.type, *m->children[2]);
+                            }
+                        }
+                        cls->nv_fields.push_back(std::move(f));
+                        cls->nv_field_origin.push_back(cls.get());
+                        // Capture the optional default-member
+                        // initializer (`= 5;` / `{42};`). Lowered later
+                        // in `lower_member_initializers`.
+                        const Node* init_ast = nullptr;
+                        if (m->children.size() > init_idx
+                            && m->children[init_idx]) {
+                            init_ast = m->children[init_idx].get();
+                        }
+                        cls->nv_field_init_ast.push_back(init_ast);
+                    }
                 }
-            }
+            };
+            collect_body(*body);
             current_scope_ = saved_scope;
         }
 
