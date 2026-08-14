@@ -2080,6 +2080,55 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     return placeholder(n,
                         "functional-cast operand didn't lower");
                 }
+                // #698 — [expr.type.conv]/2: `int(y)` is
+                // direct-initialisation of the target from `y`, i.e.
+                // an EXPLICIT conversion context, so a class operand
+                // reaches the builtin destination through its
+                // conversion function and `explicit operator int` IS
+                // a candidate (same rule static_cast gets in
+                // lower_expr's NamedCast branch). Without this the
+                // fall-through below just RESTAMPED the struct's
+                // payload as `int`, which the interpreter flattens to
+                // 0 — silently. Re-lower the operand as an lvalue:
+                // `apply_user_conversion` wants the receiver, not the
+                // to_rvalue'd struct value.
+                TypePtr inner_class_t = inner->type;
+                if (inner_class_t
+                    && inner_class_t->kind == TypeKind::Reference) {
+                    inner_class_t = inner_class_t->pointee;
+                }
+                if (inner_class_t
+                    && inner_class_t->kind == TypeKind::Struct
+                    && inner_class_t->class_def
+                    && is_scalar_kind(target_type)) {
+                    // [over.match.conv]/1 splits the candidate set:
+                    // an operator yielding EXACTLY `target_type`
+                    // qualifies whether or not it is explicit, while
+                    // one reached through a further standard
+                    // conversion (`int(d)` via `operator double`)
+                    // must be non-explicit — which is why g++ rejects
+                    // `double(y)` when `operator int` is explicit.
+                    // Ambiguity (two distinct non-explicit scalar
+                    // targets) yields null and leaves the old
+                    // restamp behaviour alone.
+                    Class* src_cls = inner_class_t->class_def;
+                    TypePtr dst =
+                        find_scalar_conversion_op(src_cls, target_type)
+                            ? target_type
+                            : pick_builtin_operand_conversion(
+                                  src_cls, target_type,
+                                  /*allow_explicit=*/false);
+                    if (dst) {
+                        IrNodePtr recv = lower_expr(*args.children[0]);
+                        IrNodePtr conv = recv
+                            ? apply_user_conversion(std::move(recv),
+                                                    dst, n)
+                            : nullptr;
+                        if (conv && conv->kind == IrKind::Call) {
+                            inner = std::move(conv);
+                        }
+                    }
+                }
                 const bool inner_is_ref =
                     inner->type
                     && inner->type->kind == TypeKind::Reference;

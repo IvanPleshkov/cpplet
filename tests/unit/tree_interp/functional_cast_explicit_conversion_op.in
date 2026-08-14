@@ -1,0 +1,76 @@
+// #698 regression — a functional-style cast `int(y)` never invoked the
+// class's conversion operator. The BuiltinType branch of
+// `lower_call_expr` just RESTAMPED the struct operand's type as `int`,
+// and the interpreter flattens a ValueList payload in a scalar slot to
+// 0 — so `int(y) + 1` silently evaluated to 1 while the spelling
+// `static_cast<int>(y) + 1` (which has its own conversion path in
+// lower_expr's NamedCast branch) gave 5.
+//
+// [expr.type.conv]/2: `T(e)` is direct-initialisation of a T from `e`,
+// i.e. an EXPLICIT conversion context — `explicit operator int` is a
+// candidate there, exactly as it is for static_cast.
+//
+// [over.match.conv]/1 splits the candidate set, though: an operator
+// yielding EXACTLY the destination qualifies whether or not it is
+// explicit, while one reached through a further standard conversion
+// (`int(d)` via `operator double`) must be non-explicit.
+//
+// The contextual-conversion carve-out of #656 (`if (p)`, `!p`, `p && q`
+// over an `explicit operator bool`) must keep working — cases 1..3.
+
+struct P {
+    int* p;
+    explicit operator bool() const { return p != 0; }
+};
+
+struct Y {
+    int v;
+    explicit operator int() const { return v; }
+};
+
+struct D {
+    double d;
+    operator double() const { return d; }
+};
+
+int through_const_ref(const Y& y) { return int(y); }
+
+int main() {
+    int n = 7;
+    P live{&n};
+    P nil{0};
+
+    // 1..3 — contextual conversion to bool still reaches the explicit
+    // operator (the #656 carve-out this fix must not disturb).
+    if (!live) return 1;
+    if (nil) return 2;
+    if (!(live && !nil)) return 3;
+
+    // 4..5 — the functional-cast spelling of the same conversion.
+    if (bool(live) != true) return 4;
+    if (bool(nil) != false) return 5;
+
+    Y y{4};
+    // 6 — the issue's own snippet: yielded 0, so `a` was 1 not 5.
+    if (int(y) + 1 != 5) return 6;
+    // 7 — the spelling that already worked, as a control.
+    if (static_cast<int>(y) + 1 != 5) return 7;
+    // 8 — a `const Y&` operand converts through the referent's class.
+    if (through_const_ref(y) != 4) return 8;
+    // 9 — the cast result is an ordinary int operand. (Spelled with
+    // `-`: `int(y) * 10` still mis-parses as a declarator, an
+    // unrelated parser gap.)
+    if (int(y) - 1 != 3) return 9;
+
+    D d{3.75};
+    // 10 — exact match on a non-explicit operator.
+    if (double(d) != 3.75) return 10;
+    // 11 — reached through a standard conversion: `operator double`
+    // is not explicit, so `int(d)` truncates 3.75 to 3.
+    if (int(d) != 3) return 11;
+
+    // 12 — value-init through the same branch is unaffected.
+    if (int() != 0) return 12;
+
+    return 0;
+}
