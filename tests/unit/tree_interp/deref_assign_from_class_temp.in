@@ -1,0 +1,65 @@
+// #434 — `*p = T(args...)` is an ASSIGNMENT, not an in-place construction.
+// Lowering used to rewrite the shape into `T::T(p, args...)` (a leftover
+// from an old `allocator_traits::construct` body), which skipped the RHS
+// temporary's destructor and any assignment operator that does more than a
+// field-wise copy.  Exit code = the first failing check.
+int dtors = 0;
+int assigns = 0;
+struct M {
+  int v;
+  M() : v(0) {}
+  M& operator=(const M& o) { assigns++; v = o.v + 100; return *this; }
+};
+struct T {
+  M m;
+  int x;
+  T(int a) { m.v = a; x = a; }
+  ~T() { dtors++; }
+};
+struct P {
+  int v;
+  P(int a) : v(a) {}
+  P& operator=(const P& o) { assigns++; v = o.v + 1; return *this; }
+};
+struct Q {
+  int v;
+  Q() : v(0) {}
+  Q(int a) : v(a) {}
+  ~Q() { dtors++; }
+};
+int main() {
+  // 1-4: the temporary is materialised, assigned, then destroyed; the
+  // member's user-declared operator= runs.
+  T t(1);
+  T* pt = &t;
+  *pt = T(3);
+  if (dtors != 1) return 1;
+  if (assigns != 1) return 2;
+  if (t.m.v != 103) return 3;
+  if (t.x != 3) return 4;
+  // 5-7: a user-declared operator= on the assigned class itself.
+  P p(1);
+  P* pp = &p;
+  *pp = P(8);
+  if (p.v != 9) return 5;
+  if (assigns != 2) return 6;
+  *pp = P(*pp);          // same-class single argument: copy then assign
+  if (p.v != 10) return 7;
+  // 8-10: implicit copy assignment still lands the temporary's value, and
+  // the temporary still destructs.
+  dtors = 0;
+  Q q(4);
+  Q* pq = &q;
+  *pq = Q(11);
+  if (q.v != 11) return 8;
+  if (dtors != 1) return 9;
+  *pq = Q();
+  if (q.v != 0) return 10;
+  if (dtors != 2) return 11;
+  // 12: assignment through a pointer into an array element.
+  Q arr[2];
+  Q* pa = arr;
+  *(pa + 1) = Q(6);
+  if (arr[1].v != 6 || arr[0].v != 0) return 12;
+  return 0;
+}

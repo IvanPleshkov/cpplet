@@ -554,127 +554,19 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         }
     }
     if (n.punct_id == PunctuatorId::Assign) {
-        // Special case: `*p = T(args...)` where T is a class
-        // type with a user-declared ctor matching the arg
-        // count. Substitute lowering of the assignment with a
-        // direct ctor call `T::T(p, args...)` so the user-
-        // declared ctor body fires (with its side-effects and
-        // mem-init list). Used by
-        // `allocator_traits::construct<T,Args...>` whose body
-        // is exactly `*p = T(args...)` — without this special
-        // case the RHS routes through `lower_class_construct`,
-        // which builds an aggregate-init Construct value and
-        // skips user-defined initialisation logic.
-        const Node& lhs = *n.children[0];
-        const Node& rhs = *n.children[1];
-        if (lhs.kind == NodeKind::UnaryOp
-            && lhs.punct_id == PunctuatorId::Star
-            && lhs.children.size() == 1
-            && rhs.kind == NodeKind::CallExpr
-            && rhs.children.size() == 2
-            && rhs.children[0]
-            && rhs.children[1]
-            && rhs.children[1]->kind == NodeKind::ArgList) {
-            TypePtr cls_type = lower_type(*rhs.children[0]);
-            if (cls_type
-                && cls_type->kind == TypeKind::Struct
-                && cls_type->class_def) {
-                const Node& args = *rhs.children[1];
-                // Lower args up-front so we can both type-rank
-                // ctor candidates (`build_class_ctor_call_block`-
-                // style) and detect the copy-from-same-class
-                // shape that has no user-declared ctor.
-                std::vector<IrNodePtr> arg_irs;
-                std::vector<TypePtr>   arg_types;
-                bool args_ok = true;
-                for (const auto& a : args.children) {
-                    if (!a) continue;
-                    IrNodePtr ir = lower_expr(*a);
-                    if (!ir) { args_ok = false; break; }
-                    arg_types.push_back(ir->type);
-                    arg_irs.push_back(std::move(ir));
-                }
-                if (args_ok) {
-                    Function* ctor =
-                        pick_constructor(cls_type->class_def, arg_types);
-                    if (ctor) {
-                        IrNodePtr ptr =
-                            to_rvalue(lower_expr(*lhs.children[0]));
-                        if (ptr) {
-                            auto call = make_node(IrKind::Call, n);
-                            call->callee = ctor;
-                            call->type = ctor->return_type;
-                            call->children.push_back(std::move(ptr));
-                            for (std::size_t i = 0;
-                                  i < arg_irs.size(); ++i) {
-                                TypePtr ref_type = nullptr;
-                                const std::size_t pidx = i + 1;
-                                if (pidx < ctor->params.size()) {
-                                    const Variable* pv =
-                                        ctor->params[pidx].get();
-                                    if (pv && pv->type
-                                        && pv->type->kind
-                                            == TypeKind::Reference) {
-                                        ref_type = pv->type;
-                                    }
-                                }
-                                if (ref_type) {
-                                    call->children.push_back(
-                                        bind_ref(std::move(arg_irs[i]),
-                                                  ref_type, n));
-                                } else {
-                                    call->children.push_back(
-                                        to_rvalue(std::move(arg_irs[i])));
-                                }
-                            }
-                            return call;
-                        }
-                    }
-                    // Implicit-copy fallback: `*p = T(arg)` with
-                    // a single arg of the SAME class type and no
-                    // user-declared ctor that matches — emit a
-                    // plain assign `*p = arg`. Mirrors the
-                    // implicit copy-assignment that the language
-                    // would synthesise; required for
-                    // `allocator_traits::construct<P, P>` whose
-                    // body is `*p = T(args...)` where the lone
-                    // `args_0` is itself a `P` (the migration-
-                    // copy path in `vector::_grow_storage` for
-                    // class-typed elements).
-                    // Peel one level of Reference on the arg's
-                    // type — for `args_0: const P&` the param's
-                    // VarRef carries `Reference(Struct P)`, and
-                    // we want the underlying `Struct P` for the
-                    // same-class match.
-                    TypePtr arg_underlying =
-                        (!arg_types.empty() && arg_types[0]
-                          && arg_types[0]->kind == TypeKind::Reference)
-                        ? arg_types[0]->pointee
-                        : (arg_types.empty() ? nullptr : arg_types[0]);
-                    if (arg_irs.size() == 1
-                        && arg_underlying
-                        && arg_underlying->kind == TypeKind::Struct
-                        && arg_underlying->class_def
-                            == cls_type->class_def) {
-                        IrNodePtr ptr_lv =
-                            lower_expr(*lhs.children[0]);
-                        if (ptr_lv) {
-                            auto deref = make_node(IrKind::UnaryOp, n);
-                            deref->un_op = UnOp::Deref;
-                            deref->type = cls_type;
-                            deref->children.push_back(
-                                to_rvalue(std::move(ptr_lv)));
-                            auto assign = make_node(IrKind::Assign, n);
-                            assign->type = cls_type;
-                            assign->children.push_back(std::move(deref));
-                            assign->children.push_back(
-                                to_rvalue(std::move(arg_irs[0])));
-                            return assign;
-                        }
-                    }
-                }
-            }
-        }
+        // NOTE (#434): `*p = T(args...)` used to be rewritten here
+        // into an in-place constructor call `T::T(p, args...)` (added
+        // for `allocator_traits::construct`, whose body was once
+        // exactly that shape). The rewrite is unsound as a general
+        // rule: the assignment's RHS temporary is never materialised,
+        // so its destructor never runs, and for a class whose
+        // copy-assignment does more than a field-wise copy (e.g. a
+        // member with a user-declared `operator=`) the assignment is
+        // skipped altogether. std/ no longer needs it —
+        // `allocator_traits::construct` and `construct_at` both spell
+        // placement-new, and `vector`/`deque` deliberately use direct
+        // assignment — so the shape now lowers like every other
+        // assignment: construct the temporary, assign it, destroy it.
         auto out = make_node(IrKind::Assign, n);
         out->children.push_back(lower_expr(*n.children[0]));
         IrNodePtr rhs_rv = to_rvalue(lower_expr(*n.children[1]));
