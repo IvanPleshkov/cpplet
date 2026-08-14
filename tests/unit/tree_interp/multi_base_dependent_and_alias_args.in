@@ -1,0 +1,69 @@
+// #583 regression — a base list mixing a concrete and a dependent
+// template-id, and an alias template-argument in a multi-base list.
+//
+// Two parser bugs, both silent (no diagnostic; the class head just
+// stayed unfolded and every use of the class read as an undeclared
+// identifier, or lowered to a Placeholder):
+//
+//  1. `base-spec` moved each accepted base slot out of the parent
+//     WHILE scanning, then bailed on a later entry that wasn't ripe
+//     yet (a bare `Name` followed by `<` defers so the template-id
+//     can fold first). The rule reported "no fold", but the moves it
+//     had already made stayed — `A<int>` was simply gone from the
+//     tree. The scan is now non-mutating; the slots move only after
+//     the whole list is accepted.
+//
+//  2. `template-id-typed`'s leading-context signals covered only the
+//     FIRST base (`:` / `public` / `virtual` immediately before the
+//     name). A later base sees a plain `,`, and its right neighbour
+//     is the already-folded ClassBody, so nothing marked the `<` as
+//     unambiguous: binary-op folded `A < T` as a comparison. A comma
+//     that continues a base list — verified by walking back to the
+//     `:` and its `class/struct/union Name` head — is now a signal.
+//
+// Base ORDER mattered: `A<T>, A<int>` parsed, `A<int>, A<T>` did not.
+
+template <class T> struct A { int a; int ga() { return a; } };
+template <class T> struct B { int b; };
+struct P { int p; };
+
+using I = int;
+
+// (1) concrete base first, dependent one last — the failing order.
+template <class T> struct D1 : A<int>, B<T> { int w; };
+// (2) the order that already worked, kept as a control.
+template <class T> struct D2 : B<T>, A<int> { int w; };
+// (3) alias template-argument in a non-first base.
+struct D3 : A<char>, B<I>, P { int w; };
+// (4) access / virtual qualifiers on a later dependent base.
+template <class T> struct D4 : public P, public A<T> { int w; };
+// (5) nested template-id as the last base's argument.
+template <class T> struct D5 : A<int>, B<A<T>> { int w; };
+
+int cmp(bool x, bool y) { return (x ? 1 : 0) + (y ? 2 : 0); }
+
+int main() {
+    D1<char> d1; d1.a = 3; d1.b = 4; d1.w = 5;
+    if (d1.a + d1.b + d1.w != 12) return 1;
+    if (d1.ga() != 3) return 2;
+
+    D2<char> d2; d2.a = 1; d2.b = 2; d2.w = 3;
+    if (d2.a + d2.b + d2.w != 6) return 3;
+
+    D3 d3; d3.a = 1; d3.b = 2; d3.p = 3; d3.w = 4;
+    if (d3.a + d3.b + d3.p + d3.w != 10) return 4;
+
+    D4<int> d4; d4.a = 6; d4.p = 1; d4.w = 2;
+    if (d4.a + d4.p + d4.w != 9) return 5;
+
+    D5<int> d5; d5.a = 7; d5.b = 8; d5.w = 9;
+    if (d5.a + d5.b + d5.w != 24) return 6;
+
+    // Control (#228): the new comma signal must not claim an
+    // ordinary comparison comma — `cmp(a < b, c > d)` is two
+    // relational arguments, not `cmp<...>`.
+    int a = 1, b = 2, c = 4, d = 3, e = 9;
+    if (cmp(a < b, c > d) != 3) return 7;
+    if (cmp(a < b, c > e) != 1) return 8;
+    return 0;
+}

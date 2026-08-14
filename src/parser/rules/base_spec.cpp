@@ -46,7 +46,24 @@ public:
         // Stop at the first child that doesn't fit (typically the `{`
         // opening the ClassBody, which by this point has already folded
         // into a ClassBody node).
-        std::vector<NodePtr> bases;
+        //
+        // This walk is a pure SCAN: it records slot indices and must not
+        // move anything out of `p`. A later entry can still make the whole
+        // rule bail (an unfolded `Tmpl<args>` base defers to the next
+        // pass), and a slot moved out before that decision would be gone
+        // for good — the driver keeps the mutation even though the rule
+        // reported "no fold" (#583: `struct DT : A<int>, A<T>` lost
+        // `A<int>` and never folded into a ClassDecl). All moves happen in
+        // the build loop below, once the walk has committed.
+        struct Entry {
+            std::size_t idx;           // raw slot of the base name
+            KeywordId access;
+            bool is_virtual;
+            bool pre_expanded;
+            bool trailing_ellipsis;
+            std::size_t ell_idx;       // raw slot of the `...`, if any
+        };
+        std::vector<Entry> entries;
         bool saw_pack = false;
         std::size_t cur = i + 1;
         while (true) {
@@ -86,7 +103,6 @@ public:
                           // `: integral_constant<size_t, 2>` — the
                           // base class is itself a TemplateId.
                           && base_name->kind != NodeKind::TemplateId)) {
-                if (bases.empty()) return {};
                 // Trailing comma or malformed shape — bail.
                 return {};
             }
@@ -117,26 +133,14 @@ public:
             const bool trailing_ellipsis =
                 !pre_expanded && is_punct(ell, PunctuatorId::Ellipsis);
 
-            auto entry = fresh(NodeKind::BaseSpec, *colon, *base_name);
-            entry->keyword_id = access;
-            entry->int_value = is_virtual ? 1 : 0;
-            NodePtr slot = std::move(p.children[cur]);
-            entry->children.push_back(pre_expanded
-                                          ? std::move(slot->children[0])
-                                          : std::move(slot));
+            entries.push_back({cur, access, is_virtual, pre_expanded,
+                               trailing_ellipsis, ell_idx});
+            if (pre_expanded || trailing_ellipsis) saw_pack = true;
             cur = ell_idx == static_cast<std::size_t>(-1) ? cur + 1 : ell_idx;
-            if (pre_expanded || trailing_ellipsis) {
-                auto pe = fresh(NodeKind::PackExpansion, *colon,
-                                 trailing_ellipsis ? *ell : *base);
-                pe->children.push_back(std::move(entry));
-                entry = std::move(pe);
-                saw_pack = true;
-            }
             if (trailing_ellipsis) {
                 const std::size_t after = index_alive_offset(p, cur, 1);
                 cur = after == static_cast<std::size_t>(-1) ? cur + 1 : after;
             }
-            bases.push_back(std::move(entry));
             // Optional comma → continue; otherwise stop.
             if (is_punct(peek(p, cur), PunctuatorId::Comma)) {
                 const std::size_t after = index_alive_offset(p, cur, 1);
@@ -144,6 +148,30 @@ public:
                 continue;
             }
             break;
+        }
+
+        // Committed: now the slots may be moved out.
+        std::vector<NodePtr> bases;
+        for (const Entry& e : entries) {
+            const Node* base = p.children[e.idx].get();
+            const Node* base_name =
+                e.pre_expanded ? base->children[0].get() : base;
+            const Node* ell = e.trailing_ellipsis
+                                  ? p.children[e.ell_idx].get() : nullptr;
+            auto entry = fresh(NodeKind::BaseSpec, *colon, *base_name);
+            entry->keyword_id = e.access;
+            entry->int_value = e.is_virtual ? 1 : 0;
+            NodePtr slot = std::move(p.children[e.idx]);
+            entry->children.push_back(e.pre_expanded
+                                          ? std::move(slot->children[0])
+                                          : std::move(slot));
+            if (e.pre_expanded || e.trailing_ellipsis) {
+                auto pe = fresh(NodeKind::PackExpansion, *colon,
+                                 e.trailing_ellipsis ? *ell : *base);
+                pe->children.push_back(std::move(entry));
+                entry = std::move(pe);
+            }
+            bases.push_back(std::move(entry));
         }
 
         std::size_t consumed = cur - i;

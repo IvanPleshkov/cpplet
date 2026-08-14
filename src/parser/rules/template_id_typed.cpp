@@ -40,6 +40,92 @@ bool expr_only_leading_context(const Node& p, std::size_t i) {
 // the cap only keeps the walk off the front of a large ClassBody.
 constexpr int kMaxConstraintLookback = 64;
 
+// Same idea for the base-specifier-list walk below: a base list that
+// long does not occur in practice.
+constexpr int kMaxBaseListLookback = 64;
+
+// #583 — a template-id in a NON-FIRST base-specifier.
+//
+// The `:` and access-keyword leading signals further down only cover
+// the FIRST base of a list. Every later base sees a plain `,` as its
+// left neighbour, and by the time this rule runs its right neighbour
+// is the already-folded ClassBody — so `struct X : A<int>, A<T> { }`
+// had no signal at all for `A<T>`: binary-op folded `A < T` as a
+// comparison, base-spec kept deferring on the leftover `>`, and the
+// whole class head never became a ClassDecl (silently — the tokens
+// just stayed unfolded and every use of `X` read as undeclared).
+//
+// The comma is only an unambiguous lead when it really continues a
+// base list, so walk left across the earlier base entries to the
+// introducing `:` and confirm the `class/struct/union Name [final]?`
+// head sits in front of it. That head anchor is what keeps ordinary
+// comma expressions (`f(a < b, c < d > e)`) and the `?:` / bit-field /
+// mem-init colons out.
+bool base_list_leading_context(const Node& p, std::size_t i) {
+    if (i == 0) return false;
+    if (!is_punct(peek(p, i, -1), PunctuatorId::Comma)) return false;
+    for (int back = 2; back <= kMaxBaseListLookback; ++back) {
+        const Node* n = peek(p, i, -back);
+        if (!n) return false;
+        if (is_punct(n, PunctuatorId::Colon)) {
+            int extra = 1;
+            const Node* head = peek(p, i, -(back + extra));
+            if (head && head->kind == NodeKind::NameRef
+                && head->text == "final") {
+                ++extra;
+                head = peek(p, i, -(back + extra));
+            }
+            if (!head || (head->kind != NodeKind::NameRef
+                           && head->kind != NodeKind::TemplateId)) {
+                return false;
+            }
+            const Node* kw = peek(p, i, -(back + extra + 1));
+            return is_kw(kw, KeywordId::Class)
+                || is_kw(kw, KeywordId::Struct)
+                || is_kw(kw, KeywordId::Union);
+        }
+        switch (n->kind) {
+            case NodeKind::TokenPunct:
+                // Only the punctuation a base list can be built from.
+                switch (n->punct_id) {
+                    case PunctuatorId::Comma:
+                    case PunctuatorId::Less:
+                    case PunctuatorId::Greater:
+                    case PunctuatorId::RightShift:
+                    case PunctuatorId::Ellipsis:
+                    case PunctuatorId::ScopeResolution:
+                        break;
+                    default:
+                        return false;
+                }
+                break;
+            case NodeKind::TokenKw:
+                if (n->keyword_id != KeywordId::Public
+                    && n->keyword_id != KeywordId::Private
+                    && n->keyword_id != KeywordId::Protected
+                    && n->keyword_id != KeywordId::Virtual) {
+                    return false;
+                }
+                break;
+            // Base-name shapes, folded or not. BinaryOp covers an
+            // EARLIER base this same bug already mis-folded, so the
+            // recovery reaches the remaining ones on a later pass.
+            case NodeKind::NameRef:
+            case NodeKind::QualifiedName:
+            case NodeKind::TemplateId:
+            case NodeKind::BuiltinType:
+            case NodeKind::PackExpansion:
+            case NodeKind::BinaryOp:
+            case NodeKind::BaseSpec:
+            case NodeKind::BaseSpecList:
+                break;
+            default:
+                return false;
+        }
+    }
+    return false;
+}
+
 // #490 — a concept-id in the RIGHT operand of a constraint
 // expression's `&&` / `||`.
 //
@@ -406,6 +492,11 @@ public:
             // the `<` getting eaten by the generic less-than binary-
             // op rule.
             if (is_punct(before, PunctuatorId::Colon)) {
+                unambig_leading = true;
+            }
+            // `struct X : A<int>, B<T> { … }` — a later base in the
+            // same list. See `base_list_leading_context` (#583).
+            if (base_list_leading_context(p, i)) {
                 unambig_leading = true;
             }
             // Access / virtual keyword immediately before a base-
