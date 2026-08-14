@@ -28,6 +28,18 @@ namespace semantics {
 //     original spelling.
 NodePtr try_fold_constant(const Node& expr);
 
+// C++20 conditional `explicit(cond)`: `arg` is the parenthesised
+// condition node the parser parks right after the `explicit` keyword
+// inside a DeclModifierList. Returns true only when the condition
+// provably folds to FALSE — i.e. the declaration is NOT explicit.
+// Anything that doesn't fold (dependent expression, call) answers
+// false, keeping the declaration conservatively explicit. Both the
+// semantic `Declaration::is_explicit` (scope_builder.cpp) and the IR
+// `Function::is_explicit` (lower_collect.cpp `collect_mods`) must
+// read the condition through this one helper — a disagreement makes
+// the AST and the IR pick different overload sets (#665).
+bool explicit_condition_is_false(const Node& arg);
+
 // Byte size of a type-shape AST node, or -1 when the layout isn't
 // computable from the AST alone (class types, unpeeled aliases,
 // arrays of those, …). Mirrors the IR's `sizeof_of_type`

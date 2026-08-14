@@ -1,0 +1,33 @@
+// #665 regression, the other direction — `explicit(true)` and a
+// condition the AST folder cannot answer must both stay EXPLICIT.
+//
+// The fix that taught `collect_mods` to read the `explicit(cond)`
+// argument must not turn every conditional form into a non-explicit
+// one: `explicit(true)` is exactly `explicit`, and a condition that
+// the folder can't evaluate (here a `constexpr` CALL — see the
+// "function calls aren't folded yet" note in fold_constants.h) is
+// left conservatively explicit rather than silently opened up.
+//
+// [over.match.conv]/1: an explicit conversion function is not a
+// candidate for the built-in operator's implicit conversion, so both
+// lines below are ill-formed and the program never runs.
+
+constexpr bool always() { return true; }
+
+struct On {
+    int v;
+    explicit(true) operator int() const { return v; }
+};
+
+struct Unfoldable {
+    int v;
+    explicit(always()) operator int() const { return v; }
+};
+
+int main() {
+    On o{7};
+    Unfoldable u{5};
+    int a = o + 1;
+    int b = u + 1;
+    return a + b + 99;
+}

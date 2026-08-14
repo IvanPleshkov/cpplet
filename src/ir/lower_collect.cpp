@@ -1,5 +1,6 @@
 #include "ir/lower_internal.h"
 #include "ir/callable_select.h"
+#include "semantics/fold_constants.h"
 
 // Phase A/B collection + post-collection setup.
 //
@@ -692,7 +693,8 @@ void Lowerer::collect_functions(const Node& n) {
 
 Lowerer::DeclMods Lowerer::collect_mods(const Node& dml) {
     DeclMods m;
-    for (const auto& c : dml.children) {
+    for (std::size_t k = 0; k < dml.children.size(); ++k) {
+        const Node* c = dml.children[k].get();
         if (!c) continue;
         if (c->kind != NodeKind::TokenKw) continue;
         switch (c->keyword_id) {
@@ -701,8 +703,21 @@ Lowerer::DeclMods Lowerer::collect_mods(const Node& dml) {
             case KeywordId::Inline:    m.is_inline    = true; break;
             case KeywordId::Virtual:   m.is_virtual   = true; break;
             case KeywordId::Friend:    m.is_friend    = true; break;
-            case KeywordId::Explicit:  m.is_explicit  = true; break;
             case KeywordId::Static:    m.is_static    = true; break;
+            case KeywordId::Explicit:
+                // #665 — C++20 conditional `explicit(cond)`. The
+                // condition sits in the next child; `explicit(false)`
+                // declares a NON-explicit function, so the IR flag
+                // has to read it exactly like scope_builder does for
+                // `Declaration::is_explicit`. A condition that
+                // doesn't fold stays explicit.
+                m.is_explicit = true;
+                if (k + 1 < dml.children.size() && dml.children[k + 1]
+                    && semantics::explicit_condition_is_false(
+                           *dml.children[k + 1])) {
+                    m.is_explicit = false;
+                }
+                break;
             default: break;
         }
     }

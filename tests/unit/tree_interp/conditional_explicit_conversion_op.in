@@ -1,0 +1,56 @@
+// #665 regression — the C++20 conditional `explicit(cond)` form.
+//
+// `collect_mods` (lower_collect.cpp) mapped `KeywordId::Explicit` to
+// `is_explicit = true` without ever looking at the condition the
+// parser parks right after the keyword, so `explicit(false)` read as
+// unconditionally explicit in the IR. The first consumer of that flag
+// — the #656 built-in-operand conversion picker — then rejected every
+// implicit conversion through such an operator with
+// "no implicit conversion ... is explicit", and the program never ran.
+//
+// scope_builder already folded the condition for the semantic
+// `Declaration::is_explicit`; both sides now read it through the one
+// helper `semantics::explicit_condition_is_false` (fold_constants.h).
+//
+// The `explicit(true)` direction — the conversion must STAY explicit —
+// is checked in `conditional_explicit_true_stays_explicit.in`.
+
+struct Off {
+    int v;
+    explicit(false) operator int() const { return v; }
+};
+
+// A condition that is not a literal: it has to survive the AST
+// constant folder to answer "not explicit".
+struct Folded {
+    int v;
+    explicit(1 > 2) operator int() const { return v; }
+};
+
+// A condition over a template parameter: substitution runs before
+// lowering, so the instance sees `explicit(false)`.
+template <int N>
+struct Dep {
+    int v;
+    explicit(N > 1) operator int() const { return v; }
+};
+
+int main() {
+    // 1 — the headline shape: a built-in `+` reaches `operator int`.
+    Off o{7};
+    if (o + 1 != 8) return 1;
+    // 2 — copy-initialisation, the other implicit-conversion context.
+    int a = o;
+    if (a != 7) return 2;
+    // 3 — a folded non-literal condition.
+    Folded f{5};
+    if (f + 2 != 7) return 3;
+    // 4 — the condition is false for this instantiation.
+    Dep<0> d{4};
+    if (d + 3 != 7) return 4;
+    // 5 — and true for this one, so only direct-init reaches it.
+    Dep<9> e{6};
+    int b = static_cast<int>(e);
+    if (b != 6) return 5;
+    return 0;
+}

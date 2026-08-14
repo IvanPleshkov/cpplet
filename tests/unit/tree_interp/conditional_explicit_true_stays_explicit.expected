@@ -1,0 +1,2 @@
+<unknown>:30:13: error: no implicit conversion from 'On' to a built-in operand type: 'operator int' is explicit
+<unknown>:31:13: error: no implicit conversion from 'Unfoldable' to a built-in operand type: 'operator int' is explicit

@@ -216,6 +216,35 @@ NodePtr try_fold_constant(const Node& expr) {
     return nullptr;
 }
 
+bool explicit_condition_is_false(const Node& arg) {
+    // The parser parks the C++20 `explicit(cond)` condition right
+    // after the keyword, either lifted to a ParenExpr or still raw as
+    // a single-child ParenGroup (decl_modifier.cpp).
+    const Node* inner = nullptr;
+    if (arg.kind == NodeKind::ParenExpr && !arg.children.empty()) {
+        inner = arg.children[0].get();
+    } else if (arg.kind == NodeKind::ParenGroup && arg.children.size() == 1) {
+        inner = arg.children[0].get();
+    }
+    if (!inner) return false;
+    if (inner->kind == NodeKind::BoolLit) {
+        return inner->keyword_id == KeywordId::False;
+    }
+    // Non-literal: try the AST folder (literal arithmetic /
+    // comparisons). A condition that doesn't fold — e.g. one over a
+    // template parameter that is still dependent, or a function call
+    // needing the backend — stays conservatively explicit.
+    if (auto folded = try_fold_constant(*inner)) {
+        if (folded->kind == NodeKind::BoolLit) {
+            return folded->keyword_id == KeywordId::False;
+        }
+        if (folded->kind == NodeKind::IntegerLit) {
+            return folded->int_value == 0;
+        }
+    }
+    return false;
+}
+
 void fold_noexcept_operator(Node& n) {
     // Replace each NoexceptExpr child in place with BoolLit true.
     // The conservative answer matches the absence of throw-tracking

@@ -1792,44 +1792,14 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                     && c.keyword_id == KeywordId::Explicit) {
                     has_explicit = true;
                     // Look one ahead for the optional condition arg
-                    // (`explicit(true)` / `explicit(false)`). The
-                    // parser wraps it as ParenExpr or single-child
-                    // ParenGroup.
-                    if (k + 2 < node.children.size()) {
-                        const Node* arg = node.children[k + 1].get();
-                        const Node* inner_expr = nullptr;
-                        if (arg->kind == NodeKind::ParenExpr
-                            && !arg->children.empty()) {
-                            inner_expr = arg->children[0].get();
-                        } else if (arg->kind == NodeKind::ParenGroup
-                                    && arg->children.size() == 1) {
-                            inner_expr = arg->children[0].get();
-                        }
-                        if (inner_expr && inner_expr->kind == NodeKind::BoolLit) {
-                            // `explicit(false)` → non-explicit;
-                            // `explicit(true)` keeps default-explicit.
-                            if (inner_expr->keyword_id == KeywordId::False) {
-                                explicit_disabled = true;
-                            }
-                        } else if (inner_expr) {
-                            // Non-literal: try the AST folder (handles
-                            // literal arithmetic / comparisons). Falls
-                            // through to "conservatively explicit" if
-                            // the cond doesn't fold (e.g. depends on a
-                            // function call — those need the
-                            // backend-aware path which runs much later
-                            // in the pipeline).
-                            if (auto folded =
-                                    semantics::try_fold_constant(*inner_expr)) {
-                                if (folded->kind == NodeKind::BoolLit
-                                    && folded->keyword_id == KeywordId::False) {
-                                    explicit_disabled = true;
-                                } else if (folded->kind == NodeKind::IntegerLit
-                                           && folded->int_value == 0) {
-                                    explicit_disabled = true;
-                                }
-                            }
-                        }
+                    // (`explicit(true)` / `explicit(false)`). The IR
+                    // reads it through the same helper (#665) — see
+                    // fold_constants.h.
+                    if (k + 2 < node.children.size()
+                        && node.children[k + 1]
+                        && semantics::explicit_condition_is_false(
+                               *node.children[k + 1])) {
+                        explicit_disabled = true;
                     }
                     break;
                 }
