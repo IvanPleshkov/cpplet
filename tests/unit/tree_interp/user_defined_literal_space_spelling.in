@@ -1,0 +1,30 @@
+// #672 — a user-defined literal operator declared with the SPACE
+// spelling `operator"" _kg` ([over.literal]'s original C++11 form)
+// never bound: the suffix is a separate identifier token, so the
+// operator-name rule's joined-StringLit branch declined and the whole
+// definition mangled — while uses of 42_kg still silently evaluated
+// to 0. The three-node silhouette now folds to the same OperatorName.
+// Exit codes: 1 space+constexpr, 2 space plain, 3 joined control,
+// 4 namespace-scoped, 5 long-double param, 6 space form in an
+// expression, 7 mixed spellings coexist. 0 = OK.
+constexpr long long operator"" _kg(unsigned long long x) { return x * 1000; }
+long long operator"" _twice(unsigned long long x) { return x * 2; }
+long long operator""_joined(unsigned long long x) { return x + 7; }
+long double operator"" _half(long double d) { return d / 2.0L; }
+namespace units {
+long long operator"" _m(unsigned long long x) { return x * 100; }
+}
+int main() {
+    if (42_kg != 42000LL) return 1;
+    if (21_twice != 42LL) return 2;
+    if (35_joined != 42LL) return 3;
+    {
+        using namespace units;
+        if (7_m != 700LL) return 4;
+    }
+    if (5.0_half != 2.5L) return 5;
+    long long v = 1_kg + 2_twice;
+    if (v != 1004LL) return 6;
+    if (1_kg + 1_joined != 1008LL) return 7;
+    return 0;
+}

@@ -279,13 +279,10 @@
           (ParamDecl
             (PointerType
               (BuiltinType void)))))))
-  (NameRef V)
-  (TokenKw operator)
-  (StringLit "")
-  (NameRef _v)
-  (ParenGroup
+  (FuncDecl
+    (NameRef V)
+    (OperatorName operator""_v)
     (ParamList
       (ParamDecl
         (BuiltinType unsigned long long int)
-        (NameRef n))))
-  (TokenPunct ;))
+        (NameRef n)))))

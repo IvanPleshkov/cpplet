@@ -181,6 +181,26 @@ public:
             // OperatorName by stashing the suffix in `ud_suffix` (so
             // it's distinguishable from a user-typed conversion).
             rep->ud_suffix = arg->ud_suffix;
+        } else if ((arg->kind == NodeKind::TokenStringLit
+                     || arg->kind == NodeKind::StringLit)
+                    && arg->text.empty()
+                    && arg->ud_suffix.empty()) {
+            // #672 — the SPACE spelling `operator"" _kg(...)`
+            // ([over.literal]'s original C++11 form): the suffix is a
+            // separate identifier token, so the lexer cannot collapse
+            // it into the string literal. Accept the three-node
+            // silhouette and produce byte-identically the same
+            // OperatorName the joined form produces.
+            const Node* suffix = peek(p, i, 2);
+            if (!suffix
+                || (suffix->kind != NodeKind::TokenId
+                     && suffix->kind != NodeKind::NameRef)
+                || suffix->text.empty()) {
+                return {};
+            }
+            rep->ud_suffix = suffix->text;
+            rep->end_loc = suffix->end_loc;
+            consumed = 3;
         } else {
             return {};
         }
