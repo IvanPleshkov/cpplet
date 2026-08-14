@@ -1,0 +1,26 @@
+// #582 — calling through a NAMESPACE-QUALIFIED function-pointer
+// variable. `N::nfp()` names a variable, not a function, so the
+// callee picker finds no target; the indirect-call path used to be
+// gated on a bare NameRef callee and the call lowered to a
+// Placeholder ("call target unresolved").
+int add1(int x) { return x + 1; }
+int mul2(int x) { return x * 2; }
+int zero_arity() { return 7; }
+
+namespace N {
+int (*nfp)(int) = add1;
+int (*noarg)() = zero_arity;
+namespace M {
+int (*deep)(int) = mul2;
+}
+}  // namespace N
+
+int main() {
+    int a = N::nfp(4);            // 5
+    int b = N::M::deep(4);        // 8
+    int c = N::noarg();           // 7
+    int d = (*N::nfp)(9);         // 10 — explicit deref of the same
+    N::nfp = mul2;                // reassign: the call is indirect
+    int e = N::nfp(3);            // 6
+    return a + b + c + d + e;     // 36
+}

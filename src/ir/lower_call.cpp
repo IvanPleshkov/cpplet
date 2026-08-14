@@ -1142,10 +1142,16 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // type — `int (*fp)(int) = &f; fp(42);`. Lower the
             // callee NameRef to a VarRef (pointer rvalue) and
             // emit a `Call` with `callee == nullptr` and the
-            // callee expr as the first child. Skip TemplateId /
-            // QualifiedName forms — those don't appear in this
-            // shape and the picker has its own error reporting.
-            if (callee.kind == NodeKind::NameRef) {
+            // callee expr as the first child. The QualifiedName
+            // spelling shares the path — `namespace N { int (*fp)();
+            // } N::fp();` names a namespace-scope fn-ptr VARIABLE,
+            // not a function, so the picker finds no target and the
+            // GlobalRef the qualified name lowers to is the callee
+            // expression (#582). TemplateId is skipped: it can't
+            // name a variable in this shape and the picker owns its
+            // error reporting.
+            if (callee.kind == NodeKind::NameRef
+                || callee.kind == NodeKind::QualifiedName) {
                 IrNodePtr fp_expr = lower_expr(callee);
                 TypePtr cal_t = fp_expr ? fp_expr->type : nullptr;
                 // Peel a reference: `auto&& pred` deduced against a
