@@ -2754,13 +2754,24 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         if (!cf.class_body) return make_bool_lit(true, call);
         // Aggregate: no user-declared ctor + no virtual functions.
-        // (`final` / base-class rules deferred.) Note this deliberately
-        // does *not* share `looks_trivial`'s `= default` tolerance:
-        // `struct S { S() = default; };` is trivial but, since C++20, not
-        // an aggregate.
+        // (`final` / virtual-and-non-public-base rules deferred.) Note
+        // this deliberately does *not* share `looks_trivial`'s
+        // `= default` tolerance: `struct S { S() = default; };` is
+        // trivial but, since C++20, not an aggregate.
+        //
+        // The virtual-function half is a HIERARCHY property (#579):
+        // [dcl.init.aggr] says "no virtual functions", and an inherited
+        // virtual function is still one of the class's virtual
+        // functions — `struct P { virtual void f(); }; struct W : P {};`
+        // is not an aggregate. The ctor/dtor half stays own-body only:
+        // a base's constructors are NOT the derived class's (only a
+        // ctor-inheriting using-declaration would be, and that is a
+        // separate gap), and public non-virtual bases have been allowed
+        // in aggregates since C++17.
         return make_bool_lit(
             has_no_declared_ctor_or_dtor(*cf.class_body)
-            && !has_virtual_member(*cf.class_body),
+            && !has_virtual_member(*cf.class_body)
+            && !any_in_hierarchy(cf.decl, has_virtual_member),
             call);
     }
     if (name == "__is_trivial"
@@ -2798,7 +2809,17 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             return make_bool_lit(false, call);
         }
         if (!cf.class_body) return make_bool_lit(false, call);
-        return make_bool_lit(has_virtual_destructor(*cf.class_body), call);
+        // #579 — a HIERARCHY property: once a base declares `virtual
+        // ~B()`, every derived class's destructor is virtual too,
+        // whether it is user-declared or implicit ([class.dtor]/12).
+        // Scanning only the own body answered `false` for
+        // `struct VD1 : VD {}` and was self-inconsistent with
+        // `body_blocks_trivial`, which reaches the same predicate
+        // through `any_in_hierarchy`.
+        return make_bool_lit(
+            has_virtual_destructor(*cf.class_body)
+            || any_in_hierarchy(cf.decl, has_virtual_destructor),
+            call);
     }
     if (name == "__is_base_of" && args.children.size() >= 2) {
         // [meta.rel] `__is_base_of(B, D)` — true iff B and D are

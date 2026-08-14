@@ -39,6 +39,13 @@ struct UserCtor { UserCtor(int); };
 struct CtorDerived : UserCtor {};                   // base ctor kills trivial
 struct NonEmptyBase : DerivedWithField {};          // data-carrying base
 
+// #579 — the same base walk for the two traits the #248-#251 fixes
+// missed: __has_virtual_destructor and __is_aggregate both scanned the
+// class's own body only.
+struct VDtorGrand : VDtorDerived {};                // virtual dtor 2 levels up
+struct AggDerived : Trivial {};                     // public base is still an
+                                                    // aggregate since C++17
+
 int main() {
     // __is_empty: static members and empty bases don't break emptiness.
     static_assert(std::is_empty_v<EmptyStatic>);
@@ -96,6 +103,34 @@ int main() {
     if (!std::is_trivially_copyable_v<Empty>) return 36;
     if (!std::is_standard_layout_v<Trivial>) return 37;
     if (!std::is_trivial_v<int>) return 38;            // scalars stay trivial
+
+    // #579a — __has_virtual_destructor: once a base declares
+    // `virtual ~B()`, every derived class's destructor is virtual too,
+    // implicit or not ([class.dtor]/12).
+    if (!std::has_virtual_destructor_v<VDtor>) return 40;
+    if (!std::has_virtual_destructor_v<VDtorDerived>) return 41;
+    if (!std::has_virtual_destructor_v<VDtorGrand>) return 42;  // 2 levels
+    if (std::has_virtual_destructor_v<Trivial>) return 43;
+    if (std::has_virtual_destructor_v<Base>) return 44;  // virtual fn, not dtor
+    if (std::has_virtual_destructor_v<Grand>) return 45;
+    if (std::has_virtual_destructor_v<int>) return 46;   // non-class
+
+    // #579b — __is_aggregate: [dcl.init.aggr] forbids virtual functions,
+    // and an INHERITED virtual function is one of them. A plain public
+    // base is fine, though (C++17 onwards), and a base's constructors
+    // are not the derived class's.
+    if (std::is_aggregate_v<Base>) return 50;
+    if (std::is_aggregate_v<Derived>) return 51;         // inherited virtual
+    if (std::is_aggregate_v<Grand>) return 52;           // 2 levels
+    if (std::is_aggregate_v<VDtorDerived>) return 53;    // inherited virtual ~
+    if (std::is_aggregate_v<TplDerived>) return 54;      // template-id base
+    if (std::is_aggregate_v<Diamond>) return 55;         // base walk terminates
+    if (std::is_aggregate_v<UserCtor>) return 56;        // own ctor
+    if (!std::is_aggregate_v<Trivial>) return 57;        // positive control
+    if (!std::is_aggregate_v<Empty>) return 58;
+    if (!std::is_aggregate_v<AggDerived>) return 59;     // plain public base
+    if (!std::is_aggregate_v<CtorDerived>) return 60;    // base ctor is not
+                                                         // inherited
 
     return 0;
 }
