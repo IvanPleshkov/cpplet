@@ -1,0 +1,110 @@
+// [stmt.switch]/2 — a class-typed switch subject is contextually
+// implicitly converted to an integral or enumeration type. Before #587
+// the raw struct payload fed the dispatch chain's `==`, every case
+// compared false and the switch SILENTLY took `default:`.
+//
+// Exit code = the first failing check:
+//   1-3   `operator int` subject: matching case, second case, default
+//   4     conversion operator returning an enumeration type
+//   5     reference-typed subject (`K&`)
+//   6     const subject
+//   7-8   the conversion runs exactly once, not once per case
+//   9     C++17 `switch (init; class-cond)`
+//   10    a conversion the subject only reaches through `case` order
+//         (fallthrough still works on the converted value)
+
+enum Color { Red = 1, Green = 2, Blue = 3 };
+
+struct K {
+    int v;
+    operator int() const { return v; }
+};
+
+struct E {
+    operator Color() const { return Green; }
+};
+
+int calls = 0;
+
+struct Counted {
+    int v;
+    operator int() const { calls = calls + 1; return v; }
+};
+
+int pick(int v) {
+    K k{v};
+    switch (k) {
+        case 1: return 10;
+        case 2: return 20;
+        default: return 30;
+    }
+}
+
+int pick_enum() {
+    E e;
+    switch (e) {
+        case Red: return 1;
+        case Green: return 2;
+        default: return 9;
+    }
+}
+
+int pick_ref() {
+    K k{2};
+    K& r = k;
+    switch (r) {
+        case 2: return 42;
+        default: return 0;
+    }
+}
+
+int pick_const() {
+    const K k{3};
+    switch (k) {
+        case 3: return 33;
+        default: return 0;
+    }
+}
+
+int pick_counted() {
+    Counted c{3};
+    switch (c) {
+        case 1: return 1;
+        case 2: return 2;
+        case 3: return 3;
+        default: return 9;
+    }
+}
+
+int pick_init() {
+    switch (K k{2}; k) {
+        case 2: return 22;
+        default: return 0;
+    }
+}
+
+int pick_fallthrough(int v) {
+    K k{v};
+    int s = 0;
+    switch (k) {
+        case 1: s = s + 1;             // falls through
+        case 2: s = s + 10;            // falls through
+        case 3: s = s + 100; break;
+        default: s = s + 1000; break;
+    }
+    return s;
+}
+
+int main() {
+    if (pick(1) != 10) return 1;
+    if (pick(2) != 20) return 2;
+    if (pick(7) != 30) return 3;
+    if (pick_enum() != 2) return 4;
+    if (pick_ref() != 42) return 5;
+    if (pick_const() != 33) return 6;
+    if (pick_counted() != 3) return 7;
+    if (calls != 1) return 8;
+    if (pick_init() != 22) return 9;
+    if (pick_fallthrough(1) != 111) return 10;
+    return 0;
+}

@@ -735,6 +735,11 @@ private:
     // of feeding the raw struct value into `to_bool`. CB-101.
     IrNodePtr contextual_to_bool(IrNodePtr cond, const Node& src);
 
+    // The `switch` counterpart of `contextual_to_bool`: wrap a
+    // class-typed subject in a call to its unique implicit conversion
+    // to an integral type ([stmt.switch]/2). #587.
+    IrNodePtr contextual_to_integral(IrNodePtr subj, const Node& src);
+
     IrNodePtr lower_while(const Node& n);
 
     // `do <body> while (<cond>);` — AST child order is [body, cond],

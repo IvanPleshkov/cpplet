@@ -323,6 +323,53 @@ IrNodePtr Lowerer::contextual_to_bool(IrNodePtr cond, const Node& src) {
     return call;
 }
 
+// [stmt.switch]/2 — a class-typed switch subject is contextually
+// implicitly converted to an integral or enumeration type before the
+// case constants are compared against it. Without this the struct's
+// raw payload feeds the dispatch chain's `==` and every case compares
+// false, so the switch silently takes `default:` (#587).
+//
+// "Contextually IMPLICITLY converted" means the candidate set is the
+// one of an implicit conversion ([over.match.conv]/1), so an
+// `explicit operator int` is not considered. Only Int / Bool
+// destinations qualify — cpplet lowers enums onto Int, and a
+// `operator double` is not an integral or enumeration type, so a
+// class whose only conversion is to `double` finds none. Two DISTINCT
+// integral destinations are an ambiguous conversion the standard
+// rejects; leave the subject alone rather than pick one, so the
+// failure stays the pre-existing shape instead of a fresh silent
+// wrong value.
+//
+// Returns the subject untouched when it isn't class-typed, so the
+// caller can apply it unconditionally.
+IrNodePtr Lowerer::contextual_to_integral(IrNodePtr subj, const Node& src) {
+    if (!subj || !subj->type) return subj;
+    TypePtr st = subj->type;
+    if (st->kind == TypeKind::Reference && st->pointee) st = st->pointee;
+    if (st->kind != TypeKind::Struct || !st->class_def) return subj;
+    Class* cls = st->class_def;
+    // Own tier only, matching `find_scalar_conversion_op`, which is
+    // what emits the call below: a conversion operator INHERITED from a
+    // base needs the `this` argument adjusted to the base subobject,
+    // which that emitter doesn't do. Such a subject keeps the
+    // pre-existing behaviour rather than getting a call with a
+    // mistyped receiver.
+    TypePtr only = nullptr;
+    for (Function* m : cls->methods) {
+        if (!m || m->owning_class != cls) continue;
+        if (!is_conversion_op(m)) continue;
+        if (m->is_explicit) continue;
+        const TypePtr rt = m->return_type;
+        if (!rt || (rt->kind != TypeKind::Int && rt->kind != TypeKind::Bool)) {
+            continue;
+        }
+        if (!only) { only = rt; continue; }
+        if (!same_scalar_type(only, rt)) return subj;
+    }
+    if (!only) return subj;
+    return apply_user_conversion(std::move(subj), only, src);
+}
+
 // A controlling condition is a full-expression ([intro.execution]/5):
 // the temporaries it materialises are destroyed as soon as its value is
 // known — before the selected branch, and once per round of a loop —
@@ -679,7 +726,13 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
     Variable* subj_var = nullptr;
     TypePtr subj_t;
     {
-        IrNodePtr subj = to_rvalue(lower_expr(*cond_ast));
+        // The contextual conversion runs on the LVALUE, before
+        // `to_rvalue`: the conversion operator needs the subject's
+        // address, and an `LValueToRValue` over a class value is not
+        // addressable. A non-class subject passes straight through, so
+        // the two-step is the same as the old single `to_rvalue`.
+        IrNodePtr subj = contextual_to_integral(lower_expr(*cond_ast), *cond_ast);
+        subj = to_rvalue(std::move(subj));
         subj_t = subj ? subj->type : nullptr;
         if (subj && subj_t) {
             IrNodePtr mat = make_materialize(std::move(subj), subj_t, *cond_ast);
