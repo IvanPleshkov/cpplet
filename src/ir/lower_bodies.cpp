@@ -715,29 +715,39 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         }
     }
 
-    // ---- Phase 2.5: implicit member default-construction ----
+    // ---- Phase 3: member init, in DECLARATION order ----------
+    // [class.base.init]/13.4 — non-static data members are
+    // initialised in the order they were DECLARED in the class,
+    // regardless of the order of the mem-initializers (#679).
+    // Phase 3 therefore walks `cls->fields`, not the mem-init
+    // list, and each field takes one of two routes:
+    //   - an explicit MemInit names it → the ctor-dispatch /
+    //     bitwise-assign lowering further below;
+    //   - no MemInit and no default member initializer → the
+    //     implicit default-ctor call (#466, `emit_implicit_field
+    //     _default`), which used to be a separate pass ahead of
+    //     ALL explicit inits and so could run a later member's
+    //     default ctor before an earlier member's mem-init.
+
     // #466 — own class-typed fields with NO explicit MemInit and
     // NO default member initializer get their default ctor called,
     // per [class.base.init]/9.3. Before this, `P() {}` left a
     // `std::string` member at zero payload while `P() : s() {}`
     // constructed it. Fields whose class has no callable default
     // ctor keep the zero-fill payload (status quo).
-    for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
-        if (fi < cls->field_origin.size()
-            && cls->field_origin[fi] != cls) continue;
+    auto emit_implicit_field_default = [&](std::size_t fi) {
         TypePtr ft = cls->fields[fi].type;
         if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) {
-            continue;
+            return;
         }
         if (fi < cls->field_init_ast.size()
-            && cls->field_init_ast[fi]) continue;
-        if (find_meminit_for(cls->fields[fi].name)) continue;
+            && cls->field_init_ast[fi]) return;
         Function* fd = pick_constructor(ft->class_def, /*args=*/{});
-        if (!fd) continue;
+        if (!fd) return;
         // Callable now (synthesized / filled `= default` body) or
         // later (user CtorDef whose body is still pending in this
         // phase).
-        if (!ctor_callable(fd)) continue;
+        if (!ctor_callable(fd)) return;
         auto this_ref = make_node(IrKind::VarRef, mem_init_list);
         this_ref->var_ref = this_param;
         this_ref->type = this_param->type;
@@ -761,35 +771,32 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         auto stmt = make_node(IrKind::ExprStmt, mem_init_list);
         stmt->children.push_back(std::move(call));
         block->children.push_back(std::move(stmt));
-    }
+    };
 
-    for (const auto& c : mem_init_list.children) {
-        if (!c || c->kind != NodeKind::MemInit) continue;
-        if (c->children.size() < 2) continue;
-        const Node& name_n = *c->children[0];
-        const Node& args_n = *c->children[1];
-        if (name_n.kind != NodeKind::NameRef) continue;
-        // Skip MemInits already handled by the base-init passes
-        // (Phase 1: virtual subobjects; Phase 2: direct bases).
-        // Ask through `meminit_target_name` so an alias-spelled
-        // base (`: AI(a)` for `using AI = A<int>`) is recognised
-        // here too — it matched a base above, and the raw text
-        // would make this phase treat it as an unknown field name.
-        std::string nb_buf;
-        if (names_direct_base(meminit_target_name(*c, nb_buf))) continue;
-        // Find the field by name in the class's own fields.
-        std::uint32_t field_idx = UINT32_MAX;
-        TypePtr field_type = nullptr;
-        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
-            if (i < cls->field_origin.size()
-                && cls->field_origin[i] != cls) continue;
-            if (cls->fields[i].name == name_n.text) {
-                field_idx = static_cast<std::uint32_t>(i);
-                field_type = cls->fields[i].type;
-                break;
+    for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
+        if (fi < cls->field_origin.size()
+            && cls->field_origin[fi] != cls) continue;
+        // The mem-initializer naming this field, if any. Only a
+        // plain NameRef can name a member; a target that spells a
+        // direct base was already consumed by Phase 1/2 (asked
+        // through `meminit_target_name` so an alias-spelled base
+        // — `: AI(a)` for `using AI = A<int>` — is recognised here
+        // too, since the raw text would otherwise read as an
+        // unknown field name).
+        const Node* mi = find_meminit_for(cls->fields[fi].name);
+        if (mi) {
+            std::string nb_buf;
+            if (!mi->children[0]
+                || mi->children[0]->kind != NodeKind::NameRef
+                || names_direct_base(meminit_target_name(*mi, nb_buf))) {
+                mi = nullptr;
             }
         }
-        if (field_idx == UINT32_MAX) continue;
+        if (!mi) { emit_implicit_field_default(fi); continue; }
+        const Node* c = mi;   // source node for the emitted IR below
+        const Node& args_n = *mi->children[1];
+        const std::uint32_t field_idx = static_cast<std::uint32_t>(fi);
+        TypePtr field_type = cls->fields[fi].type;
         if (args_n.kind != NodeKind::ArgList) continue;
         // CB-126: when the field is class-typed and the mem-init
         // names a ctor argument list, route through the field's
