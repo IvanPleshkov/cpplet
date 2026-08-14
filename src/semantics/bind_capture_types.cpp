@@ -624,6 +624,21 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         const Node* outer_t = outer_type_for_name(cap_name.text,
                                                    enclosing, st);
         if (!outer_t) continue;
+        // A capture names the ENTITY, not the reference that denotes
+        // it: for a captured variable of reference type the closure
+        // member's type is the REFERENCED type for a by-copy capture,
+        // and a reference to the same object for a by-reference one
+        // ([expr.prim.lambda.capture]/10 — a reference to a reference
+        // does not exist). Splicing the declared type node verbatim
+        // gave `[r]` a `T&` field (aliasing the referent instead of
+        // copying it: no copy constructor ran and the copy was never
+        // destroyed) and `[&r]` a `ReferenceType(ReferenceType(T))`
+        // field. Peel the outer reference once so both shapes are
+        // built from the referent type. #395.
+        if (outer_t->kind == NodeKind::ReferenceType
+            && !outer_t->children.empty() && outer_t->children[0]) {
+            outer_t = outer_t->children[0].get();
+        }
         Node& field_type = *field.children[0];
         if (is_auto_builtin(field_type)) {
             field.children[0] = deep_copy(*outer_t);

@@ -1,0 +1,81 @@
+// #395 — a capture names the ENTITY, not the reference that denotes
+// it ([expr.prim.lambda.capture]/10). For a captured variable of
+// reference type `T& r`:
+//
+//   [r]   → the closure member has the REFERENCED type `T`; the
+//           referent is COPIED into the closure (a class type runs
+//           its copy constructor), so mutating the copy through a
+//           `mutable` operator() leaves the outer object untouched.
+//   [&r]  → the closure member is a `T&` bound to the SAME object —
+//           never a reference to a reference.
+//
+// `bind_capture_types` used to splice the captured variable's
+// declared type node into the field slot verbatim, so `[r]` produced
+// a `T&` field (aliasing the referent instead of copying it: no copy
+// constructor ran, and for a class type nothing was destroyed) and
+// `[&r]` produced `ReferenceType(ReferenceType(T))`.
+
+int copies = 0;
+
+struct S {
+    int v;
+    S(int x) { v = x; }
+    S(const S& o) { v = o.v; copies = copies + 1; }
+};
+
+// 1 — by-value capture of a reference copies: the closure's mutation
+//     is invisible outside, and the outer write is invisible inside.
+int scalar_by_value_is_a_copy() {
+    int x = 1;
+    int& r = x;
+    auto f = [r]() mutable { r = r + 99; return r; };
+    x = 40;
+    int inner = f();
+    return (inner == 100 && x == 40) ? 0 : 1;
+}
+
+// 2 — by-reference capture of a reference binds the SAME object; a
+//     double reference would not write through to `x`.
+int scalar_by_ref_writes_through() {
+    int x = 1;
+    int& r = x;
+    auto f = [&r]() { r = r + 4; };
+    f();
+    f();
+    return (x == 9) ? 0 : 2;
+}
+
+// 3 — class type: the by-value capture must run the copy constructor
+//     and leave the referent alone.
+int class_by_value_runs_copy_ctor() {
+    S s(2);
+    S& sr = s;
+    copies = 0;
+    auto f = [sr]() mutable { sr.v = 50; return sr.v; };
+    int inner = f();
+    return (copies == 1 && inner == 50 && s.v == 2) ? 0 : 3;
+}
+
+// 4 — default captures expand to the same field shapes.
+int default_captures_over_references() {
+    int x = 1;
+    int& r = x;
+    const int& cr = x;
+    auto by_value = [=]() { return r + cr; };
+    auto by_ref = [&]() { r = r + 10; };
+    int snapshot = by_value();
+    by_ref();
+    return (snapshot == 2 && x == 11) ? 0 : 4;
+}
+
+int main() {
+    int rc = scalar_by_value_is_a_copy();
+    if (rc) return rc;
+    rc = scalar_by_ref_writes_through();
+    if (rc) return rc;
+    rc = class_by_value_runs_copy_ctor();
+    if (rc) return rc;
+    rc = default_captures_over_references();
+    if (rc) return rc;
+    return 0;
+}
