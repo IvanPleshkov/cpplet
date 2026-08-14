@@ -1,0 +1,74 @@
+// A class-scope alias inside a class TEMPLATE instantiates the aliased
+// template with the alias name still unsubstituted, filing a decoy
+// instance keyed `RI<iterator>`. Member-type inference spelled its
+// receiver's key by truncating a QualifiedName template ARGUMENT to its
+// leaf (`RI<Cont<int>::iterator>` -> `RI<iterator>`), so the lookup
+// landed on that decoy, read `base()`'s return slot in the primary's
+// dependent spelling, and `auto b = r.base()` deduced nothing — every
+// later use of `b` lowered as an untyped local and trapped. #517.
+//
+// Two legs: `Plain` keys as written, `Cont` carries a defaulted template
+// parameter, so the receiver reaches inference with the default already
+// filled in (`Cont<int, int>`) while the registry holds the user-written
+// `Cont<int>` spelling.
+
+namespace ns {
+template <class I>
+struct RI {
+    I cur;
+    explicit RI(I x) : cur(x) {}
+    I base() const { return cur; }
+};
+}  // namespace ns
+
+template <class T, class A = int>
+struct Cont {
+    struct It {
+        T* p;
+        It& operator--() { --p; return *this; }
+        T& operator*() const { return *p; }
+    };
+    using iterator = It;
+    using RevIt = ns::RI<iterator>;
+    T data[3];
+    iterator end() { return iterator{data + 3}; }
+};
+
+template <class T>
+struct Plain {
+    struct It {
+        T* p;
+        It& operator--() { --p; return *this; }
+        T& operator*() const { return *p; }
+    };
+    using iterator = It;
+    using RevIt = ns::RI<iterator>;
+    T data[3];
+    iterator end() { return iterator{data + 3}; }
+};
+
+int main() {
+    Cont<int> c;
+    c.data[0] = 1;
+    c.data[1] = 4;
+    c.data[2] = 7;
+    ns::RI<Cont<int>::iterator> r(c.end());
+    auto b = r.base();
+    --b;
+    if (*b != 7) return 1;  // 1: defaulted-arg receiver deduced wrong
+    --b;
+    if (*b != 4) return 2;  // 2: second step through the deduced type
+
+    Plain<int> p;
+    p.data[0] = 2;
+    p.data[1] = 5;
+    p.data[2] = 8;
+    ns::RI<Plain<int>::iterator> q(p.end());
+    auto d = q.base();
+    --d;
+    if (*d != 8) return 3;  // 3: as-written receiver deduced wrong
+    --d;
+    if (*d != 5) return 4;  // 4: second step through the deduced type
+
+    return 0;
+}
