@@ -510,6 +510,14 @@ struct IrNodePayload {
     // Default `false` means most-derived; the prologue sets it
     // `true` on the base-ctor calls it emits.
     bool ctor_subobject_call = false;
+    // `Construct` children fill the POSITIONAL ELEMENT LIST of an
+    // aggregate — its direct base subobjects in declaration order
+    // first, then its own non-static data members ([dcl.init.aggr]/2)
+    // — instead of the default own-members-only mapping. Set by
+    // `lower_class_construct_with_bases` for a prvalue aggregate whose
+    // class has base slots carrying state (#667); the interpreter's
+    // `assemble_construct` reads it to place the children.
+    bool construct_covers_bases = false;
 };
 
 struct IrNode : IrNodePayload {

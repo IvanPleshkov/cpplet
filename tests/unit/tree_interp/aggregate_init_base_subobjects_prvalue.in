@@ -1,0 +1,104 @@
+// #667 (item 3) — aggregate initialisation of BASE SUBOBJECTS on the
+// PRVALUE routes. [dcl.init.aggr]/2 makes the direct base classes the
+// first elements of an aggregate, ahead of the own members;
+// `lower_class_construct` (the shared builder behind a call argument,
+// a returned temporary, a namespace-scope global and a functional
+// cast) mapped the elements onto OWN members only. For `struct X : A
+// { int d; }` that dropped the base value and left one element with
+// no slot, so the whole initialiser returned null and the caller
+// emitted a Placeholder — `f({{3}, 4})` and `return X{...};` died in
+// the interpreter, and the global silently kept its zero value.
+//
+// The var-decl route was fixed separately (see
+// aggregate_init_base_subobjects.in); this covers the prvalue half,
+// including the headline `overloaded{l1, l2}` CTAD idiom that needs
+// it (a class deriving from a pack of lambda types, brace-initialised
+// from the deduction guide).
+//
+// Exit codes: 1-2 call argument, 3-4 returned prvalue, 5-6 global,
+// 7-9 two bases in a functional cast, 10-11 base copy-initialised
+// from an object, 12-13 trailing own member left out, 14-16 the
+// overloaded idiom (explicit args, then CTAD), 17-18 a nested prvalue
+// inside another aggregate.
+//
+// Residue (still NOT handled):
+//   * brace ELISION into a base — unmodelled on both routes. The
+//     var-decl route bails loudly; the prvalue route keeps the legacy
+//     own-members mapping instead, because an empty base occupies a
+//     slot too and `struct D : E { int a, b; };  D{4, 5}` must keep
+//     working. So `X{5}` still puts 5 in `d` instead of `a`;
+//   * a nested brace directly inside a functional cast — `X{{7}, 8}`
+//     parses the inner `{7}` as a Block, not an InitList, so it never
+//     reaches the lowerer (parser gap; the var-decl spelling
+//     `X x{{7}, 8}` and the `X{A{7}, 8}` spelling both work);
+//   * C++20 aggregate deduction candidates — `Pack{A{3}, B{4}}` with
+//     NO deduction guide still fails in CTAD, before lowering.
+
+struct A { int a; };
+struct B { int b; };
+struct X : A { int d; };
+struct Two : A, B { int d; };
+
+int take(X x) { return x.a * 10 + x.d; }
+
+X make() { return X{A{5}, 6}; }
+
+X g = {{1}, 2};
+
+struct Wrap { X inner; int tail; };
+
+template <class... Ts> struct overloaded : Ts... { using Ts::operator()...; };
+template <class... Ts> overloaded(Ts...) -> overloaded<Ts...>;
+
+struct AddOne { int operator()(int x) { return x + 1; } };
+struct Times { int operator()(double d) { return 100; } };
+
+int main() {
+    // Call argument — bare brace-init against a class-typed param.
+    if (take({{3}, 4}) != 34) return 1;
+    if (take(X{A{3}, 4}) != 34) return 2;
+
+    // Returned prvalue.
+    X m = make();
+    if (m.a != 5) return 3;
+    if (m.d != 6) return 4;
+
+    // Namespace-scope global — the eager pre-main init used to leave
+    // this all-zero without a word.
+    if (g.a != 1) return 5;
+    if (g.d != 2) return 6;
+
+    // Two bases in declaration order, then the own member.
+    Two t = Two{A{7}, B{8}, 9};
+    if (t.a != 7) return 7;
+    if (t.b != 8) return 8;
+    if (t.d != 9) return 9;
+
+    // A base element spelled as an expression of the base's own type.
+    A src{10};
+    X copied = X{src, 11};
+    if (copied.a != 10) return 10;
+    if (copied.d != 11) return 11;
+
+    // Trailing own member left out stays value-initialised.
+    X partial = X{A{12}};
+    if (partial.a != 12) return 12;
+    if (partial.d != 0) return 13;
+
+    // The overloaded idiom — a class template deriving from a PACK,
+    // brace-initialised with one object per base.
+    overloaded<AddOne, Times> ov{AddOne{}, Times{}};
+    if (ov(5) != 6) return 14;
+
+    auto lam = overloaded{ [](int x) { return x + 1; },
+                           [](double dd) { return 100; } };
+    if (lam(5) != 6) return 15;
+    if (lam(1.5) != 100) return 16;
+
+    // A base-carrying prvalue nested inside another aggregate.
+    Wrap w{X{A{17}, 18}, 19};
+    if (w.inner.a != 17) return 17;
+    if (w.inner.d + w.tail != 37) return 18;
+
+    return 0;
+}

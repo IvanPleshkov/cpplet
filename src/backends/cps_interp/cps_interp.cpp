@@ -1687,6 +1687,34 @@ private:
             }
             boom("Construct missing class_ref");
         }
+        // #667 — `construct_covers_bases` says the children fill the
+        // positional ELEMENT list of an aggregate: its direct base
+        // subobjects in declaration order first, then its own members
+        // ([dcl.init.aggr]/2). Map them to their slots up front; every
+        // slot left unsupplied falls through to the same defaulting
+        // the own-members-only shape uses.
+        std::vector<const Value*> by_slot;
+        if (n.construct_covers_bases) {
+            by_slot.assign(cls->fields.size(), nullptr);
+            std::vector<std::size_t> order;
+            order.reserve(cls->fields.size());
+            // Same base/own test the lowerer used when it filled the
+            // children — a slot with no `field_origin` entry counts as
+            // own on both sides.
+            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                if (i < cls->field_origin.size()
+                    && cls->field_origin[i] != cls) order.push_back(i);
+            }
+            for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+                if (i < cls->field_origin.size()
+                    && cls->field_origin[i] != cls) continue;
+                order.push_back(i);
+            }
+            for (std::size_t k = 0;
+                 k < childVals.size() && k < order.size(); ++k) {
+                by_slot[order[k]] = &childVals[k];
+            }
+        }
         // Aggregate brace-init: own fields from children, base subobjects
         // default, field-init fallback for missing trailing own fields.
         ValueList fields; fields.reserve(cls->fields.size());
@@ -1694,8 +1722,11 @@ private:
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
             const bool is_own = (i < cls->field_origin.size())
                                 && cls->field_origin[i] == cls;
+            const Value* supplied = by_slot.empty() ? nullptr : by_slot[i];
             if (is_own) {
-                if (own_pos < childVals.size()) {
+                if (supplied) {
+                    fields.push_back(*supplied);
+                } else if (by_slot.empty() && own_pos < childVals.size()) {
                     fields.push_back(childVals[own_pos]);
                 } else if (i < cls->field_init_ir.size()
                            && cls->field_init_ir[i]) {
@@ -1706,6 +1737,8 @@ private:
                     fields.push_back(default_value(cls->fields[i].type));
                 }
                 ++own_pos;
+            } else if (supplied) {
+                fields.push_back(*supplied);
             } else {
                 Value sv; sv.type = cls->fields[i].type;
                 sv.payload = build_struct_fields(

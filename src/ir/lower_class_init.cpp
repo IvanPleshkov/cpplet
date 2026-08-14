@@ -197,6 +197,15 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
             }
         }
     }
+    // #667 — a class whose base subobjects carry state: the base
+    // slots are the FIRST positional elements, ahead of the own
+    // members. Falls back to the own-members-only mapping below when
+    // that reading doesn't apply, so every shape that lowered before
+    // still lowers the same way.
+    if (auto with_bases =
+            lower_class_construct_with_bases(init_list, cls, cls_type)) {
+        return with_bases;
+    }
     // Index args by own-field position.
     std::size_t own_count = 0;
     TypePtr single_field_type = nullptr;
@@ -277,6 +286,95 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     for (auto& a : arg_irs) {
         out->children.push_back(a ? std::move(a) : nullptr);
     }
+    return out;
+}
+
+// [dcl.init.aggr]/2 — the ELEMENTS of an aggregate are its direct
+// base classes in declaration order, FOLLOWED BY its direct
+// non-static data members. `lower_class_construct`'s mapping counts
+// own members only, which is right for a base-less aggregate and
+// loses the base the moment one carries state: for `struct X : A
+// { int d; }`, `X{{3}, 4}` slotted `{3}` onto `d` and had one
+// element too many, so the whole prvalue bailed to a Placeholder
+// (#667 — the var-decl route got its half in e7615e5; this is the
+// prvalue half: a call argument, a returned temporary, a
+// namespace-scope global, and the `overloaded{l1, l2}` CTAD idiom).
+//
+// The `Construct` built here carries `construct_covers_bases`, so
+// its children fill the positional element list "base slots, then
+// own slots" and the interpreter places them that way.
+//
+// Returns null — and the caller keeps the legacy own-members-only
+// mapping, so no shape that lowered before changes — when:
+//   * the class has no base slots (nothing new to map), or a
+//     virtual base (never an aggregate, [dcl.aggr]/1, and its vbase
+//     slots sit in the same `field_origin != cls` band);
+//   * a designator appears: designators name direct non-static data
+//     MEMBERS ([dcl.init.list]/3.1), which is what the legacy
+//     mapping already does;
+//   * a base element is neither its own braced list nor an
+//     expression of that base's type — brace ELISION into a base
+//     ([dcl.init.aggr]/15) stays unmodelled.
+//
+// That last fallback is deliberately quiet rather than the var-decl
+// route's loud bail: an EMPTY base occupies a slot here too, so
+// `struct D : E { int a; int b; };  D{4, 5}` reaches it, and eliding
+// through an empty base is the common case that must keep working.
+// The cost is that eliding through a base that DOES carry state
+// (`X{5}` for `struct X : A { int d; }`) keeps landing on the own
+// members — pre-existing wrong-slot behaviour, unchanged here.
+IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
+                                                     Class* cls,
+                                                     TypePtr cls_type) {
+    if (!cls || !cls->virtual_subobjects.empty()) return nullptr;
+    std::vector<std::size_t> slots;          // base slots, then own slots
+    for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+        if (i < cls->field_origin.size() && cls->field_origin[i] != cls) {
+            slots.push_back(i);
+        }
+    }
+    const std::size_t base_slot_count = slots.size();
+    if (base_slot_count == 0) return nullptr;
+    for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+        if (i < cls->field_origin.size() && cls->field_origin[i] != cls) {
+            continue;
+        }
+        slots.push_back(i);
+    }
+
+    std::vector<IrNodePtr> vals;
+    std::size_t positional = 0;
+    for (const auto& elem : init_list.children) {
+        if (!elem) continue;
+        if (elem->kind == NodeKind::DesignatedInit) return nullptr;
+        if (positional >= slots.size()) return nullptr;
+        const std::size_t slot = slots[positional];
+        const bool slot_is_base = positional < base_slot_count;
+        ++positional;
+        TypePtr slot_type = cls->fields[slot].type;
+        if (slot_is_base && elem->kind != NodeKind::InitList) {
+            IrNodePtr probe = to_rvalue(lower_expr(*elem));
+            if (!probe || !probe->type || !slot_type
+                || probe->type->kind != TypeKind::Struct
+                || probe->type->class_def != slot_type->class_def) {
+                return nullptr;
+            }
+            vals.push_back(std::move(probe));
+            continue;
+        }
+        IrNodePtr v = lower_aggregate_element(*elem, slot_type);
+        if (!v) return nullptr;
+        vals.push_back(std::move(v));
+    }
+    // `X{}` value-initialises every element; the legacy path already
+    // builds that (empty `Construct`, all slots defaulted).
+    if (vals.empty()) return nullptr;
+
+    auto out = make_node(IrKind::Construct, init_list);
+    out->class_ref = cls;
+    out->type = cls_type;
+    out->construct_covers_bases = true;
+    for (auto& v : vals) out->children.push_back(std::move(v));
     return out;
 }
 

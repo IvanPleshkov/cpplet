@@ -504,6 +504,17 @@ private:
     // designated form references an unknown field.
     IrNodePtr lower_class_construct(const Node& init_list, Class* cls, TypePtr cls_type);
 
+    // Same job, but with the BASE SUBOBJECTS taking part as the first
+    // positional elements ([dcl.init.aggr]/2) — `X{{3}, 4}` for
+    // `struct X : A { int d; }`. The resulting `Construct` carries
+    // `construct_covers_bases`, so its children map onto "base slots,
+    // then own slots" instead of own members only. Returns null (and
+    // `lower_class_construct` keeps its legacy mapping) whenever the
+    // base-aware reading doesn't apply — no base slots, a designator,
+    // or brace elision into a base (#667).
+    IrNodePtr lower_class_construct_with_bases(const Node& init_list,
+                                                Class* cls, TypePtr cls_type);
+
     // `T{args}` / `T(args)` class-init prvalue. Tries the user-ctor
     // path first (a `Construct` carrying `callee` + a temp `var_ref`),
     // then falls back to `lower_class_construct`'s aggregate init.
