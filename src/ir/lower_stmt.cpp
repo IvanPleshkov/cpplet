@@ -261,6 +261,27 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             // following `X x;` lowers normally. CB-95.
             out = make_node(IrKind::Block, n);
             break;
+        case NodeKind::CaseLabel:
+        case NodeKind::DefaultLabel: {
+            // A `case` / `default` that is not a DIRECT child of its
+            // switch body — Duff's device (#587). `lower_switch`'s
+            // pass 1 already minted the label name and emitted the
+            // dispatch-chain entry that jumps here; all that is left
+            // is the landing Label. It needs no child: the parser's
+            // case layout is flat, so the statements the label
+            // introduces are its following siblings and simply run on
+            // (which is fallthrough). A label with no parked name is
+            // a `case` outside any switch — still a Placeholder.
+            auto it = nested_case_labels_.find(&n);
+            if (it == nested_case_labels_.end()) {
+                out = placeholder(n, "case label outside a switch");
+                break;
+            }
+            auto lbl = make_node(IrKind::Label, n);
+            lbl->label_name = it->second;
+            out = std::move(lbl);
+            break;
+        }
         default:
             out = placeholder(n, "unsupported statement kind");
             break;
@@ -673,9 +694,53 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
     return wrap;
 }
 
+namespace {
+
+// Statement kinds a `case` label can legally hide inside — an inner
+// block, a loop body, an `if` branch (Duff's device, #587). A nested
+// `switch` owns its own case labels and is deliberately NOT descended
+// into; neither is a `try` (jumping into a try block or a handler is
+// ill-formed, [stmt.dcl] / [except.handle]/15).
+bool is_case_nesting_stmt(NodeKind k) {
+    switch (k) {
+        case NodeKind::Block:
+        case NodeKind::IfStmt:
+        case NodeKind::WhileStmt:
+        case NodeKind::DoStmt:
+        case NodeKind::ForStmt:
+        case NodeKind::RangeForStmt:
+        case NodeKind::LabelStmt:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Pre-order walk gathering every `case` / `default` label BELOW
+// `stmt` (never `stmt`'s own direct-child labels — the caller handles
+// those). Source order, so the dispatch chain keeps reading top to
+// bottom.
+void collect_nested_case_labels(const Node& stmt,
+                                std::vector<const Node*>& out) {
+    for (const auto& ch : stmt.children) {
+        if (!ch) continue;
+        if (ch->kind == NodeKind::CaseLabel
+            || ch->kind == NodeKind::DefaultLabel) {
+            out.push_back(ch.get());
+            continue;
+        }
+        if (is_case_nesting_stmt(ch->kind)) {
+            collect_nested_case_labels(*ch, out);
+        }
+    }
+}
+
+}  // namespace
+
 // `switch` has no dedicated IR kind — it lowers onto Block + Goto +
 // Label, which the interpreter already implements (a Goto resumes at
-// a matching Label among the enclosing Block's own children, and
+// a matching Label among the enclosing Block's own children — or,
+// since #587, inside one of that Block's nested statements — and
 // execution then just runs on, which is exactly case fallthrough).
 // See the shape sketch on `lower_switch`'s declaration in
 // lower_internal.h.
@@ -748,26 +813,50 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
     }
 
     // Pass 1 — name every label, so the dispatch chain can be emitted
-    // before the body statements it jumps into.
+    // before the body statements it jumps into. A label buried inside
+    // an inner block or loop (Duff's device, #587) is named here too
+    // and parked in `nested_case_labels_`; pass 3 reaches it through
+    // `lower_stmt`, which reads the parked name back and emits the
+    // Label there. Direct children keep their child-index naming so
+    // switches without nesting lower byte-identically to before.
     std::vector<std::string_view> labels(body_ast->children.size());
     std::string_view default_lbl;
+    // (case-label node, its label name) in source order — the input of
+    // the dispatch chain, direct and nested entries alike.
+    std::vector<std::pair<const Node*, std::string_view>> dispatch;
+    std::vector<const Node*> nested;
     for (std::size_t i = 0; i < body_ast->children.size(); ++i) {
         const Node* c = body_ast->children[i].get();
         if (!c) continue;
         if (c->kind == NodeKind::CaseLabel) {
             labels[i] = st_.intern("__case" + sfx + "_" + std::to_string(i));
+            dispatch.emplace_back(c, labels[i]);
         } else if (c->kind == NodeKind::DefaultLabel) {
             // Duplicate `default:` is a validate_redefinitions concern;
             // here the first one wins and the rest are unreachable.
             labels[i] = st_.intern("__default" + sfx);
             if (default_lbl.empty()) default_lbl = labels[i];
+        } else if (is_case_nesting_stmt(c->kind)) {
+            collect_nested_case_labels(*c, nested);
         }
+    }
+    std::size_t nested_seq = body_ast->children.size();
+    for (const Node* c : nested) {
+        std::string_view lbl;
+        if (c->kind == NodeKind::DefaultLabel) {
+            lbl = st_.intern("__default" + sfx);
+            if (default_lbl.empty()) default_lbl = lbl;
+        } else {
+            lbl = st_.intern("__case" + sfx + "_"
+                             + std::to_string(nested_seq++));
+            dispatch.emplace_back(c, lbl);
+        }
+        nested_case_labels_[c] = lbl;
     }
 
     // Pass 2 — the dispatch chain, in source order.
-    for (std::size_t i = 0; i < body_ast->children.size(); ++i) {
-        const Node* c = body_ast->children[i].get();
-        if (!c || c->kind != NodeKind::CaseLabel) continue;
+    for (const auto& entry : dispatch) {
+        const Node* c = entry.first;
         if (c->children.empty() || !c->children[0]) continue;
         const Node& case_expr = *c->children[0];
         auto lhs = make_node(IrKind::VarRef, case_expr);
@@ -786,7 +875,7 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
             subj_t, to_rvalue(lower_expr(case_expr)), case_expr));
         auto ifn = make_node(IrKind::If, *c);
         ifn->children.push_back(std::move(cmp));
-        ifn->children.push_back(make_goto(labels[i], *c));
+        ifn->children.push_back(make_goto(entry.second, *c));
         out->children.push_back(std::move(ifn));
     }
     // No case matched: `default:` if there is one, else past the body.

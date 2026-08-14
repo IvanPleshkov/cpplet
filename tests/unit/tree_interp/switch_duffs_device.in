@@ -1,0 +1,133 @@
+// A `case` label that is NOT a direct child of the switch body —
+// Duff's device, #587 — plus the general capability it needs: a
+// `goto` that lands INSIDE a nested block or loop body. Before the
+// fix the dispatch chain never named a buried label, so the whole
+// switch was skipped (silently wrong, not a Placeholder) and a
+// hand-written `goto` into an inner block died with
+// "break/continue/goto escaped its function".
+//
+// Exit code = the first failing check:
+//   1-2   the classic Duff's device copy loop
+//   3-5   a case buried one and two blocks deep, and a nested default
+//   6     `break` inside the interleaved loop body breaks the LOOP
+//   7-8   goto into a nested block / into an if branch
+//   9     goto into a while body: the loop advances normally afterwards
+//  10-11  an ordinary switch still behaves exactly as before
+
+int copy8(int* dst, const int* src, int count) {
+    int n = (count + 7) / 8;
+    int i = 0, j = 0;
+    switch (count % 8) {
+        case 0: do { dst[j++] = src[i++];
+        case 7:      dst[j++] = src[i++];
+        case 6:      dst[j++] = src[i++];
+        case 5:      dst[j++] = src[i++];
+        case 4:      dst[j++] = src[i++];
+        case 3:      dst[j++] = src[i++];
+        case 2:      dst[j++] = src[i++];
+        case 1:      dst[j++] = src[i++];
+                } while (--n > 0);
+    }
+    return j;
+}
+
+// s counts one increment per label passed. n = 5 enters at `case 1:`,
+// the last increment of the body, then the do-while re-runs the full
+// 4-increment body while --n stays positive: 1 + 4*4 = 17.
+int duff_count(int n) {
+    int s = 0;
+    switch (n % 4) {
+        case 0: do { s++; case 3: s++; case 2: s++; case 1: s++; } while (--n > 0);
+    }
+    return s;
+}
+
+int two_blocks_deep(int x) {
+    int s = 0;
+    switch (x) {
+        case 0: s = 1; break;
+        default: { { case 2: s = 7; } s += 1; }
+    }
+    return s;
+}
+
+int nested_default(int x) {
+    int s = 0;
+    switch (x) {
+        case 1: s += 1; break;
+        default: { s += 100; }
+        case 3: s += 1000; break;
+    }
+    return s;
+}
+
+// The `break` belongs to the do-while, not to the switch: entering at
+// `case 2:` gives 10, the next whole trip 1 + 10, and the trip after
+// that stops at the guard — 10 + 11 + 1 = 22.
+int break_in_body(int k) {
+    int s = 0;
+    switch (2) {
+        case 0: do { s += 1; if (s > 20) break;
+        case 2:      s += 10; } while (--k > 0);
+    }
+    return s;
+}
+
+int goto_into_block() {
+    int s = 0;
+    goto in;
+    s = 999;                  // jumped over
+    { in: s += 1; }
+    return s;
+}
+
+int goto_into_if_branch() {
+    int s = 0;
+    if (s == 0) goto deep;
+    s = 999;                  // jumped over
+    if (s > 0) { s += 1; deep: s += 5; }
+    return s;
+}
+
+// Entering the while body at `mid` skips the first `s += 10`; the
+// loop then advances normally, so the two remaining trips run whole:
+// 1 + (10 + 1) + (10 + 1) = 23.
+int goto_into_while(int n) {
+    int s = 0;
+    goto mid;
+    while (n > 0) { s += 10; mid: s += 1; --n; }
+    return s;
+}
+
+int plain_switch(int x) {
+    int s = 0;
+    switch (x) {
+        case 1: s = s + 1;
+        case 2: s = s + 10; break;
+        default: s = s + 100; break;
+    }
+    return s;
+}
+
+int main() {
+    int src[13];
+    int dst[13];
+    for (int k = 0; k < 13; ++k) { src[k] = k + 1; dst[k] = 0; }
+    if (copy8(dst, src, 13) != 13) return 1;
+    int sum = 0;
+    for (int k = 0; k < 13; ++k) sum += dst[k];
+    if (sum != 91) return 2;
+
+    if (duff_count(5) != 17) return 3;
+    if (two_blocks_deep(2) != 8) return 4;
+    if (nested_default(2) != 1100) return 5;
+    if (break_in_body(4) != 22) return 6;
+
+    if (goto_into_block() != 1) return 7;
+    if (goto_into_if_branch() != 5) return 8;
+    if (goto_into_while(3) != 23) return 9;
+
+    if (plain_switch(1) != 11) return 10;
+    if (plain_switch(9) != 100) return 11;
+    return 0;
+}

@@ -773,16 +773,22 @@ private:
     //       Label __switch_end_K;
     //     }
     // The interpreter's Block evaluator resumes at a matching Label
-    // among its OWN children (cps_interp.cpp `unwind_one`/FScope), so
-    // every jump target has to be a direct child of this Block — which
-    // is why the parser's flat case-label layout is spliced in as-is
-    // rather than nested per case.
+    // among its OWN children (cps_interp.cpp `unwind_one`/FScope),
+    // which is why the parser's flat case-label layout is spliced in
+    // as-is rather than nested per case.
     //
-    // Consequence: only labels that are DIRECT children of the switch
-    // body are dispatchable. A `case` buried in an inner block or loop
-    // (Duff's device) is not collected here and reaches `lower_stmt`'s
-    // default arm as a `Placeholder`, i.e. it fails loudly at run time
-    // rather than silently falling to `default:`.
+    // A `case` buried in an inner block or loop (Duff's device) is
+    // collected too (#587): pass 1 mints its label, parks the name in
+    // `nested_case_labels_`, and `lower_stmt` emits the Label when it
+    // walks into the nesting statement. The jump itself relies on
+    // `push_goto_entry` (cps_interp.cpp), which descends into a nested
+    // block / loop body / if branch and pushes the frames the
+    // enclosing statements would have pushed, so the loop advances
+    // normally once the entered body finishes. NOT collected: a case
+    // inside a nested `switch` (it belongs to that one) or inside a
+    // `try` (jumping into a try block is ill-formed) — the latter
+    // still reaches `lower_stmt`'s Placeholder arm, i.e. fails loudly
+    // at run time rather than silently falling to `default:`.
     IrNodePtr lower_switch(const Node& n);
 
     // Break / continue / return jump nodes are emitted bare. RAII
@@ -2297,6 +2303,16 @@ private:
     // Bumped per lowered `switch`, so the labels of two switches in
     // one function (or a nested switch) never collide.
     int switch_counter_ = 0;
+
+    // `case` / `default` labels that are NOT direct children of their
+    // switch body — a case buried in an inner block or loop (Duff's
+    // device, #587). `lower_switch` collects them in pass 1 and parks
+    // the label name it minted for each one here; `lower_stmt` reads
+    // the entry back when it later walks into the nesting statement
+    // and emits an `IrKind::Label` instead of the "unsupported
+    // statement kind" Placeholder. Cleared per switch — nothing
+    // outside `lower_switch`'s own pass 3 may see a stale entry.
+    std::unordered_map<const Node*, std::string_view> nested_case_labels_;
 
     // Re-entry guard for `try_lower_udl`: while the literal operand of
     // `operator""_kg(...)` is being lowered, the literal node itself is

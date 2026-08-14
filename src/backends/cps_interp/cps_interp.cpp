@@ -1967,6 +1967,116 @@ private:
         if (loop->kind == IrKind::For)
             push(mk_node(Ctrl::KForStep, loop));
     }
+
+    // Does `n`'s subtree hold a `Label` named `label` at a spot a
+    // `goto` may land on? Mirrors `push_goto_entry`'s traversal
+    // exactly — the two must agree, since `push_goto_entry` only
+    // descends after this said yes and a disagreement would leave
+    // half-pushed frames on the control stack. Deliberately NOT
+    // descended into: a `Try` (jumping into a try block or a handler
+    // is ill-formed) and anything that is not a statement.
+    static bool subtree_has_label(const IrNode* n, std::string_view label) {
+        if (!n) return false;
+        switch (n->kind) {
+            case IrKind::Label:
+                if (n->label_name == label) return true;
+                return !n->children.empty()
+                       && subtree_has_label(n->children[0].get(), label);
+            case IrKind::Block:
+                for (const auto& c : n->children)
+                    if (subtree_has_label(c.get(), label)) return true;
+                return false;
+            case IrKind::While:
+            case IrKind::DoWhile:
+            case IrKind::For:
+                return subtree_has_label(loop_body(n), label);
+            case IrKind::If:
+                for (std::size_t j = 1; j < n->children.size() && j < 3; ++j)
+                    if (subtree_has_label(n->children[j].get(), label))
+                        return true;
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    // Resume execution AT the `Label` named `label` somewhere inside
+    // `n`, pushing the frames every enclosing statement would have
+    // pushed had control reached the label the ordinary way. This is
+    // what makes a `goto` (and the switch dispatch chain's goto, i.e.
+    // Duff's device — #587) able to enter a nested block or a loop
+    // body: after the entered statement finishes, its enclosing loop
+    // advances / its enclosing block exits exactly as usual.
+    //
+    // Returns false without pushing anything when the label is not in
+    // `n`'s subtree. Every push is guarded by `subtree_has_label`
+    // first, so a partial push can never be left behind.
+    bool push_goto_entry(const IrNode* n, std::string_view label) {
+        if (!n) return false;
+        switch (n->kind) {
+            case IrKind::Block: {
+                const auto& ch = n->children;
+                for (std::size_t j = 0; j < ch.size(); ++j) {
+                    const IrNode* c = ch[j].get();
+                    if (!subtree_has_label(c, label)) continue;
+                    // Re-arm this scope, queue the statements AFTER
+                    // the one we enter, then descend into it (pushed
+                    // last, so it runs first).
+                    push(mk_node(Ctrl::FScope, n));
+                    for (std::size_t k = ch.size(); k-- > j + 1; )
+                        if (ch[k]) push(xs(ch[k].get()));
+                    if (c->kind == IrKind::Label && c->label_name == label) {
+                        push(xs(c));
+                    } else {
+                        push_goto_entry(c, label);
+                    }
+                    return true;
+                }
+                return false;
+            }
+            case IrKind::While:
+            case IrKind::DoWhile:
+            case IrKind::For: {
+                const IrNode* body = loop_body(n);
+                if (!subtree_has_label(body, label)) return false;
+                // Mirror the loop's own entry sequence, minus the
+                // parts already behind us: a `do` runs its body then
+                // tests (`KLoopHead`), a `while` / `for` re-arms
+                // through `push_loop_advance` (which is also what runs
+                // a `for`'s iteration-expression) — the same shape
+                // `KLoopCheck` pushes for an ordinary iteration.
+                push(mk_node(Ctrl::FLoop, n));
+                if (n->kind == IrKind::DoWhile) {
+                    push(mk_node(Ctrl::KLoopHead, n));
+                } else {
+                    push_loop_advance(n);
+                }
+                push_goto_entry(body, label);
+                return true;
+            }
+            case IrKind::If: {
+                for (std::size_t j = 1; j < n->children.size() && j < 3; ++j) {
+                    const IrNode* br = n->children[j].get();
+                    if (!subtree_has_label(br, label)) continue;
+                    if (br->kind == IrKind::Label
+                        && br->label_name == label) {
+                        push(xs(br));
+                    } else {
+                        push_goto_entry(br, label);
+                    }
+                    return true;
+                }
+                return false;
+            }
+            case IrKind::Label: {
+                if (n->label_name == label) { push(xs(n)); return true; }
+                if (n->children.empty()) return false;
+                return push_goto_entry(n->children[0].get(), label);
+            }
+            default:
+                return false;
+        }
+    }
     static Ctrl mk_node(Ctrl::Tag t, const IrNode* n) {
         Ctrl c; c.tag = t; c.node = n; return c;
     }
@@ -2622,17 +2732,17 @@ private:
             case Ctrl::FScope: {
                 // Goto targeting a Label in THIS block: resume there with no
                 // cleanup (locals stay in scope — intra-block jump).
+                // `push_goto_entry` also descends into a nested block
+                // or loop body when the label is buried there (#587 —
+                // a `goto` into an inner block, and the switch
+                // dispatch chain's goto for Duff's device), pushing
+                // the frames those enclosing statements would have
+                // pushed. Labels are unique within a function, so a
+                // descent can never steal a jump meant for an
+                // enclosing scope: this block simply doesn't hold it.
                 if (uw_.kind == Unwind::Goto) {
-                    std::size_t target = static_cast<std::size_t>(-1);
-                    const auto& ch = c.node->children;
-                    for (std::size_t j = 0; j < ch.size(); ++j)
-                        if (ch[j] && ch[j]->kind == IrKind::Label
-                            && ch[j]->label_name == uw_.label) { target = j; break; }
-                    if (target != static_cast<std::size_t>(-1)) {
+                    if (push_goto_entry(c.node, uw_.label)) {
                         unwinding_ = false;
-                        push(mk_node(Ctrl::FScope, c.node));
-                        for (std::size_t k = ch.size(); k-- > target; )
-                            if (ch[k]) push(xs(ch[k].get()));
                         break;
                     }
                 }
