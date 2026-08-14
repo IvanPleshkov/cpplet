@@ -811,9 +811,19 @@ NodePtr walk(const Node& subtree,
         for (std::size_t i = 0; i < out->children.size(); ++i) {
             const Node& c = *out->children[i];
             if (i == 0) {
+                // A decltype-specifier is a legal nested-name-
+                // specifier prefix ([expr.prim.id.qual]/1), and it is
+                // what a template argument spelled `decltype(x)`
+                // substitutes into: `using Ts::operator()...;` with
+                // `Ts = decltype(l1)` becomes
+                // `decltype(l1)::operator()`. Rejecting it here
+                // pruned the entire class instance — the
+                // `overloaded{l1, l2}` idiom's `O<decltype(l1), …>`
+                // never existed at all (#667).
                 if (c.kind != NodeKind::NameRef
                     && c.kind != NodeKind::QualifiedName
-                    && c.kind != NodeKind::TemplateId) {
+                    && c.kind != NodeKind::TemplateId
+                    && c.kind != NodeKind::DecltypeExpr) {
                     ok = false;
                 }
             } else {

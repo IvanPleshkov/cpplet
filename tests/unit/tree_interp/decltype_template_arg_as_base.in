@@ -1,0 +1,60 @@
+// #667 (residue 3) — a template argument spelled `decltype(x)` used as
+// a BASE class. Two independent breakages fed the same symptom:
+//
+//   * `substitute()` replaces a base-spec template parameter with the
+//     argument node AS WRITTEN, so the instance kept a
+//     `BaseSpec(DecltypeExpr)`; `resolve_one_base` only walked name
+//     shapes and recorded a NULL base — the whole base subobject (and
+//     every inherited member) vanished silently.
+//   * the QualifiedName SFINAE detector in `substitute()` rejected a
+//     DecltypeExpr in the qualifier slot, so
+//     `using Ts::operator()...;` substituting to
+//     `decltype(l1)::operator()` PRUNED the entire class instance —
+//     the `overloaded{...}` idiom's instance never existed at all.
+//
+// Still absent (separate gap, left on #667): the CTAD spelling
+// `overloaded ov{l1, l2};` deduces `overloaded<auto, auto>`.
+
+struct A { int v; int operator()(int x) { return x + 1; } };
+struct B { int w; int operator()(double) { return 100; } };
+
+template <class T> struct One : T { };
+template <class T, class U> struct Two : T, U {
+    using T::operator();
+    using U::operator();
+};
+template <class... Ts> struct Over : Ts... { using Ts::operator()...; };
+
+int main() {
+    A a;
+    B b;
+
+    // 1. single decltype base — the inherited field must exist
+    One<decltype(a)> o1;
+    o1.v = 40;
+    if (o1.v != 40) return 1;
+    if (o1(1) != 2) return 2;
+
+    // 2. two decltype bases plus using-declarations naming them
+    Two<decltype(a), decltype(b)> t;
+    t.v = 3;
+    t.w = 4;
+    if (t.v + t.w != 7) return 3;
+    if (t(41) != 42) return 4;
+    if (t(1.5) != 100) return 5;
+
+    // 3. the overloaded idiom over lambda closure types, explicit args
+    auto l1 = [](int x) { return x + 1; };
+    auto l2 = [](double) { return 100; };
+    Over<decltype(l1), decltype(l2)> ov{l1, l2};
+    if (ov(41) != 42) return 6;
+    if (ov(1.5) != 100) return 7;
+
+    // 4. a named base mixed with a decltype one still works
+    Two<A, decltype(b)> m;
+    m.v = 9;
+    m.w = 1;
+    if (m.v + m.w != 10) return 8;
+
+    return 0;
+}

@@ -191,6 +191,22 @@ void Lowerer::resolve_one_base(Class& cls, const Node& base_spec) {
         TypePtr bt = lower_type(name);
         if (bt && bt->kind == TypeKind::Struct) base = bt->class_def;
     }
+    // #667 — the same peel for a base that arrives as a
+    // `decltype(...)` operand. `substitute()` replaces a base-spec
+    // template parameter with the template ARGUMENT NODE AS WRITTEN,
+    // so `template <class T> struct O : T {}; O<decltype(a)> o;`
+    // instantiates with `BaseSpec(DecltypeExpr(a))` even though the
+    // instance key spells the resolved `O<A>`. `resolve_class_decl`
+    // only walks name shapes, so `d` came back NULL, the base was
+    // recorded null, and the whole base subobject vanished — every
+    // inherited member (including the `operator()` the
+    // `overloaded{...}` idiom calls) lowered to a Placeholder.
+    // `lower_type` already types a DecltypeExpr operand off its
+    // pinned `resolved_decl`.
+    if (!base && name.kind == NodeKind::DecltypeExpr) {
+        TypePtr bt = lower_type(name);
+        if (bt && bt->kind == TypeKind::Struct) base = bt->class_def;
+    }
     cls.bases.push_back(base);
     cls.base_is_virtual.push_back(is_virtual);
     // Access: the BaseSpec rule parks the access keyword in
