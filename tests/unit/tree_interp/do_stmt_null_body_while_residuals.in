@@ -1,0 +1,76 @@
+// #663 — the two residual shapes of #654's null-statement-as-body fix.
+//
+// `empty-stmt`'s body-position leg refuses a `while (c) ;` while a live
+// `do` keyword remains at this level, because that `;` could be the
+// do-statement's terminator. The refusal lasts the whole pass, and
+// `expr-stmt` (registered below) then walked in behind it and claimed
+// the head's own `ParenExpr` plus the `;` as one ExprStmt, orphaning
+// the `while` keyword for good — the statement reached the interpreter
+// as `statement kind not yet supported: Placeholder`.
+//
+// Two shapes hit it:
+//   1. a `do` whose BODY folds via a rule registered below empty-stmt
+//      (try-stmt / catch-clause), followed by a null-body `while` — the
+//      do is still unfolded when empty-stmt scans, so it refuses;
+//   2. a `do` whose body IS a null-body `while` — a permanent-refusal
+//      cycle: the inner `;` refuses because the do is live, and the do
+//      can never fold because its body never does.
+//
+// The fix pairs a defer on expr-stmt (never claim a loop/if head's
+// `ParenExpr ;`) with a body-position leg for a `while` whose own left
+// neighbour is the live `do` — that while opens the do's body, so its
+// `;` is a null body rather than the do's terminator.
+//
+// Cross-checked against g++ -std=c++17: this program returns 0.
+
+int main() {
+    // Shape 1 — a late-folding do body before a null-body while.
+    int z = 2;
+    do try { z = z + 1; } catch (int) { z = 0; } while (z < 0);
+    if (z != 3) return 1;
+    while (z--) ;
+    if (z != -1) return 2;
+
+    // Shape 2 — the do's body is a null-body while.
+    int c = 0;
+    do while (c) ; while (c);
+    if (c != 0) return 3;
+
+    // The same cycle with a body that actually runs: the inner while
+    // drains its counter, the do's trailing condition is false.
+    int d = 3;
+    do while (d--) ; while (0);
+    if (d != -1) return 4;
+
+    // A do whose body is a while WITH a statement body still folds the
+    // ordinary way (expr-stmt owns that `;`, not empty-stmt).
+    int e = 3;
+    do while (e) e = e - 1; while (0);
+    if (e != 0) return 5;
+
+    // A do-while trailer must still not be mistaken for a null body:
+    // the `;` after `while (n < 3)` terminates the do-statement.
+    int n = 0;
+    do { n = n + 1; } while (n < 3);
+    if (n != 3) return 6;
+
+    // A do with a ParenExpr body — the expr-stmt defer must not claim
+    // `(w = w + 1);` here, its left neighbour is `do`, not a head.
+    int w = 0;
+    do (w = w + 1); while (w < 2);
+    if (w != 2) return 7;
+
+    // Null bodies on the other heads, after a folded do-statement.
+    int m = 1;
+    do ; while (--m);
+    if (m != 0) return 8;
+    int t = 0;
+    if (m) ; else t = 9;
+    if (t != 9) return 9;
+    int k = 0;
+    for (int i = 0; i < 4; i++) ;
+    while (k) ;
+    if (k != 0) return 10;
+
+    return 0;
+}

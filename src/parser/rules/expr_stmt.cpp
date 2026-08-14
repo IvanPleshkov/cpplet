@@ -182,6 +182,36 @@ public:
                 break;
             }
         }
+        // Don't claim a `ParenExpr ;` that is a loop/if HEAD's
+        // condition followed by a null-statement body (#663). This is
+        // the mirror of `empty-stmt`'s `body_position` leg (#654): that
+        // rule outranks expr-stmt and normally folds the `;` first, but
+        // it deliberately REFUSES while a live `do` keyword is still
+        // waiting at this level, and a refusal lasts the whole pass.
+        // Without this defer expr-stmt walks in behind the refusal and
+        // eats the head's own condition, leaving the `while` / `if`
+        // keyword orphaned for good. `Head ( c ) ;` is never an
+        // expression statement under any reading — either empty-stmt or
+        // do-stmt owns that `;` — so the defer costs nothing.
+        if (e->kind == NodeKind::ParenExpr && i > 0) {
+            long back = -1;
+            const Node* h = peek(p, i, back);
+            while (h && (h->kind == NodeKind::AttributeList
+                         || is_kw(h, KeywordId::Constexpr))) {
+                h = peek(p, i, --back);
+            }
+            if (h && h->kind == NodeKind::TokenKw) {
+                switch (h->keyword_id) {
+                    case KeywordId::If:
+                    case KeywordId::For:
+                    case KeywordId::Switch:
+                    case KeywordId::While:
+                        return {};
+                    default:
+                        break;
+                }
+            }
+        }
         auto rep = fresh(NodeKind::ExprStmt, *e, *s);
         rep->children.push_back(std::move(p.children[i]));
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};

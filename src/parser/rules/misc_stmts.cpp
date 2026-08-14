@@ -137,18 +137,28 @@ private:
             case KeywordId::For:
             case KeywordId::Switch:
                 return true;
-            case KeywordId::While:
-                // `while (c) ;` is a loop with a null body only if this
-                // `while` is not the trailer of a do-statement, whose
-                // own `;` is the statement terminator. A do-statement
-                // that has already folded left no `do` keyword behind,
-                // so a live one at this level means do-stmt is still
-                // waiting for this semicolon.
+            case KeywordId::While: {
+                // `do while (c) ;` — a `while` whose own left neighbour
+                // is the live `do` opens the do-statement's BODY, so
+                // this `;` is that while's null body and NOT the do's
+                // terminator (#663). Deciding it here is what breaks
+                // the permanent-refusal cycle: the do can only fold
+                // once its body folds, and its body can only fold once
+                // this `;` does.
+                if (is_kw(peek(p, i, back - 1), KeywordId::Do)) return true;
+                // Otherwise `while (c) ;` is a loop with a null body
+                // only if this `while` is not the trailer of a
+                // do-statement, whose own `;` is the statement
+                // terminator. A do-statement that has already folded
+                // left no `do` keyword behind, so a live one at this
+                // level means do-stmt is still waiting for this
+                // semicolon.
                 for (std::size_t j = i; j-- > 0; ) {
                     const Node* n = p.children[j].get();
                     if (n && is_kw(n, KeywordId::Do)) return false;
                 }
                 return true;
+            }
             default:
                 return false;
         }
