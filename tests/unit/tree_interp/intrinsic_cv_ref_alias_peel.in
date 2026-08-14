@@ -12,10 +12,11 @@
 // Peeling stops at the type structure: the const / volatile / & / &&
 // the trait is asking about must survive it.
 //
-// Known gap, deliberately not covered: a FUNCTION-BODY-LOCAL alias of a
-// dependent type (`using loc = T;` inside a template body) still keeps
-// its NameRef pinned to the generic declaration inside instances, so it
-// is answered on the pre-substitution shape.
+// A FUNCTION-BODY-LOCAL alias of a dependent type (`using loc = T;`
+// inside a template body) was the gap left open here; its NameRef is
+// still pinned to the generic declaration inside instances, so the peel
+// now consults the fold walk's own record of the block-scope aliases it
+// passed. Covered by intrinsic_trait_body_local_alias.in (#578).
 //
 // The `Dispatch` section at the bottom exercises the other side of that
 // trade-off: a member alias carrying STRUCTURE over a dependent leaf

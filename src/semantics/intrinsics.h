@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 
 #include <string_view>
+#include <vector>
 
 class SymbolTable;
 class InstanceRegistry;
@@ -48,6 +49,18 @@ void fold_intrinsics(Node& root, SymbolTable& st,
                      Diagnostics* diagnostics = nullptr,
                      bool final_pass = false);
 
+// One function-body-local `using X = TARGET;` the fold walk entered.
+// Instantiation re-pins a class-MEMBER alias NameRef to the instance's
+// own declaration, but a block-scope alias keeps pointing at the
+// GENERIC declaration — and its dependent target — even inside an
+// instance body, so the trait peel cannot go through `resolved_decl`
+// there. `fold_intrinsics` records the block-scope aliases it walks
+// past, innermost last, and hands the list to the fold (#578).
+struct LocalTypeAlias {
+    std::string_view name;
+    const Node*      target = nullptr;
+};
+
 // Single-call entry point: try to fold a CallExpr if its callee names
 // a known intrinsic. `enclosing_function_name` powers
 // `__builtin_FUNCTION()`; empty when called outside any function.
@@ -56,6 +69,8 @@ NodePtr try_fold_intrinsic_call(const Node& call_expr, SymbolTable& st,
                                   std::string_view enclosing_function_name = {},
                                   InstanceRegistry* registry = nullptr,
                                   Diagnostics* diagnostics = nullptr,
-                                  const Node* enclosing_class = nullptr);
+                                  const Node* enclosing_class = nullptr,
+                                  const std::vector<LocalTypeAlias>*
+                                      local_aliases = nullptr);
 
 }  // namespace semantics

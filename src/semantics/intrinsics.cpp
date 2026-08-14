@@ -838,6 +838,17 @@ NodePtr make_reflection_of(const Declaration* d, const Node& src,
     return rx;
 }
 
+// Innermost-first lookup of a block-scope alias by spelling. Null when
+// the name was not declared by any enclosing block we walked through.
+const Node* find_local_alias(const std::vector<LocalTypeAlias>* aliases,
+                              std::string_view name) {
+    if (!aliases || name.empty()) return nullptr;
+    for (auto it = aliases->rbegin(); it != aliases->rend(); ++it) {
+        if (it->name == name) return it->target;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 NodePtr try_fold_intrinsic_call(const Node& call,
@@ -846,7 +857,9 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                                   std::string_view enclosing_function_name,
                                   InstanceRegistry* registry,
                                   Diagnostics* diagnostics,
-                                  const Node* enclosing_class) {
+                                  const Node* enclosing_class,
+                                  const std::vector<LocalTypeAlias>*
+                                      local_aliases) {
     if (call.kind != NodeKind::CallExpr || call.children.size() < 2) {
         return nullptr;
     }
@@ -2056,7 +2069,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     // `peel_owned` — the peel hands out raw pointers into them and
     // they must outlive this fold.
     std::vector<NodePtr> peel_owned;
-    auto peel_type_alias = [&st, &peel_owned](const Node* t) -> const Node* {
+    auto peel_type_alias = [&st, &peel_owned,
+                             local_aliases](const Node* t) -> const Node* {
         for (int depth = 0; t && depth < 16; ++depth) {
             const Declaration* d = nullptr;
             if ((t->kind == NodeKind::NameRef
@@ -2133,6 +2147,19 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                         && !an.children.empty()) {
                 target = an.children[0].get();
             }
+            // A block-scope alias's Declaration belongs to the
+            // GENERIC body even when we are folding an instance copy,
+            // so its target is still the pre-substitution type. The
+            // walk's own record of the aliases it passed carries the
+            // node from THIS tree — prefer it (#578).
+            if (d->owning_scope
+                && (d->owning_scope->kind == ScopeKind::Block
+                     || d->owning_scope->kind == ScopeKind::Function)) {
+                if (const Node* local = find_local_alias(local_aliases,
+                                                          d->name)) {
+                    target = local;
+                }
+            }
             if (!target) return t;
             if (target->kind == NodeKind::TemplateId) {
                 // Null when the id doesn't head an alias template
@@ -2160,13 +2187,16 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     //
     // Two restrictions, each paid for by a regression:
     //
-    // (a) CLASS-MEMBER aliases only. A member alias NameRef re-pins
-    //     to the instance's own declaration, so the deferred fold
-    //     finds the concrete target. A function-body-local `using
-    //     loc = T;` keeps pointing at the generic declaration even
-    //     inside an instance, so bailing there would leave the call
-    //     unfolded forever (Placeholder at run time) instead of
-    //     merely answering it on the pre-substitution shape.
+    // (a) CLASS-MEMBER and function-body-local aliases only — a name
+    //     whose declaration can be re-read per instance. A member
+    //     alias NameRef re-pins to the instance's own declaration; a
+    //     block-scope `using loc = T;` does NOT (it keeps pointing at
+    //     the generic declaration), which is why the peel consults
+    //     `local_aliases` for that case. Both therefore reach the
+    //     substituted target in the post-instantiate fold, so the bail
+    //     defers the answer instead of losing it (#578). Without the
+    //     block-scope half the trait answered on the pre-substitution
+    //     shape and baked the wrong constant into every instance.
     //
     // (b) The peel must land on a NAKED dependent name — the
     //     `using type = T;` shape, where the alias contributes no
@@ -2186,10 +2216,18 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             && !a->children.empty() && a->children.back()) {
             d = a->children.back()->resolved_decl;
         }
-        if (!d || !d->owning_scope
-            || d->owning_scope->kind != ScopeKind::Class) {
-            return false;
-        }
+        if (!d || !d->owning_scope) return false;
+        const ScopeKind sk = d->owning_scope->kind;
+        const bool recoverable =
+            sk == ScopeKind::Class
+            || ((sk == ScopeKind::Block || sk == ScopeKind::Function)
+                 // Only a shape the peel can re-read per instance: a
+                 // block-scope name the walk actually recorded. A
+                 // `typedef` (or an alias the walk never passed) has no
+                 // per-instance node here, so deferring it would lose
+                 // the answer for good.
+                 && find_local_alias(local_aliases, d->name));
+        if (!recoverable) return false;
         const Node* peeled = peel_type_alias(a);
         return peeled && peeled != a
                && peeled->kind == NodeKind::NameRef
@@ -3318,7 +3356,8 @@ void walk(Node& node, SymbolTable& st,
           Diagnostics* diagnostics,
           bool fold_in_defaults,
           bool* deferred = nullptr,
-          bool in_default_arg = false) {
+          bool in_default_arg = false,
+          const std::vector<LocalTypeAlias>* local_aliases = nullptr) {
     // Update the enclosing-function cursor when entering a FuncDef.
     // The FuncDef's name slot is `children[1]` for free / member
     // functions; ctors/dtors put the name at children[0]. We accept
@@ -3343,6 +3382,12 @@ void walk(Node& node, SymbolTable& st,
     if (node.kind == NodeKind::ClassDecl) {
         here_class = &node;
     }
+    // Block-scope `using X = …;` declarations passed so far, extended
+    // in declaration order as the loop below walks them. `extended`
+    // owns the copy only for a Block that actually declares one; every
+    // other node just forwards the incoming list (#578).
+    std::vector<LocalTypeAlias> extended;
+    const std::vector<LocalTypeAlias>* here_aliases = local_aliases;
     for (std::size_t i = 0; i < node.children.size(); ++i) {
         Node* child = node.children[i].get();
         if (!child) continue;
@@ -3351,6 +3396,25 @@ void walk(Node& node, SymbolTable& st,
         // context.
         const bool child_in_default =
             in_default_arg || (node.kind == NodeKind::ParamDecl && i == 2);
+        // Record a block-scope alias BEFORE recursing past it: C++
+        // requires the declaration to precede every use, so appending
+        // in walk order keeps an inner `using` from shadowing an outer
+        // one for the statements above it. `UsingAliasDecl` spells
+        // (name, target); `TypedefDecl` spells (target, name).
+        if (node.kind == NodeKind::Block
+            && (child->kind == NodeKind::UsingAliasDecl
+                 || child->kind == NodeKind::TypedefDecl)
+            && child->children.size() >= 2
+            && child->children[0] && child->children[1]) {
+            const bool is_using = child->kind == NodeKind::UsingAliasDecl;
+            const Node* name_n = child->children[is_using ? 0 : 1].get();
+            const Node* target_n = child->children[is_using ? 1 : 0].get();
+            if (name_n->kind == NodeKind::NameRef) {
+                if (extended.empty() && here_aliases) extended = *here_aliases;
+                extended.push_back({name_n->text, target_n});
+                here_aliases = &extended;
+            }
+        }
         // `__make_integer_seq<Tmpl, T, N>` — rewrites the TemplateId
         // into `Tmpl<T, 0, 1, …, N-1>`. The instantiation machinery
         // then picks up `Tmpl<…>` as a normal template-id with
@@ -3449,7 +3513,7 @@ void walk(Node& node, SymbolTable& st,
             // with the inner still in raw CallExpr shape and bails.
             walk(*child, st, file_name, here_fn, here_class,
                   registry, diagnostics, fold_in_defaults, deferred,
-                  child_in_default);
+                  child_in_default, here_aliases);
             if (child_in_default && !fold_in_defaults
                 && is_source_location_intrinsic(*child)) {
                 if (deferred) *deferred = true;
@@ -3458,14 +3522,15 @@ void walk(Node& node, SymbolTable& st,
             if (auto folded = try_fold_intrinsic_call(*child, st,
                                                       file_name, here_fn,
                                                       registry, diagnostics,
-                                                      here_class)) {
+                                                      here_class,
+                                                      here_aliases)) {
                 node.children[i] = std::move(folded);
             }
             continue;
         }
         walk(*child, st, file_name, here_fn, here_class,
               registry, diagnostics, fold_in_defaults, deferred,
-              child_in_default);
+              child_in_default, here_aliases);
     }
 }
 

@@ -1,0 +1,114 @@
+// #578: a FUNCTION-BODY-LOCAL `using loc = T;` inside a template body.
+// The trait used to fold in the UNINSTANTIATED body against `T` itself
+// — `__is_const(loc)` became `false` once, in the generic tree, and
+// every instance inherited that wrong constant.
+//
+// Unlike a class-MEMBER alias, a block-scope alias NameRef is NOT
+// re-pinned to the instance's own declaration, so the deferred fold
+// cannot reach the substituted target through `resolved_decl`. The fold
+// walk therefore records the block-scope aliases it passes and the peel
+// consults that list first; the post-instantiate `fold_intrinsics`
+// sweep over the registry then answers each instance on its own body.
+//
+// Covered here: cv / reference traits over a naked local alias, a local
+// alias of a local alias, both spellings (`using` and `typedef`), a
+// nested-block alias that SHADOWS an outer one, a local alias carrying
+// structure over the dependent leaf (`using p = T*;` — must still fold,
+// never defer), and the non-template control that always worked.
+
+// Non-template control: nothing dependent, folds at the generic pass.
+int plain() {
+    using li = const int;
+    using li2 = li;
+    if (!__is_const(li))  return 1;
+    if (!__is_const(li2)) return 2;
+    if ( __is_volatile(li)) return 3;
+    return 0;
+}
+
+// The naked dependent leaf: answer differs per instance.
+template <class T>
+int cv_probe() {
+    using loc = T;
+    using loc2 = loc;            // chain through a second local alias
+    int r = 0;
+    if (__is_const(loc))            r += 1;
+    if (__is_volatile(loc))         r += 2;
+    if (__is_lvalue_reference(loc)) r += 4;
+    if (__is_rvalue_reference(loc)) r += 8;
+    if (__is_const(loc2) != __is_const(loc)) r += 16;
+    return r;
+}
+
+// Same body, separate template: `f<int&>` and `f<int&&>` of the SAME
+// template collide in the instance registry (a pre-existing key-
+// spelling bug, reproducible with no alias at all — `cv_probe<int&&>`
+// answers `int&` once `cv_probe<int&>` exists), so the rvalue-reference
+// case gets its own template rather than encoding that bug here.
+template <class T>
+int rr_probe() {
+    using loc = T;
+    int r = 0;
+    if (__is_lvalue_reference(loc)) r += 4;
+    if (__is_rvalue_reference(loc)) r += 8;
+    return r;
+}
+
+// The `typedef` spelling of the same thing — (target, name) instead of
+// (name, target).
+template <class T>
+int td_probe() {
+    typedef T loc;
+    typedef loc loc2;
+    int r = 0;
+    if (__is_const(loc))    r += 1;
+    if (__is_volatile(loc2)) r += 2;
+    return r;
+}
+
+// Structure over the dependent leaf: decided whatever T becomes.
+template <class T>
+int structured() {
+    using p = T*;
+    using cr = const T&;
+    if (!__is_pointer(p))            return 1;
+    if ( __is_reference(p))          return 2;
+    if (!__is_lvalue_reference(cr))  return 3;
+    return 0;
+}
+
+// A nested block redeclares the name; the inner alias must win only
+// inside that block.
+template <class T>
+int shadowed() {
+    using a = int;
+    int r = 0;
+    if (__is_const(a)) r += 1;       // outer: plain int
+    {
+        using a = const T;
+        if (__is_const(a)) r += 2;   // inner: const whatever T is
+    }
+    if (__is_const(a)) r += 4;       // outer again
+    return r;
+}
+
+int main() {
+    if (plain()) return plain();
+
+    if (cv_probe<int>()            != 0)  return 10;
+    if (cv_probe<const int>()      != 1)  return 11;
+    if (cv_probe<volatile int>()   != 2)  return 12;
+    if (cv_probe<int&>()           != 4)  return 13;
+    if (rr_probe<int&&>()          != 8)  return 14;
+
+    if (td_probe<int>()            != 0)  return 15;
+    if (td_probe<const int>()      != 1)  return 16;
+    if (td_probe<volatile int>()   != 2)  return 17;
+
+    if (structured<int>())   return 20 + structured<int>();
+    if (structured<char>())  return 30 + structured<char>();
+
+    if (shadowed<int>()       != 2) return 40;
+    if (shadowed<const int>() != 2) return 41;
+    return 0;
+}
