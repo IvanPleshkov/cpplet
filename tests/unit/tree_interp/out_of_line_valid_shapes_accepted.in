@@ -1,0 +1,117 @@
+// #562 companion — the shapes `validate_out_of_line_defs` must stay
+// SILENT about. Every definition below binds to a real in-class
+// declaration (or is not a member definition at all), so a diagnostic
+// here would be a false positive from the one-sided pass.
+//
+// Assert chain; the exit code names the first failure.
+
+struct Plain {
+    Plain();
+    ~Plain();
+    int get() const;
+    static int stat();
+    virtual int virt();
+    bool operator==(const Plain&) const;
+    int v;
+};
+
+Plain::Plain() : v(3) {
+}
+
+Plain::~Plain() {
+}
+
+int Plain::get() const {
+    return v;
+}
+
+int Plain::stat() {
+    return 4;
+}
+
+int Plain::virt() {
+    return 5;
+}
+
+bool Plain::operator==(const Plain& o) const {
+    return v == o.v;
+}
+
+namespace N {
+
+struct Q {
+    int get();
+    ~Q();
+};
+
+int Q::get() {
+    return 6;
+}
+
+Q::~Q() {
+}
+
+// A namespace-qualified FREE function, not a member definition. Only
+// the validator's silence is asserted — calling it still fails to bind
+// ("function 'free_fn' has no body"), an adjacent gap outside #562.
+void free_fn();
+
+}  // namespace N
+
+void N::free_fn() {
+}
+
+template <class T>
+struct Tmpl {
+    T m();
+    ~Tmpl();
+};
+
+template <class T>
+T Tmpl<T>::m() {
+    return T(7);
+}
+
+template <class T>
+Tmpl<T>::~Tmpl() {
+}
+
+struct Base {
+    virtual int v();
+};
+
+struct Der : Base {
+    int v() override;
+};
+
+int Base::v() {
+    return 8;
+}
+
+int Der::v() {
+    return 9;
+}
+
+int main() {
+    Plain p;
+    if (p.get() != 3) return 1;
+    if (Plain::stat() != 4) return 2;
+    if (p.virt() != 5) return 3;
+    Plain q;
+    if (!(p == q)) return 4;
+
+    N::Q nq;
+    if (nq.get() != 6) return 5;
+    // N::free_fn();  // see the note above
+
+    Tmpl<int> t;
+    if (t.m() != 7) return 6;
+
+    Base b;
+    if (b.v() != 8) return 7;
+    Der d;
+    Base* bp = &d;
+    if (bp->v() != 9) return 8;
+
+    return 0;
+}

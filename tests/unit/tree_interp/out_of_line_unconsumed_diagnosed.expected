@@ -1,0 +1,4 @@
+<unknown>:16:1: error: out-of-line definition of 'C::foo' does not name a member of 'C'
+<unknown>:22:1: error: out-of-line definition of 'D::~D' does not name a member of 'D'
+<unknown>:28:1: error: out-of-line definition of 'E::E' does not name a member of 'E'
+<unknown>:40:1: error: out-of-line definition of 'F::undeclared' does not name a member of 'F'

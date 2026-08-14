@@ -1,0 +1,47 @@
+// #562 — an out-of-line definition that binds to no in-class
+// declaration is dead code. A member function eventually dies loud at
+// its call site ("function 'f' has no body"), but a CONSTRUCTOR or
+// DESTRUCTOR has no call site: `D::~D() { … }` for a class that never
+// declared one simply never runs. `validate_out_of_line_defs` rejects
+// all three before lowering.
+//
+// Four diagnostics are expected, in source order. g++ -std=c++20
+// rejects every one of them ("no declaration matches 'void C::foo()'",
+// "definition of implicitly-declared 'D::~D()'", ...).
+
+struct C {
+    int x;
+};
+
+void C::foo() {
+}
+
+struct D {
+};
+
+D::~D() {
+}
+
+struct E {
+};
+
+E::E() {
+}
+
+namespace N {
+
+struct F {
+    void declared();
+};
+
+void F::declared() {
+}
+
+void F::undeclared() {
+}
+
+}  // namespace N
+
+int main() {
+    return 0;
+}

@@ -36,6 +36,7 @@
 #include "semantics/validate_designated_inits.h"
 #include "semantics/validate_member_access.h"
 #include "semantics/validate_narrowing.h"
+#include "semantics/validate_out_of_line_defs.h"
 #include "semantics/validate_pointer_init.h"
 #include "semantics/validate_redefinitions.h"
 #include "semantics/validate_undeclared_names.h"
@@ -730,6 +731,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("validate_const_correctness", validate_const_correctness(st, diagnostics_, *root));
     STEP("validate_ambiguous_calls", validate_ambiguous_calls(st, diagnostics_, *root));
     STEP("validate_redefinitions", validate_redefinitions(st, diagnostics_, *root));
+    STEP("validate_out_of_line_defs", validate_out_of_line_defs(st, diagnostics_, *root));
 
     // --dump-symbols: snapshot the symbol table after scope build. It runs an
     // early `resolve_coroutine_promise_types` (the CORO head) so coroutine
