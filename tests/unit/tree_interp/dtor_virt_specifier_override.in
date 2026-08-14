@@ -1,0 +1,39 @@
+// #684 — a destructor carrying a virt-specifier-seq (`override` /
+// `final`) must still fold into a DtorDef. Before the fix the whole
+// member stayed as raw tokens in the ClassBody, so the DERIVED dtor
+// simply did not exist: only `~A` ran and the cleanup was silently
+// lost, both on scope exit and on `delete` through a base pointer.
+//
+// `log_` records the order digit-by-digit: derived-then-base is 21 in
+// every leg (verified against g++). Each leg resets the log and gets
+// its own assert number, so the exit code names the failing leg.
+
+int log_ = 0;
+
+struct A { virtual ~A() { log_ = log_ * 10 + 1; } };
+struct B : A { ~B() override { log_ = log_ * 10 + 2; } };
+
+struct C { virtual ~C() { log_ = log_ * 10 + 1; } };
+struct D : C { ~D() noexcept final { log_ = log_ * 10 + 2; } };
+
+// Declaration-only form: the virt-specifier sits before the `;`, and
+// the body arrives out of line.
+struct E { virtual ~E() { log_ = log_ * 10 + 1; } };
+struct F : E { ~F() override; };
+F::~F() { log_ = log_ * 10 + 2; }
+
+int main() {
+    { B b; }
+    if (log_ != 21) return 1;
+
+    log_ = 0;
+    C* p = new D();
+    delete p;                       // virtual dispatch reaches ~D first
+    if (log_ != 21) return 2;
+
+    log_ = 0;
+    { F f; }
+    if (log_ != 21) return 3;
+
+    return 0;
+}

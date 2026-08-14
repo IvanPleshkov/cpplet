@@ -16,7 +16,7 @@ public:
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody; }
     bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Tilde; }
-    std::size_t lookforward() const override { return 4; }
+    std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!at_member_decl_start(p, i)) return {};
         const Node* tilde = peek(p, i);
@@ -33,6 +33,12 @@ public:
         // Optional `noexcept` / `throw(...)` exception spec.
         bool spec_noexcept = false;
         after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
+        if (after_pg == static_cast<std::size_t>(-1)) return {};
+        // `~B() override;` / `~B() final = default;` — the virt-specifier
+        // -seq sits between the exception-spec and the `= default` /
+        // `;` terminator (#684).
+        bool dtor_is_final = false;
+        after_pg = absorb_virt_specifiers(p, after_pg, &dtor_is_final);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
         bool is_deleted = false;
         bool is_defaulted = false;
@@ -68,6 +74,7 @@ public:
 
         auto rep = fresh(NodeKind::DtorDecl, *tilde, *term);
         rep->is_noexcept = spec_noexcept;
+        rep->is_final = dtor_is_final;
         rep->is_defaulted = is_defaulted;
         rep->is_deleted = is_deleted;
         rep->deleted_reason = deleted_reason;

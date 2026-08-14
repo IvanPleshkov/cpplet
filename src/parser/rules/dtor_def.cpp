@@ -12,7 +12,7 @@ public:
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenPunct; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody; }
     bool accepts_first_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Tilde; }
-    std::size_t lookforward() const override { return 5; }
+    std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
         if (!at_member_decl_start(p, i)) return {};
         const Node* tilde = peek(p, i);
@@ -28,12 +28,20 @@ public:
         bool spec_noexcept = false;
         body_idx = absorb_exception_spec(p, body_idx, &spec_noexcept);
         if (body_idx == static_cast<std::size_t>(-1)) return {};
+        // `~B() override` / `~B() final` — a destructor overriding a
+        // virtual base destructor may carry a virt-specifier-seq. Left
+        // unabsorbed the whole member stays unfolded and the derived
+        // destructor silently never runs (#684).
+        bool dtor_is_final = false;
+        body_idx = absorb_virt_specifiers(p, body_idx, &dtor_is_final);
+        if (body_idx == static_cast<std::size_t>(-1)) return {};
         const Node* b = p.children[body_idx].get();
         // Function-try-block on a destructor.
         if (!b || (b->kind != NodeKind::Block && b->kind != NodeKind::TryStmt)) return {};
 
         auto rep = fresh(NodeKind::DtorDef, *tilde, *b);
         rep->is_noexcept = spec_noexcept;
+        rep->is_final = dtor_is_final;
         rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         rep->children.push_back(std::move(p.children[body_idx]));
         return {body_idx + 1 - i, std::move(rep)};

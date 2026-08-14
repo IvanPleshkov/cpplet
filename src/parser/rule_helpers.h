@@ -696,6 +696,26 @@ inline std::size_t absorb_exception_spec(const Node& parent,
     return idx;
 }
 
+// Scan past the virt-specifier-seq (`override` / `final`, in any order
+// and any number per [class.mem.general]) that may sit between a member
+// function's exception-spec and its body / `= default` / `;`. Both are
+// CONTEXTUAL keywords, so they arrive as plain `NameRef`s. Returns the
+// index of the first sibling that is not a virt-specifier, or -1 when
+// the run walks off the end. `out_is_final` is set when `final` was
+// seen (feeds `Node::is_final`, i.e. the `__is_final` intrinsic).
+inline std::size_t absorb_virt_specifiers(const Node& parent,
+                                          std::size_t idx,
+                                          bool* out_is_final = nullptr) {
+    while (idx != static_cast<std::size_t>(-1) && idx < parent.children.size()) {
+        const Node* tok = parent.children[idx].get();
+        if (!tok || tok->kind != NodeKind::NameRef) break;
+        if (tok->text != "override" && tok->text != "final") break;
+        if (tok->text == "final" && out_is_final) *out_is_final = true;
+        idx = index_alive_offset(parent, idx, 1);
+    }
+    return idx;
+}
+
 inline bool is_punct(const Node* n, PunctuatorId id) {
     return n && n->kind == NodeKind::TokenPunct && n->punct_id == id;
 }
