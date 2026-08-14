@@ -37,11 +37,19 @@ public:
         if (!is_punct(lt, PunctuatorId::Less)) return {};
         // Single simple-expression arg — the multi-arg / unambig-
         // type cases are handled by `template-id-typed`. Accept a
-        // bare NameRef (`f<a>(b)`) or a bare IntegerLit
-        // (`g<5>(x)` — non-type template-arg shape).
+        // bare NameRef (`f<a>(b)`) or a bare literal
+        // (`g<5>(x)` — non-type template-arg shape). #670: the
+        // literal set has to cover every NTTP-capable literal kind,
+        // not just IntegerLit — `g<true>()` was left as a raw
+        // `Name < BoolLit > ParenGroup` token run, which downstream
+        // reads as a comparison chain and silently answers 0.
         if (!arg) return {};
         if (arg->kind != NodeKind::NameRef
-            && arg->kind != NodeKind::IntegerLit) return {};
+            && arg->kind != NodeKind::IntegerLit
+            && arg->kind != NodeKind::BoolLit
+            && arg->kind != NodeKind::CharLit
+            && arg->kind != NodeKind::FloatLit
+            && arg->kind != NodeKind::NullPtrLit) return {};
         if (!is_punct(gt, PunctuatorId::Greater)) return {};
         if (!tail) return {};
         if (tail->kind != NodeKind::ParenGroup
