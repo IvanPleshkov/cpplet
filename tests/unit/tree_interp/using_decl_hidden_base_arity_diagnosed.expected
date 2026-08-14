@@ -1,0 +1,2 @@
+<unknown>:40:5: error: no member 'D::f' overload accepts 2 argument(s)
+<unknown>:48:5: error: no member 'E::f' overload accepts 1 argument(s)

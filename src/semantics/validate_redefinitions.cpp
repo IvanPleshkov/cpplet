@@ -362,13 +362,31 @@ struct Checker {
         }
     }
 
-    // A class body that redirects the name lookup this check relies on:
-    // a member using-declaration ([namespace.udecl]) merges base-class
-    // overloads into the derived class's own overload set, so the class's
-    // direct declarations are no longer the whole candidate set. The
-    // parser spells both `using B::f;` and `using namespace N;` as
-    // UsingDirective, and neither is worth telling apart here.
-    static bool body_has_using_declaration(const Node& cls) {
+    // A member using-declaration ([namespace.udecl]/14) merges the NAMED
+    // base's overloads of that member into the derived class's own lookup
+    // set, so the class's direct declarations are no longer the whole
+    // candidate set. Collects the extra candidates a `using Base::member;`
+    // contributes into `out`.
+    //
+    // Returns false when the body carries a using-declaration this pass
+    // cannot read — an unread declaration might be the very overload that
+    // fits the call, so the whole check has to stand down (as it did
+    // wholesale before #560). Unreadable means: a qualifier that is not a
+    // plain class name (template-id, dependent or namespace-qualified
+    // nested-name-specifier, alias), a base that only INHERITS the name
+    // rather than declaring it, or an `operator` spelling when the call
+    // being checked names an operator. A using-declaration for a
+    // DIFFERENT member cannot contribute a candidate for this call and is
+    // skipped, so it no longer suppresses the check.
+    //
+    // The parser spells `using namespace N;` as a UsingDirective too;
+    // `keyword_id` tells the two apart, and a namespace/enum directive
+    // introduces no members here.
+    bool collect_using_decl_candidates(
+            const Node& cls, std::string_view member, Scope* from,
+            std::vector<const Declaration*>& out) {
+        const bool member_is_operator =
+            member.compare(0, 8, "operator") == 0;
         for (const auto& c : cls.children) {
             if (!c || c->kind != NodeKind::ClassBody) continue;
             for (const auto& m : c->children) {
@@ -379,10 +397,41 @@ struct Checker {
                        && inner->children.back()) {
                     inner = inner->children.back().get();
                 }
-                if (inner->kind == NodeKind::UsingDirective) return true;
+                if (inner->kind != NodeKind::UsingDirective) continue;
+                if (inner->keyword_id == KeywordId::Namespace
+                    || inner->keyword_id == KeywordId::Enum) {
+                    continue;
+                }
+                const Node* tgt = child_at(*inner, 0);
+                if (!tgt || tgt->kind != NodeKind::QualifiedName
+                    || tgt->children.size() < 2) {
+                    return false;
+                }
+                const Node* qual =
+                    tgt->children[tgt->children.size() - 2].get();
+                const Node* nm = tgt->children.back().get();
+                if (!qual || !nm) return false;
+                if (nm->kind != NodeKind::NameRef) {
+                    // `using B::operator();` — only an operator call can
+                    // be affected by it.
+                    if (member_is_operator) return false;
+                    continue;
+                }
+                if (qual->kind == NodeKind::NameRef
+                    && qual->text == nm->text) {
+                    continue;              // `using A::A;` — inheriting ctor
+                }
+                if (nm->text != member) continue;
+                const Declaration* base = class_named_by_type(st, *qual, from);
+                if (!base || base->is_template) return false;
+                const Scope* base_body = class_scope_of(*base);
+                if (!base_body) return false;
+                const auto* hits = base_body->find_direct(member);
+                if (!hits || hits->empty()) return false;
+                for (const Declaration* d : *hits) out.push_back(d);
             }
         }
-        return false;
+        return true;
     }
 
     // `obj.f(args)` / `p->f(args)`. Name lookup for a member call stops at
@@ -423,10 +472,18 @@ struct Checker {
         }
         const Scope* body = class_scope_of(*cls);
         if (!body || !body->ast_node) return;
-        if (body_has_using_declaration(*body->ast_node)) return;
+        // #560 — the candidate set is the class's own declarations of the
+        // name PLUS the ones a `using Base::name;` merged in, and nothing
+        // else: the bases a using-declaration does NOT name stay hidden
+        // behind the derived declaration.
+        std::vector<const Declaration*> unhidden;
+        if (!collect_using_decl_candidates(*body->ast_node, member->text,
+                                           from, unhidden)) {
+            return;
+        }
 
         const auto* found = body->find_direct(member->text);
-        if (!found || found->empty()) return;
+        if ((!found || found->empty()) && unhidden.empty()) return;
         // Every declaration of the name must be a plain member function
         // with a readable parameter list. A field, a nested type, a
         // member template or an explicit specialization means the
@@ -434,8 +491,11 @@ struct Checker {
         // member disqualifies the whole set, since it might have been the
         // one that fits.
         std::vector<Arity> arities;
-        arities.reserve(found->size());
-        for (const Declaration* d : *found) {
+        std::vector<const Declaration*> candidates;
+        if (found) candidates.assign(found->begin(), found->end());
+        candidates.insert(candidates.end(), unhidden.begin(), unhidden.end());
+        arities.reserve(candidates.size());
+        for (const Declaration* d : candidates) {
             if (!d || d->kind != DeclKind::Function) return;
             if (d->is_template || d->is_specialization) return;
             if (d->is_compiler_builtin) return;

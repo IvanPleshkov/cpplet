@@ -1,0 +1,55 @@
+// #560 — the ill-formed half of using_decl_unhides_named_base_only.in.
+// A call whose argument count only a NOT-named base's overload could
+// accept is ill-formed: the derived declaration hides that base's `f`
+// and the `using` names a different one ([namespace.udecl]/14 +
+// [class.member.lookup]/4). g++ rejects every numbered case below with
+// "no matching function for call to 'D::f(...)'".
+//
+// The PRE-segment arity validator used to stand down the moment a class
+// body carried ANY using-declaration, so these calls compiled and the
+// lowering-time picker — whose [P5a] merge was keyed on the name, not
+// on the base — dispatched them to the hidden overload, silently
+// running the wrong body. The validator now reads the named base's
+// declarations instead of bailing, and stays out of the way only for
+// using-declarations it cannot resolve.
+//
+// The unnumbered shapes are legal and must stay silent: any extra
+// diagnostic fails this test.
+
+struct X {
+    int f(int a) { return a + 10; }
+};
+
+struct Y {
+    int f(int a, int b) { return a + b + 20; }
+};
+
+struct D : X, Y {
+    using X::f;              // only X::f(int) joins D's set
+    int f() { return 7; }
+};
+
+struct E : X, Y {
+    using Y::f;              // only Y::f(int,int) joins E's set
+    int f() { return 7; }
+};
+
+int main() {
+    D d;
+    // 1 — two arguments: only the hidden Y::f(int,int) could take them.
+    d.f(1, 2);
+
+    // legal: the named base's overload, and D's own.
+    d.f(1);
+    d.f();
+
+    E e;
+    // 2 — one argument: only the hidden X::f(int) could take it.
+    e.f(1);
+
+    // legal: the named base's overload, and E's own.
+    e.f(1, 2);
+    e.f();
+
+    return 0;
+}

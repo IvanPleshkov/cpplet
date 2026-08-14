@@ -74,6 +74,22 @@
 //      [P5b]/[P5c] subobject verdict — see `repick_candidates`. Sites
 //      2 and 3 still restrict to owning_class == cls.
 //
+// [P5a] UsingDeclUnhidesBase (site 1, #545; keyed by #560) — a
+//      `using Base::f;` in the body makes THAT base's `f` overloads
+//      members of this class's lookup set ([namespace.udecl]/14), so
+//      [P5]'s wholesale shadowing becomes per-signature: only a
+//      derived declaration with the same signature hides its base
+//      counterpart, while a different-arity base overload survives.
+//      The merge is keyed on the base the declaration NAMES — the
+//      other bases' same-name overloads stay hidden — and the keying
+//      is applied only when every qualifier is spelled exactly like
+//      one of the candidate owners; a template-id, dependent or
+//      aliased qualifier, or a base that merely inherited the name,
+//      reverts to merging the whole inherited tier rather than
+//      dropping a legitimate overload on a guess. Runs BEFORE the
+//      hiding filters and returns directly, so it also bypasses the
+//      [P5b]/[P5c] subobject verdicts (still open in #560).
+//
 // [P5b] DerivedMostOwnerShadows (site 1, #492; refined by #515) —
 //      the same hiding rule applied between bases. Among the
 //      inherited candidates, one whose owning_class is a proper

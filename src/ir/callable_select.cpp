@@ -835,10 +835,19 @@ std::optional<std::size_t> unhidden_subobject_count(
 // inheriting-ctor synthesis in `lower_collect` does. The
 // `qual == name` form is `using A::A;` (an inherited constructor),
 // which that synthesis owns and this merge must not touch.
-// `has_member_using_decl` below is the boolean view; the count itself
-// is what lets `repick_candidates` tell a FULLY covered multi-owner
-// set apart from a partially covered one.
-std::size_t count_member_using_decls(const Class* cls, std::string_view name) {
+// The count itself is what lets `repick_candidates` tell a FULLY
+// covered multi-owner set apart from a partially covered one, and a
+// non-zero count is the "there is a member using-declaration for this
+// name" view the [P5a] merge gates on. `out_quals`, when given,
+// also collects each declaration's QUALIFIER spelling (`using X::f;`
+// -> "X") — the base the declaration names, which is what keys the
+// [P5a] merge (#560). An entry is the empty spelling when the
+// qualifier is not a plain name (a template-id, a dependent or
+// namespace-qualified nested-name-specifier); callers must treat an
+// empty entry as "unknown base" and not narrow on it.
+std::size_t count_member_using_decls(
+    const Class* cls, std::string_view name,
+    std::vector<std::string_view>* out_quals = nullptr) {
     if (!cls || !cls->ast_back) return 0;
     const ::Node* body = nullptr;
     for (const auto& ch : cls->ast_back->children) {
@@ -867,6 +876,11 @@ std::size_t count_member_using_decls(const Class* cls, std::string_view name) {
             if (nm->punct_id != PunctuatorId::LeftParen) continue;
             if (name != "operator()") continue;
             ++hits;
+            if (out_quals) {
+                out_quals->push_back(
+                    qual->kind == NodeKind::NameRef ? qual->text
+                                                    : std::string_view{});
+            }
             continue;
         }
         if (nm->kind != NodeKind::NameRef) continue;
@@ -875,12 +889,13 @@ std::size_t count_member_using_decls(const Class* cls, std::string_view name) {
             continue;                       // `using A::A;`
         }
         ++hits;
+        if (out_quals) {
+            out_quals->push_back(qual->kind == NodeKind::NameRef
+                                     ? qual->text
+                                     : std::string_view{});
+        }
     }
     return hits;
-}
-
-bool has_member_using_decl(const Class* cls, std::string_view name) {
-    return count_member_using_decls(cls, name) > 0;
 }
 
 bool owner_hidden_on_all_paths(const Class* from, const Class* target,
@@ -1253,9 +1268,44 @@ Function* find_method(Class* cls, std::string_view name,
         // base overload survives. Without this an inherited
         // `A::f(int)` stayed hidden behind a zero-parameter `B::f()`
         // and `b.f(5)` silently called the wrong body.
-        if (has_member_using_decl(cls, name)) {
+        std::vector<std::string_view> using_quals;
+        if (count_member_using_decls(cls, name, &using_quals) > 0) {
+            // #560 — the merge is keyed on the BASE the using-decl
+            // names: `struct D : X, Y { using X::f; ... }` unhides
+            // X::f only, and Y::f stays hidden behind D's own `f`
+            // ([namespace.udecl]/14 + [class.member.lookup]). Keying
+            // is only SAFE when every qualifier is spelled exactly
+            // like one of the candidate owners: `using X::f;` where
+            // X itself inherited `f` names an owner one level up, and
+            // a template-id / dependent / aliased qualifier has no
+            // plain spelling at all. Any qualifier that fails to
+            // match keeps the old merge-everything behaviour rather
+            // than dropping a legitimate overload on a guess.
+            bool base_keyed = !using_quals.empty();
+            for (std::string_view q : using_quals) {
+                if (q.empty()) { base_keyed = false; break; }
+                bool owned = false;
+                for (Function* m : cls->methods) {
+                    if (!m || m->owning_class == cls || m->name != name) {
+                        continue;
+                    }
+                    if (m->owning_class && m->owning_class->name == q) {
+                        owned = true;
+                        break;
+                    }
+                }
+                if (!owned) { base_keyed = false; break; }
+            }
             for (Function* m : cls->methods) {
                 if (!m || m->owning_class == cls || m->name != name) continue;
+                if (base_keyed) {
+                    const bool named =
+                        m->owning_class
+                        && std::find(using_quals.begin(), using_quals.end(),
+                                     m->owning_class->name)
+                               != using_quals.end();
+                    if (!named) continue;
+                }
                 if (std::find(own_hits.begin(), own_hits.end(), m)
                     == own_hits.end()) {
                     own_hits.push_back(m);

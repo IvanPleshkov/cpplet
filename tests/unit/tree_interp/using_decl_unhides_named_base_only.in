@@ -1,0 +1,80 @@
+// #560 — a member using-declaration unhides ONLY the base it names.
+// `struct D : X, Y { using X::f; int f(); }` merges X's `f` overloads
+// into D's lookup set ([namespace.udecl]/14); Y's stay hidden behind
+// D's own declaration ([class.member.lookup]/4). Both the PRE-segment
+// arity validator and the lowering-time member picker keyed the merge
+// on the NAME alone ("some using-declaration mentions f"), so every
+// inherited `f` came back — the validator stood down entirely and the
+// picker silently dispatched a call to a hidden base overload.
+//
+// Every shape below is well-formed and g++-verified; the numbered
+// returns say which dispatch went wrong. The ill-formed counterparts
+// (a call that only a hidden base could accept) live in
+// using_decl_hidden_base_arity_diagnosed.in.
+
+struct X {
+    int f(int a) { return a + 10; }
+    int f(int a, int b) { return a + b + 100; }
+};
+
+struct Y {
+    int f(int a) { return a + 20; }
+};
+
+// The named base's overloads join D's own set; Y::f stays hidden.
+struct D : X, Y {
+    using X::f;
+    int f() { return 7; }
+};
+
+// Mirror image — same bases, the OTHER one named.
+struct E : X, Y {
+    using Y::f;
+    int f() { return 7; }
+};
+
+// Base order must not matter: the qualifier names the base, not the
+// declaration order.
+struct F : Y, X {
+    using X::f;
+    int f() { return 7; }
+};
+
+// A const/non-const pair across the two bases: the const-ranking tier
+// only ever sees the named base's declaration.
+struct CX { int g(int a) const { return a + 10; } };
+struct CY { int g(int a) { return a + 20; } };
+struct CD : CX, CY {
+    using CX::g;
+    int g() { return 7; }
+};
+
+// A using-declaration for a DIFFERENT member leaves this member's own
+// hiding intact.
+struct H { int h() { return 5; } int other() { return 1; } };
+struct HD : H {
+    using H::other;
+    int h(int a) { return a + 30; }
+};
+
+int main() {
+    D d;
+    if (d.f() != 7) return 1;              // own, zero-arg
+    if (d.f(1) != 11) return 2;            // X::f(int) — unhidden by name
+    if (d.f(1, 2) != 103) return 3;        // X::f(int,int) — same set
+
+    E e;
+    if (e.f() != 7) return 4;
+    if (e.f(1) != 21) return 5;            // Y::f(int) — the named one now
+
+    F f;
+    if (f.f(1) != 11) return 6;            // still X::f, base order aside
+
+    CD c;
+    if (c.g(1) != 11) return 7;            // CX::g(int) const, not CY::g
+
+    HD hd;
+    if (hd.h(1) != 31) return 8;           // `using H::other;` is unrelated
+
+    return 0;
+}
