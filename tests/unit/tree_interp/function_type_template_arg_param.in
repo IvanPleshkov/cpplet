@@ -1,0 +1,29 @@
+// #661 — a parameter whose type is a class-template specialization
+// with a FUNCTION-TYPE template argument (`const fn<R(A...)>&`, the
+// ISO shape of every free function on std::function). The argument
+// only folds into a FunctionType via `func-type-template-arg`; if that
+// runs after the skeleton composer, `qualified-type-const` and
+// `reference-type` (which run ONLY in the composer) never see the
+// TemplateId, the parameter never folds into a ParamDecl, and the
+// whole function silently vanishes from the TU.
+template <class> class fn;
+template <class R, class... A> class fn<R(A...)> { public: int p_ = 7; };
+
+// 1 — pack-expanded function-type arg, const reference parameter.
+template <class R, class... A>
+int probe(const fn<R(A...)>& f) { return f.p_; }
+
+// 2 — same, plain (non-const) reference.
+template <class R, class... A>
+int probe_ref(fn<R(A...)>& f) { return f.p_ + 1; }
+
+// 3 — concrete function-type arg, by value.
+int probe_val(fn<int(int)> f) { return f.p_ + 2; }
+
+int main() {
+    fn<int(int)> f;
+    if (probe(f) != 7) return 1;
+    if (probe_ref(f) != 8) return 2;
+    if (probe_val(f) != 9) return 3;
+    return 0;
+}

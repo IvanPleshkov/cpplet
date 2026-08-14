@@ -96,6 +96,7 @@ struct ComposerRules {
     RulePtr operator_name;
     RulePtr elaborated_type_spec;
     RulePtr pack_expansion;
+    RulePtr func_type_template_arg;
 };
 
 const ComposerRules& composer_rules() {
@@ -115,6 +116,7 @@ const ComposerRules& composer_rules() {
         make_operator_name_rule(),
         make_elaborated_type_spec_rule(),
         make_pack_expansion_rule(),
+        make_func_type_template_arg_composer_rule(),
     };
     return r;
 }
@@ -216,6 +218,20 @@ void compose_types_at_scope(Node& parent) {
         // pointer-type misses its chance to claim
         // `Base<Args...>* p_;` as a member-pointer var-decl.
         cr.pack_expansion.get(),
+        // #661 — a FUNCTION-TYPE template argument (`fn<int(int)>`,
+        // `function<R(A...)>`) has to fold here, before
+        // template-id-typed, or the TemplateId never commits during
+        // the skeleton: its arg-shape loop sees `[BuiltinType,
+        // ParenGroup]` — two nodes in one arg slot — and bails. The
+        // main fixpoint then folds it far too late: qualified-type-
+        // const / reference-type / pointer-type are EXCLUDED from that
+        // fixpoint (they only ever run here), so by the time the
+        // TemplateId exists nothing is left to attach the `const` or
+        // claim the `&`, and `const fn<int(int)>& f` loses the whole
+        // parameter. Sits after pack-expansion so `fn<R(A...)>` has
+        // its `A ...` folded into the PackExpansion the param-paren
+        // check needs.
+        cr.func_type_template_arg.get(),
         cr.template_id_typed.get(),
         cr.member_pointer_type.get(),
         cr.pointer_type.get(),

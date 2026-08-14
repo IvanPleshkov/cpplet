@@ -60,6 +60,8 @@ RulePtr make_member_func_pointer_type_rule();
 RulePtr make_array_pointer_decl_rule();
 RulePtr make_array_pointer_param_rule();
 RulePtr make_func_type_template_arg_rule();
+// Strict variant for the skeleton composer — see func_pointer.cpp.
+RulePtr make_func_type_template_arg_composer_rule();
 RulePtr make_multi_decl_rule();
 RulePtr make_new_expr_rule();
 RulePtr make_global_new_prefix_rule();

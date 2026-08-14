@@ -723,14 +723,42 @@ public:
     }
 };
 
+// `is_func_param_paren`, but tombstone-aware, and only for the shape
+// `take_param_list_from` can consume without a null deref (the sole
+// alive child must sit at slot 0). The skeleton composer erases a
+// consumed slot IN PLACE — `try_apply_at` calls `erase_tomb_range` —
+// so `fn<R(A...)>` reaches the enclosing scope as a 2-slot child list
+// holding one alive `PackExpansion` and one tombstone. The shared
+// helper counts raw slots, so it rejects exactly the pack-expanded
+// parameter list this rule exists to fold. #661.
+bool is_param_paren_alive_aware(const Node* pg) {
+    if (!pg || pg->kind != NodeKind::ParenGroup) return false;
+    std::size_t alive = 0;
+    for (const auto& c : pg->children) if (c) ++alive;
+    if (alive == 0) return true;
+    if (alive != 1 || !pg->children[0]) return false;
+    const NodeKind k = pg->children[0]->kind;
+    return k == NodeKind::ParamList || is_type_kind(k);
+}
+
 // Naked function type `R ( params )` used as a template argument —
 // `std::function<R(args)>`, `std::is_invocable<R(args)>`, etc. Fires
 // only when the trailing context is a `>` / `>>` / `,` punctuator,
 // pinning the slot as part of a template-arg-list (`< ... >`); that
 // disambiguates from a function declaration `R name(args);` (where a
 // NameRef name would sit between Type and the params).
+//
+// Two instances exist. The default one is registered in the main
+// fixpoint, where `func-call` sits AHEAD of it and claims every
+// `Name(args)` that reads as a call first — the balance every
+// `Buf<compute()>`-style NTTP test depends on. The `strict` one is
+// registered in the skeleton composer (#661), which runs before the
+// fixpoint and therefore before func-call; it can only fire on a slot
+// that is provably the head of a template ARGUMENT holding a
+// TYPE-shaped parameter list, so the call reading is never stolen.
 class FuncTypeInTemplateArgRule : public Rule {
 public:
+    explicit FuncTypeInTemplateArgRule(bool strict) : strict_(strict) {}
     std::string_view name() const override { return "func-type-template-arg"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenGroup || k == NodeKind::ParenExpr; }
@@ -759,9 +787,47 @@ public:
             if (!is_punct(prev, PunctuatorId::Less)
                 && !is_punct(prev, PunctuatorId::Comma)) return {};
         }
+        if (strict_) {
+            // (a) The slot must be the HEAD of a template argument —
+            //     left neighbour is the list opener `<` or the
+            //     previous arg's `,`. Without this, the second operand
+            //     of an NTTP expression matches too:
+            //     `Buf<compute() + helper()>` presents
+            //     `[NameRef helper][ParenGroup][>]` (tests/unit/
+            //     tree_interp/nttp_function_call).
+            const Node* prev = i > 0 ? peek(p, i, -1) : nullptr;
+            if (!is_punct(prev, PunctuatorId::Less)
+                && !is_punct(prev, PunctuatorId::Comma)) return {};
+            // (b) …and that `<` must belong to a template NAME. The
+            //     terminator test alone is a silhouette, not a proof:
+            //     `f(a, g(x), b)` presents the same three slots.
+            const angle::Enclosing e = angle::find_enclosing_angle(
+                p, i, angle::kBackBinaryOpPrecedence);
+            if (!e.found
+                || !angle::head_matches(
+                        e.head, angle::kHeadNameQualifiedOrTemplateId)) {
+                return {};
+            }
+            // (c) A compiler intrinsic takes TYPE arguments in a call
+            //     silhouette, so `bool_constant<__is_empty(T)>`
+            //     (std/type_traits, every trait) matches this rule
+            //     exactly. Those are calls, not function types.
+            if (t->kind == NodeKind::NameRef
+                && t->text.size() > 2
+                && t->text[0] == '_' && t->text[1] == '_') return {};
+            // (d) An EMPTY paren carries no type evidence at all, so
+            //     `Tmpl<f()>` stays with func-call — [temp.arg]/2 would
+            //     read it as a type-id, but cpplet resolves it as a
+            //     constant-expression call and the NTTP tests pin that.
+            if (pg->kind == NodeKind::ParenGroup) {
+                bool any_alive = false;
+                for (const auto& c : pg->children) if (c) { any_alive = true; break; }
+                if (!any_alive) return {};
+            }
+        }
 
         if (pg->kind == NodeKind::ParenGroup) {
-            if (!is_func_param_paren(pg)) return {};
+            if (!is_param_paren_alive_aware(pg)) return {};
             auto fn_type = build_function_type(std::move(p.children[i]),
                                                  *p.children[index_alive_offset(p, i, 1)]);
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(fn_type)};
@@ -788,6 +854,9 @@ public:
         }
         return {};
     }
+
+private:
+    bool strict_;
 };
 
 }  // namespace
@@ -814,5 +883,8 @@ RulePtr make_array_pointer_param_rule() {
     return std::make_unique<ArrayPointerParamRule>();
 }
 RulePtr make_func_type_template_arg_rule() {
-    return std::make_unique<FuncTypeInTemplateArgRule>();
+    return std::make_unique<FuncTypeInTemplateArgRule>(/*strict=*/false);
+}
+RulePtr make_func_type_template_arg_composer_rule() {
+    return std::make_unique<FuncTypeInTemplateArgRule>(/*strict=*/true);
 }
