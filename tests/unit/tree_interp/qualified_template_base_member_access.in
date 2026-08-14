@@ -1,0 +1,55 @@
+// #581 — `d.A<int>::x`: the base subobject a member comes from is named
+// by a class-template SPECIALIZATION ([expr.ref], [basic.lookup.qual]).
+// The plain-class spelling is covered by `qualified_base_member_access`;
+// the template-id qualifier took a different route in the lowerer
+// (`class_for_qualifier`), which only understood a bare `NameRef` and so
+// resolved nothing — every such access lowered to a Placeholder and the
+// program aborted at run time.  Covered here: the single-base read, both
+// object-expression spellings (`d.…`, `p->…`), a namespace-qualified
+// template-id, the two-bases-same-name disambiguation that is the only
+// reason to write the qualifier at all, and a write through the
+// qualified lvalue.  Exit code = the first failing check.
+namespace ns { template <class T> struct A { int x; A(int v) : x(v) {} }; }
+template <class T> struct B { int x; B(int v) : x(v) {} };
+struct D : ns::A<int>, B<char> {
+  D(int a, int b) : ns::A<int>(a), B<char>(b) {}
+};
+// A default member initializer in the template is the second half of
+// #581: `Cls<args>::name` used to fold to that initializer expression
+// before lowering (the `static constexpr` value-fold walked every
+// VarDecl member, static or not), so the qualified access read the
+// NSDMI instead of the object's field — and a write to it lost the
+// lvalue entirely.
+template <class T> struct One { int x = 3; };
+struct S : One<int> {
+  int get() const { return One<int>::x; }
+  void set(int v) { One<int>::x = v; }
+};
+int main() {
+  D d(5, 9);
+  D* p = &d;
+  // 1-2: read each same-named base member, qualified by its template-id.
+  if (d.ns::A<int>::x != 5) return 1;
+  if (d.B<char>::x != 9) return 2;
+  // 3-4: same through a pointer.
+  if (p->ns::A<int>::x != 5) return 3;
+  if (p->B<char>::x != 9) return 4;
+  // 5-6: write through the qualified lvalue, one base at a time.
+  p->B<char>::x = 40;
+  if (d.B<char>::x != 40) return 5;
+  if (d.ns::A<int>::x != 5) return 6;
+  // 7: a base reference is the control — it sees the same storage.
+  B<char>& as_b = d;
+  if (as_b.x != 40) return 7;
+  // 8: single unambiguous base, so the qualifier only names the scope.
+  S s;
+  if (s.One<int>::x != 3) return 8;
+  // 9-11: the implicit-`this` spelling inside a member body reads and
+  // writes the object's field, not the default member initializer.
+  s.x = 6;
+  if (s.get() != 6) return 9;
+  s.set(11);
+  if (s.x != 11) return 10;
+  if (s.One<int>::x != 11) return 11;
+  return 0;
+}

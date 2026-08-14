@@ -55,6 +55,40 @@ const Node* alias_decl_from_template(const Node& tdecl) {
     return nullptr;
 }
 
+// A class-body member qualifies for the `Cls<args>::name` value folds
+// below only when it is a STATIC data member. Those folds REPLACE the
+// qualified-name node with the member's initializer, which is the
+// member's value only for a static member. A NON-static data member
+// with a default member initializer (`template<class T> struct One {
+// int x = 3; };`) matched the same walk, so every `One<int>::x`
+// spelling — including the `d.One<int>::x` subobject designator that
+// [expr.ref] gives an OBJECT operand — collapsed to `3` before the
+// lowerer ever saw it, and the member access died as a Placeholder
+// (#581). Returns the member's VarDecl, or null when the member is
+// not a static data member.
+//
+// `static` may sit on any level of a nested DeclModifierList chain
+// (`static inline constexpr T m = …;`), matching the same walk in
+// `Lowerer::collect_static_data_members`.
+const Node* static_data_member_decl(const Node& member) {
+    const Node* probe = &member;
+    bool has_static = false;
+    while (probe && probe->kind == NodeKind::DeclModifierList
+           && !probe->children.empty()) {
+        for (const auto& kw : probe->children) {
+            if (kw && kw->kind == NodeKind::TokenKw
+                && kw->keyword_id == KeywordId::Static) {
+                has_static = true;
+            }
+        }
+        probe = probe->children.back().get();
+    }
+    if (!has_static || !probe || probe->kind != NodeKind::VarDecl) {
+        return nullptr;
+    }
+    return probe;
+}
+
 // `select_specialization` returns a `Declaration*` whose `ast_node`
 // points at the wrapped decl (ClassDecl / FuncDef) rather than the
 // surrounding TemplateDecl — `make_specialization` is wired with
@@ -131,16 +165,11 @@ const Node* extract_value_expr(
         if (!c || c->kind != NodeKind::ClassBody) continue;
         for (const auto& member : c->children) {
             if (!member) continue;
-            const Node* probe = member.get();
-            // Walk through DeclModifierList wrapper (the modifier
-            // tokens come first; the actual VarDecl is the last
-            // child).
-            if (probe->kind == NodeKind::DeclModifierList
-                && !probe->children.empty()) {
-                probe = probe->children.back().get();
-                if (!probe) continue;
-            }
-            if (probe->kind != NodeKind::VarDecl) continue;
+            // Static data members only — a non-static `value` with a
+            // default member initializer names a subobject, not a
+            // constant (#581).
+            const Node* probe = static_data_member_decl(*member);
+            if (!probe) continue;
             if (probe->children.size() < 3) continue;
             const Node& name = *probe->children[1];
             if (name.kind != NodeKind::NameRef
@@ -966,13 +995,10 @@ NodePtr try_inline_class_member(
         if (!c || c->kind != NodeKind::ClassBody) continue;
         for (const auto& member : c->children) {
             if (!member) continue;
-            const Node* probe = member.get();
-            if (probe->kind == NodeKind::DeclModifierList
-                && !probe->children.empty()) {
-                probe = probe->children.back().get();
-                if (!probe) continue;
-            }
-            if (probe->kind != NodeKind::VarDecl) continue;
+            // Static data members only (#581) — see
+            // `static_data_member_decl`.
+            const Node* probe = static_data_member_decl(*member);
+            if (!probe) continue;
             if (probe->children.size() < 3) continue;
             const Node& name = *probe->children[1];
             if (name.kind != NodeKind::NameRef

@@ -1518,12 +1518,30 @@ Class* Lowerer::class_for_qualifier(const Node& class_n) {
             if (type_pick && !multiple_types) class_decl = type_pick;
         }
     }
-    if (!class_decl || class_decl->kind != DeclKind::Type
-        || !class_decl->ast_node) {
-        return nullptr;
+    if (class_decl && class_decl->kind == DeclKind::Type
+        && class_decl->ast_node) {
+        auto it = class_ast_to_ir_.find(NodeKey{class_decl->ast_node});
+        if (it != class_ast_to_ir_.end()) return it->second;
     }
-    auto it = class_ast_to_ir_.find(NodeKey{class_decl->ast_node});
-    return it != class_ast_to_ir_.end() ? it->second : nullptr;
+    // #581 — the qualifier names a class-template SPECIALIZATION
+    // (`d.A<int>::x`, `d.ns::A<int>::x`). Neither route above can
+    // reach it: a `TemplateId` node has no `text` for the NameRef
+    // lookup, and a `resolved_decl` pinned there names the PRIMARY
+    // template, whose ClassDecl is not a key in `class_ast_to_ir_`
+    // (only instantiations are). `lower_type` chases the template-id
+    // through the instance registry to the instantiated class, the
+    // same route `resolve_class_decl`'s CB-211 base-spec branch
+    // takes. Without it the qualified member access lowered to a
+    // "qualified member is not a data field" Placeholder.
+    if (class_n.kind == NodeKind::TemplateId
+        || (class_n.kind == NodeKind::QualifiedName
+            && !class_n.children.empty()
+            && class_n.children.back()
+            && class_n.children.back()->kind == NodeKind::TemplateId)) {
+        TypePtr t = lower_type(class_n);
+        if (t && t->kind == TypeKind::Struct) return t->class_def;
+    }
+    return nullptr;
 }
 
 // Out-of-line destructor definition — `S::~S() { … }` at namespace
