@@ -2564,13 +2564,25 @@ private:
                 // Class-typed statics take the IR once-guard route
                 // instead — their ctor is a sibling statement, not this
                 // VarDecl's operand.
+                //
+                // The same rule holds per THREAD for a `thread_local`
+                // scalar (#664): its first-reach gate is the per-thread
+                // `thread_local_inited_` set, raised on the same
+                // "before the initializer" schedule. The two branches
+                // mirror the entry gate's precedence — a variable that
+                // is both `static` and `thread_local` went up on the
+                // per-thread set only, so it must come down there.
                 if (uw_.kind == Unwind::Throw && c.node
-                    && c.node->kind == IrKind::VarDecl && c.node->var_ref
-                    && c.node->var_ref->is_static) {
+                    && c.node->kind == IrKind::VarDecl && c.node->var_ref) {
                     const Variable* v = c.node->var_ref;
-                    shared_->static_inited.erase(v);
-                    auto& ord = shared_->static_init_order;
-                    ord.erase(std::remove(ord.begin(), ord.end(), v), ord.end());
+                    if (v->is_thread_local) {
+                        tls_host().thread_local_inited_.erase(v);
+                    } else if (v->is_static) {
+                        shared_->static_inited.erase(v);
+                        auto& ord = shared_->static_init_order;
+                        ord.erase(std::remove(ord.begin(), ord.end(), v),
+                                  ord.end());
+                    }
                 }
                 break;
             }

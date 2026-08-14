@@ -1,0 +1,63 @@
+// #664 — [stmt.dcl]/4 applies per THREAD to a `thread_local`: if the
+// initializer exits by throwing, the variable is NOT initialised and
+// the next pass through the declaration must try again.
+//
+// The scalar route uses the backend's own first-reach gate
+// (`thread_local_inited_`, raised BEFORE the initializer runs so a
+// RECURSIVE re-entry cannot construct twice). #651 taught the unwind
+// to lower that gate again, but only for `is_static`, so a scalar
+// `thread_local` stayed permanently "initialised" after a failed
+// init and the retry never happened — the next reach handed out the
+// zero-filled cell.
+//
+// Class-typed `thread_local`s take the other route (the #640 lowered
+// once-guard, which shares the object's storage class); covered here
+// too so the two routes stay in step.
+
+int scalar_armed = 1;
+int scalar_calls = 0;
+int compute() {
+    scalar_calls = scalar_calls + 1;
+    if (scalar_armed) { scalar_armed = 0; throw 1; }
+    return 7;
+}
+int use_scalar() { thread_local int n = compute(); return n; }
+
+int class_armed = 1;
+int ctors = 0;
+struct Retried {
+    Retried() {
+        if (class_armed) { class_armed = 0; throw 2; }
+        ctors = ctors + 1;
+    }
+    int v = 9;
+};
+int use_class() { thread_local Retried r; return r.v; }
+
+// (Recursive re-entry into the declaration while the initializer runs
+// is UB — [stmt.dcl]/4 — so it is deliberately not pinned here. The
+// gate stays raised across the initializer, which is what keeps such
+// a pass from constructing twice.)
+
+int main() {
+    // 1-4: scalar route — the throwing pass leaves it uninitialised,
+    // the next pass runs the initializer again and gets 7.
+    int caught = 0;
+    try { use_scalar(); } catch (int) { caught = 1; }
+    if (!caught) return 1;
+    if (use_scalar() != 7) return 2;
+    if (scalar_calls != 2) return 3;
+    // ...and a successful init still happens exactly once.
+    if (use_scalar() != 7) return 4;
+    if (scalar_calls != 2) return 5;
+
+    // 6-10: class-typed route, same shape.
+    caught = 0;
+    try { use_class(); } catch (int) { caught = 1; }
+    if (!caught) return 6;
+    if (use_class() != 9) return 7;
+    if (ctors != 1) return 8;
+    if (use_class() != 9) return 9;
+    if (ctors != 1) return 10;
+    return 0;
+}
