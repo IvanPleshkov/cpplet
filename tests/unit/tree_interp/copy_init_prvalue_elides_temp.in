@@ -1,0 +1,57 @@
+// #662 — copy-initialisation from a class PRVALUE must construct the
+// object directly in the destination ([dcl.init]/16.6.1,
+// [class.temporary]/1): exactly ONE ctor call and ONE dtor call.
+// Before the fix the prvalue built itself in a `__tmp_N` slot that was
+// raw-copied into the variable, and BOTH carried a scope-exit dtor —
+// the RAII counter below ended at -1 (an owning type double-released).
+
+int bal = 0;
+
+// The copy ctor tags its result (+100) so a copy that C++17 forbids
+// here would show up as a wrong `v`, not just a balanced counter.
+struct T {
+    int v;
+    T(int x) { v = x; bal = bal + 1; }
+    T(const T& o) { v = o.v + 100; bal = bal + 1; }
+    ~T() { bal = bal - 1; }
+};
+
+struct B {
+    int v;
+    B(T t) { v = t.v + 1; bal = bal + 1; }
+    ~B() { bal = bal - 1; }
+};
+
+int main() {
+    // 1/2 — same-class prvalue: `T t = T(41);`
+    { T t = T(41); if (t.v != 41) return 1; }
+    if (bal != 0) return 2;
+
+    // 3/4 — converting ctor from an unrelated class prvalue (#649).
+    { B b = T(41); if (b.v != 42) return 3; }
+    if (bal != 0) return 4;
+
+    // 5/6 — both-prvalue ternary, `true` arm taken.
+    int one = 1;
+    { T x = one ? T(7) : T(8); if (x.v != 7) return 5; }
+    if (bal != 0) return 6;
+
+    // 7/8 — same shape, `false` arm taken: the untaken arm's slot must
+    // stay unconstructed AND undestroyed.
+    int zero = 0;
+    { T y = zero ? T(7) : T(8); if (y.v != 8) return 7; }
+    if (bal != 0) return 8;
+
+    // 9..11 — the elision must not swallow a genuine copy: `T cp = src;`
+    // reads an EXISTING object, so the copy ctor runs and both objects
+    // live and die independently.
+    {
+        T src(5);
+        if (bal != 1) return 9;
+        { T cp = src; if (cp.v != 105) return 10; }
+        if (bal != 1) return 11;
+    }
+    if (bal != 0) return 12;
+
+    return 0;
+}

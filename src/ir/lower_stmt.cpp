@@ -357,6 +357,77 @@ static void collect_construct_temps(const IrNode& n,
     }
 }
 
+// Rewrite every reference to `from` inside `n` to `to`. Used by the
+// #662 elision below to re-point a whole converting-ctor ExprBlock at
+// the destination slot.
+static void retarget_var(IrNode& n, Variable* from, Variable* to) {
+    if (n.var_ref == from) n.var_ref = to;
+    for (const auto& c : n.children) if (c) retarget_var(*c, from, to);
+    for (const auto& c : n.cleanup)  if (c) retarget_var(*c, from, to);
+}
+
+// #662 — guaranteed copy elision for a class prvalue initializer.
+// `init` computes its result object in a `__tmp_N` slot the lowerer
+// registered for scope-exit destruction; the copy-init that follows
+// then fills the DESTINATION with a raw value copy, so one ctor call
+// ends up with two dtors. [dcl.init]/16.6.1 says the prvalue
+// initialises the destination object directly and no temporary is
+// created at all, so point the prvalue's result slot at `dst` and
+// hand the now-owner-less temps back to the caller, which unregisters
+// their cleanup entries.
+//
+// Three shapes carry a class prvalue here:
+//   * `Construct` with a temp `var_ref`   — `T t = T(41);`
+//   * `Ternary`   — `T t = c ? T(1) : T(2);`, both arms retargeted;
+//                   only the taken arm ever constructs, and the
+//                   untaken one's cleanup was already skipped by
+//                   `cleanup_live`. An arm that is NOT a prvalue
+//                   (a named lvalue) is left alone and keeps copying.
+//   * `ExprBlock` ending in `VarRef __tmp` that the block itself
+//                   declares — the converting-ctor route (#649/#544)
+//                   builds `B` in a temp and yields it.
+// Anything else (a call return, a member read, …) is an existing
+// object, not a prvalue this lowering owns, and must keep its copy.
+static void elide_prvalue_into(IrNode& init, Variable* dst,
+                               std::vector<Variable*>& elided) {
+    if (init.kind == IrKind::Construct) {
+        if (init.var_ref && init.var_ref->is_temp && init.var_ref != dst
+            && init.var_ref->type == dst->type) {
+            elided.push_back(init.var_ref);
+            init.var_ref = dst;
+        }
+        return;
+    }
+    if (init.kind == IrKind::Ternary && init.children.size() >= 3) {
+        for (std::size_t k = 1; k < 3; ++k) {
+            if (init.children[k]) {
+                elide_prvalue_into(*init.children[k], dst, elided);
+            }
+        }
+        return;
+    }
+    if (init.kind == IrKind::ExprBlock && !init.children.empty()) {
+        const IrNodePtr& tail = init.children.back();
+        if (!tail || tail->kind != IrKind::VarRef || !tail->var_ref) return;
+        Variable* tmp = tail->var_ref;
+        if (!tmp->is_temp || tmp == dst || tmp->type != dst->type) return;
+        // Only when THIS block owns the slot — otherwise the block is
+        // just yielding somebody else's object and the copy is real.
+        bool owned = false;
+        for (std::size_t k = 0; k + 1 < init.children.size(); ++k) {
+            const IrNodePtr& c = init.children[k];
+            if (c && c->kind == IrKind::VarDecl && c->var_ref == tmp) {
+                owned = true;
+                break;
+            }
+        }
+        if (!owned) return;
+        elided.push_back(tmp);
+        retarget_var(init, tmp, dst);
+        return;
+    }
+}
+
 IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
     block_locals_.emplace_back();
     IrNodePtr cond = contextual_to_bool(to_rvalue(lower_expr(cond_ast)),
@@ -2861,6 +2932,33 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // object and are remapped at access time instead.
             if (!is_ref) {
                 slice_to_base_subobject(init, v_ptr->type, n);
+            }
+            // #662 — guaranteed copy elision ([dcl.init]/16.6.1,
+            // [class.temporary]/1) for `T t = <class prvalue>;`. The
+            // initializer already owns a registered temp slot, and
+            // the fall-through below fills `t` from it with a RAW
+            // value copy — no copy ctor. That left one constructor
+            // call matched by TWO scope-exit dtors (the temp's, on
+            // this statement's full-expression frame, and `t`'s at
+            // block exit): an RAII counter went NEGATIVE and an
+            // owning type released its buffer twice. The standard
+            // says there is no temporary at all here — the prvalue
+            // initialises `t` directly — so retarget the prvalue at
+            // `t`'s own slot and drop the temp's registration. Same
+            // slot-reuse carve-out `make_materialize` took for #652.
+            if (!is_ref && init
+                && v_ptr->type
+                && v_ptr->type->kind == TypeKind::Struct
+                && v_ptr->type->class_def) {
+                std::vector<Variable*> elided;
+                elide_prvalue_into(*init, v_ptr, elided);
+                for (auto& frame : block_locals_) {
+                    for (Variable* e : elided) {
+                        frame.erase(std::remove(frame.begin(),
+                                                frame.end(), e),
+                                    frame.end());
+                    }
+                }
             }
             if (is_ref) {
                 out->children.push_back(
