@@ -60,6 +60,9 @@ public:
             || is_punct(after, PunctuatorId::MinusMinus)) {
             return {};
         }
+        // An unfolded postfix `a++` to our left is an Expr in waiting —
+        // `a++ - 2` is a subtraction, not a unary minus (#668).
+        if (left_is_pending_postfix(p, i)) return {};
         if (i > 0) {
             const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) {

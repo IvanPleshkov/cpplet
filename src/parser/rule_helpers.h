@@ -700,6 +700,43 @@ inline bool is_punct(const Node* n, PunctuatorId id) {
     return n && n->kind == NodeKind::TokenPunct && n->punct_id == id;
 }
 
+// True when the sibling immediately left of `i` is a `++`/`--` that is
+// still an unfolded POSTFIX operator — i.e. it has an Expr of its own
+// to its left, so `postfix-inc-dec` will claim it and the pair will
+// become an Expr sitting directly left of `i`.
+//
+// Both unary-prefix rules gate on "no Expr to the left" to tell `-x`
+// from `a - x` (and `*p` from `a * p`). A pending `a++` breaks that
+// test: at the `-` of `a++ - 2` the left neighbour is the raw `++`
+// token, not an Expr, so the sign rule fires and mis-reads the
+// subtraction as a unary minus — stranding the `a++` and dropping the
+// whole declaration (#668). Treating a pending postfix as an Expr
+// restores the disambiguation; postfix-inc-dec folds first and the
+// binary reading lands on the next pass.
+//
+// The `while (cond) ++x;` exception is mirrored from postfix-inc-dec's
+// own guard: a ParenExpr pinned as a control-flow condition is NOT the
+// postfix operand, so the `++` there really is a prefix operator and
+// we must not defer to a fold that will never happen.
+inline bool left_is_pending_postfix(const Node& p, std::size_t i) {
+    const Node* op = peek(p, i, -1);
+    if (!is_punct(op, PunctuatorId::PlusPlus)
+        && !is_punct(op, PunctuatorId::MinusMinus)) {
+        return false;
+    }
+    const Node* operand = peek(p, i, -2);
+    if (!operand || !is_expr_kind(operand->kind)) return false;
+    if (operand->kind == NodeKind::ParenExpr) {
+        const Node* head = peek(p, i, -3);
+        if (is_kw(head, KeywordId::While)
+            || is_kw(head, KeywordId::If)
+            || is_kw(head, KeywordId::Switch)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 inline NodePtr fresh(NodeKind k, const Node& start, const Node& end) {
     auto n = std::make_unique<Node>();
     n->kind = k;
