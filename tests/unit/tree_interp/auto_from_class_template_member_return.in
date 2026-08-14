@@ -1,0 +1,81 @@
+// #517 (item 2) — `auto` deduced from a method / member operator of a
+// class TEMPLATE must name the INSTANCE, not the primary's spelling.
+//
+// Three spellings the primary can use for the same type, each of which
+// used to leave the `auto` slot naming something that means `It<T>`:
+//   1. the injected-class-name  (`It operator+(long) const`)
+//   2. a class-scope alias      (`using iterator = It<T>;`)
+//   3. either of those, read from OUTSIDE the enclosing namespace
+// In every case the deduced variable's own member operators then failed
+// to dispatch and the expression lowered to a Placeholder.
+
+typedef unsigned long size_t;
+
+// 1 — injected-class-name in the member operator's return slot.
+template<class T>
+struct Val {
+    T v;
+    Val(T x) : v(x) {}
+    Val operator+(int n) const { return Val(v + n); }
+};
+
+// 2 — the same shape reached through a class-scope alias.
+template<class T>
+struct Box {
+    T _a[4];
+    using iterator = Val<T>;
+    iterator make() { return iterator(_a[0]); }
+};
+
+// 3 — a namespaced container whose iterator is a sibling class template.
+namespace ns {
+
+template<class T> struct Bag;
+
+template<class T>
+struct Iter {
+    Bag<T>* _b;
+    size_t _idx;
+    Iter(Bag<T>* b, size_t i) : _b(b), _idx(i) {}
+    Iter operator+(long n) const { return Iter(_b, _idx + n); }
+    T& operator*() const { return _b->at(_idx); }
+};
+
+template<class T>
+struct Bag {
+    T _a[4];
+    using iterator = Iter<T>;
+    T& at(size_t i) { return _a[i]; }
+    iterator begin() { return iterator(this, 0); }
+};
+
+}  // namespace ns
+
+int main() {
+    // 1 — `auto` over a member operator returning the injected name.
+    Val<int> a(5);
+    auto b = a + 2;
+    if (b.v != 7) return 1;
+
+    // 2 — `auto` over a method whose return slot is a class-scope alias.
+    Box<int> box;
+    box._a[0] = 11;
+    auto m = box.make();
+    if (m.v != 11) return 2;
+    auto m2 = m + 1;
+    if (m2.v != 12) return 3;
+
+    // 3 — same, from outside the namespace the templates live in.
+    ns::Bag<int> bag;
+    bag._a[0] = 7;
+    bag._a[1] = 8;
+    bag._a[2] = 9;
+    auto it = bag.begin();
+    if (*it != 7) return 4;
+    auto j = it + 1;
+    if (*j != 8) return 5;
+    auto k = j + 1;
+    if (*k != 9) return 6;
+
+    return 0;
+}

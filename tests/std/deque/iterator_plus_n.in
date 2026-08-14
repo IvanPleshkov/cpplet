@@ -1,0 +1,45 @@
+// #517 (item 2): `it + n` on a deque iterator used to die with
+// "FieldAccess parent is not a struct value" / a null-pointer deref.
+// The `auto` slot took the primary's spelling of `begin()`'s return
+// type — the class-scope alias `iterator`, which still means
+// `__deque_iterator<T, Allocator>` and, spelled bare, resolves to
+// nothing outside namespace `std` — so the member `operator+` was
+// never dispatched and the expression lowered to a Placeholder.
+#include "deque"
+
+int main() {
+    std::deque<int> d;
+    d.push_back(1);
+    d.push_back(2);
+    d.push_back(3);
+
+    // 1: `it + n` through a deduced iterator
+    auto it = d.begin();
+    auto j = it + 2;
+    if (*j != 3) return 1;
+
+    // 2: n == 0 round-trips
+    auto z = it + 0;
+    if (*z != 1) return 2;
+
+    // 3: the result assigns back onto an iterator variable
+    it = it + 1;
+    if (*it != 2) return 3;
+
+    // 4: += agrees with +
+    auto p = d.begin();
+    p += 2;
+    if (p != d.begin() + 2) return 4;
+
+    // 5: the same through a const_iterator
+    const std::deque<int>& cd = d;
+    auto ci = cd.begin();
+    auto cj = ci + 2;
+    if (*cj != 3) return 5;
+
+    // 6: walking to end() with + matches the loop count
+    auto e = d.begin() + 3;
+    if (e != d.end()) return 6;
+
+    return 0;
+}

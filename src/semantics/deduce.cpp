@@ -457,6 +457,37 @@ NodePtr peel_class_scope_aliases(const Node& n,
     return out;
 }
 
+// The injected-class-name: inside `template<class T> struct It`, a
+// member's return slot spelled bare `It` names the CURRENT
+// INSTANTIATION, not the naked template. It is not a template
+// parameter, so `substitute` below leaves it untouched and the caller
+// ends up with a type that has no template arguments — an `auto`
+// initialised from `it + 1` deduced `It` and every later use of the
+// variable lowered to a Placeholder (#517 item 2). Rebind every such
+// NameRef to the receiver's own TemplateId.
+//
+// Two positions are skipped, mirroring `peel_class_scope_aliases`:
+// the HEAD of a TemplateId (a slot spelled `It<U>` already carries its
+// own arguments) and any non-first component of a QualifiedName (that
+// one is looked up in the scope its predecessor names, so a foreign
+// `Other::It` must keep its own meaning).
+void bind_injected_class_name(Node& n, std::string_view cls,
+                              const Node& recv_tid) {
+    const bool qualified = n.kind == NodeKind::QualifiedName;
+    const bool template_id = n.kind == NodeKind::TemplateId;
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        Node* c = n.children[i].get();
+        if (!c) continue;
+        if (template_id && i == 0) continue;
+        if (qualified && i != 0) continue;
+        if (c->kind == NodeKind::NameRef && c->text == cls) {
+            n.children[i] = deep_copy(recv_tid);
+            continue;
+        }
+        bind_injected_class_name(*c, cls, recv_tid);
+    }
+}
+
 // CB-72: a method / member operator picked on a class TEMPLATE spells
 // its return type in the PRIMARY's template params (`T&`), even when
 // the receiver is a concrete instance. Substitute those params from the
@@ -520,8 +551,17 @@ NodePtr substitute_member_ret(const Declaration& member,
     NodePtr peeled =
         peel_class_scope_aliases(ret, *member.owning_scope, mapping, 0);
     SubstitutionResult sr = substitute(peeled ? *peeled : ret, mapping);
-    if (sr.ok && sr.tree) return std::move(sr.tree);
-    return nullptr;
+    if (!sr.ok || !sr.tree) return nullptr;
+    const std::string_view cls_name =
+        member.owning_scope->owning_decl->name;
+    if (!cls_name.empty()) {
+        if (sr.tree->kind == NodeKind::NameRef
+            && sr.tree->text == cls_name) {
+            return deep_copy(*base_t);
+        }
+        bind_injected_class_name(*sr.tree, cls_name, *base_t);
+    }
+    return std::move(sr.tree);
 }
 
 }  // namespace
@@ -2046,6 +2086,59 @@ NodePtr infer_type(const Node& expr,
                     break;
                 }
             }
+            // A member's type slot is written in the CLASS's own scope,
+            // so a sibling class template of a namespaced container
+            // comes back spelled BARE (`It<int>`, never `ns::It<int>`).
+            // At a use site outside that namespace the bare name
+            // resolves to nothing: the receiver of `auto it = c.begin();
+            // it + 1` has no class, the member `operator+` is never
+            // dispatched, and the expression lowers to a Placeholder
+            // (#517). Prepend the enclosing namespace path — but only
+            // when the caller really sits outside it, so the spelling
+            // dump goldens pin for same-namespace code is untouched.
+            auto qualify_for_caller = [&](NodePtr t) -> NodePtr {
+                if (!t || t->kind != NodeKind::TemplateId
+                    || t->children.empty() || !t->children[0]
+                    || t->children[0]->kind != NodeKind::NameRef) {
+                    return t;
+                }
+                std::vector<std::string_view> ns_path;
+                const Scope* ns = nullptr;
+                for (const Scope* s = cls->owning_scope; s; s = s->parent) {
+                    if (s->ast_node
+                        && s->ast_node->kind == NodeKind::NamespaceDecl
+                        && !s->ast_node->children.empty()
+                        && s->ast_node->children[0]
+                        && s->ast_node->children[0]->kind
+                               == NodeKind::NameRef) {
+                        if (!ns) ns = s;
+                        ns_path.push_back(s->ast_node->children[0]->text);
+                    }
+                }
+                if (!ns || ns_path.empty()) return t;
+                // Caller already inside — the bare name resolves.
+                for (const Scope* s = scope; s; s = s->parent) {
+                    if (s == ns) return t;
+                }
+                // Only qualify a name the namespace actually declares.
+                const auto* nh = ns->find_direct(t->children[0]->text);
+                if (!nh || nh->empty()) return t;
+                auto qn = std::make_unique<Node>();
+                qn->kind = NodeKind::QualifiedName;
+                qn->start_loc = t->start_loc;
+                qn->end_loc = t->end_loc;
+                for (auto it = ns_path.rbegin(); it != ns_path.rend(); ++it) {
+                    auto nr = std::make_unique<Node>();
+                    nr->kind = NodeKind::NameRef;
+                    nr->text = *it;
+                    nr->start_loc = t->start_loc;
+                    nr->end_loc = t->end_loc;
+                    qn->children.push_back(std::move(nr));
+                }
+                qn->children.push_back(std::move(t->children[0]));
+                t->children[0] = std::move(qn);
+                return t;
+            };
             // Member method (FuncDef / FuncDecl) — return type lives at
             // children[0]. Required for `o.make` where `make` is a
             // method of a class template instance and the method's
@@ -2111,6 +2204,43 @@ NodePtr infer_type(const Node& expr,
                                 : (n_concrete == 1 ? any_concrete : nullptr);
                 if (picked_fn && !picked_fn->ast_node->children.empty()) {
                     NodePtr ret = deep_copy(*picked_fn->ast_node->children[0]);
+                    // A method whose return slot is a class-scope
+                    // ALIAS (`using iterator = It<T>;` → `iterator
+                    // begin()`) hands the caller the alias NAME. The
+                    // name is correct but opaque: overload resolution
+                    // spells a receiver's class by that name and finds
+                    // no class `iterator`, so `auto it = c.begin();
+                    // it + 1` never dispatches the member `operator+`
+                    // and lowers to a Placeholder (#517 item 2).
+                    // Splice the alias's TARGET — read out of the
+                    // INSTANCE's own scope, so it is the substituted
+                    // `It<int>` — in its place. Restricted to
+                    // TemplateId targets: the class-shaped case is the
+                    // one that needs a spellable name, and leaving
+                    // scalar aliases (`size_type`) alone keeps their
+                    // spelling stable.
+                    if (ret && ret->kind == NodeKind::NameRef) {
+                        if (const auto* ahit =
+                                class_scope->find_direct(ret->text)) {
+                            for (const Declaration* ad : *ahit) {
+                                if (!ad || !ad->ast_node) continue;
+                                const Node* tgt = nullptr;
+                                if (ad->ast_node->kind
+                                        == NodeKind::UsingAliasDecl
+                                    && ad->ast_node->children.size() >= 2) {
+                                    tgt = ad->ast_node->children[1].get();
+                                } else if (ad->ast_node->kind
+                                               == NodeKind::TypedefDecl
+                                           && !ad->ast_node->children.empty()) {
+                                    tgt = ad->ast_node->children[0].get();
+                                }
+                                if (tgt && tgt->kind == NodeKind::TemplateId) {
+                                    ret = deep_copy(*tgt);
+                                }
+                                break;
+                            }
+                        }
+                    }
                     // CB-203: if the picked method's return-type slot
                     // is a bare NameRef referring to a nested type of
                     // the class template (its `resolved_decl` lives in
@@ -2153,7 +2283,7 @@ NodePtr infer_type(const Node& expr,
                             }
                         }
                     }
-                    return ret;
+                    return qualify_for_caller(std::move(ret));
                 }
                 // For multiple concrete overloads with no cv-match,
                 // fall through — resolved_decl path will run after
@@ -2190,7 +2320,7 @@ NodePtr infer_type(const Node& expr,
                         }
                     }
                 }
-                return ret;
+                return qualify_for_caller(std::move(ret));
             }
             return nullptr;
         }
