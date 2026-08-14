@@ -14,6 +14,13 @@
 #   <name>.expected — combined stdout + stderr; absent ≡ assert empty
 #   <name>.exit     — expected exit code; absent ≡ 0
 #
+# A dump test whose golden is MISSING asserts nothing, so it FAILs
+# rather than passing quietly (#294). The only way to not run a test is
+# to say so out loud, the same way the std runner does it:
+#   <name>.skip     — when present the test is NOT run; the first line
+#                     is the reason (name the tracked issue) and the
+#                     result is reported as SKIP, never as a pass.
+#
 # Parallelism: workers run via `xargs -P`. Override with
 # `JOBS=N tests/run-unit.sh` (default: hw.ncpu / nproc).
 #
@@ -96,9 +103,18 @@ check_dump() {
         echo "  test to the kind directory that matches how it is run."
         return 1
     fi
+    # A missing golden used to SKIP — and a SKIP asserts nothing, so any
+    # dump `.in` added without its `.expected` sat in the suite forever
+    # looking like coverage it never provided (#294). Fail loudly; an
+    # intentionally parked test needs an explicit `.skip` file.
     if [[ ! -f "${expected}" ]]; then
-        echo "SKIP ${rel} (no .expected)"
-        return 0
+        echo "FAIL ${rel}"
+        echo "  no golden: ${expected} is missing, so this dump test"
+        echo "  asserts nothing. Create it with"
+        echo "  \`tests/run-one.sh ${input} --bless\` and READ the diff, or"
+        echo "  park the test with a \`${input%.in}.skip\` file whose first"
+        echo "  line names the blocking issue."
+        return 1
     fi
     local actual_file
     actual_file="$(mktemp)"
@@ -195,6 +211,16 @@ run_one() {
     kind="$(basename "$(dirname "${in_file}")")"
     local rel="${in_file#${UNIT_DIR}/}"
     local res_file="${RESULTS_DIR}/${rel//\//_}"
+    # Explicit opt-out, same convention as `tests/run-std.sh`: the only
+    # way a unit test is allowed not to run is a `.skip` file that says
+    # why (#294). Everything else is PASS or FAIL.
+    local skip_file="${in_file%.in}.skip"
+    if [[ -f "${skip_file}" ]]; then
+        local reason
+        reason="$(head -n 1 "${skip_file}")"
+        echo "SKIP ${rel} (${reason})" > "${res_file}"
+        return
+    fi
     if [[ "${kind}" == "tree_interp" ]]; then
         check_tree_interp "${in_file}" "${rel}" > "${res_file}"
     else
@@ -231,7 +257,13 @@ for f in "${RESULTS_DIR}"/*; do
 done
 
 # Skips are reported on their own line rather than folded into `passed`
-# — a test that asserts nothing should not read as a passing test (#458).
+# — a test that asserts nothing should not read as a passing test (#458)
+# — and since #294 a skip only happens on an explicit `.skip` file, so
+# the line is printed only when there is something to disclose.
 echo
-echo "passed: ${passed}, failed: ${failed}, skipped: ${skipped}"
+if [[ ${skipped} -gt 0 ]]; then
+    echo "passed: ${passed}, failed: ${failed}, skipped: ${skipped}"
+else
+    echo "passed: ${passed}, failed: ${failed}"
+fi
 [[ ${failed} -eq 0 ]]

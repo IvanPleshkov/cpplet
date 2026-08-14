@@ -33,9 +33,14 @@ CI (GitHub Actions): unit suite on every push, std suite nightly.
 Test protocol: `<name>.in` + optional `.expected` + `.exit` (absent ≡ 0)
 + `.args` (extra CLI args, one per line). The absent-`.expected` rule
 differs by kind: behavioural tests (`tree_interp/`, std) treat it as
-"assert empty output", dump kinds SKIP (bless the golden to enable them).
-The kind is the parent directory name — a directory the runner doesn't
-map (`tests/unit/<kind>/`) is now a FAIL, not a silent skip.
+"assert empty output", dump kinds FAIL (bless the golden to enable
+them — #294; a missing golden asserts nothing, so it is never a pass,
+in `run-unit.sh` or in `run-one.sh`). The kind is the parent directory
+name — a directory the runner doesn't map (`tests/unit/<kind>/`) is a
+FAIL too. The ONLY way a test is allowed not to run is an explicit
+`<name>.skip` file whose first line names the blocking issue (same
+convention in all three runners); skips are counted and printed
+separately, never as passes.
 std tests are assert-chains (`if (!cond) return N;`) — exit code N tells you
 which assert failed; read the numbered comment in the .in file.
 

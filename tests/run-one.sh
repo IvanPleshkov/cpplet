@@ -14,7 +14,8 @@
 # A timed-out test FAILs with exit 124.
 #
 # Semantics mirror run-unit.sh / run-std.sh exactly:
-#   unit dump kinds  — diff <name>.expected vs dump output (stdout+stderr)
+#   unit dump kinds  — diff <name>.expected vs dump output (stdout+stderr);
+#                      a MISSING golden is a FAIL, not a pass (#294)
 #   unit tree_interp — --execute; .expected (absent = assert empty) + .exit
 #   std tests        — --execute -I std; same golden protocol
 #
@@ -161,9 +162,14 @@ fi
 # ---- check -----------------------------------------------------------------
 fail=0
 if [[ -n "${dump_flag}" ]]; then
+    # No golden ⇒ nothing is being asserted. Exiting 0 here made
+    # "run-one.sh <new test> passes" a meaningless statement, which is
+    # the single-test half of #294 — say FAIL and mean it.
     if [[ ! -f "${expected}" ]]; then
-        echo "SKIP ${input} (no .expected — run with --bless to create)"
-        exit 0
+        echo "FAIL ${input}"
+        echo "  no golden: ${expected} is missing, so this dump test"
+        echo "  asserts nothing — create it with --bless and READ the diff."
+        exit 1
     fi
     if ! diff -u "${expected}" "${actual_file}"; then fail=1; fi
     # Dump tests in run-unit.sh ignore the exit code; report it anyway.

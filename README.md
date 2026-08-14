@@ -75,8 +75,9 @@ run through `cpplet --execute -I std`.
 |------|---------|
 | `<name>.in` | C++ source (required) |
 | `<name>.args` | Optional extra cpplet args, one per line (e.g. `-I std`) |
-| `<name>.expected` | Golden output. For `--execute` tests: combined stdout+stderr; absent ≡ assert empty output. For dump tests: full dump output — a dump test without one is SKIPped, so it asserts nothing |
+| `<name>.expected` | Golden output. For `--execute` tests: combined stdout+stderr; absent ≡ assert empty output. For dump tests: full dump output — required, since a dump test without one asserts nothing; missing ⇒ FAIL |
 | `<name>.exit` | Optional expected exit code for `--execute` tests. Absent ≡ 0 |
+| `<name>.skip` | Present ⇒ the test is not run; first line is the reason (name the blocking issue). Reported as `SKIP`, counted separately, never as a pass |
 
 A behavioural test that just smoke-tests "compiles and exits 0 with no output"
 needs only the `.in` file.
