@@ -49,14 +49,31 @@ std::vector<std::string_view> param_names(const Node& tpl) {
     return out;
 }
 
-// `C<P1, …, Pn>` where each argument is exactly the NameRef `Pi`.
+// The class-name component of an out-of-line qualifier's head: the
+// head itself for a bare `C<T>`, the trailing `NameRef` for the
+// namespace-qualified `N::C<T>`. Null when any component of the path
+// is something other than a plain name.
+const Node* qualifier_class_name(const Node& head) {
+    if (head.kind == NodeKind::NameRef) return &head;
+    if (head.kind != NodeKind::QualifiedName || head.children.size() < 2) {
+        return nullptr;
+    }
+    for (const auto& c : head.children) {
+        if (!c || c->kind != NodeKind::NameRef) return nullptr;
+    }
+    return head.children.back().get();
+}
+
+// `C<P1, …, Pn>` (or `N::C<P1, …, Pn>`) where each argument is exactly
+// the NameRef `Pi`.
 bool template_id_restates(const Node& tid,
                           const std::vector<std::string_view>& names,
                           std::string_view& class_name_out) {
     if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2) return false;
     const Node& head = *tid.children[0];
     const Node& args = *tid.children[1];
-    if (head.kind != NodeKind::NameRef) return false;
+    const Node* class_name_node = qualifier_class_name(head);
+    if (!class_name_node) return false;
     if (args.kind != NodeKind::TemplateArgList) return false;
     if (args.children.size() != names.size()) return false;
     for (std::size_t i = 0; i < names.size(); ++i) {
@@ -64,7 +81,7 @@ bool template_id_restates(const Node& tid,
         if (!a || a->kind != NodeKind::NameRef) return false;
         if (a->text != names[i]) return false;
     }
-    class_name_out = head.text;
+    class_name_out = class_name_node->text;
     return true;
 }
 
@@ -173,6 +190,68 @@ Node* find_primary_class_body(ChildList& decls,
             if (c && c->kind == NodeKind::ClassBody) body = c.get();
         }
         if (!body) continue;              // forward declaration
+        if (found) return nullptr;        // ambiguous — leave it alone
+        found = body;
+        class_names = std::move(here);
+    }
+    return found;
+}
+
+// The declaration list(s) the namespace path `path` names, starting
+// from `decls`. An empty path answers with `decls` itself; `{N}`
+// answers with every `namespace N { … }` body in `decls` — a namespace
+// can be reopened, and the class may sit in any of the pieces. Empty
+// when a component names no namespace at all (the definition is then
+// left alone, as before).
+std::vector<ChildList*> namespace_decl_lists(
+        ChildList& decls, const std::vector<const Node*>& path) {
+    std::vector<ChildList*> cur{&decls};
+    for (const Node* comp : path) {
+        if (!comp || comp->kind != NodeKind::NameRef) return {};
+        std::vector<ChildList*> next;
+        for (ChildList* list : cur) {
+            for (auto& d : *list) {
+                if (!d || d->kind != NodeKind::NamespaceDecl) continue;
+                if (d->children.size() < 2 || !d->children[0] || !d->children[1]) {
+                    continue;
+                }
+                if (d->children[0]->kind != NodeKind::NameRef) continue;
+                if (d->children[0]->text != comp->text) continue;
+                if (d->children[1]->kind != NodeKind::NamespaceBody) continue;
+                next.push_back(&d->children[1]->children);
+            }
+        }
+        if (next.empty()) return {};
+        cur = std::move(next);
+    }
+    return cur;
+}
+
+// Same, for the namespace prefix carried by an out-of-line qualifier's
+// head: none for a bare `C<T>`, `{N}` for `N::C<T>`.
+std::vector<ChildList*> qualifier_decl_lists(ChildList& decls, const Node& head) {
+    std::vector<const Node*> path;
+    if (head.kind == NodeKind::QualifiedName) {
+        for (std::size_t i = 0; i + 1 < head.children.size(); ++i) {
+            path.push_back(head.children[i].get());
+        }
+    }
+    return namespace_decl_lists(decls, path);
+}
+
+// `find_primary_class_body` reached through the qualifier `tid`, which
+// may carry a namespace prefix (`template <class T> N::C<T>::~C()`).
+// The class has to turn up in exactly one of the prefix's bodies —
+// zero or several leave the definition where it is.
+Node* find_primary_class_body_qualified(
+        ChildList& decls, const Node& tid, std::string_view class_name,
+        std::size_t arity, std::vector<std::string_view>& class_names) {
+    if (tid.children.empty() || !tid.children[0]) return nullptr;
+    Node* found = nullptr;
+    for (ChildList* list : qualifier_decl_lists(decls, *tid.children[0])) {
+        std::vector<std::string_view> here;
+        Node* body = find_primary_class_body(*list, class_name, arity, here);
+        if (!body) continue;
         if (found) return nullptr;        // ambiguous — leave it alone
         found = body;
         class_names = std::move(here);
@@ -294,12 +373,28 @@ std::string spell_params(const Node& fn,
 // `C<int, int>` in a single comparison. A partial specialization is
 // excluded by the empty-parameter-list check — its head still declares
 // parameters, and an out-of-line member of one restates them.
+//
+// A namespace-qualified `want` (`N::C<int>` in `int N::C<int>::get()`)
+// carries its namespace in the TemplateId's head, where the
+// declaration inside `namespace N` spells a bare `C` — so the whole-
+// TemplateId comparison only applies to the bare form, and the
+// qualified one descends into the namespace first and matches the
+// class name and the argument list separately.
 Node* find_class_spec_body(ChildList& decls, const Node& want) {
+    if (want.kind != NodeKind::TemplateId || want.children.size() < 2) {
+        return nullptr;
+    }
+    if (!want.children[0] || !want.children[1]) return nullptr;
+    const bool qualified = want.children[0]->kind == NodeKind::QualifiedName;
+    const Node* want_name = qualifier_class_name(*want.children[0]);
+    if (!want_name) return nullptr;
     const std::vector<std::string_view> no_rename;
     std::string want_sig;
-    spell_type(want, no_rename, no_rename, want_sig);
+    spell_type(qualified ? *want.children[1] : want, no_rename, no_rename,
+               want_sig);
     Node* found = nullptr;
-    for (auto& d : decls) {
+    for (ChildList* list : qualifier_decl_lists(decls, *want.children[0])) {
+    for (auto& d : *list) {
         if (!d || d->kind != NodeKind::TemplateDecl) continue;
         if (d->children.size() < 2 || !d->children[0] || !d->children[1]) continue;
         if (d->children[0]->kind != NodeKind::TemplateParamList) continue;
@@ -308,8 +403,16 @@ Node* find_class_spec_body(ChildList& decls, const Node& want) {
         if (cd.kind != NodeKind::ClassDecl) continue;
         if (cd.children.empty() || !cd.children[0]) continue;
         if (cd.children[0]->kind != NodeKind::TemplateId) continue;
+        const Node& here_tid = *cd.children[0];
+        if (qualified) {
+            if (here_tid.children.size() < 2
+                || !here_tid.children[0] || !here_tid.children[1]) continue;
+            if (here_tid.children[0]->kind != NodeKind::NameRef) continue;
+            if (here_tid.children[0]->text != want_name->text) continue;
+        }
         std::string here;
-        spell_type(*cd.children[0], no_rename, no_rename, here);
+        spell_type(qualified ? *here_tid.children[1] : here_tid, no_rename,
+                   no_rename, here);
         if (here != want_sig) continue;
         Node* body = nullptr;
         for (auto& c : cd.children) {
@@ -318,6 +421,7 @@ Node* find_class_spec_body(ChildList& decls, const Node& want) {
         if (!body) continue;              // forward declaration
         if (found) return nullptr;        // ambiguous — leave it alone
         found = body;
+    }
     }
     return found;
 }
@@ -506,10 +610,17 @@ bool try_merge_member_template(ChildList& decls, std::size_t i) {
     if (def.children.size() < 4 || !def.children[1] || !def.children[3]) return false;
     if (def.children[3]->kind != NodeKind::Block) return false;
     Node& qn = *def.children[1];
-    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) return false;
-    if (!qn.children[0] || !qn.children[1]) return false;
-    if (qn.children[1]->kind != NodeKind::NameRef
-        && qn.children[1]->kind != NodeKind::OperatorName) return false;
+    // Leg (b) is always two components (`C<T>` / `N::C<T>` fold into a
+    // single TemplateId); leg (a) spells a namespace inline, so
+    // `N::C::get` arrives as three flat NameRefs. The member is always
+    // the trailing component.
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) return false;
+    for (const auto& c : qn.children) {
+        if (!c) return false;
+    }
+    const std::size_t member_idx = qn.children.size() - 1;
+    if (qn.children[member_idx]->kind != NodeKind::NameRef
+        && qn.children[member_idx]->kind != NodeKind::OperatorName) return false;
 
     // Class-template parameters — leg (b) only; leg (a) has none and
     // the rename map for them stays empty.
@@ -517,15 +628,29 @@ bool try_merge_member_template(ChildList& decls, std::size_t i) {
     std::string_view class_name;
     Node* body = nullptr;
     if (nested) {
+        if (qn.children.size() != 2) return false;
         names = param_names(*outer.children[0]);
         if (names.empty()) return false;
         if (!template_id_restates(*qn.children[0], names, class_name)) return false;
-        body = find_primary_class_body(decls, class_name, names.size(),
-                                       class_names);
+        body = find_primary_class_body_qualified(decls, *qn.children[0],
+                                                 class_name, names.size(),
+                                                 class_names);
     } else {
-        if (qn.children[0]->kind != NodeKind::NameRef) return false;
-        class_name = qn.children[0]->text;
-        body = find_plain_class_body(decls, class_name);
+        // `C::get` or `N::C::get` — everything before the class name
+        // is a namespace path the search has to descend first.
+        const Node* cn = qn.children[member_idx - 1].get();
+        if (cn->kind != NodeKind::NameRef) return false;
+        class_name = cn->text;
+        std::vector<const Node*> ns_path;
+        for (std::size_t k = 0; k + 1 < member_idx; ++k) {
+            ns_path.push_back(qn.children[k].get());
+        }
+        for (ChildList* list : namespace_decl_lists(decls, ns_path)) {
+            Node* hit = find_plain_class_body(*list, class_name);
+            if (!hit) continue;
+            if (body) return false;       // ambiguous — leave it alone
+            body = hit;
+        }
     }
     if (!body) return false;
 
@@ -533,7 +658,8 @@ bool try_merge_member_template(ChildList& decls, std::size_t i) {
     if (mem_from.empty()) return false;
     Slot target;
     std::vector<std::string_view> mem_to;
-    if (!find_member_template_target(*body, *qn.children[1], param_count(def),
+    if (!find_member_template_target(*body, *qn.children[member_idx],
+                                     param_count(def),
                                      mem_from.size(), target, mem_to)) {
         return false;
     }
@@ -550,7 +676,7 @@ bool try_merge_member_template(ChildList& decls, std::size_t i) {
 
     // `C<T>::f` → `f`. Hoist the bare name out before overwriting the
     // slot: the assignment destroys the QualifiedName it lives in.
-    NodePtr bare_name = std::move(qn.children[1]);
+    NodePtr bare_name = std::move(qn.children[member_idx]);
     def.children[1] = std::move(bare_name);
     if (!from.empty()) {
         for (std::size_t k = 0; k < def.children.size(); ++k) {
@@ -799,8 +925,8 @@ void process_decl_list(ChildList& decls) {
             if (!template_id_restates(*def.children[0], names, class_name)) continue;
 
             std::vector<std::string_view> class_names;
-            Node* body = find_primary_class_body(decls, class_name, names.size(),
-                                                 class_names);
+            Node* body = find_primary_class_body_qualified(
+                decls, *def.children[0], class_name, names.size(), class_names);
             if (!body) continue;
             Slot target;
             if (!find_dtor_splice_target(*body, target)) continue;
@@ -844,8 +970,8 @@ void process_decl_list(ChildList& decls) {
         if (!template_id_restates(*qn.children[0], names, class_name)) continue;
 
         std::vector<std::string_view> class_names;
-        Node* body = find_primary_class_body(decls, class_name, names.size(),
-                                             class_names);
+        Node* body = find_primary_class_body_qualified(
+            decls, *qn.children[0], class_name, names.size(), class_names);
         if (!body) continue;
 
         // Pick the target BEFORE touching the definition — a miss must

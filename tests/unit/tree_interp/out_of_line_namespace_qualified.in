@@ -1,0 +1,148 @@
+// Out-of-line member definitions written at global scope with a
+// NAMESPACE-QUALIFIED owner — `N::C::~C()`, `template <class T>
+// N::C<T>::~C()`, `template <class T> T N::C<T>::get()`,
+// `template <class T> T N::C::get()`, `int N::C<int>::get()`.
+//
+// Every one of them was dropped, in two places:
+//
+//   * the parser's `out-of-line-dtor-def` rule accepts a
+//     `QualifiedName` qualifier in `apply`, but left it out of its
+//     `accepts_first_kind` dispatch filter — so the driver never
+//     offered the rule that start position and `N::C::~C() { … }`
+//     stayed as loose `QualifiedName`, `::`, `~`, NameRef, ParenGroup
+//     and Block nodes at Root;
+//   * `merge_out_of_line_template_members` — the #509/#548/#551 splice
+//     that folds an out-of-line member back into its ClassBody — read
+//     the owner from the qualifier's head as a bare `NameRef` and
+//     searched only the declaration list the DEFINITION sits in. With
+//     the class one namespace over, `N::C<T>` (a TemplateId whose head
+//     is a QualifiedName) matched nothing and the definition was left
+//     where it was.
+//
+// A refused member function is loud at the call site ("function 'get'
+// has no body"), but a refused DESTRUCTOR is silent: the class keeps
+// the bodiless dtor its in-class `~C();` declaration seeded, so the
+// body simply never runs. Cross-checked against g++ -std=c++20.
+//
+// Exit code says which assertion failed.
+
+int log_ = 0;
+
+void note(int v) { log_ = log_ * 10 + v; }
+
+// 1. A plain class in a namespace — the parser half.
+namespace one {
+struct Res {
+    int held;
+    ~Res();
+};
+}
+one::Res::~Res() { note(held); }
+
+// 2. A class TEMPLATE in a namespace: destructor and member function.
+//    The definition is free to spell the parameter differently.
+namespace two {
+template <class T> struct Box {
+    T v;
+    T get();
+    ~Box();
+};
+}
+template <class U> U two::Box<U>::get() { return v; }
+template <class U> two::Box<U>::~Box() { note(v); }
+
+// 3. A nested namespace path, and an operator as the member.
+namespace outer {
+namespace inner {
+template <class T> struct Acc {
+    T v;
+    Acc& operator+=(T x);
+};
+}
+}
+template <class T>
+outer::inner::Acc<T>& outer::inner::Acc<T>::operator+=(T x) {
+    v = v + x;
+    return *this;
+}
+
+// 4. A REOPENED namespace: the class is declared in the second piece,
+//    so the search may not stop at the first `namespace four`.
+namespace four {
+template <class T> struct Unrelated { T v; };
+}
+namespace four {
+template <class T> struct Cell {
+    T v;
+    T get();
+};
+}
+template <class T> T four::Cell<T>::get() { return v + 1; }
+
+// 5. A MEMBER TEMPLATE of a plain class in a namespace. The owner
+//    arrives as three flat NameRefs (`five::Holder::get`), not as a
+//    two-component QualifiedName.
+namespace five {
+struct Holder {
+    int v;
+    template <class T> T get();
+};
+}
+template <class T> T five::Holder::get() { return v; }
+
+// 6. A member of an EXPLICIT class specialization in a namespace. The
+//    definition carries no template head of its own; its qualifier is
+//    a TemplateId whose head is `six::Pair`, where the declaration
+//    inside the namespace spells a bare `Pair`.
+namespace six {
+template <class T> struct Pair { T a; T sum(); };
+template <> struct Pair<int> { int a; int sum(); };
+}
+int six::Pair<int>::sum() { return a + 2; }
+
+int main() {
+    log_ = 0;
+    {
+        one::Res r;
+        r.held = 6;
+    }
+    if (log_ != 6) return 1;
+
+    log_ = 0;
+    {
+        two::Box<int> b;
+        b.v = 4;
+        if (b.get() != 4) return 2;
+    }
+    if (log_ != 4) return 3;
+
+    // Two instantiations, destroyed in reverse declaration order.
+    log_ = 0;
+    {
+        two::Box<int> b1;
+        b1.v = 1;
+        two::Box<int> b2;
+        b2.v = 2;
+        if (b1.get() + b2.get() != 3) return 4;
+    }
+    if (log_ != 21) return 5;
+
+    outer::inner::Acc<int> a;
+    a.v = 1;
+    a += 4;
+    if (a.v != 5) return 6;
+
+    four::Cell<int> c;
+    c.v = 5;
+    if (c.get() != 6) return 7;
+
+    five::Holder h;
+    h.v = 8;
+    if (h.get<int>() != 8) return 8;
+
+    six::Pair<int> p;
+    p.a = 5;
+    if (p.sum() != 7) return 9;
+
+    return 0;
+}

@@ -18,17 +18,22 @@
 // already-built dtor Function; `lower_bodies` learns the
 // three-child OutOfLineDtorDef shape.
 //
-// Known adjacent gap (NOT fixed here, and not specific to dtors):
-// scope_builder doesn't parent an out-of-line definition's body on
-// the class scope, so unqualified MEMBER names inside `S::~S()` —
-// exactly like inside an out-of-line `int S::get()` — still fail to
-// resolve. This test therefore observes destruction through a
-// global.
+// The adjacent gap this test used to park — scope_builder not
+// parenting the body on the class scope, so an unqualified MEMBER
+// name inside `S::~S()` didn't resolve — is closed: the
+// OutOfLineDtorDef case now looks its qualifier up and nests the
+// body's Function scope in the owner, the same way
+// `register_func_def` does for an out-of-line method. The `Held`
+// case below is the regression test for that.
 
 int trace = 0;
 
 struct S { ~S(); };
 S::~S() { trace = trace * 10 + 1; }
+
+// An unqualified member name in the body of an out-of-line dtor.
+struct Held { int v; ~Held(); };
+Held::~Held() { trace = trace * 10 + v; }
 
 struct Inner { ~Inner(); };
 Inner::~Inner() { trace = trace * 10 + 2; }
@@ -52,6 +57,14 @@ int main() {
     trace = 0;
     { Outer o; }
     if (trace != 32) return 3;
+
+    // The body reads its own member.
+    trace = 0;
+    {
+        Held h;
+        h.v = 7;
+    }
+    if (trace != 7) return 4;
 
     return 0;
 }

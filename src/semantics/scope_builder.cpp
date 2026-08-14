@@ -201,24 +201,11 @@ Scope* register_func_scope(SymbolTable& st, const Node& fd, Scope* parent) {
     return func_scope;
 }
 
-// Resolve the qualifier of an out-of-line definition's
-// `QualifiedName` (`C` in `int C::get() { … }`, `ns::C` in
-// `int ns::C::get() { … }`) to the class/namespace scope the body
-// should be nested in. Returns null when any component isn't a
-// plain `NameRef` (a `TemplateId` qualifier is the class-template
-// case, still unhandled) or the lookup doesn't land on a single
+// Resolve a `ns::…::C` name path to the scope it introduces. Returns
+// null on an empty path or when the lookup doesn't land on exactly one
 // scope-introducing declaration.
-Scope* out_of_line_owner_scope(SymbolTable& st, const Node& qn,
-                                Scope* parent) {
-    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) {
-        return nullptr;
-    }
-    std::vector<std::string_view> path;
-    for (std::size_t i = 0; i + 1 < qn.children.size(); ++i) {
-        const Node* c = qn.children[i].get();
-        if (!c || c->kind != NodeKind::NameRef) return nullptr;
-        path.push_back(c->text);
-    }
+Scope* scope_for_path(SymbolTable& st, std::vector<std::string_view> path,
+                      Scope* parent) {
     if (path.empty()) return nullptr;
     LookupRequest req;
     req.path = std::move(path);
@@ -234,6 +221,28 @@ Scope* out_of_line_owner_scope(SymbolTable& st, const Node& qn,
         }
     }
     return nullptr;
+}
+
+// Resolve the qualifier of an out-of-line definition's
+// `QualifiedName` (`C` in `int C::get() { … }`, `ns::C` in
+// `int ns::C::get() { … }`) to the class/namespace scope the body
+// should be nested in. Returns null when any component isn't a
+// plain `NameRef` (a `TemplateId` qualifier is the class-template
+// case, which `merge_out_of_line_template_members` splices instead)
+// or the lookup doesn't land on a single scope-introducing
+// declaration.
+Scope* out_of_line_owner_scope(SymbolTable& st, const Node& qn,
+                                Scope* parent) {
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() < 2) {
+        return nullptr;
+    }
+    std::vector<std::string_view> path;
+    for (std::size_t i = 0; i + 1 < qn.children.size(); ++i) {
+        const Node* c = qn.children[i].get();
+        if (!c || c->kind != NodeKind::NameRef) return nullptr;
+        path.push_back(c->text);
+    }
+    return scope_for_path(st, std::move(path), parent);
 }
 
 // FuncDef children = (ReturnType, Name, ParamList, [Block]).
@@ -1746,8 +1755,31 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             // Out-of-line dtor definition is the body of an already-
             // declared class member. We don't create a new declaration
             // here; just open a function/block scope so locals in the
-            // body land in their own scope.
-            Scope* func_scope = st.make_scope(ScopeKind::Function, current, &node);
+            // body land in their own scope. Its qualifier names the
+            // OWNER itself (`C` / `ns::C`, unlike the member-naming
+            // `ns::C::get` an out-of-line method carries), and nesting
+            // the body there is what lets an unqualified member name
+            // inside it resolve — same reason `register_func_def`
+            // nests an out-of-line method in its owner.
+            Scope* owner = nullptr;
+            if (!node.children.empty() && node.children[0]) {
+                const Node& q = *node.children[0];
+                std::vector<std::string_view> path;
+                if (q.kind == NodeKind::NameRef) {
+                    path.push_back(q.text);
+                } else if (q.kind == NodeKind::QualifiedName) {
+                    for (const auto& c : q.children) {
+                        if (!c || c->kind != NodeKind::NameRef) {
+                            path.clear();
+                            break;
+                        }
+                        path.push_back(c->text);
+                    }
+                }
+                owner = scope_for_path(st, std::move(path), current);
+            }
+            Scope* func_scope =
+                st.make_scope(ScopeKind::Function, owner ? owner : current, &node);
             st.bind_node_scope(&node, func_scope);
             if (!node.children.empty()) {
                 const Node& body = *node.children.back();

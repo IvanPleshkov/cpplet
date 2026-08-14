@@ -23,8 +23,14 @@ class OutOfLineDtorDefRule : public Rule {
 public:
     std::string_view name() const override { return "out-of-line-dtor-def"; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody; }
+    // `QualifiedName` is the namespace-qualified form `N::C::~C()`:
+    // `apply` has always accepted it, but leaving it out of the
+    // dispatch filter meant the driver never offered the rule that
+    // start position, so the definition stayed unfolded at Root and
+    // the destructor silently never ran.
     bool accepts_first_kind(NodeKind k) const override {
-        return k == NodeKind::NameRef || k == NodeKind::TemplateId;
+        return k == NodeKind::NameRef || k == NodeKind::TemplateId
+               || k == NodeKind::QualifiedName;
     }
     std::size_t lookforward() const override { return 7; }
     RuleResult apply(Node& p, std::size_t i) const override {
