@@ -1,0 +1,82 @@
+// CTAD whose argument is a variable declared with bare `auto` (#667).
+//
+// `apply_ctad` runs BEFORE every `resolve_auto_types` hop in
+// `Compiler::run_pipeline`, so at deduction time such a variable's
+// type slot is still the `auto` placeholder. `infer_type` answered
+// `auto`, the guide deduced `W<auto>`, and no instance ever
+// materialised — the whole `overloaded{l1, l2}` idiom died with
+// "expression kind not yet supported: Placeholder". `infer_type`
+// now deduces through the initializer (with the same
+// [dcl.spec.auto.deduct]/(5.1) decay resolve_auto applies later)
+// whenever the slot is still bare `auto`.
+//
+// Literal-initialised `auto` variables happened to survive the old
+// path; class- and closure-typed ones did not, so both are covered.
+
+struct Callable {
+    int operator()(int x) { return x + 1; }
+};
+
+template <class T>
+struct W {
+    T t;
+};
+template <class T>
+W(T) -> W<T>;
+
+template <class... Ts>
+struct overloaded : Ts... {
+    using Ts::operator()...;
+};
+template <class... Ts>
+overloaded(Ts...) -> overloaded<Ts...>;
+
+template <class Ov, class... Args>
+int apply_all(Ov ov, Args... args) {
+    return (ov(args) + ...);
+}
+
+int main() {
+    // 1. auto variable of class type as the CTAD argument.
+    auto c = Callable{};
+    W wc{c};
+    if (wc.t(41) != 42) return 1;
+
+    // 2. auto variable of closure type — same shape, lambda flavour.
+    auto l = [](int x) { return x + 1; };
+    W wl{l};
+    if (wl.t(41) != 42) return 2;
+
+    // 3. Control: explicit template arguments never needed CTAD.
+    W<decltype(l)> we{l};
+    if (we.t(41) != 42) return 3;
+
+    // 4. Control: an auto variable of builtin type still deduces.
+    auto n = 7;
+    W wn{n};
+    if (wn.t != 7) return 4;
+
+    // 5. `auto&`-style wrappers are left to resolve_auto — the
+    //    referent is what CTAD must see.
+    auto m = 5;
+    W wm{m};
+    if (wm.t != 5) return 5;
+
+    // 6. The headline idiom: overloaded{lambda, lambda} via CTAD.
+    auto li = [](int x) { return x; };
+    auto ld = [](double x) { return 100; };
+    overloaded ov{li, ld};
+    if (ov(3) != 3) return 6;
+    if (ov(3.5) != 100) return 7;
+
+    // 7. Explicit-args form of the same class, as a control.
+    overloaded<decltype(li), decltype(ld)> ov2{li, ld};
+    if (ov2(4) != 4) return 8;
+    if (ov2(4.5) != 100) return 9;
+
+    // 8. #614 + #609 combination: a fold expression whose pattern
+    //    calls the pack-based `overloaded` instance.
+    if (apply_all(ov, 1, 2.0, 3) != 104) return 10;
+
+    return 0;
+}

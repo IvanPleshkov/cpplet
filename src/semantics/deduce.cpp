@@ -205,6 +205,92 @@ const Node* type_slot_of(const Declaration& d) {
     return nullptr;
 }
 
+// A type slot that is still the bare `auto` placeholder — no
+// wrapper chain. Deliberately narrower than resolve_auto.cpp's
+// `contains_auto_anchor`: the wrapper variants (`auto&`, `const
+// auto`, `auto*`) need that pass's splice/peel rules, so we leave
+// them alone here.
+bool is_bare_auto_slot(const Node& n) {
+    return n.kind == NodeKind::BuiltinType
+        && n.keyword_id == KeywordId::Auto;
+}
+
+bool type_mentions_dependent(const Node& n) {
+    if (n.is_dependent) return true;
+    for (const auto& c : n.children) {
+        if (c && type_mentions_dependent(*c)) return true;
+    }
+    return false;
+}
+
+// [dcl.spec.auto.deduct]/(5.1) for bare `auto`: strip top-level
+// references and cv, decay arrays / functions. Mirrors
+// resolve_auto.cpp's `decay_auto_inference` so the answer this file
+// gives before that pass runs matches the one it writes later.
+NodePtr decay_bare_auto(NodePtr t) {
+    if (!t) return t;
+    if ((t->kind == NodeKind::ReferenceType
+          || t->kind == NodeKind::QualifiedType)
+        && t->children.size() == 1) {
+        return decay_bare_auto(std::move(t->children[0]));
+    }
+    if (t->kind == NodeKind::ArrayType && !t->children.empty()) {
+        auto ptr = std::make_unique<Node>();
+        ptr->kind = NodeKind::PointerType;
+        ptr->start_loc = t->start_loc;
+        ptr->end_loc = t->end_loc;
+        ptr->children.push_back(decay_bare_auto(std::move(t->children[0])));
+        return ptr;
+    }
+    if (t->kind == NodeKind::FunctionType) {
+        auto ptr = std::make_unique<Node>();
+        ptr->kind = NodeKind::PointerType;
+        ptr->start_loc = t->start_loc;
+        ptr->end_loc = t->end_loc;
+        ptr->children.push_back(std::move(t));
+        return ptr;
+    }
+    return t;
+}
+
+// `auto v = init;` referenced BEFORE `resolve_auto_types` has run:
+// the declaration's type slot is still the placeholder, so naive
+// inference answers `auto`. `apply_ctad` sits earlier in
+// run_pipeline than every resolve-auto hop, so a class-typed or
+// lambda-typed `auto` variable used as a CTAD argument deduced
+// `W<auto>` and the instance never materialised (#667 — the
+// `overloaded{l1, l2}` idiom). Deduce through the initializer with
+// the same rule resolve_auto will apply later, so the two agree.
+//
+// Returns null (caller falls back to the raw `auto` slot) when the
+// declaration isn't a bare-`auto` variable with an initializer, or
+// when the initializer's type still mentions a dependent name —
+// writing a pre-substitution guess into a deduction is exactly the
+// #268 failure mode.
+NodePtr infer_through_auto_init(const Declaration& d,
+                                 SymbolTable& st,
+                                 const Scope* scope) {
+    const Node* slot = type_slot_of(d);
+    if (!slot || !is_bare_auto_slot(*slot)) return nullptr;
+    const Node* vd = d.ast_node;
+    if (!vd || vd->kind != NodeKind::VarDecl) return nullptr;
+    if (vd->children.size() < 3 || !vd->children[2]) return nullptr;
+    // `auto x = x;` is ill-formed, but a malformed tree could still
+    // hand us a cycle; cap the chain depth rather than recursing on
+    // the native stack.
+    static thread_local int depth = 0;
+    if (depth >= 8) return nullptr;
+    ++depth;
+    NodePtr inferred = infer_type(*vd->children[2], st,
+                                  d.owning_scope ? d.owning_scope : scope);
+    --depth;
+    if (!inferred) return nullptr;
+    if (type_mentions_dependent(*inferred)) return nullptr;
+    inferred = decay_bare_auto(std::move(inferred));
+    if (!inferred || is_bare_auto_slot(*inferred)) return nullptr;
+    return inferred;
+}
+
 // Synthesise the EnumDecl name as a NameRef for enumerators, so
 // `E::A` (or unscoped `A`) deduces template parameters as `E`. The
 // enum class scope's `ast_node` points back at the EnumDecl; its
@@ -719,7 +805,16 @@ NodePtr infer_type(const Node& expr,
         }
         case NodeKind::NameRef: {
             if (const Declaration* d = lookup_name_decl(expr, st, scope)) {
-                if (const Node* t = type_slot_of(*d)) return deep_copy(*t);
+                if (const Node* t = type_slot_of(*d)) {
+                    // The slot may still be an unresolved `auto`
+                    // placeholder when we run ahead of
+                    // `resolve_auto_types` (#667).
+                    if (NodePtr through_init =
+                            infer_through_auto_init(*d, st, scope)) {
+                        return through_init;
+                    }
+                    return deep_copy(*t);
+                }
                 if (const Node* et = type_slot_of_enumerator(
                         *const_cast<Declaration*>(d))) {
                     return deep_copy(*et);
