@@ -342,30 +342,65 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
         slots.push_back(i);
     }
 
+    std::vector<const Node*> elems;
+    for (const auto& e : init_list.children) {
+        if (!e) continue;
+        if (e->kind == NodeKind::DesignatedInit) return nullptr;
+        elems.push_back(e.get());
+    }
+
     std::vector<IrNodePtr> vals;
-    std::size_t positional = 0;
-    for (const auto& elem : init_list.children) {
-        if (!elem) continue;
-        if (elem->kind == NodeKind::DesignatedInit) return nullptr;
-        if (positional >= slots.size()) return nullptr;
-        const std::size_t slot = slots[positional];
-        const bool slot_is_base = positional < base_slot_count;
-        ++positional;
+    std::size_t cursor = 0;
+    for (std::size_t s = 0; s < slots.size() && cursor < elems.size(); ++s) {
+        const std::size_t slot = slots[s];
+        const bool slot_is_base = s < base_slot_count;
         TypePtr slot_type = cls->fields[slot].type;
+        const Node* elem = elems[cursor];
         if (slot_is_base && elem->kind != NodeKind::InitList) {
             IrNodePtr probe = to_rvalue(lower_expr(*elem));
-            if (!probe || !probe->type || !slot_type
-                || probe->type->kind != TypeKind::Struct
-                || probe->type->class_def != slot_type->class_def) {
+            if (probe && probe->type && slot_type
+                && probe->type->kind == TypeKind::Struct
+                && probe->type->class_def == slot_type->class_def) {
+                vals.push_back(std::move(probe));
+                ++cursor;
+                continue;
+            }
+            // #677 — brace ELISION into a STATEFUL base
+            // ([dcl.init.aggr]/15): `X{5}` for `struct X : A { int d; }`
+            // hands `5` to A's own first element, NOT to `d`. The
+            // previous quiet fallback to the legacy own-members mapping
+            // put the value in the wrong subobject silently. Modelled
+            // for FLAT bases (no sub-bases, no virtual bases) — the
+            // base's own elements take the next initializers, packed
+            // into a nested Construct for the base slot; deeper
+            // elision keeps the old behaviour via the caller.
+            Class* base_cls = slot_type ? slot_type->class_def : nullptr;
+            if (!base_cls || !base_cls->virtual_subobjects.empty()) {
                 return nullptr;
             }
-            vals.push_back(std::move(probe));
+            for (const Class* org : base_cls->field_origin) {
+                if (org != base_cls) return nullptr;
+            }
+            auto sub = make_node(IrKind::Construct, *elem);
+            sub->class_ref = base_cls;
+            sub->type = slot_type;
+            for (std::size_t f = 0;
+                 f < base_cls->fields.size() && cursor < elems.size(); ++f) {
+                IrNodePtr v = lower_aggregate_element(
+                    *elems[cursor], base_cls->fields[f].type);
+                if (!v) return nullptr;
+                sub->children.push_back(std::move(v));
+                ++cursor;
+            }
+            vals.push_back(std::move(sub));
             continue;
         }
         IrNodePtr v = lower_aggregate_element(*elem, slot_type);
         if (!v) return nullptr;
         vals.push_back(std::move(v));
+        ++cursor;
     }
+    if (cursor < elems.size()) return nullptr;   // too many elements
     // `X{}` value-initialises every element; the legacy path already
     // builds that (empty `Construct`, all slots defaulted).
     if (vals.empty()) return nullptr;
@@ -2009,7 +2044,10 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         return true;
     }
 
-    // 2) Per-element Assigns.
+    // 2) Per-element Assigns. `pos` is the POSITIONAL element index —
+    // decoupled from `k` (the child index) because brace elision into
+    // a base consumes several children for one slot (#677).
+    std::size_t pos = 0;
     for (std::size_t k = 0; k < init_list.children.size(); ++k) {
         const Node* elem = init_list.children[k].get();
         if (!elem) continue;
@@ -2028,39 +2066,85 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             }
             value_ast = elem->children[1].get();
         } else {
-            if (!positional_field_at(k, field_idx, field_type,
+            if (!positional_field_at(pos, field_idx, field_type,
                                       slot_is_base)) {
                 return false;
             }
+            ++pos;
         }
         if (!value_ast) return false;
-        // A base-subobject element is initialised either from its own
-        // braced list (`X x{{1}, 2}` — handled by the nested-struct
-        // recursion below) or from an expression of that same class
-        // type (`X x{a_obj, 2}`). Brace ELISION into a base
-        // ([dcl.init.aggr]/15) is not modelled: `X x{1, 2}` would
-        // otherwise assign an `int` into a struct slot, so bail and
-        // let the caller keep its Placeholder rather than emit a
-        // silently mistyped store.
+        // A base-subobject element is initialised from its own braced
+        // list (`X x{{1}, 2}` — handled by the nested-struct recursion
+        // below), from an expression of that same class type
+        // (`X x{a_obj, 2}`), or via brace ELISION
+        // ([dcl.init.aggr]/15): `X x{1, 2}` hands the scalars to the
+        // base's own elements. Elision is modelled for FLAT bases
+        // (no sub-bases, no virtual bases) — deeper shapes still bail
+        // loudly rather than emit a silently mistyped store (#677).
         if (slot_is_base && value_ast->kind != NodeKind::InitList) {
             IrNodePtr probe = to_rvalue(lower_expr(*value_ast));
-            if (!probe || !probe->type || !field_type
-                || probe->type->kind != TypeKind::Struct
-                || probe->type->class_def != field_type->class_def) {
+            if (probe && probe->type && field_type
+                && probe->type->kind == TypeKind::Struct
+                && probe->type->class_def == field_type->class_def) {
+                auto base_fa = make_node(IrKind::FieldAccess, *elem);
+                base_fa->class_ref = cls;
+                base_fa->field_index = static_cast<std::uint32_t>(field_idx);
+                base_fa->type = field_type;
+                base_fa->children.push_back(
+                    clone_lvalue_ir(base_lvalue, *elem));
+                auto base_assign = make_node(IrKind::Assign, *elem);
+                base_assign->type = field_type;
+                base_assign->children.push_back(std::move(base_fa));
+                base_assign->children.push_back(std::move(probe));
+                auto base_stmt = make_node(IrKind::ExprStmt, *elem);
+                base_stmt->children.push_back(std::move(base_assign));
+                block.children.push_back(std::move(base_stmt));
+                continue;
+            }
+            // Elision: the next children fill the base's own fields
+            // through a two-level FieldAccess; `k` then resumes at the
+            // first unconsumed element (an empty base consumes zero —
+            // the same element maps onto the next slot).
+            Class* base_cls = field_type ? field_type->class_def : nullptr;
+            if (!base_cls || !base_cls->virtual_subobjects.empty()) {
                 return false;
             }
-            auto base_fa = make_node(IrKind::FieldAccess, *elem);
-            base_fa->class_ref = cls;
-            base_fa->field_index = static_cast<std::uint32_t>(field_idx);
-            base_fa->type = field_type;
-            base_fa->children.push_back(clone_lvalue_ir(base_lvalue, *elem));
-            auto base_assign = make_node(IrKind::Assign, *elem);
-            base_assign->type = field_type;
-            base_assign->children.push_back(std::move(base_fa));
-            base_assign->children.push_back(std::move(probe));
-            auto base_stmt = make_node(IrKind::ExprStmt, *elem);
-            base_stmt->children.push_back(std::move(base_assign));
-            block.children.push_back(std::move(base_stmt));
+            for (const Class* org : base_cls->field_origin) {
+                if (org != base_cls) return false;
+            }
+            std::size_t f = 0;
+            std::size_t kk = k;
+            while (f < base_cls->fields.size()
+                   && kk < init_list.children.size()) {
+                const Node* e2 = init_list.children[kk].get();
+                if (!e2) { ++kk; continue; }
+                if (e2->kind == NodeKind::DesignatedInit) break;
+                TypePtr bft = base_cls->fields[f].type;
+                IrNodePtr v = to_rvalue(lower_expr(*e2));
+                if (!v) return false;
+                auto outer_fa = make_node(IrKind::FieldAccess, *e2);
+                outer_fa->class_ref = cls;
+                outer_fa->field_index =
+                    static_cast<std::uint32_t>(field_idx);
+                outer_fa->type = field_type;
+                outer_fa->children.push_back(
+                    clone_lvalue_ir(base_lvalue, *e2));
+                auto inner_fa = make_node(IrKind::FieldAccess, *e2);
+                inner_fa->class_ref = base_cls;
+                inner_fa->field_index = static_cast<std::uint32_t>(f);
+                inner_fa->type = bft;
+                inner_fa->children.push_back(std::move(outer_fa));
+                auto assign = make_node(IrKind::Assign, *e2);
+                assign->type = bft;
+                assign->children.push_back(std::move(inner_fa));
+                assign->children.push_back(std::move(v));
+                auto stmt = make_node(IrKind::ExprStmt, *e2);
+                stmt->children.push_back(std::move(assign));
+                block.children.push_back(std::move(stmt));
+                ++f;
+                ++kk;
+            }
+            k = kk - 1;
             continue;
         }
 

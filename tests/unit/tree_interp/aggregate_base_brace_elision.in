@@ -1,0 +1,38 @@
+// #677 — brace ELISION into a STATEFUL base ([dcl.init.aggr]/15):
+// X{5} hands 5 to the base's first element, not to X's own member.
+// Previously the var-decl route bailed to a runtime trap and the
+// prvalue route SILENTLY put the value in the own member. Both routes
+// now model elision for flat bases; the empty-base shorthand D{4, 5}
+// keeps working.
+// Exit codes: 1 var-decl, 2 prvalue call-arg, 3 partial elision,
+// 4 empty-base shorthand, 5 base-typed expression element,
+// 6 braced-base control, 7 returned prvalue. 0 = OK.
+struct A { int a; };
+struct X : A { int d; };
+struct B2 { int p; int q; };
+struct Y : B2 { int r; };
+struct E {};
+struct D : E { int m; int n; };
+int takeX(X x) { return x.a * 10 + x.d; }
+X makeX() { return X{3, 4}; }
+int main() {
+    X v{5};                       // elision: a=5, d=0
+    if (v.a * 10 + v.d != 50) return 1;
+    if (takeX(X{5}) != 50) return 2;
+    Y y{1, 2, 3};                 // base takes {1,2}, own r=3
+    if (y.p * 100 + y.q * 10 + y.r != 123) return 3;
+    D dd{{}, 4, 5};               // explicit empty-base element
+    if (dd.m * 10 + dd.n != 45) return 4;
+    // NB: the elided shorthand D{4, 5} is ill-formed per clang
+    // ("aggregate with no elements requires explicit braces") but
+    // accepted leniently by cpplet — pinned as working in
+    // aggregate_init_base_subobjects_prvalue.in, not re-asserted here.
+    A base_obj{9};
+    X w{base_obj, 6};             // base-typed expression element
+    if (w.a * 10 + w.d != 96) return 5;
+    X u{{7}, 8};                  // braced base control
+    if (u.a * 10 + u.d != 78) return 6;
+    X t = makeX();                // elision in a returned prvalue
+    if (t.a * 10 + t.d != 34) return 7;
+    return 0;
+}
