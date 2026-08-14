@@ -1,0 +1,44 @@
+// #669: a C-style cast whose type is a template PARAMETER — `(U)t` —
+// parses as an Ambiguous{CastExpr, ParenExpr}. The resolver used to
+// leave it alone (a template param is neither a Type nor a Variable
+// Declaration), and the substituted instance kept the Ambiguous, which
+// reached the lowerer as a Placeholder.
+
+template <typename U>
+U conv(int t) {
+    return (U)t;
+}
+
+struct Plain {
+    template <typename U>
+    U convert(int t) { return (U)t; }
+};
+
+template <typename T>
+struct Wrapped {
+    template <typename U>
+    U convert(T t) { return (U)t; }
+};
+
+// A non-type parameter in the same position stays a VALUE: `(N) + t`
+// is an addition, not a cast.
+template <int N>
+int add(int t) {
+    return (N) + t;
+}
+
+int main() {
+    // 1: free function template, explicit argument.
+    if (conv<long>(42) != 42L) return 1;
+    // 2: cast that actually truncates.
+    if (conv<char>(321) != (char)321) return 2;
+    // 3: member template of a plain class, explicit argument.
+    Plain p;
+    if (p.convert<long>(42) != 42L) return 3;
+    // 4: member template of a class template.
+    Wrapped<int> w;
+    if (w.convert<long>(7) != 7L) return 4;
+    // 5: non-type parameter in parens is still a value.
+    if (add<2>(40) != 42) return 5;
+    return 0;
+}

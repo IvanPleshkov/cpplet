@@ -13,6 +13,29 @@ bool is_type_decl(const Declaration& d) {
     return d.kind == DeclKind::Type || d.kind == DeclKind::TypeAlias;
 }
 
+// A template parameter is filed under one DeclKind (`TemplateParam`)
+// whatever it names — a type, a value, or a template. The
+// Ambiguous-resolver's type-vs-value question still has a definite
+// answer for it, spelled by the parameter's AST node kind: inside
+// `template<typename U> U conv(int t) { return (U)t; }` the
+// parenthesised `U` is a TYPE, so the cast reading wins even though
+// the name is dependent. Without this the lookup came back neither
+// type-only nor value-only, the Ambiguous survived substitution (by
+// then its cast alternative holds a `BuiltinType`, a shape the
+// name-based matcher can't key on either) and reached the lowerer as
+// a Placeholder (#669).
+bool is_type_param_decl(const Declaration& d) {
+    return d.kind == DeclKind::TemplateParam
+        && d.ast_node
+        && d.ast_node->kind == NodeKind::TemplateTypeParam;
+}
+
+bool is_value_param_decl(const Declaration& d) {
+    return d.kind == DeclKind::TemplateParam
+        && d.ast_node
+        && d.ast_node->kind == NodeKind::TemplateNonTypeParam;
+}
+
 // Thin wrapper over the shared `canonical::spell` helper (see
 // `semantics/canonical_name.h`) so the alias-target lookup uses the
 // SAME canonical-name function the instantiator's registration
@@ -747,7 +770,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
 bool LookupResult::is_type_only() const {
     if (candidates.empty()) return false;
     for (const Declaration* d : candidates) {
-        if (!is_type_decl(*d)) return false;
+        if (!is_type_decl(*d) && !is_type_param_decl(*d)) return false;
     }
     return true;
 }
@@ -755,7 +778,7 @@ bool LookupResult::is_type_only() const {
 bool LookupResult::is_value_only() const {
     if (candidates.empty()) return false;
     for (const Declaration* d : candidates) {
-        if (!is_value_decl(*d)) return false;
+        if (!is_value_decl(*d) && !is_value_param_decl(*d)) return false;
     }
     return true;
 }
