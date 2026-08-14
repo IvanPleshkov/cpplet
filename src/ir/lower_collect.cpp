@@ -1306,7 +1306,7 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
             } else {
                 v->name = std::string_view{};
             }
-            v->type = lower_type(*pd.children[0]);
+            v->type = lower_param_type(*pd.children[0]);
             v->start_loc = pd.start_loc;
             v->ast_back = &pd;
             param_decl_map_.emplace(NodeKey{&pd}, v.get());
@@ -1392,7 +1392,7 @@ void Lowerer::collect_one_constructor(const Node& ctor_ast, Class* owning,
         if (!pd || pd->kind != NodeKind::ParamDecl) continue;
         if (pd->children.empty()) continue;
         auto pv = std::make_unique<Variable>();
-        pv->type = lower_type(*pd->children[0]);
+        pv->type = lower_param_type(*pd->children[0]);
         pv->start_loc = pd->start_loc;
         pv->ast_back = pd.get();
         if (pd->children.size() >= 2 && pd->children[1]
@@ -1650,7 +1650,7 @@ void Lowerer::collect_out_of_line_constructor(const Node& n) {
         std::vector<TypePtr> want;
         for (const Node* pd : def_params) {
             if (pd->children.empty() || !pd->children[0]) break;
-            want.push_back(lower_type(*pd->children[0]));
+            want.push_back(lower_param_type(*pd->children[0]));
         }
         current_scope_ = saved;
         if (want.size() == def_params.size()) {

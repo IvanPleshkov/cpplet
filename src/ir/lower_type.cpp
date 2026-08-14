@@ -264,7 +264,7 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 for (const auto& pd : pl.children) {
                     if (!pd || pd->kind != NodeKind::ParamDecl) continue;
                     if (pd->children.empty()) continue;
-                    TypePtr pt = lower_type(*pd->children[0]);
+                    TypePtr pt = lower_param_type(*pd->children[0]);
                     if (!pt) return nullptr;
                     params.push_back(pt);
                 }

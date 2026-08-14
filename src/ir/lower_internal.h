@@ -641,6 +641,37 @@ private:
 
     TypePtr lower_type(const Node& t);
     TypePtr lower_type_impl(const Node& t);
+    // [dcl.fct]/5 parameter type adjustment: a parameter declared as
+    // `T a[N]` (or `T a[]`) has type `T*`. The caller side already
+    // decays the argument (`&arr[0]`), so leaving the callee's slot
+    // typed `Array` made every use of the parameter — subscript
+    // above all — look for array storage in what is really a pointer
+    // ("Subscript base isn't an array value", #586). Applied to
+    // parameter slots only: `int (&a)[3]` is a Reference and stays
+    // one, and array MEMBERS/locals keep their array type.
+    //
+    // The unsized spelling `T a[]` is a parameter-only shape:
+    // `lower_type` declines an ArrayType with no bound child (it has
+    // no extent to model), so the pointee is lowered from the
+    // element node directly. Doing it here rather than in
+    // `lower_type` keeps a bound-less array type null everywhere it
+    // really is incomplete (`extern T a[];`).
+    TypePtr lower_param_type(const Node& t) {
+        if (t.kind == NodeKind::ArrayType
+            && t.children.size() == 1
+            && t.children[0]) {
+            if (TypePtr elem = lower_type(*t.children[0])) {
+                return module_->types.pointer_to(elem);
+            }
+            return nullptr;
+        }
+        TypePtr lowered = lower_type(t);
+        if (lowered && lowered->kind == TypeKind::Array
+            && lowered->array.elem) {
+            return module_->types.pointer_to(lowered->array.elem);
+        }
+        return lowered;
+    }
     // Mark every node reachable from `n` as eligible for the
     // lower_type cache. Called once per persistent AST tree at
     // the start of `lower()` — the root AST and each instance

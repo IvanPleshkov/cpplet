@@ -1,0 +1,65 @@
+// [dcl.fct]/5 — a parameter declared as `T a[N]` (or `T a[]`) has
+// type `T*`. #586: the callee's IR slot kept the Array type, so any
+// subscript through it trapped ("Subscript base isn't an array
+// value"), `sizeof` reported the array's size, and a declaration
+// spelled with the array form never merged with the decayed-pointer
+// definition ("function 'f' has no body").
+
+int sized(int a[3]) {
+    return a[1];               // 8
+}
+
+int unsized(int a[]) {
+    a[0] = 5;
+    return a[0] + a[1];        // 7
+}
+
+int two_d(int a[2][3]) {
+    return a[1][2];            // 6
+}
+
+int size_of(int a[10]) {
+    return (int)sizeof(a);     // 8 — a pointer, not 40
+}
+
+struct P { int x; };
+
+int class_elem(P a[2]) {
+    return a[1].x;             // 4
+}
+
+struct S {
+    int m(int a[3]) { return a[2]; }   // 9
+};
+
+template <class T>
+T templated(T a[3]) {
+    return a[0];               // 3
+}
+
+// The array spelling in the declaration and the pointer spelling in
+// the definition denote the same function after decay.
+int merged(int[3]);
+int merged(int* p) { return p[1]; }    // 2
+
+int main() {
+    int w3[3] = {7, 8, 9};
+    int w2[2] = {1, 2};
+    int m[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    int w10[10] = {0};
+    P ps[2];
+    ps[1].x = 4;
+    int q[3] = {0, 0, 9};
+    int z[3] = {3, 0, 0};
+
+    S s;
+    int r = sized(w3);         // 8
+    r = r + unsized(w2);       // 15
+    r = r + two_d(m);          // 21
+    r = r + size_of(w10);      // 29
+    r = r + class_elem(ps);    // 33
+    r = r + s.m(q);            // 42
+    r = r + templated(z);      // 45
+    r = r + merged(w2);        // 47
+    return r;
+}
