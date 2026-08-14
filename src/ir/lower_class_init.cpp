@@ -1798,21 +1798,48 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         }
         return false;
     };
-    auto positional_field_at = [&](std::size_t pos,
-                                    std::size_t& out_index,
-                                    TypePtr& out_type) -> bool {
-        std::size_t cur = 0;
+    // [dcl.init.aggr]/2 — the ELEMENTS of an aggregate are its direct
+    // base classes in declaration order, FOLLOWED BY its direct
+    // non-static data members. cpplet lays a class out as [virtual
+    // base slots][direct non-virtual base slots][own members] and
+    // marks every inherited slot with `field_origin[i] != cls`, so
+    // the positional element list is exactly "base slots, then own
+    // slots". Before #667 the base slots were skipped outright and
+    // `X x{{1}, 2}` mapped element 0 onto the first OWN member —
+    // wrong slot for element 0 and one element too many overall, so
+    // the whole initialiser bailed to a Placeholder.
+    //
+    // A class with a VIRTUAL base is never an aggregate
+    // ([dcl.aggr]/1), and its vbase slots sit in the same
+    // `field_origin != cls` band. Keep those classes on the legacy
+    // own-members-only mapping rather than feeding vbase slots to an
+    // aggregate initialiser.
+    const bool bases_are_elements = cls->virtual_subobjects.empty();
+    std::vector<std::size_t> positional_slots;
+    std::size_t base_slot_count = 0;
+    if (bases_are_elements) {
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
             if (i < cls->field_origin.size()
-                && cls->field_origin[i] != cls) continue;
-            if (cur == pos) {
-                out_index = i;
-                out_type = cls->fields[i].type;
-                return true;
+                && cls->field_origin[i] != cls) {
+                positional_slots.push_back(i);
             }
-            ++cur;
         }
-        return false;
+        base_slot_count = positional_slots.size();
+    }
+    for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+        if (i < cls->field_origin.size()
+            && cls->field_origin[i] != cls) continue;
+        positional_slots.push_back(i);
+    }
+    auto positional_field_at = [&](std::size_t pos,
+                                    std::size_t& out_index,
+                                    TypePtr& out_type,
+                                    bool& out_is_base) -> bool {
+        if (pos >= positional_slots.size()) return false;
+        out_index = positional_slots[pos];
+        out_type = cls->fields[out_index].type;
+        out_is_base = pos < base_slot_count;
+        return true;
     };
 
     // Count own (non-base) fields up-front so we can detect the
@@ -1890,21 +1917,54 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         if (!elem) continue;
         std::size_t field_idx = 0;
         TypePtr field_type = nullptr;
+        bool slot_is_base = false;
         const Node* value_ast = elem;
         if (elem->kind == NodeKind::DesignatedInit) {
             if (elem->children.size() < 2) return false;
             const Node& fname = *elem->children[0];
             if (fname.kind != NodeKind::NameRef) return false;
+            // Designators name direct non-static data MEMBERS
+            // ([dcl.init.list]/3.1) — never a base subobject.
             if (!own_field_index(fname.text, field_idx, field_type)) {
                 return false;
             }
             value_ast = elem->children[1].get();
         } else {
-            if (!positional_field_at(k, field_idx, field_type)) {
+            if (!positional_field_at(k, field_idx, field_type,
+                                      slot_is_base)) {
                 return false;
             }
         }
         if (!value_ast) return false;
+        // A base-subobject element is initialised either from its own
+        // braced list (`X x{{1}, 2}` — handled by the nested-struct
+        // recursion below) or from an expression of that same class
+        // type (`X x{a_obj, 2}`). Brace ELISION into a base
+        // ([dcl.init.aggr]/15) is not modelled: `X x{1, 2}` would
+        // otherwise assign an `int` into a struct slot, so bail and
+        // let the caller keep its Placeholder rather than emit a
+        // silently mistyped store.
+        if (slot_is_base && value_ast->kind != NodeKind::InitList) {
+            IrNodePtr probe = to_rvalue(lower_expr(*value_ast));
+            if (!probe || !probe->type || !field_type
+                || probe->type->kind != TypeKind::Struct
+                || probe->type->class_def != field_type->class_def) {
+                return false;
+            }
+            auto base_fa = make_node(IrKind::FieldAccess, *elem);
+            base_fa->class_ref = cls;
+            base_fa->field_index = static_cast<std::uint32_t>(field_idx);
+            base_fa->type = field_type;
+            base_fa->children.push_back(clone_lvalue_ir(base_lvalue, *elem));
+            auto base_assign = make_node(IrKind::Assign, *elem);
+            base_assign->type = field_type;
+            base_assign->children.push_back(std::move(base_fa));
+            base_assign->children.push_back(std::move(probe));
+            auto base_stmt = make_node(IrKind::ExprStmt, *elem);
+            base_stmt->children.push_back(std::move(base_assign));
+            block.children.push_back(std::move(base_stmt));
+            continue;
+        }
 
         // Build `FieldAccess(<base lvalue>, field_idx)`.
         auto fa = make_node(IrKind::FieldAccess, *elem);

@@ -1,0 +1,75 @@
+// #667 (item 3) — aggregate initialisation of BASE SUBOBJECTS.
+// [dcl.init.aggr]/2: the elements of an aggregate are its direct
+// base classes in declaration order, followed by its direct
+// non-static data members. `emit_class_aggregate_assigns` used to
+// skip every `field_origin != cls` slot, so element 0 of
+// `X x{{1}, 2}` landed on the first OWN member and the trailing
+// element found no slot at all — the whole initialiser bailed out to
+// "multi-element brace-init not yet supported" and the program died
+// in the interpreter on a Placeholder.
+//
+// Exit codes: 1-2 single base, 3-6 two bases, 7-9 two-level nesting,
+// 10-11 base copy-initialised from an object, 12-14 designated own
+// members with a base present, 15-16 partial list (zero-fill),
+// 17-18 a base whose own member has a default member initialiser.
+//
+// Residue (NOT fixed here, still a Placeholder / silent zero): the
+// prvalue routes — `lower_class_construct` maps Construct children
+// onto own fields only, so `f({{3}, 4})`, `return X{{5}, 6};` and a
+// namespace-scope `X g = {{1}, 2};` do not carry base values yet.
+// Brace elision into a base (`X x{1, 2}`, [dcl.init.aggr]/15) is
+// also unmodelled and deliberately bails loudly rather than storing
+// an `int` into a struct slot.
+
+struct A { int a; };
+struct B { int b; int c; };
+struct X : A, B { int d; };
+
+struct Z { int z; };
+struct M : Z { int m; };
+struct Deep : M { int w; };
+
+struct One : A { int only; };
+
+struct Def { int v = 41; };
+struct WithDef : Def { int t; };
+
+int main() {
+    One one{{1}, 2};
+    if (one.a != 1) return 1;
+    if (one.only != 2) return 2;
+
+    X x{{3}, {4, 5}, 6};
+    if (x.a != 3) return 3;
+    if (x.b != 4) return 4;
+    if (x.c != 5) return 5;
+    if (x.d != 6) return 6;
+
+    Deep deep{{{7}, 8}, 9};
+    if (deep.z != 7) return 7;
+    if (deep.m != 8) return 8;
+    if (deep.w != 9) return 9;
+
+    A src{10};
+    One copied{src, 11};
+    if (copied.a != 10) return 10;
+    if (copied.only != 11) return 11;
+
+    // Designators name direct non-static data MEMBERS, never a base
+    // subobject; the base keeps the zero-fill ([dcl.init.aggr]/5).
+    One designated{.only = 12};
+    if (designated.a != 0) return 12;
+    if (designated.only != 12) return 13;
+    if (designated.only + designated.a != 12) return 14;
+
+    // Trailing elements left out stay value-initialised.
+    One partial{{15}};
+    if (partial.a != 15) return 15;
+    if (partial.only != 0) return 16;
+
+    WithDef wd{{}, 17};
+    if (wd.v != 41) return 17;
+    if (wd.t != 17) return 18;
+
+    return 0;
+}
