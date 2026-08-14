@@ -177,8 +177,14 @@ std::int64_t sizeof_of_type_ast(const Node& t) {
         case NodeKind::QualifiedType:
             return t.children.empty() ? -1
                                        : sizeof_of_type_ast(*t.children[0]);
-        case NodeKind::PointerType:
         case NodeKind::ReferenceType:
+            // [expr.sizeof]/2 — `sizeof` of a reference is the size of
+            // the REFERENCED type, not the pointer slot a reference
+            // occupies in a class layout (#586). Mirrors the peel in
+            // the IR's `Lowerer::sizeof_of_type`; the two must agree.
+            return t.children.empty() ? -1
+                                      : sizeof_of_type_ast(*t.children[0]);
+        case NodeKind::PointerType:
             return 8;
         case NodeKind::BuiltinType:
             break;

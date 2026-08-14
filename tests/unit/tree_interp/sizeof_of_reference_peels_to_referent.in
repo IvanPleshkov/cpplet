@@ -1,0 +1,45 @@
+// [expr.sizeof]/2 — "When applied to a reference type, the result is
+// the size of the referenced type." #586: `sizeof` measured the
+// pointer slot a reference occupies in a class layout (always 8), so
+// `sizeof` of a reference-to-array parameter read 8 instead of the
+// array's size — a silent wrong answer wherever the idiomatic
+// `sizeof(a) / sizeof(a[0])` element count is spelled through an
+// `int (&)[N]` parameter.
+
+int elem_count(int (&a)[3]) {
+    return (int)(sizeof(a) / sizeof(a[0]));   // 3, not 8/4 == 2
+}
+
+int by_ref_bytes(int (&a)[3]) {
+    return (int)sizeof(a);                    // 12
+}
+
+struct S { int a; int b; int c; };
+
+template <class T>
+int size_of_type() {
+    return (int)sizeof(T);
+}
+
+int main() {
+    int arr[3] = {1, 2, 3};
+    int x = 0;
+    int& r = x;
+    int* p = &x;
+    S s;
+    S& sr = s;
+    int (&ar)[3] = arr;
+    // `sizeof(int&)` is 4, so this array holds 4 ints — 16 bytes.
+    int bound[sizeof(int&)];
+
+    int t = 0;
+    t = t + (int)sizeof(r);            // 4   — scalar reference
+    t = t + (int)sizeof(sr);           // 16  — class reference (12)
+    t = t + (int)sizeof(ar);           // 28  — local array reference (12)
+    t = t + by_ref_bytes(arr);         // 40  — array-reference param
+    t = t + elem_count(arr);           // 43
+    t = t + (int)sizeof(p);            // 51  — plain pointer, unchanged
+    t = t + size_of_type<int&>();      // 55  — reference as a template arg
+    t = t + (int)sizeof(bound);        // 71  — 4 * sizeof(int&) == 16
+    return t;
+}

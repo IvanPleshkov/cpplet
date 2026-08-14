@@ -88,6 +88,15 @@ std::int64_t field_byte_offset(const Class* cls, std::size_t index) {
 namespace detail {
 
 std::int64_t Lowerer::sizeof_of_type(TypePtr t) const {
+    // [expr.sizeof]/2: "When applied to a reference type, the result
+    // is the size of the referenced type." That is NOT the layout
+    // question `type_byte_size` answers — a reference occupies a
+    // pointer slot inside a class, which is what field offsets need —
+    // so the peel lives here, in the `sizeof` operator's helper, and
+    // not in `type_byte_size` (#586). Loop rather than a single peel:
+    // an IR type is never Reference-of-Reference today, but the peel
+    // stays right if one ever shows up.
+    while (t && t->kind == TypeKind::Reference) t = t->pointee;
     return type_byte_size(t);
 }
 
