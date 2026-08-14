@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -310,8 +311,84 @@ Node* named_decl(const Node& range_expr, const SymbolTable& st,
     return const_cast<Node*>(res.candidates[0]->ast_node);
 }
 
-// Element count of the array `range_expr` denotes, or -1 when it
-// can't be established as a constant here.
+NodePtr make_add(NodePtr lhs, NodePtr rhs, const Node& src) {
+    auto n = make_node(NodeKind::BinaryOp, src);
+    n->punct_id = PunctuatorId::Plus;
+    n->children.push_back(std::move(lhs));
+    n->children.push_back(std::move(rhs));
+    return n;
+}
+
+// Re-stamp a synthesised subtree with `src`'s source range, so the two
+// copies of one extent expression each carry the location of the node
+// they are spliced under.
+void retarget_locs(Node& n, const Node& src) {
+    n.start_loc = src.start_loc;
+    n.end_loc = src.end_loc;
+    for (auto& c : n.children) {
+        if (c) retarget_locs(*c, src);
+    }
+}
+
+// First NameRef inside `n` that a lookup pins to a pack declaration.
+std::string_view find_pack_ref(const Node& n, const SymbolTable& st,
+                               const Scope* scope) {
+    if (n.kind == NodeKind::NameRef) {
+        const Node* d = named_decl(n, st, scope);
+        return (d && d->is_pack) ? n.text : std::string_view{};
+    }
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        std::string_view r = find_pack_ref(*c, st, scope);
+        if (!r.empty()) return r;
+    }
+    return {};
+}
+
+// Extent of a braced initialiser, as an expression: the plain element
+// count plus one `sizeof...(pack)` term per pack expansion among the
+// elements.
+//
+// A literal count is wrong inside an uninstantiated template — a
+// `PackExpansion` element counts as ONE and the array silently gets a
+// bound of 1 (#671). `sizeof...` folds to the real size during
+// substitution, so both users of the extent (the declaration's own
+// ArrayType and the loop's end pointer) come out right in every
+// instance. Null when a pack element cannot be named — the caller then
+// leaves the triple alone rather than baking a wrong bound.
+NodePtr init_list_extent_expr(const Node& init, const SymbolTable& st,
+                              const Scope* scope) {
+    std::int64_t plain = 0;
+    std::vector<std::string_view> packs;
+    for (const auto& c : init.children) {
+        if (!c) continue;
+        if (c->kind != NodeKind::PackExpansion) { ++plain; continue; }
+        if (c->children.empty() || !c->children[0]) return nullptr;
+        const Node& pat = *c->children[0];
+        // `xs...` — a bare NameRef pattern IS the pack by construction;
+        // a wider pattern (`f(xs)...`) has to be searched.
+        std::string_view nm = (pat.kind == NodeKind::NameRef)
+                                  ? pat.text
+                                  : find_pack_ref(pat, st, scope);
+        if (nm.empty()) return nullptr;
+        packs.push_back(nm);
+    }
+    if (packs.empty()) return make_int_lit(plain, init);
+    NodePtr acc;
+    for (std::string_view nm : packs) {
+        auto sp = make_node(NodeKind::SizeofPack, init);
+        sp->children.push_back(make_name_ref(nm, init));
+        acc = acc ? make_add(std::move(acc), std::move(sp), init)
+                  : std::move(sp);
+    }
+    if (plain > 0) {
+        acc = make_add(std::move(acc), make_int_lit(plain, init), init);
+    }
+    return acc;
+}
+
+// Element count of the array `range_expr` denotes as an expression, or
+// null when it can't be established here.
 //
 // The bound normally sits in the ArrayType's second child. The
 // `int a[] = {…}` spelling never gets one — the parser omits it and
@@ -321,22 +398,22 @@ Node* named_decl(const Node& range_expr, const SymbolTable& st,
 // at all. So complete the declaration's own ArrayType from the
 // braced initialiser ([dcl.array]/7 — the bound IS the element
 // count) and use that.
-std::int64_t array_extent(Node& array_ty, const Node& range_expr,
-                          const SymbolTable& st, const Scope* scope) {
+NodePtr array_extent(Node& array_ty, const Node& range_expr,
+                     const SymbolTable& st, const Scope* scope) {
     if (array_ty.children.size() >= 2 && array_ty.children[1]
         && array_ty.children[1]->kind == NodeKind::IntegerLit) {
-        return array_ty.children[1]->int_value;
+        return deep_copy(*array_ty.children[1]);
     }
-    if (array_ty.children.size() != 1) return -1;
+    if (array_ty.children.size() != 1) return nullptr;
     Node* decl = named_decl(range_expr, st, scope);
     if (!decl || decl->kind != NodeKind::VarDecl || decl->children.size() < 3) {
-        return -1;
+        return nullptr;
     }
     const Node* init = decl->children[2].get();
-    if (!init) return -1;
-    std::int64_t n = -1;
+    if (!init) return nullptr;
+    NodePtr extent;
     if (init->kind == NodeKind::InitList) {
-        n = static_cast<std::int64_t>(init->children.size());
+        extent = init_list_extent_expr(*init, st, scope);
     } else if (init->kind == NodeKind::StringLit) {
         // `char a[] = "abc";` — the bound is the literal's code-unit
         // count plus its terminating null ([dcl.init.string]/1). The
@@ -350,14 +427,17 @@ std::int64_t array_extent(Node& array_ty, const Node& range_expr,
             case KeywordId::Char16T: stride = 2; break;
             default:                 stride = 1; break;
         }
-        n = static_cast<std::int64_t>(init->text.size() / stride) + 1;
+        extent = make_int_lit(
+            static_cast<std::int64_t>(init->text.size() / stride) + 1, *init);
     }
-    if (n < 0) return -1;
+    if (!extent) return nullptr;
     Node* decl_array = decl->children[0] ? as_array_type(*decl->children[0])
                                           : nullptr;
-    if (!decl_array || decl_array->children.size() != 1) return -1;
-    decl_array->children.push_back(make_int_lit(n, *decl_array));
-    return n;
+    if (!decl_array || decl_array->children.size() != 1) return nullptr;
+    auto for_decl = deep_copy(*extent);
+    retarget_locs(*for_decl, *decl_array);
+    decl_array->children.push_back(std::move(for_decl));
+    return extent;
 }
 
 // `&<range_name>[0]`, carrying `donor`'s binding on the receiver so
@@ -390,8 +470,9 @@ bool rewrite_triple(SymbolTable& st, const Scope* scope, Node& range_vd,
     if (!inferred) return false;
     Node* array_ty = as_array_type(*inferred);
     if (!array_ty) return false;
-    std::int64_t n = array_extent(*array_ty, range_expr, st, scope);
-    if (n < 0) return false;
+    NodePtr n = array_extent(*array_ty, range_expr, st, scope);
+    if (!n) return false;
+    retarget_locs(*n, end_vd);
 
     // auto __it_K = &__range_K[0];
     it_vd.children[2] = make_first_elem_addr(*it_recv, it_vd);
@@ -399,7 +480,7 @@ bool rewrite_triple(SymbolTable& st, const Scope* scope, Node& range_vd,
     auto plus = make_node(NodeKind::BinaryOp, end_vd);
     plus->punct_id = PunctuatorId::Plus;
     plus->children.push_back(make_first_elem_addr(*end_recv, end_vd));
-    plus->children.push_back(make_int_lit(n, end_vd));
+    plus->children.push_back(std::move(n));
     end_vd.children[2] = std::move(plus);
     return true;
 }

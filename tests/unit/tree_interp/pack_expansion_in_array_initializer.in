@@ -1,0 +1,68 @@
+// #671 — a braced ARRAY initializer whose elements come from a pack
+// expansion inside a range-for. `rewrite_array_range_fors` completes an
+// `int a[] = {…}` declaration's missing bound from the initializer's
+// element count, but it runs BEFORE instantiation, where the whole
+// `xs...` expansion is still ONE `PackExpansion` child: the array was
+// stamped `[1]` and the loop's end pointer `&a[0] + 1`, so only the
+// first element was ever materialised or visited (silent wrong sum).
+// The count is now spelled `sizeof...(pack)` and folds per instance.
+
+template<typename... Ts>
+int sum(Ts... xs) {
+    int a[] = {xs...};
+    int s = 0;
+    for (int x : a) s += x;
+    return s;
+}
+
+// Pack elements mixed with plain ones — the extent is `sizeof...(xs) + 2`.
+template<typename... Ts>
+int sum_padded(Ts... xs) {
+    int a[] = {100, xs..., 1000};
+    int s = 0;
+    for (int x : a) s += x;
+    return s;
+}
+
+int dbl(int v) { return v * 2; }
+
+// A wider expansion pattern: the pack has to be found inside `dbl(xs)`.
+template<typename... Ts>
+int sum_doubled(Ts... xs) {
+    int a[] = {dbl(xs)...};
+    int s = 0;
+    for (int x : a) s += x;
+    return s;
+}
+
+// Two expansions of one pack in a single initializer.
+template<typename... Ts>
+int sum_twice(Ts... xs) {
+    int a[] = {xs..., xs...};
+    int s = 0;
+    for (int x : a) s += x;
+    return s;
+}
+
+int main() {
+    if (sum(10, 12, 15, 5) != 42) return 1;     // 10 = only the first element
+    if (sum(10, 12) != 22) return 2;
+    if (sum(7) != 7) return 3;
+    if (sum_padded(2, 3) != 1105) return 4;
+    if (sum_padded() != 1100) return 5;         // empty pack, plain elements only
+    if (sum_doubled(1, 2, 3, 4) != 20) return 6;
+    if (sum_twice(1, 2, 3) != 12) return 7;
+
+    // Controls — the non-template spellings this pass already handled.
+    int b[] = {10, 12, 15, 5};
+    int s = 0;
+    for (int x : b) s += x;
+    if (s != 42) return 8;
+
+    char c[] = "abcd";                          // bound is 5, including the NUL
+    int n = 0;
+    for (char ch : c) n += ch ? 1 : 0;
+    if (n != 4) return 9;
+
+    return 0;
+}
