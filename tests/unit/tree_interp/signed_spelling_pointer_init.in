@@ -1,0 +1,19 @@
+// #576 review follow-up — `signed` is type-significant only for char:
+// `signed int` IS `int`, `signed long` IS `long` ([basic.fundamental]).
+// validate_pointer_init compared raw modifier masks and rejected these
+// legal same-type initializations.
+int main() {
+    int x = 5;
+    int* p = &x;
+    signed int* q = p;        // same type, two spellings
+    int* r = q;               // and back
+    short s = 3;
+    signed short* sp = &s;
+    short* sp2 = sp;
+    long l = 9;
+    signed long* lp = &l;
+    if (*q != 5 || *r != 5) return 1;
+    if (*sp2 != 3) return 2;
+    if (*lp != 9) return 3;
+    return 0;
+}

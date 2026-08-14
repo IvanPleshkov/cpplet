@@ -1,0 +1,21 @@
+// #661 review follow-up — the strict composer instance of
+// func-type-template-arg must not steal a CALL whose comparison
+// arguments mimic a template-arg silhouette: f(m < a, fn(x) > b)
+// presents [NameRef fn][ParenGroup(x)] between a `,` and a `>`, and
+// guards (a)+(b) pass because the composer runs before func-call.
+// Guard (e): a paren whose sole alive child is a bare name is call
+// evidence, not type evidence.
+int fn(int x) { return x + 1; }
+int f(bool a, bool b) { return (a ? 10 : 0) + (b ? 1 : 0); }
+template <class R> struct box { R v; };
+int use_box(box<int(int)>* p) { return p == 0 ? 7 : 8; }   // type reading survives
+int main() {
+    int m = 1, a = 2, x = 3, b = 4;
+    if (f(m < a, fn(x) > b) != 10) return 1;       // 1<2 true, 4>4 false
+    if (f(m < a, fn(x) > b - 4) != 11) return 2;   // 4>0 — both true
+    if (use_box(0) != 7) return 3;
+    // Pre-existing residual (NOT this fix's scope): a LITERAL right of
+    // the comparison — f(m < a, fn(x) > 1) — still misparses, on the
+    // unmodified base too. Noted on issue #661.
+    return 0;
+}

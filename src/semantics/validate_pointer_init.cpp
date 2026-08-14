@@ -176,7 +176,14 @@ bool provably_unrelated(SymbolTable& st, const PtrSpell& a,
         return !related_by_inheritance(st, *a.cls, *b.cls);
     }
     if (a.cls || b.cls) return true;   // class vs. builtin
-    return a.kw != b.kw || a.mods != b.mods;
+    // `signed` is type-significant only for `char` ([basic.fundamental]:
+    // `signed int` IS `int`, `signed long` IS `long` — one type, two
+    // spellings). Drop the redundant bit before comparing, or the pass
+    // rejects the legal `signed int* q = p;` (review find, 2026-08-14).
+    std::uint8_t am = a.mods, bm = b.mods;
+    if (a.kw != KeywordId::Char) am &= static_cast<std::uint8_t>(~kTypeModSigned);
+    if (b.kw != KeywordId::Char) bm &= static_cast<std::uint8_t>(~kTypeModSigned);
+    return a.kw != b.kw || am != bm;
 }
 
 std::string spell_text(const PtrSpell& s) {

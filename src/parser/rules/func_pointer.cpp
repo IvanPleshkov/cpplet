@@ -824,6 +824,33 @@ public:
                 for (const auto& c : pg->children) if (c) { any_alive = true; break; }
                 if (!any_alive) return {};
             }
+            // (e) A paren whose sole alive child is a bare NameRef /
+            //     QualifiedName is exactly what a CALL argument looks
+            //     like — `f(m < a, fn(x) > b)` presents
+            //     `[NameRef fn][ParenGroup(x)][> b)]` and guards (a)+(b)
+            //     both pass, because the composer runs before func-call
+            //     and nothing else defends the comparison reading
+            //     (review find, 2026-08-14). Type evidence requires a
+            //     shape a call argument cannot be: ParamList,
+            //     PackExpansion, BuiltinType, pointer / reference /
+            //     array types. The dependent `fn<R(A...)>` shape this
+            //     rule exists for arrives as a PackExpansion and keeps
+            //     folding; `fn<R(PlainName)>` falls back to the
+            //     main-fixpoint instance (pre-#661 behaviour for that
+            //     one spelling). A ParenExpr is likewise expression
+            //     evidence.
+            if (pg->kind == NodeKind::ParenExpr) return {};
+            {
+                const Node* sole = nullptr;
+                std::size_t alive = 0;
+                for (const auto& c : pg->children)
+                    if (c) { ++alive; sole = c.get(); }
+                if (alive == 1 && sole
+                    && (sole->kind == NodeKind::NameRef
+                         || sole->kind == NodeKind::QualifiedName)) {
+                    return {};
+                }
+            }
         }
 
         if (pg->kind == NodeKind::ParenGroup) {
