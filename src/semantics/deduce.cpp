@@ -3193,7 +3193,29 @@ bool deduce_pattern(const Node& pattern,
         };
         const std::string_view p_name = leaf_name(*pattern.children[0]);
         const std::string_view a_name = leaf_name(*arg.children[0]);
-        if (p_name.empty() || p_name != a_name) {
+        // Template-template parameter head ([temp.deduct.type]/9):
+        // `C<T>` against a `Holder<int>` argument deduces C = Holder
+        // *and* T = int. The head names a template parameter, so it
+        // can never match the argument's head by name — bind it to
+        // the argument's template-name node and fall through to the
+        // positional argument deduction below. Only reachable when
+        // the caller registered the template-template param in
+        // `type_param_names` (the per-call path does; partial
+        // ordering deliberately doesn't). #683.
+        const bool head_is_template_param =
+            pattern.children[0]->kind == NodeKind::NameRef
+            && !p_name.empty()
+            && type_param_names.count(p_name) != 0;
+        if (head_is_template_param) {
+            if (a_name.empty()) return false;
+            auto it = mapping.find(p_name);
+            if (it == mapping.end()) {
+                owned_storage.push_back(deep_copy(*arg.children[0]));
+                mapping[p_name] = owned_storage.back().get();
+            } else if (!it->second || leaf_name(*it->second) != a_name) {
+                return false;
+            }
+        } else if (p_name.empty() || p_name != a_name) {
             // The pattern head may be an ALIAS template whose target
             // names the arg's class (`index_sequence<I...>` =
             // `integer_sequence<size_t, I...>` vs an
@@ -3667,6 +3689,16 @@ bool deduce_template_args(const Node& template_decl,
             if (p->is_pack) {
                 pack_template_names.insert(p->children[1]->text);
             }
+        } else if (p->kind == NodeKind::TemplateTemplateParam) {
+            // (TemplateParamList, NameRef [, default]) — the name
+            // lives in the same slot as an NTTP's (#487). Registering
+            // it here is what lets `f(C<T>)` deduce C from the
+            // argument's template name (#683); the TemplateId branch
+            // of `deduce_pattern` does the binding.
+            if (p->children.size() < 2) continue;
+            if (p->children[1]->kind != NodeKind::NameRef) continue;
+            type_param_names.insert(p->children[1]->text);
+            if (p->is_pack) pack_template_names.insert(p->children[1]->text);
         }
     }
     // NTTPs participate in deduction the same way as type params for
@@ -3921,7 +3953,8 @@ bool deduce_template_args(const Node& template_decl,
             if (p->children.empty()) continue;
             name_node = p->children[0].get();
             if (p->children.size() >= 2) default_node = p->children[1].get();
-        } else if (p->kind == NodeKind::TemplateNonTypeParam) {
+        } else if (p->kind == NodeKind::TemplateNonTypeParam
+                   || p->kind == NodeKind::TemplateTemplateParam) {
             if (p->children.size() < 2) continue;
             name_node = p->children[1].get();
             if (p->children.size() >= 3) default_node = p->children[2].get();

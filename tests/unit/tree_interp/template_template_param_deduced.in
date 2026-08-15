@@ -1,0 +1,61 @@
+// #683 — a template-template parameter must be DEDUCED from a call
+// argument, not only supplied explicitly: `f(C<T> c)` called with a
+// `Holder<int>` deduces C = Holder alongside T = int
+// ([temp.deduct.type]/9). Before the fix the deduction failed, the
+// call stayed unpinned and lowered to a Placeholder.
+template <typename T> struct Holder { T v; };
+template <typename T> struct Other  { T v; };
+template <typename... Ts> struct VHolder { int v; };
+
+// By value.
+template <template <typename> class C, typename T>
+int use(C<T> c) { return (int)c.v; }
+
+// By const reference.
+template <template <typename> class C, typename T>
+int use_ref(const C<T>& c) { return (int)c.v; }
+
+// The same template-template parameter in two positions must bind
+// consistently, and the argument template is deduced once.
+template <template <typename> class C, typename T>
+int two(C<T> a, C<T> b) { return (int)a.v + (int)b.v; }
+
+// Only the template is deducible; the argument list is concrete.
+template <template <typename> class C>
+int wrap(C<int> c) { return c.v * 10; }
+
+// A variadic template-template parameter accepts a one-argument
+// template as well as a genuinely variadic one.
+template <template <typename...> class C, typename T>
+int use_v(C<T> c) { return (int)c.v; }
+
+// Nested: `C<C<T>>` deduces C from the OUTER head and T from the
+// inner one.
+template <template <typename> class C, typename T>
+int chain(C<C<T>> c) { return (int)c.v.v; }
+
+// Partial ordering: the template-template overload is more
+// specialized than the bare-T one for a class-template argument.
+template <typename T> int pick(T) { return 1; }
+template <template <typename> class C, typename T> int pick(C<T>) { return 2; }
+
+int main() {
+    Holder<int> h{3};
+    Holder<int> h2{4};
+    Other<int> o{5};
+    VHolder<int> vh{6};
+    Holder<Holder<int>> hh{{8}};
+
+    if (use(h) != 3) return 1;
+    if (use(o) != 5) return 2;
+    if (use_ref(h) != 3) return 3;
+    if (two(h, h2) != 7) return 4;
+    if (wrap(o) != 50) return 5;
+    if (use_v(vh) != 6) return 6;
+    if (use_v(h) != 3) return 7;
+    if (chain(hh) != 8) return 8;
+    if (pick(5) != 1) return 9;
+    if (pick(h) != 2) return 10;
+
+    return 42;
+}
