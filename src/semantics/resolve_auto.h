@@ -20,7 +20,13 @@ class SymbolTable;
 // decl appears earlier in source order. Mutually recursive `auto`
 // would require fixed-point iteration; deferred until a real case
 // asks for it.
-void resolve_auto_types(SymbolTable& st, Node& root);
+// Both walks return the number of declarations they actually deduced
+// this pass (#577) — the CB-200 residual loop counts that as progress
+// in its break condition, or a round whose ONLY signal was an
+// auto-deduction stopped the fixpoint one round early. A deduced slot
+// no longer contains an auto anchor, so the count is monotone and
+// cannot keep the loop alive spuriously.
+int resolve_auto_types(SymbolTable& st, Node& root);
 
 // CB-63 — same auto-deduction walk, plus a second pass over every
 // instance tree in the registry. Required for `auto`-typed locals
@@ -33,5 +39,5 @@ void resolve_auto_types(SymbolTable& st, Node& root);
 // unresolved". Mirrors the `mark_dependent_names_with_instances`
 // pattern that already exists for the same reason.
 class InstanceRegistry;
-void resolve_auto_types_with_instances(SymbolTable& st, Node& root,
-                                        InstanceRegistry& registry);
+int resolve_auto_types_with_instances(SymbolTable& st, Node& root,
+                                       InstanceRegistry& registry);

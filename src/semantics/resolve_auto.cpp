@@ -230,14 +230,19 @@ bool mentions_dependent_name(const Node& n) {
     return false;
 }
 
-void resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
-    if (vd.children.size() < 3) return;
+// #577 — both resolvers report whether they actually deduced
+// something, so the CB-200 residual loop can count auto-progress in
+// its break condition. Once deduced, the type no longer contains an
+// auto anchor, so a re-walk reports false — the count is monotone
+// and cannot keep the fixpoint loop alive spuriously.
+bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
+    if (vd.children.size() < 3) return false;
     Node& type = *vd.children[0];
-    if (!contains_auto_anchor(type)) return;
+    if (!contains_auto_anchor(type)) return false;
     const Node& init = *vd.children[2];
     NodePtr inferred = infer_type(init, st, scope);
-    if (!inferred) return;
-    if (mentions_dependent_name(*inferred)) return;
+    if (!inferred) return false;
+    if (mentions_dependent_name(*inferred)) return false;
     // Template-style deduction per [dcl.spec.auto.deduct]:
     //   - bare `auto` / non-reference wrapper (`const auto`): full
     //     decay — strip top-level ref + cv, decay arrays / functions.
@@ -273,7 +278,7 @@ void resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
             // declaration un-deduced so downstream lowering surfaces
             // a clean diagnostic instead of an internally-consistent
             // wrong type.
-            return;
+            return false;
         }
     } else {
         inferred = decay_auto_inference(std::move(inferred));
@@ -283,20 +288,21 @@ void resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
     } else {
         splice_auto_anchor(type, std::move(inferred));
     }
+    return true;
 }
 
-void resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
-    if (fd.children.size() < 4) return;
+bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
+    if (fd.children.size() < 4) return false;
     Node& type = *fd.children[0];
-    if (!contains_auto_anchor(type)) return;
+    if (!contains_auto_anchor(type)) return false;
     const Node& body = *fd.children[3];
     std::vector<const Node*> returns;
     collect_returns(body, returns);
-    if (returns.empty()) return;
+    if (returns.empty()) return false;
     const Scope* body_scope = st.scope_for(&body);
     if (!body_scope) body_scope = outer_scope;
     NodePtr inferred = infer_type(*returns.front(), st, body_scope);
-    if (!inferred) return;
+    if (!inferred) return false;
     // Consistency: every additional return statement must infer to a
     // structurally-equal type. If any disagrees we leave the auto
     // unresolved — that surfaces the conflict in downstream consumers
@@ -304,8 +310,8 @@ void resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
     // existing `types_equal` machinery.
     for (std::size_t i = 1; i < returns.size(); ++i) {
         NodePtr other = infer_type(*returns[i], st, body_scope);
-        if (!other) return;
-        if (!types_equal(*inferred, *other)) return;
+        if (!other) return false;
+        if (!types_equal(*inferred, *other)) return false;
     }
     // Same decay rule as for var-decl auto.
     if (is_decltype_auto(type)) {
@@ -333,6 +339,7 @@ void resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
     } else {
         splice_auto_anchor(type, std::move(inferred));
     }
+    return true;
 }
 
 // Walk threads the enclosing scope down so VarDecls (which aren't
@@ -340,34 +347,37 @@ void resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
 // Block / FuncDef / NamespaceDecl scope. Whenever a node carries its
 // own scope binding (Block, FuncDef body, ClassDecl, …), that scope
 // becomes the enclosing scope for its children.
-void walk(Node& n, SymbolTable& st, const Scope* current) {
+int walk(Node& n, SymbolTable& st, const Scope* current) {
+    int changed = 0;
     if (n.kind == NodeKind::VarDecl) {
-        resolve_var_decl(n, st, current);
+        if (resolve_var_decl(n, st, current)) ++changed;
     } else if (n.kind == NodeKind::FuncDef) {
-        resolve_func_def(n, st, current);
+        if (resolve_func_def(n, st, current)) ++changed;
     }
     const Scope* child_scope = current;
     if (Scope* s = st.scope_for(&n)) child_scope = s;
     for (auto& c : n.children) {
-        if (c) walk(*c, st, child_scope);
+        if (c) changed += walk(*c, st, child_scope);
     }
+    return changed;
 }
 
 }  // namespace
 
-void resolve_auto_types(SymbolTable& st, Node& root) {
-    walk(root, st, &st.root());
+int resolve_auto_types(SymbolTable& st, Node& root) {
+    return walk(root, st, &st.root());
 }
 
-void resolve_auto_types_with_instances(SymbolTable& st, Node& root,
+int resolve_auto_types_with_instances(SymbolTable& st, Node& root,
                                         InstanceRegistry& registry) {
-    walk(root, st, &st.root());
+    int changed = walk(root, st, &st.root());
     // Snapshot the size up front — a walk that triggers new
     // instantiation could extend the registry; mirrors
     // `mark_dependent_names_with_instances`.
     for (std::size_t i = 0; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];
         if (!inst || inst->pruned || !inst->tree) continue;
-        walk(*inst->tree, st, &st.root());
+        changed += walk(*inst->tree, st, &st.root());
     }
+    return changed;
 }

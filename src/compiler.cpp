@@ -897,11 +897,21 @@ int Compiler::run_pipeline(Stage stop) {
             timed(("resolve_overloads#chain3" + suffix).c_str(), [&] {
                 ro_progress = resolve_overloads(st, registry, diagnostics_, *root);
             });
+            // #577 — an auto-deduction is progress too: it can be the
+            // ONLY signal of a round (unblocked by this round's fold /
+            // dependent-name marking) and the NEXT round's
+            // resolve_overloads is what turns it into pins. Same
+            // truncation class as #330.
+            int auto_progress = 0;
             timed(("resolve_auto_types#chain3" + suffix).c_str(), [&] {
-                resolve_auto_types_with_instances(st, *root, registry);
+                auto_progress = resolve_auto_types_with_instances(st, *root, registry);
             });
+            if (dbg_chain && auto_progress)
+                std::fprintf(stderr, "[DBG-CHAIN] round=%d auto_deduced=%d\n",
+                             chain_round + 1, auto_progress);
             const std::size_t entries_after = registry.entries().size();
-            if (entries_after == entries_before && !ro_progress) break;
+            if (entries_after == entries_before && !ro_progress
+                && auto_progress == 0) break;
         }
         if (chain_round == max_resolve_rounds_) {
             diagnostics_.error({},

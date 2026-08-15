@@ -1,0 +1,23 @@
+// #577 — a chain of auto-returning functions must fully deduce before
+// overload picks on the deduced type: the resolve fixpoints (the
+// pre-loop hops and the CB-200 residual loop) now count an
+// auto-deduction as progress, so a round whose only signal is a
+// deduction cannot stop the iteration early and leave `pick`
+// unpinned (which would silently fall back to the first same-arity
+// overload — pick(int) — per the #330 pattern).
+long base() { return 5L; }
+auto f1() { return base(); }
+auto f2() { return f1(); }
+auto f3() { return f2(); }
+auto f4() { return f3(); }
+auto f5() { return f4(); }
+auto f6() { return f5(); }
+int pick(int) { return 1; }
+int pick(long) { return 2; }
+int main() {
+    auto v = f6();
+    if (pick(v) != 2) return 1;
+    if (pick(f6()) != 2) return 2;
+    if (pick(7) != 1) return 3;
+    return 0;
+}
