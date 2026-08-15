@@ -20,6 +20,16 @@ void Diagnostics::fatal(DiagnosticLocation location, std::string message) {
     ++fatal_count_;
 }
 
+void Diagnostics::tool_error(std::string message) {
+    push(DiagnosticSeverity::Error, DiagnosticLocation{}, std::move(message));
+    entries_.back().tool_level = true;
+    ++error_count_;
+}
+
+void Diagnostics::emit_tool_error(std::ostream& out, std::string_view message) {
+    out << "cpplet: " << message << '\n';
+}
+
 void Diagnostics::push(DiagnosticSeverity severity,
                        DiagnosticLocation location,
                        std::string message) {
@@ -53,6 +63,10 @@ bool Diagnostics::has_error_at(const DiagnosticLocation& location) const {
             && d.severity != DiagnosticSeverity::Fatal) {
             continue;
         }
+        // A tool-level error carries no position; its empty location must
+        // not answer "was there already an error here?" for a pass that
+        // asks about a genuinely unknown location.
+        if (d.tool_level) continue;
         if (d.location.file == location.file
             && d.location.line == location.line
             && d.location.column == location.column) {
@@ -64,6 +78,10 @@ bool Diagnostics::has_error_at(const DiagnosticLocation& location) const {
 
 void Diagnostics::emit_to(std::ostream& out) const {
     for (const Diagnostic& d : entries_) {
+        if (d.tool_level) {
+            emit_tool_error(out, d.message);
+            continue;
+        }
         if (!d.location.file.empty()) {
             out << d.location.file;
         } else {

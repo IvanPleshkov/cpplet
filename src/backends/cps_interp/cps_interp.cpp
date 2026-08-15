@@ -2132,6 +2132,10 @@ private:
         // to ignore, which defeats its log-and-continue rollout purpose.
         // Same text the terminating fallback throws with, so the only
         // difference between the two modes is that this one keeps going.
+        // The `cpplet: ` prefix is the driver form (see
+        // `Diagnostics::emit_tool_error`), spelled out here because this
+        // one goes to the *program's* stderr through the runtime host
+        // mid-run — it cannot be routed through the compiler's sink (#301).
         if (!handler_called)
             write_stderr_str("cpplet: " + builtin_violation_text(n) + "\n");
     }

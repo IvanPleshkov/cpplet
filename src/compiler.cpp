@@ -55,12 +55,27 @@
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 namespace {
+
+// One implementation of "read the top-level input, or say why not". Every
+// mode entry point opens with this; before #301 the read and its `cannot
+// open` report were copy-pasted at eight sites, the same drift shape
+// `run_pipeline` was unified to remove. The report goes into the
+// Diagnostics sink rather than straight to stderr so that one sink holds
+// every reason a run failed; callers emit it on the way out.
+std::optional<VirtualFileSystem::File> read_input(VirtualFileSystem& file_system,
+                                                  const std::string& input_path,
+                                                  Diagnostics& diagnostics) {
+    std::optional<VirtualFileSystem::File> file = file_system.read(input_path);
+    if (!file) diagnostics.tool_error("cannot open " + input_path);
+    return file;
+}
 
 std::vector<PreprocessingToken> tokenize_through_phase_3(
     const std::string& raw_source,
@@ -175,9 +190,9 @@ Compiler::Compiler(std::string input_path,
       file_system_(file_system) {}
 
 int Compiler::run() {
-    const auto source_file = file_system_.read(input_path_);
+    auto source_file = read_input(file_system_, input_path_, diagnostics_);
     if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        diagnostics_.emit_to(std::cerr);
         return 1;
     }
 
@@ -187,19 +202,23 @@ int Compiler::run() {
                                  diagnostics_, input_path_, cpp_standard_);
 
     // TODO: phases 4-7 not yet implemented.
-    std::fprintf(stderr,
-                 "cpplet: %s -> %s "
-                 "(read %zu bytes, %zu preprocessing tokens; pipeline incomplete)\n",
-                 input_path_.c_str(), output_path_.c_str(),
-                 source_file->contents.size(), tokens.size());
+    // Rendered through the driver form directly rather than pushed into the
+    // sink: this is the stub mode's status summary, printed ahead of the
+    // phase 1-3 diagnostics it counts rather than after them.
+    Diagnostics::emit_tool_error(
+        std::cerr,
+        input_path_ + " -> " + output_path_ + " (read "
+            + std::to_string(source_file->contents.size()) + " bytes, "
+            + std::to_string(tokens.size())
+            + " preprocessing tokens; pipeline incomplete)");
     diagnostics_.emit_to(std::cerr);
     return 1;
 }
 
 int Compiler::dump_pp_tokens() {
-    const auto source_file = file_system_.read(input_path_);
+    auto source_file = read_input(file_system_, input_path_, diagnostics_);
     if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        diagnostics_.emit_to(std::cerr);
         return 1;
     }
 
@@ -223,9 +242,9 @@ int Compiler::dump_pp_tokens() {
 }
 
 int Compiler::dump_preprocessed_tokens() {
-    auto source_file = file_system_.read(input_path_);
+    auto source_file = read_input(file_system_, input_path_, diagnostics_);
     if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        diagnostics_.emit_to(std::cerr);
         return 1;
     }
 
@@ -262,9 +281,9 @@ void print_preprocessed_tokens(const std::vector<PreprocessedToken>& tokens,
 }  // namespace
 
 int Compiler::dump_escape_resolved_tokens() {
-    auto source_file = file_system_.read(input_path_);
+    auto source_file = read_input(file_system_, input_path_, diagnostics_);
     if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        diagnostics_.emit_to(std::cerr);
         return 1;
     }
 
@@ -285,9 +304,9 @@ int Compiler::dump_escape_resolved_tokens() {
 }
 
 int Compiler::dump_concatenated_tokens() {
-    auto source_file = file_system_.read(input_path_);
+    auto source_file = read_input(file_system_, input_path_, diagnostics_);
     if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        diagnostics_.emit_to(std::cerr);
         return 1;
     }
 
@@ -545,9 +564,9 @@ void print_token_payload(std::ostream& out, const Token& token) {
 }  // namespace
 
 int Compiler::dump_tokens() {
-    auto source_file = file_system_.read(input_path_);
+    auto source_file = read_input(file_system_, input_path_, diagnostics_);
     if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        diagnostics_.emit_to(std::cerr);
         return 1;
     }
 
@@ -579,9 +598,9 @@ int Compiler::dump_tokens() {
 }
 
 int Compiler::dump_ast() {
-    auto source_file = file_system_.read(input_path_);
+    auto source_file = read_input(file_system_, input_path_, diagnostics_);
     if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        diagnostics_.emit_to(std::cerr);
         return 1;
     }
 
@@ -631,9 +650,9 @@ int Compiler::run_pipeline(Stage stop) {
     // must outlive the whole pipeline: parser AST nodes hold `string_view`s
     // into this storage, so it stays in function scope, exactly as the six
     // former copies each kept it in method scope.
-    auto source_file = file_system_.read(input_path_);
+    auto source_file = read_input(file_system_, input_path_, diagnostics_);
     if (!source_file) {
-        std::fprintf(stderr, "cpplet: cannot open %s\n", input_path_.c_str());
+        diagnostics_.emit_to(std::cerr);
         return 1;
     }
     Preprocessor preprocessor(file_system_,
@@ -1011,7 +1030,7 @@ int Compiler::run_pipeline(Stage stop) {
 
     // ---- RUN (--execute) ----------------------------------------------------
     if (!module->entry) {
-        std::fprintf(stderr, "cpplet: no main() entry point to execute\n");
+        diagnostics_.tool_error("no main() entry point to execute");
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
@@ -1038,7 +1057,7 @@ int Compiler::run_pipeline(Stage stop) {
         // "cpplet:" line in that case (C2 / P2900 P9 `__cpplet_terminate`).
         const char* what = e.what();
         if (what && *what) {
-            std::fprintf(stderr, "cpplet: %s\n", what);
+            diagnostics_.tool_error(what);
         }
         diagnostics_.emit_to(std::cerr);
         return 1;

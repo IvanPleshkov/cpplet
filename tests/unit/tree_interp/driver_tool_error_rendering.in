@@ -1,0 +1,13 @@
+// This test is about the DRIVER, not about the program below: `.args`
+// hands cpplet an unsupported `-std` value, so the run never reaches the
+// interpreter. It pins the rendering of a *tool-level* diagnostic — one
+// that describes the run rather than a construct in a source file, so it
+// carries no location and is spelled `cpplet: <message>` by the single
+// implementation in `Diagnostics::emit_tool_error` (#301). Every driver
+// failure path (unreadable input, bad command line, no main(), a runtime
+// error escaping the interpreter) goes through that one speller now; if a
+// future change reintroduces a hand-rolled "cpplet: " fprintf with a
+// different shape, this golden is what notices.
+int main() {
+    return 0;
+}

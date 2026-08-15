@@ -1,11 +1,13 @@
 #include "compile_options.h"
 #include "compiler.h"
+#include "diagnostics/diagnostics.h"
 #include "file_system/disk_file_system.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <iostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -105,9 +107,10 @@ int run_compiler(int argc, char** argv) {
         } else if (arg == "-std=c++26") {
             cpp_standard = CppStandard::Cpp26;
         } else if (arg.size() > 5 && arg.substr(0, 5) == "-std=") {
-            std::fprintf(stderr,
-                         "cpplet: unsupported -std value '%s' (use c++23 or c++26)\n",
-                         std::string(arg.substr(5)).c_str());
+            Diagnostics::emit_tool_error(
+                std::cerr,
+                "unsupported -std value '" + std::string(arg.substr(5))
+                    + "' (use c++23 or c++26)");
             return 2;
         } else if (arg.size() > 12 && arg.substr(0, 12) == "-fcontracts=") {
             const std::string_view v = arg.substr(12);
@@ -120,20 +123,22 @@ int run_compiler(int argc, char** argv) {
             } else if (v == "quick_enforce") {
                 contracts_semantic = ContractsSemantic::QuickEnforce;
             } else {
-                std::fprintf(stderr,
-                             "cpplet: unsupported -fcontracts value '%s'"
-                             " (use ignore|observe|enforce|quick_enforce)\n",
-                             std::string(v).c_str());
+                Diagnostics::emit_tool_error(
+                    std::cerr,
+                    "unsupported -fcontracts value '" + std::string(v)
+                        + "' (use ignore|observe|enforce|quick_enforce)");
                 return 2;
             }
         } else if (!arg.empty() && arg[0] != '-') {
             if (!input.empty()) {
-                std::fputs("cpplet: multiple inputs not supported\n", stderr);
+                Diagnostics::emit_tool_error(std::cerr,
+                                             "multiple inputs not supported");
                 return 2;
             }
             input = arg;
         } else {
-            std::fprintf(stderr, "cpplet: unknown option %s\n", argv[i]);
+            Diagnostics::emit_tool_error(std::cerr,
+                                         std::string("unknown option ") + argv[i]);
             return 2;
         }
     }
@@ -205,10 +210,11 @@ int main(int argc, char** argv) {
         // just terminate" marker (C2 / P2900 `__cpplet_terminate`), so it
         // must not grow a second "cpplet:" line here either.
         const char* what = e.what();
-        if (what && *what) std::fprintf(stderr, "cpplet: %s\n", what);
+        if (what && *what) Diagnostics::emit_tool_error(std::cerr, what);
         return 1;
     } catch (...) {
-        std::fputs("cpplet: internal error (unknown exception)\n", stderr);
+        Diagnostics::emit_tool_error(std::cerr,
+                                     "internal error (unknown exception)");
         return 1;
     }
 }

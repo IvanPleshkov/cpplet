@@ -22,6 +22,9 @@
 //   - Emission format is `path:line:col: severity: message`, one diagnostic
 //     per line, matching the Clang/GCC convention so existing tooling can
 //     parse the output.
+//   - Tool-level diagnostics (see `tool_error`) are the one exception: they
+//     describe the run rather than a construct in a source file, so they
+//     have no location and render as `cpplet: message`.
 enum class DiagnosticSeverity {
     Note,     // informational, attached to a previous diagnostic
     Warning,  // does not fail the build
@@ -39,6 +42,10 @@ struct Diagnostic {
     DiagnosticSeverity severity = DiagnosticSeverity::Error;
     DiagnosticLocation location;
     std::string message;
+    // Set by `Diagnostics::tool_error`: this diagnostic is about the run,
+    // not about a position in a source file, so `location` is empty by
+    // construction and emission uses the `cpplet: ` driver form.
+    bool tool_level = false;
 };
 
 class Diagnostics {
@@ -47,6 +54,22 @@ public:
     void warning(DiagnosticLocation location, std::string message);
     void error(DiagnosticLocation location, std::string message);
     void fatal(DiagnosticLocation location, std::string message);
+
+    // A *tool-level* error: the run as a whole failed (input that cannot be
+    // opened, no entry point to execute, a runtime error that escaped the
+    // interpreter) rather than a construct in some source file being wrong,
+    // so there is no position to point at. Counts as an Error — `has_errors()`
+    // stays the single answer to "did this run fail" — and renders as
+    // `cpplet: message`, the driver form Clang/GCC use for the same class of
+    // message. Driver code should use this instead of writing to stderr on
+    // its own, so one sink holds every reason a run failed (#301).
+    void tool_error(std::string message);
+
+    // The same rendering with no sink behind it, for the paths that run
+    // before a Diagnostics object exists (command-line parsing) or after the
+    // owning Compiler is gone (main()'s top-level catch). Living here is the
+    // point: the `cpplet: ` prefix is spelled in exactly one place.
+    static void emit_tool_error(std::ostream& out, std::string_view message);
 
     bool empty() const { return entries_.empty(); }
     std::size_t count() const { return entries_.size(); }
