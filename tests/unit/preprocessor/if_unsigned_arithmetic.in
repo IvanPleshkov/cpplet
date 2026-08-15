@@ -1,0 +1,80 @@
+// Preprocessor #if arithmetic follows [cpp.cond]/4: operands are evaluated as
+// intmax_t/uintmax_t, and an unsigned operand (a u/U suffix, or a magnitude
+// above INT64_MAX) makes the whole operation unsigned. Every #if below pairs
+// the correct branch with the answer a purely-signed evaluator would pick, so
+// a regression selects the `wrong_*` identifier instead of silently vanishing.
+
+// A hex literal above INT64_MAX is unsigned long long, not a negative int64.
+#if 0xFFFFFFFFFFFFFFFF > 0
+int ok_big_hex_is_unsigned;
+#else
+int wrong_big_hex_read_as_negative;
+#endif
+
+// The unsigned suffix on the right operand converts the left one.
+#if -1 > 0u
+int ok_suffix_converts_other_operand;
+#else
+int wrong_compared_as_signed;
+#endif
+
+// ... for every spelling of the suffix.
+#if (-1 > 0U) && (-1 > 0ul) && (-1 > 0ULL) && (-1 > 0lu)
+int ok_all_suffix_spellings;
+#else
+int wrong_some_suffix_spelling_ignored;
+#endif
+
+// Division and modulo become unsigned too (signed: -1/2 == 0, -1%2 == -1).
+#if (-1 / 2u) > 0
+int ok_unsigned_division;
+#else
+int wrong_signed_division;
+#endif
+#if (-1 % 2u) == 1
+int ok_unsigned_modulo;
+#else
+int wrong_signed_modulo;
+#endif
+
+// Right shift of an unsigned left operand is logical, not arithmetic.
+#if (-1u >> 1) > 0
+int ok_logical_right_shift;
+#else
+int wrong_arithmetic_right_shift;
+#endif
+
+// Unsigned-ness propagates out of +/- wraparound and out of ?:.
+#if (0u - 1) > 0
+int ok_subtraction_propagates_unsigned;
+#else
+int wrong_subtraction_lost_unsigned;
+#endif
+#if (1 ? -1 : 0u) > 0
+int ok_conditional_propagates_unsigned;
+#else
+int wrong_conditional_lost_unsigned;
+#endif
+
+// -1 and UINT64_MAX share a bit pattern, so they compare equal either way.
+#if (-1 == 0xFFFFFFFFFFFFFFFF) && (18446744073709551615u == 0xFFFFFFFFFFFFFFFF)
+int ok_bit_pattern_equality;
+#else
+int wrong_bit_pattern_equality;
+#endif
+
+// An all-signed expression must stay signed: these are the controls that fail
+// if unsigned-ness is ever applied unconditionally.
+#if (-1 < 0) && ((-1 / 2) == 0) && ((-1 >> 1) == -1)
+int ok_signed_arithmetic_unaffected;
+#else
+int wrong_signed_turned_unsigned;
+#endif
+
+// An unsigned comparison that must be FALSE, so the suite notices an
+// evaluator that simply takes every branch.
+#if 0xFFFFFFFFFFFFFFFF < 0
+int wrong_unsigned_max_below_zero;
+#else
+int ok_unsigned_max_not_below_zero;
+#endif
