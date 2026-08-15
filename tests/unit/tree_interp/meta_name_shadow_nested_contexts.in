@@ -1,0 +1,59 @@
+// #453 — `try_fold_intrinsic_call`'s bare-name `std::meta` matcher is
+// gated on the callee's RESOLVED declaration living in `std::meta`,
+// not on its spelling: a user function that merely shares a
+// metafunction's name keeps its own body. The ~55-name allow-list is
+// still consulted whenever `resolved_decl` is null, so the guard only
+// holds where the resolver actually pinned the callee.
+//
+// `meta_name_user_function_not_hijacked.in` (#402) pins the
+// file-scope free-function shape. This test pins the callees the
+// resolver has to reach through a SCOPE WALK, plus the second fold
+// route:
+//
+//   * a MEMBER shadowing the name, called unqualified from a sibling
+//     member (the member hides the file-scope one),
+//   * a namespace member called unqualified from a namespace body,
+//   * a call inside a function-template body,
+//   * a call inside a class-template member body,
+//   * a local variable (lambda) whose name shadows a metafunction,
+//   * the TemplateId callee `extract<int>(...)` — a SECOND fold path
+//     that returns the argument verbatim on a match, so a hijack
+//     there silently rewrites `extract<int>(3)` to `3`.
+//
+// `reflect_constant` and `extract<T>` are the two metafunctions that
+// fold a plain literal argument, so they are the only spellings that
+// can actually swallow a call here; each leg is arranged to produce
+// 10, and a hijack yields the bare literal instead.
+
+int reflect_constant(int x) { return x + 4; }
+
+template <class T> int extract(T x) { return x + 7; }
+
+struct Widget {
+    int reflect_constant(int x) { return x + 1; }
+    int go() { return reflect_constant(9); }
+};
+
+namespace N {
+int reflect_constant(int x) { return x + 2; }
+int go() { return reflect_constant(8); }
+}
+
+template <class T> int f(T) { return reflect_constant(6); }
+
+template <class T> struct Box {
+    int go(T) { return reflect_constant(6); }
+};
+
+int main() {
+    Widget w;
+    if (w.go() != 10) return 1;
+    if (N::go() != 10) return 2;
+    if (f(0) != 10) return 3;
+    Box<int> b;
+    if (b.go(0) != 10) return 4;
+    auto reflect_constant = [](int x) { return x + 4; };
+    if (reflect_constant(6) != 10) return 5;
+    if (extract<int>(3) != 10) return 6;
+    return 0;
+}
