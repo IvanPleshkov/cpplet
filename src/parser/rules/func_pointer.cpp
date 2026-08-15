@@ -782,10 +782,26 @@ public:
         // is its decl-specifier type. Require the left pin for the
         // comma-terminated case (`>` / `>>` stay as before — they
         // close the list themselves).
+        // A `,` on the LEFT is not the pin it looks like either: from
+        // the THIRD declarator on, a multi-declarator list surrounds
+        // every interior declarator with commas — `T a(g), b(g), c(g);`
+        // presents `[, ][NameRef b][ParenGroup(g)][, ]` and passes the
+        // #599 guard. Only a `<` opener is self-evident; for a leading
+        // `,` demand the enclosing `<` of a template NAME, the same
+        // proof the strict instance requires (#700).
         if (is_punct(term, PunctuatorId::Comma)) {
             const Node* prev = i > 0 ? peek(p, i, -1) : nullptr;
-            if (!is_punct(prev, PunctuatorId::Less)
-                && !is_punct(prev, PunctuatorId::Comma)) return {};
+            if (is_punct(prev, PunctuatorId::Comma)) {
+                const angle::Enclosing e = angle::find_enclosing_angle(
+                    p, i, angle::kBackBinaryOpPrecedence);
+                if (!e.found
+                    || !angle::head_matches(
+                            e.head, angle::kHeadNameQualifiedOrTemplateId)) {
+                    return {};
+                }
+            } else if (!is_punct(prev, PunctuatorId::Less)) {
+                return {};
+            }
         }
         if (strict_) {
             // (a) The slot must be the HEAD of a template argument —

@@ -1,0 +1,62 @@
+// #700 — the real-std leg of #599. `T a(g), b(g);` was fixed by
+// requiring func-type-template-arg's comma-terminated case to have a
+// `<` or a `,` on its LEFT. But from the THIRD declarator on, a
+// multi-declarator list supplies exactly that: `T a(g), b(g), c(g);`
+// presents the interior `b(g)` as `[, ][NameRef b][ParenGroup(g)][, ]`,
+// so the fold fired again and stranded the whole declaration
+// (`use of undeclared identifier 'a'` etc.). A leading `,` is now only
+// a pin when a backward walk actually finds the enclosing `<` of a
+// template name.
+
+struct T {
+    int k;
+    template<class F> T(F f) { k = f(); }
+};
+// std::thread's shape: an EXPLICIT VARIADIC template ctor.
+struct V {
+    int k;
+    template<class F, class... A> explicit V(F f, A... a) { k = f(); }
+};
+struct N {
+    int k;
+    N(int (*f)()) { k = f(); }
+};
+int g() { return 7; }
+int h() { return 9; }
+
+// The rule's own purpose must keep working, including an argument
+// whose LEFT neighbour is a previous-arg `,` in a 3-argument list.
+template<class A, class B, class C> struct Holder { int tag; Holder() { tag = 1; } };
+Holder<int, int(int), int> h3;          // func-type in the middle
+Holder<int(char), int, void(int)> h4;   // first and last
+
+int main() {
+    T a(g), b(g), c(g);                 // three template-ctor declarators
+    if (a.k != 7 || b.k != 7 || c.k != 7) return 1;
+
+    T d(g), e(h), f(g), i(h);           // four, mixed arguments
+    if (d.k + e.k + f.k + i.k != 32) return 2;
+
+    V p(g), q(g), r(h);                 // explicit variadic ctor
+    if (p.k != 7 || q.k != 7 || r.k != 9) return 3;
+
+    N s(g), t(h), u(g);                 // plain fn-pointer param
+    if (s.k + t.k + u.k != 23) return 4;
+
+    int m = 5;
+    T v(g), w(g), x(g), y(g), z(g);     // five declarators
+    if (v.k + w.k + x.k + y.k + z.k != 35) return 5;
+
+    // A NameRef (not a literal) argument is what makes `(m)` pass for
+    // a parameter list in the first place.
+    int j1(m), j2(m), j3(m);
+    if (j1 + j2 + j3 != 15) return 6;
+
+    if (h3.tag != 1 || h4.tag != 1) return 7;
+
+    // Must not disturb a real call-argument list.
+    auto add = [](int uu, int vv) { return uu + vv; };
+    if (add(m, m) != 10) return 8;
+
+    return 0;
+}

@@ -1,0 +1,37 @@
+// #700 — `std::thread t1(f), t2(f), t3(f), t4(g);` dropped every name.
+// thread's ctor is an EXPLICIT VARIADIC template, so `(f)` reads as a
+// parameter list, and func-type-template-arg folded the INTERIOR
+// declarators into function types (a `,` on both sides passed the #599
+// left-pin). All four declarators must survive.
+
+#include <thread>
+
+int counter = 0;
+
+void bump() { counter += 1; }
+void bump_ten() { counter += 10; }
+
+int main() {
+    std::thread t1(bump), t2(bump), t3(bump), t4(bump_ten);
+    t1.join();
+    t2.join();
+    t3.join();
+    t4.join();
+    if (counter != 13) return 1;
+
+    // three declarators, the shape that first breaks
+    counter = 0;
+    std::thread u1(bump), u2(bump_ten), u3(bump);
+    u1.join();
+    u2.join();
+    u3.join();
+    if (counter != 12) return 2;
+
+    // single-declarator control (always worked)
+    counter = 0;
+    std::thread v1(bump_ten);
+    v1.join();
+    if (counter != 10) return 3;
+
+    return 0;
+}
