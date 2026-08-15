@@ -1,0 +1,84 @@
+// C++20 P0315: a lambda-expression may appear in an unevaluated
+// operand — `decltype([]{ ... })` names the closure type, and with
+// P0624 a captureless closure type is default-constructible, so the
+// alias can be used to declare an object that is then callable.
+//
+// Regression guard for #693 (reported as "lowers to a Placeholder";
+// the shapes below all execute today). Covered here:
+//
+//   * the owner repro: `using T = decltype([](int x){...}); T t;`
+//   * the closure type as a class member type and as a template
+//     argument (it must survive substitution, not just aliasing)
+//   * `sizeof` over a lambda in an unevaluated operand
+//   * two distinct lambda-expressions produce two DISTINCT closure
+//     types (`__is_same` must answer false)
+//
+// Assert-chain: the exit code names the failing check.
+
+template <class T>
+struct Box {
+    T f;
+    int run(int x) { return f(x); }
+};
+
+template <class T>
+int call(T t) {
+    return t(5);
+}
+
+template <class T>
+struct Id {
+    using type = T;
+};
+
+struct Holder {
+    using F = decltype([](int x) { return x * 3; });
+    F f;
+};
+
+int main() {
+    // 1. The owner repro — alias a closure type, default-construct, call it.
+    using T = decltype([](int x) { return x * 2; });
+    T t;
+    if (t(3) != 6) return 1;
+
+    // 2. Declare directly from the unevaluated lambda, no alias.
+    decltype([] { return 7; }) l;
+    if (l() != 7) return 2;
+
+    // 3. Value-initialize the closure explicitly.
+    using P = decltype([](int a, int b) { return a - b; });
+    P p{};
+    if (p(10, 4) != 6) return 3;
+
+    // 4. The closure type as a class member's type.
+    Holder h;
+    if (h.f(2) != 6) return 4;
+
+    // 5. The closure type as a template argument (aggregate member).
+    using L = decltype([](int x) { return x + 1; });
+    Box<L> b{};
+    if (b.run(41) != 42) return 5;
+
+    // 6. Deduced through a function template.
+    L lam;
+    if (call(lam) != 6) return 6;
+
+    // 7. Through a dependent qualified name.
+    typename Id<L>::type l2;
+    if (l2(1) != 2) return 7;
+
+    // 8. Two lambda-expressions => two distinct closure types.
+    using A = decltype([](int x) { return x + 1; });
+    using B = decltype([](int x) { return x + 2; });
+    if (__is_same(A, B)) return 8;
+    A a;
+    B bb;
+    if (a(1) != 2) return 9;
+    if (bb(1) != 3) return 10;
+
+    // 9. sizeof over a lambda in an unevaluated operand.
+    if (sizeof(decltype([] { return 0; })) == 0) return 11;
+
+    return 0;
+}
