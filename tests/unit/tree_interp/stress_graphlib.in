@@ -10,6 +10,21 @@
 // `free_int_array(int*)` but never define them. The parser doesn't
 // care, and the semantics phase will eventually complain — which is
 // the point of a stress test.
+//
+// How it runs (#296): this used to live at `tests/stress/graphlib.cpp`,
+// which no runner ever discovered — both suites glob `*.in`, so 1112
+// lines of "stress coverage" were never compiled by `make test`. It is
+// now an ordinary `tree_interp` test, so it runs on every push.
+//
+// What the golden pins: the whole file must get through lex → parse →
+// scopes → resolve → instantiate → tree-IR with NOTHING to report (the
+// eleven `validate_*` passes are silent, no placeholder is hit, no
+// token is left loose) and then actually START executing — `main`
+// reaches `IntArray::grow_to` and stops at the deliberately-undefined
+// allocator. Hence `.expected` is that one interpreter line and
+// `.exit` is 1. A regression anywhere in the front end changes the
+// message or the exit code; do not "fix" the test by defining the
+// allocator stubs — the missing definitions are the point above.
 
 namespace graphlib {
 
