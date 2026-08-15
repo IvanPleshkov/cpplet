@@ -28,6 +28,28 @@ void append_le(std::string& out, std::uint32_t value, int width) {
     }
 }
 
+// #310 — the largest value a `width`-byte element can carry.
+// `append_le` keeps the low `width` bytes and silently drops the rest,
+// so every numeric-escape accumulation checks against this and warns
+// before the truncation happens (the bytes still truncate — the
+// diagnostic is one-sided and non-fatal like every other warning in
+// this pass).
+std::uint32_t max_value_for_width(int width) {
+    if (width >= 4) return 0xFFFFFFFFu;
+    if (width == 2) return 0xFFFFu;
+    return 0xFFu;
+}
+
+std::string hex_string(std::uint32_t v) {
+    static const char* digits = "0123456789ABCDEF";
+    std::string s;
+    do {
+        s.insert(s.begin(), digits[v & 0xF]);
+        v >>= 4;
+    } while (v != 0);
+    return "0x" + s;
+}
+
 // Code-point encode/decode live in lexer/utf8_codec.h, shared with phase 6
 // (#312) — this file used to carry its own stricter copy of both.
 using unicode::decode_utf8;
@@ -157,6 +179,24 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
         diagnostics_.warning(std::move(dloc), std::move(message));
     };
 
+    // #310 — `value` is about to be truncated to `width` bytes by
+    // `append_le`; say so when it does not fit. `overflowed` marks an
+    // accumulator that wrapped uint32 itself (`\xFFFFFFFFF`), where
+    // the wrapped value would be a lie to print.
+    auto check_range = [&](const char* what, std::uint32_t value,
+                           bool overflowed) {
+        if (overflowed) {
+            warn(std::string(what)
+                 + " escape value overflows the accumulator");
+            return;
+        }
+        if (value > max_value_for_width(width)) {
+            warn(std::string(what) + " escape value " + hex_string(value)
+                 + " is out of range for a " + std::to_string(width)
+                 + "-byte character type");
+        }
+    };
+
     std::size_t i = prefix_end + 1;
     while (i < content_end) {
         const char c = lexeme[i];
@@ -196,15 +236,18 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
                     ++i;
                     std::uint32_t value = 0;
                     int digits = 0;
+                    bool overflowed = false;
                     while (i < content_end && lexeme[i] != '}') {
                         const int d = hex_digit_value(lexeme[i]);
                         if (d < 0) break;
+                        if (value > 0x0FFFFFFFu) overflowed = true;
                         value = value * 16 + static_cast<std::uint32_t>(d);
                         ++i;
                         ++digits;
                     }
                     if (digits > 0 && i < content_end && lexeme[i] == '}') {
                         ++i;
+                        check_range("'\\x{...}'", value, overflowed);
                         append_le(result, value, width);
                     } else {
                         warn("malformed '\\x{...}' escape sequence");
@@ -215,9 +258,11 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
                 // Greedy hex: consume all hex digits, value -> width bytes LE.
                 std::uint32_t value = 0;
                 int digits = 0;
+                bool overflowed = false;
                 while (i < content_end) {
                     const int d = hex_digit_value(lexeme[i]);
                     if (d < 0) break;
+                    if (value > 0x0FFFFFFFu) overflowed = true;
                     value = value * 16 + static_cast<std::uint32_t>(d);
                     ++i;
                     ++digits;
@@ -226,6 +271,7 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
                     warn("'\\x' escape with no hex digits");
                     append_le(result, 'x', width);
                 } else {
+                    check_range("'\\x'", value, overflowed);
                     append_le(result, value, width);
                 }
                 break;
@@ -236,15 +282,18 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
                     ++i;
                     std::uint32_t value = 0;
                     int digits = 0;
+                    bool overflowed = false;
                     while (i < content_end && lexeme[i] != '}') {
                         const char oc = lexeme[i];
                         if (oc < '0' || oc > '7') break;
+                        if (value > 0x1FFFFFFFu) overflowed = true;
                         value = value * 8 + static_cast<std::uint32_t>(oc - '0');
                         ++i;
                         ++digits;
                     }
                     if (digits > 0 && i < content_end && lexeme[i] == '}') {
                         ++i;
+                        check_range("'\\o{...}'", value, overflowed);
                         append_le(result, value, width);
                     } else {
                         warn("malformed '\\o{...}' escape sequence");
@@ -352,6 +401,10 @@ std::string LiteralEscapeResolver::resolve_literal(std::string_view lexeme,
                         ++i;
                         ++count;
                     }
+                    // Three octal digits max out at 0o777 = 511, so the
+                    // accumulator can't wrap — only the width check bites
+                    // (`'\777'` in a 1-byte literal). #310.
+                    check_range("octal", value, /*overflowed=*/false);
                     append_le(result, value, width);
                 } else {
                     // Unrecognised escape: emit the character verbatim. The

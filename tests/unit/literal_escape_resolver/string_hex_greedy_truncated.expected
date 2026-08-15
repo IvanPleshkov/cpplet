@@ -1,2 +1,3 @@
 StringLiteral "\"Íx\"" 1:1
 EndOfFile "" 2:1
+tests/unit/literal_escape_resolver/string_hex_greedy_truncated.in:1:1: warning: '\x' escape value 0xABCD is out of range for a 1-byte character type

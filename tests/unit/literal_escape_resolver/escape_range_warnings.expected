@@ -1,0 +1,12 @@
+StringLiteral "\"ÿ\"" 1:1
+StringLiteral "\"ÿ\"" 1:11
+CharacterLiteral "'ÿ'" 1:21
+StringLiteral "\"ÿ\"" 1:28
+StringLiteral "u\"Í«\"" 1:35
+StringLiteral "L\"ÿÿ\x10\x00\"" 1:45
+StringLiteral "\"ÿ\"" 1:57
+EndOfFile "" 2:1
+tests/unit/literal_escape_resolver/escape_range_warnings.in:1:1: warning: '\x{...}' escape value 0xFFF is out of range for a 1-byte character type
+tests/unit/literal_escape_resolver/escape_range_warnings.in:1:11: warning: '\o{...}' escape value 0x1FF is out of range for a 1-byte character type
+tests/unit/literal_escape_resolver/escape_range_warnings.in:1:21: warning: octal escape value 0x1FF is out of range for a 1-byte character type
+tests/unit/literal_escape_resolver/escape_range_warnings.in:1:57: warning: '\x' escape value overflows the accumulator
