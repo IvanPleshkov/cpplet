@@ -11,6 +11,7 @@
 #include "semantics/scope.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+#include "semantics/value_category.h"
 
 #include <cmath>
 #include <cstddef>
@@ -1950,16 +1951,19 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             //   xvalue  → T&&  (not modelled here; falls back to T&
             //                   the way the runtime does)
             //   prvalue → T
-            // We unwrap one layer of `ParenExpr`, infer the inner's
+            // We unwrap the `ParenExpr` layers, infer the inner's
             // type, and wrap with `ReferenceType` when the inner is
-            // an lvalue expression. The classifier mirrors
-            // `resolve_auto.cpp::is_lvalue_expr`: NameRef /
-            // SubscriptExpr / `*p` / MemberAccess are lvalues.
+            // an lvalue expression, using the shared classifier
+            // `value_category::is_lvalue_expr_shape` (#527).
             const Node* inner = a->children[0].get();
             const bool was_paren_form = (inner->kind == NodeKind::ParenExpr);
-            if (was_paren_form
-                && !inner->children.empty()
-                && inner->children[0]) {
+            // Peel EVERY `ParenExpr` layer, not just one: `((x))` is
+            // still "a parenthesised lvalue", and the `resolved_decl`
+            // fallback below only recognises a bare `NameRef`, so a
+            // leftover wrapper left `decltype(((x)))` unfolded.
+            while (inner->kind == NodeKind::ParenExpr
+                   && !inner->children.empty()
+                   && inner->children[0]) {
                 inner = inner->children[0].get();
             }
             NodePtr ty = infer_type(*inner, st, nullptr);
@@ -1986,26 +1990,29 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             if (ty->kind == NodeKind::BuiltinType
                 && ty->keyword_id == KeywordId::Auto) continue;
             if (was_paren_form) {
-                // Lvalue classification: same shape list as
-                // `resolve_auto.cpp::is_lvalue_expr`. Only when the
-                // inner is an lvalue do we promote to `T&`; prvalues
-                // pass through unchanged.
-                bool is_lvalue = false;
-                switch (inner->kind) {
-                    case NodeKind::NameRef:
-                    case NodeKind::SubscriptExpr:
-                    case NodeKind::ThisExpr:
-                    case NodeKind::MemberAccess:
-                        is_lvalue = true; break;
-                    case NodeKind::UnaryOp:
-                        is_lvalue =
-                            (inner->punct_id == PunctuatorId::Star
-                              || inner->punct_id == PunctuatorId::PlusPlus
-                              || inner->punct_id == PunctuatorId::MinusMinus);
-                        break;
-                    default: break;
-                }
-                if (is_lvalue) {
+                // Only when the inner is an lvalue do we promote to
+                // `T&`; prvalues pass through unchanged. The private
+                // shape list this used to carry (#527) knew only
+                // {NameRef, SubscriptExpr, ThisExpr, MemberAccess,
+                // `*p`, `++`/`--`}, so `decltype((N::v))` and
+                // `decltype((static_cast<int&>(x)))` reached the
+                // traits as plain `int`.
+                //
+                // The shared classifier also answers lvalue for a
+                // reference-returning `CallExpr`, but that shape does
+                // not get here: `infer_type` needs a scope to type a
+                // call and the fold runs scope-less, so `ty` is null
+                // and the arg stays an unfolded `DecltypeExpr`. That
+                // is a pre-existing gap in the fallback below (which
+                // only rescues a bare `NameRef`), not a classifier
+                // one.
+                //
+                // A type slot that is ALREADY a reference is left
+                // alone — `int& r;` infers `int&` for `(r)`, and
+                // wrapping it again would spell `int& &`, which no
+                // consumer here collapses.
+                if (value_category::is_lvalue_expr_shape(*inner)
+                    && ty->kind != NodeKind::ReferenceType) {
                     auto ref = std::make_unique<Node>();
                     ref->kind = NodeKind::ReferenceType;
                     ref->punct_id = PunctuatorId::Amp;  // `T&`, not `T&&`
