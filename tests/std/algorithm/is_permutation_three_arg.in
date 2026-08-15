@@ -1,0 +1,66 @@
+// `std::is_permutation` — the 3-iterator overloads (no `last2`).
+//
+// #66 (CB-64): these forms used to be kept OFF the behavioural test
+// surface because calling the 4-iterator overload first, on a
+// non-permutation input, was reported to corrupt the answer the
+// 3-iterator overload gave afterwards. They behave now, so the
+// interleavings are pinned here rather than left untested.
+// The compiler-level shape is pinned by
+// tests/unit/tree_interp/overload_arity_shared_name_no_state_leak.in.
+
+#include <algorithm>
+
+int main() {
+    int a[5] = {1, 2, 3, 4, 5};
+    int b[5] = {5, 4, 3, 2, 1};   // a permutation of a
+    int c[5] = {1, 2, 3, 4, 6};   // not a permutation of a
+    int d[4] = {1, 2, 3, 4};      // shorter
+
+    // The 3-iterator overload on its own.
+    if (!std::is_permutation(a, a + 5, b)) return 1;
+    if (std::is_permutation(a, a + 5, c)) return 2;
+    if (!std::is_permutation(a, a + 5, a)) return 3;
+
+    // The reported order: 4-iterator first, on a NON-permutation.
+    if (std::is_permutation(a, a + 5, c, c + 5)) return 4;
+    if (!std::is_permutation(a, a + 5, b)) return 5;
+
+    // A 4-iterator call that bails out on the length check first.
+    if (std::is_permutation(a, a + 5, d, d + 4)) return 6;
+    if (!std::is_permutation(a, a + 5, b)) return 7;
+
+    // 3-iterator sandwiched between two 4-iterator calls.
+    if (!std::is_permutation(a, a + 5, b, b + 5)) return 8;
+    if (std::is_permutation(a, a + 5, c)) return 9;
+    if (!std::is_permutation(a, a + 5, b, b + 5)) return 10;
+
+    // Duplicated elements, 3-iterator form.
+    int x[4] = {1, 1, 2, 3};
+    int y[4] = {3, 1, 2, 1};
+    int z[4] = {1, 2, 2, 3};
+    if (!std::is_permutation(x, x + 4, y)) return 11;
+    if (std::is_permutation(x, x + 4, z)) return 12;
+
+    // Empty range.
+    int* e = nullptr;
+    if (!std::is_permutation(e, e, e)) return 13;
+
+    // 3-iterator + BinaryPredicate, interleaved with the 4-iterator +
+    // predicate form (the `requires (!is_same_v<...>)` guard in
+    // std/algorithm keeps the predicate out of the `last2` slot).
+    auto eq = [](int p, int q) { return p == q; };
+    if (std::is_permutation(a, a + 5, c, c + 5, eq)) return 14;
+    if (!std::is_permutation(a, a + 5, b, eq)) return 15;
+    if (std::is_permutation(a, a + 5, c, eq)) return 16;
+
+    auto mod10 = [](int p, int q) { return p % 10 == q % 10; };
+    int f[3] = {11, 22, 33};
+    int g[3] = {31, 12, 23};
+    if (!std::is_permutation(f, f + 3, g, mod10)) return 17;
+
+    // Back to the plain forms, after the predicate instantiations.
+    if (!std::is_permutation(a, a + 5, b)) return 18;
+    if (std::is_permutation(a, a + 5, c)) return 19;
+
+    return 0;
+}
