@@ -1937,10 +1937,116 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     return true;
 }
 
+bool Lowerer::rebind_minit_receiver(IrNodePtr& n, const Variable* self,
+                                    const IrNode& base_lvalue,
+                                    const Node& src) {
+    if (!n) return true;
+    // `synthesize_this_field_access` builds `FieldAccess(Deref(VarRef(
+    // this)))`; some paths wrap the pointer read in an explicit
+    // `LValueToRValue`. Both spell "the object under construction".
+    if (n->kind == IrKind::UnaryOp && n->un_op == UnOp::Deref
+        && n->children.size() == 1 && n->children[0]) {
+        const IrNode* inner = n->children[0].get();
+        if (inner->kind == IrKind::LValueToRValue
+            && inner->children.size() == 1 && inner->children[0]) {
+            inner = inner->children[0].get();
+        }
+        if (inner->kind == IrKind::VarRef && inner->var_ref == self) {
+            n = clone_lvalue_ir(base_lvalue, src);
+            return true;
+        }
+    }
+    // A surviving mention of the receiver in any other shape (taking
+    // its address, passing `this` to a member call, …) has no meaning
+    // in this frame — bail instead of emitting a read of an
+    // undeclared variable.
+    if (n->var_ref == self) return false;
+    for (auto& c : n->children) {
+        if (!rebind_minit_receiver(c, self, base_lvalue, src)) return false;
+    }
+    return true;
+}
+
+void Lowerer::emit_unsupplied_sibling_nsdmi(
+        IrNode& block, Class* cls, const IrNode& base_lvalue,
+        const std::vector<bool>& supplied) {
+    if (!cls || !cls->ast_back) return;
+    for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
+        if (fi < cls->field_origin.size()
+            && cls->field_origin[fi] != cls) continue;
+        if (cls->is_union_shadow_slot(fi)) continue;
+        if (fi < supplied.size() && supplied[fi]) continue;
+        if (fi >= cls->field_init_ast.size()) continue;
+        const Node* init = cls->field_init_ast[fi];
+        if (!init) continue;
+        TypePtr ft = cls->fields[fi].type;
+        // Same carve-out as the constructor prologue
+        // (`emit_sibling_reading_member_init`): assigning over a
+        // class- or array-typed slot is not the same as constructing
+        // it, and a reference member binds once.
+        if (!ft || ft->kind == TypeKind::Struct
+            || ft->kind == TypeKind::Array
+            || ft->kind == TypeKind::Reference) continue;
+        if (!reads_class_member(*init)) continue;
+
+        // Lower the initializer the way `lower_member_initializers`
+        // does — against a synthetic receiver of the class's own type
+        // — then rewrite that receiver into the object we are
+        // initialising here. Re-lowering (rather than reusing
+        // `Class::field_init_ir`) is required: member-initializer
+        // lowering runs AFTER function bodies, so the class-wide copy
+        // does not exist yet at this point.
+        auto self_var = std::make_unique<Variable>();
+        std::string nm = "__aggr_minit_this_";
+        nm.append(std::to_string(temp_counter_++));
+        self_var->name = st_.intern(nm);
+        self_var->type = module_->types.pointer_to(
+            module_->types.struct_of(cls));
+        self_var->start_loc = init->start_loc;
+        self_var->ast_back = init;
+        Variable* self = self_var.get();
+        module_->init_temps.push_back(std::move(self_var));
+
+        Scope* saved_scope = current_scope_;
+        Function* saved_fn = current_fn_;
+        Class* saved_cls = current_class_;
+        Variable* saved_this = this_var_;
+        current_scope_ = st_.scope_for(cls->ast_back);
+        current_fn_ = nullptr;
+        current_class_ = cls;
+        this_var_ = self;
+        IrNodePtr rhs = to_rvalue(lower_expr(*init));
+        current_scope_ = saved_scope;
+        current_fn_ = saved_fn;
+        current_class_ = saved_cls;
+        this_var_ = saved_this;
+
+        if (!rhs || rhs->kind == IrKind::Placeholder) continue;
+        if (!rebind_minit_receiver(rhs, self, base_lvalue, *init)) continue;
+
+        auto fa = make_node(IrKind::FieldAccess, *init);
+        fa->class_ref = cls;
+        fa->field_index = static_cast<std::uint32_t>(fi);
+        fa->type = ft;
+        fa->children.push_back(clone_lvalue_ir(base_lvalue, *init));
+        auto assign = make_node(IrKind::Assign, *init);
+        assign->type = ft;
+        assign->children.push_back(std::move(fa));
+        assign->children.push_back(std::move(rhs));
+        auto stmt = make_node(IrKind::ExprStmt, *init);
+        stmt->children.push_back(std::move(assign));
+        block.children.push_back(std::move(stmt));
+    }
+}
+
 bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            const IrNode& base_lvalue,
                                            const Node& init_list) {
     if (!cls) return false;
+    // Own slots this list actually writes — the complement drives the
+    // #702 re-evaluation of sibling-reading default member
+    // initializers at the end of this function.
+    std::vector<bool> supplied(cls->fields.size(), false);
 
     // Compute the object's own-field index → field type map by
     // walking `cls->fields` and skipping vbase / base-subobject
@@ -2107,6 +2213,9 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 return false;
             }
             ++pos;
+        }
+        if (!slot_is_base && field_idx < supplied.size()) {
+            supplied[field_idx] = true;
         }
         if (!value_ast) return false;
         // A base-subobject element is initialised from its own braced
@@ -2298,6 +2407,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         block.children.push_back(std::move(stmt));
     }
 
+    emit_unsupplied_sibling_nsdmi(block, cls, base_lvalue, supplied);
     return true;
 }
 

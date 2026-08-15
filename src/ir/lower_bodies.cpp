@@ -30,7 +30,7 @@ namespace detail {
 // initializer can depend on a sibling member's value, and so the
 // two shapes whose evaluation has to happen at the member's own
 // position in the constructor's init sequence.
-static bool reads_class_member(const Node& n) {
+bool reads_class_member(const Node& n) {
     if (n.kind == NodeKind::ThisExpr) return true;
     if (const Declaration* d = n.resolved_decl;
         d && d->kind == DeclKind::Variable

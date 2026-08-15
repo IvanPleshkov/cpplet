@@ -63,6 +63,16 @@ bool is_glvalue_ternary(const IrNode& n);
 // aggregate builder (lower_stmt.cpp's `emit_array_assigns`).
 bool class_needs_ctor_call(Class* c, std::size_t argc);
 
+// #680 / #702 — does this default-member-initializer expression read
+// the object under construction (`this`, or a name bound to a
+// non-static data member)? Such an initializer has to be evaluated at
+// its member's own position in the init sequence rather than through
+// the class-wide `field_init_ir` copy, which only ever sees the
+// class's own defaults. Shared by the constructor prologue
+// (lower_bodies.cpp) and the aggregate brace-init statement path
+// (lower_class_init.cpp).
+bool reads_class_member(const Node& n);
+
 // Element width/signedness of a character or string literal, taken
 // from the source-level encoding prefix the lexer stashed on
 // `keyword_id` (`wrap_token_as_node`). Bare `'a'` / `"a"` and the
@@ -1111,6 +1121,25 @@ private:
     // when the shape is unhandled, in which case the caller must drop
     // the whole block and fall back to its other init paths.
     bool emit_class_aggregate_assigns(IrNode& block, Class* cls, const IrNode& base_lvalue, const Node& init_list);
+
+    // #702 — after the supplied elements have been assigned, every OWN
+    // slot the list left out keeps the value the enclosing `VarDecl`
+    // default-construction gave it. That is wrong for a default member
+    // initializer that reads a SIBLING (`struct S { int a = 3; int b =
+    // a * 2; };` with `S s{7}` — `b` must be 14, not 6), because the
+    // class-wide `field_init_ir` copy only ever sees the class's own
+    // defaults. Re-evaluate those initializers here, in declaration
+    // order, against the object being initialised. `supplied[i]` is
+    // true for every slot the element loop already wrote.
+    void emit_unsupplied_sibling_nsdmi(IrNode& block, Class* cls, const IrNode& base_lvalue, const std::vector<bool>& supplied);
+
+    // Retarget a member initializer that was lowered against the
+    // synthetic receiver `self` so it reads through `base_lvalue`
+    // instead: every `Deref(VarRef(self))` becomes a clone of that
+    // lvalue. Returns false when a reference to `self` survives in a
+    // shape this rewrite doesn't model, in which case the caller must
+    // drop the lowered expression rather than emit a dangling read.
+    bool rebind_minit_receiver(IrNodePtr& n, const Variable* self, const IrNode& base_lvalue, const Node& src);
 
     // Lower ONE element of an aggregate initialiser against the
     // destination member's type `target` — a nested `InitList` needs

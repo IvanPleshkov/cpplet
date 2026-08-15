@@ -1,0 +1,70 @@
+// #702 — a default member initializer that names a SIBLING must read
+// the value that sibling ACTUALLY got ([class.base.init]/13.4), also
+// when the object is built from an aggregate brace list.
+//
+// An in-body `S s{7}` lowers to a bare `VarDecl` (the backend
+// default-constructs, running every `field_init_ir` against the
+// CLASS's defaults) followed by per-slot Assigns for the supplied
+// elements. `b`'s initializer therefore computed `3 * 2` from the
+// default `a` and the later `a = 7` never reached it — 706 instead of
+// 714. The unsupplied own slots whose initializer reads a sibling are
+// now re-evaluated, in declaration order, after the supplied ones
+// land.
+
+struct S {
+    int a = 3;
+    int b = a * 2;
+};
+
+struct Chain {
+    int a = 1;
+    int b = a + 1;   // reads the previous re-evaluated slot
+    int c = b + 1;
+};
+
+struct Explicit {
+    int a = 2;
+    int b = this->a * 5;   // the `this->` spelling of the same read
+};
+
+struct Inner {
+    int p = 1;
+    int q = p + 10;
+};
+
+struct Outer {          // nested aggregate: the recursion carries the
+    Inner in;           // member lvalue as its new base
+    int z = 9;
+};
+
+int main() {
+    S s1{7};
+    if (s1.a != 7 || s1.b != 14) return 1;
+
+    // A supplied slot keeps its element — no re-evaluation.
+    S s2{7, 9};
+    if (s2.a != 7 || s2.b != 9) return 2;
+
+    // Nothing supplied: both members keep the class's own defaults.
+    S s3{};
+    if (s3.a != 3 || s3.b != 6) return 3;
+
+    // Designated initializers name own members the same way.
+    S s4{.a = 5};
+    if (s4.a != 5 || s4.b != 10) return 4;
+
+    Chain c{5};
+    if (c.a != 5 || c.b != 6 || c.c != 7) return 5;
+
+    Explicit e{4};
+    if (e.b != 20) return 6;
+
+    Outer o{{3}, 8};
+    if (o.in.p != 3 || o.in.q != 13 || o.z != 8) return 7;
+
+    // Array of aggregates — every element gets its own fix-up.
+    S arr[2] = {{7}, {8}};
+    if (arr[0].b != 14 || arr[1].b != 16) return 8;
+
+    return 0;
+}
