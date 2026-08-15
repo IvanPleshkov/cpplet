@@ -518,6 +518,23 @@ struct IrNodePayload {
     // class has base slots carrying state (#667); the interpreter's
     // `assemble_construct` reads it to place the children.
     bool construct_covers_bases = false;
+    // [except.ctor]/2 (#696) — construction-progress tracking for
+    // block-scope objects. A constructor-call STATEMENT carries
+    // `(ctor_progress_var, ctor_progress_index)` with
+    // `ctor_progress_guard == false`: reaching the end of that
+    // statement marks the slot constructed in the current activation.
+    // The matching scope-exit destructor statement carries the SAME
+    // pair with `ctor_progress_guard == true` and is skipped unless
+    // the slot is marked — so an object whose constructor threw, and
+    // every array slot the aborted sequence never reached, is not
+    // destroyed. `ctor_progress_index` is the flat element index for
+    // an array local, 0 for a single object; a null
+    // `ctor_progress_var` means "untracked" (always destroy), which is
+    // what every initialisation route that emits no ctor call leaves
+    // behind.
+    Variable* ctor_progress_var = nullptr;
+    int       ctor_progress_index = -1;
+    bool      ctor_progress_guard = false;
 };
 
 struct IrNode : IrNodePayload {

@@ -1,0 +1,68 @@
+// #696 — [except.ctor]/2: when a constructor exits by throwing, only
+// the fully-constructed subobjects and array elements are destroyed.
+// Before the fix the scope-exit cleanup was an unconditional list, so
+// every slot of an array got a destructor call (including the one
+// whose ctor threw and the ones never reached), and a local whose own
+// ctor threw was destroyed as if it existed.
+
+int made = 0, gone = 0;
+struct S {
+    S() { if (made == 2) throw 1; ++made; }
+    ~S() { ++gone; }
+};
+
+int log_ = 0;
+struct A { A() { throw 1; } ~A() { log_ += 100; } };
+struct M { ~M() { log_ += 10; } };
+struct D : A { M m; };
+
+int t_made = 0, t_gone = 0;
+struct T { T() { ++t_made; } ~T() { ++t_gone; } };
+
+int l_made = 0, l_gone = 0;
+struct L {
+    L() { if (l_made == 5) throw 1; ++l_made; }
+    ~L() { ++l_gone; }
+};
+
+int n_made = 0, n_gone = 0;
+struct N {
+    N() { if (n_made == 3) throw 1; ++n_made; }
+    ~N() { ++n_gone; }
+};
+
+int main() {
+    // 1/2 — array: element 2's ctor throws. Elements 0 and 1 are the
+    //       only ones destroyed; element 2 never completed and
+    //       element 3 was never begun.
+    try { S a[4]; } catch (int) {}
+    if (made != 2) return 1;
+    if (gone != 2) return 2;
+
+    // 3 — subobject: the base ctor throws, so neither the base (never
+    //     completed) nor the member (never begun) is destroyed.
+    try { D d; } catch (int) {}
+    if (log_ != 0) return 3;
+
+    // 4/5 — control: nothing throws, every element still gets its
+    //       destructor at scope exit.
+    { T t[3]; }
+    if (t_made != 3) return 4;
+    if (t_gone != 3) return 5;
+
+    // 6/7 — the same block re-entered by a loop starts each turn from
+    //       "nothing constructed": iterations 1 and 2 build and
+    //       destroy two elements each, iteration 3 builds one and
+    //       throws on the second.
+    try { for (int i = 0; i < 3; ++i) { L a[2]; } } catch (int) {}
+    if (l_made != 5) return 6;
+    if (l_gone != 5) return 7;
+
+    // 8/9 — a multidimensional array shares one flat index space, so
+    //       the throw at flat slot 3 of N[2][3] spares slots 3..5.
+    try { N n[2][3]; } catch (int) {}
+    if (n_made != 3) return 8;
+    if (n_gone != 3) return 9;
+
+    return 0;
+}

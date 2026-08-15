@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -899,7 +900,24 @@ private:
     // Append reverse-order per-element destruction for an
     // array-typed lvalue to `seq`; recurses through nested
     // dimensions (#629).
-    void emit_array_dtor_calls(IrNode& seq, const IrNode& base_lvalue, TypePtr arr_type, const Node& src);
+    void emit_array_dtor_calls(IrNode& seq, const IrNode& base_lvalue, TypePtr arr_type, const Node& src, Variable* owner = nullptr, std::size_t linear_base = 0);
+
+    // [except.ctor]/2 (#696) — construction-progress bookkeeping.
+    // `mark_ctor_progress` stamps a just-emitted constructor-call
+    // statement as "this completes slot (owner, index)" and remembers
+    // the pair; `guard_ctor_progress` stamps the matching destruction
+    // statement so the interpreter skips it unless the mark was
+    // reached, and does nothing when no ctor call was ever emitted for
+    // that slot (aggregate / trivially-initialised elements stay
+    // unconditionally destroyed, as before).
+    void mark_ctor_progress(IrNode& stmt, Variable* owner, std::size_t index);
+    void guard_ctor_progress(IrNode& stmt, Variable* owner, std::size_t index);
+    // The array Variable an element lvalue is rooted at, or null when
+    // the chain does not bottom out in an array-typed local.
+    static Variable* array_lvalue_owner(const IrNode& base_lvalue);
+    // Flat innermost-element count of an (possibly multidimensional)
+    // array type — the stride of one outer slot in that index space.
+    static std::size_t array_flat_len(TypePtr t);
 
     IrNodePtr lower_expr_stmt(const Node& n);
 
@@ -923,7 +941,7 @@ private:
     // an explicit brace list covering the leading slots is not
     // overwritten. Recurses through nested array dimensions. Returns
     // true when at least one ctor call was emitted (#629).
-    bool emit_array_default_ctors(IrNode& block, const IrNode& base_lvalue, TypePtr arr_type, std::size_t first, const Node& src);
+    bool emit_array_default_ctors(IrNode& block, const IrNode& base_lvalue, TypePtr arr_type, std::size_t first, const Node& src, std::size_t linear_base = 0);
 
     // An empty `InitList` the lowerer synthesises rather than reads
     // from the parse tree — the "value-initialise this slot" argument
@@ -2279,6 +2297,13 @@ private:
     // frame. `lower_return` walks the whole stack innermost-first to
     // emit dtor calls for every live local before the actual return.
     std::vector<std::vector<Variable*>> block_locals_;
+
+    // (#696) Slots a constructor-call statement was actually emitted
+    // for, keyed by the owning local and its flat element index.
+    // Written by `mark_ctor_progress`, read by `guard_ctor_progress`
+    // at scope close — a slot missing here keeps the old
+    // unconditional destruction.
+    std::set<std::pair<const Variable*, std::size_t>> ctor_progress_slots_;
 
     // Bumped each time `make_materialize` synthesises a temp Variable.
     // Per-function counter so temp names like `__tmp_3` are unique

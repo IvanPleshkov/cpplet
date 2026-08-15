@@ -1696,10 +1696,62 @@ bool Lowerer::array_element_needs_dtor_call(TypePtr arr_type) {
     return class_needs_dtor_call(elem->class_def);
 }
 
+// Number of innermost elements an array type covers, i.e. the length
+// of the flat index space `emit_array_default_ctors` /
+// `emit_array_dtor_calls` walk in lockstep (#696).
+std::size_t Lowerer::array_flat_len(TypePtr t) {
+    std::size_t n = 1;
+    while (t && t->kind == TypeKind::Array) {
+        n *= t->array.size;
+        t = t->array.elem;
+    }
+    return n;
+}
+
+Variable* Lowerer::array_lvalue_owner(const IrNode& base_lvalue) {
+    const IrNode* cur = &base_lvalue;
+    while (cur && cur->kind != IrKind::VarRef) {
+        if (cur->children.empty() || !cur->children[0]) return nullptr;
+        cur = cur->children[0].get();
+    }
+    if (!cur || !cur->var_ref || !cur->var_ref->type) return nullptr;
+    // Only an array-typed LOCAL is tracked: a member array's chain
+    // bottoms out in `this`, which owns no scope-exit cleanup.
+    if (cur->var_ref->type->kind != TypeKind::Array) return nullptr;
+    return cur->var_ref;
+}
+
+void Lowerer::mark_ctor_progress(IrNode& stmt, Variable* owner,
+                                 std::size_t index) {
+    if (!owner) return;
+    stmt.ctor_progress_var = owner;
+    stmt.ctor_progress_index = static_cast<int>(index);
+    stmt.ctor_progress_guard = false;
+    ctor_progress_slots_.insert({owner, index});
+}
+
+void Lowerer::guard_ctor_progress(IrNode& stmt, Variable* owner,
+                                  std::size_t index) {
+    if (!owner) return;
+    // A block-scope `static` / `thread_local` is destroyed at program
+    // exit from `module_->static_local_dtors`, outside any activation
+    // that could hold its progress mark — and its "was it ever
+    // constructed?" question is already answered by the #640/#651
+    // once-guard variable carried alongside that entry.
+    if (owner->is_static || owner->is_thread_local) return;
+    if (!ctor_progress_slots_.count({owner, index})) return;
+    stmt.ctor_progress_var = owner;
+    stmt.ctor_progress_index = static_cast<int>(index);
+    stmt.ctor_progress_guard = true;
+}
+
 void Lowerer::emit_array_dtor_calls(IrNode& seq, const IrNode& base_lvalue,
-                                    TypePtr arr_type, const Node& src) {
+                                    TypePtr arr_type, const Node& src,
+                                    Variable* owner,
+                                    std::size_t linear_base) {
     TypePtr elem = arr_type->array.elem;
     if (!elem) return;
+    const std::size_t stride = array_flat_len(elem);
     for (std::size_t k = arr_type->array.size; k-- > 0;) {
         auto subscript = make_node(IrKind::Subscript, src);
         subscript->type = elem;
@@ -1709,7 +1761,8 @@ void Lowerer::emit_array_dtor_calls(IrNode& seq, const IrNode& base_lvalue,
         idx->type = module_->types.int_t(32, true);
         subscript->children.push_back(std::move(idx));
         if (elem->kind == TypeKind::Array) {
-            emit_array_dtor_calls(seq, *subscript, elem, src);
+            emit_array_dtor_calls(seq, *subscript, elem, src, owner,
+                                  linear_base + k * stride);
             continue;
         }
         Function* dtor = find_dtor(elem->class_def);
@@ -1718,6 +1771,9 @@ void Lowerer::emit_array_dtor_calls(IrNode& seq, const IrNode& base_lvalue,
         auto fresh = [&]() { return clone_lvalue_ir(slot, src); };
         if (auto d = build_complete_destruction(elem->class_def, elem,
                                                  dtor, fresh, src)) {
+            // [except.ctor]/2 (#696) — this slot is destroyed only if
+            // its element ctor ran to completion.
+            guard_ctor_progress(*d, owner, linear_base + k);
             seq.children.push_back(std::move(d));
         }
     }
@@ -1741,7 +1797,7 @@ IrNodePtr Lowerer::emit_local_dtor_call(Variable* local, const Node& src) {
         base->var_ref = local;
         base->type = local->type;
         auto seq = make_node(IrKind::Block, src);
-        emit_array_dtor_calls(*seq, *base, local->type, src);
+        emit_array_dtor_calls(*seq, *base, local->type, src, local, 0);
         if (seq->children.empty()) return nullptr;
         return seq;
     }
@@ -1758,8 +1814,12 @@ IrNodePtr Lowerer::emit_local_dtor_call(Variable* local, const Node& src) {
         var_ref->type = local->type;
         return var_ref;
     };
-    return build_complete_destruction(
+    auto d = build_complete_destruction(
         cls, local->type, dtor, fresh_local_lvalue, src);
+    // [except.ctor]/2 (#696) — a local whose constructor threw is not
+    // destroyed. Only locals that got a real ctor call are tracked.
+    if (d) guard_ctor_progress(*d, local, 0);
+    return d;
 }
 
 // [stmt.dcl]/4 + [basic.start.term]/1 (#640) — a block-scope variable
@@ -2098,7 +2158,8 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
                                        const IrNode& base_lvalue,
                                        TypePtr arr_type,
                                        std::size_t first,
-                                       const Node& src) {
+                                       const Node& src,
+                                       std::size_t linear_base) {
     if (!arr_type || arr_type->kind != TypeKind::Array) return false;
     TypePtr elem = arr_type->array.elem;
     if (!elem) return false;
@@ -2117,6 +2178,10 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
         return false;
     }
     const Node& empty_init = synth_empty_init_list(src);
+    // (#696) The local this element chain belongs to, so each emitted
+    // ctor statement can stamp its slot for the scope-exit guard.
+    Variable* owner = array_lvalue_owner(base_lvalue);
+    const std::size_t stride = array_flat_len(elem);
     bool any = false;
     for (std::size_t k = first; k < arr_type->array.size; ++k) {
         auto subscript = make_node(IrKind::Subscript, src);
@@ -2127,10 +2192,15 @@ bool Lowerer::emit_array_default_ctors(IrNode& block,
         idx->type = module_->types.int_t(32, true);
         subscript->children.push_back(std::move(idx));
         if (elem->kind == TypeKind::Array) {
-            any |= emit_array_default_ctors(block, *subscript, elem, 0, src);
-        } else {
-            any |= emit_member_ctor_call(block, elem->class_def,
-                                          *subscript, empty_init);
+            any |= emit_array_default_ctors(block, *subscript, elem, 0, src,
+                                            linear_base + k * stride);
+        } else if (emit_member_ctor_call(block, elem->class_def,
+                                          *subscript, empty_init)) {
+            any = true;
+            if (!block.children.empty() && block.children.back()) {
+                mark_ctor_progress(*block.children.back(), owner,
+                                   linear_base + k);
+            }
         }
     }
     return any;

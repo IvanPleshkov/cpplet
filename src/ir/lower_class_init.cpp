@@ -1686,6 +1686,10 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     append_ctor_default_args(*call, *ctor, arg_irs.size());
     auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
     stmt->children.push_back(std::move(call));
+    // [except.ctor]/2 (#696) — reaching the end of this statement is
+    // what makes `v_ptr` a constructed object; the scope-exit dtor is
+    // guarded on it.
+    mark_ctor_progress(*stmt, v_ptr, 0);
     block->children.push_back(std::move(stmt));
     return block;
 }

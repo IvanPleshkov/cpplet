@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -261,6 +262,16 @@ bool catch_matches(TypePtr thrown_type, const IrNode& handler) {
 
 struct Env {
     std::unordered_map<const Variable*, Value> vars;
+    // [except.ctor]/2 (#696) — slots (local, flat element index) whose
+    // constructor call ran to completion in THIS activation. A
+    // scope-exit destructor statement stamped with a slot
+    // (`ctor_progress_guard`) is skipped unless its slot is in here,
+    // so an object whose ctor threw — and every array element the
+    // aborted sequence never reached — keeps its storage untouched.
+    // Per activation, so recursion cannot see an inner call's
+    // progress; a Block clears its own cleanup's slots on entry so a
+    // loop starts each iteration from "nothing constructed".
+    std::set<std::pair<const Variable*, int>> constructed;
 };
 
 // One entry on the unified control stack: either a continuation to run, or
@@ -283,7 +294,7 @@ struct Ctrl {
         KVCallThis, KVCallArg, KCallPlace, KContract,
         // statement continuations
         KVarBind, KRet, KIfBranch, KLoopHead, KLoopCheck, KForStep,
-        KResumeUnwind, KThrow, KPopException, KUnbindTemps,
+        KResumeUnwind, KThrow, KPopException, KUnbindTemps, KCtorProgress,
         // frame markers
         FActivation, FScope, FLoop, FTry, FContract,
     } tag;
@@ -2731,6 +2742,15 @@ private:
                     if (c.flag && !exception_storage_.empty())
                         exception_storage_.pop_back();
                     break;
+                case Ctrl::KCtorProgress:
+                    // The constructor call completed normally — the
+                    // object exists, so its scope-exit dtor may run
+                    // (#696). Unwinding past this continuation is
+                    // exactly the case where it may not.
+                    envs_.back().constructed.insert(
+                        {c.node->ctor_progress_var,
+                         c.node->ctor_progress_index});
+                    break;
                 case Ctrl::KUnbindTemps:
                     // See push_scope_cleanup — the block's temp dtors have
                     // just run; drop their bindings so a re-evaluation of
@@ -3262,16 +3282,42 @@ private:
     }
 
     // ---- statement executor (reified) ----
+    // [except.ctor]/2 (#696) — a destruction statement the lowerer
+    // paired with a constructor-call statement runs only if that
+    // constructor completed in this activation.
+    bool ctor_progress_blocks(const IrNode& n) const {
+        if (!n.ctor_progress_guard || !n.ctor_progress_var) return false;
+        const auto& done = envs_.back().constructed;
+        return done.find({n.ctor_progress_var, n.ctor_progress_index})
+               == done.end();
+    }
+    // Entering the scope that owns a cleanup list resets its slots, so
+    // the second turn round a loop does not inherit the first's
+    // progress. The array form nests one Block deep, hence the walk.
+    void clear_ctor_progress(const IrNode& n) {
+        if (n.ctor_progress_guard && n.ctor_progress_var) {
+            envs_.back().constructed.erase(
+                {n.ctor_progress_var, n.ctor_progress_index});
+        }
+        for (const auto& c : n.children) if (c) clear_ctor_progress(*c);
+    }
+
     void exec_stmt(const IrNode& n) {
+        if (ctor_progress_blocks(n)) return;
         switch (n.kind) {
             case IrKind::Block: {
+                for (const auto& c : n.cleanup) if (c) clear_ctor_progress(*c);
                 push(mk_node(Ctrl::FScope, &n));
                 for (auto it = n.children.rbegin(); it != n.children.rend(); ++it)
                     if (*it) push(xs(it->get()));
                 break;
             }
             case IrKind::ExprStmt:
-                if (!n.children.empty() && n.children[0]) push(ev(n.children[0].get()));
+                if (!n.children.empty() && n.children[0]) {
+                    if (n.ctor_progress_var && !n.ctor_progress_guard)
+                        push(mk_node(Ctrl::KCtorProgress, &n));
+                    push(ev(n.children[0].get()));
+                }
                 break;
             case IrKind::Return:
                 if (!n.children.empty() && n.children[0]) {
