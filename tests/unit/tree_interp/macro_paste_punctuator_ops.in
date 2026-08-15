@@ -1,0 +1,28 @@
+// The behavioural half of #253: an operator formed by `##` must reach
+// the parser as a real punctuator, so the program it spells runs. When
+// paste() marked every pasted operator Invalid, `x CAT(>, >) 2` became
+// a Placeholder statement and execution died with
+// "statement kind not yet supported: Placeholder".
+
+#define CAT(a, b) a ## b
+
+struct Box { int v; };
+
+int main() {
+    int x = 8;
+    x = x CAT(>, >) 2;              // 8 >> 2 == 2
+    if (x != 2) return 1;
+    x CAT(+, =) 5;                  // 2 + 5 == 7
+    if (x != 7) return 2;
+    x CAT(<, <=) 1;                 // 7 << 1 == 14
+    if (x != 14) return 3;
+    CAT(+, +) x;                    // pre-increment -> 15
+    if (x != 15) return 4;
+    if (!(x CAT(>, =) 15)) return 5;
+    if (x CAT(!, =) 15) return 6;
+
+    Box b{9};
+    Box* p = &b;
+    if (p CAT(-, >) v != 9) return 7;
+    return 0;
+}

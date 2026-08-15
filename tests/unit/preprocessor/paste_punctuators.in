@@ -1,0 +1,11 @@
+// [cpp.concat]: `a ## b` forms ONE token when the combined spelling is
+// a valid token — including punctuators. paste() used to derive the
+// kind from the first character alone (alpha -> Identifier, digit ->
+// PreprocessingNumber, anything else -> Invalid), so every pasted
+// operator became an Invalid token that lowered to a Placeholder (#253).
+#define CAT(a, b) a ## b
+x CAT(>, >) y;
+x CAT(+, =) y;
+x CAT(<, <=) y;
+CAT(+, +) x;
+p CAT(-, >) m;
