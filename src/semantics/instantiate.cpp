@@ -602,12 +602,52 @@ bool template_id_names_alias_template(const Node& tid) {
            && d->template_decl_node;
 }
 
+// #707 — the name a (possibly modifier-wrapped) local alias node
+// declares, or empty. Same two shapes `collect_class_scope_alias_
+// targets` reads: `using X = T;` and `typedef T X;`.
+std::string_view local_alias_decl_name(const Node& c) {
+    const Node* d = &c;
+    if (d->kind == NodeKind::DeclModifierList
+        && !d->children.empty() && d->children.back()) {
+        d = d->children.back().get();
+    }
+    if (d->kind == NodeKind::UsingAliasDecl
+        && !d->children.empty() && d->children[0]
+        && d->children[0]->kind == NodeKind::NameRef) {
+        return d->children[0]->text;
+    }
+    if (d->kind == NodeKind::TypedefDecl
+        && d->children.size() >= 2 && d->children[1]
+        && d->children[1]->kind == NodeKind::NameRef) {
+        return d->children[1]->text;
+    }
+    return {};
+}
+
 void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
-                                bool is_class_body) {
+                                bool is_class_body,
+                                const std::unordered_set<std::string_view>& shadowed) {
     if (!is_class_body && n.kind == NodeKind::ClassBody) return;
+    // #707 — a function-local `using iterator = int;` SHADOWS the
+    // class-scope alias from its declaration point to the end of its
+    // block: matching by text alone respelled the local's uses with
+    // the class target and materialised decoy registry instances.
+    // Walk a Block's children in order, growing a scoped copy of the
+    // shadow set as local alias declarations pass by.
+    if (n.kind == NodeKind::Block) {
+        std::unordered_set<std::string_view> local = shadowed;
+        for (auto& c : n.children) {
+            if (!c) continue;
+            rewrite_sibling_alias_args(*c, aliases, false, local);
+            std::string_view name = local_alias_decl_name(*c);
+            if (!name.empty()) local.insert(name);
+        }
+        return;
+    }
     if (n.kind == NodeKind::TemplateArgList) {
         for (auto& a : n.children) {
             if (!a || a->kind != NodeKind::NameRef) continue;
+            if (shadowed.count(a->text)) continue;   // #707
             auto it = aliases.find(a->text);
             if (it == aliases.end() || !it->second) continue;
             const Node& target = *it->second;
@@ -630,7 +670,7 @@ void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
         }
     }
     for (auto& c : n.children) {
-        if (c) rewrite_sibling_alias_args(*c, aliases, false);
+        if (c) rewrite_sibling_alias_args(*c, aliases, false, shadowed);
     }
 }
 
@@ -643,7 +683,7 @@ void reduce_sibling_alias_template_args(Node& tree) {
         ClassScopeAliasMap aliases;
         collect_class_scope_alias_targets(*c, aliases);
         if (aliases.empty()) continue;
-        rewrite_sibling_alias_args(*c, aliases, /*is_class_body=*/true);
+        rewrite_sibling_alias_args(*c, aliases, /*is_class_body=*/true, {});
     }
 }
 

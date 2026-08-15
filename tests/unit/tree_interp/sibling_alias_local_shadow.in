@@ -1,0 +1,27 @@
+// #707 — the #517 sibling-alias rewrite matches template-arg NameRefs
+// by TEXT; a function-local `using it = int;` shadowing the class-scope
+// alias must NOT be respelled with the class target (it materialised
+// decoy registry instances — Wrap<Wrap<long int>> here — and only
+// earlier resolved_decl pins kept the behaviour right). Shadowing is
+// positional: a use BEFORE the local declaration still means the
+// class-scope alias.
+template<class T> struct Wrap { T x; };
+template<class T> struct C {
+    using it = Wrap<T>;
+    Wrap<it> outer;          // class alias: Wrap<Wrap<T>>
+    int f() {
+        Wrap<it> a;          // before the local using: class alias
+        a.x.x = 4;
+        using it = int;
+        Wrap<it> b;          // after: the local int alias
+        b.x = 2;
+        return a.x.x * 10 + b.x;
+    }
+};
+int main() {
+    C<long> c;
+    c.outer.x.x = 3;
+    if (c.f() != 42) return 1;
+    if (c.outer.x.x != 3) return 2;
+    return 0;
+}
