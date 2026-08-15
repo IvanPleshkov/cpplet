@@ -1,0 +1,56 @@
+// #706 companion — the shapes `validate_subscript_arity` must NOT touch.
+// The pass is one-sided: it fires only when the base is a bare identifier
+// that ordinary lookup pins to exactly one non-dependent object whose
+// WRITTEN type is an array. Everything below either has a real
+// multi-argument `operator[]` (legal since C++23 / P2128), or is a
+// single-index subscript, or is not pinned down at all.
+
+struct M {
+    int v[4];
+    int operator[](int r, int c) { return v[r * 2 + c]; }
+    int operator[](int i) { return v[i]; }
+};
+
+// 4 — a DEPENDENT base: `t` could be anything at this point, so the pass
+// must stay quiet and let instantiation decide.
+template <class T>
+int via_template(T& t, int i, int j) { return t[i, j]; }
+
+int main() {
+    M m;
+    m.v[0] = 10;
+    m.v[1] = 20;
+    m.v[2] = 30;
+    m.v[3] = 40;
+
+    // 1 — the real C++23 multi-index subscript on a class: v[1*2+1] = 40.
+    int a = m[1, 1];
+    if (a != 40) return 1;
+
+    // 2 — the single-index overload of the same class: v[2] = 30.
+    int b = m[2];
+    if (b != 30) return 2;
+
+    // 3 — see `via_template`: m[0, 1] = v[1] = 20.
+    int c = via_template(m, 0, 1);
+    if (c != 20) return 3;
+
+    int arr[3] = {1, 2, 3};
+
+    // 5 — an ordinary one-index array subscript.
+    int d = arr[1];
+    if (d != 2) return 4;
+
+    // 6 — a PARENTHESISED comma expression is still a single index, and
+    // still means "evaluate 1, then 2". This is the spelling C++23 leaves
+    // for anyone who wants the old behaviour.
+    int e = arr[(1, 2)];
+    if (e != 3) return 5;
+
+    // 7 — an array member reached through `.`: not a bare identifier, so
+    // outside the pinned-down shape (and a single index anyway).
+    int f = m.v[3];
+    if (f != 40) return 6;
+
+    return 0;
+}

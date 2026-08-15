@@ -1,0 +1,5 @@
+<unknown>:19:12: error: built-in array subscript takes exactly one index, but 2 were given (since C++23 the ',' inside '[]' separates arguments, it is not a comma expression)
+<unknown>:26:12: error: built-in array subscript takes exactly one index, but 2 were given (since C++23 the ',' inside '[]' separates arguments, it is not a comma expression)
+<unknown>:34:13: error: built-in array subscript takes exactly one index, but 2 were given (since C++23 the ',' inside '[]' separates arguments, it is not a comma expression)
+<unknown>:39:13: error: built-in array subscript takes exactly one index, but 3 were given (since C++23 the ',' inside '[]' separates arguments, it is not a comma expression)
+<unknown>:43:13: error: built-in array subscript takes exactly one index, but 2 were given (since C++23 the ',' inside '[]' separates arguments, it is not a comma expression)
