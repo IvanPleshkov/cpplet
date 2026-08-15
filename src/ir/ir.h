@@ -976,6 +976,30 @@ struct Module {
     TypeArena types;
 };
 
+// The class-scope allocation function named `want` ("operator new" /
+// "operator delete") that `cls` sees, or null when neither `cls` nor
+// any of its bases defines one. #689 / #709.
+//
+// `Class::methods` carries inherited methods too (flattened to the
+// FRONT of the vector), so a plain scan of it answers the wrong
+// question: a derived override HIDES the base's allocation function
+// ([class.free]/2, [expr.new]/9 both look the name up with ordinary
+// class-member lookup), and the base's copy comes first. Hence the
+// own-then-bases walk here — the same shape `run_complete_destruction`
+// uses to pick a destructor.
+inline Function* find_class_alloc_fn(const Class* cls,
+                                     std::string_view want) {
+    if (!cls) return nullptr;
+    for (Function* m : cls->methods) {
+        if (m && m->body && m->name == want && m->owning_class == cls)
+            return m;
+    }
+    for (Class* base : cls->bases) {
+        if (Function* f = find_class_alloc_fn(base, want)) return f;
+    }
+    return nullptr;
+}
+
 // =============================================================================
 // Backend interface
 // =============================================================================

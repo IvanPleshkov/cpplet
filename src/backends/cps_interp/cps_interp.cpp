@@ -2587,22 +2587,46 @@ private:
                         auto it = shared_->heap_array_count.find(base);
                         if (it != shared_->heap_array_count.end()) count = it->second;
                     }
+                    // #689 — a class-scope `operator delete` IS the
+                    // deallocation function for `delete p`. The lowerer
+                    // parks the one it can see on the node, but all it
+                    // knows is the pointer's STATIC type; [class.free]/4
+                    // selects the one found in the DYNAMIC type's scope
+                    // (the standard only lets control reach here through
+                    // a base pointer when the destructor is virtual, and
+                    // static and dynamic agree otherwise). Re-do the
+                    // lookup off the object's own class, before the
+                    // destructors run. #709.
+                    Function* dealloc = c.node ? c.node->callee : nullptr;
+                    if (!c.flag && base->type
+                        && base->type->kind == TypeKind::Struct) {
+                        if (Function* dyn = find_class_alloc_fn(
+                                base->type->class_def, "operator delete"))
+                            dealloc = dyn;
+                    }
                     for (std::size_t i = 0; i < count; ++i)
                         run_complete_destruction(base + i);
-                    // #689 — a class-scope `operator delete` (parked on
-                    // the node by the lowerer) IS the deallocation:
-                    // hand it the storage instead of reclaiming the
-                    // block ourselves. Whatever it does with the
-                    // pointer is the program's business; the block just
-                    // stops being recycled here.
-                    if (c.node && c.node->callee && c.node->callee->body) {
+                    // Hand the storage to it instead of reclaiming the
+                    // block ourselves — whatever it does with the
+                    // pointer is the program's business.
+                    if (dealloc && dealloc->body
+                        && c.node && !c.node->children.empty()) {
                         std::vector<Value> args;
                         args.push_back(ptr_val(c.node->children[0]->type,
                                                base));
-                        reg_ = voidv;
-                        enter_function(*c.node->callee, args);
-                        break;
+                        Machine sub(*this, Nested{});
+                        sub.run_entry(*dealloc, std::move(args));
                     }
+                    // #709 — the deallocation function has returned, so
+                    // the storage is dead on either route and the block
+                    // must come back. Skipping this for a class with its
+                    // own `operator delete` leaked every such block and,
+                    // worse, left it un-poisoned: CPPLET_HEAP_POISON
+                    // stopped catching use-after-free for exactly the
+                    // classes that manage their own storage. A `base`
+                    // that isn't a heap block base — what a class with
+                    // its own `operator new` (arena storage) hands us —
+                    // is ignored by `free_block`.
                     free_block(base);
                     reg_ = voidv;
                     break;

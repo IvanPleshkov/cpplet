@@ -74,15 +74,12 @@ IrNodePtr Lowerer::sequence_static_receiver(const Node& n, IrNodePtr call,
 // [expr.new]/9 and [expr.delete]/9 — lookup of the allocation /
 // deallocation function for `new T` / `delete p` starts in T's class
 // scope, and only reaches the global one when the class (and its
-// bases) declare none. `Class::methods` already carries the inherited
-// methods, so one scan covers the whole lookup. #689.
+// bases) declare none. The walk itself lives in `ir::find_class_alloc_fn`
+// because the interpreter needs the same lookup for the DYNAMIC type
+// ([class.free]/4, #709). #689.
 Function* Lowerer::find_class_alloc_fn(Class* cls,
                                         std::string_view want) const {
-    if (!cls) return nullptr;
-    for (Function* m : cls->methods) {
-        if (m && m->body && m->name == want) return m;
-    }
-    return nullptr;
+    return ir::find_class_alloc_fn(cls, want);
 }
 
 // Re-route a heap `New` node through the class's own `operator new`.

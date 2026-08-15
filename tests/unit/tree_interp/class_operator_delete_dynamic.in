@@ -1,0 +1,203 @@
+// #709 — which `operator delete` a `delete p` runs, and what happens to
+// the storage afterwards. Follow-up to #689, which introduced the
+// class-scope allocation functions but resolved them from one scan of
+// `Class::methods` on the pointer's STATIC type.
+//
+// Two selection bugs came out of that:
+//
+//  * [class.free]/4 — for a class with a virtual destructor the
+//    deallocation function is the one found in the DYNAMIC type's
+//    scope. `lower_delete_expr` only ever sees the static pointee, so
+//    `Base* p = new Derived; delete p;` ran `Base::operator delete`
+//    (or, when only Derived declared one, none at all). The lookup is
+//    now redone in the interpreter off the object's own class.
+//  * `Class::methods` carries inherited methods flattened to the FRONT
+//    of the vector, so the first match was the BASE's copy — a derived
+//    override of `operator new` / `operator delete` never ran, even for
+//    a plain `D* p = new D;`. Lookup is now own-then-bases.
+//
+// A third, not observable from inside the program: the interpreter used
+// to skip `free_block` entirely whenever a class `operator delete` ran,
+// so such a block was never recycled and — the reason it matters —
+// never poisoned, which silently disabled CPPLET_HEAP_POISON's
+// use-after-free trap for exactly the classes that manage their own
+// storage. The block is now reclaimed after the deallocation function
+// returns; a `base` that isn't a heap block (a class whose own
+// `operator new` handed out arena storage) is ignored, as before.
+//
+// Array forms (`operator new[]` / `operator delete[]`) still allocate
+// built-in — same disclosed gap as #689.
+//
+// Exit codes are the assert numbers below; g++ agrees on 0.
+
+char arena[1024];
+unsigned long arena_off = 0;
+int log_ = 0;
+
+void* arena_alloc(unsigned long sz) {
+    void* r = &arena[arena_off];
+    arena_off = arena_off + sz;
+    return r;
+}
+
+// --- [class.free]/4: both classes declare one, derived wins ---
+struct VB {
+    int a;
+    virtual ~VB() {}
+    static void operator delete(void* p) { log_ = log_ * 10 + 1; }
+};
+struct VD : VB {
+    int b;
+    ~VD() {}
+    static void operator delete(void* p) { log_ = log_ * 10 + 2; }
+};
+
+// --- only the DERIVED declares one: the static type finds nothing ---
+struct WB {
+    int a;
+    virtual ~WB() {}
+};
+struct WD : WB {
+    int b;
+    ~WD() {}
+    static void operator delete(void* p) { log_ = log_ * 10 + 3; }
+};
+
+// --- only the BASE declares one: the derived inherits it ---
+struct XB {
+    int a;
+    virtual ~XB() {}
+    static void operator delete(void* p) { log_ = log_ * 10 + 4; }
+};
+struct XD : XB {
+    int b;
+    ~XD() {}
+};
+
+// --- a derived override hides the base's allocator pair ---
+struct HB {
+    int a;
+    static void* operator new(unsigned long sz) {
+        log_ = log_ * 10 + 1;
+        return arena_alloc(sz);
+    }
+    static void operator delete(void* p) { log_ = log_ * 10 + 2; }
+};
+struct HD : HB {
+    int b;
+    static void* operator new(unsigned long sz) {
+        log_ = log_ * 10 + 3;
+        return arena_alloc(sz);
+    }
+    static void operator delete(void* p) { log_ = log_ * 10 + 4; }
+};
+
+// --- three levels: the MIDDLE one hides the base's, the leaf inherits ---
+struct MB {
+    int a;
+    static void operator delete(void* p) { log_ = log_ * 10 + 1; }
+};
+struct MM : MB {
+    int b;
+    static void operator delete(void* p) { log_ = log_ * 10 + 2; }
+};
+struct MD : MM {
+    int c;
+};
+
+// --- destructor first, deallocation function second ---
+struct OD {
+    int a;
+    ~OD() { log_ = log_ * 10 + 5; }
+    static void operator delete(void* p) { log_ = log_ * 10 + 6; }
+};
+
+// --- no class allocator anywhere: the built-in path is untouched ---
+struct Q {
+    int v;
+    Q() : v(3) {}
+};
+
+int dynamic_dealloc() {
+    log_ = 0;
+    VB* p = new VD();
+    p->a = 1;
+    delete p;
+    if (log_ != 2) return 1;
+
+    log_ = 0;
+    WB* q = new WD();
+    q->a = 2;
+    delete q;
+    if (log_ != 3) return 2;
+
+    log_ = 0;
+    XB* r = new XD();
+    r->a = 3;
+    delete r;
+    if (log_ != 4) return 3;
+    return 0;
+}
+
+int static_type_still_wins_without_virtual() {
+    // No virtual destructor and no base pointer in sight: static and
+    // dynamic type are the same class, so the derived one runs.
+    log_ = 0;
+    MD* p = new MD();
+    p->a = 1;
+    p->b = 2;
+    p->c = 3;
+    if (p->a != 1) return 10;
+    if (p->c != 3) return 11;
+    delete p;
+    if (log_ != 2) return 12;
+    return 0;
+}
+
+int derived_override_hides_base() {
+    log_ = 0;
+    HD* p = new HD();
+    p->a = 1;
+    p->b = 2;
+    if (p->a != 1) return 20;
+    if (p->b != 2) return 21;
+    delete p;
+    if (log_ != 34) return 22;
+
+    // The base still uses its own pair when allocated as itself.
+    log_ = 0;
+    HB* q = new HB();
+    q->a = 7;
+    if (q->a != 7) return 23;
+    delete q;
+    if (log_ != 12) return 24;
+    return 0;
+}
+
+int destruction_precedes_deallocation() {
+    log_ = 0;
+    OD* p = new OD();
+    p->a = 1;
+    delete p;
+    if (log_ != 56) return 30;
+    return 0;
+}
+
+int no_class_allocator() {
+    log_ = 0;
+    Q* q = new Q();
+    if (q->v != 3) return 40;
+    delete q;
+    if (log_ != 0) return 41;
+    return 0;
+}
+
+int main() {
+    int r;
+    r = dynamic_dealloc();                     if (r) return r;
+    r = static_type_still_wins_without_virtual(); if (r) return r;
+    r = derived_override_hides_base();         if (r) return r;
+    r = destruction_precedes_deallocation();   if (r) return r;
+    r = no_class_allocator();                  if (r) return r;
+    return 0;
+}
