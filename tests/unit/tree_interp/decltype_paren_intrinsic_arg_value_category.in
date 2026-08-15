@@ -1,0 +1,63 @@
+// #527 — `decltype((expr))` reaching a type-trait intrinsic must be
+// classified by the SHARED value-category classifier
+// (semantics/value_category.h), not by a private shape list.
+//
+// [dcl.type.decltype]/4: a PARENTHESISED lvalue operand yields `T&`,
+// an unparenthesised id-expression yields the declared type, and a
+// prvalue operand yields `T`. `intrinsics.cpp` normalises a decltype
+// argument to that type before the trait reads it, but it did so with
+// its own copy of the lvalue test, which knew only the named-source
+// shapes — so a qualified name, a `static_cast<T&>` and a doubly
+// parenthesised name all arrived as plain `int`.
+//
+// The alias spelling is deliberate: the normalisation is reached
+// through the `using X = decltype(...)` chain (`walk_aliases`), which
+// is how std/cstddef's `size_t` / `ptrdiff_t` reach the traits. An
+// inline `decltype(...)` argument is typed scope-lessly and stays
+// unfolded — a separate, pre-existing gap.
+//
+// Assert-chain: exit code N names the failing numbered case.
+
+int gx = 0;
+int& gr = gx;
+
+namespace N { int v = 2; }
+
+using A1  = decltype(gx);                        // declared type: int
+using A2  = decltype((gx));                      // int&
+using A7  = decltype((N::v));                    // int&   (#527)
+using A8  = decltype((static_cast<int&>(gx)));   // int&   (#527)
+using A9  = decltype(((gx)));                    // int&   (#527)
+using A10 = decltype((gx + 1));                  // int    (prvalue)
+using A11 = decltype((static_cast<int>(gx)));    // int    (prvalue)
+using A12 = decltype((gr));                      // int&, not `int& &`
+
+int main() {
+    // 1. Unparenthesised id-expression keeps the DECLARED type.
+    if (__is_lvalue_reference(A1))   return 1;
+
+    // 2. Parenthesised name — the one shape the private copy did
+    //    reach; kept as a control.
+    if (!__is_lvalue_reference(A2))  return 2;
+
+    // 3. Parenthesised QUALIFIED name.
+    if (!__is_lvalue_reference(A7))  return 3;
+
+    // 4. Parenthesised `static_cast` to an lvalue reference.
+    if (!__is_lvalue_reference(A8))  return 4;
+
+    // 5. Doubly parenthesised name is still a parenthesised lvalue.
+    if (!__is_lvalue_reference(A9))  return 5;
+
+    // 6. A parenthesised prvalue must NOT pick up a reference.
+    if (__is_lvalue_reference(A10))  return 6;
+
+    // 7. `static_cast` to a non-reference type is a prvalue too.
+    if (__is_lvalue_reference(A11))  return 7;
+
+    // 8. An operand whose declared type is ALREADY `int&` yields
+    //    `int&` — the wrap must not stack a second reference on it.
+    if (!__is_lvalue_reference(A12)) return 8;
+
+    return 0;
+}

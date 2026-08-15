@@ -168,15 +168,14 @@
 //          kind-mismatch penalties -20; strict-best else the call
 //          stays ambiguous.
 //
-// [P8] Two lvalue-argument classifiers that DIFFER: the ctor-arg
-//      one is now `value_category::is_lvalue_expr_shape`, shared
-//      with deduce.cpp / overload.cpp (#526), so it also answers
-//      lvalue for `get()` returning `T&` and for
-//      `static_cast<T&>(x)`; site 6's inline list is only
-//      {NameRef, MemberAccess, SubscriptExpr, ThisExpr}. (Plus
-//      resolve_auto.cpp's deliberately narrower copy — see
-//      value_category.h.) Kept separate; unifying site 6 too
-//      changes dispatch on `f((x))` / `f(*p)` shapes.
+// [P8] ONE lvalue-argument classifier now: both the ctor-arg site
+//      (#526) and site 6's method re-pick scorer call
+//      `value_category::is_lvalue_expr_shape`, shared with
+//      deduce.cpp / overload.cpp / intrinsics.cpp, so they answer
+//      lvalue alike for `get()` returning `T&`, for `f((x))` and for
+//      `static_cast<T&>(x)`. The one surviving private copy is
+//      resolve_auto.cpp's deliberately narrower `decltype(auto)` one
+//      — see value_category.h for why that boundary stands (#527).
 //
 // [P9] Two "required arity" derivations that DIFFER: sites 1/6/7
 //      count every non-defaulted ParamDecl (position-independent);

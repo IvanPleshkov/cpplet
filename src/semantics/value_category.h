@@ -13,14 +13,32 @@
 //                      choice; its private copy lacked the CallExpr and
 //                      cast cases, so `S a(get());` with `S& get()` ran
 //                      the move ctor (#526).
+//   * `callable_select.cpp` — feeds the IR method re-pick scorer's
+//                      value-category rank and its `T&&`-vs-lvalue
+//                      reject (#541 review).
+//   * `intrinsics.cpp` — feeds `decltype((expr))` argument
+//                      normalisation for the type-trait intrinsics:
+//                      [dcl.type.decltype]/4 wraps the inferred type
+//                      in `T&` exactly when the parenthesised operand
+//                      is an lvalue. Its private copy knew only the
+//                      named-source shapes, so `decltype((N::v))` and
+//                      `decltype((static_cast<int&>(x)))` answered
+//                      `int` (#527).
 // The copies disagreeing is a real bug source: overload.cpp had grown
 // the `CallExpr` (CB-72) and `NamedCast`/`CastExpr` (#404) cases while
 // deduce.cpp had not, so call-site ranking and deduction classified the
 // same argument differently (#347).
 //
-// Deliberately NOT merged in: `resolve_auto.cpp`'s narrower classifier.
-// It answers a different question (`decltype(auto)` category
-// preservation) and is intentionally conservative there.
+// Deliberately NOT merged in: `resolve_auto.cpp`'s narrower classifier
+// (`is_lvalue_expr`, resolve_auto.cpp:34). It answers a different
+// question — `decltype(auto)` category preservation — and stays
+// conservative on purpose: a committed resolved-ast golden pins the
+// var-decl leg's behaviour (see the comment above
+// `decltype_names_an_entity`), so widening it to the CallExpr / cast
+// shapes here would move that golden. The boundary is therefore
+// "deduction of a declared type" (resolve_auto, narrow) vs "the value
+// category of an argument or operand expression" (this header). #527
+// closed every OTHER copy; this one is the documented exception.
 //
 // This is a *syntactic* approximation, not a full [basic.lval]
 // implementation: it answers "lvalue" only for shapes it can pin, and
