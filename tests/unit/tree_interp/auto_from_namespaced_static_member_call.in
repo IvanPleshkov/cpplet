@@ -1,0 +1,52 @@
+// A class that declares ANY constructor makes ordinary lookup of its
+// own name tie: the ctor Function candidate and the injected-class-name
+// Type candidate. The resolver's type-position preference only ran for
+// WRAPPED type nodes (QualifiedType / PointerType / ...), so a BARE
+// type slot -- `S make()`, `S s;`, `void f(S s)` -- stayed unpinned.
+//
+// Deducing `auto` from a namespace-qualified static member call then
+// copied that unpinned `NameRef S` into the caller's scope, where
+// unqualified `S` is invisible: the local lowered to `?` and every use
+// became a Placeholder ("member-access on non-class type"). #457.
+
+namespace N {
+
+struct S {
+    static S make(int x) { S s; s.v = x; return s; }
+    S() = default;
+    int get() const { return v; }
+    int v = 0;
+};
+
+struct T {
+    T() {}
+    T(int x) : v(x) {}
+    static T make(int x) { return T(x); }
+    int v = 0;
+};
+
+// Bare type slot in a PARAMETER position, inside the namespace.
+int take(S s) { return s.v; }
+
+}  // namespace N
+
+int main() {
+    // 1: deduced through `auto`, field read.
+    auto a = N::S::make(7);
+    if (a.v != 7) return 1;
+    // 2: deduced through `auto`, member call.
+    if (a.get() != 7) return 2;
+
+    // 3: a user-written (non-defaulted) ctor behaves the same.
+    auto b = N::T::make(9);
+    if (b.v != 9) return 3;
+
+    // 4: the explicitly-spelled type still works (control).
+    N::S c = N::S::make(3);
+    if (c.get() != 3) return 4;
+
+    // 5: bare by-value parameter slot.
+    if (N::take(a) != 7) return 5;
+
+    return 0;
+}

@@ -287,6 +287,31 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 return false;
         }
     };
+    // The type slot of a declarator is frequently BARE — no
+    // QualifiedType / PointerType wrapper is synthesised for a plain
+    // `S s;` / `S make();` / `void f(S s)`, so the type NameRef's
+    // parent is the declaration node itself and `is_type_context`
+    // above never sees it. Slot 0 of these four is a type position
+    // by construction (slot 1 is the declared name, already handled
+    // by `is_defining_name_slot`). Without this, a class that
+    // declares ANY constructor leaves every bare `S` type slot in
+    // its own body unpinned — the ctor Function candidate and the
+    // injected-class-name Type candidate tie — and a namespaced
+    // `N::S::make()` deduced through `auto` then lowers to `?`
+    // because the copied return-type NameRef has to be re-looked-up
+    // unqualified at the use site, where `S` is not visible (#457).
+    auto is_bare_type_slot = [](NodeKind k, std::size_t idx) {
+        if (idx != 0) return false;
+        switch (k) {
+            case NodeKind::FuncDef:
+            case NodeKind::FuncDecl:
+            case NodeKind::VarDecl:
+            case NodeKind::ParamDecl:
+                return true;
+            default:
+                return false;
+        }
+    };
     if (node.kind == NodeKind::NameRef && !node.resolved_decl) {
         LookupRequest req;
         req.path = {node.text};
@@ -320,6 +345,8 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                 }
             } else if (!defining
                        && (is_type_context(parent_kind)
+                           || is_bare_type_slot(parent_kind,
+                                                index_in_parent)
                            // A QualifiedName's head component (the only
                            // one that reaches ordinary resolution — see
                            // is_defining_name_slot) is a nested-name-

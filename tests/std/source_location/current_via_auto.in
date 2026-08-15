@@ -1,0 +1,33 @@
+// `std::source_location::current()` deduced through `auto`. The class
+// declares a constructor, so its bare type slots (`static consteval
+// source_location current(...)`, the local `source_location loc;` in
+// its body) used to lose their phase-1 binding to the injected class
+// name; the `auto` deduction then copied an unqualified `NameRef
+// source_location` into the caller's scope, where the name is not
+// visible, and every use lowered to a Placeholder. #457.
+
+#include <source_location>
+
+int check_deduced() {
+    auto loc = std::source_location::current();   // line 12
+    if (loc.line() != 12) return 1;
+    return 0;
+}
+
+// A default argument in a header must still report the CALL SITE line,
+// not the header's.
+int reported(std::source_location loc = std::source_location::current()) {
+    return (int)loc.line();
+}
+
+int main() {
+    if (check_deduced() != 0) return 1;
+
+    // Explicitly-spelled type (control): same line, same answer.
+    std::source_location named = std::source_location::current();  // line 27
+    if (named.line() != 27) return 2;
+
+    if (reported() != 30) return 3;                                // line 30
+
+    return 0;
+}
