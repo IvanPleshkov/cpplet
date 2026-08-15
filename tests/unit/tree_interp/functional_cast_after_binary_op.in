@@ -1,0 +1,86 @@
+// #701 regression — `builtin-functional-cast` only accepted `=`, `(`,
+// `,`, `?`, `:`, `return` or a unary-prefix punct as the left context,
+// so a BINARY operator to its left left the cast unfolded: the whole
+// statement stayed as loose `BuiltinType` / `ParenExpr` siblings of the
+// Block and the backend hit "statement kind not yet supported:
+// Placeholder". The issue's own shape is `std::cout << int(d)`.
+//
+// No declaration can continue after an infix operator, so the
+// declarator-vs-cast ambiguity the gate exists for cannot arise —
+// except for `*` and `&` (which also spell a pointer/reference
+// declarator) and `<` / `>` (which would race `func-type-template-arg`
+// inside an unfolded template-arg list). Those four stay out of the
+// accepted set; cases 20..21 below are the declarator controls.
+
+struct Sink {
+    int v;
+};
+
+Sink& operator<<(Sink& s, int x) { s.v = s.v * 10 + x; return s; }
+
+int take(int x) { return x; }
+
+int main() {
+    double d = 3.75;
+    int n = 17;
+
+    // 1 — the issue's shape: a user-defined `<<` chain.
+    Sink s{0};
+    s << int(d) << int(d);
+    if (s.v != 33) return 1;
+
+    // 2..3 — shift operators as plain arithmetic.
+    if ((1 << int(d)) != 8) return 2;
+    if ((64 >> int(d)) != 8) return 3;
+
+    // 4..5 — the remaining multiplicative/additive spellings that are
+    // not declarator-ambiguous. (`*` is deliberately excluded.)
+    if (n / int(d) != 5) return 4;
+    if (n % int(d) != 2) return 5;
+
+    // 6..7 — bitwise, where the cast is the right operand.
+    if ((n | int(d)) != 19) return 6;
+    if ((n ^ int(d)) != 18) return 7;
+
+    // 8..11 — comparisons.
+    if (!(3 == int(d))) return 8;
+    if (!(4 != int(d))) return 9;
+    if (!(3 <= int(d))) return 10;
+    if (!(3 >= int(d))) return 11;
+
+    // 12..13 — the short-circuit operators. Both operands are
+    // evaluated here because the left one is true / false as needed.
+    if (!(n != 0 && int(d) == 3)) return 12;
+    if (!(n == 0 || int(d) == 3)) return 13;
+
+    // 14..17 — compound assignments, whose RHS is the same expression
+    // position as a plain `=`.
+    int r = 10;
+    r += int(d);
+    if (r != 13) return 14;
+    r -= int(d);
+    if (r != 10) return 15;
+    r *= int(d);
+    if (r != 30) return 16;
+    r /= int(d);
+    if (r != 10) return 17;
+
+    // 18 — inside an argument list, where the left context is an infix
+    // operator rather than the opening paren or a comma.
+    if (take(n - 4 - int(d)) != 10) return 18;
+
+    // 19 — value-init and a multi-word builtin destination reach the
+    // same widened gate.
+    if ((1 << unsigned(d)) != 8) return 19;
+
+    // 20..21 — controls: `*` and `&` still read as declarators when a
+    // declaration is what was written, which is why they are not in
+    // the accepted set.
+    int base = 7;
+    int * p(&base);
+    if (*p != 7) return 20;
+    int & q(base);
+    if (q != 7) return 21;
+
+    return 0;
+}

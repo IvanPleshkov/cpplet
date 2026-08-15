@@ -144,7 +144,50 @@ public:
                     return false;
             }
         };
-        if (i > 0 && is_unary_prefix_punct(peek(p, i, -1))) {
+        // #701 — a BINARY operator to our left is just as unambiguous
+        // an expression introducer: no declaration can continue after
+        // one, so `o << int(d)` / `n % unsigned(m)` must fold here too.
+        // Deliberately NOT in the set:
+        //   * `*` and `&`, the two that also spell a pointer/reference
+        //     declarator (`T * p(x);` is a real declaration shape);
+        //   * `<` and `>`, which would race `func-type-template-arg`
+        //     over the `T(name)` reading inside a template-arg list
+        //     that has not folded yet (the CB-154 note above).
+        auto is_binary_infix_punct = [](const Node* n) {
+            if (!n) return false;
+            if (n->kind != NodeKind::TokenPunct) return false;
+            switch (n->punct_id) {
+                case PunctuatorId::Slash:
+                case PunctuatorId::Percent:
+                case PunctuatorId::Pipe:
+                case PunctuatorId::Caret:
+                case PunctuatorId::LeftShift:
+                case PunctuatorId::RightShift:
+                case PunctuatorId::Equal:
+                case PunctuatorId::NotEqual:
+                case PunctuatorId::LessEqual:
+                case PunctuatorId::GreaterEqual:
+                case PunctuatorId::Spaceship:
+                case PunctuatorId::LogicalAnd:
+                case PunctuatorId::LogicalOr:
+                case PunctuatorId::PlusAssign:
+                case PunctuatorId::MinusAssign:
+                case PunctuatorId::StarAssign:
+                case PunctuatorId::SlashAssign:
+                case PunctuatorId::PercentAssign:
+                case PunctuatorId::AmpAssign:
+                case PunctuatorId::PipeAssign:
+                case PunctuatorId::CaretAssign:
+                case PunctuatorId::LeftShiftAssign:
+                case PunctuatorId::RightShiftAssign:
+                    return true;
+                default:
+                    return false;
+            }
+        };
+        if (i > 0
+            && (is_unary_prefix_punct(peek(p, i, -1))
+                || is_binary_infix_punct(peek(p, i, -1)))) {
             ok_context = true;
         } else if (pk == NodeKind::ParenGroup
             || pk == NodeKind::BracketGroup
