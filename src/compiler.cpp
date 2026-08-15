@@ -897,11 +897,18 @@ int Compiler::run_pipeline(Stage stop) {
             timed(("resolve_overloads#chain3" + suffix).c_str(), [&] {
                 ro_progress = resolve_overloads(st, registry, diagnostics_, *root);
             });
-            // #577 — an auto-deduction is progress too: it can be the
-            // ONLY signal of a round (unblocked by this round's fold /
-            // dependent-name marking) and the NEXT round's
-            // resolve_overloads is what turns it into pins. Same
-            // truncation class as #330.
+            // #577 — REVERTED (2026-08-15): counting auto-deductions
+            // into this break condition looked monotone but is not —
+            // registry instance trees can be re-created across rounds
+            // with fresh (un-deduced) auto nodes, so under libstdc++'s
+            // container ordering big std TUs kept reporting progress
+            // every round and slammed into --max-resolve-rounds as a
+            // hard error (325/832 std tests in the night-7 container;
+            // libc++ ordering happened to converge and masked it
+            // locally). The deduced-count plumbing on
+            // resolve_auto_types* stays (harmless, useful for a
+            // future stable-site dedupe); the loop is back to the
+            // instance-delta + resolve_overloads signal. See #577.
             int auto_progress = 0;
             timed(("resolve_auto_types#chain3" + suffix).c_str(), [&] {
                 auto_progress = resolve_auto_types_with_instances(st, *root, registry);
@@ -910,8 +917,7 @@ int Compiler::run_pipeline(Stage stop) {
                 std::fprintf(stderr, "[DBG-CHAIN] round=%d auto_deduced=%d\n",
                              chain_round + 1, auto_progress);
             const std::size_t entries_after = registry.entries().size();
-            if (entries_after == entries_before && !ro_progress
-                && auto_progress == 0) break;
+            if (entries_after == entries_before && !ro_progress) break;
         }
         if (chain_round == max_resolve_rounds_) {
             diagnostics_.error({},
