@@ -1,0 +1,45 @@
+// #705 (follow-up leg of #696) — explicit-element array brace-init
+// with a throwing element ctor destroys EXACTLY the completed
+// elements ([except.ctor]/2 + guaranteed elision [dcl.init]/17.6.1:
+// no temps exist, so no temp dtors either). Before the fix each
+// element went through a materialised temp + bitwise Assign, both
+// cleanup lists were unconditional, and `R arr[3] = {R(1),R(2),R(3)}`
+// with element 3 throwing logged SIX dtor runs instead of two.
+int log_ = 0;
+struct R {
+    int v;
+    R() : v(0) { log_ = log_ * 10 + 8; }
+    R(int x) : v(x) { if (x < 0) throw 7; log_ = log_ * 10 + x; }
+    ~R() { log_ = log_ * 10 + 9; }
+};
+int main() {
+    // throw at the last element: two constructed, two dtors
+    log_ = 0;
+    try { R a[3] = {R(1), R(2), R(-1)}; } catch (int) {}
+    if (log_ != 1299) return 1;
+
+    // no-throw path: values land, dtors once per element at scope exit
+    log_ = 0; { R a[2] = {R(1), R(2)}; if (a[1].v != 2) return 2; }
+    if (log_ != 1299) return 3;
+
+    // partial explicit list: default-ctor tail still runs and is
+    // destroyed ([dcl.init.aggr]/4)
+    log_ = 0; { R a[3] = {R(1)}; }
+    if (log_ != 188999) return 4;
+
+    // brace element spelling takes the same direct-construct route
+    log_ = 0; { R a[2] = {R{1}, R{2}}; }
+    if (log_ != 1299) return 5;
+
+    // nested array, throw at the last leaf: three constructed
+    log_ = 0;
+    try { R a[2][2] = {{R(1), R(2)}, {R(3), R(-1)}}; } catch (int) {}
+    if (log_ != 123999) return 6;
+
+    // throw at the FIRST element: nothing constructed, nothing destroyed
+    log_ = 0;
+    try { R a[2] = {R(-1), R(1)}; } catch (int) {}
+    if (log_ != 0) return 7;
+
+    return 0;
+}

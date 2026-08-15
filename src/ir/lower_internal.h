@@ -945,6 +945,7 @@ private:
     // Otherwise builds an `Assign(lhs_prefix, lower_expr(elem_ast))`
     // ExprStmt.
     void emit_array_assigns(IrNode& block, const Node& elem_ast, IrNodePtr lhs_prefix, TypePtr elem_type, const Node& src);
+    bool array_lvalue_flat_index(const IrNode& lvalue, std::size_t& out);  // #705
 
     // Per-element default/value-initialisation of an array-of-class
     // slot ([dcl.init]/general: every element is default- resp.

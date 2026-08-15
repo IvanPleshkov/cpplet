@@ -1768,6 +1768,32 @@ Variable* Lowerer::array_lvalue_owner(const IrNode& base_lvalue) {
     return cur->var_ref;
 }
 
+// #705 — recover the FLAT element index a constant `Subscript` chain
+// (`Subscript(Subscript(VarRef(arr), i), j)`) addresses, in the same
+// linear space `emit_array_default_ctors` / `emit_array_dtor_calls`
+// walk, so an explicit-element ctor statement can stamp its slot.
+// False when any index is non-constant or the chain does not bottom
+// out in a VarRef.
+bool Lowerer::array_lvalue_flat_index(const IrNode& lvalue,
+                                      std::size_t& out) {
+    std::size_t linear = 0;
+    const IrNode* cur = &lvalue;
+    while (cur && cur->kind == IrKind::Subscript) {
+        if (cur->children.size() < 2 || !cur->children[0]
+            || !cur->children[1]
+            || cur->children[1]->kind != IrKind::IntConst
+            || cur->children[1]->int_value < 0) {
+            return false;
+        }
+        linear += static_cast<std::size_t>(cur->children[1]->int_value)
+                  * array_flat_len(cur->type);
+        cur = cur->children[0].get();
+    }
+    if (!cur || cur->kind != IrKind::VarRef) return false;
+    out = linear;
+    return true;
+}
+
 void Lowerer::mark_ctor_progress(IrNode& stmt, Variable* owner,
                                  std::size_t index) {
     if (!owner) return;
@@ -2167,19 +2193,59 @@ void Lowerer::emit_array_assigns(IrNode& block,
     // (lower_class_init.cpp's `emit_class_aggregate_assigns`): a real
     // ctor call when the element class needs one, else per-field
     // Assigns via `emit_class_aggregate_assigns`.
+    // (#705) Stamp the just-emitted ctor statement with its element
+    // slot so the scope-exit dtor guard (#696) destroys exactly the
+    // completed elements when a later element's ctor throws.
+    auto stamp_slot_progress = [&](const IrNode& lvalue) {
+        Variable* owner = array_lvalue_owner(lvalue);
+        std::size_t flat = 0;
+        if (owner && array_lvalue_flat_index(lvalue, flat)
+            && !block.children.empty() && block.children.back()) {
+            mark_ctor_progress(*block.children.back(), owner, flat);
+        }
+    };
     if (elem_ast.kind == NodeKind::InitList
         && elem_type
         && elem_type->kind == TypeKind::Struct
         && elem_type->class_def) {
         if (class_needs_ctor_call(elem_type->class_def,
                                    elem_ast.children.size())) {
-            emit_member_ctor_call(block, elem_type->class_def,
-                                   *lhs_prefix, elem_ast);
+            if (emit_member_ctor_call(block, elem_type->class_def,
+                                       *lhs_prefix, elem_ast)) {
+                stamp_slot_progress(*lhs_prefix);
+            }
         } else {
             emit_class_aggregate_assigns(block, elem_type->class_def,
                                           *lhs_prefix, elem_ast);
         }
         return;
+    }
+    // #705 — an explicit element spelled as a construction of the
+    // element class (`R arr[3] = {R(1), R(2), R(3)};`) initialises
+    // its slot DIRECTLY ([dcl.init]/17.6.1 guaranteed elision).
+    // Routing it through a materialised temp + bitwise Assign both
+    // runs a temp dtor the elided form never has and leaves the
+    // slot's scope-exit dtor unguarded — a throwing later element
+    // then destroyed never-constructed slots AND temps. A failed
+    // ctor pick falls through to the generic temp route below.
+    if (elem_type
+        && elem_type->kind == TypeKind::Struct
+        && elem_type->class_def
+        && elem_ast.kind == NodeKind::CallExpr
+        && elem_ast.children.size() >= 2
+        && elem_ast.children[0]
+        && elem_ast.children[1]
+        && (elem_ast.children[1]->kind == NodeKind::ArgList
+            || elem_ast.children[1]->kind == NodeKind::InitList)) {
+        TypePtr ct = lower_type(*elem_ast.children[0]);
+        if (ct && ct->kind == TypeKind::Struct
+            && ct->class_def == elem_type->class_def
+            && emit_member_ctor_call(block, elem_type->class_def,
+                                     *lhs_prefix,
+                                     *elem_ast.children[1])) {
+            stamp_slot_progress(*lhs_prefix);
+            return;
+        }
     }
     auto rhs = to_rvalue(lower_expr(elem_ast));
     if (!rhs) return;
