@@ -1,0 +1,43 @@
+// #681 — expression SFINAE via a decltype-comma trailing return type.
+// `decltype(T().mem(), int())` is part of the signature, so a `T` with
+// no `mem` makes the first arm non-viable and the `(...)` fallback the
+// only candidate. Each failed assert returns its own exit code.
+
+struct NoMem {};
+struct HasMem { int mem() { return 7; } };
+
+template <class T> auto probe(int) -> decltype(T().mem(), int()) { return 1; }
+template <class T> int  probe(...) { return 2; }
+
+// Same idiom with a non-ellipsis fallback arm (int beats long).
+template <class T> auto probe2(int) -> decltype(T().mem(), int()) { return 1; }
+template <class T> int  probe2(long) { return 2; }
+
+// Member-existence failure through a named parameter rather than a
+// temporary — the other spelling of the same probe.
+template <class T> auto probe3(T t) -> decltype(t.mem(), int()) { return 1; }
+template <class T> int  probe3(...) { return 2; }
+
+// A trailing `...` on concrete (non-template) overloads: the ellipsis
+// conversion sequence is the worst one, so the exact match wins.
+int pick(int) { return 1; }
+int pick(...) { return 2; }
+
+int main() {
+    // 1: the disabled arm must not win.
+    if (probe<NoMem>(0) != 2) return 1;
+    // 2: the enabled arm still wins for a T that has the member.
+    if (probe<HasMem>(0) != 1) return 2;
+    // 3/4: same, with a plain overload as the fallback.
+    if (probe2<NoMem>(0) != 2) return 3;
+    if (probe2<HasMem>(0) != 1) return 4;
+    // 5/6: receiver spelled as a by-value parameter. `T` is given
+    // explicitly — the ellipsis arm can't deduce it from the call.
+    if (probe3<NoMem>(NoMem{}) != 2) return 5;
+    if (probe3<HasMem>(HasMem{}) != 1) return 6;
+    // 7: exact match outranks `...`.
+    if (pick(1) != 1) return 7;
+    // 8: only `...` accepts the extra argument.
+    if (pick(1, 2, 3) != 2) return 8;
+    return 0;
+}

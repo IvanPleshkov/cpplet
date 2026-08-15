@@ -3585,8 +3585,16 @@ bool deduce_template_args(const Node& template_decl,
     if (param_list.kind != NodeKind::ParamList) return false;
 
     std::vector<const Node*> param_decls;
+    // A trailing C-style `...` ([dcl.fct]) lifts the upper arity
+    // bound: the extra args are matched by the ellipsis and, per
+    // [temp.deduct.call]/1, take no part in deduction. Without this
+    // the `f(int)` / `f(...)` SFINAE-detection idiom left its
+    // fallback arm undeducible, so a call that legitimately fell
+    // through to it resolved to nothing at all. #681.
+    bool c_ellipsis = false;
     for (const auto& c : param_list.children) {
         if (c->kind == NodeKind::ParamDecl) param_decls.push_back(c.get());
+        else if (c->kind == NodeKind::VariadicEllipsis) c_ellipsis = true;
     }
     if (call_args.kind != NodeKind::ArgList) return false;
 
@@ -3620,7 +3628,8 @@ bool deduce_template_args(const Node& template_decl,
         }
         const std::size_t min_args = param_decls.size() - trailing_defaults;
         if (call_args.children.size() < min_args
-            || call_args.children.size() > param_decls.size()) {
+            || (!c_ellipsis
+                && call_args.children.size() > param_decls.size())) {
             return false;
         }
     } else {

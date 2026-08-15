@@ -5,6 +5,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "semantics/canonical_name.h"
+#include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/lookup.h"
@@ -3332,6 +3333,44 @@ Instance* materialize_one(const Node& template_decl,
         inst->pruned = true;
         (void)diagnostics;
         return inst;
+    }
+
+    // Expression SFINAE in a trailing return type, the same prune one
+    // level up: `-> decltype(T().mem(), int())` is part of the
+    // signature, so a `T` without `mem` makes this specialisation
+    // non-viable rather than ill-formed. `substitute` alone can't see
+    // it — the shape stays structurally well-formed, only the member
+    // lookup fails — so the instance was materialised, registered
+    // under the bare function name, and then WON overload resolution
+    // as a concrete (non-template) candidate against the `(...)`
+    // fallback. Pruning here is what removes it from the candidate
+    // set; `rank_template_candidate` performs the matching check for
+    // the primary so the arm can't come back on a later round. #681.
+    if (inst->tree
+        && (inst->tree->kind == NodeKind::FuncDef
+             || inst->tree->kind == NodeKind::FuncDecl)
+        && !inst->tree->children.empty()
+        && inst->tree->children[0]
+        && inst->tree->children[0]->kind == NodeKind::DecltypeExpr
+        && inst->tree->children[0]->children.size() == 1
+        && inst->tree->children[0]->children[0]) {
+        const Scope* probe_scope = &st.root();
+        if (Declaration* fd = st.primary_for_template_decl(&template_decl)) {
+            if (fd->owning_scope) probe_scope = fd->owning_scope;
+        }
+        // The instance's ParamList already carries substituted
+        // (concrete) types, so it can bind the decltype's references
+        // to the function's own parameters directly.
+        const Node* subbed_params = nullptr;
+        if (inst->tree->children.size() >= 3 && inst->tree->children[2]
+            && inst->tree->children[2]->kind == NodeKind::ParamList) {
+            subbed_params = inst->tree->children[2].get();
+        }
+        if (!expression_well_formed(*inst->tree->children[0]->children[0],
+                                     st, probe_scope, subbed_params)) {
+            inst->pruned = true;
+            return inst;
+        }
     }
 
     // The outer scope is the same scope the original TemplateDecl

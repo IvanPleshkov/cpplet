@@ -465,6 +465,31 @@ int param_count(const Declaration& decl) {
     return count;
 }
 
+// True when the candidate's parameter list ends in a C-style
+// `...` — `int f(int, ...)` / `int f(...)`. The parser files that
+// trailing token as a `VariadicEllipsis` sibling of the ParamDecls,
+// so `param_count` (which counts ParamDecls only) reports the number
+// of FIXED params and every arity check has to consult this to allow
+// the extra args. Distinct from a template parameter pack, which
+// rides `ParamDecl::is_pack`.
+bool decl_has_c_ellipsis(const Declaration& decl) {
+    if (!decl.ast_node) return false;
+    const Node& d = *decl.ast_node;
+    std::size_t pl_idx = SIZE_MAX;
+    if (d.kind == NodeKind::CtorDef || d.kind == NodeKind::CtorDecl) {
+        pl_idx = 1;
+    } else if (d.kind == NodeKind::FuncDef || d.kind == NodeKind::FuncDecl) {
+        pl_idx = 2;
+    }
+    if (pl_idx == SIZE_MAX || d.children.size() <= pl_idx) return false;
+    const Node& pl = *d.children[pl_idx];
+    if (pl.kind != NodeKind::ParamList) return false;
+    for (const auto& c : pl.children) {
+        if (c && c->kind == NodeKind::VariadicEllipsis) return true;
+    }
+    return false;
+}
+
 // Minimum number of arguments a caller must supply: total params minus
 // the count of trailing params that carry a default initializer
 // (`int x = 7` shape, parsed by `param-list` into a 3-child ParamDecl
@@ -560,6 +585,12 @@ constexpr int kRankCvAdjust       = 10;
 constexpr int kRankPromotion      = 20;
 constexpr int kRankConversion     = 30;
 constexpr int kRankUserConversion = 40;
+// [over.ics.ellipsis] — an argument matched by a C-style `...`
+// parameter forms the *worst* conversion sequence, below every
+// user-defined conversion. That ordering is the whole point of the
+// `f(int)` / `f(...)` detection idiom: the ellipsis arm only wins
+// when every other arm is non-viable.
+constexpr int kRankEllipsis       = 50;
 constexpr int kRankIncompat       = -1;
 
 // Sub-rank offsets within `kRankConversion`. Per [conv.rank] and
@@ -2363,7 +2394,19 @@ int rank_args_vec(const Declaration& cand,
     // the right scope to resolve them through for the cross-scope
     // name-equivalence check inside conversion_rank.
     const Scope* param_scope = cand.owning_scope;
+    // Positions at or past the last declared param are matched by a
+    // trailing `...`, if the candidate has one. They convert at
+    // `kRankEllipsis` and are never type-checked ([expr.call]/12 only
+    // applies default argument promotions).
+    const bool c_ellipsis = decl_has_c_ellipsis(cand);
+    const int fixed_params = param_count(cand);
     for (std::size_t i = 0; i < args.size(); ++i) {
+        if (c_ellipsis && fixed_params >= 0
+            && i >= static_cast<std::size_t>(fixed_params)) {
+            if (out_ranks) out_ranks->push_back(kRankEllipsis);
+            total += kRankEllipsis;
+            continue;
+        }
         NodePtr inferred_local;
         const Node* inferred_view = nullptr;
         if (pre_arg_types && i < pre_arg_types->size()) {
@@ -2740,9 +2783,47 @@ int rank_template_candidate(const Declaration& cand,
         }
     }
 
+    // Expression SFINAE in the RETURN TYPE. A trailing
+    // `-> decltype(expr)` is part of the signature, so [temp.deduct]/8
+    // makes a substitution failure inside it REMOVE the candidate from
+    // the overload set — silently, not as a hard error. The classic
+    // detection idiom `-> decltype(T().mem(), int())` relies on
+    // exactly this: for a `T` with no `mem`, the substituted
+    // expression is ill-formed and only the `(...)` fallback stays
+    // viable. Nothing downstream noticed before — the decltype is
+    // never evaluated for a call that already picked its callee — so
+    // the disabled arm won on declaration order. #681.
+    //
+    // The oracle is `expression_well_formed`, the same one-sided
+    // member-existence walker that decides a requires-expression's
+    // simple requirements: it rejects only provably-ill-formed member
+    // access and passes every shape it can't introspect, so an
+    // unrecognised decltype never drops a viable candidate.
+    if (wrapped.children[0]
+        && wrapped.children[0]->kind == NodeKind::DecltypeExpr
+        && wrapped.children[0]->children.size() == 1
+        && wrapped.children[0]->children[0]) {
+        SubstitutionResult sub = substitute(*wrapped.children[0]->children[0],
+                                             out_mapping, out_pack_mapping);
+        if (!sub.ok || !sub.tree) return kRankIncompat;
+        // The decltype may name the function's own parameters
+        // (`-> decltype(t.mem(), int())`); substitute the parameter
+        // list too so the oracle can type them.
+        SubstitutionResult subbed_params =
+            substitute(param_list, out_mapping, out_pack_mapping);
+        if (!expression_well_formed(*sub.tree, st, scope,
+                                     subbed_params.ok
+                                         ? subbed_params.tree.get()
+                                         : nullptr)) {
+            return kRankIncompat;
+        }
+    }
+
     std::vector<const Node*> param_decls;
+    bool c_ellipsis = false;
     for (const auto& c : param_list.children) {
         if (c->kind == NodeKind::ParamDecl) param_decls.push_back(c.get());
+        else if (c->kind == NodeKind::VariadicEllipsis) c_ellipsis = true;
     }
     // Find pack position (if any) — supports mid-list.
     std::size_t pack_idx = SIZE_MAX;
@@ -2765,7 +2846,10 @@ int rank_template_candidate(const Declaration& cand,
             else break;
         }
         const std::size_t min_args = param_decls.size() - trailing_defaults;
-        if (args.size() < min_args || args.size() > param_decls.size()) {
+        // A trailing `...` lifts the upper bound: every arg past the
+        // fixed params is matched by the ellipsis.
+        if (args.size() < min_args
+            || (!c_ellipsis && args.size() > param_decls.size())) {
             return kRankIncompat;
         }
     } else {
@@ -2912,6 +2996,15 @@ int rank_template_candidate(const Declaration& cand,
             if (r == kRankIncompat) return kRankIncompat;
             if (out_ranks) out_ranks->push_back(r);
             total += r;
+        }
+    }
+    // Args past the fixed params of a `...` candidate cost
+    // `kRankEllipsis` each — the worst conversion sequence, so any
+    // other viable overload outranks this one.
+    if (c_ellipsis && pack_idx == SIZE_MAX && args.size() > head_count) {
+        for (std::size_t i = head_count; i < args.size(); ++i) {
+            if (out_ranks) out_ranks->push_back(kRankEllipsis);
+            total += kRankEllipsis;
         }
     }
     // Pack-position args contribute zero cost (any types accepted
@@ -3091,8 +3184,10 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
             // must be provided; the rest fill in from their default
             // initializers at the call site. `lower_call_args` re-
             // attaches the defaulted init exprs in declaration order
-            // for any trailing positions the caller omitted.
-            if (n_args < pc_min || n_args > pc) continue;
+            // for any trailing positions the caller omitted. A
+            // trailing C-style `...` removes the upper bound.
+            if (n_args < pc_min) continue;
+            if (n_args > pc && !decl_has_c_ellipsis(*d)) continue;
         }
         if (d->is_template) {
             SubstitutionMap mapping;

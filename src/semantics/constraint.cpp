@@ -1228,6 +1228,38 @@ void fold_sizeof_in_place(Node& n) {
 
 }  // namespace
 
+bool expression_well_formed(const Node& expr, SymbolTable& st,
+                             const Scope* scope, const Node* param_list) {
+    // Reuse the requires-expression walker instead of growing a second
+    // copy of the member-existence rules: wrap `expr` in a synthetic
+    // `RequiresExpr([ParenGroup(ParamList)], Block(ExprStmt(expr)))` —
+    // the simple-requirement shape — and evaluate it with EMPTY maps.
+    // The caller has already substituted, so the walker's own
+    // `substitute` pass is an identity deep-copy and only its
+    // well-formedness verdict carries; the optional ParenGroup head
+    // is the shape `synthesise_req_param_scope` reads to bind the
+    // named parameters for `infer_type`.
+    Node re;
+    re.kind = NodeKind::RequiresExpr;
+    if (param_list && param_list->kind == NodeKind::ParamList) {
+        NodePtr head = std::make_unique<Node>();
+        head->kind = NodeKind::ParenGroup;
+        head->children.push_back(deep_copy(*param_list));
+        re.children.push_back(std::move(head));
+    }
+    NodePtr block = std::make_unique<Node>();
+    block->kind = NodeKind::Block;
+    NodePtr stmt = std::make_unique<Node>();
+    stmt->kind = NodeKind::ExprStmt;
+    stmt->children.push_back(deep_copy(expr));
+    block->children.push_back(std::move(stmt));
+    re.children.push_back(std::move(block));
+
+    const SubstitutionMap empty_m;
+    const SubstitutionPackMap empty_p;
+    return eval_requires_expr(re, empty_m, empty_p, st, scope).satisfied;
+}
+
 bool is_concept_id_node(const Node& tid, const Scope* scope) {
     if (tid.kind != NodeKind::TemplateId) return false;
     if (tid.children.empty()) return false;

@@ -41,6 +41,26 @@ ConstraintResult evaluate_constraint(const Node& expr,
                                       SymbolTable& st,
                                       const Scope* scope);
 
+// Expression-SFINAE oracle for an ALREADY-SUBSTITUTED expression.
+// Answers "could this expression appear in valid C++ at this point?"
+// using the same one-sided walker that decides a requires-expression's
+// simple requirements: a member access / member call whose receiver
+// resolves to a concrete class that provably has no such member is
+// ill-formed; every shape the walker can't introspect passes.
+//
+// Used by `rank_template_candidate` for a `-> decltype(expr)` trailing
+// return type, where [temp.deduct]/8 makes such a failure remove the
+// candidate from the overload set rather than raise a hard error
+// (#681). SILENCE IS NOT VALIDITY here either — a `true` answer only
+// means no provable failure was found.
+// `param_list`, when non-null, is a ParamList whose types are already
+// concrete; its named parameters are exposed to the walker as ordinary
+// variables so the `-> decltype(t.mem(), int())` spelling (receiver =
+// a function parameter) resolves the same as the `T().mem()` one.
+bool expression_well_formed(const Node& expr, SymbolTable& st,
+                             const Scope* scope,
+                             const Node* param_list = nullptr);
+
 // True when `tid` is a TemplateId whose head names a concept
 // reachable from `scope`. Used by the IR lowerer to spot
 // `std::integral<T>` style expressions and fold them to a
