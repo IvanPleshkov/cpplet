@@ -1198,6 +1198,36 @@ private:
 
     IrNodePtr lower_name_ref(const Node& n);
 
+    // [over.over] — pick ONE function out of an overload set using the
+    // type the expression is being converted to. `mark_dependent_names`
+    // deliberately leaves an overloaded name unpinned (resolver.cpp:309)
+    // so the call-site picker can narrow it; when the name appears in a
+    // NON-call position (`int (*p)(double) = f;`, `g(f)`, `return f;`)
+    // there is no picker, and lowering used to fall through to the
+    // "ambiguous or unresolved name" Placeholder. The destination type
+    // travels down through `overload_target_` (set by the initializer /
+    // argument / return sites via `TargetTypeScope`); a candidate wins
+    // only when its signature matches the target function type EXACTLY,
+    // and a tie yields null so the Placeholder stays. Returns the
+    // `FuncAddr`, or null when the target can't disambiguate.
+    IrNodePtr select_overload_by_target(
+        const Node& n, const std::vector<const Declaration*>& cands);
+
+    // RAII setter for `overload_target_`. Nesting is fine: the previous
+    // target is restored on scope exit, so `g(f)` inside an initializer
+    // narrows its argument against `g`'s parameter, not the variable.
+    struct TargetTypeScope {
+        Lowerer& lo;
+        TypePtr saved;
+        TargetTypeScope(Lowerer& l, TypePtr t)
+            : lo(l), saved(l.overload_target_) {
+            lo.overload_target_ = t;
+        }
+        ~TargetTypeScope() { lo.overload_target_ = saved; }
+        TargetTypeScope(const TargetTypeScope&) = delete;
+        TargetTypeScope& operator=(const TargetTypeScope&) = delete;
+    };
+
     // QualifiedName in expression position (`ns::value`, `Cls::s_count`,
     // `E::Red`, `[: ^^ns :]::value` post-splicer-fold). cpplet relies on
     // `mark_dependent_names` to have pinned `resolved_decl` on the
@@ -2188,6 +2218,13 @@ private:
     Class*    current_class_ = nullptr;
     Variable* this_var_ = nullptr;
     Scope*    current_scope_ = nullptr;
+
+    // [over.over] destination type for the operand currently being
+    // lowered — see `select_overload_by_target` / `TargetTypeScope`.
+    // Null everywhere except inside an initializer / argument /
+    // return operand, and consulted ONLY on the path that would
+    // otherwise emit the unresolved-name Placeholder.
+    TypePtr   overload_target_ = nullptr;
 
     // CB-215: composite NodeKey (ptr + serial) — defense against
     // Apple's libmalloc address reuse causing stale lookups across

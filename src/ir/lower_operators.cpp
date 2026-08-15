@@ -569,7 +569,16 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
         // assignment: construct the temporary, assign it, destroy it.
         auto out = make_node(IrKind::Assign, n);
         out->children.push_back(lower_expr(*n.children[0]));
-        IrNodePtr rhs_rv = to_rvalue(lower_expr(*n.children[1]));
+        // #690 — the LHS type is the [over.over] target for the RHS,
+        // so `p = f;` on a fn-pointer lvalue selects one overload.
+        IrNodePtr rhs;
+        {
+            TargetTypeScope tts(*this, out->children[0]
+                                           ? out->children[0]->type
+                                           : nullptr);
+            rhs = lower_expr(*n.children[1]);
+        }
+        IrNodePtr rhs_rv = to_rvalue(std::move(rhs));
         // Empty brace-init RHS (`n = {};`) lowered to nullptr by the
         // InitList handler. Replace with a value-init equivalent of
         // the LHS type so the Assign carries a real operand —

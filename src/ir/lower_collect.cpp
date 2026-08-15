@@ -2304,7 +2304,15 @@ void Lowerer::lower_global_initializers() {
         // for cases like `int _t = (compile_time_metafunction(), 0);`
         // where the comma-expr has a side effect at compile time
         // and the runtime value doesn't matter.
-        auto ir = to_rvalue(lower_expr(init_ast));
+        // #690 — the global's declared type is the [over.over]
+        // target, same as at the local-var site in `lower_var_decl`:
+        // `int (*gp)(double) = f;` picks the matching overload.
+        IrNodePtr init_ir;
+        {
+            TargetTypeScope tts(*this, gv->type);
+            init_ir = lower_expr(init_ast);
+        }
+        auto ir = to_rvalue(std::move(init_ir));
         if (ir && ir->kind != IrKind::Placeholder) {
             gv->init = std::move(ir);
         }

@@ -1153,6 +1153,10 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             && ret_t->class_def) {
             expr = lower_class_construct(operand, ret_t->class_def, ret_t);
         } else {
+            // #690 — the return type is the [over.over] target, so
+            // `return f;` from a fn-pointer-returning function picks
+            // the matching overload instead of a Placeholder.
+            TargetTypeScope tts(*this, ret_t);
             expr = lower_expr(operand);
         }
         // `a <=> b` on arithmetic operands lowers to a plain int
@@ -3015,7 +3019,14 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             }
         }
         if (!il_var) {
-            auto init = lower_expr(*n.children[2]);
+            // #690 — the declared type is the [over.over] target, so
+            // an overloaded function name used as the initializer
+            // (`int (*p)(double) = f;`) narrows to one candidate.
+            IrNodePtr init;
+            {
+                TargetTypeScope tts(*this, v_ptr->type);
+                init = lower_expr(*n.children[2]);
+            }
             // Captureless lambda → function pointer conversion
             // (C++11). When the destination is a `Pointer(Function)`
             // and the source is a closure-class lvalue whose

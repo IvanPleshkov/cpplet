@@ -3495,7 +3495,16 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                 }
             }
         }
-        auto lowered = lower_expr(*a);
+        // #690 — the parameter type is the [over.over] target, so an
+        // overloaded function name passed by name (`g(f)` where `g`
+        // takes `int (*)(double)`) narrows to one candidate. `pt` is
+        // null for a variadic / unknown slot, which just leaves the
+        // target unset.
+        IrNodePtr lowered;
+        {
+            TargetTypeScope tts(*this, pt);
+            lowered = lower_expr(*a);
+        }
         // Captureless lambda → function-pointer conversion at
         // the argument site. Mirrors the same conversion in
         // `lower_var_decl`: when the param wants a

@@ -2011,7 +2011,59 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
             "placeholder declarations are in scope ([basic.scope."
             "declarative]/4)");
     }
+    // #690 — [over.over]: the name is an overload set, but the context
+    // supplies a function-pointer target type that selects exactly one
+    // of them (`int (*p)(double) = f;`). Last resort, right before the
+    // Placeholder, so nothing that already resolves changes shape.
+    if (auto picked = select_overload_by_target(n, res.candidates)) {
+        return picked;
+    }
     return placeholder(n, "ambiguous or unresolved name");
+}
+
+// [over.over] — narrow an overload set with the destination type.
+// See the declaration in lower_internal.h for the contract.
+IrNodePtr Lowerer::select_overload_by_target(
+        const Node& n, const std::vector<const Declaration*>& cands) {
+    TypePtr want = overload_target_;
+    // `int (&r)(double) = f;` binds a reference to the function
+    // itself; `int (*p)(double) = f;` decays. Peel both spellings
+    // down to the bare `Function` type we compare against.
+    if (want && want->kind == TypeKind::Reference) want = want->pointee;
+    if (want && want->kind == TypeKind::Pointer) want = want->pointee;
+    if (!want || want->kind != TypeKind::Function) return nullptr;
+
+    Function* pick = nullptr;
+    for (const Declaration* d : cands) {
+        if (!d || d->kind != DeclKind::Function || !d->ast_node) continue;
+        auto it = fn_ast_to_ir_.find(NodeKey{d->ast_node});
+        if (it == fn_ast_to_ir_.end()) continue;
+        Function* cand = it->second;
+        if (!cand) continue;
+        std::vector<TypePtr> param_types;
+        param_types.reserve(cand->params.size());
+        for (const auto& pv : cand->params) {
+            if (pv) param_types.push_back(pv->type);
+        }
+        // TypeArena is a canonical pool, so an exact signature match
+        // is pointer equality on the interned `Function` type. Only
+        // an exact match counts — [over.over] does no conversions.
+        TypePtr cand_t = module_->types.function_of(
+            cand->return_type, std::move(param_types));
+        if (cand_t != want) continue;
+        // Two DIFFERENT functions with the same signature means the
+        // target doesn't disambiguate; leave the Placeholder in place
+        // rather than picking arbitrarily. (A redeclaration of the
+        // same function maps to the same `Function*` and is fine.)
+        if (pick && pick != cand) return nullptr;
+        pick = cand;
+    }
+    if (!pick) return nullptr;
+
+    auto out = make_node(IrKind::FuncAddr, n);
+    out->callee = pick;
+    out->type = module_->types.pointer_to(want);
+    return out;
 }
 
 // QualifiedName in expression position (`ns::value`, `Cls::s_count`,
