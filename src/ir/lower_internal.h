@@ -1396,6 +1396,16 @@ private:
 
     IrNodePtr lower_new_expr(const Node& n);
 
+    // The class-scope allocation function named `want` ("operator new"
+    // / "operator delete"), or null when neither the class nor any of
+    // its bases defines one. #689.
+    Function* find_class_alloc_fn(Class* cls, std::string_view want) const;
+
+    // Re-route a heap-allocating `New` node through the pointee class's
+    // own `operator new` ([expr.new]/9), leaving `out` untouched when
+    // the class declares none. #689.
+    IrNodePtr apply_class_operator_new(IrNodePtr out, const Node& n);
+
     // `typeid(Type-or-Expr)` → IrKind::TypeId (#626). Static types
     // spell their identity at lowering; a polymorphic-class glvalue
     // operand becomes the runtime form reading the pointee's dynamic

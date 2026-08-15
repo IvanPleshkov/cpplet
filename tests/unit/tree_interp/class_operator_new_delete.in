@@ -1,0 +1,169 @@
+// #689 — a class-scope `operator new` / `operator delete`.
+//
+// [expr.new]/9 and [expr.delete]/9: lookup of the allocation and the
+// deallocation function for `new T` / `delete p` starts in T's class
+// scope and only reaches the global one when neither the class nor a
+// base declares one. cpplet routed straight to the built-in allocator,
+// so a class allocator never ran — silently, with no diagnostic.
+//
+// Two independent breakages:
+//
+//  * `lower_collect` spelled the IR name of an operator-named member
+//    from `punct_id`, and `operator new` / `operator delete` set only
+//    `keyword_id`. Both fell through to the CONVERSION-operator
+//    default and were named after their return type, so the class
+//    ended up with a method called `operator void` and no allocator
+//    at all. (The array forms, marked by a `punct_id` of `[`, were
+//    spelled `operator[]` — colliding with a real subscript operator.)
+//  * `lower_new_expr` / `lower_delete_expr` never consulted the class
+//    for one. The heap `New` now collapses to the placement form over
+//    `(T*)T::operator new(sizeof(T))`, and `Delete` parks the class's
+//    `operator delete` as its callee so the interpreter hands it the
+//    storage after the destructors instead of reclaiming the block.
+//
+// Storage here comes from a static arena — `::operator new` is not
+// callable as an expression yet (a separate parser gap), so a class
+// allocator cannot delegate to the global one.
+//
+// Exit codes are the assert numbers below; g++ agrees on 0.
+
+char arena[512];
+unsigned long arena_off = 0;
+int log_ = 0;
+
+void* arena_alloc(unsigned long sz) {
+    void* r = &arena[arena_off];
+    arena_off = arena_off + sz;
+    return r;
+}
+
+// A class with a user-declared ctor — the `New(mode 3)` route.
+struct S {
+    int a;
+    int b;
+    S(int x, int y) : a(x), b(y) {}
+    static void* operator new(unsigned long sz) {
+        log_ = log_ * 10 + 1;
+        return arena_alloc(sz);
+    }
+    static void operator delete(void* p) { log_ = log_ * 10 + 2; }
+};
+
+// An aggregate — the `new P()` / copy / brace-init routes.
+struct P {
+    int a;
+    int b;
+    static void* operator new(unsigned long sz) {
+        log_ = log_ * 10 + 3;
+        return arena_alloc(sz);
+    }
+    static void operator delete(void* p) { log_ = log_ * 10 + 6; }
+};
+
+// Inherits both allocators from S.
+struct D : S {
+    int c;
+    D() : S(7, 8) { c = 9; }
+};
+
+// Declared in class, defined out of line.
+struct L {
+    int v;
+    static void* operator new(unsigned long sz);
+    static void operator delete(void* p);
+};
+void* L::operator new(unsigned long sz) {
+    log_ = log_ * 10 + 4;
+    return arena_alloc(sz);
+}
+void L::operator delete(void* p) { log_ = log_ * 10 + 5; }
+
+// No class allocator anywhere — must keep using the built-in one.
+struct Q {
+    int v;
+    Q() : v(3) {}
+};
+
+int with_ctor() {
+    log_ = 0;
+    S* p = new S(3, 4);
+    if (p->a != 3) return 1;
+    if (p->b != 4) return 2;
+    delete p;
+    if (log_ != 12) return 3;
+    return 0;
+}
+
+int aggregate_routes() {
+    log_ = 0;
+    P* z = new P();
+    if (z->a != 0) return 10;
+    if (z->b != 0) return 11;
+    if (log_ != 3) return 12;
+
+    P src{1, 2};
+    P* c = new P(src);
+    if (c->a != 1) return 13;
+    if (c->b != 2) return 14;
+
+    P* d = new P{5, 6};
+    if (d->a != 5) return 15;
+    if (d->b != 6) return 16;
+    if (log_ != 333) return 17;
+
+    delete z;
+    delete c;
+    delete d;
+    if (log_ != 333666) return 18;
+    return 0;
+}
+
+int inherited() {
+    log_ = 0;
+    D* q = new D();
+    if (q->a != 7) return 20;
+    if (q->b != 8) return 21;
+    if (q->c != 9) return 22;
+    delete q;
+    if (log_ != 12) return 23;
+    return 0;
+}
+
+int out_of_line() {
+    log_ = 0;
+    L* l = new L();
+    l->v = 6;
+    if (l->v != 6) return 30;
+    delete l;
+    if (log_ != 45) return 31;
+    return 0;
+}
+
+int no_class_allocator() {
+    log_ = 0;
+    Q* q = new Q();
+    if (q->v != 3) return 40;
+    q->v = 11;
+    if (q->v != 11) return 41;
+    delete q;
+    if (log_ != 0) return 42;
+    return 0;
+}
+
+int storage_is_the_arena() {
+    // Every allocation above came out of `arena`, so the offset must
+    // have moved — the built-in allocator would have left it at 0.
+    if (arena_off == 0) return 50;
+    return 0;
+}
+
+int main() {
+    int r;
+    r = with_ctor();            if (r) return r;
+    r = aggregate_routes();     if (r) return r;
+    r = inherited();            if (r) return r;
+    r = out_of_line();          if (r) return r;
+    r = no_class_allocator();   if (r) return r;
+    r = storage_is_the_arena(); if (r) return r;
+    return 0;
+}

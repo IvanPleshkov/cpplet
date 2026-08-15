@@ -52,6 +52,115 @@ bool is_pure_lvalue_ref(const IrNode& n) {
 
 }  // namespace
 
+// [expr.new]/9 and [expr.delete]/9 — lookup of the allocation /
+// deallocation function for `new T` / `delete p` starts in T's class
+// scope, and only reaches the global one when the class (and its
+// bases) declare none. `Class::methods` already carries the inherited
+// methods, so one scan covers the whole lookup. #689.
+Function* Lowerer::find_class_alloc_fn(Class* cls,
+                                        std::string_view want) const {
+    if (!cls) return nullptr;
+    for (Function* m : cls->methods) {
+        if (m && m->body && m->name == want) return m;
+    }
+    return nullptr;
+}
+
+// Re-route a heap `New` node through the class's own `operator new`.
+// The built-in allocator stays in place for every class that declares
+// none (`find_class_alloc_fn` returns null and `out` comes back
+// untouched); when one IS declared, the storage must come from it,
+// so the allocation collapses to the placement form:
+//
+//    New(mode 0/3)  ->  New(mode 4, place = (T*)S::operator new(sizeof(T)))
+//    New(mode 5)    ->  ExprBlock(tmp = New(mode 4, place, no ctor),
+//                                 *tmp = <copied value>, tmp)
+//
+// The array form (`new T[n]`, which needs `operator new[]`) and the
+// placement form itself (`::new (p) T`, which allocates nothing) never
+// reach here. #689.
+IrNodePtr Lowerer::apply_class_operator_new(IrNodePtr out, const Node& n) {
+    if (!out || out->kind != IrKind::New) return out;
+    const std::int64_t mode = out->int_value;
+    if (mode != 0 && mode != 3 && mode != 5) return out;
+    TypePtr ptr_t = out->type;
+    if (!ptr_t || ptr_t->kind != TypeKind::Pointer) return out;
+    TypePtr pointee = ptr_t->pointee;
+    if (!pointee || pointee->kind != TypeKind::Struct) return out;
+    Function* opnew = find_class_alloc_fn(pointee->class_def, "operator new");
+    if (!opnew) return out;
+
+    // `S::operator new(sizeof(S))`, then reinterpret the returned
+    // `void*` as `S*` so the placement path can construct through it.
+    auto call = make_node(IrKind::Call, n);
+    call->callee = opnew;
+    call->type = opnew->return_type;
+    auto sz = make_node(IrKind::IntConst, n);
+    sz->int_value = sizeof_of_type(pointee);
+    sz->type = (!opnew->params.empty() && opnew->params[0]
+                 && opnew->params[0]->type)
+                   ? opnew->params[0]->type
+                   : module_->types.int_t(64, false);
+    call->children.push_back(std::move(sz));
+    auto place = make_node(IrKind::Convert, n);
+    place->type = ptr_t;
+    place->children.push_back(std::move(call));
+
+    if (mode != 5) {
+        // Modes 0 and 3 already carry exactly the ctor args (none for
+        // 0) as their children, which is what mode 4 expects after the
+        // placement pointer — so prepending it is the whole rewrite.
+        out->int_value = 4;
+        out->class_ref = pointee->class_def;
+        out->children.insert(out->children.begin(), std::move(place));
+        return out;
+    }
+    // Mode 5 is "allocate a slot and copy this value into it". Split
+    // it: a childless mode-4 New morphs the raw storage into a default
+    // object of the class and yields the pointer, then the copy is a
+    // plain assign through it.
+    IrNodePtr value = std::move(out->children[0]);
+    auto morph = make_node(IrKind::New, n);
+    morph->type = ptr_t;
+    morph->class_ref = pointee->class_def;
+    morph->callee = nullptr;
+    morph->int_value = 4;
+    morph->children.push_back(std::move(place));
+    IrNodePtr mat = make_materialize(std::move(morph), ptr_t, n);
+    Variable* tmp = (mat && mat->kind == IrKind::Materialize)
+                        ? mat->var_ref : nullptr;
+    // No enclosing function to hold the temp — the allocation would
+    // have to run twice, so keep the built-in one instead.
+    if (!tmp) {
+        out->children[0] = std::move(value);
+        return out;
+    }
+    auto tmp_ref = [&]() {
+        auto vr = make_node(IrKind::VarRef, n);
+        vr->var_ref = tmp;
+        vr->type = ptr_t;
+        return to_rvalue(std::move(vr));
+    };
+    auto deref = make_node(IrKind::UnaryOp, n);
+    deref->un_op = UnOp::Deref;
+    deref->type = pointee;
+    deref->children.push_back(tmp_ref());
+    auto assign = make_node(IrKind::Assign, n);
+    assign->type = pointee;
+    assign->children.push_back(std::move(deref));
+    assign->children.push_back(std::move(value));
+    auto mat_stmt = make_node(IrKind::ExprStmt, n);
+    mat_stmt->children.push_back(std::move(mat));
+    auto asg_stmt = make_node(IrKind::ExprStmt, n);
+    asg_stmt->children.push_back(std::move(assign));
+    auto eb = make_node(IrKind::ExprBlock, n);
+    eb->type = ptr_t;
+    eb->children.push_back(std::move(mat_stmt));
+    eb->children.push_back(std::move(asg_stmt));
+    eb->children.push_back(tmp_ref());
+    return eb;
+}
+
 IrNodePtr Lowerer::zero_init_const(const TypePtr& t, const Node& site) {
     if (!t) return nullptr;
     IrNodePtr zero;
@@ -698,7 +807,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     out->class_ref = cls;
                     out->children.push_back(
                         to_rvalue(std::move(arg_irs[0])));
-                    return out;
+                    return apply_class_operator_new(std::move(out), n);
                 }
             }
             // #118 — aggregate brace-init `new T{1, 2}` with no
@@ -711,7 +820,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     out->int_value = 5;   // class-implicit-copy marker
                     out->class_ref = cls;
                     out->children.push_back(std::move(agg));
-                    return out;
+                    return apply_class_operator_new(std::move(out), n);
                 }
             }
             if (ctor) {
@@ -767,7 +876,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             out->callee = dctor;
         }
     }
-    return out;
+    return apply_class_operator_new(std::move(out), n);
 }
 
 IrNodePtr Lowerer::lower_delete_expr(const Node& n) {
@@ -779,6 +888,18 @@ IrNodePtr Lowerer::lower_delete_expr(const Node& n) {
     // it to walk the per-element dtors and to consult the heap
     // pool's element-count side table.
     out->int_value = n.is_pack ? 1 : 0;
+    // #689 — a class-scope `operator delete` owns the deallocation:
+    // stash it as the callee so the interpreter runs the destructors
+    // and then hands the storage to it instead of to the built-in
+    // free path. Looked up on the STATIC pointee type; the array form
+    // would need `operator delete[]` and is left alone.
+    if (out->int_value == 0 && ptr && ptr->type
+        && ptr->type->kind == TypeKind::Pointer
+        && ptr->type->pointee
+        && ptr->type->pointee->kind == TypeKind::Struct) {
+        out->callee = find_class_alloc_fn(ptr->type->pointee->class_def,
+                                          "operator delete");
+    }
     out->children.push_back(std::move(ptr));
     return out;
 }

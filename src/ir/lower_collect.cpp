@@ -1132,7 +1132,23 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         // itself; other operators fall through and remain
         // unlowered until a real need arises.
         std::string buf = "operator";
-        switch (name_n.punct_id) {
+        // #689 — `operator new` / `operator delete` are ALLOCATION
+        // functions, not conversions. The parser marks them with
+        // `keyword_id` (New / Delete) and additionally sets
+        // `punct_id = LeftBracket` for the array forms, so without
+        // this both `operator new[]` and `operator delete[]` would
+        // be spelled `operator[]` by the switch, and the scalar
+        // forms would fall into the conversion-operator default and
+        // be named after their RETURN type (`operator void`). Spell
+        // them the way `scope_builder` does.
+        if (name_n.keyword_id == KeywordId::New
+            || name_n.keyword_id == KeywordId::Delete) {
+            buf += (name_n.keyword_id == KeywordId::New)
+                       ? " new" : " delete";
+            if (name_n.punct_id == PunctuatorId::LeftBracket) {
+                buf += "[]";
+            }
+        } else switch (name_n.punct_id) {
             case PunctuatorId::Less:         buf += "<";   break;
             case PunctuatorId::LessEqual:    buf += "<=";  break;
             case PunctuatorId::Greater:      buf += ">";   break;

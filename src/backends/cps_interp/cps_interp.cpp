@@ -2491,6 +2491,20 @@ private:
                     }
                     for (std::size_t i = 0; i < count; ++i)
                         run_complete_destruction(base + i);
+                    // #689 — a class-scope `operator delete` (parked on
+                    // the node by the lowerer) IS the deallocation:
+                    // hand it the storage instead of reclaiming the
+                    // block ourselves. Whatever it does with the
+                    // pointer is the program's business; the block just
+                    // stops being recycled here.
+                    if (c.node && c.node->callee && c.node->callee->body) {
+                        std::vector<Value> args;
+                        args.push_back(ptr_val(c.node->children[0]->type,
+                                               base));
+                        reg_ = voidv;
+                        enter_function(*c.node->callee, args);
+                        break;
+                    }
                     free_block(base);
                     reg_ = voidv;
                     break;
@@ -3656,6 +3670,7 @@ private:
             }
             case IrKind::Delete: {
                 Ctrl k = mk(Ctrl::KDelete); k.type = n.type;
+                k.node = &n;   // #689 — carries the class `operator delete`
                 k.flag = (n.int_value == 1);
                 push(std::move(k)); push(ev(n.children[0].get()));
                 return;
