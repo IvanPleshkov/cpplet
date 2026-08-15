@@ -1921,6 +1921,9 @@ void Lowerer::collect_globals_inner(const Node& n, Scope* parent_scope,
             gv->start_loc = n.start_loc;
             gv->ast_back = &n;
             gv->is_thread_local = is_thread_local;
+            // #691 — a `constexpr` global's initializer is manifestly
+            // constant-evaluated ([expr.const]/20).
+            gv->is_constexpr = d->is_constexpr;
             global_var_map_[d] = gv.get();
             module_->globals.push_back(std::move(gv));
             return;

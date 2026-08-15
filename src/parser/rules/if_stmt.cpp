@@ -15,15 +15,41 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::If; }
     bool accepts_second_kind(NodeKind k) const override {
         return k == NodeKind::ParenExpr || k == NodeKind::ParenGroup
-            || k == NodeKind::TokenKw;  // `if constexpr (...)`
+            || k == NodeKind::TokenKw       // `if constexpr (...)`
+            || k == NodeKind::TokenPunct;   // `if !consteval { … }`
     }
-    // Peek window: `[constexpr]? cond then [else stmt]` — 5 slots.
-    std::size_t lookforward() const override { return 5; }
+    // Peek window: `[!]? [constexpr]? cond then [else stmt]` — 6 slots.
+    std::size_t lookforward() const override { return 6; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         const Node* cond = peek(p, i, 1);
         if (!is_kw(k, KeywordId::If)) return {};
         if (!cond) return {};
+
+        // C++23 P1938 — `if consteval { … } [else { … }]` and its
+        // negated spelling `if !consteval { … }`. There is no
+        // condition to parse: the branch depends on whether the
+        // enclosing evaluation is a constant evaluation, which only
+        // the IR/interpreter knows. Fold to an IfStmt tagged
+        // `keyword_id = Consteval` whose condition child is the
+        // literal the RUNTIME answer would be (`false` for
+        // `if consteval`, `true` for `if !consteval`) — every
+        // consumer that doesn't know about the tag then still sees a
+        // well-formed IfStmt with the correct runtime meaning, and
+        // `lower_if` swaps in the real compile-time predicate.
+        {
+            std::size_t cs_off = 1;
+            bool negated = false;
+            if (is_punct(cond, PunctuatorId::LogicalNot)) {
+                negated = true;
+                cs_off = 2;
+                cond = peek(p, i, 2);
+            }
+            if (is_kw(cond, KeywordId::Consteval)) {
+                return fold_if_consteval(p, i, cs_off, negated);
+            }
+            cond = peek(p, i, 1);
+        }
         // `if constexpr (cond) …` (C++17). Tag the resulting IfStmt
         // via `keyword_id = Constexpr` so the constexpr eval pass
         // can find it and drop the dead branch after substitution.
@@ -128,6 +154,45 @@ public:
         } else {
             rep->children.push_back(std::move(p.children[cond_idx]->children[0]));
         }
+        rep->children.push_back(std::move(p.children[then_idx]));
+        if (else_idx != SIZE_MAX) {
+            rep->children.push_back(std::move(p.children[else_idx]));
+        }
+        return {end_idx + 1 - i, std::move(rep)};
+    }
+
+private:
+    // `if [!] consteval <block> [else <stmt>]`. `cs_off` is the alive
+    // offset of the `consteval` keyword relative to `if`.
+    RuleResult fold_if_consteval(Node& p, std::size_t i,
+                                  std::size_t cs_off, bool negated) const {
+        const Node* k = peek(p, i);
+        const std::size_t then_idx = index_alive_offset(p, i, cs_off + 1);
+        if (then_idx == static_cast<std::size_t>(-1)) return {};
+        const Node* then_s = peek(p, then_idx);
+        // [stmt.pre] — the compound-statement is mandatory in both
+        // spellings, so anything that isn't a Block means the shape
+        // is still unfolded; wait for the next pass.
+        if (!then_s || then_s->kind != NodeKind::Block) return {};
+
+        std::size_t else_idx = SIZE_MAX;
+        const std::size_t after_then = index_alive_offset(p, then_idx, 1);
+        if (after_then != static_cast<std::size_t>(-1)
+            && is_kw(peek(p, after_then), KeywordId::Else)) {
+            const std::size_t else_body = index_alive_offset(p, after_then, 1);
+            if (else_body == static_cast<std::size_t>(-1)) return {};
+            const Node* else_s = peek(p, else_body);
+            if (!else_s || !is_stmt_kind(else_s->kind)) return {};
+            else_idx = else_body;
+        }
+
+        const std::size_t end_idx =
+            (else_idx == SIZE_MAX) ? then_idx : else_idx;
+        auto rep = fresh(NodeKind::IfStmt, *k, *peek(p, end_idx));
+        rep->keyword_id = KeywordId::Consteval;
+        auto cond = fresh(NodeKind::BoolLit, *k, *k);
+        cond->keyword_id = negated ? KeywordId::True : KeywordId::False;
+        rep->children.push_back(std::move(cond));
         rep->children.push_back(std::move(p.children[then_idx]));
         if (else_idx != SIZE_MAX) {
             rep->children.push_back(std::move(p.children[else_idx]));

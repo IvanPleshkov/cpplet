@@ -58,6 +58,7 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::IntConst:       return "IntConst";
         case IrKind::FloatConst:     return "FloatConst";
         case IrKind::BoolConst:      return "BoolConst";
+        case IrKind::IsConstantEvaluated: return "IsConstantEvaluated";
         case IrKind::NullPtrConst:   return "NullPtrConst";
         case IrKind::StringConst:    return "StringConst";
         case IrKind::VarRef:         return "VarRef";

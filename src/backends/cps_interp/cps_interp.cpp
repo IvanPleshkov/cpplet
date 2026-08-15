@@ -411,8 +411,12 @@ public:
     Machine(Machine& parent, Nested)
         : module_(parent.module_), symbols_(parent.symbols_),
           shared_(parent.shared_), tls_host_(&parent.tls_host()) {
+        const_eval_ = parent.const_eval_;
         (void)symbols_; (void)module_;
     }
+    // Mark this Machine as performing a compile-time (constant)
+    // evaluation — see `const_eval_`.
+    void set_constant_evaluation(bool on) { const_eval_ = on; }
     // Scheduled ctor: borrows Shared + plugged into a Scheduler that owns
     // multiple Machines (each a cooperative thread).
     Machine(const Module* m, const SymbolTable* st, Shared* shared,
@@ -556,6 +560,12 @@ private:
     Shared* shared_ = nullptr;               // pointed at the live shared state
     Scheduler* sched_ = nullptr;             // multi-thread driver (or null)
     bool suspended_ = false;                 // yield/join → trampoline exits
+    // C++23 P1938 — true while this Machine is performing a COMPILE-
+    // TIME evaluation (`CpsInterpBackend::evaluate_expr` and friends).
+    // Read by `IrKind::IsConstantEvaluated`; inherited by nested
+    // Machines so a sub-evaluation started from a constant evaluation
+    // (field initialiser, dtor, …) keeps answering the same way.
+    bool const_eval_ = false;
     int  wait_tid_ = -1;                     // joined tid (or -1)
     int  self_tid_ = -1;                     // own tid in the Scheduler (or -1)
     // `thread_local` storage — one cell per Variable / GlobalVar*
@@ -664,6 +674,18 @@ private:
         Value* cell = pos->second.get();
         if (g && g->init) {
             Machine sub(*this, Nested{});
+            // [expr.const]/20 + [basic.start.static] (#691) — a
+            // `constexpr` global, and any static-storage global whose
+            // initializer IS a constant expression, are constant-
+            // INITIALISED, and that initialization is manifestly
+            // constant-evaluated. `const_evaluable_init` is the
+            // approximation of "is a constant expression" the
+            // interpreter can afford: literals, arithmetic and calls
+            // to `constexpr` functions. Only ever turned ON here — a
+            // sub-Machine spawned from a constant evaluation inherits
+            // the parent's mode.
+            if (g->is_constexpr || const_evaluable_init(*g->init, true))
+                sub.set_constant_evaluation(true);
             Value v = sub.eval_standalone(*g->init);
             if (v.type) cell->type = v.type;
             // #452 — the cell is freshly default-constructed, so this
@@ -3345,6 +3367,58 @@ private:
         for (const auto& c : n.children) if (c) clear_ctor_progress(*c);
     }
 
+    // #691 — an initializer the constant-evaluation sub-Machine can
+    // run on its own: no reads of this frame's locals, no lvalue
+    // machinery, no object construction. Whitelisted on purpose;
+    // anything unlisted keeps the ordinary runtime descent.
+    // `require_constexpr_callee` asks the stronger question "is this
+    // initializer a CONSTANT EXPRESSION" (used to tell constant
+    // initialization of a global from dynamic initialization); a
+    // `constexpr` variable already answers that by declaration.
+    static bool const_evaluable_init(const IrNode& n,
+                                      bool require_constexpr_callee) {
+        switch (n.kind) {
+            case IrKind::IntConst:
+            case IrKind::FloatConst:
+            case IrKind::BoolConst:
+            case IrKind::IsConstantEvaluated:
+                break;
+            case IrKind::Call:
+                // Indirect calls (`callee == nullptr`) evaluate a
+                // function-pointer operand — out of scope here. A
+                // callee that isn't `constexpr` can't appear in a
+                // constant expression at all, so its presence means
+                // this initializer is not one.
+                if (!n.callee) return false;
+                if (require_constexpr_callee
+                    && !n.callee->is_constexpr && !n.callee->is_consteval)
+                    return false;
+                break;
+            case IrKind::BinaryOp:
+            case IrKind::UnaryOp:
+            case IrKind::Convert:
+            case IrKind::Ternary:
+                break;
+            default:
+                return false;
+        }
+        for (const auto& c : n.children)
+            if (c && !const_evaluable_init(*c, require_constexpr_callee)) return false;
+        return true;
+    }
+    // …and worth the detour only when a call is involved: pure
+    // literal arithmetic answers the same either way.
+    static bool init_has_call(const IrNode& n) {
+        if (n.kind == IrKind::Call) return true;
+        for (const auto& c : n.children)
+            if (c && init_has_call(*c)) return true;
+        return false;
+    }
+    static bool is_scalar_type(TypePtr t) {
+        return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
+                     || t->kind == TypeKind::Float);
+    }
+
     void exec_stmt(const IrNode& n) {
         if (ctor_progress_blocks(n)) return;
         switch (n.kind) {
@@ -3414,6 +3488,51 @@ private:
                         push(ev(n.children[0].get()));
                     }
                     break;
+                }
+                // [expr.const]/20 (#691) — the initializer of a
+                // `constexpr` variable is manifestly constant-
+                // evaluated, so `if consteval` inside anything it
+                // calls must take the consteval arm. Run it in a
+                // constant-evaluation sub-Machine and hand the value
+                // to the ordinary bind kont. Only self-contained
+                // scalar initializers qualify: the sub-Machine has no
+                // view of this frame's locals, and a non-scalar result
+                // would need the full by-value copy discipline the
+                // normal descent already implements.
+                if (n.var_ref && n.var_ref->is_constexpr
+                    && !n.children.empty() && n.children[0]
+                    && is_scalar_type(n.var_ref->type)
+                    && const_evaluable_init(*n.children[0], false)
+                    && init_has_call(*n.children[0])) {
+                    bool ok = true;
+                    Value v;
+                    try {
+                        Machine sub(*this, Nested{});
+                        sub.set_constant_evaluation(true);
+                        v = sub.eval_standalone(*n.children[0]);
+                        // A guest exception escaping the sub-Machine
+                        // does not propagate on its own (the throw
+                        // state dies with it) — and an initializer
+                        // that throws was never a constant expression
+                        // anyway. Redo it the runtime way so the
+                        // enclosing handler still sees the throw.
+                        // …same for an evaluation that suspended
+                        // (a coroutine / thread wait) instead of
+                        // running to completion.
+                        if (sub.terminated_by_throw()
+                            || !sub.finished_ok()) ok = false;
+                    } catch (const std::exception&) {
+                        // Not actually a constant expression after all
+                        // — fall back to the runtime descent, which
+                        // reports whatever the real error is.
+                        ok = false;
+                    }
+                    if (ok) {
+                        reg_ = std::move(v);
+                        Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
+                        push(std::move(bind));
+                        break;
+                    }
                 }
                 if (!n.children.empty() && n.children[0]) {
                     Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
@@ -3498,6 +3617,13 @@ private:
             case IrKind::Throw:      begin_throw(n); return;
             case IrKind::IntConst:   reg_.type = n.type; reg_.payload = n.int_value; return;
             case IrKind::BoolConst:  reg_.type = n.type; reg_.payload = n.bool_value; return;
+            // C++23 P1938 — the answer depends on WHICH evaluation
+            // this Machine is: a compile-time one (static_assert /
+            // NTTP fold / manifestly-constant-evaluated initializer,
+            // all of which come in through `evaluate_expr`) or the
+            // `--execute` run.
+            case IrKind::IsConstantEvaluated:
+                reg_.type = n.type; reg_.payload = const_eval_; return;
             case IrKind::FloatConst: reg_.type = n.type; reg_.payload = n.float_value; return;
             case IrKind::NullPtrConst:
                 reg_.type = n.type; reg_.payload = static_cast<Value*>(nullptr); return;
@@ -3958,6 +4084,10 @@ Value CpsInterpBackend::evaluate(const Function& fn,
 Value CpsInterpBackend::evaluate_expr(const IrNode& expr) {
     if (!module_) throw std::runtime_error("cps-interp: compile_module not called");
     Machine machine(module_, symbols_);
+    // Everything that reaches `evaluate_expr` is a compile-time
+    // evaluation — static_assert conditions, NTTP folding, constexpr
+    // initializers (#691 / P1938).
+    machine.set_constant_evaluation(true);
     try {
         return machine.eval_standalone(expr);
     } catch (const std::exception& e) {
@@ -3975,6 +4105,7 @@ std::optional<std::string>
 CpsInterpBackend::evaluate_to_string(const IrNode& expr) {
     if (!module_) return std::nullopt;
     Machine machine(module_, symbols_);
+    machine.set_constant_evaluation(true);
     Value v;
     try { v = machine.eval_standalone(expr); }
     catch (...) { return std::nullopt; }

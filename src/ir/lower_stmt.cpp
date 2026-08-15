@@ -118,6 +118,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             const Node* w = nullptr;
             bool has_static_kw = false;
             bool has_thread_local_kw = false;
+            bool has_constexpr_kw = false;
             if (!n.children.empty()) {
                 for (std::size_t k = n.children.size(); k > 0; --k) {
                     if (n.children[k - 1]
@@ -130,6 +131,7 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                     if (!c || c->kind != NodeKind::TokenKw) continue;
                     if (c->keyword_id == KeywordId::Static) has_static_kw = true;
                     if (c->keyword_id == KeywordId::ThreadLocal) has_thread_local_kw = true;
+                    if (c->keyword_id == KeywordId::Constexpr) has_constexpr_kw = true;
                 }
             }
             if (w) {
@@ -174,6 +176,15 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
                                                  std::move(decl_locals), n,
                                                  has_static_kw,
                                                  has_thread_local_kw);
+                }
+                // [expr.const]/20 — a `constexpr` variable's
+                // initializer is manifestly constant-evaluated. The
+                // flag tells the interpreter to run it as a constant
+                // evaluation, which is what `if consteval` inside the
+                // called function keys off (#691).
+                if (has_constexpr_kw && out && out->kind == IrKind::VarDecl
+                    && out->var_ref) {
+                    out->var_ref->is_constexpr = true;
                 }
             } else {
                 out = make_node(IrKind::Block, n);
@@ -560,6 +571,30 @@ IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
 IrNodePtr Lowerer::lower_if(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "if missing parts");
     auto out = make_node(IrKind::If, n);
+    // C++23 P1938 `if consteval` — the parser tags the IfStmt and
+    // parks the RUNTIME answer in the condition slot as a BoolLit
+    // (`false` for `if consteval`, `true` for `if !consteval`).
+    // Swap in the real predicate: `IsConstantEvaluated`, negated for
+    // the `!consteval` spelling.
+    if (n.keyword_id == KeywordId::Consteval && n.children[0]
+        && n.children[0]->kind == NodeKind::BoolLit) {
+        const bool negated = n.children[0]->keyword_id == KeywordId::True;
+        auto pred = make_node(IrKind::IsConstantEvaluated, *n.children[0]);
+        pred->type = module_->types.bool_t();
+        if (negated) {
+            auto neg = make_node(IrKind::UnaryOp, *n.children[0]);
+            neg->un_op = UnOp::LogicalNot;
+            neg->type = pred->type;
+            neg->children.push_back(std::move(pred));
+            pred = std::move(neg);
+        }
+        out->children.push_back(std::move(pred));
+        out->children.push_back(lower_stmt(*n.children[1]));
+        if (n.children.size() >= 3 && n.children[2]) {
+            out->children.push_back(lower_stmt(*n.children[2]));
+        }
+        return out;
+    }
     out->children.push_back(lower_condition(*n.children[0]));
     out->children.push_back(lower_stmt(*n.children[1]));
     if (n.children.size() >= 3 && n.children[2]) {

@@ -220,6 +220,15 @@ enum class IrKind {
     IntConst,        // payload: int_value
     FloatConst,      // payload: float_value
     BoolConst,       // payload: bool_value
+    IsConstantEvaluated,
+                     // C++23 P1938 `if consteval` (and the same
+                     // predicate `std::is_constant_evaluated()` asks).
+                     // No children; `type` = bool. Evaluates to true
+                     // exactly when the interpreter is running a
+                     // COMPILE-TIME evaluation (`Backend::evaluate_expr`
+                     // — static_assert conditions, NTTP folding,
+                     // manifestly-constant-evaluated initializers) and
+                     // false during the `--execute` run.
     NullPtrConst,    // `nullptr` / `0` pointer literal. `type` carries
                      // the destination pointer type (filled by the
                      // surrounding context — var-decl, return, …).
@@ -600,6 +609,13 @@ struct Variable {
     // file-scope; at function-scope, plain `thread_local` is
     // implicitly static-storage too.
     bool is_thread_local = false;
+    // `constexpr T x = init;` at block scope. [expr.const]/20 makes
+    // the initializer MANIFESTLY CONSTANT-EVALUATED, which is
+    // observable through `if consteval` / `is_constant_evaluated()`
+    // (#691): the interpreter runs such an initializer in a
+    // constant-evaluation sub-Machine instead of the ordinary
+    // runtime descent.
+    bool is_constexpr = false;
     // #466 — the IR collapses `T&` and `T&&` into one
     // `TypeKind::Reference`, and `ctor_param_score` normally peeks
     // the ParamDecl AST to tell them apart. Params of SYNTHESIZED
@@ -725,6 +741,11 @@ struct GlobalVar {
     // The cell lives on the per-Machine map, not on Shared, so
     // worker threads don't see main's value (or each other's).
     bool is_thread_local = false;
+    // `constexpr T g = init;` — same [expr.const]/20 rule as
+    // `Variable::is_constexpr` (#691): the initializer is manifestly
+    // constant-evaluated, so the sub-Machine that computes it runs in
+    // constant-evaluation mode.
+    bool is_constexpr = false;
 };
 
 struct Function {

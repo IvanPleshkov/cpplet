@@ -1,0 +1,57 @@
+// C++23 P1938 `if consteval` (#691). The branch depends on whether
+// the enclosing evaluation is a CONSTANT evaluation: a static_assert
+// condition or a `constexpr` variable's initializer takes the
+// consteval arm, the `--execute` run takes the else arm. Both
+// spellings (`if consteval` / `if !consteval`), with and without an
+// `else`, and the exit codes below all match g++ 12 -std=c++23.
+
+constexpr int f() { if consteval { return 1; } else { return 2; } }
+constexpr int g() { if !consteval { return 20; } else { return 10; } }
+constexpr int noelse() { int r = 1; if consteval { r = 7; } return r; }
+constexpr int negnoelse() { int r = 1; if !consteval { r = 3; } return r; }
+constexpr int nested() {
+    if consteval { if consteval { return 9; } else { return 8; } }
+    else { if !consteval { return 6; } else { return 5; } }
+}
+// Not constexpr: nothing can constant-evaluate it, so the else arm
+// is the only reachable one.
+int runtime_only() { if consteval { return 1; } else { return 2; } }
+
+template <class T>
+constexpr T twice(T v) { if consteval { return v * 2; } else { return v; } }
+
+// A static_assert condition is a constant evaluation.
+static_assert(f() == 1, "f");
+static_assert(g() == 10, "g");
+static_assert(noelse() == 7, "noelse");
+static_assert(negnoelse() == 1, "negnoelse");
+static_assert(nested() == 9, "nested");
+static_assert(twice(4) == 8, "twice");
+
+// [expr.const] — a `constexpr` global is constant-initialised, and so
+// is a static-storage global whose initializer is a constant
+// expression ([basic.start.static]); both are manifestly
+// constant-evaluated.
+constexpr int cg = f();
+int dg = f();
+
+int main() {
+    constexpr int a = f();
+    constexpr int b = g();
+    constexpr int c = nested();
+    constexpr int t = twice(4);
+    if (a != 1) return 1;
+    if (f() != 2) return 2;
+    if (b != 10) return 3;
+    if (g() != 20) return 4;
+    if (c != 9) return 5;
+    if (nested() != 6) return 6;
+    if (t != 8) return 7;
+    if (twice(4) != 4) return 8;
+    if (noelse() != 1) return 9;
+    if (negnoelse() != 3) return 10;
+    if (runtime_only() != 2) return 11;
+    if (cg != 1) return 12;
+    if (dg != 1) return 13;
+    return 42;
+}
