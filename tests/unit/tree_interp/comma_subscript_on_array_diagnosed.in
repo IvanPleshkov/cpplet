@@ -1,0 +1,46 @@
+// #706 — C++23 removed the comma-expression reading of `a[i, j]` (P1161)
+// and made the comma inside `[ ]` an argument separator (P2128). On a
+// BUILTIN array there is no `operator[]` to separate arguments for, so
+// the form is ill-formed. Before `validate_subscript_arity` the parser
+// folded it into a 2-index SubscriptExpr that `lower_subscript_expr`
+// could not lower, and the program died at RUN time with
+// "cps-interp: expression kind not yet supported: Placeholder".
+//
+// C++23 [expr.sub]/1: with the built-in subscript operator the
+// expression-list "shall be a single assignment-expression". g++ 13 is
+// lenient here — it keeps the pre-C++20 comma-expression reading and only
+// warns (-Wcomma-subscript, "changed meaning in C++23") — so it is NOT the
+// oracle for this test. cpplet's parser never had that reading: since #692
+// it folds the group into a multi-index SubscriptExpr, so "diagnose" is the
+// only honest option left.
+
+int from_param(int p[3], int i, int j) {
+    // 1 — array-typed parameter.
+    return p[i, j];
+}
+
+int g_arr[4] = {1, 2, 3, 4};
+
+int from_global(int i, int j) {
+    // 2 — namespace-scope array.
+    return g_arr[i, j];
+}
+
+int main() {
+    int a[3] = {1, 2, 3};
+    int i = 0, j = 1;
+
+    // 3 — the issue's own shape: local array, two indices.
+    int x = a[i, j];
+
+    // 4 — three indices on an array of arrays. `a2[i][j]` is the
+    // spelling that works; `a2[i, j]` is not it.
+    int a2[2][2] = {{1, 2}, {3, 4}};
+    int y = a2[i, j, 0];
+
+    // 5 — a const array is no different.
+    const int c[2] = {5, 6};
+    int z = c[j, i];
+
+    return from_param(a, i, j) + from_global(i, j) + x + y + z;
+}
