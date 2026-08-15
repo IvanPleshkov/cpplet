@@ -44,9 +44,22 @@ public:
         // `<cmath>`-style bodies via `(int)(f(n) * 100)` — without
         // this defer, the inner `(n) * 100` got eaten as an
         // Ambiguous {CastExpr | BinaryOp} chain and `f` stranded.
+        //
+        // The same holds for every other already-folded type shape to
+        // our left, not just a bare NameRef: in `int(y) * 10` and
+        // `W<int>(k) * 4` the parens are the argument list of a
+        // functional cast / ctor call, so `(y)` is already spoken for.
+        // Claiming it here stranded the type and left the whole
+        // statement unfolded — the trailing-`*` half of #701, where a
+        // cast whose LEFT context the functional-cast gate already
+        // accepts still died on what followed it.
+        // (The `decltype(a)(y) * 10` spelling is NOT covered: at the
+        // time this rule runs the decltype is still `TokenKw` +
+        // `ParenGroup`, so our look-behind sees a ParenGroup, not a
+        // type. That is a rule-ordering gap of its own.)
         if (i > 0) {
             const Node* before = peek(p, i, -1);
-            if (before && before->kind == NodeKind::NameRef) {
+            if (before && is_type_kind(before->kind)) {
                 return {};
             }
             // `static_cast<T> (f) & x` — the leading `(f)` is the
