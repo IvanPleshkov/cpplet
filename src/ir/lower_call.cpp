@@ -52,6 +52,25 @@ bool is_pure_lvalue_ref(const IrNode& n) {
 
 }  // namespace
 
+// A STATIC member reached through an object expression takes NO
+// receiver (`collect_one_function` synthesises no implicit `this`
+// param for statics), but the object expression is still evaluated —
+// [expr.call]/[expr.ref] keep its side effects. `call` is the
+// finished receiver-less `Call(m, args...)`; hand over the lowered
+// receiver and get back either `call` itself (a plain lvalue read has
+// nothing to evaluate) or an ExprBlock that evaluates the receiver
+// first and yields the call's value. Shared by the three shapes that
+// can name a static member off an object: `s.f(a)`, C++23's `static
+// operator()` (#692) and its `static operator[]`.
+IrNodePtr Lowerer::sequence_static_receiver(const Node& n, IrNodePtr call,
+                                            IrNodePtr recv) {
+    if (!call || !recv || is_pure_lvalue_ref(*recv)) return call;
+    // Materialise a prvalue receiver first — the temp is what gives
+    // `make()[i]`'s object a lifetime, and a destructor at scope exit.
+    recv = materialize_if_class_prvalue(std::move(recv), n);
+    return sequence_discarded(std::move(recv), std::move(call), n);
+}
+
 // [expr.new]/9 and [expr.delete]/9 — lookup of the allocation /
 // deallocation function for `new T` / `delete p` starts in T's class
 // scope, and only reaches the global one when the class (and its
@@ -1447,6 +1466,17 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     if (!method && ambiguous) {
                         method = repick_call_operator(cls, n);
                     }
+                    if (method && method->is_static) {
+                        // #692 — a `static operator()` on a class
+                        // TEMPLATE instance: no receiver, and the
+                        // receiver here is a plain named variable, so
+                        // there is nothing to evaluate either.
+                        auto out = make_node(IrKind::Call, n);
+                        out->callee = method;
+                        out->type = method->return_type;
+                        lower_call_args(n, *out, /*this_arg=*/nullptr);
+                        return out;
+                    }
                     if (method) {
                         auto var_ref = make_node(IrKind::VarRef, n);
                         var_ref->var_ref = recv_var;
@@ -1710,7 +1740,18 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // the primary's `ast_node` over). The receiver variable
         // sits in scope under the same name as the callee; pull
         // it back out and prepend the `this` pointer to the args.
+        //
+        // #692 — a STATIC member is excluded wholesale: this block
+        // exists only to synthesise a receiver, and a static member
+        // takes none. C++23's `static operator()` (P1169) makes that
+        // reachable for a functor call too — `F f; f(2);` found `f`
+        // in scope and prepended `&f`, shifting every source argument
+        // by one slot (the same rule the explicit-receiver path spells
+        // out for `s.static_member()`). Falling through lands on the
+        // receiver-less `Call(target, args)` at the end of this
+        // branch, which is what a static call wants.
         if (target->owning_class
+            && !target->is_static
             && (callee.kind == NodeKind::NameRef
                  || callee.kind == NodeKind::QualifiedName)
             && current_scope_) {
@@ -2824,15 +2865,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             out->callee = method;
             out->type = method->return_type;
             lower_call_args(n, *out, /*this_arg=*/nullptr);
-            if (!obj_ir || is_pure_lvalue_ref(*obj_ir)) return out;
-            obj_ir = materialize_if_class_prvalue(std::move(obj_ir), n);
-            auto discard = make_node(IrKind::ExprStmt, n);
-            discard->children.push_back(std::move(obj_ir));
-            auto eb = make_node(IrKind::ExprBlock, n);
-            eb->type = out->type;
-            eb->children.push_back(std::move(discard));
-            eb->children.push_back(std::move(out));
-            return eb;
+            return sequence_static_receiver(n, std::move(out),
+                                            std::move(obj_ir));
         }
 
         // A prvalue receiver (`make().foo()`) needs an addressable
@@ -2956,6 +2990,17 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                                             ambiguous,
                                             ast_receiver_is_const(callee),
                                             op_arg_count);
+            if (method && method->is_static) {
+                // #692 — C++23 P1169: `make()(2)` on a class with a
+                // `static operator()` passes no receiver, but the
+                // callee expression still runs.
+                auto out = make_node(IrKind::Call, n);
+                out->callee = method;
+                out->type = method->return_type;
+                lower_call_args(n, *out, /*this_arg=*/nullptr);
+                return sequence_static_receiver(n, std::move(out),
+                                                std::move(recv_ir));
+            }
             if (method) {
                 recv_ir = materialize_if_class_prvalue(std::move(recv_ir), n);
                 auto this_addr = make_node(IrKind::UnaryOp, n);

@@ -1418,6 +1418,15 @@ private:
     IrNodePtr sequence_discarded(IrNodePtr discarded, IrNodePtr value,
                                  const Node& n);
 
+    // A STATIC member reached through an object expression takes no
+    // receiver, but the object expression still runs for its side
+    // effects. Hand over the finished receiver-less `Call` plus the
+    // lowered receiver; returns the call itself when the receiver is a
+    // plain lvalue read. Shared by `s.f(a)`, C++23's `static
+    // operator()` and its `static operator[]` (#692).
+    IrNodePtr sequence_static_receiver(const Node& n, IrNodePtr call,
+                                       IrNodePtr recv);
+
     Function* resolve_member_call_target_pinned(const Node& method_ast);
 
     Function* resolve_subscript_target(const Node& n);

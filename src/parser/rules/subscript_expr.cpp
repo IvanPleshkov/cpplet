@@ -1,6 +1,8 @@
 #include "parser/rules/all.h"
 #include "parser/rule_helpers.h"
 
+#include <vector>
+
 using namespace rules;
 
 namespace {
@@ -9,6 +11,12 @@ namespace {
 // Restricted to source-sequence containers (same reasoning as
 // `func-call`): inside expression-composition nodes the two children
 // are operand slots, not adjacent source tokens.
+//
+// #692 — C++23 P2128 makes the comma inside `[ ]` an ARGUMENT
+// SEPARATOR, so `m[r, c]` is a two-index subscript, not a comma
+// expression. The group is folded the same way with one index child
+// per operand; `lower_subscript_expr` picks the `operator[]` overload
+// by that arity.
 class SubscriptExprRule : public Rule {
 public:
     std::string_view name() const override { return "subscript-expr"; }
@@ -21,8 +29,27 @@ public:
         const Node* tail = peek(p, i, 1);
         if (!callee || !is_expr_kind(callee->kind)) return {};
         if (!tail || tail->kind != NodeKind::BracketGroup) return {};
-        if (tail->children.size() != 1) return {};
-        if (!is_expr_kind(tail->children[0]->kind)) return {};
+        // The index operands: `Expr` or `Expr , Expr [, Expr]*`. Walk
+        // the alive slots only — the group may still carry tombstones
+        // from an earlier firing in this step.
+        std::vector<std::size_t> idx_at;
+        {
+            bool want_expr = true;
+            for (std::size_t k = 0; k < tail->children.size(); ++k) {
+                const Node* c = tail->children[k].get();
+                if (!c) continue;
+                if (want_expr) {
+                    if (!is_expr_kind(c->kind)) return {};
+                    idx_at.push_back(k);
+                } else if (!is_punct(c, PunctuatorId::Comma)) {
+                    return {};
+                }
+                want_expr = !want_expr;
+            }
+            // A trailing comma (`want_expr` still true after the last
+            // slot) or an empty `[]` is not a subscript.
+            if (idx_at.empty() || want_expr) return {};
+        }
         // A Type-shaped sibling to our left means `Type Name [...]` is
         // an array declarator, not a subscript expression. Defer to
         // the array-decl rule.
@@ -30,8 +57,12 @@ public:
 
         auto rep = fresh(NodeKind::SubscriptExpr, *callee, *tail);
         rep->children.push_back(std::move(p.children[i]));
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
-        return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+        const std::size_t tail_idx = index_alive_offset(p, i, 1);
+        for (std::size_t k : idx_at) {
+            rep->children.push_back(
+                std::move(p.children[tail_idx]->children[k]));
+        }
+        return {tail_idx + 1 - i, std::move(rep)};
     }
 };
 

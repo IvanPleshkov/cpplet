@@ -1,0 +1,114 @@
+// C++23 P2128 (multidimensional subscript) + P1169 (static
+// `operator()` / `operator[]`), both #692.
+//
+// P2128: the comma inside `[ ]` is an ARGUMENT SEPARATOR, so `m[r, c]`
+// is a two-index subscript. The parser used to leave the whole
+// `BracketGroup` unfolded (a Placeholder statement at run time); it now
+// folds one index child per operand and the IR picks the `operator[]`
+// overload by argument count.
+//
+// P1169: a static call/subscript operator takes NO receiver. Every
+// call site used to prepend `&obj` anyway, shifting each source
+// argument by one slot — the first parameter read a pointer
+// ("unsupported pointer binary op"). The object expression is still
+// evaluated for its side effects.
+//
+// Exit codes below match g++ 12 -std=c++23.
+
+struct M {
+    int d[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    int& operator[](int r, int c) { return d[r * 2 + c]; }
+    // Arity picks between the overloads on the same name.
+    int operator[](int a, int b, int c) const { return d[a * 4 + b * 2 + c]; }
+    int operator[](int a) const { return d[a]; }
+};
+
+template <class T>
+struct Grid {
+    T d[4] = {T(10), T(20), T(30), T(40)};
+    T& operator[](int r, int c) { return d[r * 2 + c]; }
+};
+
+int side = 0;
+
+struct SO {
+    static int operator()(int a, int b) { return a * 100 + b; }
+    static int operator[](int a, int b) { return a * 10 + b; }
+    static int operator[](int a) { return a + 1; }
+};
+
+// A static call operator on a class TEMPLATE instance.
+template <class T>
+struct TC {
+    static T operator()(T a) { return a * 4; }
+};
+
+// A field whose class carries a static call operator, reached from a
+// member body (no receiver to thread) and from outside.
+struct Holder {
+    SO f;
+    int use(int x) { return f(x, 1); }
+};
+
+SO make() { ++side; return SO{}; }
+
+int live = 0;
+struct Traced {
+    Traced() { ++live; }
+    ~Traced() { --live; }
+    static int operator()(int a) { return a * 2; }
+};
+Traced make_traced() { return Traced{}; }
+
+int main() {
+    M m;
+    // Write and read through a two-index subscript.
+    m[1, 0] = 70;
+    if (m[1, 0] != 70) return 1;
+    if (m[0, 1] != 1) return 2;
+
+    const M cm;
+    if (cm[1, 1, 0] != 6) return 3;
+    if (cm[5] != 5) return 4;
+    // Non-literal indices.
+    int i = 1;
+    if (cm[i, i, i] != 7) return 5;
+
+    Grid<int> g;
+    if (g[1, 1] != 40) return 6;
+    g[0, 1] = 7;
+    if (g[0, 1] != 7) return 7;
+
+    // P1169 — static operators through an object.
+    SO s;
+    if (s(2, 3) != 203) return 8;
+    if (s[2, 3] != 23) return 9;
+    if (s[4] != 5) return 10;
+    if (s.operator()(1, 2) != 102) return 11;
+
+    TC<int> t;
+    if (t(5) != 20) return 12;
+
+    Holder h;
+    if (h.use(3) != 301) return 13;
+    if (h.f(4, 5) != 405) return 14;
+
+    // The object expression still runs, receiver-less call or not.
+    if (make()[5] != 6) return 15;
+    if (side != 1) return 16;
+    if (make()(1, 2) != 102) return 17;
+    if (side != 2) return 18;
+
+    // A receiver with a non-trivial ctor/dtor is materialised, not
+    // dropped. (Whether that temporary is DESTROYED at the end of the
+    // full expression is a separate, pre-existing gap — it behaves the
+    // same for `make_traced().non_static(21)` — so this only asserts
+    // the value.)
+    if (make_traced()(21) != 42) return 19;
+
+    // C++23 also spells this on a lambda.
+    auto lam = [](int x) static { return x * 5; };
+    if (lam(2) != 10) return 21;
+
+    return 0;
+}

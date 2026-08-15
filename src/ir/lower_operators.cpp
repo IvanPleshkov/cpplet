@@ -1891,6 +1891,89 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
             }
         }
     }
+    // #692 — a `static operator[]` (C++23 P1169) takes NO receiver:
+    // `collect_one_function` synthesises no implicit `this` param for
+    // a static member, so prepending one shifts every index by a slot.
+    // The object expression is still evaluated for its side effects —
+    // `sequence_static_receiver` applies the same rule the static
+    // member-call path in lower_call.cpp uses.
+    auto emit_static_subscript = [&](Function& m, IrNodePtr recv,
+                                     std::vector<IrNodePtr> args)
+        -> IrNodePtr {
+        auto call = make_node(IrKind::Call, n);
+        call->callee = &m;
+        call->type = m.return_type;
+        for (auto& a : args) call->children.push_back(std::move(a));
+        return sequence_static_receiver(n, std::move(call), std::move(recv));
+    };
+    // #692 — C++23 P2128: `m[r, c]` is a MULTI-INDEX subscript (the
+    // comma inside `[ ]` is an argument separator since C++23), which
+    // the parser folds into one SubscriptExpr per operand. Only a
+    // class `operator[]` can take that shape, and the pin below is
+    // arity-blind, so pick the overload by argument count here and
+    // emit the member call with every index as an argument.
+    if (n.children.size() > 2) {
+        std::vector<const Node*> idx_ast;
+        for (std::size_t k = 1; k < n.children.size(); ++k) {
+            if (n.children[k]) idx_ast.push_back(n.children[k].get());
+        }
+        IrNodePtr recv = lower_expr(*n.children[0]);
+        if (!recv) return placeholder(n, "subscript: base didn't lower");
+        TypePtr probe = recv->type;
+        if (probe && probe->kind == TypeKind::Reference && probe->pointee) {
+            probe = probe->pointee;
+        }
+        if (!probe || probe->kind != TypeKind::Struct || !probe->class_def) {
+            return placeholder(n, "multidimensional subscript on a "
+                                  "non-class type");
+        }
+        bool multi_ambig = false;
+        Function* multi = find_method(probe->class_def, "operator[]",
+                                      multi_ambig,
+                                      operand_receiver_is_const(n),
+                                      static_cast<int>(idx_ast.size()));
+        if (!multi) {
+            return placeholder(n, "multidimensional subscript: no "
+                                  "operator[] of that arity");
+        }
+        // `params[0]` is `this` on a non-static member; a static one
+        // starts its own parameters at 0.
+        const std::size_t poff = multi->is_static ? 0u : 1u;
+        std::vector<IrNodePtr> args;
+        args.reserve(idx_ast.size());
+        for (std::size_t k = 0; k < idx_ast.size(); ++k) {
+            IrNodePtr arg = to_rvalue(lower_expr(*idx_ast[k]));
+            if (!arg) return placeholder(n, "subscript: child didn't lower");
+            // #267 — same converting-ctor rule the single-index path
+            // applies, one parameter per index.
+            TypePtr pt = (k + poff < multi->params.size()
+                          && multi->params[k + poff])
+                             ? multi->params[k + poff]->type
+                             : nullptr;
+            maybe_convert_arg_via_ctor(arg, pt, *idx_ast[k],
+                                       /*bind_reference=*/false);
+            args.push_back(std::move(arg));
+        }
+        if (multi->is_static) {
+            return emit_static_subscript(*multi, std::move(recv),
+                                         std::move(args));
+        }
+        recv = materialize_if_class_prvalue(std::move(recv), n);
+        auto this_addr = make_node(IrKind::UnaryOp, n);
+        this_addr->un_op = UnOp::AddrOf;
+        if (recv->type) {
+            this_addr->type = module_->types.pointer_to(recv->type);
+        }
+        Class* recv_cls = class_of(*recv);
+        this_addr->children.push_back(std::move(recv));
+        auto call = make_node(IrKind::Call, n);
+        call->callee = multi;
+        call->type = multi->return_type;
+        mark_virtual_operator_call(*call, recv_cls);
+        call->children.push_back(std::move(this_addr));
+        for (auto& a : args) call->children.push_back(std::move(a));
+        return call;
+    }
     // Class-typed receiver with overloaded `operator[]`: the
     // overload resolver pins the chosen method on
     // `n.resolved_decl`. Lower as a member-call on the base —
@@ -1911,6 +1994,20 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         IrNodePtr arg  = to_rvalue(lower_expr(*n.children[1]));
         if (!recv || !arg) {
             return placeholder(n, "subscript: child didn't lower");
+        }
+        // #692 — a static `operator[]` starts its own parameters at
+        // `params[0]`; there is no `this` slot to skip.
+        if (method->is_static) {
+            maybe_convert_arg_via_ctor(
+                arg,
+                (!method->params.empty() && method->params[0])
+                    ? method->params[0]->type : nullptr,
+                *n.children[1],
+                /*bind_reference=*/false);
+            std::vector<IrNodePtr> one;
+            one.push_back(std::move(arg));
+            return emit_static_subscript(*method, std::move(recv),
+                                         std::move(one));
         }
         recv = materialize_if_class_prvalue(std::move(recv), n);
         // #267 — `m["a"]` on an `operator[](std::string)`: convert the
@@ -1994,6 +2091,19 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         if (Function* method =
                 find_method(probe->class_def, "operator[]", ambig,
                              operand_receiver_is_const(n))) {
+            // #692 — see the static branch on the resolved-target path.
+            if (method->is_static) {
+                maybe_convert_arg_via_ctor(
+                    idx,
+                    (!method->params.empty() && method->params[0])
+                        ? method->params[0]->type : nullptr,
+                    *n.children[1],
+                    /*bind_reference=*/false);
+                std::vector<IrNodePtr> one;
+                one.push_back(std::move(idx));
+                return emit_static_subscript(*method, std::move(base),
+                                             std::move(one));
+            }
             base = materialize_if_class_prvalue(std::move(base), n);
             // #267 — see the resolved-target path above.
             maybe_convert_arg_via_ctor(idx,
