@@ -82,9 +82,9 @@ picker, …) still block.
 
 | # | Root | Locale | Status |
 |---|---|---|---|
-| 99 | Two coupled fixes that together get **CTAD + class templates with default args** all the way down to instance materialisation — `std::vector v{1, 2, 3}` now produces `vector<int, allocator<int>>` at the IR layer (the runtime ctor still throws because std/vector's body is a stub, but the type machinery is correct). (a) Parser: `brace-construct-expr` accepted `>>` (`RightShift` punctuator) as an expression-introducer alongside other binary-op puncts. That let it fire on `Foo<A<int>> v{init}` BEFORE the inner `A<int>` template-id-typed had folded — eating `v{init}` as `CallExpr(v, InitList)` and orphaning the outer template-id. The shape never reached `var-decl`. Excluded `RightShift` for the same reason `>` / `>=` were already excluded (they're the template-arg-list closer). (b) Semantics: `apply_ctad`'s implicit-ctor / aggregate / explicit-guide result builders previously skipped class-template params with defaults that weren't directly bound during deduction, emitting a partial `TemplateArgList`. Downstream `instantiate.cpp::build_mapping` requires `args.size() == params.size()` for non-pack templates, so a 1-arg `vector<int>` couldn't bind against the 2-param primary `template<class T, class Allocator = allocator<T>>`. The instance never materialised. `apply_ctad` now emits the param's default-arg expression itself (deep-copied from the primary's `TemplateParamList` entry) for each undeduced default param; the existing `substitute` then rewrites the embedded `T` references with the bound type. Test: [`template_default_arg_ctad`](../tests/unit/tree_interp/template_default_arg_ctad.in). | [src/parser/rules/brace_construct_expr.cpp](../src/parser/rules/brace_construct_expr.cpp), [src/semantics/apply_ctad.cpp](../src/semantics/apply_ctad.cpp) | ✅ |
+| 99 | Two coupled fixes that together get **CTAD + class templates with default args** all the way down to instance materialisation — `std::vector v{1, 2, 3}` now produces `vector<int, allocator<int>>` at the IR layer (the runtime ctor still throws because std/vector's body is a stub, but the type machinery is correct). **Update 2026-08-15 (#280):** std/vector's bodies are real now, but this CTAD spelling deduces `vector<int, int>` as measured today — the defaulted `Allocator` binds to a brace element because the element-wise ctor competes with the `initializer_list` one; tracked as [#710](https://github.com/IvanPleshkov/cpplet/issues/710). (a) Parser: `brace-construct-expr` accepted `>>` (`RightShift` punctuator) as an expression-introducer alongside other binary-op puncts. That let it fire on `Foo<A<int>> v{init}` BEFORE the inner `A<int>` template-id-typed had folded — eating `v{init}` as `CallExpr(v, InitList)` and orphaning the outer template-id. The shape never reached `var-decl`. Excluded `RightShift` for the same reason `>` / `>=` were already excluded (they're the template-arg-list closer). (b) Semantics: `apply_ctad`'s implicit-ctor / aggregate / explicit-guide result builders previously skipped class-template params with defaults that weren't directly bound during deduction, emitting a partial `TemplateArgList`. Downstream `instantiate.cpp::build_mapping` requires `args.size() == params.size()` for non-pack templates, so a 1-arg `vector<int>` couldn't bind against the 2-param primary `template<class T, class Allocator = allocator<T>>`. The instance never materialised. `apply_ctad` now emits the param's default-arg expression itself (deep-copied from the primary's `TemplateParamList` entry) for each undeduced default param; the existing `substitute` then rewrites the embedded `T` references with the bound type. Test: [`template_default_arg_ctad`](../tests/unit/tree_interp/template_default_arg_ctad.in). | [src/parser/rules/brace_construct_expr.cpp](../src/parser/rules/brace_construct_expr.cpp), [src/semantics/apply_ctad.cpp](../src/semantics/apply_ctad.cpp) | ✅ |
 | 98 | Class templates with default args that themselves contain a template-id — `template<class T, class A = allocator<T>> class vector` — silently failed to fold into a `TemplateDecl`. Two coupled parser fixes: (a) `template-id-typed` now flags the nested `<` inside such a default as `unambig_leading` when the outer `<` is preceded by the `template` keyword (template-param-list opener). Without this, the inner `allocator<T>` couldn't disambiguate from a `<` comparison, so the default-arg consumption in `template-param-list` failed and the surrounding `TemplateDecl` never formed. (b) `param-list` now recognises a fused `BinaryOp(=, NameRef, default-Expr)` in a parameter slot — the generic `binary-op` rule sometimes claims the `Name = default` chunk before `param-list` reaches it, leaving the param-list rule unable to find the next-comma boundary. The unfuse path splits the BinaryOp in place into separate name + init siblings and resumes the per-param walk. Effect: `std::vector`, `std::basic_string`, and similar templates now register with `is_template = true`. ~9 (was 5) vector ctors parse correctly. Downstream end-to-end instantiation of `std::vector<int>` is still blocked by a separate instantiator gap (default class-template args aren't filled when the use-site omits them — even an explicit `Vec<int>` against `template<class T, class A = Alloc<T>>` fails at the IR layer). Test: [`template_default_arg_parsing`](../tests/unit/tree_interp/template_default_arg_parsing.in). | [src/parser/rules/template_id_typed.cpp](../src/parser/rules/template_id_typed.cpp), [src/parser/rules/param_list.cpp](../src/parser/rules/param_list.cpp) | ✅ |
-| 97 | Runtime initializer_list-ctor dispatch — `Cls c{e0, e1, …}` per [over.match.list]/1. Three IR helpers added to [src/ir/lower.cpp](../src/ir/lower.cpp): (a) `pick_il_constructor(cls, &out_il_cls)` finds the unique class ctor whose first non-default param has IR type `Struct(initializer_list<E>)` — recognised by the canonical name prefix `initializer_list<` on the IL class instance. (b) `find_own_field` looks up a Class field by name. (c) `build_il_ctor_call_block` synthesises a Block: hidden `E[N]` array local seeded from the brace elements; hidden `initializer_list<E>` local with `begin_` set to `&arr[0]` and `size_` to N; default-init for the user var; finally `Call(ctor, &user, __il_obj)`. `lower_var_decl`'s brace-init class path now tries the IL ctor first — matching the standard's preference — falling back to the per-element ctor / aggregate paths. Tested end-to-end on custom IL-ctor classes (`Sum{1,2,3,4,5}.total == 15`). std::vector / std::string still fail at apply_ctad-time because their `vector` Declaration in the std namespace has `is_template=false` (a separate symbol-table bug — friend-class / partial-spec interactions in `<vector>` register an extra non-template entry that wins the resolved-decl pin). When that's untangled, the IL-ctor runtime path is ready to fire for them too. Test: [`il_ctor_runtime`](../tests/unit/tree_interp/il_ctor_runtime.in). | [src/ir/lower.cpp](../src/ir/lower.cpp) | 🟡 |
+| 97 | Runtime initializer_list-ctor dispatch — `Cls c{e0, e1, …}` per [over.match.list]/1. Three IR helpers added to [src/ir/lower.cpp](../src/ir/lower.cpp): (a) `pick_il_constructor(cls, &out_il_cls)` finds the unique class ctor whose first non-default param has IR type `Struct(initializer_list<E>)` — recognised by the canonical name prefix `initializer_list<` on the IL class instance. (b) `find_own_field` looks up a Class field by name. (c) `build_il_ctor_call_block` synthesises a Block: hidden `E[N]` array local seeded from the brace elements; hidden `initializer_list<E>` local with `begin_` set to `&arr[0]` and `size_` to N; default-init for the user var; finally `Call(ctor, &user, __il_obj)`. `lower_var_decl`'s brace-init class path now tries the IL ctor first — matching the standard's preference — falling back to the per-element ctor / aggregate paths. Tested end-to-end on custom IL-ctor classes (`Sum{1,2,3,4,5}.total == 15`). std::vector / std::string still fail at apply_ctad-time because their `vector` Declaration in the std namespace has `is_template=false` (a separate symbol-table bug — friend-class / partial-spec interactions in `<vector>` register an extra non-template entry that wins the resolved-decl pin). When that's untangled, the IL-ctor runtime path is ready to fire for them too. Test: [`il_ctor_runtime`](../tests/unit/tree_interp/il_ctor_runtime.in). **Update 2026-08-15 (#280):** untangled — `std::vector<int> v{1,2,3}` and `std::string s{'a','b','c','d'}` now construct, index and destroy end-to-end through this path, and the three helpers live in [src/ir/lower_class_init.cpp](../src/ir/lower_class_init.cpp) (`pick_il_constructor` :490, `build_il_ctor_call_block` :870), not `lower.cpp`. What still fails is the CTAD spelling and `multimap` — see section D. | [src/ir/lower_class_init.cpp](../src/ir/lower_class_init.cpp) | ✅ |
 | 96 | Pack args + NTTP arithmetic in explicit deduction guide results — std::array's `template<class T, class... U> array(T, U...) -> array<T, 1 + sizeof...(U)>` shape. Two coupled fixes: (a) `scope_builder::register_deduction_guide` now builds a `ScopeKind::TemplateParams` scope hosting the guide's params and registers each as a `TemplateParam` Declaration with `is_dependent=true`. Without this `mark_dependent_names` couldn't flag the guide's `NameRef T` / `NameRef U` uses as dependent, and `substitute` left them un-substituted. (b) `apply_ctad::try_apply_guide` extended with pack-aware matching: identifies a trailing `PackExpansion(NameRef U)` in the guide's `ArgList`, deduces leading non-pack params per-arg, then absorbs the tail call-args into `SubstitutionPackMap[U]`. The pack-aware `substitute` overload expands the pack and folds `sizeof...(U)` to a literal; `fold_template_arg_constants` (running right after `apply_ctad`) then collapses any `1 + IntegerLit(N)` BinaryOps in the resulting `TemplateArgList` to a single literal. So `std::array{1, 2, 3, 4, 5}` now deduces `std::array<int, 5>` via the standard explicit-guide path rather than the bespoke aggregate-single-array-field fallback (kept as a safety net). Pack must be trailing; mid-list pack guide params and multi-pack templates are still bailed. Test: [`ctad_pack_guide_nttp`](../tests/unit/tree_interp/ctad_pack_guide_nttp.in). | [src/semantics/apply_ctad.cpp](../src/semantics/apply_ctad.cpp), [src/semantics/scope_builder.cpp](../src/semantics/scope_builder.cpp) | ✅ |
 | 95 | Pack ctors as implicit deduction guides. Extends `try_implicit_ctor_guide` with: (a) Tracks the class's pack template param (`template<class... Ts>`) and the ctor's own pack template param separately in `class_pack_param` / `ctor_pack_param`. Multi-pack-param templates aren't supported yet (single-pack convention). (b) Identifies pack `ParamDecl`s in both AST shapes — `Ts... vals` (`ParamDecl is_pack=true`) and anonymous `Ts...` (`ParamDecl > PackExpansion(NameRef Ts)`). (c) Splits the call into leading non-pack args (per-element deduction) plus the pack-absorbing tail; each tail arg's `infer_type` lands in `SubstitutionPackMap[pack_name]`. (d) Result `Cls<class_params…>` emits the pack class param wrapped in a `PackExpansion(NameRef pack_name)`; the pack-aware `substitute` overload expands it to N concrete args. The all-bound check treats a pack class param as bound when `pack_mapping` has its entry (possibly zero-length). Runtime-side limitation: cpplet's instantiator only expands pack `ParamDecl`s into individual `Function::params` slots when the pack has 0 or 1 elements. Larger packs leave a single `rest` slot on the IR Function and `pick_constructor`'s arity-match no longer fires; the CTAD deduction still produces the right `Cls<inferred…>` type for any size, but actually calling the ctor at runtime is blocked on the instantiator-side pack expansion (separate fix). Test: [`ctad_pack_ctor`](../tests/unit/tree_interp/ctad_pack_ctor.in). | [src/semantics/apply_ctad.cpp](../src/semantics/apply_ctad.cpp) | 🟡 |
 | 94 | Templated constructors as implicit deduction guides + `initializer_list<T>`-ctor brace-init shortcut. Extends `try_implicit_ctor_guide`: (a) when a ctor's Declaration carries its own `template_decl_node` (e.g. `template<U> W(T x, U y)`), the ctor's own param names are unioned into the deduction set alongside the class-template params; deduction can now consume both T (from arg 0) and U (from arg 1). The result type stays `Cls<class_params…>` — ctor params drop out post-deduction, so guides where some class param isn't deducible from the ctor signature (`std::vector(InputIt, InputIt)` — class param `T` never appears) correctly fall through. Pack ctor templates skipped. (b) New `synth_init_list_type` + initializer-list shortcut per [over.match.list]/1: for brace-init when a ctor has a single non-default `initializer_list<X>` param, synthesise a virtual arg of type `initializer_list<infer_type(brace_args[0])>` and deduce `X` against the ctor's param type. Required-param counting now also distinguishes default-arg params from no-default ones, so ctors like `vector(initializer_list<T>, Allocator = Allocator())` participate via the IL path even though their declared arity is 2. The runtime IR side hasn't yet learned how to **dispatch** a call to an initializer_list ctor (no backing storage materialisation), so this fix only advances CTAD's deduction; downstream lower_var_decl still hits "multi-element brace-init not yet supported" when actually constructing the deduced instance. Test: [`ctad_templated_ctor`](../tests/unit/tree_interp/ctad_templated_ctor.in). | [src/semantics/apply_ctad.cpp](../src/semantics/apply_ctad.cpp) | 🟡 |
@@ -258,31 +258,58 @@ Closed in this session:
   closed a latent correctness bug where `: x(p*2)` mem-inits were
   silently replaced by aggregate `x=p`)
 
+**No longer blocked** (re-verified 2026-08-15, #280 — this section
+used to claim `<vector>` / `<string>` "declare ctor signatures but
+all bodies `throw 0`", and that the IR could not dispatch an
+`initializer_list` ctor; neither has been true since the containers
+were implemented and fix 97 landed):
+
+- `std::vector<int> v{3, 1, 4}` constructs, indexes and destroys
+  end-to-end. `pick_il_constructor`
+  ([src/ir/lower_class_init.cpp:490](../src/ir/lower_class_init.cpp))
+  and `build_il_ctor_call_block` (same file, :870) synthesise the
+  `__il_arr` / `__il_obj` backing storage and call the real ctor at
+  [std/vector:119](../std/vector). Pinned by
+  [`tests/std/vector/init_list_ctor`](../tests/std/vector/init_list_ctor.in)
+  and [`basic_il_ctor`](../tests/std/vector/basic_il_ctor.in).
+- `std::string s{'a','b','c','d'}` likewise runs (`size() == 4`,
+  element access correct) through
+  [std/string:381](../std/string). Pinned by
+  [`tests/std/string/init_list_ctor`](../tests/std/string/init_list_ctor.in).
+- Residual `throw 0;` stub counts as of 2026-08-15: std/vector 5 of
+  900 lines (alloc-aware copy/move ctors, an `InputIt`-range
+  overload, the `formatter` methods), std/string 46 of 1459,
+  std/map 17 of 519 — the core paths are real bodies, not stubs.
+  Per-header state is tracked in [docs/std/README.md](std/README.md).
+
 Remaining shapes that still hit this placeholder fall into 2
-buckets, both blocked deeper:
+buckets:
 
-1. **std::vector / std::string / std::multimap brace-init** —
-   `std::vector v{3, 1, 4}`, `std::string s{'a','b','c','d'}`.
-   cpplet's `<vector>` / `<string>` declare ctor signatures but all
-   bodies `throw 0`. With the new ctor-call path the ctor IS now
-   selected, but the body throws at runtime. Blocked on a real
-   container implementation. ~9 cppref tests affected.
+1. **`multimap` brace-init — a missing std/ ctor, not a compiler
+   gap.** `std::multimap<int,int> m{{1,2},{1,3},{2,4}}` still lowers
+   to `multi-element brace-init not yet supported`
+   ([src/ir/lower_expr.cpp:1175](../src/ir/lower_expr.cpp)) because
+   `class multimap` in [std/map](../std/map) declares no
+   `multimap(initializer_list<pair<Key, T>>, …)` ctor at all — only
+   `map` has one (std/map:88), and for `multimap` only the
+   *deduction guide* exists (std/map:490). `pick_il_constructor`
+   finds no candidate and the aggregate fallback then fails.
+   `m.insert({1, 2})` works, so the container itself is fine. ❌
+   (a std/ task, not an IR one)
 
-2. **Class CTAD via constructor-derived implicit guides** —
-   addressed in fixes 93 (non-template ctors + aggregate-member
-   candidate) and 94 (templated ctors + initializer_list-ctor
-   shortcut). CTAD deduction now produces the right
-   `Cls<deduced_args…>` type slot for these shapes. Remaining ~11
-   cppref failures in this bucket are all `std::vector{…}` /
-   `std::string{…}` / `std::multimap{…}` / `std::fstream{…}`:
-   - For non-IL-ctor matches the ctor body `throws 0` (cpplet's
-     container stubs aren't implemented).
-   - For the IL-ctor brace-init path, `lower_var_decl` doesn't yet
-     dispatch a call with a synthesised `initializer_list<E>`
-     value — backing storage materialisation is missing in IR.
-
-   Both need IR-level work: container body implementation OR
-   initializer_list-value synthesis in the brace-init lowering.
+2. **CTAD form of a container brace-init** — `std::vector v{3, 1, 4}`
+   with no explicit template args deduces `vector<int, int>`: the
+   defaulted `Allocator` param binds to the third brace element
+   instead of falling back to `allocator<T>`, because the
+   element-wise ctor `vector(size_type, const T&, const Allocator&)`
+   competes as an implicit guide *alongside* rather than *after* the
+   `initializer_list` ctor ([over.match.list]/1). The deduced
+   instance is nonsense, so its body lowers to a Placeholder at
+   runtime — the explicitly spelled `std::vector<int, int> v{…}`
+   fails identically, which is how you tell this apart from a
+   brace-lowering bug. Tracked as
+   [#710](https://github.com/IvanPleshkov/cpplet/issues/710). The
+   explicit-argument form is unaffected. ❌
 
 A third minor case: `std::initializer_list v1 = {1, 2, 3}` (CTAD on
 initializer_list) — the class has private fields with private ctors,

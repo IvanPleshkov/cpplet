@@ -1,0 +1,30 @@
+// `std::basic_string(initializer_list<CharT>)` ctor (std/string:381),
+// reached through the IR's IL-ctor path (pick_il_constructor +
+// build_il_ctor_call_block). Pins the "no longer blocked" claim in
+// docs/bugs.md section D — the ctor body is real, not a `throw 0;`
+// stub. See #280.
+
+#include <string>
+
+int main() {
+    std::string s{'a', 'b', 'c', 'd'};
+
+    // 1: brace-init produced the wrong length.
+    if (s.size() != 4) return 1;
+    // 2: the ctor body ran but copied nothing.
+    if (s.empty()) return 2;
+    // 3-6: element-wise contents.
+    if (s[0] != 'a') return 3;
+    if (s[1] != 'b') return 4;
+    if (s[2] != 'c') return 5;
+    if (s[3] != 'd') return 6;
+
+    // 7: single-element list.
+    std::string one{'z'};
+    if (one.size() != 1 || one[0] != 'z') return 7;
+
+    // 8: the string is a real string, not just a char buffer.
+    if (s != "abcd") return 8;
+
+    return 0;
+}
