@@ -680,6 +680,20 @@ struct Class {
     // at distinct offsets inside the union's storage, which the
     // one-Value-per-slot model cannot express. #685.
     std::vector<int> field_union_rep;
+    // [dcl.init.aggr]/2 — a union is ONE element of the aggregate
+    // that contains it, however many members it declares, and an
+    // anonymous union's members are flattened into this layout
+    // (#585) rather than nested. So exactly one slot per union group
+    // — its representative — may consume a positional initializer;
+    // every other member of the group is a "shadow" slot that must
+    // be skipped when elements are mapped to slots. Skipping it in
+    // the lowerer alone is not enough: the interpreter walks the
+    // same layout to place `Construct` children, so both sides must
+    // ask this question the same way (#675).
+    bool is_union_shadow_slot(std::size_t i) const {
+        return i < field_union_rep.size() && field_union_rep[i] >= 0
+               && static_cast<std::size_t>(field_union_rep[i]) != i;
+    }
     // Non-owning back-pointers into Module::functions. Includes
     // inherited methods (each appears once per inheritance path).
     // A method is just a Function whose first parameter is `this`.

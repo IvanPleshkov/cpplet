@@ -206,12 +206,17 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
             lower_class_construct_with_bases(init_list, cls, cls_type)) {
         return with_bases;
     }
-    // Index args by own-field position.
+    // Index args by own-field position. A union contributes exactly
+    // ONE position ([dcl.init.aggr]/2) even though every member of
+    // it owns a layout slot, so the shadow slots drop out of this
+    // numbering — and out of the interpreter's matching walk over
+    // `class_ref->fields` (#675).
     std::size_t own_count = 0;
     TypePtr single_field_type = nullptr;
     std::vector<TypePtr> own_types;
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         if (i < cls->field_origin.size() && cls->field_origin[i] == cls) {
+            if (cls->is_union_shadow_slot(i)) continue;
             if (own_count == 0) single_field_type = cls->fields[i].type;
             own_types.push_back(cls->fields[i].type);
             ++own_count;
@@ -249,13 +254,33 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
         return out;
     }
     std::vector<IrNodePtr> arg_irs(own_count);
-    auto own_idx_by_name = [&](std::string_view nm) -> std::size_t {
+    // Designator → own position. Naming a union member that is not
+    // its group's representative (`U u{.d = 2.5}`) still targets the
+    // group's ONE position; the value keeps the NAMED member's type,
+    // which is what makes it the active member — the same shape a
+    // plain `u.d = 2.5` store leaves in the shared slot (#675).
+    auto own_idx_by_name = [&](std::string_view nm,
+                               TypePtr& out_type) -> std::size_t {
         std::size_t k = 0;
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
-            if (i < cls->field_origin.size() && cls->field_origin[i] == cls) {
-                if (cls->fields[i].name == nm) return k;
-                ++k;
+            if (i >= cls->field_origin.size()
+                || cls->field_origin[i] != cls) continue;
+            if (cls->fields[i].name == nm) {
+                out_type = cls->fields[i].type;
+                if (!cls->is_union_shadow_slot(i)) return k;
+                // Shadow member: count the positions up to its
+                // representative instead.
+                const std::size_t rep =
+                    static_cast<std::size_t>(cls->field_union_rep[i]);
+                std::size_t r = 0;
+                for (std::size_t j = 0; j < rep; ++j) {
+                    if (j < cls->field_origin.size()
+                        && cls->field_origin[j] == cls
+                        && !cls->is_union_shadow_slot(j)) ++r;
+                }
+                return r;
             }
+            if (!cls->is_union_shadow_slot(i)) ++k;
         }
         return SIZE_MAX;
     };
@@ -263,21 +288,22 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     for (const auto& elem : init_list.children) {
         if (!elem) continue;
         std::size_t slot;
+        TypePtr slot_type = nullptr;
         const Node* val_ast = elem.get();
         if (elem->kind == NodeKind::DesignatedInit) {
             if (elem->children.size() < 2) return nullptr;
             const Node& fname = *elem->children[0];
             if (fname.kind != NodeKind::NameRef) return nullptr;
-            slot = own_idx_by_name(fname.text);
+            slot = own_idx_by_name(fname.text, slot_type);
             if (slot == SIZE_MAX) return nullptr;
             val_ast = elem->children[1].get();
         } else {
             slot = positional++;
+            if (slot < own_types.size()) slot_type = own_types[slot];
         }
         if (slot >= own_count) return nullptr;
         if (!val_ast) return nullptr;
-        arg_irs[slot] = lower_aggregate_element(
-            *val_ast, slot < own_types.size() ? own_types[slot] : nullptr);
+        arg_irs[slot] = lower_aggregate_element(*val_ast, slot_type);
         if (!arg_irs[slot]) return nullptr;
     }
     auto out = make_node(IrKind::Construct, init_list);
@@ -339,6 +365,7 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
         if (i < cls->field_origin.size() && cls->field_origin[i] != cls) {
             continue;
         }
+        if (cls->is_union_shadow_slot(i)) continue;   // #675
         slots.push_back(i);
     }
 
@@ -1966,6 +1993,10 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         if (i < cls->field_origin.size()
             && cls->field_origin[i] != cls) continue;
+        // A union — named, or an anonymous one flattened into this
+        // layout — is ONE element, so only its representative slot
+        // takes an initializer (#675).
+        if (cls->is_union_shadow_slot(i)) continue;
         positional_slots.push_back(i);
     }
     auto positional_field_at = [&](std::size_t pos,
@@ -1992,6 +2023,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         if (i < cls->field_origin.size()
             && cls->field_origin[i] != cls) continue;
+        if (cls->is_union_shadow_slot(i)) continue;
         if (own_field_count == 0) {
             elision_field_idx = i;
             elision_field_type = cls->fields[i].type;

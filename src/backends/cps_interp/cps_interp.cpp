@@ -1804,6 +1804,12 @@ private:
             for (std::size_t i = 0; i < cls->fields.size(); ++i) {
                 if (i < cls->field_origin.size()
                     && cls->field_origin[i] != cls) continue;
+                // A union is ONE element however many members share
+                // its storage — the lowerer left the shadow slots
+                // out of the child list, so skip them here too or
+                // every element after the union lands one slot off
+                // (#675).
+                if (cls->is_union_shadow_slot(i)) continue;
                 order.push_back(i);
             }
             for (std::size_t k = 0;
@@ -1824,16 +1830,46 @@ private:
             const bool is_own = (i < cls->field_origin.size())
                                 && cls->field_origin[i] == cls;
             const Value* supplied = by_slot.empty() ? nullptr : by_slot[i];
+            // A member that shares a union's storage without owning
+            // its representative slot never consumes an element and
+            // is never read — a member access routes to the
+            // representative. Its own default member initializer,
+            // if any, belongs to the shared slot; the representative
+            // arm below picks it up, exactly as `build_struct_fields`
+            // does for a default-constructed object (#675).
+            if (is_own && cls->is_union_shadow_slot(i)) {
+                fields.push_back(default_value(cls->fields[i].type));
+                continue;
+            }
             if (is_own) {
+                // The initializer of ANY member of this union group
+                // initialises the shared slot ([class.union]/8 allows
+                // at most one), so a representative with no
+                // initializer of its own still looks for a sibling's.
+                const IrNode* own_init =
+                    (i < cls->field_init_ir.size() && cls->field_init_ir[i])
+                        ? cls->field_init_ir[i].get() : nullptr;
+                if (!own_init && i < cls->field_union_rep.size()
+                    && cls->field_union_rep[i] == static_cast<int>(i)) {
+                    for (std::size_t j = i + 1; j < cls->fields.size(); ++j) {
+                        if (j >= cls->field_union_rep.size()
+                            || cls->field_union_rep[j]
+                                   != static_cast<int>(i)) continue;
+                        if (j < cls->field_init_ir.size()
+                            && cls->field_init_ir[j]) {
+                            own_init = cls->field_init_ir[j].get();
+                            break;
+                        }
+                    }
+                }
                 if (supplied) {
                     fields.push_back(*supplied);
                 } else if (by_slot.empty() && own_pos < childVals.size()) {
                     fields.push_back(childVals[own_pos]);
-                } else if (i < cls->field_init_ir.size()
-                           && cls->field_init_ir[i]) {
+                } else if (own_init) {
                     Machine sub(*this, Nested{});
                     Value fv = sub.eval_standalone(
-                        *cls->field_init_ir[i], cls->field_init_this,
+                        *own_init, cls->field_init_this,
                         cls->field_init_this ? &v : nullptr);
                     fields.push_back(std::move(fv));
                 } else {

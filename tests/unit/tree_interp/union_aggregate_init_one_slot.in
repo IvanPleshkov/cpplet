@@ -1,0 +1,93 @@
+// #675 — [dcl.init.aggr]/2: a union is ONE element of the aggregate
+// that contains it, however many members it declares. cpplet
+// flattens an anonymous union's members into the enclosing layout
+// (#585), and the aggregate mapper handed each of those slots its
+// own positional initializer: `S{1, 5, 9}` below wrote 5 into `i`,
+// 9 into `d` — which since #685 is the SAME storage, so `i` read
+// back as the bits of 9.0 — and left `z` default-initialised.
+// Every element after a union was one slot off.
+//
+// The lowerer and the interpreter both walk the class layout to map
+// elements onto slots, so both had to learn to skip a union's
+// non-representative slots; the cases below cover each mapper:
+// the statement path (`build_class_brace_init_block`), the prvalue
+// path (`lower_class_construct`), and the with-bases prvalue path.
+// Values cross-checked against g++ 2026-08-15.
+
+struct S {
+    int tag;
+    union { int i; double d; };
+    int z;
+};
+
+// A default member initializer on a union member initialises the
+// shared storage, whichever member carries it ([class.union]/8).
+struct D {
+    int tag;
+    union { int i; double d = 2.5; };
+    int z;
+};
+
+union U { int i; double d; };
+
+struct B { int b0; };
+struct X : B { int tag; union { int i; double d; }; int z; };
+
+S make() { return S{1, 5, 9}; }
+S global{1, 5, 9};
+
+int by_value(S v) { return v.tag + v.i * 10 + v.z * 100; }
+
+int main() {
+    // 1 — statement path: the union takes ONE element, `z` the next.
+    S s{1, 5, 9};
+    if (s.tag != 1) return 1;
+    if (s.i != 5) return 2;
+    if (s.z != 9) return 3;
+
+    // 2 — prvalue path: returned temporary, global, call argument.
+    S m = make();
+    if (m.tag + m.i * 10 + m.z * 100 != 951) return 4;
+    if (global.tag + global.i * 10 + global.z * 100 != 951) return 5;
+    if (by_value(S{1, 5, 9}) != 951) return 6;
+
+    // 3 — the union element written in its own braces.
+    S b{1, {5}, 9};
+    if (b.tag + b.i * 10 + b.z * 100 != 951) return 7;
+
+    // 4 — a named union is one element too: only the first member.
+    U u{7};
+    if (u.i != 7) return 8;
+
+    // 5 — a designator may name any union member; the value stays
+    // the NAMED member's, which is what makes it the active one.
+    U ud{.d = 2.5};
+    if (ud.d != 2.5) return 9;
+
+    // 6 — unsupplied elements after the union still default.
+    S few{2};
+    if (few.tag != 2) return 10;
+    if (few.i != 0) return 11;
+    if (few.z != 0) return 12;
+
+    // 7 — an unsupplied union group falls back to its member's
+    // default initializer; a supplied one overrides it.
+    D d1{7};
+    if (d1.tag != 7) return 13;
+    if (d1.d != 2.5) return 14;
+    if (d1.z != 0) return 15;
+    D d2{7, {3}, 8};
+    if (d2.tag != 7) return 16;
+    if (d2.i != 3) return 17;
+    if (d2.z != 8) return 18;
+
+    // 8 — base subobjects are elements ahead of the own members
+    // (#667), and the union still collapses to one of them.
+    X x{{1}, 2, 3, 4};
+    if (x.b0 != 1) return 19;
+    if (x.tag != 2) return 20;
+    if (x.i != 3) return 21;
+    if (x.z != 4) return 22;
+
+    return 0;
+}
