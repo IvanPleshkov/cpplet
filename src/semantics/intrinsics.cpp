@@ -2071,9 +2071,49 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     // Resolve `decltype(expr)` args to their inferred types so all
     // type-shape traits (`__is_const(decltype(x))`, `__is_pointer
     // (decltype(p))`, …) compare against the underlying type rather
-    // than the `DecltypeExpr` wrapper. Mutates the args slot via
-    // const_cast — the caller owns the AST and the fold-time tree
-    // is the canonical home for these resolved arguments.
+    // than the `DecltypeExpr` wrapper.
+    //
+    // The rewrite is STAGED, not applied in place (#403): every
+    // replacement is parked in `pending` and only committed to the
+    // caller's AST once we know this call actually folds. The block
+    // used to `const_cast` the args slot up front, before the
+    // dependent-bail below — a side effect on a no-op path, and one
+    // the retry can never undo, because the next fold pass sees a
+    // resolved type where the `DecltypeExpr` used to be and has no
+    // way to redo the inference. That matters because this pass runs
+    // BEFORE `resolve_auto_types`: an operand declared `auto& r = c;`
+    // still has a placeholder type slot here, so the eager commit
+    // baked `auto&` into the argument and every later pass answered
+    // from the placeholder (`__is_same(decltype(r), C&)` → false).
+    //
+    // `pending` holds (index, replacement); `arg_at` reads the
+    // effective argument — the staged node when there is one, the
+    // caller's otherwise — so the checks below see what the fold
+    // would see without anything having been written yet.
+    std::vector<std::pair<std::size_t, NodePtr>> pending;
+    auto arg_at = [&args, &pending](std::size_t i) -> const Node* {
+        for (const auto& p : pending) {
+            if (p.first == i) return p.second.get();
+        }
+        return args.children[i].get();
+    };
+    // A type slot that still spells a placeholder (`auto`, `auto&`,
+    // `const auto*`) is not an answer — it is the absence of one
+    // until `resolve_auto_types` has run. Fold nothing from it; a
+    // later `fold_intrinsics` pass retries post-resolution.
+    auto contains_placeholder = [](const Node* n) {
+        std::vector<const Node*> work;
+        if (n) work.push_back(n);
+        while (!work.empty()) {
+            const Node* cur = work.back();
+            work.pop_back();
+            if (!cur) continue;
+            if (cur->kind == NodeKind::BuiltinType
+                && cur->keyword_id == KeywordId::Auto) return true;
+            for (const auto& c : cur->children) work.push_back(c.get());
+        }
+        return false;
+    };
     {
         // Helper: follow `using A = B;` / `typedef B A;` chains until
         // we land on a non-alias type. Used to expose a buried
@@ -2107,9 +2147,22 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             }
             return t;
         };
-        auto& mutable_args = const_cast<Node&>(args);
-        for (auto& a : mutable_args.children) {
-            if (!a) continue;
+        for (std::size_t ai = 0; ai < args.children.size(); ++ai) {
+            if (!args.children[ai]) continue;
+            // The staged view of this argument: `a` starts as the
+            // caller's node and moves to the replacement as soon as
+            // one is built, so the two rewrite steps below chain the
+            // way they did when they wrote through the AST.
+            const Node* a = args.children[ai].get();
+            // Park a replacement without touching the caller's AST.
+            auto stage = [&pending, &a, ai](NodePtr repl) {
+                for (auto& p : pending) {
+                    if (p.first == ai) { p.second = std::move(repl);
+                                          a = p.second.get(); return; }
+                }
+                pending.emplace_back(ai, std::move(repl));
+                a = pending.back().second.get();
+            };
             // First, normalise NameRef / QualifiedName arguments that
             // chain through `using` aliases down to a `DecltypeExpr`.
             // Without this step `is_signed<ptrdiff_t>` (where
@@ -2118,10 +2171,10 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // alias, not the decltype.
             if (a->kind == NodeKind::NameRef
                 || a->kind == NodeKind::QualifiedName) {
-                const Node* peeled = walk_aliases(a.get());
-                if (peeled && peeled != a.get()
+                const Node* peeled = walk_aliases(a);
+                if (peeled && peeled != a
                     && peeled->kind == NodeKind::DecltypeExpr) {
-                    a = deep_copy(*peeled);
+                    stage(deep_copy(*peeled));
                 }
             }
             if (a->kind != NodeKind::DecltypeExpr) continue;
@@ -2167,10 +2220,18 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 }
             }
             if (!ty) continue;
-            // Skip if the inferred type is still bare `auto` — we'd
-            // be no better off than the DecltypeExpr.
-            if (ty->kind == NodeKind::BuiltinType
-                && ty->keyword_id == KeywordId::Auto) continue;
+            // The operand's declared type is still a placeholder —
+            // `auto x = …`, `auto& r = …`, `const auto* p = …`. This
+            // pass runs before `resolve_auto_types`, so there is no
+            // answer to give yet: abandon the whole fold (staged
+            // rewrites included) and let a later `fold_intrinsics`
+            // pass retry once the placeholder is resolved. Committing
+            // it was the bug — bare `auto` merely `continue`d and the
+            // trait then classified the raw `DecltypeExpr` as "not a
+            // class" (a wrong `false`), while `auto&` was not caught
+            // at all and got baked into the caller's AST, so every
+            // later pass kept answering from the placeholder.
+            if (contains_placeholder(ty.get())) return nullptr;
             if (was_paren_form) {
                 // Only when the inner is an lvalue do we promote to
                 // `T&`; prvalues pass through unchanged. The private
@@ -2204,7 +2265,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                     ty = std::move(ref);
                 }
             }
-            a = std::move(ty);
+            stage(std::move(ty));
         }
     }
     // Bail on any dependent argument — the intrinsic will be re-tried
@@ -2227,8 +2288,24 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         }
         return false;
     };
-    for (const auto& a : args.children) {
-        if (contains_dependent(a.get())) return nullptr;
+    for (std::size_t ai = 0; ai < args.children.size(); ++ai) {
+        // Read through `arg_at`: the dependence question is about the
+        // arguments this fold would actually use, and the staged
+        // `decltype` rewrites are still uncommitted at this point.
+        if (contains_dependent(arg_at(ai))) return nullptr;
+    }
+
+    // Past every early bail — commit the staged `decltype` rewrites
+    // to the caller's AST. const_cast because the caller owns the
+    // tree and the fold-time tree is the canonical home for these
+    // resolved arguments; doing it HERE rather than at the rewrite
+    // keeps the no-op paths above side-effect free (#403).
+    if (!pending.empty()) {
+        auto& mutable_args = const_cast<Node&>(args);
+        for (auto& p : pending) {
+            mutable_args.children[p.first] = std::move(p.second);
+        }
+        pending.clear();
     }
 
     // Structural type-shape predicates ([meta.unary.cat]).

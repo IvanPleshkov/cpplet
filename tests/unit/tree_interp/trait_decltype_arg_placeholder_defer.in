@@ -1,0 +1,123 @@
+// #403 — a `decltype(x)` trait argument whose operand is declared with
+// a PLACEHOLDER type (`auto`, `auto&`, `const auto&`, `auto*`).
+//
+// `fold_intrinsics` runs before `resolve_auto_types`, so at fold time
+// those declarations still spell `auto`. The fold used to answer from
+// the placeholder anyway: bare `auto` left the argument as a raw
+// `DecltypeExpr`, which the class-shape traits classify as "not a
+// class" (a wrong `false`), and `auto&` / `const auto&` / `auto*` were
+// not detected at all — the inferred `auto&` was written straight into
+// the caller's AST via const_cast, so every later pass kept answering
+// from the placeholder and `__is_same(decltype(r), C&)` was false.
+//
+// Now an unresolved placeholder abandons the fold (staged rewrites and
+// all) and a later `fold_intrinsics` pass retries post-resolution.
+// Every expectation below was cross-checked against `g++ -std=c++2b`
+// with the equivalent <type_traits> spellings.
+
+struct C { int a; };
+struct D { int b; };
+
+C gc;
+C* gcp = &gc;
+
+auto gv = gc;                 // C
+auto& gr = gc;                // C&
+const auto& gcr = gc;         // const C&
+auto* gp = &gc;               // C*
+auto gpv = gcp;               // C*
+auto gi = 7;                  // int
+const auto gci = 7;           // const int
+
+using Av = decltype(gv);
+using Ar = decltype(gr);
+using Acr = decltype(gcr);
+using Ap = decltype(gp);
+using Apv = decltype(gpv);
+using Ai = decltype(gi);
+using Aci = decltype(gci);
+
+// Controls: the same shapes spelled without a placeholder always
+// worked and must keep working.
+C cv;
+C& cr = gc;
+const C& ccr = gc;
+C* cp = &gc;
+using Bv = decltype(cv);
+using Br = decltype(cr);
+using Bcr = decltype(ccr);
+using Bp = decltype(cp);
+
+// A dependent argument in the SAME call is what made the eager
+// const_cast observable: the fold bailed on `T`, but only after it had
+// already baked the placeholder into the argument list.
+template <class T>
+int same_as(void) {
+    return __is_same(Ar, T) ? 1 : 0;
+}
+
+template <class T>
+int classy(void) {
+    return (__is_class(Av) && __is_class(T)) ? 1 : 0;
+}
+
+// The placeholder inside a template body: `av`'s type is concrete, the
+// second argument is not.
+template <class T>
+int local_auto(void) {
+    auto av = gc;
+    return __is_same(decltype(av), T) ? 1 : 0;
+}
+
+int main() {
+    // --- bare `auto`: the wrong-`false` half -------------------------
+    if (!__is_same(Av, C)) return 1;             // 1
+    if (!__is_class(Av)) return 2;               // 2
+    if (__is_same(Av, C&)) return 3;             // 3
+    if (__is_same(Av, D)) return 4;              // 4
+
+    // --- `auto&`: the baked-placeholder half ------------------------
+    if (!__is_same(Ar, C&)) return 5;            // 5
+    if (__is_same(Ar, C)) return 6;              // 6
+    if (__is_class(Ar)) return 7;                // 7  (a reference is not a class)
+    if (!__is_reference(Ar)) return 8;           // 8
+    if (!__is_lvalue_reference(Ar)) return 9;    // 9
+
+    // --- `const auto&` ----------------------------------------------
+    if (!__is_same(Acr, const C&)) return 10;    // 10
+    if (__is_same(Acr, C&)) return 11;           // 11
+    if (!__is_reference(Acr)) return 12;         // 12
+
+    // --- `auto*` / a deduced pointer --------------------------------
+    if (!__is_same(Ap, C*)) return 13;           // 13
+    if (!__is_pointer(Ap)) return 14;            // 14
+    if (__is_class(Ap)) return 15;               // 15
+    if (!__is_same(Apv, C*)) return 16;          // 16
+    if (!__is_pointer(Apv)) return 17;           // 17
+
+    // --- deduced scalars --------------------------------------------
+    if (!__is_same(Ai, int)) return 18;          // 18
+    if (!__is_integral(Ai)) return 19;           // 19
+    if (__is_const(Ai)) return 20;               // 20
+    if (!__is_same(Aci, const int)) return 21;   // 21
+    if (!__is_const(Aci)) return 22;             // 22
+
+    // --- controls: no placeholder anywhere --------------------------
+    if (!__is_same(Bv, C)) return 23;            // 23
+    if (!__is_class(Bv)) return 24;              // 24
+    if (!__is_same(Br, C&)) return 25;           // 25
+    if (!__is_same(Bcr, const C&)) return 26;    // 26
+    if (!__is_same(Bp, C*)) return 27;           // 27
+    if (!__is_pointer(Bp)) return 28;            // 28
+
+    // --- a placeholder arg next to a dependent one ------------------
+    if (same_as<C&>() != 1) return 29;           // 29
+    if (same_as<C>() != 0) return 30;            // 30
+    if (same_as<D&>() != 0) return 31;           // 31
+    if (classy<C>() != 1) return 32;             // 32
+    if (classy<int>() != 0) return 33;           // 33
+    if (local_auto<C>() != 1) return 34;         // 34
+    if (local_auto<D>() != 0) return 35;         // 35
+
+    return 0;
+}
