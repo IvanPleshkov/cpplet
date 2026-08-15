@@ -1,0 +1,42 @@
+// #682 — ordinary unqualified lookup only sees declarations that
+// precede the call. Inside a template that point is the DEFINITION
+// context, not the end of the TU; only ADL, which runs at the point of
+// instantiation, may contribute later declarations.
+// Exit codes: 1..4 name the failing assert.
+
+// 1 — the issue's snippet. Both calls are inside the template body, so
+//     both bind f(long); f(int) is declared afterwards and invisible to
+//     ordinary lookup (int has no associated namespace, so ADL adds
+//     nothing at the point of instantiation either).
+int f(long) { return 1; }
+template <class T> int use(T t) { return f(0) * 10 + f(t); }
+int f(int) { return 2; }
+
+// 2 — the same rule outside a template.
+int p(long) { return 1; }
+int plain() { return p(0); }
+int p(int) { return 2; }
+
+// 3 — a function DECLARED before the call but DEFINED after it is
+//     visible: the forward declaration is what lookup sees, and the
+//     definition is the body that runs. g(double) must not win.
+int g(long);
+int g(double) { return 3; }
+int gcall() { return g(0L); }
+int g(long) { return 7; }
+
+// 4 — ADL still fires at the point of instantiation, so a function
+//     declared after the template definition IS found when it lives in
+//     an associated namespace of an argument.
+namespace n { struct S {}; }
+template <class T> int adl_use(T t) { return h(t); }
+namespace n { int h(S) { return 5; } }
+
+int main() {
+    if (use(0) != 11) return 1;
+    if (plain() != 1) return 2;
+    if (gcall() != 7) return 3;
+    n::S s;
+    if (adl_use(s) != 5) return 4;
+    return 0;
+}

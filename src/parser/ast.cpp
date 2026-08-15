@@ -14,6 +14,23 @@ std::uint64_t node_next_serial() {
     return ++counter;
 }
 
+// #682: TU document order. Pre-order so that a node's number is
+// smaller than every number in its subtree, and every node of an
+// earlier sibling's subtree is smaller than the later sibling's.
+// Iterative to keep deeply nested inputs (#298) off the native stack.
+void stamp_tu_order(Node& root) {
+    std::uint32_t next = 1;
+    std::vector<Node*> stack{&root};
+    while (!stack.empty()) {
+        Node* n = stack.back();
+        stack.pop_back();
+        n->tu_order = next++;
+        for (std::size_t i = n->children.size(); i-- > 0;) {
+            if (n->children[i]) stack.push_back(n->children[i].get());
+        }
+    }
+}
+
 std::uint8_t ChildList::kind_byte(const Node* n) {
     if (!n) return 0xFF;
     const auto k = static_cast<std::size_t>(n->kind);

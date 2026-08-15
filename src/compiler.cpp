@@ -700,6 +700,10 @@ int Compiler::run_pipeline(Stage stop) {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
+    // #682: freeze the TU's document order while the tree still IS the
+    // parse tree. Two-phase lookup needs "declared before this point"
+    // and `SourceLocation` can't answer that across `#include`s.
+    STEP("stamp_tu_order", stamp_tu_order(*root));
     STEP("parser_rescue", semantics::parser_rescue(*root));
     // `template <class T> T C<T>::f() { … }` — fold the out-of-line
     // definition back into the primary template's ClassBody so every

@@ -718,6 +718,11 @@ private:
 // serial → composite key mismatches → no false-positive lookup).
 std::uint64_t node_next_serial();
 
+// #682: stamp every node of a freshly parsed TU with its document
+// order (pre-order walk, so a later sibling outranks every descendant
+// of an earlier one). Run once, right after the parse fixpoint.
+void stamp_tu_order(Node& root);
+
 // #472: every field a Node copy must carry, split out of `Node` into its
 // own base so that copying the payload is `static_cast<NodePayload&>(dst)
 // = src` — complete for every field BY CONSTRUCTION. Adding a field here
@@ -736,6 +741,17 @@ struct NodePayload {
     NodeKind kind = NodeKind::Root;
     SourceLocation start_loc{};
     SourceLocation end_loc{};
+    // #682: TU-wide document order, stamped once by `stamp_tu_order`
+    // right after the parse fixpoint. `SourceLocation` restarts at
+    // line 1 in every `#include`d file, so it cannot order two nodes
+    // that came from different files — this can. Zero means "never
+    // stamped" (a node synthesised by a later pass); consumers must
+    // treat zero as "position unknown" and not draw conclusions.
+    // It lives in the payload on purpose: an instantiated template
+    // body is a COPY of the primary's body, so the copy inherits the
+    // definition-context position, which is exactly what two-phase
+    // lookup has to compare against.
+    std::uint32_t tu_order = 0;
     // Per-kind payload. Each kind uses only a subset; others are zero/empty.
     KeywordId keyword_id = KeywordId::Invalid;   // TokenKw, BuiltinType
     PunctuatorId punct_id = PunctuatorId::Invalid; // TokenPunct

@@ -3690,7 +3690,17 @@ void drop_forward_redeclarations(
     cache_bucket.push_back({std::move(cache_input), functions});
 }
 
-std::vector<const Declaration*> filter_functions(const LookupResult& res) {
+void drop_declarations_after(std::vector<const Declaration*>& functions,
+                              const Node& call_site);
+
+// `call_site` non-null asks for #682 point-of-declaration filtering —
+// pass it only for UNQUALIFIED ordinary lookup. It runs before the
+// forward-redeclaration collapse on purpose: the collapse throws away
+// the early declaration of a function defined further down, which is
+// exactly the evidence "declared before the call" rests on.
+std::vector<const Declaration*> filter_functions(const LookupResult& res,
+                                                  const Node* call_site
+                                                      = nullptr) {
     std::vector<const Declaration*> out;
     std::unordered_set<const Node*> seen;
     for (const Declaration* d : res.candidates) {
@@ -3698,8 +3708,71 @@ std::vector<const Declaration*> filter_functions(const LookupResult& res) {
         if (d->ast_node && !seen.insert(d->ast_node).second) continue;
         out.push_back(d);
     }
+    if (call_site) drop_declarations_after(out, *call_site);
     drop_forward_redeclarations(out);
     return out;
+}
+
+// #682 — point-of-declaration filtering for ordinary unqualified
+// lookup. A namespace-scope function declared AFTER the call is not
+// visible to it ([basic.lookup.unqual]/1); inside a template
+// definition the relevant point is the DEFINITION context
+// ([temp.dep.candidate]: only ADL, which runs at the point of
+// instantiation, may contribute later declarations — which is why
+// this filter deliberately runs before the ADL merge). An
+// instantiated body is a copy of the primary's body, so its nodes
+// carry the definition's `tu_order` and the same comparison serves
+// both phases.
+//
+// Deliberately one-sided, in the spirit of the validate_* passes:
+//   - class members are exempt — a member function body is a
+//     complete-class context, where members declared later ARE
+//     visible ([class.mem.general]/7);
+//   - a candidate that is merely DEFINED later but was declared
+//     before the call stays (the forward declaration is the visible
+//     one, and `drop_forward_redeclarations` keeps the definition);
+//   - if NOTHING is visible at the call, the whole set is kept.
+//     cpplet accepts "call a function declared only later" today;
+//     turning that into an unresolved call is a diagnostics change,
+//     not this fix. The bug being closed is a later declaration
+//     WINNING over a visible one.
+void drop_declarations_after(std::vector<const Declaration*>& functions,
+                              const Node& call_site) {
+    if (call_site.tu_order == 0 || functions.size() < 2) return;
+    auto position_of = [](const Declaration* d) -> std::uint32_t {
+        if (!d->ast_node || d->is_compiler_builtin) return 0;
+        if (!d->owning_scope) return 0;
+        const ScopeKind k = d->owning_scope->kind;
+        if (k != ScopeKind::Global && k != ScopeKind::Namespace) return 0;
+        return d->ast_node->tu_order;
+    };
+    std::vector<std::uint32_t> pos(functions.size());
+    std::size_t late = 0, visible = 0;
+    for (std::size_t i = 0; i < functions.size(); ++i) {
+        pos[i] = position_of(functions[i]);
+        if (pos[i] == 0) continue;                  // exempt / unknown
+        if (pos[i] < call_site.tu_order) ++visible;
+        else ++late;
+    }
+    if (late == 0 || visible == 0) return;
+    std::vector<const Declaration*> kept;
+    kept.reserve(functions.size());
+    for (std::size_t i = 0; i < functions.size(); ++i) {
+        bool keep = pos[i] == 0 || pos[i] < call_site.tu_order;
+        // Rescue a late DEFINITION of an earlier-declared function.
+        for (std::size_t j = 0; !keep && j < functions.size(); ++j) {
+            if (i == j || pos[j] == 0 || pos[j] >= call_site.tu_order) {
+                continue;
+            }
+            if (functions[i]->is_template != functions[j]->is_template) {
+                continue;
+            }
+            if (functions[i]->name != functions[j]->name) continue;
+            keep = function_param_lists_equal(functions[i], functions[j]);
+        }
+        if (keep) kept.push_back(functions[i]);
+    }
+    functions.swap(kept);
 }
 
 // Dedupe a function-decl list by `ast_node` while preserving order.
@@ -3748,7 +3821,12 @@ void resolve_callee(SymbolTable& st,
     req.from_scope = scope;
     req.kind = LookupKind::Ordinary;
     LookupResult res = lookup(st, req);
-    auto functions = filter_functions(res);
+    // #682: point-of-declaration filtering applies to unqualified
+    // ordinary lookup only. A qualified name names a scope, not a point
+    // in the TU, and the ADL merge below is the point-of-instantiation
+    // half of two-phase lookup — both stay unfiltered.
+    auto functions = filter_functions(res, path.size() == 1 ? &callee
+                                                            : nullptr);
 
     // Callable-object dispatch: if the callee is a Variable whose
     // type is a class with `operator()` in its scope, re-target the
