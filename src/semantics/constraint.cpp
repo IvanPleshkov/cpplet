@@ -56,6 +56,17 @@ const Declaration* canonical_class_decl(const Declaration* d) {
 // because `QualifiedName.children.back()->resolved_decl` returns
 // null for a trailing `TemplateId` (the resolver pins the inner
 // `NameRef`, not the TemplateId wrapper).
+// #681: `find_direct` sees only DIRECT members, but a class with base
+// classes may inherit the probed name — "not found directly" is not
+// "provably absent" there, and the one-sided oracle must pass, not
+// reject. Shared by the four member-existence probes below.
+bool bases_may_hide_member(const Scope* member_scope) {
+    return member_scope
+        && member_scope->kind == ScopeKind::Class
+        && member_scope->owning_decl
+        && !member_scope->owning_decl->bases.empty();
+}
+
 const Declaration* resolve_class_decl_for_concept(const Node& base,
                                                     SymbolTable& st,
                                                     const Scope* eval_scope) {
@@ -838,7 +849,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                             }
                             const auto* hit =
                                 member_scope->find_direct(nm);
-                            if (!hit || hit->empty()) return false;
+                            if ((!hit || hit->empty())
+                                && !bases_may_hide_member(member_scope)) {
+                                return false;
+                            }
                         }
                     }
                 }
@@ -901,7 +915,11 @@ ConstraintResult eval_requires_expr(const Node& re,
                         }
                         const auto* hit =
                             member_scope->find_direct(method_ref.text);
-                        if (!hit || hit->empty()) return false;
+                        if (!hit || hit->empty()) {
+                            if (!bases_may_hide_member(member_scope)) {
+                                return false;
+                            }
+                        } else {
                         const int n_args =
                             static_cast<int>(e.children[1]->children.size());
                         bool any_match = false;
@@ -938,6 +956,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                             }
                         }
                         if (!any_match) return false;
+                        }
                     }
                 }
             }
@@ -1026,7 +1045,10 @@ ConstraintResult eval_requires_expr(const Node& re,
             }
             const auto* hit =
                 member_scope->find_direct(e.children[1]->text);
-            if (!hit || hit->empty()) return false;
+            if ((!hit || hit->empty())
+                && !bases_may_hide_member(member_scope)) {
+                return false;
+            }
         }
         return true;
     };
@@ -1103,8 +1125,10 @@ ConstraintResult eval_requires_expr(const Node& re,
                             const auto* hit =
                                 member_scope->find_direct(leaf->text);
                             if (!hit || hit->empty()) {
-                                return {false, next};
-                            }
+                                if (!bases_may_hide_member(member_scope)) {
+                                    return {false, next};
+                                }
+                            } else {
                             // Confirm the hit is a type-introducing
                             // declaration (typedef / using / nested
                             // class) — a Variable / Function with the
@@ -1119,6 +1143,7 @@ ConstraintResult eval_requires_expr(const Node& re,
                                 }
                             }
                             if (!any_type) return {false, next};
+                            }
                         }
                     }
                 }

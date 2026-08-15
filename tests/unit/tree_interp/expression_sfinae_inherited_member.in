@@ -1,0 +1,21 @@
+// #681 follow-up: the expression-SFINAE oracle checks member existence
+// with find_direct, which sees only DIRECT members. An INHERITED member
+// must not be treated as provably absent — a class with bases is
+// uninspectable there and the one-sided check has to pass.
+// Exit codes: 3 = decltype-comma overload wrongly rejected D (took the
+// `...` fallback or crashed), 5 = same for a member inherited two hops,
+// 7 = the negative case broke (int has no .mem, must take fallback).
+// 0 = OK.
+struct B { int mem() { return 3; } };
+struct D : B {};
+struct E : D {};
+template<class T> auto probe(T t, int) -> decltype(t.mem(), 1) { return t.mem(); }
+template<class T> int probe(T, ...) { return -1; }
+int main() {
+    D d;
+    if (probe(d, 0) != 3) return 3;
+    E e;
+    if (probe(e, 0) != 3) return 5;
+    if (probe(7, 0) != -1) return 7;
+    return 0;
+}
