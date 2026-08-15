@@ -1,0 +1,40 @@
+// Phase-2 line splicing must not touch a raw string's content ([lex.phases]),
+// in ANY spelling of the literal -- raw_string_no_splice.in pins only the plain
+// R"(...)" case (#254). Every backslash-newline below is part of the string
+// value; cross-checked against g++ -std=c++23, which agrees on all six.
+#define MAC R"(m\
+n)"
+
+int main() {
+    // 1: custom d-char delimiter
+    const char* a = R"x(a\
+b)x";
+    if (a[0] != 'a' || a[1] != 0x5c || a[2] != 0x0a || a[3] != 'b' || a[4] != 0) return 1;
+
+    // 2: two backslashes then newline -- both backslashes survive
+    const char* c = R"(c\\
+d)";
+    if (c[0] != 'c' || c[1] != 0x5c || c[2] != 0x5c || c[3] != 0x0a || c[4] != 'd' || c[5] != 0) return 2;
+
+    // 3: backslash-newline immediately before the closing delimiter
+    const char* e = R"(e\
+)";
+    if (e[0] != 'e' || e[1] != 0x5c || e[2] != 0x0a || e[3] != 0) return 3;
+
+    // 4: several in a row
+    const char* f = R"(f\
+\
+g)";
+    if (f[0] != 'f' || f[1] != 0x5c || f[2] != 0x0a || f[3] != 0x5c || f[4] != 0x0a || f[5] != 'g' || f[6] != 0) return 4;
+
+    // 5: inside a macro body
+    const char* m = MAC;
+    if (m[0] != 'm' || m[1] != 0x5c || m[2] != 0x0a || m[3] != 'n' || m[4] != 0) return 5;
+
+    // 6: u8-prefixed raw string
+    const char8_t* u = u8R"(u\
+v)";
+    if (u[0] != u8'u' || u[1] != 0x5c || u[2] != 0x0a || u[3] != 'v' || u[4] != 0) return 6;
+
+    return 0;
+}
