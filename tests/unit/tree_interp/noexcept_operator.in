@@ -1,14 +1,18 @@
-// `noexcept(expr)` operator — cpplet doesn't track throwing, so the
-// conservative answer is always `true`. The fold runs early enough
-// that `if (noexcept(call()))` reduces to `if (true)` before any
-// downstream pass sees it.
+// `noexcept(expr)` operator (#686) — one-sided TU-level analysis: the
+// answer is `true` unless the operand demonstrably contains a throwing
+// step (a `throw`, or a call to a function this TU declares WITHOUT a
+// non-throwing exception specification). `compute`/`divide` below are
+// declared plain, so both calls are potentially throwing and both
+// operators answer `false`; an unknown name keeps the historical
+// `true`. The fold runs early enough that `if (noexcept(call()))`
+// reduces to a BoolLit before any downstream pass sees it.
 
 int compute() { return 5; }
 int divide(int n) { return 100 / n; }
 
 int main() {
     int total = 0;
-    if (noexcept(compute())) total = total + 10;
-    if (noexcept(divide(0))) total = total + 1;   // also true (no analysis)
+    if (noexcept(compute())) total = total + 10;  // false: may throw
+    if (noexcept(divide(0))) total = total + 1;   // false: may throw
     return total;
 }

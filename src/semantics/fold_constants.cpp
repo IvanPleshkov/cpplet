@@ -9,6 +9,8 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 
@@ -252,27 +254,189 @@ bool explicit_condition_is_false(const Node& arg) {
     return false;
 }
 
-void fold_noexcept_operator(Node& n) {
-    // Replace each NoexceptExpr child in place with BoolLit true.
-    // The conservative answer matches the absence of throw-tracking
-    // in our IR / interpreter. (make_bool_lit lives in the anon
-    // namespace above; inline the construction here.)
+namespace {
+
+// --- noexcept(expr): the throw-freedom index -------------------------
+//
+// The fold runs before build_scopes, so there is no symbol table to
+// ask "is this callee noexcept?". What we do have is the whole TU, so
+// we index every function-ish declaration BY NAME and remember whether
+// EVERY declaration spelled that way carries a non-throwing exception
+// specification. A name whose declarations disagree — or that we never
+// saw at all (builtins, `std::` entities behind stubs, callees through
+// pointers) — stays "unknown", and unknown keeps the historical
+// answer `true`. So the pass only ever moves an answer from `true` to
+// `false` when it has a declaration in hand that says "this can throw".
+class NoexceptIndex {
+public:
+    explicit NoexceptIndex(const Node& root) { scan(root); }
+
+    // true  — every declaration of `name` is noexcept
+    // false — at least one can throw
+    // (absent) — name unknown; caller keeps the conservative `true`
+    const bool* lookup(std::string_view name) const {
+        auto it = by_name_.find(std::string(name));
+        return it == by_name_.end() ? nullptr : &it->second;
+    }
+
+private:
+    static bool is_function_decl(NodeKind k) {
+        switch (k) {
+            case NodeKind::FuncDecl:
+            case NodeKind::FuncDef:
+            case NodeKind::CtorDecl:
+            case NodeKind::CtorDef:
+                // Dtor nodes are deliberately NOT indexed: a dtor is
+                // implicitly non-throwing ([except.spec]/8) but its
+                // AST node carries `is_noexcept` only when spelled,
+                // and it shares its NameRef with the class — indexing
+                // it would poison the class-name key every ctor of
+                // that class keys under.
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // The declared name of a function node: its first NameRef-shaped
+    // child, or the trailing NameRef of a qualified out-of-line head.
+    // For FuncDecl/FuncDef the FIRST child is the RETURN TYPE — for a
+    // user type itself a NameRef — so the scan starts at the name
+    // slot, or `S make();` would poison key "S" with make's
+    // exception spec.
+    static std::string_view declared_name(const Node& fn) {
+        const std::size_t start =
+            (fn.kind == NodeKind::FuncDecl || fn.kind == NodeKind::FuncDef)
+                ? 1 : 0;
+        for (std::size_t ci = start; ci < fn.children.size(); ++ci) {
+            const auto& c = fn.children[ci];
+            if (!c) continue;
+            if (c->kind == NodeKind::NameRef) return c->text;
+            if (c->kind == NodeKind::QualifiedName) {
+                for (std::size_t i = c->children.size(); i-- > 0;) {
+                    const Node* part = c->children[i].get();
+                    if (part && part->kind == NodeKind::NameRef) {
+                        return part->text;
+                    }
+                }
+            }
+            if (c->kind == NodeKind::TemplateId && !c->children.empty()
+                && c->children[0] && c->children[0]->kind == NodeKind::NameRef) {
+                return c->children[0]->text;
+            }
+        }
+        return {};
+    }
+
+    void scan(const Node& n) {
+        if (is_function_decl(n.kind)) {
+            std::string_view name = declared_name(n);
+            if (!name.empty()) {
+                auto [it, fresh] =
+                    by_name_.emplace(std::string(name), n.is_noexcept);
+                if (!fresh) it->second = it->second && n.is_noexcept;
+            }
+        }
+        for (const auto& c : n.children) {
+            if (c) scan(*c);
+        }
+    }
+
+    std::unordered_map<std::string, bool> by_name_;
+};
+
+// The callee name of a CallExpr, for the shapes we can name without a
+// symbol table: `f(...)`, `N::f(...)`, `x.f(...)`, `f<T>(...)`.
+std::string_view callee_name(const Node& callee) {
+    switch (callee.kind) {
+        case NodeKind::NameRef:
+            return callee.text;
+        case NodeKind::ParenExpr:
+            return callee.children.empty() || !callee.children[0]
+                       ? std::string_view{}
+                       : callee_name(*callee.children[0]);
+        case NodeKind::QualifiedName:
+        case NodeKind::MemberAccess:
+            for (std::size_t i = callee.children.size(); i-- > 0;) {
+                const Node* part = callee.children[i].get();
+                if (part && part->kind == NodeKind::NameRef) return part->text;
+            }
+            return {};
+        case NodeKind::TemplateId:
+            return callee.children.empty() || !callee.children[0]
+                       ? std::string_view{}
+                       : callee_name(*callee.children[0]);
+        default:
+            return {};
+    }
+}
+
+// Does evaluating `n` have a potentially-throwing step we can prove?
+// One-sided by construction: only evidence flips it to true.
+bool operand_may_throw(const Node& n, const NoexceptIndex& index) {
+    switch (n.kind) {
+        case NodeKind::ThrowExpr:
+            // `noexcept(throw 1)` is false even though the throw is
+            // never evaluated — the operand is unevaluated, but the
+            // exception specification still counts it.
+            return true;
+        case NodeKind::LambdaExpr:
+            // Building a closure doesn't run its body.
+        case NodeKind::NoexceptExpr:
+        case NodeKind::SizeofExpr:
+        case NodeKind::SizeofType:
+            // Unevaluated operands contribute nothing.
+            return false;
+        case NodeKind::CallExpr:
+            if (!n.children.empty() && n.children[0]) {
+                std::string_view name = callee_name(*n.children[0]);
+                if (!name.empty()) {
+                    if (const bool* all_noexcept = index.lookup(name)) {
+                        if (!*all_noexcept) return true;
+                    }
+                }
+            }
+            break;
+        default:
+            break;
+    }
+    for (const auto& c : n.children) {
+        if (c && operand_may_throw(*c, index)) return true;
+    }
+    return false;
+}
+
+void fold_noexcept_operator_rec(Node& n, const NoexceptIndex& index) {
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         auto& slot = n.children[i];
         if (!slot) continue;
         if (slot->kind == NodeKind::NoexceptExpr) {
+            const bool value =
+                slot->children.empty() || !slot->children[0]
+                || !operand_may_throw(*slot->children[0], index);
             auto b = std::make_unique<Node>();
             b->kind = NodeKind::BoolLit;
-            b->keyword_id = KeywordId::True;
-            b->int_value = 1;
+            b->keyword_id = value ? KeywordId::True : KeywordId::False;
+            b->int_value = value ? 1 : 0;
             b->start_loc = slot->start_loc;
             b->end_loc = slot->end_loc;
             slot = std::move(b);
         }
     }
     for (auto& c : n.children) {
-        if (c) fold_noexcept_operator(*c);
+        if (c) fold_noexcept_operator_rec(*c, index);
     }
+}
+
+}  // namespace
+
+void fold_noexcept_operator(Node& n) {
+    // Replace each NoexceptExpr child in place with a BoolLit. The
+    // answer is `true` unless the operand demonstrably contains a
+    // throwing step — a `throw`, or a call to a function this TU
+    // declares WITHOUT a non-throwing exception specification.
+    const NoexceptIndex index(n);
+    fold_noexcept_operator_rec(n, index);
 }
 
 void fold_template_arg_constants(Node& n) {

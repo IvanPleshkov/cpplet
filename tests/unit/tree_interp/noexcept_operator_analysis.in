@@ -1,0 +1,24 @@
+// #686 — noexcept(expr) distinguishes noexcept callees from
+// potentially-throwing ones, one-sidedly: only in-TU evidence moves an
+// answer to `false`. Also pins the two index-poisoning traps: a
+// function RETURNING a user type must not key that type's name
+// (`S make()` — return-type NameRef is child 0), and an unannotated
+// dtor (implicitly non-throwing per [except.spec]/8) must not poison
+// the class-name key its noexcept ctors live under.
+struct S {
+    S(int) noexcept {}
+    ~S() {}
+};
+S make() { return S(1); }        // plain fn, user-typed return
+void a() noexcept {}
+void b() {}
+int main() {
+    int total = 0;
+    if (noexcept(a()))     total = total + 1;    // noexcept fn: true
+    if (!noexcept(b()))    total = total + 10;   // plain fn: false
+    if (!noexcept(throw 3)) total = total + 100; // throw: false
+    if (noexcept(S(1)))    total = total + 1000; // noexcept ctor: true,
+                                                 // despite make()/~S()
+    if (!noexcept(make())) total = total + 10000; // plain fn: false
+    return total == 11111 ? 0 : total % 100;
+}
