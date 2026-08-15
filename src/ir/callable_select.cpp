@@ -644,6 +644,34 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             if (at && pt_peeled) {
                 if (types_structurally_match(at, pt_peeled)) {
                     sum += 40;
+                } else if (at->kind == TypeKind::Array) {
+                    // #591 — [conv.array]: an array argument decays to
+                    // a pointer to its element BEFORE ranking, so a
+                    // `T[N]` arg against a `T*` param is an exact
+                    // match, and against a struct/scalar param no
+                    // conversion exists at all. Every arm below keys on
+                    // a scalar/struct/pointer `at->kind`, so an Array
+                    // arg used to match none of them and score 0 on
+                    // that slot for EVERY candidate — the whole set
+                    // tied and the tie surfaced as "ambiguous member
+                    // … non-virtual inheritance yields multiple
+                    // subobjects". `char buf[8]; is.get(buf, 4)` on
+                    // `basic_istringstream` ambig'd
+                    // `get(char_type*, streamsize)` against
+                    // `get(basic_streambuf&, char_type)` that way.
+                    if (pt_peeled->kind == TypeKind::Pointer) {
+                        sum += pt_peeled->pointee == at->array.elem
+                                   ? 40 : 20;
+                    } else if (pt_peeled->kind == TypeKind::Array) {
+                        // Reference-to-array param (`T (&)[N]`); the
+                        // structural match above already took the
+                        // identical case, so only the element type is
+                        // left to reward.
+                        sum += pt_peeled->array.elem == at->array.elem
+                                   ? 40 : 0;
+                    } else {
+                        sum -= 20;
+                    }
                 } else if (at->kind == pt_peeled->kind
                            && (at->kind == TypeKind::Int
                                 || at->kind == TypeKind::Float

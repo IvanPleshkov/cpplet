@@ -162,7 +162,9 @@
 //        - the method re-pick scorer (site 6): value-category
 //          +10/+5 with a hard reject of `T&&` param vs lvalue arg;
 //          InitList arg vs initializer_list param +100 (CB-111);
-//          structural type match +40; same-kind scalar +15;
+//          structural type match +40; array arg decayed per
+//          [conv.array] +40/+20 against a pointer or array param,
+//          -20 against anything else (#591); same-kind scalar +15;
 //          kind-mismatch penalties -20; strict-best else the call
 //          stays ambiguous.
 //

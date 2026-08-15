@@ -1,0 +1,67 @@
+// #591: an ARRAY argument to an inherited same-name overload set was
+// unrankable, so the whole set tied and the call died with
+// "ambiguous member 'get' in '…' — non-virtual inheritance yields
+// multiple subobjects" (misleading: there is a single base here).
+//
+// find_method's [P3] const-receiver tier ties on same-arity overloads
+// and the recovery re-pick (site 6, callable_select.cpp) ranks them by
+// argument type. Every scoring arm there keyed on a Struct / scalar /
+// Pointer argument kind, so a `T[N]` argument matched NO arm and
+// scored 0 on that slot for every candidate — the tie survived the
+// re-pick. [conv.array] decays the argument to `T*` before ranking, so
+// the pointer-parameter overload is the exact match and the
+// struct/scalar-parameter siblings have no conversion at all.
+//
+// This is the corpus shape `char buf[8]; is.get(buf, 4);` on
+// `std::istringstream`, whose base declares get(char_type&),
+// get(char_type*, streamsize), get(basic_streambuf&, char_type), …
+
+struct SB { int x; };
+
+struct IS {
+    int get(char& c) { return 1; }
+    int get(char* s, long n) { return 2; }
+    int get(char* s, long n, char d) { return 3; }
+    int get(SB& sb) { return 4; }
+    int get(SB& sb, char d) { return 5; }
+};
+
+struct ISS : IS {};
+struct ISS2 : ISS {};      // two inheritance hops
+
+template <class C>
+struct TIS {
+    int get(C* s, long n) { return 2; }
+    int get(SB& sb, C d) { return 5; }
+};
+template <class C>
+struct TISS : TIS<C> {};   // base is a class-template instance
+
+// A reference-to-array parameter is rankable too. (Against a `char*`
+// sibling it would be a GENUINE ambiguity — both are Exact Match rank,
+// array-to-pointer being an lvalue transformation — so the sibling
+// here is the struct overload.)
+struct RBase {
+    int put(SB& sb) { return 1; }
+    int put(char (&a)[8]) { return 2; }
+};
+struct RD : RBase {};
+
+int main() {
+    char buf[8];
+    ISS is;
+    // 1-2: the pointer overload wins over the struct-parameter one.
+    if (is.get(buf, 4) != 2) return 1;
+    if (is.get(buf, 4, 'x') != 3) return 2;
+    // 3: still rankable two levels down.
+    ISS2 is2;
+    if (is2.get(buf, 4) != 2) return 3;
+    // 4: and when the owner is a class-template instance, which is
+    //    the shape every std stream/container derivation takes.
+    TISS<char> tis;
+    if (tis.get(buf, 4) != 2) return 4;
+    // 5: a reference-to-array parameter outranks a struct one.
+    RD rd;
+    if (rd.put(buf) != 2) return 5;
+    return 0;
+}
