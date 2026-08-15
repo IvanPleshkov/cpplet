@@ -26,8 +26,10 @@ against cpplet's own `std/` headers (vector, memory). cpplet can
 `--execute` programs end-to-end (constexpr eval AND runtime
 execution route through the same backend). C++26 static reflection
 (P2996) is complete across all 16 tiers ([reflection.md](reflection.md)).
-Stress test (`tests/stress/graphlib.cpp`, 1112 lines of C++) parses
-with zero loose tokens. Binary ~1.4 MB (debug-friendly flags;
+Stress test (`tests/unit/tree_interp/stress_graphlib.in`, 1112 lines
+of C++) parses with zero loose tokens — and since #296 it is a normal
+suite entry that runs on every push, instead of an orphan file no
+runner ever discovered. Binary ~1.4 MB (debug-friendly flags;
 release O3 with `-DNDEBUG` and `strip` ~1.0 MB).
 
 ### What's done

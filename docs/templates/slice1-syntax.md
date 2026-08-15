@@ -9,7 +9,8 @@ substitution, instantiation, and SFINAE are all out of scope.
 ## Why slice 1 alone
 
 - The parser must not choke on real-world template-heavy headers.
-  Step 7+ left ~99.5% of `tests/stress/graphlib.cpp` covered, but
+  Step 7+ left ~99.5% of the graphlib stress file covered (now
+  `tests/unit/tree_interp/stress_graphlib.in`, moved by #296), but
   the moment we point cpplet at anything using `vector` or
   `std::unique_ptr`, the loose-token rate skyrockets.
 - The `<` ambiguity is the only deeply context-sensitive piece of
