@@ -72,8 +72,9 @@ it correctly; Block-scope decls go through the main fixpoint.
 [spike_rules.cpp](../../src/parser/spike_rules.cpp)). Skipped:
 leaf-conversion rules + composers the skeleton handles fully
 (`qualified-type-const`, `template-disambiguator`, `typename-prefix`,
-`member-pointer-type`, `pointer-type`, `reference-type`, `array-type`,
-`operator-name`, `access-spec`). What stays:
+`member-pointer-type`, `pointer-type`, `reference-type`,
+`operator-name`, `access-spec`, `elaborated-type-spec` — registered
+with `skeleton_only()` rather than `add()`). What stays:
 
 - expression-level rules (paren-expr, binary-op, unary-prefix,
   member-access, subscript-expr, func-call, sizeof, decltype, cast-\*,
@@ -83,10 +84,10 @@ leaf-conversion rules + composers the skeleton handles fully
   expr-stmt, …);
 - decl wrappers (`decl-modifier`, `alignas-spec`, `attribute-list`,
   `base-spec`, `deduction-guide`);
-- the remaining composers (`qualified-name`, `template-id-typed`) —
-  kept as fallback for cross-rule interactions the skeleton's local
-  fixpoint doesn't catch (see exclusion comments in `spike_rules.cpp`
-  for specifics).
+- the remaining composers (`array-type`, `qualified-name`,
+  `template-id-typed`) — kept as fallback for cross-rule interactions
+  the skeleton's local fixpoint doesn't catch (see the registration
+  comments in `spike_rules.cpp` for specifics).
 
 ## Diagnostics
 
