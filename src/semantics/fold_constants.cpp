@@ -677,6 +677,19 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
             ir::Function* target =
                 find_function_by_ast(m, callee.resolved_decl->ast_node);
             if (!target) return nullptr;
+            // #708 — inside a SPLICED initializer (`depth > 0`, which the
+            // NameRef case below is the only producer of) a call is only
+            // a constant expression when the callee is constexpr/consteval.
+            // Without this, `int f(); const int c = f(); Buf<c> b;` folds:
+            // the fold interpreter re-runs an ordinary runtime function at
+            // compile time and pretends its result is `c`'s value.
+            // The `depth == 0` case — a call written directly as the
+            // argument, `Buf<f()>` — is a separate accepts-invalid that
+            // the nttp_function_call golden currently blesses on purpose;
+            // tightening it is out of scope here.
+            if (depth > 0 && !target->is_constexpr && !target->is_consteval) {
+                return nullptr;
+            }
             auto n = std::make_unique<ir::IrNode>();
             n->kind = ir::IrKind::Call;
             n->callee = target;
@@ -724,6 +737,41 @@ DiagnosticLocation loc_of_node(const Node& n) {
     return loc;
 }
 
+// #708 — the one-sided half of the fold restriction above: when a value
+// template argument failed to fold, say WHY if the reason is provable.
+// The only shape claimed is a call, reached THROUGH the initializer of
+// the constant object the argument names (`depth > 0`, matching the
+// restriction in `lower_for_fold`), to a function that exists as a
+// concrete `ir::Function` and is neither constexpr nor consteval.
+// Everything else — dependent args, unresolved callees, function
+// templates with no lowered instance, a call written directly as the
+// argument — stays silent, per the house rule that a validator fires
+// only on provably-pinned shapes.
+const Node* non_constant_call_in(const Node& expr, ir::Module& m, int depth) {
+    if (depth >= kMaxFoldDepth) return nullptr;
+    if (depth > 0 && expr.kind == NodeKind::CallExpr && !expr.children.empty()) {
+        const Node& callee = *expr.children[0];
+        if ((callee.kind == NodeKind::NameRef
+             || callee.kind == NodeKind::QualifiedName)
+            && callee.resolved_decl && callee.resolved_decl->ast_node) {
+            ir::Function* target =
+                find_function_by_ast(m, callee.resolved_decl->ast_node);
+            if (target && !target->is_constexpr && !target->is_consteval) {
+                return &expr;
+            }
+        }
+    }
+    if (expr.kind == NodeKind::NameRef || expr.kind == NodeKind::QualifiedName) {
+        const Node* init = constant_var_initializer(expr);
+        return init ? non_constant_call_in(*init, m, depth + 1) : nullptr;
+    }
+    for (const auto& c : expr.children) {
+        if (!c) continue;
+        if (const Node* bad = non_constant_call_in(*c, m, depth)) return bad;
+    }
+    return nullptr;
+}
+
 NodePtr try_fold_via_backend(const Node& expr, ir::Module& m,
                                ir::Backend& backend, Diagnostics& /*diag*/) {
     auto ir_expr = lower_for_fold(expr, m);
@@ -760,6 +808,15 @@ bool fold_template_arg_constants_with_backend(Node& n,
             if (auto folded = try_fold_via_backend(arg, module, backend, diag)) {
                 n.children[i] = std::move(folded);
                 changed = true;
+                continue;
+            }
+            // #708 — the fold failed; report it when the reason is a
+            // manifestly non-constant call in a spliced initializer.
+            if (non_constant_call_in(arg, module, 0)) {
+                diag.error(loc_of_node(arg),
+                    "template argument is not a constant expression: it names"
+                    " a constant object initialized by a call to a function"
+                    " that is not 'constexpr'");
             }
         }
     }

@@ -1,0 +1,5 @@
+<unknown>:39:9: error: template argument is not a constant expression: it names a constant object initialized by a call to a function that is not 'constexpr'
+<unknown>:40:9: error: template argument is not a constant expression: it names a constant object initialized by a call to a function that is not 'constexpr'
+<unknown>:41:9: error: template argument is not a constant expression: it names a constant object initialized by a call to a function that is not 'constexpr'
+<unknown>:42:9: error: template argument is not a constant expression: it names a constant object initialized by a call to a function that is not 'constexpr'
+<unknown>:44:9: error: template argument is not a constant expression: it names a constant object initialized by a call to a function that is not 'constexpr'
