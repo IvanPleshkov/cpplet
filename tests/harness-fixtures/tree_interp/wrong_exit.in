@@ -1,0 +1,2 @@
+// No `.exit` file, so the runner must expect 0 and FAIL on 3.
+int main() { return 3; }

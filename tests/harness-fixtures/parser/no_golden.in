@@ -1,0 +1,2 @@
+// A dump kind with no `.expected` beside it: asserts nothing, must FAIL.
+int main() { return 0; }
