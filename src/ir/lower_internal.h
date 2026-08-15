@@ -2395,8 +2395,12 @@ private:
     // the label name it minted for each one here; `lower_stmt` reads
     // the entry back when it later walks into the nesting statement
     // and emits an `IrKind::Label` instead of the "unsupported
-    // statement kind" Placeholder. Cleared per switch — nothing
-    // outside `lower_switch`'s own pass 3 may see a stale entry.
+    // statement kind" Placeholder. Each `lower_switch` erases the
+    // entries IT parked once its pass 3 is done (#674), so no stale
+    // `const Node*` key outlives the switch that made it — but it
+    // erases only its own: an enclosing switch's entries must survive
+    // the inner switch nested in its body, so this is never `clear()`d
+    // wholesale.
     std::unordered_map<const Node*, std::string_view> nested_case_labels_;
 
     // Re-entry guard for `try_lower_udl`: while the literal operand of

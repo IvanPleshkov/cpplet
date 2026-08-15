@@ -934,6 +934,14 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
     }
     break_ctx_.pop_back();
 
+    // Pass 3 has walked every statement of this body, so each parked
+    // label has either been emitted or belongs to a statement that did
+    // not lower; either way nothing outside this switch may see it
+    // again (#674). Only THIS switch's own keys are dropped — an
+    // enclosing switch may still be walking towards labels it parked
+    // before it recursed into us, so a blanket clear() would lose them.
+    for (const Node* c : nested) nested_case_labels_.erase(c);
+
     out->children.push_back(make_label(end_lbl, n));
 
     auto& locals = block_locals_.back();
