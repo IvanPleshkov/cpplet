@@ -1081,6 +1081,53 @@ private:
                               TypePtr arr_type, std::uint32_t k,
                               const Node& loc_ast);
 
+    // The `begin_` / `size_` field pair every `initializer_list<E>`
+    // instance carries, plus the element type E recovered from
+    // `begin_`'s pointee. This is the whole of what the four IL
+    // builders below need from the IL class, so they resolve it once
+    // through `resolve_il_fields` instead of re-deriving it.
+    struct IlFields {
+        std::uint32_t begin_idx = 0;
+        TypePtr begin_type = nullptr;  // E*
+        std::uint32_t size_idx = 0;
+        TypePtr size_type = nullptr;
+        TypePtr elem_type = nullptr;  // E
+    };
+
+    // Locate `begin_` / `size_` in `il_cls`'s OWN fields and check
+    // that `begin_` really is a pointer (the element type is its
+    // pointee). False means this isn't a shape we can fill in — every
+    // caller then drops its whole init block and falls back to the
+    // bare VarDecl path, so constexpr-only consumers keep working.
+    bool resolve_il_fields(Class* il_cls, IlFields& out);
+
+    // Append `VarDecl(<name> : E[N])` plus one populating statement
+    // per element of `init_list` to `container`, and register the
+    // array as a local of the current function. Returns the array
+    // Variable, or null if an element couldn't be lowered (caller
+    // drops the whole block). N == 0 yields a bare zero-length
+    // VarDecl and no assigns.
+    Variable* emit_il_backing_array(IrNode& container, const Node& init_list,
+                                    const IlFields& f, TypePtr arr_type,
+                                    std::string_view name,
+                                    const Node& loc_ast);
+
+    // Append the two field-fill statements that turn a
+    // default-initialised IL object into a view over `arr_var`:
+    //
+    //     <il>.begin_ = &<arr>[0];      ← only when arr_var != null
+    //     <il>.size_  = n_elems;        ← always, so the IR is
+    //                                     self-describing even at N==0
+    //
+    // A null `arr_var` is the empty-list case, where there is no
+    // backing array to point at and default-init already zeroed
+    // `begin_`.
+    void emit_il_field_fill(IrNode& container, Variable* il_var,
+                            TypePtr il_type, Class* il_cls,
+                            const IlFields& f, Variable* arr_var,
+                            TypePtr arr_type, std::uint32_t n_elems,
+                            const Node& loc_ast);
+
     IrNodePtr build_il_var_init_block(const Node& var_decl_ast, Variable* v_ptr, const Node& init_list);
     // Namespace-scope IL global (`constexpr auto a = {1, 2};`, #495):
     // hidden global backing array (appended to pending_globals; the

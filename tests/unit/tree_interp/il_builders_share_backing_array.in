@@ -1,0 +1,76 @@
+// #282 — the three statement-shaped `initializer_list` builders in
+// src/ir/lower_class_init.cpp (var-decl form, call-arg form,
+// IL-ctor form) each used to carry their own copy of the same
+// recipe: locate `begin_`/`size_`, allocate a hidden backing array,
+// fill it element by element, then point the IL object at
+// `&arr[0]` and stamp `size_ = N`. They now share
+// `resolve_il_fields` / `emit_il_backing_array` /
+// `emit_il_field_fill`, so a drift in one is a drift in all three.
+//
+// This test exercises all three entry points (plus the two N == 0
+// edges the shared field-fill treats specially: no backing array,
+// but `size_` still written) in ONE program, so the de-duplicated
+// helpers cannot regress on just one caller.
+//
+// Assert-chain: the exit code names the failing check.
+
+#include <initializer_list>
+
+struct Bag {
+    int total;
+    unsigned long n;
+    Bag(std::initializer_list<int> il) : total(0), n(il.size()) {
+        for (int v : il) total = total + v;
+    }
+};
+
+int sum_arg(std::initializer_list<int> il) {
+    int s = 0;
+    for (int v : il) s = s + v;
+    return s;
+}
+
+unsigned long size_arg(std::initializer_list<int> il) { return il.size(); }
+
+int main() {
+    // (a) var-decl form — build_il_var_init_block.
+    std::initializer_list<int> a{4, 5, 6};
+    if (a.size() != 3) return 1;
+    int s = 0;
+    for (int v : a) s = s + v;
+    if (s != 15) return 2;
+
+    // (b) var-decl form, empty list: no elements to store, but the
+    //     shared field-fill still stamps size_ = 0.
+    std::initializer_list<int> e{};
+    if (e.size() != 0) return 3;
+    int touched = 0;
+    for (int v : e) touched = touched + v + 1;
+    if (touched != 0) return 4;
+
+    // (c) call-arg form — build_il_call_arg_block, N > 0 and N == 0.
+    if (sum_arg({7, 8, 9}) != 24) return 5;
+    if (size_arg({7, 8, 9}) != 3) return 6;
+    if (sum_arg({}) != 0) return 7;
+    if (size_arg({}) != 0) return 8;
+
+    // (d) IL-ctor form — build_il_ctor_call_block.
+    Bag b{1, 2, 3, 4};
+    if (b.total != 10) return 9;
+    if (b.n != 4) return 10;
+
+    // (e) The backing array is per-site storage, not shared: two
+    //     live IL views in the same frame must not alias.
+    std::initializer_list<int> x{100, 200};
+    std::initializer_list<int> y{1, 2};
+    if (x.size() != 2) return 11;
+    if (y.size() != 2) return 12;
+    int xs = 0;
+    for (int v : x) xs = xs + v;
+    int ys = 0;
+    for (int v : y) ys = ys + v;
+    if (xs != 300) return 13;
+    if (ys != 3) return 14;
+
+    return 0;
+}
