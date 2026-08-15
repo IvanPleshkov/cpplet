@@ -1,0 +1,6 @@
+Identifier "auto" 1:1 start
+Identifier "z" 1:6 ws
+Punctuator "=" 1:8 ws
+Invalid "R\"(oops)\n" 1:10 ws
+EndOfFile "" 2:1
+tests/unit/pp_lexer/string_raw_unterminated_at_eof.in:1:10: error: unterminated raw string literal

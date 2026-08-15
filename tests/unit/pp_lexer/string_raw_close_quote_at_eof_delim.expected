@@ -1,0 +1,6 @@
+Identifier "auto" 1:1 start
+Identifier "y" 1:6 ws
+Punctuator "=" 1:8 ws
+StringLiteral "R\"delim(a)b)delim\"" 1:10 ws
+Newline "\n" 1:28
+EndOfFile "" 2:1 start ws
