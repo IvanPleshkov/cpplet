@@ -1,0 +1,13 @@
+// #300 — an exception raised by the interpreter during COMPILE-TIME
+// evaluation must surface as a diagnostic and a clean exit 1, never as
+// an uncaught throw that aborts the process via std::terminate.
+//
+// The interpreter runs both the compile-time and the run-time side, and
+// it reports every internal failure by throwing std::runtime_error. Here
+// the null deref fires while `evaluate_static_asserts` is folding the
+// condition — i.e. long before anything is executed. Compare
+// `uncaught_throw_int` for the run-time half of the same contract.
+constexpr int deref(int* p) { return *p; }
+static_assert(deref(nullptr) == 0, "unreachable");
+
+int main() { return 0; }
