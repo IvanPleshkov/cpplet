@@ -15,6 +15,11 @@ tests/run-one.sh <name>  # ONE test by name/path; --bless regenerates golden;
                          # --cmd prints the underlying cpplet command;
                          # TIMEOUT=N (default 20s), exit 124 on hang
 tests/run-unit.sh        # ~1300 unit goldens (~fast)
+tests/run-harness-selftest.sh   # seconds; asserts run-unit.sh's OWN
+                         # verdict accounting (#293) by pointing it at
+                         # tests/harness-fixtures/ — a deliberately
+                         # FAILING 5-case tree. Never "fix" those
+                         # fixtures; each pins one invariant below.
 tests/run-std.sh         # ~820 std tests     (~40 core-min! avoid full runs;
                          # takes NO directory/filter argument — a stray arg is
                          # silently ignored and the FULL suite runs)
@@ -27,7 +32,8 @@ wrapper is shared: `tests/lib/timeout.sh`.
 
 Prefer `run-one.sh` / a single directory over full suites. The std suite is
 expensive because every test re-lexes and re-instantiates std/ headers.
-CI (GitHub Actions): unit suite on every push, std suite nightly.
+CI (GitHub Actions): harness self-test then unit suite on every push,
+std suite nightly.
 `make compdb` regenerates compile_commands.json for clangd/LSP navigation
 (prefer LSP go-to-def over Grep in the >2000-line files when available).
 Test protocol: `<name>.in` + optional `.expected` + `.exit` (absent ≡ 0)
@@ -40,7 +46,9 @@ name — a directory the runner doesn't map (`tests/unit/<kind>/`) is a
 FAIL too. The ONLY way a test is allowed not to run is an explicit
 `<name>.skip` file whose first line names the blocking issue (same
 convention in all three runners); skips are counted and printed
-separately, never as passes.
+separately, never as passes. Those three rules are pinned by
+`run-harness-selftest.sh` — change one and it fails before the suite
+does.
 std tests are assert-chains (`if (!cond) return N;`) — exit code N tells you
 which assert failed; read the numbered comment in the .in file.
 

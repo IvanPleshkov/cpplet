@@ -1,0 +1,3 @@
+// Would FAIL if it ran (exit 5, no `.exit`); the `.skip` beside it must
+// keep it from running AND from being counted as a pass.
+int main() { return 5; }

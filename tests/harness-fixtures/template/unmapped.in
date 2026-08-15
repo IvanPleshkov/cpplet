@@ -1,0 +1,4 @@
+// `template` is not a runner-mapped kind — this is the exact shape of
+// #293 (tests/unit/template/nested_class_default_arg.in, which silently
+// never ran). An unmapped directory must FAIL, not skip.
+int main() { return 0; }

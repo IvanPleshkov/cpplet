@@ -35,7 +35,10 @@ CPPLET="${REPO_ROOT}/cpplet"
 # Run cpplet from the repo root so paths in diagnostics stay relative
 # (`tests/unit/.../foo.in` rather than the user's absolute home path).
 cd "${REPO_ROOT}"
-UNIT_DIR="tests/unit"
+# The tree to scan. Overridable ONLY so `tests/run-harness-selftest.sh`
+# can point the runner at a fixture tree and assert that a skipped /
+# golden-less / unmapped-kind test is not counted as a pass (#293).
+UNIT_DIR="${UNIT_DIR:-tests/unit}"
 JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)}"
 TIMEOUT="${TIMEOUT:-60}"
 source "${REPO_ROOT}/tests/lib/timeout.sh"

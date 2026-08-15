@@ -12,5 +12,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build
         run: make -j"$(nproc)"
+      # Seconds, and it runs FIRST on purpose: it asserts that a skipped
+      # / golden-less / unmapped-kind test cannot be counted as a pass
+      # (#293). If the accounting is broken, the suite result below is
+      # not trustworthy in either direction.
+      - name: Harness self-test
+        run: tests/run-harness-selftest.sh
       - name: Unit suite (997 goldens)
         run: tests/run-unit.sh
