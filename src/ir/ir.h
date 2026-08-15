@@ -639,6 +639,19 @@ struct Class {
     // bodies; the interpreter's default-value path evaluates this
     // to give `S s;` the declared defaults instead of zero-init.
     std::vector<IrNodePtr> field_init_ir;
+    // #680 — receiver for a default member initializer that names a
+    // SIBLING member (`struct S { int a = 3; int b = a * 2; };`).
+    // Those expressions are lowered outside any function body, so
+    // there is no real `this` parameter to hang the implicit member
+    // access on; the lowerer synthesizes this pointer-typed Variable
+    // (owned by `Module::init_temps`) and every `field_init_ir` entry
+    // of this class spells a sibling read as `Deref(VarRef(here))`.
+    // A backend evaluating `field_init_ir[i]` must therefore bind it
+    // to the object under construction — whose slots 0..i-1 are
+    // already initialised, which is exactly the set [class.base.
+    // init]/13.4 lets an initializer read. Null when no initializer
+    // of this class needed it.
+    Variable* field_init_this = nullptr;
     // Parallel to `fields`. [class.union]/1: all members of a union
     // share ONE storage, so every member of the same union maps to a
     // single slot — the index of the first member of that union (its

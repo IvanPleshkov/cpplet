@@ -24,6 +24,27 @@
 namespace ir {
 namespace detail {
 
+// #680 — does this default-member-initializer expression read the
+// object under construction? True for `this` and for any name that
+// resolved to a NON-STATIC data member of a class — the two ways an
+// initializer can depend on a sibling member's value, and so the
+// two shapes whose evaluation has to happen at the member's own
+// position in the constructor's init sequence.
+static bool reads_class_member(const Node& n) {
+    if (n.kind == NodeKind::ThisExpr) return true;
+    if (const Declaration* d = n.resolved_decl;
+        d && d->kind == DeclKind::Variable
+        && !d->is_static_member && !d->is_constexpr
+        && d->owning_scope
+        && d->owning_scope->kind == ScopeKind::Class) {
+        return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && reads_class_member(*c)) return true;
+    }
+    return false;
+}
+
 void Lowerer::lower_bodies() {
     // Index-based iteration so on-demand member-template
     // instantiations triggered during body lowering (CB-72 —
@@ -773,6 +794,50 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         block->children.push_back(std::move(stmt));
     };
 
+    // #680 — a default member initializer that names a SIBLING member
+    // (`struct S { int a = 3; int b = a * 2; };`) has to be evaluated
+    // HERE, at this field's position in declaration order, whenever a
+    // constructor runs: the `Class::field_init_ir` copy a backend
+    // evaluates at default-construction time only ever sees the
+    // class's own defaults, so `S(int x) : a(x) {}` would leave `b`
+    // reading the default `a`. Emitted ONLY for the sibling-reading
+    // shape — every other initializer already lands correctly through
+    // the default-value path, and re-running it here would duplicate
+    // its side effects. Class-typed members stay out too: assigning
+    // over one is not the same as constructing it, and that shape
+    // needs the mem-init ctor dispatch below, not an Assign.
+    auto emit_sibling_reading_member_init = [&](std::size_t fi) -> bool {
+        if (fi >= cls->field_init_ast.size()) return false;
+        const Node* init = cls->field_init_ast[fi];
+        if (!init) return false;
+        TypePtr ft = cls->fields[fi].type;
+        if (!ft || ft->kind == TypeKind::Struct
+            || ft->kind == TypeKind::Array) return false;
+        if (!reads_class_member(*init)) return false;
+        IrNodePtr rhs = to_rvalue(lower_expr(*init));
+        if (!rhs || rhs->kind == IrKind::Placeholder) return false;
+        auto this_ref = make_node(IrKind::VarRef, *init);
+        this_ref->var_ref = this_param;
+        this_ref->type = this_param->type;
+        auto deref = make_node(IrKind::UnaryOp, *init);
+        deref->un_op = UnOp::Deref;
+        deref->type = module_->types.struct_of(cls);
+        deref->children.push_back(std::move(this_ref));
+        auto fa = make_node(IrKind::FieldAccess, *init);
+        fa->class_ref = cls;
+        fa->field_index = static_cast<std::uint32_t>(fi);
+        fa->type = ft;
+        fa->children.push_back(std::move(deref));
+        auto assign = make_node(IrKind::Assign, *init);
+        assign->type = ft;
+        assign->children.push_back(std::move(fa));
+        assign->children.push_back(std::move(rhs));
+        auto stmt = make_node(IrKind::ExprStmt, *init);
+        stmt->children.push_back(std::move(assign));
+        block->children.push_back(std::move(stmt));
+        return true;
+    };
+
     for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
         if (fi < cls->field_origin.size()
             && cls->field_origin[fi] != cls) continue;
@@ -792,7 +857,12 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 mi = nullptr;
             }
         }
-        if (!mi) { emit_implicit_field_default(fi); continue; }
+        if (!mi) {
+            if (!emit_sibling_reading_member_init(fi)) {
+                emit_implicit_field_default(fi);
+            }
+            continue;
+        }
         const Node* c = mi;   // source node for the emitted IR below
         const Node& args_n = *mi->children[1];
         const std::uint32_t field_idx = static_cast<std::uint32_t>(fi);

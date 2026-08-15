@@ -2057,9 +2057,11 @@ void Lowerer::collect_static_data_members(const Node& root) {
     }
 }
 
-// Ctor-running initializer for a class-typed namespace-scope
-// variable — `S g;` / `S g(5);` / `S g{5};` / `S g = 7;`.
-// A global's init is an EXPRESSION (the interp evaluates it with a
+// Ctor-running initializer for a class-typed object lowered outside
+// any function body — a namespace-scope variable (`S g;` / `S g(5);`
+// / `S g{5};` / `S g = 7;`) or a class's default member initializer
+// (`struct C { R a{1}; };`, #680).
+// Such an init is an EXPRESSION (the interp evaluates it with a
 // nested machine on first access), so the statement-shaped
 // `build_class_ctor_call_block` used for in-body var-decls doesn't
 // fit; the ctor-running `Construct` shape does — `class_ref` +
@@ -2073,9 +2075,9 @@ void Lowerer::collect_static_data_members(const Node& root) {
 // with no matching ctor (plain aggregates, declared-only ctors) fall
 // back to the aggregate / generic-expression paths below.
 IrNodePtr Lowerer::build_global_ctor_construct(
-        const Node& site, GlobalVar& gv,
+        const Node& site, TypePtr type,
         const std::vector<const Node*>& args) {
-    Class* cls = gv.type ? gv.type->class_def : nullptr;
+    Class* cls = type ? type->class_def : nullptr;
     if (!cls) return nullptr;
     // Designated init keeps aggregate semantics ([dcl.init.aggr]/3).
     for (const Node* a : args) {
@@ -2132,7 +2134,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     std::string nm = "__ginit_";
     nm.append(std::to_string(temp_counter_++));
     var->name = st_.intern(nm);
-    var->type = gv.type;
+    var->type = type;
     var->start_loc = site.start_loc;
     var->ast_back = &site;
     Variable* tmp = var.get();
@@ -2142,7 +2144,7 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     cn->class_ref = cls;
     cn->callee = ctor;
     cn->var_ref = tmp;
-    cn->type = gv.type;
+    cn->type = type;
     for (std::size_t i = 0; i < arg_irs.size(); ++i) {
         TypePtr ref_type = nullptr;
         const std::size_t pidx = i + 1;   // +1 for the synth `this`
@@ -2230,7 +2232,7 @@ void Lowerer::lower_global_initializers() {
             }
             if (try_ctor) {
                 if (auto out = build_global_ctor_construct(
-                        init ? *init : vd, *gv, args)) {
+                        init ? *init : vd, gv->type, args)) {
                     gv->init = std::move(out);
                     continue;
                 }
@@ -3158,6 +3160,19 @@ void Lowerer::synthesize_implicit_constructors() {
     }
 }
 
+// #680 — does `n` read `v` anywhere in its subtree? Used to decide
+// whether a class's synthesized member-init receiver was actually
+// needed; only then does `Class::field_init_this` get published, so
+// a backend pays for the object-under-construction binding only
+// where one of these expressions can observe it.
+static bool ir_uses_var(const IrNode& n, const Variable* v) {
+    if (n.var_ref == v) return true;
+    for (const auto& c : n.children) {
+        if (c && ir_uses_var(*c, v)) return true;
+    }
+    return false;
+}
+
 // Lower the AST nodes captured at flatten time for each Field's
 // default member initializer (`int x = 5;` / `int z{42};`) into
 // standalone IR. Runs after function bodies so the existing
@@ -3168,6 +3183,32 @@ void Lowerer::synthesize_implicit_constructors() {
 void Lowerer::lower_member_initializers() {
     for (const auto& cls : module_->classes) {
         if (!cls) continue;
+        // The receiver every own initializer of this class lowers
+        // its implicit member accesses against. Created up front (a
+        // `Variable` with no storage cost until an initializer
+        // actually references it) and dropped again below when none
+        // did.
+        Variable* self = nullptr;
+        bool has_own_init = false;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            if (!cls->field_init_ast[i]) continue;
+            if (i < cls->field_origin.size()
+                && cls->field_origin[i] != cls.get()) continue;
+            has_own_init = true;
+            break;
+        }
+        if (has_own_init) {
+            auto var = std::make_unique<Variable>();
+            std::string nm = "__minit_this_";
+            nm.append(std::to_string(temp_counter_++));
+            var->name = st_.intern(nm);
+            var->type = module_->types.pointer_to(
+                module_->types.struct_of(cls.get()));
+            var->start_loc = cls->start_loc;
+            var->ast_back = cls->ast_back;
+            self = var.get();
+            module_->init_temps.push_back(std::move(var));
+        }
         // The init expression lives in the source class's scope.
         // For an inherited slot (origin != cls), the AST init
         // pointer comes from the base; lower against THAT class's
@@ -3186,7 +3227,13 @@ void Lowerer::lower_member_initializers() {
             Variable* saved_this = this_var_;
             current_fn_ = nullptr;
             current_class_ = origin;
-            this_var_ = nullptr;
+            // #680 — an own initializer may name a sibling member
+            // (`int b = a * 2;`); bind the synthesized receiver so
+            // the NameRef path lowers it as `this->a` instead of
+            // Placeholdering. An INHERITED slot's IR is never the
+            // one a backend evaluates (the base's own entry is),
+            // so it keeps the receiver-less lowering.
+            this_var_ = (origin == cls.get()) ? self : nullptr;
             IrNodePtr ir;
             // Class-typed multi-element brace-init for a member —
             // `struct C { Point p = {7, 13}; };`. The AST init is
@@ -3201,6 +3248,35 @@ void Lowerer::lower_member_initializers() {
             if (field_cls
                 && ast->kind == NodeKind::InitList
                 && ast->children.size() >= 2) {
+                ir = lower_class_construct(*ast, field_cls, field_t);
+            }
+            // #680 — a class-typed member whose default initializer
+            // needs a real CONSTRUCTOR CALL: `struct C { R a{1}; };`
+            // with `R(int)`. The aggregate path above can't express
+            // it (and never fires for a single-element list), and
+            // the generic fallback lowered `{1}` to the bare `1`,
+            // leaving an int in a struct-shaped slot — the interp
+            // then tripped "FieldAccess parent is not a struct
+            // value" on the first member read. Same `Construct`
+            // shape a namespace-scope `R g{1};` gets.
+            if (!ir && field_cls
+                && (ast->kind == NodeKind::InitList
+                    || ast->kind == NodeKind::ParenExpr)) {
+                std::vector<const Node*> args;
+                for (const auto& a : ast->children) {
+                    if (a) args.push_back(a.get());
+                }
+                ir = build_global_ctor_construct(*ast, field_t, args);
+            }
+            // …and when no ctor claims it, a ONE-element brace list
+            // for a class-typed member is still aggregate init:
+            // `struct P { int x; }; struct C { P p = {7}; };`. The
+            // `>= 2` branch above deliberately leaves the single
+            // element to the ctor probe (that is where `R a{1}`
+            // belongs); once that has passed, falling through to the
+            // generic `lower_expr` would store the bare `7` in a
+            // struct-shaped slot — the same wrong-shape trap.
+            if (!ir && field_cls && ast->kind == NodeKind::InitList) {
                 ir = lower_class_construct(*ast, field_cls, field_t);
             }
             // CB-122: array-typed field with multi-element InitList
@@ -3245,6 +3321,16 @@ void Lowerer::lower_member_initializers() {
             // so zero-fill is the right default here. #466.
             if (ir->kind == IrKind::Placeholder) continue;
             cls->field_init_ir[i] = std::move(ir);
+        }
+        // Publish the receiver only if some initializer actually
+        // reads through it — see `Class::field_init_this`.
+        if (self) {
+            for (const auto& fi : cls->field_init_ir) {
+                if (fi && ir_uses_var(*fi, self)) {
+                    cls->field_init_this = self;
+                    break;
+                }
+            }
         }
     }
 }

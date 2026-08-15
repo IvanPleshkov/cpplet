@@ -533,8 +533,17 @@ public:
     // Evaluate a standalone rvalue expression to completion (used for
     // global initializers). No activation/return — the trampoline ends
     // when the single expression's konts drain.
-    Value eval_standalone(const IrNode& expr) {
+    // `self_var` / `self_obj` seed the one binding a default member
+    // initializer can need: the object being constructed, so an
+    // initializer naming a sibling member reads it (#680).
+    Value eval_standalone(const IrNode& expr,
+                          const Variable* self_var = nullptr,
+                          Value* self_obj = nullptr) {
         envs_.push_back({});
+        if (self_var && self_obj) {
+            Value tv; tv.type = self_var->type; tv.payload = self_obj;
+            envs_.back().vars[self_var] = std::move(tv);
+        }
         push(ev(&expr));
         trampoline();
         return reg_;
@@ -753,7 +762,8 @@ private:
     Value default_value(TypePtr t) {
         if (!t) return scalar_default(t);
         if (t->kind == TypeKind::Struct) {
-            Value v; v.type = t; v.payload = build_struct_fields(t->class_def);
+            Value v; v.type = t;
+            v.payload = build_struct_fields(t->class_def, t);
             return v;
         }
         if (t->kind == TypeKind::Array) {
@@ -765,24 +775,35 @@ private:
         return scalar_default(t);
     }
 
-    ValueList build_struct_fields(Class* c) {
-        ValueList fields;
-        if (!c) return fields;
+    ValueList build_struct_fields(Class* c, TypePtr self_t = nullptr) {
+        // #680 — the fields are built INSIDE a Value so a default
+        // member initializer that names a sibling (`int b = a * 2;`)
+        // has an object to read it from. Slots 0..i-1 are complete
+        // when slot i's initializer runs, which is exactly what
+        // [class.base.init]/13.4 permits it to observe; a read past
+        // that lands on the "FieldAccess index out of range" trap
+        // rather than on an uninitialised value.
+        Value self; self.type = self_t; self.payload = ValueList{};
+        ValueList& fields = *std::get_if<ValueList>(&self.payload);
+        if (!c) return std::move(fields);
         fields.reserve(c->fields.size());
         for (std::size_t i = 0; i < c->fields.size(); ++i) {
             const bool own = (i < c->field_origin.size()
                               && c->field_origin[i] == c);
             if (own && i < c->field_init_ir.size() && c->field_init_ir[i]) {
                 Machine sub(*this, Nested{});
-                Value fv = sub.eval_standalone(*c->field_init_ir[i]);
+                Value fv = sub.eval_standalone(
+                    *c->field_init_ir[i], c->field_init_this,
+                    c->field_init_this ? &self : nullptr);
                 if (c->fields[i].type) fv.type = c->fields[i].type;
                 fields.push_back(std::move(fv));
             } else if (own) {
                 fields.push_back(default_value(c->fields[i].type));
             } else {
+                Class* base = (i < c->field_origin.size())
+                                  ? c->field_origin[i] : nullptr;
                 Value sv; sv.type = c->fields[i].type;
-                sv.payload = build_struct_fields(
-                    i < c->field_origin.size() ? c->field_origin[i] : nullptr);
+                sv.payload = build_struct_fields(base, c->fields[i].type);
                 fields.push_back(std::move(sv));
             }
         }
@@ -801,7 +822,7 @@ private:
                 && static_cast<std::size_t>(rep) < fields.size())
                 fields[static_cast<std::size_t>(rep)] = fields[i];
         }
-        return fields;
+        return std::move(fields);
     }
 
     // Reinterpret a value read out of a union's shared slot as the
@@ -1770,7 +1791,12 @@ private:
         }
         // Aggregate brace-init: own fields from children, base subobjects
         // default, field-init fallback for missing trailing own fields.
-        ValueList fields; fields.reserve(cls->fields.size());
+        // #680 — the list is built INSIDE `v` so a trailing member's
+        // default initializer that names an EARLIER member reads the
+        // value this very aggregate-init supplied for it.
+        v.payload = ValueList{};
+        ValueList& fields = *std::get_if<ValueList>(&v.payload);
+        fields.reserve(cls->fields.size());
         std::size_t own_pos = 0;
         for (std::size_t i = 0; i < cls->fields.size(); ++i) {
             const bool is_own = (i < cls->field_origin.size())
@@ -1784,7 +1810,9 @@ private:
                 } else if (i < cls->field_init_ir.size()
                            && cls->field_init_ir[i]) {
                     Machine sub(*this, Nested{});
-                    Value fv = sub.eval_standalone(*cls->field_init_ir[i]);
+                    Value fv = sub.eval_standalone(
+                        *cls->field_init_ir[i], cls->field_init_this,
+                        cls->field_init_this ? &v : nullptr);
                     fields.push_back(std::move(fv));
                 } else {
                     fields.push_back(default_value(cls->fields[i].type));
@@ -1793,13 +1821,14 @@ private:
             } else if (supplied) {
                 fields.push_back(*supplied);
             } else {
+                Class* base = (i < cls->field_origin.size())
+                                  ? cls->field_origin[i] : nullptr;
                 Value sv; sv.type = cls->fields[i].type;
-                sv.payload = build_struct_fields(
-                    i < cls->field_origin.size() ? cls->field_origin[i] : nullptr);
+                sv.payload = build_struct_fields(base, cls->fields[i].type);
                 fields.push_back(std::move(sv));
             }
         }
-        v.payload = std::move(fields); return v;
+        return v;
     }
 
     // --- New / Delete (heap) ---

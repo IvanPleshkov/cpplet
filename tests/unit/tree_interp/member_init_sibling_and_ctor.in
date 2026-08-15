@@ -1,0 +1,58 @@
+// #680 — two default-member-initializer shapes that used to fail
+// loudly.
+//
+// (1) A class-typed member whose initializer needs a real CONSTRUCTOR
+//     call (`R a{1};` with `R(int)`). The initializer used to lower to
+//     the bare `1`, leaving an int in a struct-shaped slot, and the
+//     first member read tripped "FieldAccess parent is not a struct
+//     value".
+// (2) An initializer that names a SIBLING member (`int b = a * 2;`).
+//     Lowered outside any function body there was no `this` to hang
+//     the implicit member access on, so it became a Placeholder — the
+//     interpreter then refused the expression outright.
+//
+// The sibling read has to see the value the member ACTUALLY got
+// ([class.base.init]/13.4), so a constructor that gives `a` its own
+// value must be reflected in `b` — hence the two `T` objects below,
+// one default-constructed and one built by the ctor.
+
+struct R {
+    int t;
+    R(int x) : t(x) {}
+};
+
+struct P { int x; };   // aggregate — no ctor to call
+
+struct S {
+    R a{1};          // (1) ctor-calling class-typed member init
+    R b{20};
+    P p = {6};       // one-element brace list, aggregate route
+    int c = 5;
+    int d = c * 2;   // (2) sibling read
+};
+
+struct T {
+    int a = 3;
+    int b = a * 2;   // sibling read, but `a` is set by the ctor below
+    T() {}
+    T(int x) : a(x) {}
+};
+
+int main() {
+    S s;
+    if (s.a.t != 1) return 1;
+    if (s.b.t != 20) return 2;
+    if (s.p.x != 6) return 3;
+    if (s.c != 5) return 4;
+    if (s.d != 10) return 9;
+
+    T t0;
+    if (t0.a != 3) return 5;
+    if (t0.b != 6) return 6;
+
+    T t1(10);
+    if (t1.a != 10) return 7;
+    if (t1.b != 20) return 8;
+
+    return 0;
+}
