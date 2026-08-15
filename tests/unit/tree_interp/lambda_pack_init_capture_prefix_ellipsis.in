@@ -1,0 +1,69 @@
+// #694 — C++20 P0780 spells an init-capture PACK with the ellipsis
+// BEFORE the name: `[...xs = v]`. cpplet only ever recognised the
+// trailing spelling `[xs = v...]` (see
+// `lambda_pack_init_capture.in`), so `[...xs = v]` left the
+// BracketGroup unclaimed, the lambda never folded, and the whole
+// `auto f = …;` declaration decayed to a Placeholder statement
+// ("cps-interp: statement kind not yet supported: Placeholder").
+//
+// Nothing folds a PREFIX `...`, so it reaches `lambda-expr` as a
+// loose TokenPunct inside the introducer's BracketGroup. The rule
+// now consumes it and re-attaches it to the INITIALISER, producing
+// the same node shape the trailing spelling already produced —
+// Capture(punct_id = Ellipsis, text = "xs"){NameRef xs,
+// PackExpansion(init)} — so `synthesize_pack_capture_closures`
+// needs no change and both spellings stay one representation.
+//
+// Not covered here (unsupported for BOTH spellings, unchanged by
+// this fix, each still a loud Placeholder): a by-ref init-capture
+// pack `[&...xs = v]`, an init that is not a plain pack name
+// (`[...xs = v * 2]`), an EMPTY pack, and an init-capture pack
+// alongside another named capture (`[y, ...xs = v]`).
+
+int add3(int a, int b, int c) { return a + b + c; }
+
+// The owner's repro: fold over the init-captured pack.
+template <class... T>
+int sum_prefix(T... v) {
+    auto f = [...xs = v] { return (xs + ... + 0); };
+    return f();
+}
+
+// The pack name is what the body sees — `sizeof...` counts fields.
+template <class... T>
+int count_prefix(T... v) {
+    auto f = [...xs = v] { return sizeof...(xs); };
+    return f();
+}
+
+// N == 1 edge: a one-element pack still expands to one field.
+template <class... T>
+int only_prefix(T... v) {
+    auto f = [...xs = v] { return (xs + ... + 0); };
+    return f();
+}
+
+// The captured elements are COPIES: writing through the parameter
+// after the closure is built must not change what the body reads.
+template <class... T>
+int copies_not_aliases(T... v) {
+    auto f = [...xs = v] { return (xs + ... + 0); };
+    ((v = 100), ...);
+    return f();
+}
+
+// The pack expands in an ARGUMENT list too, not just in a fold.
+template <class... T>
+int forwarded(T... v) {
+    auto g = [...xs = v] { return add3(xs...); };
+    return g();
+}
+
+int main() {
+    if (sum_prefix(1, 2, 3) != 6) return 1;
+    if (count_prefix(1, 2, 3, 4) != 4) return 2;
+    if (only_prefix(42) != 42) return 3;
+    if (copies_not_aliases(1, 2, 3) != 6) return 4;
+    if (forwarded(5, 6, 7) != 18) return 5;
+    return 0;
+}

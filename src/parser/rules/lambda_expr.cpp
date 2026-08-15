@@ -258,6 +258,7 @@ public:
             }
             if (!expect_entry) return {};
 
+            const std::size_t entry_start = k;
             bool by_ref = false;
             if (is_punct(x, PunctuatorId::Amp)) {
                 by_ref = true;
@@ -265,8 +266,29 @@ public:
                 if (k >= bg_children.size()) return {};
                 x = bg_children[k].get();
             }
+            // C++20 P0780 init-capture pack, spelled with the ellipsis
+            // BEFORE the name: `[...xs = e]`. Nothing folds a prefix
+            // `...`, so it is still a loose TokenPunct here. Remember
+            // it and re-attach it to the initialiser after the entry
+            // is parsed, so this spelling and the trailing one
+            // (`[xs = e...]`) hand downstream passes ONE
+            // representation.
+            //
+            // By-ref (`[&...xs = e]`) is deliberately NOT accepted: the
+            // closure synthesis behind the Ellipsis marker builds
+            // by-VALUE fields only, so folding it here would turn the
+            // current loud Placeholder into a silently-copying closure.
+            // It stays unparsed alongside `[&xs = e...]` until the
+            // by-ref pack field is implemented.
+            bool prefix_pack = false;
+            if (!by_ref && is_punct(x, PunctuatorId::Ellipsis)) {
+                prefix_pack = true;
+                ++k;
+                if (k >= bg_children.size()) return {};
+                x = bg_children[k].get();
+            }
             auto cap = fresh(NodeKind::Capture,
-                              by_ref ? *bg_children[k - 1] : *x,
+                              *bg_children[entry_start],
                               *x);
             cap->is_pack = by_ref;
             if (is_kw(x, KeywordId::This)
@@ -390,6 +412,21 @@ public:
                 ++k;
             } else {
                 return {};
+            }
+            if (prefix_pack) {
+                // Only an init-capture can carry a prefix `...`
+                // ([expr.prim.lambda.capture]/1) — anything else is
+                // ill-formed, so leave the introducer unfolded.
+                if (cap->children.size() != 2
+                    || cap->children[0]->kind != NodeKind::NameRef) return {};
+                cap->punct_id = PunctuatorId::Ellipsis;
+                cap->text = cap->children[0]->text;
+                if (cap->children[1]->kind != NodeKind::PackExpansion) {
+                    auto pe = fresh(NodeKind::PackExpansion,
+                                     *cap->children[1], *cap->children[1]);
+                    pe->children.push_back(std::move(cap->children[1]));
+                    cap->children[1] = std::move(pe);
+                }
             }
             capture_list->children.push_back(std::move(cap));
             expect_entry = false;
