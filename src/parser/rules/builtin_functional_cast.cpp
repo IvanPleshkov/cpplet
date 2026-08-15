@@ -28,7 +28,7 @@ class BuiltinFunctionalCastRule : public Rule {
 public:
     std::string_view name() const override { return "builtin-functional-cast"; }
     bool accepts_first_kind(NodeKind k) const override {
-        return k == NodeKind::BuiltinType;
+        return k == NodeKind::BuiltinType || k == NodeKind::DecltypeExpr;
     }
     bool accepts_second_kind(NodeKind k) const override {
         return k == NodeKind::ParenExpr || k == NodeKind::ParenGroup;
@@ -39,7 +39,20 @@ public:
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* type_node = peek(p, i);
         const Node* tail = peek(p, i, 1);
-        if (!type_node || type_node->kind != NodeKind::BuiltinType) return {};
+        if (!type_node) return {};
+        // `decltype(e)` is a Type-shape node, so the same
+        // functional-cast shape can be spelled with it as the
+        // destination: `decltype(a)(a)`, and — the shape #697 was
+        // filed for — nested inside another decltype,
+        // `decltype(decltype(a)(a) + a) b`. func-call refuses the
+        // fold (the callee isn't expression-shaped) and nothing else
+        // claims the pair, so the whole declaration used to be
+        // dropped. The context gate below is what keeps us off the
+        // declarator readings (`decltype(a) f(x);`,
+        // `decltype(a) (*fp)(int);`, `new decltype(a)(x)`), which is
+        // why this leg needs no extra look-behind of its own.
+        const bool is_decltype = type_node->kind == NodeKind::DecltypeExpr;
+        if (!is_decltype && type_node->kind != NodeKind::BuiltinType) return {};
         if (!tail) return {};
         // C++23 P0849 `auto(x)` / `auto{x}` — the decay-copy spelling.
         // `auto` is a valid functional-cast destination ONLY in the
@@ -49,7 +62,8 @@ public:
         // fire only on a single-expression ParenExpr tail that is not
         // followed by a declarator suffix. The brace spelling
         // `auto{x}` folds through `brace-construct-expr` instead.
-        const bool is_auto = type_node->keyword_id == KeywordId::Auto;
+        const bool is_auto =
+            !is_decltype && type_node->keyword_id == KeywordId::Auto;
         if (is_auto) {
             if (tail->kind != NodeKind::ParenExpr
                 || tail->children.size() != 1
@@ -70,7 +84,7 @@ public:
         // Skip `void` — `void(x)` value-discard cast goes through
         // `cast-unary-ambig` / the existing void-cast handling
         // path, not as a functional-cast CallExpr.
-        if (type_node->keyword_id == KeywordId::Void) return {};
+        if (!is_decltype && type_node->keyword_id == KeywordId::Void) return {};
 
         // Tail must be ParenExpr (single arg) or ParenGroup{ArgList}
         // (multi-arg) or empty ParenGroup (value-init).

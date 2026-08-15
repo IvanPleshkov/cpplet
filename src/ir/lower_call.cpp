@@ -2307,8 +2307,33 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     // Surfaces in `allocator_traits::construct<int, int>` as
     // `*p = int(args_0)`, the cpplet-V1 stand-in for
     // placement-new of a builtin T.
-    if (callee.kind == NodeKind::BuiltinType) {
+    //
+    // #697 — the destination may also be spelled `decltype(e)`
+    // (`decltype(a)(a)`, and nested: `decltype(decltype(a)(a) + a)`).
+    // `lower_type` types a DecltypeExpr off its operand, so the same
+    // branch serves both spellings, with one split: when the answer
+    // is a CLASS type the cast is a constructor call / aggregate
+    // init, not a value conversion, so it goes to the same shared
+    // builder the `T(args)` NameRef spelling uses — the restamp /
+    // Convert logic below would silently mis-model it.
+    if (callee.kind == NodeKind::BuiltinType
+        || callee.kind == NodeKind::DecltypeExpr) {
         TypePtr target_type = lower_type(callee);
+        if (target_type
+            && callee.kind == NodeKind::DecltypeExpr
+            && target_type->kind == TypeKind::Struct
+            && target_type->class_def) {
+            if (n.children.size() >= 2 && n.children[1]
+                && (n.children[1]->kind == NodeKind::ArgList
+                    || n.children[1]->kind == NodeKind::InitList)) {
+                if (auto built = build_class_init_prvalue(
+                        n, *n.children[1], target_type)) {
+                    return built;
+                }
+            }
+            return placeholder(n,
+                "decltype functional cast to a class type");
+        }
         if (target_type
             && n.children.size() >= 2
             && n.children[1]

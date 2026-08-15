@@ -1,0 +1,58 @@
+// #697 — a functional-style cast whose destination is spelled
+// `decltype(e)`. The parser only accepted a BuiltinType destination, so
+// `decltype(a)(a)` left loose `DecltypeExpr` / `ParenExpr` siblings and
+// the enclosing declaration vanished ("use of undeclared identifier").
+// The filed shape nests it inside another decltype:
+// `decltype(decltype(a)(a) + a) b = 5;`.
+struct P {
+    int a;
+    int b;
+    P(int x, int y) : a(x), b(y) {}
+};
+
+int id(int x) {
+    return x + 1;
+}
+
+int main() {
+    int a = 2;
+    double d = 3.75;
+
+    // 1 — the plain spelling, in an initializer.
+    int c = decltype(a)(a);
+    if (c != 2) return 1;
+
+    // 2 — the issue's shape: the cast is an operand of a binary `+`
+    // inside an outer decltype, which types the declarator.
+    decltype(decltype(a)(a) + a) b = 5;
+    if (b + a != 7) return 2;
+
+    // 3 — nested without the binary operator.
+    decltype(decltype(a)(a)) b2 = 6;
+    if (b2 != 6) return 3;
+
+    // 4 — the conversion is real in both directions.
+    if (decltype(a)(d) != 3) return 4;
+    if (decltype(d)(a) / 4.0 != 0.5) return 5;
+
+    // 6 — value-init: `decltype(e)()` is a zero of that type.
+    if (decltype(a)() != 0) return 6;
+
+    // 7 — argument and return positions.
+    if (id(decltype(a)(d)) != 4) return 7;
+
+    // 8 — a class destination is a constructor call, not a conversion.
+    P p(1, 2);
+    P q = decltype(p)(3, 4);
+    if (q.a != 3) return 8;
+    if (q.b != 4) return 9;
+
+    // 10 — the declarator readings must stay declarators: a paren-init
+    // variable of decltype type, and `new decltype(T)(init)`.
+    decltype(a) x(9);
+    if (x != 9) return 10;
+    int* np = new decltype(a)(6);
+    if (*np != 6) return 11;
+
+    return 0;
+}
