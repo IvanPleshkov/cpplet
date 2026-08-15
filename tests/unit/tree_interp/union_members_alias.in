@@ -1,0 +1,112 @@
+// #685 — [class.union]/1: all members of a union share ONE storage and
+// at most one of them is active at a time. Every member used to get a
+// slot of its own, so a write through one member was invisible through
+// every other one (silent 0), both for a named union and for the
+// anonymous form whose members are flattened into the enclosing class
+// ([class.union.anon], #585). Reading a non-active member reinterprets
+// the object representation the last write left there.
+// Every expected value below was cross-checked against g++.
+
+union U { int i; unsigned u; };
+
+struct S {
+    union { int a; float b; };
+    int tag;
+};
+
+union L { long long ll; int lo; };
+
+struct Pt { int x; int y; };
+union W { Pt p; long long raw; };
+
+struct B { union { int i; unsigned u; }; };
+struct D : B { int d; };
+
+union M {
+    int i;
+    unsigned u;
+    int get() const { return i; }
+    void set(unsigned v) { u = v; }
+};
+
+// An anonymous STRUCT nested in an anonymous union (tagged-variant
+// idiom): its members sit at distinct offsets inside the union's
+// storage, so they do NOT alias each other.
+struct V {
+    int tag;
+    union { long long n; struct { int a; int b; }; };
+};
+
+union NSDMI_FIRST { int i = 3; unsigned u; };
+union NSDMI_LATER { int i; unsigned u = 7u; };
+
+int by_val(U v) { return v.u; }
+int by_ref(U& v) { v.u = 5; return v.i; }
+
+int main() {
+    // 1-2 — a named union, both directions.
+    U x; x.i = 7;
+    if (x.u != 7u) return 1;
+    x.u = 4294967295u;
+    if (x.i != -1) return 2;
+
+    // 3-5 — an anonymous union member: aliases its siblings, and only
+    // them (the enclosing class's other members keep their storage).
+    S s; s.a = 5; s.tag = 9;
+    if (s.a != 5 || s.tag != 9) return 3;
+    s.b = 1.0f;
+    if (s.a != 1065353216) return 4;   // the float's bit pattern
+    if (s.tag != 9) return 5;
+
+    // 6 — a narrower member reads the low bytes (little-endian).
+    L l; l.ll = 0x1122334455667788LL;
+    if (l.lo != 0x55667788) return 6;
+
+    // 7-9 — aggregate init, copy, and independence of the copy.
+    U y = {3};
+    if (y.u != 3u) return 7;
+    U z = y;
+    if (z.i != 3) return 8;
+    z.i = 12;
+    if (y.i != 3) return 9;
+
+    // 10 — a class-typed member keeps its own shape.
+    W w; w.p.x = 2; w.p.y = 3;
+    if (w.p.x != 2 || w.p.y != 3) return 10;
+
+    // 11-12 — an anonymous union inherited from a base.
+    D d; d.i = 8; d.d = 2;
+    if (d.u != 8u) return 11;
+    if (d.d != 2) return 12;
+
+    // 13 — through the union's own member functions.
+    M m; m.set(9u);
+    if (m.get() != 9) return 13;
+
+    // 14 — the nested anonymous struct's members do not overlap.
+    V v; v.tag = 1; v.a = 5; v.b = 6;
+    if (v.a != 5 || v.b != 6 || v.tag != 1) return 14;
+
+    // 15-17 — by value, by reference, through a pointer.
+    U a; a.i = 11;
+    if (by_val(a) != 11) return 15;
+    if (by_ref(a) != 5) return 16;
+    U* p = &a;
+    p->u = 6;
+    if (p->i != 6) return 17;
+
+    // 18 — arrays of unions keep one storage per element.
+    U arr[2]; arr[0].i = 1; arr[1].u = 2u;
+    if (arr[0].u != 1u || arr[1].i != 2) return 18;
+
+    // 19-21 — a default member initializer initialises the SHARED
+    // storage, whichever member carries it ([class.union]/8).
+    NSDMI_FIRST nf;
+    if (nf.i != 3 || nf.u != 3u) return 19;
+    NSDMI_LATER nl;
+    if (nl.u != 7u) return 20;
+    NSDMI_FIRST vi{};
+    if (vi.i != 3) return 21;
+
+    return 0;
+}

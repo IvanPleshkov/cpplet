@@ -37,6 +37,11 @@ struct Place {
     Value* slot = nullptr;
     Value* root = nullptr;
     std::int64_t off = 0;
+    // #685 — a union member's place: the slot is the union's shared
+    // storage, `view` is the type the ACCESSED member reads it as.
+    // Null for every ordinary place, where the slot's own type is
+    // already the member's type.
+    TypePtr view = nullptr;
 };
 
 // The anchor a place hands to a subobject reached inside it. Falls back
@@ -770,7 +775,44 @@ private:
                 fields.push_back(std::move(sv));
             }
         }
+        // #685 — a default member initializer on a union member
+        // initialises the union's SHARED storage, whoever carries it:
+        // `union V { int i; unsigned u = 7; };` starts life with `u`
+        // active, so the value belongs in the representative slot,
+        // not in the member's own (never-read) one. [class.union]/8
+        // allows at most one such member, so there is nothing to
+        // arbitrate between.
+        for (std::size_t i = 0; i < c->fields.size()
+                                && i < c->field_union_rep.size(); ++i) {
+            const int rep = c->field_union_rep[i];
+            if (rep < 0 || static_cast<std::size_t>(rep) == i) continue;
+            if (i < c->field_init_ir.size() && c->field_init_ir[i]
+                && static_cast<std::size_t>(rep) < fields.size())
+                fields[static_cast<std::size_t>(rep)] = fields[i];
+        }
         return fields;
+    }
+
+    // Reinterpret a value read out of a union's shared slot as the
+    // member that was actually named. `bitcast` gives the Float↔Int
+    // pair the object-representation reading `memcpy` would ([basic.
+    // types]); Int↔Int falls through to the ordinary mask/sign-extend
+    // rule, which IS the little-endian narrowing read. #685.
+    static bool punnable(TypePtr t) {
+        return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Float
+                     || t->kind == TypeKind::Bool);
+    }
+    Value union_view(const Value& v, TypePtr view) {
+        if (!view || v.type == view) return v;
+        if (!punnable(v.type) || !punnable(view)) return v;
+        Value out = convert(v, view, /*bitcast=*/true);
+        // The bitcast arm hands back the raw object representation
+        // (32 or 64 bits of it); an integer member still only reads
+        // as many bits as it has, so run it through the ordinary
+        // mask/sign-extend rule. Idempotent for the Int↔Int arm,
+        // which already went through it.
+        if (view->kind == TypeKind::Int) out = convert(out, view);
+        return out;
     }
 
     Value convert(const Value& v, TypePtr t, bool bitcast = false) {
@@ -2154,6 +2196,16 @@ private:
                 }
                 case Ctrl::KLToR: {
                     reg_ = read_through(c.node, reg_place_.slot);
+                    // #685 — reading a union member reinterprets the
+                    // storage the last write left: same object, other
+                    // member's type. Scalar↔scalar only; the shared
+                    // slot holds ONE member's shape, so reading a
+                    // class-typed member after a scalar was stored
+                    // (or vice versa) has nothing to reinterpret —
+                    // that read is undefined anyway ([class.union]/1)
+                    // and the raw slot is the least surprising answer.
+                    if (reg_place_.view)
+                        reg_ = union_view(reg_, reg_place_.view);
                     // #645 — the value copied out of a slot carries the
                     // SLOT's type, i.e. the variable's declared type. A
                     // pointer-to-pointer cast (`(char*)p`) is lowered as
@@ -2491,6 +2543,15 @@ private:
                             || std::holds_alternative<double>(v.payload))) {
                         v = convert(v, c.type);
                     }
+                    // #685 — a store through a union member makes that
+                    // member the active one, so the shared slot must
+                    // end up holding the MEMBER's declared type: a read
+                    // through a sibling reinterprets the object
+                    // representation, and `float f` storing a value
+                    // still typed `double` would offer 64 bits of it.
+                    if (c.place.view && punnable(c.place.view)
+                        && punnable(v.type))
+                        v = convert(v, c.place.view);
                     *dst = v; reg_ = v;
                     break;
                 }
@@ -2995,7 +3056,29 @@ private:
     // pointer-to-data-member value, #611) — the base-subobject
     // remap, reference-field auto-deref and #645 byte anchoring
     // below are identical for both and must stay that way.
+    // [class.union]/1 — the members of a union all name the SAME
+    // storage: "at most one of the non-static data members can be
+    // active at any time". The lowerer gives every member its own
+    // `field_index`, so route each of them onto the union's ONE
+    // representative slot and remember the member's declared type as
+    // the place's `view`, which `KLToR` uses to reinterpret whatever
+    // the last write left there. Without this a write through one
+    // member is invisible through every other one (#685).
     void enter_field_place(const IrNode& fn, std::size_t index) {
+        TypePtr view = nullptr;
+        if (Class* dc = fn.class_ref;
+            dc && index < dc->field_union_rep.size()) {
+            const int rep = dc->field_union_rep[index];
+            if (rep >= 0) {
+                view = dc->fields[index].type;
+                index = static_cast<std::size_t>(rep);
+            }
+        }
+        enter_field_slot(fn, index);
+        reg_place_.view = view;
+    }
+
+    void enter_field_slot(const IrNode& fn, std::size_t index) {
         Value* parent = reg_place_.slot;
         if (!parent) boom("FieldAccess on null place");
         // #645 — the subobject's byte position is the

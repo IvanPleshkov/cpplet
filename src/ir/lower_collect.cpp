@@ -2,6 +2,8 @@
 #include "ir/callable_select.h"
 #include "semantics/fold_constants.h"
 
+#include <map>
+
 // Phase A/B collection + post-collection setup.
 //
 // This file groups the methods that build the IR module's class /
@@ -273,6 +275,7 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
             cls->nv_fields.push_back(std::move(f));
             cls->nv_field_origin.push_back(base);
             cls->nv_field_init_ast.push_back(nullptr);
+            cls->nv_field_union_rep.push_back(-1);
         }
         const Node* body = find_classbody(*cls->ast_back);
         if (body) {
@@ -302,8 +305,24 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
             // the matching layout injection lookup succeeded while
             // the field did not exist and every use lowered to
             // `Placeholder "member is not a data field"` (#585).
-            std::function<void(const Node&)> collect_body =
-                [&](const Node& b) {
+            // #685 — union storage tracking. `union_anchor` is the
+            // declaration node of the union whose storage the members
+            // being collected share: the class itself for a named
+            // union, the anonymous `union { … };` member's ClassDecl
+            // for the flattened case, null when the members have
+            // storage of their own. All members under one anchor map
+            // to the first slot the anchor produced.
+            std::map<const Node*, int> union_rep_of;
+            std::function<void(const Node&, const Node*)> collect_body =
+                [&](const Node& b, const Node* union_anchor) {
+                auto union_rep = [&]() {
+                    if (!union_anchor) return -1;
+                    auto it = union_rep_of.find(union_anchor);
+                    if (it != union_rep_of.end()) return it->second;
+                    const int rep = static_cast<int>(cls->nv_fields.size());
+                    union_rep_of.emplace(union_anchor, rep);
+                    return rep;
+                };
                 for (const auto& c : b.children) {
                     if (!c) continue;
                     // A non-static data member may still carry a
@@ -340,7 +359,15 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                         && !m->children.empty()
                         && m->children.front()
                         && m->children.front()->kind == NodeKind::ClassBody) {
-                        collect_body(*m->children.front());
+                        // An anonymous UNION opens a new shared
+                        // storage; an anonymous STRUCT inside one
+                        // gives its members distinct offsets within
+                        // that storage, which this slot model cannot
+                        // express — collect them unaliased rather
+                        // than pretend they overlap (#685).
+                        collect_body(*m->children.front(),
+                                     m->keyword_id == KeywordId::Union
+                                         ? m : nullptr);
                         continue;
                     }
                     if (is_data_member_decl(*m)) {
@@ -379,6 +406,7 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                                     f.type, *m->children[2]);
                             }
                         }
+                        cls->nv_field_union_rep.push_back(union_rep());
                         cls->nv_fields.push_back(std::move(f));
                         cls->nv_field_origin.push_back(cls.get());
                         // Capture the optional default-member
@@ -393,7 +421,12 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
                     }
                 }
             };
-            collect_body(*body);
+            // A named `union U { … };` shares one storage across all
+            // of its own members, exactly like the anonymous form —
+            // the class node itself is the anchor (#685).
+            collect_body(*body,
+                         cls->ast_back->keyword_id == KeywordId::Union
+                             ? cls->ast_back : nullptr);
             current_scope_ = saved_scope;
         }
 
@@ -411,11 +444,18 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
             cls->fields.push_back(std::move(f));
             cls->field_origin.push_back(v);
             cls->field_init_ast.push_back(nullptr);
+            cls->field_union_rep.push_back(-1);
         }
+        // The vbase slots pushed above shift every `nv_fields` index
+        // by their count, so rebase the union representatives (#685).
+        const int nv_base = static_cast<int>(cls->fields.size());
         for (std::size_t k = 0; k < cls->nv_fields.size(); ++k) {
             cls->fields.push_back(cls->nv_fields[k]);
             cls->field_origin.push_back(cls->nv_field_origin[k]);
             cls->field_init_ast.push_back(cls->nv_field_init_ast[k]);
+            const int rep = k < cls->nv_field_union_rep.size()
+                                ? cls->nv_field_union_rep[k] : -1;
+            cls->field_union_rep.push_back(rep < 0 ? -1 : rep + nv_base);
         }
         cls->field_init_ir.resize(cls->fields.size());
     }

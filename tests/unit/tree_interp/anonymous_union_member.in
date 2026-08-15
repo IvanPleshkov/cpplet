@@ -2,9 +2,9 @@
 // ENCLOSING class ([class.union.anon]/1). scope_builder injected the
 // names into the class scope but the IR layout skipped them, so every
 // use lowered to `Placeholder "member is not a data field"`.
-// Each union is only ever read through the member last written —
-// cpplet gives every union member its own slot, so overlap is not
-// exercised here.
+// Each union here is only ever read through the member last written;
+// the storage overlap itself is exercised by union_members_alias.in
+// (#685).
 
 struct S {
     int tag;

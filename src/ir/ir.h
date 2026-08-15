@@ -622,6 +622,18 @@ struct Class {
     // bodies; the interpreter's default-value path evaluates this
     // to give `S s;` the declared defaults instead of zero-init.
     std::vector<IrNodePtr> field_init_ir;
+    // Parallel to `fields`. [class.union]/1: all members of a union
+    // share ONE storage, so every member of the same union maps to a
+    // single slot — the index of the first member of that union (its
+    // "representative"). -1 for an ordinary member with storage of
+    // its own. Covers both a named union class (every own member maps
+    // to the first) and an anonymous union member of a class, whose
+    // members are flattened into the enclosing layout ([class.union.
+    // anon], #585) and so form a run inside `fields`. Members of an
+    // anonymous STRUCT nested in an anonymous union keep -1: they sit
+    // at distinct offsets inside the union's storage, which the
+    // one-Value-per-slot model cannot express. #685.
+    std::vector<int> field_union_rep;
     // Non-owning back-pointers into Module::functions. Includes
     // inherited methods (each appears once per inheritance path).
     // A method is just a Function whose first parameter is `this`.
@@ -659,6 +671,9 @@ struct Class {
     std::vector<Field> nv_fields;
     std::vector<Class*> nv_field_origin;
     std::vector<const ::Node*> nv_field_init_ast;
+    // Parallel to `nv_fields`; same meaning as `field_union_rep`, in
+    // `nv_fields` coordinates (step 3 rebases it onto `fields`).
+    std::vector<int> nv_field_union_rep;
     // Virtual-method dispatch table. Built by `build_vtables` after
     // `flatten_class_methods`. Indexed by slot; each entry holds the
     // most-derived override visible to this class. Single-inheritance
