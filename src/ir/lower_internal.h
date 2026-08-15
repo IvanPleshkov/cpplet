@@ -1120,7 +1120,10 @@ private:
     // array- and struct-typed members recurse (#272). Returns false
     // when the shape is unhandled, in which case the caller must drop
     // the whole block and fall back to its other init paths.
-    bool emit_class_aggregate_assigns(IrNode& block, Class* cls, const IrNode& base_lvalue, const Node& init_list);
+    // #704 — `sibling_covered` (optional) reports whether every
+    // sibling-reading NSDMI slot was supplied or re-emitted, which is
+    // what licenses `ctor_init_storage` on the caller's VarDecl.
+    bool emit_class_aggregate_assigns(IrNode& block, Class* cls, const IrNode& base_lvalue, const Node& init_list, bool* sibling_covered = nullptr);
 
     // #702 — after the supplied elements have been assigned, every OWN
     // slot the list left out keeps the value the enclosing `VarDecl`
@@ -1131,7 +1134,7 @@ private:
     // defaults. Re-evaluate those initializers here, in declaration
     // order, against the object being initialised. `supplied[i]` is
     // true for every slot the element loop already wrote.
-    void emit_unsupplied_sibling_nsdmi(IrNode& block, Class* cls, const IrNode& base_lvalue, const std::vector<bool>& supplied);
+    bool emit_unsupplied_sibling_nsdmi(IrNode& block, Class* cls, const IrNode& base_lvalue, const std::vector<bool>& supplied);
 
     // Retarget a member initializer that was lowered against the
     // synthetic receiver `self` so it reads through `base_lvalue`

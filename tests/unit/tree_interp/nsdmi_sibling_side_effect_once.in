@@ -1,0 +1,57 @@
+// #704 — a side-effecting sibling-reading NSDMI must evaluate exactly
+// once per construction, whichever route builds the object. Before the
+// fix the storage build evaluated it eagerly (with DEFAULT sibling
+// values) and the ctor prologue / aggregate assign route re-evaluated
+// it (with the real ones): values landed right, side effects doubled.
+int calls_ = 0;
+int f(int a) { ++calls_; return a * 10; }
+
+struct WithCtor { int a = 3; int b = f(a); WithCtor(int x) : a(x) {} WithCtor() {} };
+struct NoCtor   { int a = 3; int b = f(a); };
+struct MemInit  { int a = 3; int b = f(a); MemInit(int x) : b(x) {} };
+struct Deleg    { int a = 3; int b = f(a); Deleg(int x) : a(x) {} Deleg() : Deleg(1) {} };
+
+WithCtor g(4);                       // global with ctor
+
+int main() {
+    if (g.b != 40) return 1;
+    if (calls_ != 1) return 2;       // global: once, before main
+
+    calls_ = 0; { WithCtor s(2); if (s.b != 20) return 3; }
+    if (calls_ != 1) return 4;       // local ctor
+
+    calls_ = 0; { WithCtor d; if (d.b != 30) return 5; }
+    if (calls_ != 1) return 6;       // user default ctor
+
+    calls_ = 0; { NoCtor t; if (t.b != 30) return 7; }
+    if (calls_ != 1) return 8;       // plain default, no ctor
+
+    calls_ = 0; { NoCtor t{7}; if (t.b != 70) return 9; }
+    if (calls_ != 1) return 10;      // aggregate, sibling supplied
+
+    calls_ = 0; { NoCtor t{}; if (t.b != 30) return 11; }
+    if (calls_ != 1) return 12;      // empty braces
+
+    calls_ = 0; { static WithCtor s(5); if (s.b != 50) return 13; }
+    if (calls_ != 1) return 14;      // static local with ctor
+
+    calls_ = 0; { WithCtor* p = new WithCtor(2); if (p->b != 20) return 15; delete p; }
+    if (calls_ != 1) return 16;      // heap with ctor
+
+    calls_ = 0; { WithCtor* p = new WithCtor[2]; if (p[1].b != 30) return 17; delete[] p; }
+    if (calls_ != 2) return 18;      // new[]: once PER ELEMENT
+
+    calls_ = 0; { int r = WithCtor(2).b; if (r != 20) return 19; }
+    if (calls_ != 1) return 20;      // temporary
+
+    calls_ = 0; { WithCtor o(2); WithCtor c = o; if (c.b != 20) return 21; }
+    if (calls_ != 1) return 22;      // copy construction adds no eval
+
+    calls_ = 0; { MemInit m(9); if (m.b != 9) return 23; }
+    if (calls_ != 0) return 24;      // mem-init supplies b: f never runs
+
+    calls_ = 0; { Deleg d; if (d.b != 10) return 25; }
+    if (calls_ != 1) return 26;      // delegating ctor: once, in the target
+
+    return 0;
+}

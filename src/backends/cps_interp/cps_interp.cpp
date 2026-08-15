@@ -636,12 +636,13 @@ private:
     // Per-thread stable cell for a `thread_local` local. Mirrors
     // `static_slot` but the map lives on the owning thread's Machine
     // instead of Shared, so each thread gets its own copy.
-    Value* thread_local_slot(const Variable* v) {
+    Value* thread_local_slot(const Variable* v, bool ctor_follows = false) {
         Machine& h = tls_host();
         auto it = h.thread_local_locals_.find(v);
         if (it != h.thread_local_locals_.end()) return it->second.get();
         auto [pos, _] = h.thread_local_locals_.emplace(
-            v, std::make_unique<Value>(default_value(v ? v->type : nullptr)));
+            v, std::make_unique<Value>(
+                   default_value(v ? v->type : nullptr, ctor_follows)));
         return pos->second.get();
     }
 
@@ -650,11 +651,15 @@ private:
     // Value; subsequent calls return the same address. The
     // initializer (if any) runs at VarDecl time, gated by
     // `static_inited`.
-    Value* static_slot(const Variable* v) {
+    // #704 — `ctor_follows` comes from the declaring VarDecl's
+    // `ctor_init_storage`; the lazy VarRef route materialises the cell
+    // with the eager NSDMI evaluation as before.
+    Value* static_slot(const Variable* v, bool ctor_follows = false) {
         auto it = shared_->static_locals.find(v);
         if (it != shared_->static_locals.end()) return it->second.get();
         auto [pos, _] = shared_->static_locals.emplace(
-            v, std::make_unique<Value>(default_value(v ? v->type : nullptr)));
+            v, std::make_unique<Value>(
+                   default_value(v ? v->type : nullptr, ctor_follows)));
         return pos->second.get();
     }
 
@@ -669,8 +674,14 @@ private:
         if (g && g->is_thread_local) return thread_local_global_slot(g);
         auto it = shared_->globals.find(g);
         if (it != shared_->globals.end()) return it->second.get();
+        // #704 — an initialised global's payload is replaced wholesale
+        // below, so the fresh cell's sibling-reading NSDMI evaluations
+        // are dead — skip them or their side effects fire on top of
+        // the initializer's own (`S g(4);` called `f` twice).
         auto [pos, _] = shared_->globals.emplace(
-            g, std::make_unique<Value>(default_value(g ? g->type : nullptr)));
+            g, std::make_unique<Value>(
+                   default_value(g ? g->type : nullptr,
+                                 g && g->init != nullptr)));
         Value* cell = pos->second.get();
         if (g && g->init) {
             Machine sub(*this, Nested{});
@@ -711,8 +722,11 @@ private:
         Machine& h = tls_host();
         auto it = h.thread_local_globals_.find(g);
         if (it != h.thread_local_globals_.end()) return it->second.get();
+        // #704 — same dead-evaluation skip as `global_slot`.
         auto [pos, _] = h.thread_local_globals_.emplace(
-            g, std::make_unique<Value>(default_value(g ? g->type : nullptr)));
+            g, std::make_unique<Value>(
+                   default_value(g ? g->type : nullptr,
+                                 g && g->init != nullptr)));
         Value* cell = pos->second.get();
         if (g && g->init
             && h.thread_local_global_inited_.insert(g).second) {
@@ -781,11 +795,17 @@ private:
     // Full default value — structs/arrays recurse into a flat ValueList.
     // Field default-member-initializers are evaluated by a NESTED machine
     // (default-construction is not a suspend point in practice).
-    Value default_value(TypePtr t) {
+    // #704 — `ctor_follows` means a constructor is about to run over
+    // this storage: sibling-reading initializers
+    // (`Class::field_init_sibling`) are then re-evaluated by its
+    // prologue, so the eager evaluation here must be skipped or the
+    // initializer's side effects run twice. Top level only — nested
+    // subobjects are not the ctor's direct field-assign targets.
+    Value default_value(TypePtr t, bool ctor_follows = false) {
         if (!t) return scalar_default(t);
         if (t->kind == TypeKind::Struct) {
             Value v; v.type = t;
-            v.payload = build_struct_fields(t->class_def, t);
+            v.payload = build_struct_fields(t->class_def, t, ctor_follows);
             return v;
         }
         if (t->kind == TypeKind::Array) {
@@ -797,7 +817,8 @@ private:
         return scalar_default(t);
     }
 
-    ValueList build_struct_fields(Class* c, TypePtr self_t = nullptr) {
+    ValueList build_struct_fields(Class* c, TypePtr self_t = nullptr,
+                                  bool ctor_follows = false) {
         // #680 — the fields are built INSIDE a Value so a default
         // member initializer that names a sibling (`int b = a * 2;`)
         // has an object to read it from. Slots 0..i-1 are complete
@@ -812,6 +833,16 @@ private:
         for (std::size_t i = 0; i < c->fields.size(); ++i) {
             const bool own = (i < c->field_origin.size()
                               && c->field_origin[i] == c);
+            // #704 — the constructor about to run re-evaluates this
+            // sibling-reading initializer in place (with the REAL
+            // sibling values); the eager value is dead, and its side
+            // effects must not fire a second time.
+            if (own && ctor_follows
+                && i < c->field_init_sibling.size()
+                && c->field_init_sibling[i]) {
+                fields.push_back(scalar_default(c->fields[i].type));
+                continue;
+            }
             if (own && i < c->field_init_ir.size() && c->field_init_ir[i]) {
                 Machine sub(*this, Nested{});
                 Value fv = sub.eval_standalone(
@@ -1752,7 +1783,8 @@ private:
     // or assemble the aggregate ValueList directly.
     void construct_enter(const IrNode& n, std::vector<Value>& childVals) {
         if (n.class_ref && n.callee && n.var_ref) {
-            envs_.back().vars[n.var_ref] = default_value(n.type);
+            envs_.back().vars[n.var_ref] =
+                default_value(n.type, n.callee->body != nullptr);  // #704
             Value* slot = &envs_.back().vars[n.var_ref];
             std::vector<Value> args; args.reserve(1 + childVals.size());
             Value this_v; this_v.type = n.type; this_v.payload = slot;
@@ -1890,7 +1922,8 @@ private:
     }
 
     // --- New / Delete (heap) ---
-    Value* alloc_block(TypePtr pointee, std::size_t count) {
+    Value* alloc_block(TypePtr pointee, std::size_t count,
+                       bool ctor_follows = false) {
         const std::size_t n = (count == 0 ? 1 : count);
         // Issue #451 — reuse a block a previous `delete` handed back.
         // Same element count, so the vector keeps its buffer and the
@@ -1900,7 +1933,8 @@ private:
             std::size_t idx = fit->second.back();
             fit->second.pop_back();
             auto& blk = *shared_->heap[idx];
-            for (std::size_t i = 0; i < n; ++i) blk[i] = default_value(pointee);
+            for (std::size_t i = 0; i < n; ++i)
+                blk[i] = default_value(pointee, ctor_follows);
             Value* base = blk.data();
             shared_->heap_index[base] = idx;
             shared_->block_extent[base] = n;   // #452 — re-register on reuse
@@ -1909,7 +1943,7 @@ private:
         auto block = std::make_unique<std::vector<Value>>();
         block->reserve(n);
         for (std::size_t i = 0; i < n; ++i)
-            block->push_back(default_value(pointee));
+            block->push_back(default_value(pointee, ctor_follows));
         Value* base = block->data();
         shared_->heap.push_back(std::move(block));
         shared_->heap_index[base] = shared_->heap.size() - 1;
@@ -2442,8 +2476,13 @@ private:
                     if (c.idx == 1) {   // new T[count]
                         std::int64_t cnt = to_int(reg_);
                         if (cnt < 0) boom("new[]: negative element count");
+                        // #704 — same condition as the per-element
+                        // ctor loop below: when it runs, every
+                        // element's sibling NSDMIs are re-evaluated.
                         Value* base = alloc_block(nn.type->pointee,
-                                                  static_cast<std::size_t>(cnt));
+                                                  static_cast<std::size_t>(cnt),
+                                                  nn.callee && nn.callee->body
+                                                      && cnt > 0);
                         shared_->heap_array_count[base] = static_cast<std::size_t>(cnt);
                         // #426 — array-of-class with a user default
                         // ctor: run it per element (KNewArrayCtor
@@ -2519,7 +2558,8 @@ private:
                     auto* tgt = std::get_if<Value*>(&reg_.payload);
                     if (!tgt || !*tgt) boom("placement-new: null place pointer");
                     Value* slot = *tgt;
-                    *slot = default_value(nn.type->pointee);
+                    *slot = default_value(nn.type->pointee,
+                                          nn.callee && nn.callee->body);  // #704
                     start_new_ctor(nn, slot, slot, 1);
                     break;
                 }
@@ -3498,7 +3538,8 @@ private:
                              .insert(n.var_ref).second) {
                         break;
                     }
-                    (void)thread_local_slot(n.var_ref);
+                    (void)thread_local_slot(n.var_ref,
+                                            n.ctor_init_storage);  // #704
                     if (!n.children.empty() && n.children[0]) {
                         Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
                         push(std::move(bind));
@@ -3517,7 +3558,7 @@ private:
                     shared_->static_inited.insert(n.var_ref);
                     shared_->static_init_order.push_back(n.var_ref);
                     // Touch the slot so it exists before the init runs.
-                    (void)static_slot(n.var_ref);
+                    (void)static_slot(n.var_ref, n.ctor_init_storage);  // #704
                     if (!n.children.empty() && n.children[0]) {
                         Ctrl bind = mk(Ctrl::KVarBind); bind.node = &n;
                         push(std::move(bind));
@@ -3575,7 +3616,9 @@ private:
                     push(std::move(bind));
                     push(ev(n.children[0].get()));
                 } else {
-                    Value val = default_value(n.var_ref ? n.var_ref->type : nullptr);
+                    Value val = default_value(n.var_ref ? n.var_ref->type
+                                                        : nullptr,
+                                              n.ctor_init_storage);  // #704
                     if (n.var_ref && n.var_ref->is_indeterminate)
                         val.is_indeterminate = true;
                     envs_.back().vars[n.var_ref] = std::move(val);
@@ -3803,7 +3846,11 @@ private:
                     return;
                 }
                 if (mode == 3) {   // class-with-ctor
-                    Value* base = alloc_block(n.type->pointee, 1);
+                    // #704 — a body-less callee means start_new_ctor
+                    // just yields the pointer, so only a real body
+                    // licenses skipping the sibling-NSDMI evaluation.
+                    Value* base = alloc_block(n.type->pointee, 1,
+                                              n.callee && n.callee->body);
                     start_new_ctor(n, base, base, 0);
                     return;
                 }

@@ -544,6 +544,14 @@ struct IrNodePayload {
     Variable* ctor_progress_var = nullptr;
     int       ctor_progress_index = -1;
     bool      ctor_progress_guard = false;
+    // #704 — this `VarDecl` materialises bare storage for an object
+    // that a constructor call (or the aggregate-init assign sequence)
+    // emitted in the SAME block initialises next. A backend's default
+    // construction must then skip the slots marked in
+    // `Class::field_init_sibling` — the follow-up re-evaluates those
+    // initializers in place, and evaluating twice duplicates their
+    // side effects.
+    bool ctor_init_storage = false;
 };
 
 struct IrNode : IrNodePayload {
@@ -655,6 +663,16 @@ struct Class {
     // bodies; the interpreter's default-value path evaluates this
     // to give `S s;` the declared defaults instead of zero-init.
     std::vector<IrNodePtr> field_init_ir;
+    // #704 — parallel to `fields`; true when slot i's default member
+    // initializer is the sibling-reading SCALAR shape (`int b = a *
+    // 2;`) that every constructor prologue re-evaluates in place
+    // (`emit_sibling_reading_member_init`), as does the aggregate
+    // assign route (`emit_unsupplied_sibling_nsdmi`). A backend
+    // building storage a constructor is about to run over must skip
+    // the eager `field_init_ir` evaluation of these slots, or the
+    // initializer's side effects run twice. Same Struct/Array/
+    // Reference carve-outs as those two emitters.
+    std::vector<bool> field_init_sibling;
     // #680 — receiver for a default member initializer that names a
     // SIBLING member (`struct S { int a = 3; int b = a * 2; };`).
     // Those expressions are lowered outside any function body, so

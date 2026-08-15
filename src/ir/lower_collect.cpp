@@ -3210,6 +3210,10 @@ static bool ir_uses_var(const IrNode& n, const Variable* v) {
 void Lowerer::lower_member_initializers() {
     for (const auto& cls : module_->classes) {
         if (!cls) continue;
+        // #704 — resize (never assign): the pass can run more than
+        // once, and entries lowered by an earlier run are skipped
+        // below, so their flags must survive.
+        cls->field_init_sibling.resize(cls->fields.size(), false);
         // The receiver every own initializer of this class lowers
         // its implicit member accesses against. Created up front (a
         // `Variable` with no storage cost until an initializer
@@ -3348,6 +3352,21 @@ void Lowerer::lower_member_initializers() {
             // so zero-fill is the right default here. #466.
             if (ir->kind == IrKind::Placeholder) continue;
             cls->field_init_ir[i] = std::move(ir);
+            // #704 — sibling-reading scalar slot: the ctor prologue
+            // and the aggregate assign route re-evaluate this
+            // initializer over the storage they run on, so a backend
+            // must not evaluate it eagerly when a constructor is
+            // about to run (`Class::field_init_sibling`). Same
+            // carve-outs as `emit_sibling_reading_member_init` /
+            // `emit_unsupplied_sibling_nsdmi`.
+            if (origin == cls.get()
+                && field_t
+                && field_t->kind != TypeKind::Struct
+                && field_t->kind != TypeKind::Array
+                && field_t->kind != TypeKind::Reference
+                && reads_class_member(*ast)) {
+                cls->field_init_sibling[i] = true;
+            }
         }
         // Publish the receiver only if some initializer actually
         // reads through it — see `Class::field_init_this`.

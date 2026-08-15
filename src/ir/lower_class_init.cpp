@@ -1041,10 +1041,12 @@ IrNodePtr Lowerer::build_il_ctor_call_block(const Node& var_decl_ast,
         block->children.push_back(std::move(stmt));
     }
 
-    // 6. User var default init.
+    // 6. User var default init. #704: the ctor call in step 7
+    //    re-evaluates sibling-reading default member initializers.
     {
         auto vd = make_node(IrKind::VarDecl, var_decl_ast);
         vd->var_ref = v_ptr;
+        vd->ctor_init_storage = true;
         block->children.push_back(std::move(vd));
     }
 
@@ -1655,9 +1657,13 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
         }
     }
     auto block = make_node(IrKind::Block, var_decl_ast);
-    // 1) Bare default-init VarDecl.
+    // 1) Bare default-init VarDecl. #704: the ctor call below
+    //    re-evaluates every sibling-reading default member
+    //    initializer in its prologue, so the storage build must not
+    //    evaluate them too.
     auto vd = make_node(IrKind::VarDecl, var_decl_ast);
     vd->var_ref = v_ptr;
+    vd->ctor_init_storage = true;
     block->children.push_back(std::move(vd));
     // 2) Call(ctor, &a, args...). Per-arg: bind_ref when the
     //    corresponding param's IR type is Reference (copy / move
@@ -1802,15 +1808,23 @@ IrNodePtr Lowerer::build_class_brace_init_block(const Node& var_decl_ast,
     // construct the class instance.
     auto vd_node = make_node(IrKind::VarDecl, var_decl_ast);
     vd_node->var_ref = v_ptr;
+    IrNode* vd_raw = vd_node.get();
     block->children.push_back(std::move(vd_node));
 
     // 2) Per-member Assigns against the local's own lvalue.
     auto base = make_node(IrKind::VarRef, var_decl_ast);
     base->var_ref = v_ptr;
     base->type = v_ptr->type;
-    if (!emit_class_aggregate_assigns(*block, cls, *base, init_list)) {
+    bool sibling_covered = false;
+    if (!emit_class_aggregate_assigns(*block, cls, *base, init_list,
+                                      &sibling_covered)) {
         return nullptr;
     }
+    // #704 — only when EVERY sibling-reading slot was either supplied
+    // by the list or got its re-emit assign may the storage build
+    // skip the eager evaluation; a partially covered class keeps
+    // today's evaluate-twice behaviour over a silently zeroed field.
+    if (sibling_covered) vd_raw->ctor_init_storage = true;
     return block;
 }
 
@@ -1967,10 +1981,15 @@ bool Lowerer::rebind_minit_receiver(IrNodePtr& n, const Variable* self,
     return true;
 }
 
-void Lowerer::emit_unsupplied_sibling_nsdmi(
+bool Lowerer::emit_unsupplied_sibling_nsdmi(
         IrNode& block, Class* cls, const IrNode& base_lvalue,
         const std::vector<bool>& supplied) {
-    if (!cls || !cls->ast_back) return;
+    // Returns true when every sibling-reading slot is COVERED — i.e.
+    // supplied by the list or given its re-emit assign here — which
+    // is what licenses the #704 `ctor_init_storage` skip of the
+    // eager evaluation in the caller's VarDecl.
+    if (!cls) return true;
+    bool covered = true;
     for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
         if (fi < cls->field_origin.size()
             && cls->field_origin[fi] != cls) continue;
@@ -1988,6 +2007,7 @@ void Lowerer::emit_unsupplied_sibling_nsdmi(
             || ft->kind == TypeKind::Array
             || ft->kind == TypeKind::Reference) continue;
         if (!reads_class_member(*init)) continue;
+        if (!cls->ast_back) { covered = false; continue; }
 
         // Lower the initializer the way `lower_member_initializers`
         // does — against a synthetic receiver of the class's own type
@@ -2021,8 +2041,14 @@ void Lowerer::emit_unsupplied_sibling_nsdmi(
         current_class_ = saved_cls;
         this_var_ = saved_this;
 
-        if (!rhs || rhs->kind == IrKind::Placeholder) continue;
-        if (!rebind_minit_receiver(rhs, self, base_lvalue, *init)) continue;
+        if (!rhs || rhs->kind == IrKind::Placeholder) {
+            covered = false;
+            continue;
+        }
+        if (!rebind_minit_receiver(rhs, self, base_lvalue, *init)) {
+            covered = false;
+            continue;
+        }
 
         auto fa = make_node(IrKind::FieldAccess, *init);
         fa->class_ref = cls;
@@ -2037,11 +2063,13 @@ void Lowerer::emit_unsupplied_sibling_nsdmi(
         stmt->children.push_back(std::move(assign));
         block.children.push_back(std::move(stmt));
     }
+    return covered;
 }
 
 bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            const IrNode& base_lvalue,
-                                           const Node& init_list) {
+                                           const Node& init_list,
+                                           bool* sibling_covered) {
     if (!cls) return false;
     // Own slots this list actually writes — the complement drives the
     // #702 re-evaluation of sibling-reading default member
@@ -2407,7 +2435,11 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         block.children.push_back(std::move(stmt));
     }
 
-    emit_unsupplied_sibling_nsdmi(block, cls, base_lvalue, supplied);
+    {
+        const bool cov =
+            emit_unsupplied_sibling_nsdmi(block, cls, base_lvalue, supplied);
+        if (sibling_covered) *sibling_covered = cov;
+    }
     return true;
 }
 
