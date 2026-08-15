@@ -1,0 +1,18 @@
+// #313 — `splice_trailing_invocation` copies the RAW balanced argument
+// range of the call site, newlines included. When the spliced expansion
+// bails out (here: arity mismatch) the rest of that range is emitted
+// verbatim, so a Newline pp-token used to reach phase 4 and be silently
+// narrowed to Invalid. Newlines are whitespace and must never appear here.
+#define f(a,b) a + b
+#define g f
+#define h(x) x
+
+int spliced = g(1,
+2);
+
+int bailed = g(3,
+4,
+5);
+
+int direct = h(6,
+7);
