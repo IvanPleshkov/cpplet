@@ -636,6 +636,25 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     }
                 }
             }
+            // #688 — general fallback for every operand shape the
+            // arms above don't special-case (`decltype(a + b)` on a
+            // trailing return type is the load-bearing one). Ask
+            // `infer_type` for the operand's type and lower that.
+            // Without it the function's `return_type` stays null, the
+            // Call node carries no type, and `(int)f(...)` degrades to
+            // a no-op restamp — `(int)f(1, 2.5) * 10` then multiplies
+            // BEFORE truncating and silently yields 35 instead of 30.
+            // Guarded against re-entering this arm (`infer_type` can
+            // hand back a decltype spelling it couldn't reduce) so the
+            // recursion can't loop.
+            if (!t.children.empty() && t.children[0]) {
+                if (NodePtr inferred =
+                        infer_type(*t.children[0], st_, current_scope_)) {
+                    if (inferred->kind != NodeKind::DecltypeExpr) {
+                        if (TypePtr it = lower_type(*inferred)) return it;
+                    }
+                }
+            }
             return nullptr;
         case NodeKind::NameRef:
         case NodeKind::QualifiedName: {

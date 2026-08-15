@@ -1,0 +1,54 @@
+// #688 — a cast whose operand is a call to a function with a TRAILING
+// `decltype(...)` return type must still truncate.
+//
+// `lower_type` typed only a few decltype operand shapes (sizeof, the
+// declval-ternary common_type idiom, a bare name, ranges CPOs); an
+// arithmetic operand like `decltype(a + b)` fell through to null. The
+// function's `return_type` then stayed unset, the Call node carried no
+// type, and the cast's float-to-int check in lower_expr saw no Float
+// source — so it degraded to a no-op type restamp. `(int)f(1, 2.5) * 10`
+// multiplied FIRST and yielded 35 instead of 30.
+//
+// The template in the issue's snippet is incidental: a plain function
+// with the same trailing return type failed identically.
+
+template <class A, class B> auto add(A a, B b) -> decltype(a + b) { return a + b; }
+
+auto dbl(double a) -> decltype(a + a) { return a + a; }
+
+double plain(double a) { return a + a; }
+
+int main() {
+    // The issue's snippet: ((int)3.5) * 10 == 30, not (int)(3.5 * 10).
+    int t = (int)add(1, 2.5) * 10;
+    if (t != 30) return 1;
+
+    // Same shape without a template — the load-bearing ingredient is
+    // the trailing decltype return type, not the instantiation.
+    int p = (int)dbl(1.75) * 10;
+    if (p != 30) return 2;
+
+    // The truncation itself, unmixed with any binary operator.
+    int trunc = (int)dbl(1.75);
+    if (trunc != 3) return 3;
+
+    // static_cast spelling takes the same lowering path.
+    int s = static_cast<int>(dbl(1.75)) * 10;
+    if (s != 30) return 4;
+
+    // Control: an explicitly-typed return has always worked.
+    int c = (int)plain(1.75) * 10;
+    if (c != 30) return 5;
+
+    // The decltype return type must survive as a real double, so an
+    // uncast call keeps its fractional part through arithmetic.
+    double d = dbl(1.75) * 10.0;
+    if (d < 34.9 || d > 35.1) return 6;
+
+    // Deduced through the template with both operands integral: the
+    // decltype return type is `int`, so no truncation is involved.
+    int i = (int)add(3, 4) * 10;
+    if (i != 70) return 7;
+
+    return 0;
+}
