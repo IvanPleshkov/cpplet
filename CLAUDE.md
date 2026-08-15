@@ -5,7 +5,9 @@ Reality check: the only backend is a CPS **interpreter** (`--execute`);
 WASM codegen does not exist yet (README overpromises). Work queue lives in
 **GitHub issues** (`gh issue list`); labels: `area:*`, `severity:*`, `size:*`.
 `CB-NNN` references in code comments map to issues #1–226 (the old tracker
-was migrated; `plan/` paths in comments are dead).
+was migrated; `plan/` paths in comments are dead). The mapping is NOT
+`CB-N` → `#N` — look the tag up in **docs/cb-index.md**, which also covers
+the eleven CB-113…CB-123 tags that have no issue at all.
 
 ## Build & test
 
