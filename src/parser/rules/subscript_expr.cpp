@@ -52,8 +52,11 @@ public:
         }
         // A Type-shaped sibling to our left means `Type Name [...]` is
         // an array declarator, not a subscript expression. Defer to
-        // the array-decl rule.
-        if (i > 0 && is_type_kind(peek(p, i, -1)->kind)) return {};
+        // the array-decl rule. Null-check the look-behind: `peek` has
+        // no alive sibling to return once every slot back to 0 is a
+        // tombstone (#314) — see the same guard in func-call.
+        const Node* left_of_sub = (i > 0) ? peek(p, i, -1) : nullptr;
+        if (left_of_sub && is_type_kind(left_of_sub->kind)) return {};
 
         auto rep = fresh(NodeKind::SubscriptExpr, *callee, *tail);
         rep->children.push_back(std::move(p.children[i]));

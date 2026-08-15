@@ -288,6 +288,15 @@ inline const Node* peek_next_alive(const Node& parent, std::size_t i) {
 // form is only safe at a raw index already known to be alive (e.g.
 // the start position `i` that the driver passed to apply); for any
 // computed offset use this 3-arg form, NOT `peek(p, i + k)`.
+//
+// NULL CONTRACT (#314): a backward peek from `i > 0` still returns
+// nullptr when NO alive sibling remains to the left. The commit paths
+// (driver.cpp / skeleton.cpp) currently make that unreachable — a
+// firing installs its replacement AT the start index and tombstones
+// only slots ABOVE it, so raw slot 0 stays alive — but the guarantee
+// belongs to the committer, not to this helper. Callers must
+// null-check before `->`, exactly as they must for a forward peek
+// that runs off the end.
 inline const Node* peek(const Node& parent, std::size_t i, long delta) {
     if (delta == 0) return parent.children[i].get();
     if (delta > 0) {

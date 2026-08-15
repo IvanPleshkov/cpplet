@@ -170,7 +170,15 @@ public:
         // user-typed return `MyType f(...)`, pointer return
         // `int* f(...)`, reference `int& f(...)`, qualified
         // `const int* C::method(...)`, etc.
-        if (i > 0 && is_type_kind(peek(p, i, -1)->kind)) return {};
+        // The 3-arg `peek` returns null when NO alive sibling remains
+        // to our left (every slot back to 0 tombstoned), so the result
+        // must be null-checked before `->kind` (#314). Today the driver
+        // keeps that from happening — a firing always installs its
+        // replacement AT the start index and only tombstones slots
+        // ABOVE it, so slot 0 is alive whenever `i > 0` — but the
+        // invariant lives in the commit path, not here.
+        const Node* left_of_call = (i > 0) ? peek(p, i, -1) : nullptr;
+        if (left_of_call && is_type_kind(left_of_call->kind)) return {};
         // Look-behind: a `>` immediately to our left that's the
         // closing punctuator of a still-unfolded template-arg-list
         // also means this is a declarator, not a call. The
