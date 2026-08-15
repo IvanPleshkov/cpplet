@@ -401,6 +401,48 @@ NodePtr expr_stmt_from_decl(Node& vd, PunctuatorId op) {
     return stmt;
 }
 
+// A second declarator minted by `multi-decl` from the SAME statement:
+// `a * b, c;` splits into `VarDecl(PointerType(a), b)` followed by
+// `VarDecl(NameRef a, c)`. The head rewrite above only reaches the
+// first declarator, so the second one keeps declaring `c` an object of
+// type `a` — SHADOWING the outer `c` and silently changing what every
+// later read of `c` in this block means (#563 leg 1). Same one-sided
+// evidence as the head: the type slot must name a value we have seen
+// declared, and so must the declarator.
+bool is_comma_continuation(const Node& n, std::string_view head,
+                           const ValueScopes& scopes) {
+    if (n.kind != NodeKind::VarDecl || n.children.size() != 2) return false;
+    const Node* ty = n.children[0].get();
+    const Node* nm = n.children[1].get();
+    return ty && nm
+        && ty->kind == NodeKind::NameRef && ty->text == head
+        && nm->kind == NodeKind::NameRef && is_known_value(scopes, nm->text);
+}
+
+// Absorb the continuation declarators that follow the just-rescued
+// `ExprStmt` at `i` into the comma expression the source spelled:
+// `ExprStmt(a * b)` + `VarDecl(a, c)` → `ExprStmt(CommaExpr(a * b, c))`.
+void absorb_comma_continuations(ChildList& children, std::size_t i,
+                                std::string_view head,
+                                const ValueScopes& scopes) {
+    Node& stmt = *children[i];
+    std::vector<NodePtr> tail;
+    std::size_t j = i + 1;
+    for (; j < children.size(); ++j) {
+        Node* n = children[j].get();
+        if (!n || !is_comma_continuation(*n, head, scopes)) break;
+        tail.push_back(std::move(n->children[1]));
+    }
+    if (tail.empty()) return;
+    auto comma = make_node(NodeKind::CommaExpr, stmt);
+    comma->children.push_back(std::move(stmt.children[0]));
+    for (auto& e : tail) comma->children.push_back(std::move(e));
+    stmt.children[0] = std::move(comma);
+    stmt.children.refresh_kind(0);
+    children.erase(children.begin() + static_cast<std::ptrdiff_t>(i + 1),
+                   children.begin() + static_cast<std::ptrdiff_t>(j));
+}
+
 void walk_decl_stmts(Node& node, ValueScopes& scopes) {
     const bool frame = opens_value_scope(node.kind);
     if (frame) scopes.emplace_back();
@@ -419,8 +461,10 @@ void walk_decl_stmts(Node& node, ValueScopes& scopes) {
         if (op != PunctuatorId::Invalid
             && is_known_value(scopes, c->children[0]->children[0]->text)
             && is_known_value(scopes, c->children[1]->text)) {
+            const std::string_view head = c->children[0]->children[0]->text;
             children[i] = expr_stmt_from_decl(*c, op);
             children.refresh_kind(i);
+            absorb_comma_continuations(children, i, head, scopes);
             c = children[i].get();
         }
         walk_decl_stmts(*c, scopes);

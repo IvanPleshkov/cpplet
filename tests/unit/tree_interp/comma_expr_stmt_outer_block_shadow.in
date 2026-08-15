@@ -1,0 +1,41 @@
+// #563 leg 1 — the same `x * y, q;` ambiguity as
+// comma_expr_stmt_not_a_declaration.in, but with the names declared in
+// an ENCLOSING block. The parser rule only sees siblings of its own
+// Block, so it still folds the statement into
+// `VarDecl(PointerType(x), y)` + `VarDecl(x, q)`; parser_rescue then
+// rewrote only the FIRST declarator back into `x * y` and left the
+// second one declaring `q` an object of type `x` — a shadow that
+// silently changed every later read of `q` in that block.
+struct S { int v; };
+
+int main() {
+    int x = 2;
+    int y = 3;
+    int q = 5;
+    int w = 7;
+    {
+        // 1 - discarded comma expression; declares nothing, so `q` and
+        // `w` still name the enclosing block's variables.
+        x * y, q, w;
+        if (q != 5) return 1;
+        if (w != 7) return 2;
+    }
+    {
+        // 2 - the `&` spelling folds through reference-type; same fix.
+        x & y, q;
+        if (q != 5) return 3;
+    }
+    {
+        // 3 - a genuine multi-declarator on a real type still splits,
+        // and the trailing declarator keeps the base type (#489).
+        S *p, r;
+        r.v = 11;
+        p = &r;
+        if (p->v != 11) return 4;
+        if (r.v != 11) return 5;
+    }
+    // 4 - the outer names are untouched by any of the above.
+    if (x * y != 6) return 6;
+    if (q + w != 12) return 7;
+    return 0;
+}
