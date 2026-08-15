@@ -40,6 +40,21 @@ say "baseline build"
 make -j"$(nproc)" >/tmp/build.log 2>&1 \
     || { tail -30 /tmp/build.log; say "baseline build failed — aborting"; exit 1; }
 
+# Baseline sanity gate (2026-08-15): the whole night's "no new
+# failures" verification is worthless against a broken base — the
+# night-7 run burned 5 hours on a main whose residual loop blew up
+# only under libstdc++ (325/832 std failures locally invisible).
+# The unit suite is cheap enough to gate on; a non-green base means
+# the bug is on MAIN, which no unattended iteration may "fix".
+say "baseline unit suite"
+tests/run-unit.sh >/tmp/baseline-unit.log 2>&1 || true
+if ! tail -1 /tmp/baseline-unit.log | grep -q "failed: 0"; then
+    grep "^FAIL" /tmp/baseline-unit.log | head -20
+    tail -1 /tmp/baseline-unit.log
+    say "baseline unit suite not green — main itself is broken; aborting"
+    exit 1
+fi
+
 touch "$SKIPLIST"
 deadline=$(( $(date +%s) + MAX_HOURS * 3600 ))
 fails=0 fixed=0 n=0
