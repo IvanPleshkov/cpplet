@@ -1,0 +1,124 @@
+// `__is_standard_layout` shared the trivially-X arm (`body_blocks_trivial`)
+// in src/semantics/intrinsics.cpp, so it answered a class's TRIVIALITY
+// instead of its LAYOUT. The two properties are independent and the
+// answer was wrong in both directions (#403):
+//
+//   struct S { int a; S() {} };        // trivial: no.  standard-layout: YES
+//   struct D : B { int y; };           // trivial: yes. standard-layout: NO
+//                                      //   (when B carries data)
+//   struct P { private: int a; public: int b; };   // mixed access: NO
+//   struct R { int& r; };              // reference member: NO
+//
+// It now implements [class.prop]/3 directly. Every expectation below was
+// cross-checked against `g++ -x c++ -std=c++2b`.
+//
+// Not modelled, so deliberately not pinned here: [class.prop]/3.7, the
+// M(S) rule forbidding a base of the same type as the first non-static
+// data member (`struct S : B { B b; int x; };` — g++ says false, cpplet
+// still says true).
+
+// --- triviality-breaking, layout-preserving -------------------------
+struct UserCtor   { int a; UserCtor() {} };
+struct UserDtor   { int a; ~UserDtor() {} };
+struct UserCopy   { int a; UserCopy(const UserCopy&) {} };
+struct DefBoth    { int a; DefBoth() = default; ~DefBoth() = default; };
+
+// --- layout-breaking, triviality-preserving -------------------------
+struct MixedAccess { private: int a; public: int b; };
+struct Ref         { int& r; };
+struct DataBase    { int x; };
+struct DataDerived : DataBase { int y; };          // two data carriers
+struct MemberNonSL { MixedAccess m; };
+struct BitMixed    { public: int a : 3; private: int b : 4; };
+class  AllPrivate  { int a; int b; };              // `class` default access
+class  MixedClass  { int a; public: int b; };
+
+// --- neutral / positive controls ------------------------------------
+struct Plain       { int a; int b; };
+struct EmptyBase   { };
+struct EmptyDer    : EmptyBase { int b; };         // empty base is fine
+struct TwoEmpty    : EmptyBase, Plain { };         // one data carrier
+struct MemberSL    { Plain p; int q; };
+struct MemberArr   { Plain p[3]; };
+struct MemberCv    { const Plain p; };
+struct StaticOnly  { int a; static int s; };
+struct Bits        { int a : 3; int b : 4; };
+union  U           { int i; double d; };
+union  UPriv       { private: int a; public: double b; };
+using  PlainAlias  = Plain;
+using  NonSLAlias  = MixedAccess;
+
+// --- virtuals, virtual bases, repeated bases ------------------------
+struct VirtFn      { int a; virtual void f() {} };
+struct VirtDer     : VirtFn { };
+struct VirtDtor    { int a; virtual ~VirtDtor() {} };
+struct VirtBase    : virtual DataBase { };
+struct DiaL        : DataBase { };
+struct DiaR        : DataBase { };
+struct Diamond     : DiaL, DiaR { };
+
+int main() {
+    // A user-provided ctor / dtor / copy-ctor does not touch layout.
+    if (!__is_standard_layout(UserCtor))     return 1;
+    if (!__is_standard_layout(UserDtor))     return 2;
+    if (!__is_standard_layout(UserCopy))     return 3;
+    if (!__is_standard_layout(DefBoth))      return 4;
+    // ... and the trivially-X family still says what it always said.
+    if (__is_trivial(UserCtor))              return 5;
+    if (__is_trivial(UserDtor))              return 6;
+    if (!__is_trivial(DefBoth))              return 7;
+
+    // [class.prop]/3.3 — all non-static data members share one access.
+    if (__is_standard_layout(MixedAccess))   return 10;
+    if (__is_standard_layout(BitMixed))      return 11;
+    if (__is_standard_layout(MixedClass))    return 12;
+    if (!__is_standard_layout(AllPrivate))   return 13;  // uniform private
+    if (__is_standard_layout(UPriv))         return 14;  // unions too
+    // ... and none of those is a triviality problem.
+    if (!__is_trivial(MixedAccess))          return 15;
+
+    // [class.prop]/3.1 — no reference member, and every member type is
+    // itself standard-layout (arrays and cv follow the element type).
+    if (__is_standard_layout(Ref))           return 20;
+    if (__is_standard_layout(MemberNonSL))   return 21;
+    if (!__is_standard_layout(MemberSL))     return 22;
+    if (!__is_standard_layout(MemberArr))    return 23;
+    if (!__is_standard_layout(MemberCv))     return 24;
+
+    // [class.prop]/3.6 — the non-static data members all belong to one
+    // class; an EMPTY base is what keeps derivation legal.
+    if (__is_standard_layout(DataDerived))   return 30;
+    if (!__is_standard_layout(EmptyDer))     return 31;
+    if (!__is_standard_layout(TwoEmpty))     return 32;
+    if (!__is_trivial(DataDerived))          return 33;  // still trivial
+
+    // [class.prop]/3.2 — no virtual function (own or inherited), no
+    // virtual base; /3.5 — no repeated base subobject.
+    if (__is_standard_layout(VirtFn))        return 40;
+    if (__is_standard_layout(VirtDer))       return 41;
+    if (__is_standard_layout(VirtDtor))      return 42;
+    if (__is_standard_layout(VirtBase))      return 43;
+    if (__is_standard_layout(Diamond))       return 44;
+
+    // Plain positives: scalars, pointers, arrays, enums, unions,
+    // static-only members, bit-fields, and aliases of all of them.
+    if (!__is_standard_layout(Plain))        return 50;
+    if (!__is_standard_layout(EmptyBase))    return 51;
+    if (!__is_standard_layout(StaticOnly))   return 52;
+    if (!__is_standard_layout(Bits))         return 53;
+    if (!__is_standard_layout(U))            return 54;
+    if (!__is_standard_layout(int))          return 55;
+    if (!__is_standard_layout(int*))         return 56;
+    if (!__is_standard_layout(int[3]))       return 57;
+    if (!__is_standard_layout(Plain[3]))     return 58;
+    if (!__is_standard_layout(PlainAlias))   return 59;
+
+    // Alias / array of a NON-standard-layout class stays false.
+    if (__is_standard_layout(NonSLAlias))    return 60;
+    if (__is_standard_layout(MixedAccess[3])) return 61;
+
+    // A reference type is neither a scalar nor a class type.
+    if (__is_standard_layout(int&))          return 62;
+
+    return 0;
+}

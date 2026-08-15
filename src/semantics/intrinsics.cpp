@@ -377,12 +377,35 @@ bool looks_trivial(const Node& class_body) {
     return !saw_ctor || saw_defaulted_default_ctor;
 }
 
-// Count own non-static data-member declarations in the class body.
-// Used by `__is_empty` to decide "no own data".
-std::size_t count_own_fields(const Node& class_body) {
-    std::size_t n = 0;
+// One non-static data member of a class body, paired with the access
+// level in effect where it is declared. `__is_standard_layout` needs
+// the access ([class.prop]/3.3, "same access control for all non-static
+// data members"); `__is_empty` only ever counts them.
+struct DataMember {
+    const Node* decl = nullptr;   // VarDecl / BitFieldDecl / FieldDecl
+    KeywordId access = KeywordId::Public;
+};
+
+// Walk a class body's immediate children and collect its own non-static
+// data members in declaration order, tracking `public:` / `private:` /
+// `protected:` markers the way `scope_builder` does. Default access
+// mirrors the class-key — `class` starts private, `struct` / `union`
+// public ([class.access.general]) — and the key is on the ClassBody node.
+void collect_data_members(const Node& class_body,
+                          std::vector<DataMember>& out) {
+    KeywordId access = (class_body.keyword_id == KeywordId::Class)
+                           ? KeywordId::Private
+                           : KeywordId::Public;
     for (const auto& c : class_body.children) {
         if (!c) continue;
+        if (c->kind == NodeKind::AccessSpec) {
+            if (c->keyword_id == KeywordId::Public
+                || c->keyword_id == KeywordId::Private
+                || c->keyword_id == KeywordId::Protected) {
+                access = c->keyword_id;
+            }
+            continue;
+        }
         const Node* probe = c.get();
         if (probe->kind == NodeKind::DeclModifierList
             && !probe->children.empty()) {
@@ -404,10 +427,17 @@ std::size_t count_own_fields(const Node& class_body) {
         if (probe->kind == NodeKind::VarDecl
             || probe->kind == NodeKind::BitFieldDecl
             || probe->kind == NodeKind::FieldDecl) {
-            ++n;
+            out.push_back(DataMember{probe, access});
         }
     }
-    return n;
+}
+
+// Count own non-static data-member declarations in the class body.
+// Used by `__is_empty` to decide "no own data".
+std::size_t count_own_fields(const Node& class_body) {
+    std::vector<DataMember> members;
+    collect_data_members(class_body, members);
+    return members.size();
 }
 
 // The ClassBody AST node of a class Declaration, or null.
@@ -520,6 +550,158 @@ bool hierarchy_is_abstract(const Declaration* d) {
         if (e.second) return true;
     }
     return false;
+}
+
+// --- [class.prop]/3: standard-layout ---------------------------------
+//
+// `__is_standard_layout` used to share `body_blocks_trivial` with the
+// trivially-X family, which is wrong in BOTH directions: a user-provided
+// ctor/dtor breaks triviality but not layout (`struct S { int a; S(); }`
+// is standard-layout), while mixed member access, a data-carrying base,
+// a reference member and a non-standard-layout member all break layout
+// without touching triviality. The two properties are independent, so
+// the trait gets its own model below (#403).
+//
+// Deliberately NOT modelled: [class.prop]/3.7, the M(S) rule that
+// forbids a base class of the same type as the first non-static data
+// member (`struct S : B { B b; int x; };` is not standard-layout). It
+// needs a same-type comparison over member/base types that cpplet's
+// name-shaped traits can't spell reliably, and the shape is rare; the
+// trait stays one-sided (answers a too-permissive `true`) there, as it
+// does for any member type it cannot resolve.
+
+bool class_is_standard_layout(const Declaration* d, SymbolTable& st,
+                              int depth);
+
+// Is `type_node` — as spelled in a member declaration — a standard-layout
+// type? Scalars, pointers and enums are; arrays are iff their element is;
+// references never are ([class.prop]/3.1); class types recurse.
+bool type_is_standard_layout(const Node& type_node, SymbolTable& st,
+                             int depth) {
+    if (depth > 16) return true;
+    const Node* t = peel_type_alias_global(&type_node);
+    // Strip cv and descend through array levels: `const P arr[3]` is
+    // standard-layout exactly when `P` is.
+    for (int i = 0; t && i < 16; ++i) {
+        if (t->kind == NodeKind::QualifiedType && !t->children.empty()
+            && (t->keyword_id == KeywordId::Const
+                 || t->keyword_id == KeywordId::Volatile)) {
+            t = peel_type_alias_global(t->children[0].get());
+        } else if (t->kind == NodeKind::ArrayType && !t->children.empty()) {
+            t = peel_type_alias_global(t->children[0].get());
+        } else {
+            break;
+        }
+    }
+    if (!t) return true;
+    if (t->kind == NodeKind::ReferenceType) return false;
+    ClassFlavour cf = classify(*t, st, nullptr);
+    if (cf.kind == ClassFlavour::ClassOrStruct
+        || cf.kind == ClassFlavour::Union) {
+        return class_is_standard_layout(cf.decl, st, depth + 1);
+    }
+    // Builtin / pointer / enum / unresolved: standard-layout (or
+    // unknown, and this trait errs permissive).
+    return true;
+}
+
+// Number of classes in `d`'s hierarchy that declare at least one
+// non-static data member. [class.prop]/3.6 requires all non-static data
+// members to be declared in the SAME class, so more than one carrier
+// disqualifies — that is what makes `struct D : B { int y; }` with a
+// non-empty `B` not standard-layout while an empty base is fine.
+std::size_t count_data_carriers(const Declaration* d, int depth) {
+    if (!d || depth > 16) return 0;
+    std::size_t n = 0;
+    if (const Node* body = class_body_of(d)) {
+        if (count_own_fields(*body) > 0) n = 1;
+    }
+    for (const Declaration* base : d->bases) {
+        n += count_data_carriers(base, depth + 1);
+    }
+    return n;
+}
+
+// True when the class declares a `virtual` base ([class.prop]/3.2).
+// `virtual` is recorded as `int_value == 1` on the BaseSpec node, which
+// hangs off the ClassDecl directly or off a BaseSpecList for multiple
+// bases.
+bool declares_virtual_base(const Declaration* d) {
+    if (!d || d->kind != DeclKind::Type || !d->ast_node) return false;
+    if (d->ast_node->kind != NodeKind::ClassDecl) return false;
+    auto is_virtual_spec = [](const Node& n) {
+        return n.kind == NodeKind::BaseSpec && n.int_value == 1;
+    };
+    for (const auto& c : d->ast_node->children) {
+        if (!c) continue;
+        if (is_virtual_spec(*c)) return true;
+        if (c->kind != NodeKind::BaseSpecList) continue;
+        for (const auto& b : c->children) {
+            if (b && is_virtual_spec(*b)) return true;
+        }
+    }
+    return false;
+}
+
+// Collect the whole transitive base list (with repeats) so
+// [class.prop]/3.5 — "at most one base class subobject of any given
+// type" — can reject a non-virtual diamond.
+void collect_bases(const Declaration* d, int depth,
+                   std::vector<const Declaration*>& out) {
+    if (!d || depth > 16) return;
+    for (const Declaration* base : d->bases) {
+        out.push_back(base);
+        collect_bases(base, depth + 1, out);
+    }
+}
+
+bool class_is_standard_layout(const Declaration* d, SymbolTable& st,
+                              int depth) {
+    if (!d || depth > 16) return true;
+    const Node* body = class_body_of(d);
+    // Opaque / forward-declared: nothing to inspect, stay permissive.
+    if (!body) return true;
+
+    // 3.2 — no virtual functions and no virtual base classes, anywhere
+    // in the hierarchy.
+    if (any_in_hierarchy(d, has_virtual_member)
+        || any_in_hierarchy(d, has_virtual_destructor)) {
+        return false;
+    }
+    if (declares_virtual_base(d)) return false;
+    std::vector<const Declaration*> bases;
+    collect_bases(d, 0, bases);
+    for (const Declaration* b : bases) {
+        if (declares_virtual_base(b)) return false;
+    }
+
+    // 3.5 — at most one base class subobject of any given type.
+    for (std::size_t i = 0; i < bases.size(); ++i) {
+        for (std::size_t j = i + 1; j < bases.size(); ++j) {
+            if (bases[i] == bases[j]) return false;
+        }
+    }
+
+    // 3.3 — all non-static data members share one access level, and
+    // 3.1 — none of them is a reference or a non-standard-layout type.
+    std::vector<DataMember> members;
+    collect_data_members(*body, members);
+    for (const DataMember& m : members) {
+        if (m.access != members.front().access) return false;
+        if (!m.decl || m.decl->children.empty() || !m.decl->children[0]) {
+            continue;
+        }
+        if (!type_is_standard_layout(*m.decl->children[0], st, depth)) {
+            return false;
+        }
+    }
+
+    // 3.4 — every base class is itself standard-layout, and 3.6 — the
+    // non-static data members are all declared in one class.
+    for (const Declaration* b : d->bases) {
+        if (!class_is_standard_layout(b, st, depth + 1)) return false;
+    }
+    return count_data_carriers(d, 0) <= 1;
 }
 
 // Build an IntegerLit node carrying `value` with source location of
@@ -2828,10 +3010,45 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             && !any_in_hierarchy(cf.decl, has_virtual_member),
             call);
     }
+    if (name == "__is_standard_layout") {
+        // [class.prop]/3 — an INDEPENDENT property from triviality, so
+        // this no longer shares the `body_blocks_trivial` arm below
+        // (#403). A user-provided ctor/dtor leaves the layout alone,
+        // while mixed member access, a data-carrying base, a reference
+        // member or a non-standard-layout member break it.
+        const Node* t = strip_cv(args.children[0].get());
+        // A reference is neither a scalar nor a class type, so
+        // `is_standard_layout<int&>` is false — but note the shared
+        // `strip_cv` peels aliases, not references, so this sees the
+        // ReferenceType node.
+        if (t && t->kind == NodeKind::ReferenceType) {
+            return make_bool_lit(false, call);
+        }
+        // An array is standard-layout exactly when its element type is.
+        // In argument position `T[3]` parses as a SubscriptExpr, so both
+        // spellings are peeled here (compare `__is_aggregate` above).
+        const Node* elem = nullptr;
+        if (t && t->kind == NodeKind::ArrayType && !t->children.empty()) {
+            elem = t->children[0].get();
+        } else if (t) {
+            elem = subscript_array_element(t);
+        }
+        if (elem) {
+            return make_bool_lit(type_is_standard_layout(*elem, st, 0), call);
+        }
+        ClassFlavour cf = classify_arg0();
+        if (cf.kind != ClassFlavour::ClassOrStruct
+            && cf.kind != ClassFlavour::Union) {
+            // Scalars, enums, pointers and arrays of them are all
+            // standard-layout; an unresolved name lands here too and
+            // keeps the trait's permissive one-sidedness.
+            return make_bool_lit(true, call);
+        }
+        return make_bool_lit(class_is_standard_layout(cf.decl, st, 0), call);
+    }
     if (name == "__is_trivial"
         || name == "__is_trivially_copyable"
-        || name == "__is_trivially_destructible"
-        || name == "__is_standard_layout") {
+        || name == "__is_trivially_destructible") {
         // v1 conservative: trivially-X holds for classes without
         // user-declared ctors / dtors. Built-in types are trivially
         // X by definition, so we report true for them too.
@@ -2853,7 +3070,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // Trivially-X is broken by a user ctor/dtor OR a virtual member
         // (vptr) anywhere in the class or its bases. A union is scanned
         // by the same rule — it has no bases, and a union without user-
-        // declared ctors/dtors is trivial and standard-layout.
+        // declared ctors/dtors is trivial.
         return make_bool_lit(
             !any_in_hierarchy(cf.decl, body_blocks_trivial), call);
     }
