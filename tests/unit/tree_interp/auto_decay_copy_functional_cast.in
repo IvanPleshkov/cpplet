@@ -1,0 +1,55 @@
+// #695 — C++23 P0849 `auto(x)` / `auto{x}`, the decay-copy spelling.
+// The parser used to refuse `auto` as a functional-cast destination, so
+// `auto p = auto(a);` left loose `BuiltinType auto` / `ParenExpr`
+// siblings and the whole declaration vanished ("use of undeclared
+// identifier 'p'"). The result type is what `auto v = x;` deduces:
+// top-level ref/cv stripped, arrays and functions decayed.
+struct S {
+    int v;
+};
+
+int id(int x) {
+    return x + 1;
+}
+
+int main() {
+    // 1 — array operand decays to a pointer (P0849's motivating case).
+    int a[3] = {1, 2, 3};
+    auto p = auto(a);
+    if ((int)sizeof(p) != (int)sizeof(int*)) return 1;
+    if (p[2] != 3) return 2;
+
+    // 3 — subscripting the decayed copy directly.
+    if (auto(a)[1] != 2) return 3;
+
+    // 4 — top-level const is stripped, so the copy is assignable.
+    const int c = 7;
+    auto q = auto(c);
+    q = q + 1;
+    if (q != 8) return 4;
+
+    // 5 — reference operand yields an independent copy.
+    int& r = a[0];
+    auto s = auto(r);
+    s = 42;
+    if (a[0] != 1) return 5;
+    if (s != 42) return 6;
+
+    // 7 — function operand decays to a function pointer.
+    auto fp = auto(id);
+    if (fp(4) != 5) return 7;
+
+    // 8 — class operand: a copy, writes to it don't reach the source.
+    S obj;
+    obj.v = 9;
+    auto o = auto(obj);
+    if (o.v != 9) return 8;
+    o.v = 11;
+    if (obj.v != 9) return 9;
+
+    // 10 — the brace spelling `auto{x}` means the same thing.
+    auto b = auto{c};
+    if (b != 7) return 10;
+
+    return 0;
+}

@@ -1231,6 +1231,25 @@ NodePtr infer_type(const Node& expr,
                         && (callee_n.resolved_decl->kind == DeclKind::Type
                             || callee_n.resolved_decl->kind == DeclKind::TypeAlias));
                 const Node& args = *expr.children[1];
+                // C++23 P0849 `auto(x)` / `auto{x}` — decay-copy. The
+                // destination is a placeholder, so per
+                // [dcl.type.auto.deduct] the result type is the one
+                // `auto v = x;` would deduce: the operand's type with
+                // top-level ref/cv stripped and arrays / functions
+                // decayed. Answering the raw `auto` callee here (what
+                // the generic functional-cast leg below does) leaves
+                // the initialised declaration typeless forever.
+                if (callee_n.kind == NodeKind::BuiltinType
+                    && callee_n.keyword_id == KeywordId::Auto
+                    && (args.kind == NodeKind::ArgList
+                        || args.kind == NodeKind::InitList)
+                    && args.children.size() == 1
+                    && args.children[0]) {
+                    NodePtr operand =
+                        infer_type(*args.children[0], st, scope);
+                    if (!operand) return nullptr;
+                    return decay_bare_auto(std::move(operand));
+                }
                 if (callee_is_type
                     && (args.kind == NodeKind::InitList
                         || args.kind == NodeKind::ArgList)) {

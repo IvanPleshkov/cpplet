@@ -33,14 +33,40 @@ public:
     bool accepts_second_kind(NodeKind k) const override {
         return k == NodeKind::ParenExpr || k == NodeKind::ParenGroup;
     }
-    std::size_t lookforward() const override { return 2; }
+    // 3, not 2: the `auto(x)` leg below also inspects the sibling
+    // AFTER the paren tail to rule out a declarator suffix.
+    std::size_t lookforward() const override { return 3; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* type_node = peek(p, i);
         const Node* tail = peek(p, i, 1);
         if (!type_node || type_node->kind != NodeKind::BuiltinType) return {};
         if (!tail) return {};
-        // Skip `auto` — not a valid functional-cast destination.
-        if (type_node->keyword_id == KeywordId::Auto) return {};
+        // C++23 P0849 `auto(x)` / `auto{x}` — the decay-copy spelling.
+        // `auto` is a valid functional-cast destination ONLY in the
+        // one-operand form: `auto()` and `auto(a, b)` are ill-formed,
+        // and every other `auto (` shape in the grammar is a
+        // parenthesised declarator (`auto (*fp)(int) = f;`), so we
+        // fire only on a single-expression ParenExpr tail that is not
+        // followed by a declarator suffix. The brace spelling
+        // `auto{x}` folds through `brace-construct-expr` instead.
+        const bool is_auto = type_node->keyword_id == KeywordId::Auto;
+        if (is_auto) {
+            if (tail->kind != NodeKind::ParenExpr
+                || tail->children.size() != 1
+                || !tail->children[0]) {
+                return {};
+            }
+            // A following paren is the function-declarator suffix of
+            // `auto (*fp)(int)`; a following bracket is NOT excluded —
+            // `auto(arr)[1]` (subscript the decayed copy) is P0849's
+            // own motivating shape.
+            const Node* after = peek(p, i, 2);
+            if (after
+                && (after->kind == NodeKind::ParenExpr
+                    || after->kind == NodeKind::ParenGroup)) {
+                return {};
+            }
+        }
         // Skip `void` — `void(x)` value-discard cast goes through
         // `cast-unary-ambig` / the existing void-cast handling
         // path, not as a functional-cast CallExpr.

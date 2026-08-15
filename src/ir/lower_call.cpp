@@ -2279,6 +2279,29 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         return out;
     }
 
+    // C++23 P0849 decay-copy `auto(x)` / `auto{x}`: a functional cast
+    // whose destination is the `auto` placeholder. The value is the
+    // operand read as a prvalue — which is exactly `to_rvalue`, since
+    // that already performs the array-to-pointer decay [conv.array]
+    // the decay-copy is usually reached for. `lower_type` cannot
+    // spell the placeholder, so this leg has to run BEFORE the
+    // builtin-destination branch below. `infer_type` gives the
+    // matching answer on the semantics side (deduce.cpp).
+    if (callee.kind == NodeKind::BuiltinType
+        && callee.keyword_id == KeywordId::Auto
+        && n.children.size() >= 2
+        && n.children[1]
+        && (n.children[1]->kind == NodeKind::ArgList
+            || n.children[1]->kind == NodeKind::InitList)
+        && n.children[1]->children.size() == 1
+        && n.children[1]->children[0]) {
+        IrNodePtr inner = to_rvalue(lower_expr(*n.children[1]->children[0]));
+        if (!inner) {
+            return placeholder(n, "auto(x) operand didn't lower");
+        }
+        return inner;
+    }
+
     // Functional-cast / value-init through a builtin type:
     // `int(x)` → cast x to int. `int()` → zero-initialise int.
     // Surfaces in `allocator_traits::construct<int, int>` as
