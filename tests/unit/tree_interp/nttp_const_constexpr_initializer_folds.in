@@ -1,0 +1,46 @@
+// #708 control — the valid half of the same rule. Restricting the
+// constant-object splice in `constant_var_initializer` (fold_constants.cpp)
+// to constexpr/consteval callees must not cost any of the folds that ARE
+// constant expressions. Every shape below is accepted by g++ and every
+// `Buf<...>` below must instantiate with the value in the comment.
+
+constexpr int twice(int x) { return x * 2; }
+consteval int thrice(int x) { return x * 3; }
+
+template <int N>
+struct Buf {
+    int size_is() const { return N; }
+};
+
+constexpr int k = 4;
+
+// 1 — a plain `const` object with a literal initializer.
+const int a1 = 5;
+
+// 2 — a `const` object initialized by a constexpr CALL.
+const int a2 = twice(k);                    // 8
+
+// 3 — a `constexpr` object initialized by a consteval call.
+constexpr int a3 = thrice(k);               // 12
+
+// 4 — two splice levels, both constant.
+const int a4 = twice(a2);                   // 16
+
+// 5 — a constexpr call whose argument is itself a spliced const object.
+const int a5 = twice(a1) + k;               // 14
+
+int main() {
+    Buf<a1> b1;
+    Buf<a2> b2;
+    Buf<a3> b3;
+    Buf<a4> b4;
+    Buf<a5> b5;
+    // 6 — the constant object named inside a larger argument expression.
+    Buf<a1 * 2 + 1> b6;                     // 11
+    // 7 — a direct constexpr call, no splice involved.
+    Buf<twice(k) + 1> b7;                   // 9
+
+    // 5 + 8 + 12 + 16 + 14 + 11 + 9 = 75
+    return b1.size_is() + b2.size_is() + b3.size_is() + b4.size_is()
+         + b5.size_is() + b6.size_is() + b7.size_is();
+}
