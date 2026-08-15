@@ -111,6 +111,9 @@ private:
     // token, applying any active `#line` overrides. Falls back to the
     // source path with line/column 0 when the stream is past EOF.
     DiagnosticLocation current_diag_location() const;
+    // Same file/`#line` mapping as above, but for a token the caller
+    // already holds rather than the one at the cursor.
+    DiagnosticLocation diag_location_of(const PreprocessingToken& tok) const;
     // C99/C++11 `_Pragma("text")` operator: destringifies the argument and
     // applies the same pragma logic as `#pragma`. Useful inside macros.
     void apply_pragma_op(std::string_view literal_lexeme);
@@ -200,7 +203,10 @@ private:
     Source& top();
     const Source& top() const;
 
-    static PreprocessedToken to_preprocessed(const PreprocessingToken& pp);
+    // Sole pp-token -> preprocessed-token narrowing point. Not static: a
+    // `HeaderName`/`Newline` arriving here is an upstream invariant
+    // violation and is diagnosed rather than silently narrowed (#313).
+    PreprocessedToken to_preprocessed(const PreprocessingToken& pp);
 
     // `__has_cpp_attribute(name)` lookup table — returns the standard's
     // version value for known attributes, 0 otherwise.

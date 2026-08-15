@@ -166,8 +166,27 @@ PreprocessedToken Preprocessor::to_preprocessed(const PreprocessingToken& pp) {
             out.kind = PreprocessedTokenKind::EndOfFile;
             break;
         case PreprocessingTokenKind::Invalid:
-        case PreprocessingTokenKind::HeaderName:  // shouldn't reach this layer
-        case PreprocessingTokenKind::Newline:     // shouldn't reach this layer
+            // Already diagnosed where it was minted (unterminated literal,
+            // stray `@`/`$`/`` ` ``, unpasteable `##` result); narrowing it
+            // again would just double-report.
+            out.kind = PreprocessedTokenKind::Invalid;
+            break;
+        case PreprocessingTokenKind::HeaderName:
+        case PreprocessingTokenKind::Newline:
+            // These two kinds are not representable in the phase-4
+            // vocabulary (preprocessed_token.h): directives consume every
+            // header-name, and newlines are whitespace by the time output
+            // is produced. Reaching here means an upstream path leaked one
+            // — say it out loud instead of silently minting an Invalid
+            // token that only shows up as a mystery syntax error later
+            // (#313).
+            diagnostics_.error(
+                diag_location_of(pp),
+                std::string("internal: a '")
+                    + (pp.kind == PreprocessingTokenKind::HeaderName
+                           ? "header-name" : "newline")
+                    + "' preprocessing token reached the phase-4 output; "
+                      "this is a preprocessor invariant violation");
             out.kind = PreprocessedTokenKind::Invalid;
             break;
     }
@@ -778,6 +797,19 @@ DiagnosticLocation Preprocessor::current_diag_location() const {
     return loc;
 }
 
+DiagnosticLocation Preprocessor::diag_location_of(
+    const PreprocessingToken& tok) const {
+    const Source& s = top();
+    DiagnosticLocation loc;
+    loc.file = s.file_override.empty()
+        ? std::string(s.path)
+        : std::string(s.file_override);
+    loc.line = static_cast<std::uint32_t>(
+        static_cast<std::int64_t>(tok.location.line) + s.line_offset);
+    loc.column = tok.location.column;
+    return loc;
+}
+
 void Preprocessor::process_error() {
     Source& s = top();
     DiagnosticLocation loc = current_diag_location();
@@ -1351,6 +1383,18 @@ void Preprocessor::expand_at_to_pp(
     if (position >= tokens.size()) return;
 
     const PreprocessingToken trigger = tokens[position];
+    // A newline is whitespace to every consumer of an expansion, and it is
+    // not representable in the phase-4 vocabulary. `run()` filters the ones
+    // it walks past itself, but this scan also runs over token ranges it
+    // never sees: `splice_trailing_invocation` copies a *raw* balanced
+    // argument list, which spans lines whenever the invocation does, and
+    // any bail-out inside the spliced expansion (arity mismatch, blue
+    // paint) leaves the rest of that range to be emitted verbatim. Drop
+    // them here, at the one place every rescan goes through (#313).
+    if (trigger.kind == PreprocessingTokenKind::Newline) {
+        ++position;
+        return;
+    }
     if (trigger.kind != PreprocessingTokenKind::Identifier) {
         out.push_back(trigger);
         ++position;
