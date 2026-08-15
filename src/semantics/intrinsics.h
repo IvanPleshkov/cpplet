@@ -8,6 +8,7 @@
 class SymbolTable;
 class InstanceRegistry;
 class Diagnostics;
+struct Scope;
 
 namespace semantics {
 
@@ -71,6 +72,15 @@ NodePtr try_fold_intrinsic_call(const Node& call_expr, SymbolTable& st,
                                   Diagnostics* diagnostics = nullptr,
                                   const Node* enclosing_class = nullptr,
                                   const std::vector<LocalTypeAlias>*
-                                      local_aliases = nullptr);
+                                      local_aliases = nullptr,
+                                  // The scope the call is written in.
+                                  // A `CallExpr` binds no scope of its
+                                  // own, so `scope_for(call)` cannot
+                                  // recover it — the walker threads it
+                                  // down instead. Null means "resolve
+                                  // from pins only", which is what the
+                                  // off-tree instance walk and the
+                                  // constraint evaluator both get.
+                                  Scope* enclosing_scope = nullptr);
 
 }  // namespace semantics

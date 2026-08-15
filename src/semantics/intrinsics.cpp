@@ -191,6 +191,71 @@ const Declaration* resolve_type_name(const Node& name,
     return res.candidates.front();
 }
 
+// The declared return type of the function a callee name refers to,
+// or null when the name doesn't unambiguously name one.
+//
+// `decltype(f(args))` needs this because a `decltype` operand is never
+// resolved as a call — it is a type, so overload resolution leaves no
+// pin on the CallExpr and `infer_type` has nothing to answer from.
+// Looking the callee up from the enclosing scope closes that gap
+// ([dcl.type.decltype]/1).
+//
+// "Unambiguously" is deliberately strict: an overload SET needs the
+// arguments to pick from, which is overload resolution's job and not
+// the fold's, so it is rejected. An ordinary redeclaration is not an
+// overload set though — a prototype plus its definition are two
+// Declarations of one function — so candidates that agree on their
+// return type answer, and only a genuine disagreement declines.
+const Node* unique_callee_return_type(const Node& callee,
+                                       SymbolTable& st,
+                                       Scope* from_scope) {
+    std::vector<std::string_view> path;
+    if (callee.kind == NodeKind::NameRef) {
+        path.push_back(callee.text);
+    } else if (callee.kind == NodeKind::QualifiedName) {
+        for (const auto& c : callee.children) {
+            if (!c || c->kind != NodeKind::NameRef) return nullptr;
+            path.push_back(c->text);
+        }
+    } else {
+        return nullptr;
+    }
+    if (callee.is_dependent) return nullptr;
+
+    std::vector<const Declaration*> candidates;
+    if (callee.resolved_decl) {
+        candidates.push_back(callee.resolved_decl);
+    } else {
+        LookupRequest req;
+        req.path = std::move(path);
+        req.from_scope = from_scope;
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (!res.found_any() || res.is_ambiguous) return nullptr;
+        candidates = res.candidates;
+    }
+
+    const Node* ret = nullptr;
+    for (const Declaration* d : candidates) {
+        if (!d || d->kind != DeclKind::Function || d->is_dependent) {
+            return nullptr;
+        }
+        const Node* fn = d->ast_node;
+        if (!fn
+            || (fn->kind != NodeKind::FuncDef && fn->kind != NodeKind::FuncDecl)
+            || fn->children.empty() || !fn->children[0]) {
+            return nullptr;
+        }
+        const Node* here = fn->children[0].get();
+        if (!ret) {
+            ret = here;
+        } else if (!types_equal(*ret, *here)) {
+            return nullptr;
+        }
+    }
+    return ret;
+}
+
 // Look at the AST shape behind a NameRef / QualifiedName to classify
 // the type as class / struct / union / enum. Returns `None` when the
 // resolution misses, the decl isn't a record kind, or the argument
@@ -1042,7 +1107,8 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                                   Diagnostics* diagnostics,
                                   const Node* enclosing_class,
                                   const std::vector<LocalTypeAlias>*
-                                      local_aliases) {
+                                      local_aliases,
+                                  Scope* enclosing_scope) {
     if (call.kind != NodeKind::CallExpr || call.children.size() < 2) {
         return nullptr;
     }
@@ -2054,16 +2120,23 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         return n;
     }
 
-    // First-arg fast path. Every type-predicate intrinsic implemented
-    // here takes a single type argument; we resolve scope via the
-    // CallExpr's enclosing scope, captured at fold-time by the caller.
-    Scope* scope = st.scope_for(&call);
-    // Walk up the AST? We don't have parent pointers. The caller's
-    // `fold_intrinsics` traversal threads `current_scope` down; here
-    // we accept what `scope_for(&call)` returns (often null for
-    // non-scope-introducing nodes), and the per-arg `resolved_decl`
-    // bound by `mark_dependent_names` plugs the gap.
-    (void)scope;
+    // The scope this call is written in. `scope_for(&call)` alone is
+    // useless here — a `CallExpr` introduces no scope, so it answers
+    // null for every intrinsic — and the AST carries no parent
+    // pointers. `walk` therefore threads the innermost enclosing scope
+    // down and hands it in; we still prefer a scope bound directly to
+    // the call node if one ever exists (#403).
+    //
+    // Before that threading the fold ran scope-LESS and leaned entirely
+    // on the `resolved_decl` pins `mark_dependent_names` leaves behind.
+    // Those cover name arguments, but not the expression inside a
+    // `decltype(...)` argument: `infer_type` needs a scope to type
+    // anything that isn't a bare pinned `NameRef`, so `using T =
+    // decltype(mk());` (a call, `mk` returning a class) inferred
+    // nothing and `__is_class(T)` folded a silent wrong `false` while
+    // the very same `T` lowered correctly as a declared type.
+    Scope* scope = enclosing_scope;
+    if (Scope* own = st.scope_for(&call)) scope = own;
 
     if (args.kind != NodeKind::ArgList || args.children.empty()) {
         return nullptr;
@@ -2201,12 +2274,12 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                    && inner->children[0]) {
                 inner = inner->children[0].get();
             }
-            NodePtr ty = infer_type(*inner, st, nullptr);
+            NodePtr ty = infer_type(*inner, st, scope);
             // `infer_type(NameRef)` consults `lookup_name_decl`, which
-            // needs a scope handle. The fold runs scope-less, so the
-            // first attempt typically fails for variable references.
-            // Fall back to the cached `resolved_decl` populated by
-            // `mark_dependent_names`.
+            // needs a scope handle. `scope` is null for an off-tree
+            // instance body (the registry walk starts scope-less), so
+            // keep the fallback to the cached `resolved_decl` populated
+            // by `mark_dependent_names`.
             if (!ty
                 && inner->kind == NodeKind::NameRef
                 && inner->resolved_decl) {
@@ -2217,6 +2290,38 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                          || d.ast_node->kind == NodeKind::FieldDecl)
                     && !d.ast_node->children.empty()) {
                     ty = deep_copy(*d.ast_node->children[0]);
+                }
+            }
+            // `decltype(f(args))` — a call to a NAMED function.
+            // `infer_type` types a CallExpr only from a pin left on the
+            // node by overload resolution, and a `decltype` operand
+            // never carries one: it is a type, so nothing ever resolved
+            // it as a call. Resolve the callee by name from the
+            // enclosing scope instead and take its declared return type
+            // ([dcl.type.decltype]/1 — the type of the call
+            // expression). Without this the fold gave up, left the
+            // `DecltypeExpr` in place, and the class-shape traits
+            // classified that non-name shape as "not a class": a silent
+            // wrong `false` for `__is_class(decltype(mk()))` (and the
+            // matching wrong `true` from `__is_trivial`'s `None` arm)
+            // while the very same spelling lowered correctly as a
+            // declared type (#403).
+            //
+            // Deliberately conservative: only a UNIQUE, non-dependent
+            // Function declaration answers. An overload set resolves to
+            // several candidates and needs the arguments to pick, which
+            // is overload resolution's job, not the fold's — those keep
+            // deferring as before.
+            if (!ty
+                && inner->kind == NodeKind::CallExpr
+                && !inner->children.empty()
+                && inner->children[0]
+                && (inner->children[0]->kind == NodeKind::NameRef
+                     || inner->children[0]->kind == NodeKind::QualifiedName)) {
+                if (const Node* rt =
+                        unique_callee_return_type(*inner->children[0],
+                                                  st, scope)) {
+                    ty = deep_copy(*rt);
                 }
             }
             if (!ty) continue;
@@ -2242,13 +2347,14 @@ NodePtr try_fold_intrinsic_call(const Node& call,
                 // traits as plain `int`.
                 //
                 // The shared classifier also answers lvalue for a
-                // reference-returning `CallExpr`, but that shape does
-                // not get here: `infer_type` needs a scope to type a
-                // call and the fold runs scope-less, so `ty` is null
-                // and the arg stays an unfolded `DecltypeExpr`. That
-                // is a pre-existing gap in the fallback below (which
-                // only rescues a bare `NameRef`), not a classifier
-                // one.
+                // reference-returning `CallExpr`, and that shape DOES
+                // reach here now that the callee-name fallback above
+                // types a call. It needs no extra work: the declared
+                // return type of such a function already IS a
+                // `ReferenceType`, so the guard below leaves it alone
+                // and `decltype((mkref()))` stays `P&` — the same
+                // answer as the unparenthesised spelling, which is
+                // what [dcl.type.decltype]/4 asks for.
                 //
                 // A type slot that is ALREADY a reference is left
                 // alone — `int& r;` infers `int&` for `(r)`, and
@@ -2524,7 +2630,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     // `using CP = const P;` classifies as the class it names.
     auto classify_arg0 = [&] {
         const Node* t = strip_cv(args.children[0].get());
-        return t ? classify(*t, st, nullptr) : ClassFlavour{};
+        return t ? classify(*t, st, scope) : ClassFlavour{};
     };
     auto is_builtin_kw = [](const Node* t, KeywordId k) {
         return t && t->kind == NodeKind::BuiltinType && t->keyword_id == k;
@@ -3667,7 +3773,15 @@ void walk(Node& node, SymbolTable& st,
           bool fold_in_defaults,
           bool* deferred = nullptr,
           bool in_default_arg = false,
-          const std::vector<LocalTypeAlias>* local_aliases = nullptr) {
+          const std::vector<LocalTypeAlias>* local_aliases = nullptr,
+          Scope* enclosing_scope = nullptr) {
+    // Innermost scope seen on the way down, handed to
+    // `try_fold_intrinsic_call` so the fold can look names up the way
+    // the source spells them. Only scope-introducing nodes (FuncDef,
+    // Block, ClassDecl, NamespaceDecl, …) have one bound; every other
+    // node forwards its parent's (#403).
+    Scope* here_scope = enclosing_scope;
+    if (Scope* own = st.scope_for(&node)) here_scope = own;
     // Update the enclosing-function cursor when entering a FuncDef.
     // The FuncDef's name slot is `children[1]` for free / member
     // functions; ctors/dtors put the name at children[0]. We accept
@@ -3823,7 +3937,7 @@ void walk(Node& node, SymbolTable& st,
             // with the inner still in raw CallExpr shape and bails.
             walk(*child, st, file_name, here_fn, here_class,
                   registry, diagnostics, fold_in_defaults, deferred,
-                  child_in_default, here_aliases);
+                  child_in_default, here_aliases, here_scope);
             if (child_in_default && !fold_in_defaults
                 && is_source_location_intrinsic(*child)) {
                 if (deferred) *deferred = true;
@@ -3833,14 +3947,15 @@ void walk(Node& node, SymbolTable& st,
                                                       file_name, here_fn,
                                                       registry, diagnostics,
                                                       here_class,
-                                                      here_aliases)) {
+                                                      here_aliases,
+                                                      here_scope)) {
                 node.children[i] = std::move(folded);
             }
             continue;
         }
         walk(*child, st, file_name, here_fn, here_class,
               registry, diagnostics, fold_in_defaults, deferred,
-              child_in_default, here_aliases);
+              child_in_default, here_aliases, here_scope);
     }
 }
 

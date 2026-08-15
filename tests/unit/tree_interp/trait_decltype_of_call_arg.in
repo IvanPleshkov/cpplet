@@ -1,0 +1,150 @@
+// #403: a trait argument spelled `decltype(f(...))`.
+//
+// `infer_type` types a CallExpr only from the pin overload resolution
+// leaves on the node, and a `decltype` operand never carries one — it
+// is a type, so nothing ever resolved it as a call. The fold also ran
+// scope-LESS (`try_fold_intrinsic_call` computed a scope and then
+// discarded it), so it could not look the callee up by name either. It
+// therefore gave up, left the `DecltypeExpr` in the argument slot, and
+// every class-shape trait classified that non-name shape as "not a
+// class": a silent wrong `false` from `__is_class` and the matching
+// wrong `true` from `__is_trivial`'s "scalar, so trivially-X" arm —
+// while the very same spelling lowered correctly as a declared type.
+//
+// The fold now receives the scope it is written in and resolves the
+// callee's declared return type from it. Every check below was
+// compiled and run under `g++ -x c++ -std=c++2b` (with the equivalent
+// <type_traits> spellings) as the oracle.
+//
+// Single-argument traits take their `decltype` through a type alias
+// throughout: the inline one-argument spelling `__is_class(decltype
+// (f()))` is eaten by the parser as a declarator, which is a separate
+// pre-existing gap and not what this test pins.
+
+struct P { int a; };
+struct NonTriv { int a; NonTriv() {} ~NonTriv() {} };
+enum class E { x };
+
+P        mk();
+P&       mkref();
+const P& mkcref();
+int      mkint();
+int&     mkintref();
+P*       mkptr();
+E        mkenum();
+NonTriv  mknontriv();
+
+// Declared above, defined here: TWO Declarations of ONE function, which
+// is NOT an overload set. The lookup must still answer.
+P mk() { P q; q.a = 7; return q; }
+
+namespace N {
+    struct Q { int a; };
+    Q mkq();
+    using TQ = decltype(mkq());     // resolved from inside N
+}
+
+struct S {
+    struct Inner { int a; };
+    static Inner make();
+};
+
+using GT      = decltype(mk());
+using GTREF   = decltype(mkref());
+using GTCREF  = decltype(mkcref());
+using GTPAREN = decltype((mkref()));
+using GTVPAR  = decltype((mk()));
+using GTINT   = decltype(mkint());
+using GTIREF  = decltype(mkintref());
+using GTPTR   = decltype(mkptr());
+using GTENUM  = decltype(mkenum());
+using GTNT    = decltype(mknontriv());
+using GSI     = decltype(S::make());
+using GNQ     = decltype(N::mkq());
+
+// `__is_same` declines when BOTH arguments are qualified names — a
+// pre-existing gap unrelated to this fix — so the identity checks below
+// spell one side through an unqualified alias.
+using NSTQ    = N::TQ;
+using QALIAS  = N::Q;
+
+// A callee reachable ONLY through a using-directive: `g` is not a
+// member of the global scope, so it answers only when the fold looks up
+// from the scope the call is written in. `B::g` returns something else
+// entirely and must not be the one that answers.
+namespace A { P    g(); }
+namespace B { int  g(); }
+using namespace A;
+using GVIA    = decltype(g());
+
+int main() {
+    // ---- 1-8: the class-shape traits over a call's return type -------
+    if (!__is_class(GT)) return 1;
+    if (!__is_same(decltype(mk()), P)) return 2;
+    if (__is_class(GTINT)) return 3;
+    if (!__is_same(GTINT, int)) return 4;
+    if (!__is_pointer(GTPTR)) return 5;
+    if (!__is_same(GTPTR, P*)) return 6;
+    if (!__is_enum(GTENUM)) return 7;
+    if (!__is_scoped_enum(GTENUM)) return 8;
+
+    // ---- 9-14: reference-returning calls -----------------------------
+    // The declared return type IS the answer, references included, and
+    // the parenthesised spelling agrees with the bare one.
+    if (!__is_same(GTREF, P&)) return 9;
+    if (!__is_same(GTPAREN, P&)) return 10;
+    if (!__is_same(GTVPAR, P)) return 11;
+    if (__is_class(GTREF)) return 12;          // a reference is not a class
+    if (!__is_same(GTIREF, int&)) return 13;
+    if (!__is_reference(GTCREF)) return 14;
+
+    // ---- 15-18: through a further alias ------------------------------
+    // The alias peel copies the `DecltypeExpr` out of the alias, so the
+    // argument the fold reads is a fresh node with no pins on it — this
+    // is the path the threaded scope actually rescues.
+    using LT = decltype(mk());
+    if (!__is_class(LT)) return 15;
+    if (!__is_same(LT, P)) return 16;
+    if (!__is_class(N::TQ)) return 17;
+    if (!__is_same(NSTQ, QALIAS)) return 18;
+
+    // ---- 19-22: callees that only resolve from a non-global scope -----
+    if (!__is_class(GNQ)) return 19;
+    if (!__is_same(GNQ, N::Q)) return 20;
+    if (!__is_class(GSI)) return 21;
+    if (!__is_same(GSI, S::Inner)) return 22;
+
+    // ---- 23-26: the `None` arm's wrong `true` ------------------------
+    // These are the traits that read an unclassified argument as
+    // "scalar, so trivially-X" — the unfolded `DecltypeExpr` used to
+    // answer `true` for all of them.
+    if (__is_trivial(GTNT)) return 23;
+    if (!__is_trivial(GT)) return 24;
+    if (!__is_trivial(GTINT)) return 25;
+    if (!__is_standard_layout(GT)) return 26;
+
+    // ---- 27-29: the value the type actually carries -------------------
+    // The trait's verdict and the lowered type must agree; a `GT` that
+    // classifies as a class has to behave like one at run time too.
+    GT v = mk();
+    if (v.a != 7) return 27;
+    P w; w.a = 3;
+    GTREF r = w;
+    r.a = 9;
+    if (w.a != 9) return 28;
+    if (!__is_class(GSI)) return 29;
+
+    // ---- 30-31: a callee visible only via a using-directive ----------
+    if (!__is_class(GVIA)) return 30;
+    if (!__is_same(GVIA, P)) return 31;
+
+    // Deliberately NOT pinned here: a callee that names an OVERLOAD SET
+    // (`decltype(h(1.0))` with `int h(int)` / `C h(double)`) still folds
+    // the old wrong `false`. Picking among candidates needs the
+    // arguments, which is overload resolution's job and not the fold's —
+    // the helper declines rather than guess, exactly as before.
+
+    return 0;
+}
+
+P& mkref() { static P s; return s; }
