@@ -2049,10 +2049,6 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         if (contains_dependent(a.get())) return nullptr;
     }
 
-    auto classify_arg0 = [&] {
-        return classify(*args.children[0], st, nullptr);
-    };
-
     // Structural type-shape predicates ([meta.unary.cat]).
     // These look at the *top-level* arg shape (peeling cv only where
     // the standard says so). Used by the `_v` aliases in
@@ -2257,6 +2253,19 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             }
         }
         return t;
+    };
+    // The class-shape traits go through `strip_cv` for the same reason
+    // the cv/reference ones do: `classify` resolves the argument name to
+    // its Declaration, and an alias resolves to its own
+    // `UsingAliasDecl` / `TypedefDecl` — never a `ClassDecl` — so every
+    // one of them folded a silent wrong constant for an aliased
+    // argument (`using PA = P;` made `__is_class(PA)` false and, worse,
+    // `__is_trivial(PA)` true via the `None` arm) (#403). Peeling also
+    // strips the cv the standard says these traits ignore, so
+    // `using CP = const P;` classifies as the class it names.
+    auto classify_arg0 = [&] {
+        const Node* t = strip_cv(args.children[0].get());
+        return t ? classify(*t, st, nullptr) : ClassFlavour{};
     };
     auto is_builtin_kw = [](const Node* t, KeywordId k) {
         return t && t->kind == NodeKind::BuiltinType && t->keyword_id == k;

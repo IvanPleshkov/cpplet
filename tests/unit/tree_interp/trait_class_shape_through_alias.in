@@ -1,0 +1,127 @@
+// #403 — the class-shape traits folded a silent wrong constant whenever
+// their argument was spelled through a `using` / `typedef` alias.
+//
+// `classify()` resolves the argument name to its Declaration and asks
+// whether that Declaration's AST node is a `ClassDecl` / `EnumDecl`. An
+// alias resolves to its own `UsingAliasDecl` / `TypedefDecl`, which is
+// neither, so the classification came back `None`:
+//
+//   * `__is_class(PlainA)` (and `is_union` / `is_enum` / `is_empty` /
+//     `is_polymorphic` / `is_abstract` / `is_aggregate` / `is_final` /
+//     `has_virtual_destructor`) answered a wrong `false`;
+//   * `__is_trivial` / `__is_trivially_copyable` / `__is_standard_layout`
+//     answered a wrong `TRUE`, because `None` is their "builtin, so
+//     trivially-X by definition" arm — an alias of a class with a user
+//     ctor reported trivial.
+//
+// The argument now goes through the same alias peel the cv/reference
+// traits already used (`strip_cv`), which also removes the cv these
+// traits are specified to ignore.
+//
+// Every expectation below was cross-checked against g++ -std=c++2b.
+// The checks are RUN, not `static_assert`ed — a `static_assert` on a
+// trait folds to a silent pass here whatever the trait answers.
+// Exit code = the number of the first check that fails.
+
+struct Plain { int a; };
+struct Empty { };
+struct Poly  { virtual void f(); int a; };
+struct Abs   { virtual void f() = 0; };
+struct Fin final { int a; };
+struct VDtor { virtual ~VDtor(); };
+struct Heavy { Heavy(); ~Heavy(); int a; };
+union  Uni   { int a; };
+enum   En    { X };
+
+using PlainA = Plain;          // the plain namespace-scope alias
+typedef Plain PlainT;          // ... and its `typedef` spelling
+using PlainA2 = PlainA;        // a chain of aliases
+using CPlain  = const Plain;   // cv the trait must ignore
+using EmptyA  = Empty;
+using PolyA   = Poly;
+using AbsA    = Abs;
+using FinA    = Fin;
+using VDtorA  = VDtor;
+using HeavyA  = Heavy;
+using UniA    = Uni;
+using EnA     = En;
+using PlainP  = Plain*;        // structure over the alias: NOT a class
+using PlainR  = Plain&;
+using PlainArr = Plain[3];
+
+// A class-member alias: the NameRef re-pins to the instance's own
+// declaration, so the deferred fold answers per instance.
+template <class T>
+struct Box {
+    using type = T;
+    static int is_cls() { return __is_class(type) ? 1 : 0; }
+};
+
+// A function-body-local alias over the dependent leaf: the trait must
+// defer in the generic body and answer on each instance's own target
+// (#578's machinery, which only paid off once `classify` peeled).
+template <class T>
+int local_alias_is_class() {
+    using loc = T;
+    return __is_class(loc) ? 1 : 0;
+}
+
+int main() {
+    // ---- [meta.unary.cat] through a namespace-scope alias -----------
+    if (!__is_class(PlainA))            return 1;
+    if (!__is_class(PlainT))            return 2;
+    if (!__is_class(PlainA2))           return 3;
+    if (!__is_class(CPlain))            return 4;
+    if (!__is_union(UniA))              return 5;
+    if (!__is_enum(EnA))                return 6;
+    // An alias does not change the answer's polarity either.
+    if (__is_class(EnA))                return 7;
+    if (__is_class(UniA))               return 8;
+    if (__is_union(PlainA))             return 9;
+    if (__is_enum(PlainA))              return 10;
+
+    // ---- structure over the alias stays decisive --------------------
+    if (__is_class(PlainP))             return 11;
+    if (__is_class(PlainR))             return 12;
+    if (__is_class(PlainArr))           return 13;
+    if (!__is_aggregate(PlainArr))      return 14;
+
+    // ---- [meta.unary.prop] class properties -------------------------
+    if (!__is_empty(EmptyA))            return 20;
+    if (__is_empty(PlainA))             return 21;
+    if (!__is_polymorphic(PolyA))       return 22;
+    if (__is_polymorphic(PlainA))       return 23;
+    if (!__is_abstract(AbsA))           return 24;
+    if (__is_abstract(PolyA))           return 25;
+    if (!__is_final(FinA))              return 26;
+    if (__is_final(PlainA))             return 27;
+    if (!__has_virtual_destructor(VDtorA)) return 28;
+    if (__has_virtual_destructor(PlainA))  return 29;
+    if (!__is_aggregate(PlainA))        return 30;
+    if (__is_aggregate(HeavyA))         return 31;
+
+    // ---- the traits whose alias answer was wrong the OTHER way ------
+    // `None` is their "scalar, so trivially-X" arm, so an alias of a
+    // non-trivial class used to report `true`.
+    if (__is_trivial(HeavyA))           return 40;
+    if (__is_trivially_copyable(HeavyA)) return 41;
+    // (`__is_standard_layout(HeavyA)` is deliberately NOT checked: it is
+    // true per [class.prop]/3 — a user-provided ctor/dtor does not break
+    // standard layout — but cpplet's v1 model shares one predicate with
+    // `__is_trivial` and answers false. That is a separate gap, not this
+    // one; pinning it here would freeze the wrong answer.)
+    if (!__is_trivial(PlainA))          return 43;
+    if (!__is_trivially_copyable(PlainA)) return 44;
+    if (!__is_standard_layout(PlainA))  return 45;
+    // The builtin arm itself must not regress.
+    if (!__is_trivial(int))             return 46;
+    if (!__is_trivial(EnA))             return 47;
+
+    // ---- aliases inside templates -----------------------------------
+    if (Box<Plain>::is_cls() != 1)      return 50;
+    if (Box<int>::is_cls()   != 0)      return 51;
+    if (local_alias_is_class<Plain>() != 1) return 52;
+    if (local_alias_is_class<int>()   != 0) return 53;
+    if (local_alias_is_class<Uni>()   != 0) return 54;
+    return 0;
+}
