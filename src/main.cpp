@@ -4,13 +4,21 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-int main(int argc, char** argv) {
+namespace {
+
+// The real driver. `main` below is nothing but the top-level exception
+// handler (#300): every phase this calls into may throw — the interpreter
+// raises `std::runtime_error` from both its compile-time and its run-time
+// entry points, and any allocation can raise `std::bad_alloc` — so the
+// process must never reach `std::terminate` with a raw libc++ message.
+int run_compiler(int argc, char** argv) {
     std::string input;
     std::string output = "out.wasm";
     bool dump_pp_tokens = false;
@@ -184,4 +192,23 @@ int main(int argc, char** argv) {
     if (dump_tree_ir) return compiler.dump_tree_ir();
     if (execute) return compiler.execute();
     return compiler.run();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        return run_compiler(argc, argv);
+    } catch (const std::exception& e) {
+        // Mirrors the per-run handler in Compiler::run_pipeline: an empty
+        // `what()` is the interpreter's "I already printed the diagnostic,
+        // just terminate" marker (C2 / P2900 `__cpplet_terminate`), so it
+        // must not grow a second "cpplet:" line here either.
+        const char* what = e.what();
+        if (what && *what) std::fprintf(stderr, "cpplet: %s\n", what);
+        return 1;
+    } catch (...) {
+        std::fputs("cpplet: internal error (unknown exception)\n", stderr);
+        return 1;
+    }
 }
