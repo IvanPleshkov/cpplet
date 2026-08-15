@@ -1,0 +1,174 @@
+// #127 (CB-137) — `new T(a)` / `::new (place) T(a)` where the ctor
+// argument is a *reference lvalue* (a `const T&` / `T&` parameter or
+// local, the shape every std container's `emplace` / node-assign uses:
+// `::new (&node->val) T(v)` with `v` a `const T&` param).
+//
+// The three by-value peel sites in `lower_call.cpp::lower_new_expr`
+// (placement class-ctor args, scalar `new T(init)`, non-placement
+// class-ctor args) unconditionally wrapped a Reference-typed operand
+// in a `Deref` before feeding a by-value slot. That peel exists for
+// the #602 perfect-forwarding shape — `static_cast<Args&&>(arg)`
+// lowers to an `AddrOf` rvalue whose payload really is a raw `Value*`
+// — but an lvalue reference is different: the interpreter's
+// `LValueToRValue` already reads THROUGH the reference cell, so the
+// extra `Deref` dereferenced the *referent value*. For an `int`
+// referent that payload is not a pointer and the run died with
+// "cps-interp: null pointer deref".
+//
+// `reference_rvalue_needs_deref` now gates all three sites (the same
+// exemption the implicit-copy fallbacks already carried from #602),
+// looking past any `LValueToRValue` layer `to_rvalue` added.
+//
+// Both directions are pinned below: the lvalue-reference shapes must
+// run the ctor, and the `static_cast<Args&&>` forwarding shapes must
+// keep working (removing the peel outright regresses #602).
+
+struct P {
+    int v;
+    int tag;
+    P() : v(0), tag(1) {}
+    P(int a) : v(a), tag(2) {}
+};
+
+template<class T>
+struct Wrap {
+    T v;
+    int tag;
+    Wrap() : v(0), tag(1) {}
+    Wrap(T a) : v(a), tag(2) {}
+    Wrap(T a, int t) : v(a), tag(t) {}
+};
+
+// ---- lvalue-reference argument, non-placement `new` ----------------
+
+int new_ref_arg() {
+    int x = 5;
+    const int& a = x;
+
+    P* c = new P(a);            // class ctor, by-value param
+    if (c->tag != 2) return 1;
+    if (c->v != 5) return 2;
+
+    int* s = new int(a);        // scalar-with-init
+    if (*s != 5) return 3;
+
+    int& m = x;                 // non-const reference too
+    P* d = new P(m);
+    if (d->v != 5) return 4;
+    return 0;
+}
+
+// ---- lvalue-reference argument, placement `new` --------------------
+
+int place_ref_arg() {
+    int x = 7;
+    const int& a = x;
+
+    char buf[32];
+    P* c = ::new ((void*)buf) P(a);
+    if (c->tag != 2) return 10;
+    if (c->v != 7) return 11;
+
+    char buf2[32];
+    P* d = new (buf2) P(a);     // unqualified form
+    if (d->v != 7) return 12;
+    return 0;
+}
+
+// ---- the std-side surface: a `const T&` PARAMETER ------------------
+// `emplace`-style helpers — the exact shape #127 lists as blocking
+// the list / vector / make_shared / variant / optional refactors.
+
+P* node_assign(void* place, const int& v) {
+    return ::new (place) P(v);
+}
+
+template<class T, class A>
+T* emplace1(void* place, const A& a) {
+    return ::new (place) T(a);
+}
+
+template<class T>
+T* emplace0(void* place) {
+    return ::new (place) T();
+}
+
+int param_ref_arg() {
+    char buf[32];
+    P* c = node_assign((void*)buf, 21);
+    if (c->tag != 2) return 20;
+    if (c->v != 21) return 21;
+
+    // Class TEMPLATE at the new-type position, argument arriving
+    // through a `const A&` template parameter.
+    char buf2[32];
+    Wrap<int>* w = emplace1< Wrap<int>, int >((void*)buf2, 33);
+    if (w->tag != 2) return 22;
+    if (w->v != 33) return 23;
+
+    char buf3[32];
+    Wrap<int>* z = emplace0< Wrap<int> >((void*)buf3);
+    if (z->tag != 1) return 24;
+    if (z->v != 0) return 25;
+
+    // Multi-arg ctor, TemplateId directly at the new-type position.
+    char buf4[32];
+    Wrap<int>* m = ::new ((void*)buf4) Wrap<int>(4, 44);
+    if (m->tag != 44) return 26;
+    if (m->v != 4) return 27;
+    return 0;
+}
+
+// ---- #602 guard: `static_cast<Args&&>` forwarding still peels ------
+
+template<class T, class... Args>
+T* mk(Args&&... args) {
+    return new T(static_cast<Args&&>(args)...);
+}
+
+template<class T, class... Args>
+T* mk_at(void* place, Args&&... args) {
+    return ::new (place) T(static_cast<Args&&>(args)...);
+}
+
+template<class... Args>
+int* mk_int(Args&&... args) {
+    return new int(static_cast<Args&&>(args)...);
+}
+
+int forwarding() {
+    int x = 6;
+
+    P* a = mk<P>(5);
+    if (a->tag != 2) return 30;
+    if (a->v != 5) return 31;
+
+    P* b = mk<P>(x);            // forwarded lvalue
+    if (b->v != 6) return 32;
+
+    char buf[32];
+    P* c = mk_at<P>((void*)buf, 7);
+    if (c->v != 7) return 33;
+
+    char buf2[32];
+    P* d = mk_at<P>((void*)buf2, x);
+    if (d->v != 6) return 34;
+
+    int* e = mk_int(9);
+    if (*e != 9) return 35;
+
+    int* f = mk_int(x);
+    if (*f != 6) return 36;
+
+    Wrap<int>* g = mk< Wrap<int> >(x);
+    if (g->tag != 2) return 37;
+    if (g->v != 6) return 38;
+    return 0;
+}
+
+int main() {
+    int r = new_ref_arg();    if (r != 0) return r;
+    r = place_ref_arg();      if (r != 0) return r;
+    r = param_ref_arg();      if (r != 0) return r;
+    return forwarding();
+}

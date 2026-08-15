@@ -27,6 +27,26 @@ namespace detail {
 
 namespace {
 
+// A Reference-typed IR expression feeding a BY-VALUE slot needs an
+// explicit `Deref` only when it is a genuine rvalue — the
+// `static_cast<Args&&>(arg)` pack-forward shape, which lowers to an
+// `AddrOf` whose payload is a raw `Value*`. When the reference is (or
+// wraps) an lvalue — a bare `const T& a` parameter or local used as an
+// argument — the interpreter's `LValueToRValue` already reads THROUGH
+// the reference cell to the referent, so adding a `Deref` makes it
+// dereference the referent's *value*; for an `int` referent that
+// payload is not a pointer and the run traps "null pointer deref"
+// (#127). `to_rvalue` may already have wrapped the lvalue, so look
+// past any `LValueToRValue` layers before deciding.
+bool reference_rvalue_needs_deref(const IrNode& n) {
+    const IrNode* core = &n;
+    while (core->kind == IrKind::LValueToRValue
+           && !core->children.empty() && core->children[0]) {
+        core = core->children[0].get();
+    }
+    return !is_lvalue_kind(core->kind);
+}
+
 // True when evaluating `n` cannot have an observable effect, so the
 // node can simply be dropped instead of being evaluated for its side
 // effects. Deliberately conservative: anything not on this short list
@@ -463,9 +483,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                             bind_ref(std::move(arg_irs[i]),
                                       ref_type, n));
                     } else {
+                        // #127 — same lvalue exemption the implicit-
+                        // copy fallback above already carries (#602):
+                        // only a Reference-typed *rvalue* needs
+                        // peeling. See `reference_rvalue_needs_deref`.
                         if (arg_irs[i]->type
                             && arg_irs[i]->type->kind
-                                    == TypeKind::Reference) {
+                                    == TypeKind::Reference
+                            && reference_rvalue_needs_deref(
+                                   *arg_irs[i])) {
                             auto deref = make_node(IrKind::UnaryOp, n);
                             deref->un_op = UnOp::Deref;
                             deref->type = arg_irs[i]->type->pointee;
@@ -726,8 +752,12 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // For a SCALAR pointee, the eval-new path needs the
             // underlying value, not a `Value*` payload. Deref so
             // to_rvalue's LValueToRValue wrap reads the scalar.
+            // #127 — but only for a genuine Reference-typed rvalue;
+            // `new int(a)` over a `const int& a` is an lvalue that
+            // LValueToRValue already reads through.
             if (init_ir->type
-                && init_ir->type->kind == TypeKind::Reference) {
+                && init_ir->type->kind == TypeKind::Reference
+                && reference_rvalue_needs_deref(*init_ir)) {
                 auto deref = make_node(IrKind::UnaryOp, *init_expr);
                 deref->un_op = UnOp::Deref;
                 deref->type = init_ir->type->pointee;
@@ -862,10 +892,14 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                         // `static_cast<Args&&>(arg)` must be
                         // peeled when the ctor's param is by-
                         // value, otherwise the ctor reads a
-                        // `Value*` payload as an int.
+                        // `Value*` payload as an int. #127 — an
+                        // lvalue reference arg must NOT be peeled;
+                        // see `reference_rvalue_needs_deref`.
                         if (arg_irs[i]->type
                             && arg_irs[i]->type->kind
-                                    == TypeKind::Reference) {
+                                    == TypeKind::Reference
+                            && reference_rvalue_needs_deref(
+                                   *arg_irs[i])) {
                             auto deref = make_node(IrKind::UnaryOp, n);
                             deref->un_op = UnOp::Deref;
                             deref->type = arg_irs[i]->type->pointee;
