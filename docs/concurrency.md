@@ -113,7 +113,8 @@ recursion; each Block's cleanup runs via host `try/catch`
 ([tree_ir.md] "Unified RAII cleanup"). In an explicit-stack machine
 this is impossible — unwinding becomes **explicit**: on throw, pop
 frames running each frame's cleanup list until a `Catch` frame's handler
-type matches (reuse [`catch_matches`](../src/backends/tree_interp/tree_interp.cpp)).
+type matches (reuse `catch_matches` — it survived the rewrite, now in
+[`cps_interp.cpp`](../src/backends/cps_interp/cps_interp.cpp)).
 The existing per-Block centralised cleanup model maps almost 1:1 onto
 explicit frame-popping — this is the main reason the rewrite is
 tractable. Significant work, but mechanical.
@@ -207,9 +208,9 @@ bodies in [`std/atomic`](../std/atomic) already give sequential consistency.
 **Phase 1 — first slice (landed):** shared leaf-ops extracted to
 [`interp_ops`](../src/backends/interp_ops.h) (`to_bool`/`to_int`/
 `apply_bin_op`/`apply_unary_op`) so both backends compute identically.
-New [`stack_interp`](../src/backends/stack_interp/stack_interp.cpp)
-backend: EXPRESSION evaluation runs on the explicit-stack trampoline
-(CEK), STATEMENTS recursive (return a `Flow`), CALLS re-enter — the
+New `stack_interp` backend (transitional, since retired): EXPRESSION
+evaluation runs on the explicit-stack trampoline (CEK), STATEMENTS
+recursive (return a `Flow`), CALLS re-enter — the
 documented slice-1 simplification. Subset covered: int/bool/float
 literals, var read/write, `BinaryOp` (incl. `&&`/`||` short-circuit and
 unsigned-aware ops), unary `- ! ~` + `++`/`--`, `Assign`, `Ternary`,
@@ -218,8 +219,9 @@ unsigned-aware ops), unary `- ! ~` + `++`/`--`, `Assign`, `Ternary`,
 TreeInterp so the suite is untouched (940/0).
 
 **Phase 1 — second slice (landed):** differential harness
-[`tests/diff-backends.sh`](../tests/diff-backends.sh) runs the whole
-`--execute` corpus under both backends and categorises MATCH / DIFF
+`tests/diff-backends.sh` (removed once the second backend went away)
+ran the whole `--execute` corpus under both backends and categorised
+MATCH / DIFF
 (real divergence — must be 0) / UNSUP (coverage gap) / ERR. It drove
 three convert/diagnostic DIFFs to fix (int-width masking +
 sign-extension, `__builtin_bit_cast` IEEE-754 reinterpretation, P2795
@@ -341,8 +343,8 @@ was the next phase, and it landed: see phases 4-6 in the §7 table.
 
 ## Appendix A — eval-recursion audit & `Kont` catalog (Phase 0)
 
-Audit of the current recursive interpreter
-([`tree_interp.cpp`](../src/backends/tree_interp/tree_interp.cpp)). Every
+Audit of the then-current recursive interpreter (`tree_interp.cpp`,
+retired — see the status note at the top of this doc). Every
 point where evaluation descends into a child on the host C++ stack
 becomes a reified continuation (`Kont`) on the explicit stack.
 

@@ -8,7 +8,7 @@ Most rules in this directory follow a uniform two-layer shape:
    to `try_match` and adapts the return.
 
 This pattern is a deliberate architectural decision documented in
-[`plan/parser/hybrid-parser.md`](../../../plan/parser/hybrid-parser.md).
+[`docs/parser/hybrid-parser.md`](../../../docs/parser/hybrid-parser.md).
 Short version: extracted logic can be called from BOTH the
 rule-engine dispatcher AND a future hand-written recursive-descent
 skeleton parser, without code duplication.
@@ -117,7 +117,7 @@ and ignores these hints.
 ## Rules currently extracted
 
 12 rules across 10 files. See
-[`plan/parser/hybrid-parser.md`](../../../plan/parser/hybrid-parser.md)
+[`docs/parser/hybrid-parser.md`](../../../docs/parser/hybrid-parser.md)
 for the full table and per-rule line-count comparison.
 
 - `func_def.cpp` → `func_def_logic`

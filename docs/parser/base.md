@@ -1,6 +1,6 @@
 # Parser — base design and first step
 
-This directory is the parser's counterpart to [`plan/lexer.md`](../lexer.md).
+This directory is the parser's counterpart to [`docs/lexer.md`](../lexer.md).
 Unlike the lexer, where the standard prescribes phases 1-9 and we just
 mapped them, the parser doesn't have such a recipe. We're building a
 non-traditional design — see Section "Model" below — so the documents here
@@ -203,17 +203,25 @@ expected ASTs to see if the format is readable.
 ## What is explicitly NOT in step 1
 
 To avoid scope creep, the following are off the table for the spike
-and get their own future docs:
+and get their own future docs. The `plan/…` filenames below are
+spike-era placeholders from the retired `plan/` tree; where the doc
+actually got written, today's path is given instead, and everything
+still outstanding is tracked in GitHub issues:
 
-- Symbol table, name lookup, scope handling — `plan/parser/lookup.md`
+- Symbol table, name lookup, scope handling —
+  [`docs/semantics/step6-name-lookup.md`](../semantics/step6-name-lookup.md)
+  and [`docs/maps/scope-lookup.md`](../maps/scope-lookup.md)
 - Real ambiguity resolution (none of our spike inputs are ambiguous) —
-  `plan/parser/ambiguities.md`
+  `plan/parser/ambiguities.md` (never written; the ambiguity-as-data
+  model is described under "Model" above)
 - Self-host scope audit (what subset of C++ our own code uses) —
-  `plan/parser/selfhost-scope.md`
+  `plan/parser/selfhost-scope.md` (never written)
 - Control flow (`if`/`while`/`for`) — later layer
 - Classes, structs, member access — later layer
 - Templates — much later layer
-- Error recovery beyond "halt and print remainder" — `plan/parser/recovery.md`
+- Error recovery beyond "halt and print remainder" —
+  `plan/parser/recovery.md` (never written; the parser still emits
+  only the two fatals described in the project guide)
 - Memory ownership for tokens / interner / SourceManager — separate doc
 - Whether to expose pre-final ASTs (e.g., for refactoring tools)
 
@@ -310,8 +318,8 @@ Sticking with it.
 
 The spike worked, rules are local and inspectable, test infrastructure
 plugged in cleanly, and the non-termination bug taught us something
-concrete and fixable. **Next file** in `plan/parser/`: self-host scope
-audit (`selfhost-scope.md`) to size the rest of the work, plus
+concrete and fixable. **Next file** planned at the time: self-host
+scope audit (`selfhost-scope.md`) to size the rest of the work, plus
 follow-up addressing the ambiguity test and the parser-diagnostic
 pass identified above.
 

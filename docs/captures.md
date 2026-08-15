@@ -223,7 +223,7 @@ Capture machinery is spread across these files:
   pointer FuncAddr conversion in both `lower_var_decl` (assign-to-
   fnptr-var) and `lower_call_args` (pass closure as fnptr arg);
   `class_subscript_operator` for `obj[i]` member dispatch.
-- [`src/backends/tree_interp/tree_interp.cpp`](../src/backends/tree_interp/tree_interp.cpp)
+- [`src/backends/cps_interp/cps_interp.cpp`](../src/backends/cps_interp/cps_interp.cpp)
   — indirect-call path prepends a null `this` Value when the
   underlying Function is a method (for captureless-lambda-as-fnptr);
   `FieldAccess` auto-deref for reference-typed fields (`[&x]`

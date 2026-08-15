@@ -335,7 +335,7 @@ State today:
 - [std/concepts](../std/concepts) (171 lines) and
   [std/type_traits](../std/type_traits) (554 lines) are skeleton
   headers with the right signatures and dependency graph.
-- [plan/intrinsics.md](intrinsics.md) catalogues ~25
+- [intrinsics.md](intrinsics.md) catalogues ~25
   type-trait intrinsics (`__is_integral`, `__is_base_of`,
   `__is_constructible`, `__is_convertible_to`, …) plus `declval`,
   `__builtin_addressof`, `va_*` family.

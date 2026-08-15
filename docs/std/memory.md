@@ -4,7 +4,7 @@
 
 ## Legend
 
-Same vocabulary as [`plan/bugs.md`](../bugs.md), narrowed to the
+Same vocabulary as [`docs/bugs.md`](../bugs.md), narrowed to the
 per-surface granularity this document tracks. Each row in the tables
 below carries one of these states.
 

@@ -3,6 +3,17 @@
 Living document tracking the IR layer and backend infrastructure.
 Started 2026-05-16.
 
+**Reading the phase log**: everything below "Phases / status" is a
+historical record. The tree-walking `TreeInterpBackend`
+(`src/backends/tree_interp/`) that the older rows name was retired;
+its successor — and today's only backend — is
+[`CpsInterpBackend`](../src/backends/cps_interp/cps_interp.h) in
+[`src/backends/cps_interp/`](../src/backends/cps_interp/). Links in
+those rows point at the successor file, so a few helper names the
+prose mentions (`place_of`, `eval_virtual_call`) no longer exist
+under those spellings — the CPS rewrite reified them into the
+machine's explicit control stack.
+
 **Legend**:
 - ✅ implemented per the standard
 - 🟡 partially implemented / simplified (deviation from the standard, but
@@ -17,9 +28,9 @@ Sizes used in the "What's left" tables: **S** = under one session,
 ## Goal
 
 Build a Tree IR between the resolved AST and an execution backend
-([`TreeInterpBackend`](../src/backends/tree_interp/tree_interp.cpp)).
+([`CpsInterpBackend`](../src/backends/cps_interp/cps_interp.cpp)).
 Constexpr eval is the same backend invoked at compile time — no
-separate evaluator. The tree-interp is permanent infrastructure (zero
+separate evaluator. The interpreter is permanent infrastructure (zero
 native deps, runs everywhere, double-duty for `--execute` and every
 compile-time eval site).
 
@@ -46,7 +57,7 @@ compile-time eval site).
 - **`ir::Backend` abstract interface** with `compile_module()` +
   `evaluate(fn, args) → Value`. The interface is kept intentionally
   small so swapping in an additional backend later is mechanical —
-  but no second backend is planned, and `TreeInterpBackend` is the
+  but no second backend is planned, and `CpsInterpBackend` is the
   permanent home for both runtime execution and every compile-time
   eval site.
 - **No optimisations** at any backend level. Keeps complexity low.
@@ -60,11 +71,15 @@ src/ir/
   ir.h, ir.cpp        // Type, TypeArena, Value, IrNode, Variable,
                       // Field, Class, Function, GlobalVar, Module,
                       // Backend abstract interface.
-  lower.h, lower.cpp  // AST + SymbolTable + InstanceRegistry → Module
+  lower.h, lower.cpp  // AST + SymbolTable + InstanceRegistry → Module.
+                      // The Lowerer is split across lower_*.cpp;
+                      // lower_internal.h documents the phase order.
   dump.h, dump.cpp    // Module → s-expression text
+  constexpr_eval.h, .cpp  // backend-agnostic compile-time eval passes
 src/backends/
-  tree_interp/
-    tree_interp.h, .cpp  // TreeInterpBackend : ir::Backend
+  interp_ops.h, .cpp   // backend-agnostic leaf ops over ir::Value
+  cps_interp/
+    cps_interp.h, .cpp // CpsInterpBackend : ir::Backend
 ```
 
 ## Phases / status
@@ -135,8 +150,8 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
 ### Phase 4 — TreeInterpBackend
 ✅ done
 
-- [src/backends/tree_interp/tree_interp.h](../src/backends/tree_interp/tree_interp.h),
-  [tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp).
+- [src/backends/cps_interp/cps_interp.h](../src/backends/cps_interp/cps_interp.h),
+  [cps_interp.cpp](../src/backends/cps_interp/cps_interp.cpp).
 - Internal `Interpreter` class: per-call `Frame` with
   `Variable* → Value` env, `FlowStatus` enum (Normal / Returned)
   threaded through statement results — no exceptions for control
@@ -146,7 +161,8 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   / bitwise binary ops with short-circuit `&&` / `||`, unary neg /
   not / bit-not / pre+post inc/dec, direct calls (recursion works),
   if / while / for / return / VarDecl. Placeholder reach throws
-  `tree-interp: placeholder hit: …` with source location.
+  (today's CPS wording: `cps-interp: expression kind not yet
+  supported: Placeholder`).
 - `--execute` CLI: runs full semantic prelude, lowers, creates
   backend, evaluates `main`, prints int result to stdout and uses
   it as process exit code (clamped to 8 bits).
@@ -177,7 +193,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   one slot; diamond produces two slots with the same name →
   diagnostic + Placeholder.
 - Method shadowing: own method always wins (per standard).
-- [src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp):
+- [src/backends/cps_interp/cps_interp.cpp](../src/backends/cps_interp/cps_interp.cpp):
   Place-based lvalue model (`Value*` into env or into a struct
   ValueList). `default_value` recurses into struct payload. New
   ops: `FieldAccess` (lvalue + rvalue), `AddrOf` (Place → pointer
@@ -198,7 +214,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   callee = the statically-resolved method for name + return type).
   `lower_call_expr` emits VirtualCall instead of Call whenever
   the bound method is virtual.
-- Interpreter ([src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp))
+- Interpreter ([src/backends/cps_interp/cps_interp.cpp](../src/backends/cps_interp/cps_interp.cpp))
   `eval_virtual_call`: derefs the `this`-pointer, reads the
   receiver Value's `type->class_def` (the dynamic class), runs
   `dynamic_method_lookup` (own > inherited search by name), and
@@ -271,7 +287,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   dtors never fire because subobject destruction skips vbases per
   [class.dtor]). The interpreter's `FieldAccess` adds a runtime
   translation step in
-  [src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp):
+  [src/backends/cps_interp/cps_interp.cpp](../src/backends/cps_interp/cps_interp.cpp):
   when the static class (from the IR's `class_ref`) differs from
   the dynamic class on the parent payload, look up the slot's
   meaning (own field by name, or base subobject by origin class) in
@@ -302,7 +318,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   [src/ir/lower.cpp](../src/ir/lower.cpp) (`bind_ref` helper +
   reference-aware `lower_var_decl`, `lower_call_args`,
   `lower_return`) and
-  [src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp)
+  [src/backends/cps_interp/cps_interp.cpp](../src/backends/cps_interp/cps_interp.cpp)
   (`place_of(VarRef)` deref for `TypeKind::Reference`; `Call` /
   `VirtualCall` with reference return type usable as lvalue).
   Parser-side, `&` and `&&` both fold to `ReferenceType` (no
@@ -380,7 +396,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   lower from `NewExpr` / `DeleteExpr` in
   [src/ir/lower.cpp](../src/ir/lower.cpp) (`lower_new_expr`,
   `lower_delete_expr`). Interpreter side
-  ([src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp))
+  ([src/backends/cps_interp/cps_interp.cpp](../src/backends/cps_interp/cps_interp.cpp))
   owns a `std::vector<std::unique_ptr<Value>>` heap pool — each
   `new` pushes a default-initialised Value at a stable address and
   returns its raw pointer; `delete` looks up the pointee's dynamic
@@ -425,7 +441,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   reused the operand's type, which silently worked through variant
   payload coincidence but broke pointer inc/dec.
   Interpreter
-  ([src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp)):
+  ([src/backends/cps_interp/cps_interp.cpp](../src/backends/cps_interp/cps_interp.cpp)):
   `place_of(Subscript)` indexes the array's ValueList for array
   bases, advances `Value*` for pointer bases. `eval_bin_op`
   detects pointer payloads on either operand and dispatches to
@@ -500,7 +516,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   statuses. `IrKind::Try` wraps the body in `try`/`catch
   (PendingException&)`, on caught walks handlers and dispatches to
   the first whose declared type matches the thrown object.
-  Type-matching ([`catch_matches`](../src/backends/tree_interp/tree_interp.cpp))
+  Type-matching ([`catch_matches`](../src/backends/cps_interp/cps_interp.cpp))
   covers: wildcard (`catch(...)`); exact-type (TypeArena dedup → pointer
   equality); public-base-of for `Struct(D) → catch(Struct(B))`; and
   pointer-to-base. Handler param binding: store thrown value by-value
@@ -517,7 +533,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   exception handler` diagnostic.
   **Uncaught throw** propagates up out of `run_function` (frame
   popped via `try`/`catch (...)` guard) and reaches
-  [`TreeInterpBackend::evaluate`](../src/backends/tree_interp/tree_interp.cpp),
+  [`CpsInterpBackend::evaluate`](../src/backends/cps_interp/cps_interp.cpp),
   which wraps it in `std::runtime_error("terminate called after
   throwing an instance of '<rendered type>'")`. A small
   source-form `render_type` helper prints types as `int`, `Foo`,
@@ -622,7 +638,7 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   collects `StaticAssertDecl` at root + namespace scope, lowers
   cond + captures optional message. Runs after bodies so cond can
   call already-lowered functions.
-- [src/backends/tree_interp/tree_interp.cpp](../src/backends/tree_interp/tree_interp.cpp):
+- [src/backends/cps_interp/cps_interp.cpp](../src/backends/cps_interp/cps_interp.cpp):
   `evaluate_expr` opens an empty frame and calls `rvalue()` —
   literally reuses the same interpreter, no separate eval engine.
 - [src/ir/constexpr_eval.h](../src/ir/constexpr_eval.h),
@@ -824,7 +840,7 @@ for two cases:
    T4 will add the first.
 
 Everything else that today crosses the cpplet/std boundary as an
-intrinsic or as a hand-recognised Function name in the tree-interp
+intrinsic or as a hand-recognised Function name in the interpreter
 is a candidate for migration into pure C++ inside
 [`std/`](../std/). Below is the audit; sizing is the move
 itself, not the originating feature.
@@ -833,9 +849,9 @@ itself, not the originating feature.
 
 | | ID | Item | Size | Why move |
 |--|----|------|------|----------|
-| ❌ | A1 | **Coroutine intrinsic cluster** (`__cpplet_set_current_frame`, `__cpplet_current_frame`, `__cpplet_coro_resume`, `__cpplet_coro_done`, `__cpplet_coro_destroy`) | M | Five Function-name-recognised hooks in [`tree_interp.cpp`](../src/backends/tree_interp/tree_interp.cpp). All five are expressible in pure C++ with a single `inline thread_local void* __cpplet_current_frame;` global plus one extra field per frame — a `void (*resume_fn)(void*)` populated at frame-construction time by [`synth_coroutine_frames`](../src/semantics/lower_coroutines.cpp). `coroutine_handle::done()` reads `frame->state == -1`; `resume()` calls `frame->resume_fn(frame)`; `destroy()` sets `state = -1`. Removes the entire `__cpplet_coro_*` dispatch block from the interp + the matching stub Function* synth in lowering. Gated on cpplet supporting `inline thread_local` variables. |
+| ❌ | A1 | **Coroutine intrinsic cluster** (`__cpplet_set_current_frame`, `__cpplet_current_frame`, `__cpplet_coro_resume`, `__cpplet_coro_done`, `__cpplet_coro_destroy`) | M | Five Function-name-recognised hooks in [`cps_interp.cpp`](../src/backends/cps_interp/cps_interp.cpp). All five are expressible in pure C++ with a single `inline thread_local void* __cpplet_current_frame;` global plus one extra field per frame — a `void (*resume_fn)(void*)` populated at frame-construction time by [`synth_coroutine_frames`](../src/semantics/lower_coroutines.cpp). `coroutine_handle::done()` reads `frame->state == -1`; `resume()` calls `frame->resume_fn(frame)`; `destroy()` sets `state = -1`. Removes the entire `__cpplet_coro_*` dispatch block from the interp + the matching stub Function* synth in lowering. Gated on cpplet supporting `inline thread_local` variables. |
 | ❌ | A2 | **`__builtin_addressof`** | S | Already implemented as an AST rewrite to `&x`. Either fold it into the standard library's `std::addressof` (already present) using a `reinterpret_cast` round-trip that side-steps user `operator&`, OR keep the rewrite but stop registering the builtin Declaration — `__builtin_addressof` is a g++/clang spelling that no cpplet-target std header actually needs to invoke. |
-| ❌ | A3 | **FP specials** (`__builtin_huge_val{,f,l}`, `__builtin_inf{,f,l}`, `__builtin_nan{,f,l}`, `__builtin_nans{,f,l}`) | S | 13 intrinsic names today, all of which just materialise an FP literal. `std::numeric_limits<T>::infinity()` / `quiet_NaN()` / `signaling_NaN()` can return the value directly from a `constexpr` member without bouncing through the builtin — once cpplet's tree-interp evaluator understands a bit-cast (`__builtin_bit_cast` ✅ in C++26) or even a hard-coded `static constexpr double infinity_v = 0x1p1023 * 2.0;` style literal. Cosmetic but removes a long allow-list from intrinsics.cpp. |
+| ❌ | A3 | **FP specials** (`__builtin_huge_val{,f,l}`, `__builtin_inf{,f,l}`, `__builtin_nan{,f,l}`, `__builtin_nans{,f,l}`) | S | 13 intrinsic names today, all of which just materialise an FP literal. `std::numeric_limits<T>::infinity()` / `quiet_NaN()` / `signaling_NaN()` can return the value directly from a `constexpr` member without bouncing through the builtin — once cpplet's interpreter understands a bit-cast (`__builtin_bit_cast` ✅ in C++26) or even a hard-coded `static constexpr double infinity_v = 0x1p1023 * 2.0;` style literal. Cosmetic but removes a long allow-list from intrinsics.cpp. |
 | ❌ | A4 | **Heap (`IrKind::New` / `IrKind::Delete`)** behind `operator new` / `operator delete` overloads | L | Today the IR has first-class `New` / `Delete` opcodes that the interp implements via its `heap_` pool + element-count side table. The standard model is: the compiler synthesises a call to `::operator new(size_t)` + the ctor sequence (and dtor + `::operator delete(void*)` for delete). With **one** byte-allocation intrinsic (`__cpplet_alloc(size_t, align_t)` returning a Value* into the interp's pool), every other layer collapses into pure C++ inside [`std/new`](../std/new): `void* operator new(size_t s) { return __cpplet_alloc(s, alignof(max_align_t)); }`. cpplet's lowerer rewrites `new T(args)` into `T* p = static_cast<T*>(::operator new(sizeof(T))); new (p) T(args); return p;` and similarly for `delete`. Big refactor — defer until the small wins land. |
 | ✅ | A5 | **Hard-coded CPO allow-list in `well_formed`** ([`constraint.cpp`](../src/semantics/constraint.cpp)) | M | Removed. The CPO check now recognises customization-point objects structurally: callee's `resolved_decl` is a namespace-scope `DeclKind::Variable`. See T7 for the full layered fix (resolver + lookup inline-NS transparency + substitute Variable-pin + base-spec parser). |
 

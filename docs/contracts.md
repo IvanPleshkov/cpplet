@@ -337,12 +337,12 @@ fills it in, and calls `invoke_default_contract_violation_handler(v)`
 — which prints to stderr via the same `__cpplet_write_stderr`
 intrinsic `<iostream>` uses, then `std::abort()`s.
 
-The tree-interp's [`IrKind::ContractCheck`](../src/backends/tree_interp/tree_interp.cpp)
+The interpreter's [`IrKind::ContractCheck`](../src/backends/cps_interp/cps_interp.cpp)
 handler walks `module_->functions` once to find `__cpp_contracts_invoke`;
-on hit, materialises NUL-terminated byte buffers (pinned on `heap_`
-so the pointers survive the call) and dispatches through
-`Interpreter::call`. On miss (TU didn't include the header), the
-existing P4 `fail()` fallback fires.
+on hit, materialises NUL-terminated byte buffers (pinned on the
+Process-shared `heap` so the pointers survive the call) and dispatches
+through a nested `Machine` (`finish_contract`). On miss (TU didn't
+include the header), the existing P4 `fail()` fallback fires.
 
 **User replacement.** Defining
 `std::contracts::__cpp_contracts_invoke` in the user's TU **before**

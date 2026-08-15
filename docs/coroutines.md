@@ -1082,8 +1082,8 @@ Extended:
 - `src/ir/lower.cpp` — emit the ramp / dispatcher when
   `Declaration::is_coroutine`; rewrite `CoAwaitExpr` / `CoYieldExpr`
   / `CoReturnStmt` per Tier 1 + Tier 2.
-- `src/backends/tree_interp/tree_interp.cpp` — Frame storage on the
-  Interpreter; evaluators for the new IR kinds.
+- `src/backends/cps_interp/cps_interp.cpp` — Frame storage on the
+  interpreter; evaluators for the new IR kinds.
 - `src/parser/rule_helpers.h` — `is_expr_kind(CoAwaitExpr)` is
   already true; verify `CoYieldExpr` is too (used as expression).
 - `std/coroutine` — replace `throw 0` stubs with real bodies that
