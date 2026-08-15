@@ -1,0 +1,41 @@
+// #517 item 3 — a class-scope alias used as a TEMPLATE ARGUMENT by a
+// sibling member of the same class template (`using rev_iterator =
+// Rev<iterator>;`) survived substitution verbatim, so `Box<int>`'s
+// instance body still spelled `Rev<iterator>`. That decoy instance
+// carries the primary's dependent spelling, so `auto i = r.base()`
+// deduced nothing, `i` lowered untyped, and `*i` ran as a raw pointer
+// deref instead of `It<int>::operator*`.
+template <class T>
+struct It {
+    T* p;
+    It() : p(nullptr) {}
+    It(T* q) : p(q) {}
+    T& operator*() const { return *p; }
+};
+
+template <class I>
+struct Rev {
+    I cur;
+    Rev() : cur() {}
+    explicit Rev(I x) : cur(x) {}
+    I base() const { return cur; }
+};
+
+template <class T>
+struct Box {
+    T v;
+    using iterator = It<T>;
+    using rev_iterator = Rev<iterator>;
+    iterator begin() { return iterator(&v); }
+    rev_iterator rbegin() { return rev_iterator(begin()); }
+};
+
+int main() {
+    Box<int> b;
+    b.v = 7;
+    // Both deduced locals used to lose the instance: `r` deduced
+    // `Rev<iterator>` and `i` deduced the bare alias name `iterator`.
+    auto r = b.rbegin();
+    auto i = r.base();
+    return *i;
+}

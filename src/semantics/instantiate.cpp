@@ -524,6 +524,129 @@ void reduce_typename_member_aliases_in_template_args(Node& n,
     reduce_template_args_of(n, st);
 }
 
+// A class-scope alias used as a TEMPLATE ARGUMENT by a SIBLING member
+// of the same class template survives substitution verbatim:
+//
+//   template<class T> struct Box {
+//       using iterator     = It<T>;
+//       using rev_iterator = Rev<iterator>;   // <- `iterator` is not
+//   };                                        //    a template param
+//
+// `substitute` rewrites template PARAMETERS only, so `Box<int>`'s body
+// still spells `Rev<iterator>`. `instantiate_all` then files that as a
+// REAL registry entry — a decoy beside the genuine `Rev<It<int>>` —
+// whose members carry the primary's dependent spelling. Every consumer
+// keying a receiver by that spelling gets a HIT on the decoy (not a
+// miss, so the "retry with a fuller spelling" fallbacks never run), and
+// `auto i = r.base()` deduces nothing: the local lowers untyped and
+// traps at run time. std/list hits this through `using
+// const_reverse_iterator = std::reverse_iterator<const_iterator>;`
+// (#517 item 3).
+//
+// Splice the alias's own — already substituted — target in instead, so
+// the argument names the same type the alias does. Bounded to keep the
+// rewrite from changing any spelling the primary didn't already imply:
+// only aliases declared directly in THIS class body are collected, only
+// bare-NameRef arguments are rewritten, and only a fully concrete
+// target is spliced (a still-dependent one would bake an unbound
+// parameter into the key). Nested class bodies are skipped so a
+// redeclaration inside one keeps its own meaning.
+using ClassScopeAliasMap =
+    std::unordered_map<std::string_view, const Node*>;
+
+void collect_class_scope_alias_targets(const Node& body,
+                                       ClassScopeAliasMap& out) {
+    for (const auto& c : body.children) {
+        if (!c) continue;
+        // `static` / access wrappers keep the declaration one level
+        // down; an alias never carries one, but a DeclModifierList is
+        // cheap to look through.
+        const Node* d = c.get();
+        if (d->kind == NodeKind::DeclModifierList
+            && !d->children.empty() && d->children.back()) {
+            d = d->children.back().get();
+        }
+        if (d->kind == NodeKind::UsingAliasDecl
+            && d->children.size() >= 2
+            && d->children[0] && d->children[1]
+            && d->children[0]->kind == NodeKind::NameRef) {
+            out[d->children[0]->text] = d->children[1].get();
+        } else if (d->kind == NodeKind::TypedefDecl
+                   && d->children.size() >= 2
+                   && d->children[0] && d->children[1]
+                   && d->children[1]->kind == NodeKind::NameRef) {
+            out[d->children[1]->text] = d->children[0].get();
+        }
+    }
+}
+
+// True when a TemplateId's head resolves to an ALIAS TEMPLATE
+// (`iterator_t<V>`). Such a spelling is not self-contained — it has to
+// stay routed through `try_reduce_alias_template_id` / the spelling
+// hook, and splicing it into a sibling's argument list re-creates the
+// "alias-template-id leaks into IR without a fully-substituted
+// underlying type" shape std/ranges' `reverse_view` documents in place
+// (tests/std/ranges/reverse_view).
+bool template_id_names_alias_template(const Node& tid) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.empty()) {
+        return false;
+    }
+    const Node& head = *tid.children[0];
+    const Declaration* d = head.resolved_decl;
+    if (!d && head.kind == NodeKind::QualifiedName
+        && !head.children.empty() && head.children.back()) {
+        d = head.children.back()->resolved_decl;
+    }
+    return d && d->ast_node
+           && d->ast_node->kind == NodeKind::UsingAliasDecl
+           && d->template_decl_node;
+}
+
+void rewrite_sibling_alias_args(Node& n, const ClassScopeAliasMap& aliases,
+                                bool is_class_body) {
+    if (!is_class_body && n.kind == NodeKind::ClassBody) return;
+    if (n.kind == NodeKind::TemplateArgList) {
+        for (auto& a : n.children) {
+            if (!a || a->kind != NodeKind::NameRef) continue;
+            auto it = aliases.find(a->text);
+            if (it == aliases.end() || !it->second) continue;
+            const Node& target = *it->second;
+            // ONLY a template-id target. That is the shape this fix is
+            // about (`using iterator = It<T>;`), and it is the one
+            // whose substituted form is a self-contained spelling. A
+            // qualified target (`using value_type = typename
+            // iterator_traits<It>::value_type;`) must keep going
+            // through `try_reduce_qname_member` above — splicing it
+            // here re-enters `lower_type`'s alias chase and blows the
+            // stack (tests/unit/tree_interp/
+            // lower_type_alias_occurs_check).
+            if (target.kind != NodeKind::TemplateId) continue;
+            if (template_id_names_alias_template(target)) continue;
+            if (!args_are_concrete(target)) continue;
+            NodePtr rep = deep_copy(target);
+            rep->start_loc = a->start_loc;
+            rep->end_loc = a->end_loc;
+            a = std::move(rep);
+        }
+    }
+    for (auto& c : n.children) {
+        if (c) rewrite_sibling_alias_args(*c, aliases, false);
+    }
+}
+
+// Entry point: `tree` is a freshly substituted class-instance body
+// (a ClassDecl). No-op for every other instance kind.
+void reduce_sibling_alias_template_args(Node& tree) {
+    if (tree.kind != NodeKind::ClassDecl) return;
+    for (auto& c : tree.children) {
+        if (!c || c->kind != NodeKind::ClassBody) continue;
+        ClassScopeAliasMap aliases;
+        collect_class_scope_alias_targets(*c, aliases);
+        if (aliases.empty()) continue;
+        rewrite_sibling_alias_args(*c, aliases, /*is_class_body=*/true);
+    }
+}
+
 // The same reduction restricted to STATIC_ASSERT subtrees in
 // concrete code (template bodies skipped wholesale). Two hard-won
 // bounds (#546 regressions caught by tests/std/map/insert_returns_
@@ -3311,6 +3434,10 @@ Instance* materialize_one(const Node& template_decl,
     // the next `instantiate_all` round keys a nested instance off it.
     if (sub_result.tree) {
         reduce_typename_member_aliases_in_template_args(*sub_result.tree, st);
+        // …and the sibling-alias arguments this body still spells in
+        // the primary's own vocabulary (`Rev<iterator>`), which would
+        // otherwise be filed as a decoy instance. #517 item 3.
+        reduce_sibling_alias_template_args(*sub_result.tree);
     }
     Instance* inst = registry.add(std::move(canonical),
                                    std::move(sub_result.tree),

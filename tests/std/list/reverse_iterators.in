@@ -1,0 +1,41 @@
+// #517 item 3 — reverse iteration over a list. `list<T>` spells
+// `using reverse_iterator = std::reverse_iterator<iterator>;`, a
+// class-scope alias used as a template ARGUMENT by a sibling member
+// of the same class template. The instance body used to keep the
+// unsubstituted `reverse_iterator<iterator>` spelling, so every
+// `auto` deduced off `rbegin()` / `base()` lost the instance and the
+// use trapped at run time.
+#include <list>
+
+int main() {
+    std::list<int> l;
+    l.push_back(1);
+    l.push_back(2);
+    l.push_back(5);
+
+    // 1. rbegin/rend walk the sequence back to front.
+    int s = 0;
+    for (auto it = l.rbegin(); it != l.rend(); ++it) s = s * 10 + *it;
+    if (s != 521) return 1;
+
+    // 2. base() hands back the underlying (forward) iterator, which
+    //    is one PAST the element the reverse iterator denotes.
+    auto r = l.rbegin();
+    auto b = r.base();
+    if (b != l.end()) return 2;
+    if (*r != 5) return 3;
+
+    // 3. crbegin/crend on a const list yield const_reverse_iterator —
+    //    the shape the issue reported.
+    const std::list<int>& cl = l;
+    int cs = 0;
+    for (auto it = cl.crbegin(); it != cl.crend(); ++it) cs = cs * 10 + *it;
+    if (cs != 521) return 4;
+
+    // 4. …and rbegin/rend on a const list pick the const overloads.
+    int rs = 0;
+    for (auto it = cl.rbegin(); it != cl.rend(); ++it) rs = rs * 10 + *it;
+    if (rs != 521) return 5;
+
+    return 0;
+}
