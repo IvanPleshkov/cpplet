@@ -56,6 +56,27 @@ public:
                 && is_type_kind(peek(p, i, -1)->kind)) {
                 return {};
             }
+            // Same guard, one fold earlier: a template-id head that
+            // hasn't composed yet presents a bare `>` on the left, not
+            // a type (#699). In `void f(S<int> const s)` the run is
+            // still `S < int > const s` when this rule reaches
+            // `const`, so the east-cv test above sees a punctuator and
+            // the prefix path folds `const s` — declarator name as a
+            // type, whole declaration dropped. The `&` / `*` spellings
+            // escaped it only because their suffix punctuator isn't a
+            // type either. Defer while a closing angle sits immediately
+            // left; template-id-typed (or template-param-list, for
+            // `template <class T> const T v = ...`) absorbs it and the
+            // restart-zero composer loop re-runs us on the completed
+            // `[TemplateId, const]`, where the suffix path fires. A
+            // cv-qualifier can never legally follow a `>` in an
+            // expression, so the deferral needs no further context.
+            if (i > 0
+                && (is_punct(peek(p, i, -1), PunctuatorId::Greater)
+                    || is_punct(peek(p, i, -1),
+                                PunctuatorId::RightShift))) {
+                return {};
+            }
             // Method-trailing pseudo-keyword guard: in
             // `R name() const override { ... }` (or `final`), the
             // `const` is the method's cv-qualifier and `override` /
