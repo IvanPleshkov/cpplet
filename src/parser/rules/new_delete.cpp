@@ -23,7 +23,9 @@ public:
     std::string_view name() const override { return "new-expr"; }
     bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::TokenKw; }
     bool accepts_first_keyword_id(KeywordId kid) const override { return kid == KeywordId::New; }
-    std::size_t lookforward() const override { return 4; }
+    // 5, not 4: the widest window is placement + array + braced init
+    // (`new (p) T[N]{…}` — offsets 0..4 from the `new` pivot, #687).
+    std::size_t lookforward() const override { return 5; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* k = peek(p, i);
         if (!is_kw(k, KeywordId::New)) return {};
@@ -119,13 +121,28 @@ public:
             // SubscriptExpr-rewrite path is rare — keep it on the
             // simple `new T[N]` (no placement, no `::`) shape.
             if (base != 0 || place_node) return {};
+            // A braced initializer sits one slot further on
+            // (`new S[2]{{4},{5}}` — #687); same handling as the
+            // BracketGroup branch below.
+            const std::size_t init_off = base_offset + 1;
+            const Node* init_n = peek(p, i, init_off);
+            const bool has_init =
+                init_n && (init_n->kind == NodeKind::InitList
+                            || init_n->kind == NodeKind::Block);
             auto& sub = p.children[index_alive_offset(p, i, base_offset)];
             auto arr = fresh(NodeKind::ArrayType, *sub, *sub);
             arr->children.push_back(std::move(sub->children[0]));
             arr->children.push_back(std::move(sub->children[1]));
-            auto rep = fresh(NodeKind::NewExpr, *k, *sub);
+            auto rep = fresh(NodeKind::NewExpr, *k,
+                             has_init ? *init_n : *sub);
             rep->children.push_back(std::move(arr));
-            return {index_alive_offset(p, i, base_offset) + 1 - i,
+            if (has_init) {
+                rep->children.push_back(
+                    std::move(p.children[index_alive_offset(p, i, init_off)]));
+            }
+            return {index_alive_offset(p, i,
+                                       has_init ? init_off : base_offset)
+                        + 1 - i,
                     std::move(rep)};
         }
         // CB-68 — `new T(args)` inside a template body where `T` is
@@ -221,17 +238,36 @@ public:
         // because we consumed the leading `(place)` ParenExpr.
         const std::size_t next_off = base_offset + 1;
         const Node* third = peek(p, i, next_off);
-        // `new Type[N]` — array new.
+        // `new Type[N]` — array new, optionally followed by a braced
+        // initializer (`new int[3]{7,8,9}` — #687). The `{...}` sits
+        // in the slot right after the BracketGroup and, exactly like
+        // the non-array `new Type{init}` branch below, may still be a
+        // raw `Block` (init-list only fires once the sibling context
+        // implies an expression). Consume it as the init payload;
+        // leaving it behind stranded the whole declaration, because
+        // the var-decl rule then saw `= NewExpr` followed by a Block
+        // instead of `;`.
         if (third && third->kind == NodeKind::BracketGroup
             && third->children.size() == 1
             && is_expr_kind(third->children[0]->kind)) {
+            const std::size_t init_off = next_off + 1;
+            const Node* init_n = peek(p, i, init_off);
+            const bool has_init =
+                init_n && (init_n->kind == NodeKind::InitList
+                            || init_n->kind == NodeKind::Block);
             auto arr = fresh(NodeKind::ArrayType, *ty, *third);
             arr->children.push_back(std::move(p.children[index_alive_offset(p, i, base_offset)]));
             arr->children.push_back(std::move(p.children[index_alive_offset(p, i, next_off)]->children[0]));
-            auto rep = fresh(NodeKind::NewExpr, *k, *third);
+            auto rep = fresh(NodeKind::NewExpr, *k,
+                             has_init ? *init_n : *third);
             rep->children.push_back(std::move(arr));
+            const std::size_t last_off = has_init ? init_off : next_off;
+            if (has_init) {
+                rep->children.push_back(
+                    std::move(p.children[index_alive_offset(p, i, init_off)]));
+            }
             attach_placement(rep);
-            return {index_alive_offset(p, i, next_off) + 1 - i,
+            return {index_alive_offset(p, i, last_off) + 1 - i,
                     std::move(rep)};
         }
         // `new Type(args)` — direct-init via call form.

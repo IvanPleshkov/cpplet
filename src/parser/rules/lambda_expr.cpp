@@ -29,6 +29,16 @@ public:
         if (i > 0) {
             const Node* before = peek(p, i, -1);
             if (before && is_expr_kind(before->kind)) return {};
+            // …nor an array-new bound: `new int[n]{1,2,3}` (#687).
+            // `[n]` reads exactly like a by-value capture list and
+            // `{1,2,3}` like a body, so without this the whole
+            // new-expression became a LambdaExpr and the enclosing
+            // declaration was dropped. A lambda introducer never
+            // follows `new Type`, so the two-slot left walk is safe.
+            if (before && is_type_kind(before->kind)
+                && is_kw(peek(p, i, -2), KeywordId::New)) {
+                return {};
+            }
         }
         // C++23 P2173 attributes between the introducer and the rest
         // of the lambda apply to the synth `operator()`. Same for

@@ -1,0 +1,128 @@
+// #687 — a braced initializer on an ARRAY new-expression:
+// `new int[3]{7,8,9}` / `new S[2]{{4},{5}}`.
+//
+// Two independent breakages, both silent:
+//
+//  * The parser's array-new branches (`new int[N]` via the raw
+//    BracketGroup, `new S[N]` via the subscript-expr rewrite) folded
+//    the NewExpr and left the trailing `{...}` behind as a sibling.
+//    var-decl then saw `= NewExpr` followed by a Block instead of
+//    `;`, so the WHOLE declaration was dropped — the only symptom was
+//    "use of undeclared identifier" on every later use of the name.
+//  * With a non-literal bound, `new int[n]{1,2,3}` reads exactly like
+//    a lambda: `[n]` is a by-value capture list and `{1,2,3}` a body.
+//    lambda-expr fired and ate the new-expression whole.
+//
+// The lowering side has no interpreter mode for "allocate AND fill",
+// so array-new with an initializer now parks the block pointer in a
+// temp, stores each element through `tmp[i]`, and yields the temp.
+// Elements past the end of the list keep what the allocation gave
+// them — zero for a scalar, the default ctor for a class.
+//
+// Exit codes are the assert numbers below; g++ agrees on 0.
+
+struct Plain { int v; };
+struct Pair  { int v; int w; };
+struct Cell  {
+    int v; int w;
+    Cell() : v(9), w(9) {}
+    Cell(int a, int b) : v(a), w(b) {}
+};
+
+int scalars() {
+    int* q = new int[3]{7, 8, 9};
+    if (q[0] != 7) return 1;
+    if (q[1] != 8) return 2;
+    if (q[2] != 9) return 3;
+    delete[] q;
+
+    // Short list — the tail is value-initialised.
+    int* s = new int[4]{1, 2};
+    if (s[0] != 1) return 4;
+    if (s[1] != 2) return 5;
+    if (s[2] != 0) return 6;
+    if (s[3] != 0) return 7;
+    delete[] s;
+
+    // Empty list — every element value-initialised.
+    int* e = new int[2]{};
+    if (e[0] != 0) return 8;
+    if (e[1] != 0) return 9;
+    delete[] e;
+
+    double* d = new double[2]{1.5, 2.5};
+    if (d[0] != 1.5) return 10;
+    if (d[1] != 2.5) return 11;
+    delete[] d;
+
+    // The plain form must keep working.
+    int* p = new int[2];
+    p[0] = 4;
+    if (p[0] != 4) return 12;
+    delete[] p;
+    return 0;
+}
+
+int runtime_bound() {
+    // `[n]{...}` is the shape lambda-expr used to swallow.
+    int n = 4;
+    int* q = new int[n]{1, 2, 3};
+    if (q[0] != 1) return 20;
+    if (q[1] != 2) return 21;
+    if (q[2] != 3) return 22;
+    if (q[3] != 0) return 23;
+    delete[] q;
+    return 0;
+}
+
+int aggregates() {
+    Plain* p = new Plain[2]{{4}, {5}};
+    if (p[0].v != 4) return 30;
+    if (p[1].v != 5) return 31;
+    delete[] p;
+
+    Pair* q = new Pair[2]{{1, 2}, {3, 4}};
+    if (q[0].v != 1) return 32;
+    if (q[0].w != 2) return 33;
+    if (q[1].v != 3) return 34;
+    if (q[1].w != 4) return 35;
+    delete[] q;
+    return 0;
+}
+
+int with_ctor() {
+    // Two initialised elements; the third keeps the default ctor's
+    // values.
+    Cell* c = new Cell[3]{{1, 2}, {3, 4}};
+    if (c[0].v != 1) return 40;
+    if (c[0].w != 2) return 41;
+    if (c[1].v != 3) return 42;
+    if (c[1].w != 4) return 43;
+    if (c[2].v != 9) return 44;
+    if (c[2].w != 9) return 45;
+    delete[] c;
+    return 0;
+}
+
+int lambdas_still_parse() {
+    // The left-context guard must not disturb an ordinary lambda that
+    // happens to capture by value and take no parameter list.
+    int n = 2;
+    auto f = [n]{ return n + 1; };
+    if (f() != 3) return 50;
+    int* p = new int[2];
+    { int z = 5; p[0] = z; }   // a compound statement after `new`
+    if (p[0] != 5) return 51;
+    delete[] p;
+    return 0;
+}
+
+int main() {
+    int r;
+    r = scalars();             if (r) return r;
+    r = runtime_bound();       if (r) return r;
+    r = aggregates();          if (r) return r;
+    r = with_ctor();           if (r) return r;
+    r = lambdas_still_parse(); if (r) return r;
+    return 0;
+}

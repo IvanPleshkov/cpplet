@@ -470,8 +470,83 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             out->callee = pick_constructor(elem->class_def,
                                            std::size_t{0});
         }
+        const IrNode* count_ir = count.get();
         out->children.push_back(std::move(count));
-        return out;
+        // #687 — a braced initializer on array-new: `new int[3]{7,8,9}`
+        // / `new S[2]{{4},{5}}`. There is no interpreter mode for
+        // "allocate AND fill", so build the fill explicitly: park the
+        // block pointer in a temp, store each initializer through
+        // `tmp[i]`, and yield the temp. Elements past the end of the
+        // list keep what the allocation gave them — zero for a scalar,
+        // the default ctor above for a class — which is what
+        // value-initialising the tail amounts to here.
+        const Node* init_n = (n.children.size() >= 2 && n.children[1])
+                                 ? n.children[1].get()
+                                 : nullptr;
+        if (!init_n || (init_n->kind != NodeKind::InitList
+                         && init_n->kind != NodeKind::Block)) {
+            return out;
+        }
+        std::vector<const Node*> elems;
+        for (const auto& c : init_n->children) {
+            // The brace list may still be a raw `Block` carrying the
+            // separating commas as TokenPunct siblings.
+            if (c && c->kind != NodeKind::TokenPunct) elems.push_back(c.get());
+        }
+        // Never write past a statically-known bound (`new int[1]{1,2}`
+        // is ill-formed; we just drop the excess rather than trap).
+        if (count_ir && count_ir->kind == IrKind::IntConst
+            && count_ir->int_value >= 0
+            && elems.size() > static_cast<std::size_t>(count_ir->int_value)) {
+            elems.resize(static_cast<std::size_t>(count_ir->int_value));
+        }
+        if (elems.empty()) return out;
+        TypePtr ptr_t = out->type;
+        IrNodePtr mat = make_materialize(std::move(out), ptr_t, n);
+        Variable* tmp = (mat && mat->kind == IrKind::Materialize)
+                            ? mat->var_ref : nullptr;
+        // No enclosing function to hold the temp — leave the bare
+        // allocation rather than lowering the initializer twice.
+        if (!tmp) return mat;
+        auto tmp_ref = [&]() {
+            auto vr = make_node(IrKind::VarRef, n);
+            vr->var_ref = tmp;
+            vr->type = ptr_t;
+            return to_rvalue(std::move(vr));
+        };
+        auto eb = make_node(IrKind::ExprBlock, n);
+        eb->type = ptr_t;
+        auto mat_stmt = make_node(IrKind::ExprStmt, n);
+        mat_stmt->children.push_back(std::move(mat));
+        eb->children.push_back(std::move(mat_stmt));
+        for (std::size_t e = 0; e < elems.size(); ++e) {
+            IrNodePtr val;
+            if (elem->kind == TypeKind::Struct && elem->class_def
+                && (elems[e]->kind == NodeKind::InitList
+                     || elems[e]->kind == NodeKind::Block)) {
+                val = build_class_init_prvalue(*elems[e], *elems[e], elem);
+            } else {
+                val = lower_expr(*elems[e]);
+            }
+            val = to_rvalue(std::move(val));
+            if (!val) return placeholder(n, "array new: initializer didn't lower");
+            auto sub = make_node(IrKind::Subscript, *elems[e]);
+            sub->type = elem;
+            sub->children.push_back(tmp_ref());
+            auto idx = make_node(IrKind::IntConst, *elems[e]);
+            idx->int_value = static_cast<std::int64_t>(e);
+            idx->type = module_->types.int_t(32, true);
+            sub->children.push_back(std::move(idx));
+            auto asg = make_node(IrKind::Assign, *elems[e]);
+            asg->type = elem;
+            asg->children.push_back(std::move(sub));
+            asg->children.push_back(std::move(val));
+            auto st = make_node(IrKind::ExprStmt, *elems[e]);
+            st->children.push_back(std::move(asg));
+            eb->children.push_back(std::move(st));
+        }
+        eb->children.push_back(tmp_ref());
+        return eb;
     }
     TypePtr pointee = lower_type(type_n);
     if (!pointee) return placeholder(n, "new: type didn't lower");
