@@ -5575,6 +5575,19 @@ void resolve_udl(SymbolTable& st, Node& lit, Scope* scope) {
     // single parameter is normally the closest builtin type for the
     // literal kind (unsigned long long, long double, const char*).
     std::vector<const Node*> args = {&lit};
+    // A STRING literal's operator takes TWO parameters — the
+    // `(const charT*, size_t)` form of [lex.ext]/5 — so ranking it
+    // against the literal alone always came back arity-incompatible
+    // and the suffix was silently dropped (#678). Add a stack-local
+    // integer literal as the length argument; only its TYPE matters
+    // to the picker (same trick as the postfix `operator++` dummy),
+    // the real length is computed by the lowerer.
+    Node length_arg;
+    if (lit.kind == NodeKind::StringLit) {
+        length_arg.kind = NodeKind::IntegerLit;
+        length_arg.type_modifiers = kTypeModUnsigned | kTypeModLongLong;
+        args.push_back(&length_arg);
+    }
     PickResult pick = pick_best(functions, args, st, scope);
     if (pick.concrete) {
         lit.resolved_decl = pick.concrete;

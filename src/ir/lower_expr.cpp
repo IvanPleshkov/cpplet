@@ -64,12 +64,15 @@ static std::uint8_t const_int_bits(std::int64_t value, bool is_unsigned) {
 // `chrono::day{13} == 13d` was false while `day{13} == day{13}` was
 // true (#498).
 //
-// Only the cooked single-parameter form is expanded. The raw form
-// (`operator""_x(const char*)`) and the two-parameter string form
-// (`operator""_s(const char*, size_t)`) need the literal's spelling /
-// length, which the lowered constant no longer carries; `resolve_udl`
-// picks by arity as well, so those normally never get pinned here, and
-// bailing keeps today's raw-constant behaviour for them.
+// Two forms are expanded: the cooked single-parameter one, and the
+// two-parameter STRING form `operator""_s(const charT*, size_t)`
+// ([lex.ext]/5) — the lowered `StringConst` is already a pointer to
+// the literal's bytes, and the length comes off the AST node
+// (#678). The raw form (`operator""_x(const char*)` applied to a
+// NUMERIC literal) needs the literal's spelling, which the lowered
+// constant no longer carries; `resolve_udl` picks by arity as well,
+// so it normally never gets pinned here, and bailing keeps today's
+// raw-constant behaviour for it.
 IrNodePtr Lowerer::try_lower_udl(const Node& n) {
     if (n.ud_suffix.empty()) return nullptr;
     if (udl_expanding_ == &n) return nullptr;
@@ -77,13 +80,31 @@ IrNodePtr Lowerer::try_lower_udl(const Node& n) {
     auto it = fn_ast_to_ir_.find(NodeKey{n.resolved_decl->ast_node});
     if (it == fn_ast_to_ir_.end() || !it->second) return nullptr;
     Function* target = it->second;
-    if (target->params.size() != 1 || !target->params[0]) return nullptr;
+    const bool string_form = (n.kind == NodeKind::StringLit
+                              && target->params.size() == 2
+                              && target->params[0] && target->params[1]);
+    if (!string_form
+        && (target->params.size() != 1 || !target->params[0])) {
+        return nullptr;
+    }
 
     const Node* prev = udl_expanding_;
     udl_expanding_ = &n;
     IrNodePtr arg = lower_expr(n);
     udl_expanding_ = prev;
     if (!arg || arg->kind == IrKind::Placeholder) return nullptr;
+
+    if (string_form) {
+        auto len = make_node(IrKind::IntConst, n);
+        len->int_value = static_cast<std::int64_t>(string_lit_units(n));
+        len->type = target->params[1]->type;
+        auto call = make_node(IrKind::Call, n);
+        call->callee = target;
+        call->type = target->return_type;
+        call->children.push_back(std::move(arg));
+        call->children.push_back(std::move(len));
+        return call;
+    }
 
     // The literal operator's parameter is the widest type of its
     // category (`unsigned long long` / `long double`), while the

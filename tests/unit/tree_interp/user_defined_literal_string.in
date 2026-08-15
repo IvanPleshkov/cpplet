@@ -1,0 +1,68 @@
+// #678 — a STRING literal-operator call (`"hello"_len`) never ran.
+// `resolve_udl` ranked the literal against the operator with ONE
+// synthetic argument, so the two-parameter `(const charT*, size_t)`
+// form of [lex.ext]/5 was always arity-incompatible and the suffix
+// was silently dropped; the lowerer bailed on it too. The literal
+// then reached the interpreter as a bare `const char*` — a silent
+// wrong value locally, a crash in operand position.
+//
+// Exit codes: 0 = every assert held; N = the N-th assert failed.
+
+unsigned long operator""_len(const char* s, unsigned long n) { return n; }
+
+// The pointer parameter really points at the literal's bytes.
+char operator""_first(const char* s, unsigned long n) {
+    return n ? s[0] : '?';
+}
+
+struct Str { int size; char head; };
+
+// Class return type, and the space spelling of the operator name.
+Str operator"" _str(const char* s, unsigned long n) {
+    Str r;
+    r.size = (int)n;
+    r.head = n ? s[0] : '?';
+    return r;
+}
+
+// Wide element type — a distinct suffix per character kind.
+unsigned long operator""_wlen(const wchar_t* s, unsigned long n) { return n; }
+
+namespace units {
+unsigned long operator""_twice(const char* s, unsigned long n) { return n * 2; }
+}
+
+// A numeric literal operator coexisting with the string ones: the two
+// protocols must not be confused for one another.
+unsigned long long operator""_len(unsigned long long v) { return v + 1; }
+
+int main() {
+    if ("hello"_len != 5UL) return 1;
+    if (""_len != 0UL) return 2;
+    if ("hi"_first != 'h') return 3;
+
+    Str a = "abcd"_str;
+    if (a.size != 4) return 4;
+    if (a.head != 'a') return 5;
+
+    // Operand position — the original crash shape.
+    if ("abc"_len + 1UL != 4UL) return 6;
+    if ((int)"abcde"_len * 2 != 10) return 7;
+
+    // Adjacent literals are concatenated BEFORE the suffix applies.
+    if ("ab" "cde"_len != 5UL) return 8;
+
+    if (L"wide"_wlen != 4UL) return 9;
+
+    {
+        using namespace units;
+        if ("xyz"_twice != 6UL) return 10;
+    }
+
+    // Same suffix, numeric protocol — picks the one-parameter operator.
+    if (41_len != 42ULL) return 11;
+
+    // The operator runs at each spelling, not once.
+    if ("a"_len + "bb"_len + "ccc"_len != 6UL) return 12;
+    return 0;
+}
