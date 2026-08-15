@@ -1,0 +1,50 @@
+// #676 — a constexpr call with a NON-EMPTY argument list in NTTP
+// position. Empty-paren calls (Buf<compute()>) were already pinned by
+// nttp_function_call.in; what failed here is the argument: the
+// backend-aware NTTP fold could not lower a NameRef, so every arg that
+// mentioned a constant VARIABLE bailed and the instance key degraded to
+// `Buf<<expr>>` (Placeholder at run time).
+//
+// Exit code is an assert chain: N tells you which check failed.
+
+template <int N>
+struct Buf {
+    int get() const { return N; }
+};
+
+constexpr int twice(int n) { return n * 2; }
+constexpr int add(int a, int b) { return a + b; }
+
+constexpr int k = 21;
+const int c = 10;                  // plain `const` object, not constexpr
+struct S { static constexpr int m = 4; };
+
+int main() {
+    Buf<twice(k)> a;
+    if (a.get() != 42) return 1;
+
+    Buf<k * 2> b;                  // constant variable inside arithmetic
+    if (b.get() != 42) return 2;
+
+    Buf<twice(k + 0)> d;           // constant variable inside a call arg
+    if (d.get() != 42) return 3;
+
+    Buf<twice(twice(k))> e;        // nested calls
+    if (e.get() != 84) return 4;
+
+    Buf<add(k, c)> f;              // two args, mixed constexpr / const
+    if (f.get() != 31) return 5;
+
+    Buf<twice(S::m)> g;            // static constexpr data member
+    if (g.get() != 8) return 6;
+
+    constexpr int local = 5;
+    Buf<twice(local)> h;           // block-scope constexpr
+    if (h.get() != 10) return 7;
+
+    // NOT covered here: the same argument on a FUNCTION template
+    // (`f<twice(k)>()`), which is a separate pre-existing gap — a
+    // function template rejects ANY non-literal NTTP argument, even
+    // `f<21 * 2>()`.
+    return 0;
+}

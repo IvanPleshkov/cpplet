@@ -3,6 +3,7 @@
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
 #include "semantics/declaration.h"
+#include "semantics/value_category.h"
 
 #include <cstdint>
 #include <exception>
@@ -351,7 +352,12 @@ void evaluate_if_constexpr(Node& n) {
 
 namespace {
 
-ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m);
+// Guards the `constexpr` variable splice below against a resolution
+// cycle (`resolved_decl` pointing back into the initializer we came
+// from). Well-formed code never nests this deep.
+constexpr int kMaxFoldDepth = 32;
+
+ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth = 0);
 
 ir::Function* find_function_by_ast(ir::Module& m, const Node* fn_ast) {
     if (!fn_ast) return nullptr;
@@ -395,7 +401,31 @@ bool map_un_op(PunctuatorId p, bool postfix, ir::UnOp& out) {
     }
 }
 
-ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m) {
+// The initializer of the constant variable a name refers to, or null
+// when the name is anything else (a mutable variable, a parameter, a
+// type, an unresolved name). Qualified spellings (`S::m`) may pin the
+// declaration on the QualifiedName itself or on its trailing NameRef.
+// Accepts both `constexpr` and a plain `const` OBJECT — [expr.const]
+// makes `const int c = 10;` a usable constant expression too, and the
+// top-level-QualifiedType test keeps pointers and references out.
+const Node* constant_var_initializer(const Node& name) {
+    const Declaration* d = name.resolved_decl;
+    if (!d && !name.children.empty() && name.children.back()) {
+        d = name.children.back()->resolved_decl;
+    }
+    if (!d || d->kind != DeclKind::Variable) return nullptr;
+    const Node* var = d->ast_node;
+    if (!var || var->kind != NodeKind::VarDecl || var->children.size() < 3) {
+        return nullptr;
+    }
+    const Node* type = var->children[0].get();
+    const bool const_object = type && type->kind == NodeKind::QualifiedType
+                              && value_category::is_const_qualified_type(type);
+    if (!d->is_constexpr && !const_object) return nullptr;
+    return var->children[2].get();
+}
+
+ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m, int depth) {
     switch (expr.kind) {
         case NodeKind::IntegerLit: {
             auto n = std::make_unique<ir::IrNode>();
@@ -414,14 +444,29 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m) {
             return n;
         }
         case NodeKind::ParenExpr:
-            return expr.children.empty() ? nullptr
-                                          : lower_for_fold(*expr.children[0], m);
+            return expr.children.empty()
+                       ? nullptr
+                       : lower_for_fold(*expr.children[0], m, depth);
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName: {
+            // A `constexpr` variable named *inside* a larger NTTP
+            // expression (`Buf<twice(k)>`, `Buf<k * 2>`). The fold module
+            // is evaluated with no frame and no globals, so there is
+            // nothing to read the variable out of — splice in its
+            // initializer, recursively folded, instead. Restricted to
+            // constant objects: a mutable variable's initializer is not
+            // its value at the point of use.
+            if (depth >= kMaxFoldDepth) return nullptr;
+            const Node* init = constant_var_initializer(expr);
+            if (!init) return nullptr;
+            return lower_for_fold(*init, m, depth + 1);
+        }
         case NodeKind::BinaryOp: {
             if (expr.children.size() != 2) return nullptr;
             ir::BinOp op;
             if (!map_bin_op(expr.punct_id, op)) return nullptr;
-            auto l = lower_for_fold(*expr.children[0], m);
-            auto r = lower_for_fold(*expr.children[1], m);
+            auto l = lower_for_fold(*expr.children[0], m, depth);
+            auto r = lower_for_fold(*expr.children[1], m, depth);
             if (!l || !r) return nullptr;
             auto n = std::make_unique<ir::IrNode>();
             n->kind = ir::IrKind::BinaryOp;
@@ -448,7 +493,7 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m) {
                             expr.kind == NodeKind::PostfixUnaryOp, op)) {
                 return nullptr;
             }
-            auto operand = lower_for_fold(*expr.children[0], m);
+            auto operand = lower_for_fold(*expr.children[0], m, depth);
             if (!operand) return nullptr;
             auto n = std::make_unique<ir::IrNode>();
             n->kind = ir::IrKind::UnaryOp;
@@ -477,7 +522,7 @@ ir::IrNodePtr lower_for_fold(const Node& expr, ir::Module& m) {
             if (args.kind != NodeKind::ArgList) return nullptr;
             for (const auto& a : args.children) {
                 if (!a) continue;
-                auto arg_ir = lower_for_fold(*a, m);
+                auto arg_ir = lower_for_fold(*a, m, depth);
                 if (!arg_ir) return nullptr;
                 n->children.push_back(std::move(arg_ir));
             }
