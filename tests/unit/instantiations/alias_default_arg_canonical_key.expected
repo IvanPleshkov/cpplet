@@ -1,0 +1,92 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (UsingAliasDecl
+      (NameRef Id -> Id@7:20)
+      (NameRef T dependent)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent))
+      (TemplateTypeParam class
+        (TemplateId
+          (NameRef Id -> Id@7:20)
+          (TemplateArgList
+            (NameRef T dependent)))))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef bump)
+      (ParamList)
+      (Block
+        (DeclModifierList
+          (TokenKw static)
+          (VarDecl
+            (BuiltinType int)
+            (NameRef c)
+            (IntegerLit 0)))
+        (ExprStmt
+          (BinaryOp =
+            (NameRef c -> c@10:12)
+            (BinaryOp +
+              (NameRef c -> c@10:12)
+              (IntegerLit 1))))
+        (ReturnStmt
+          (NameRef c -> c@10:12)))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef first)
+        (CallExpr -> bump@9:35
+          (TemplateId -> bump@9:35
+            (NameRef bump -> bump@9:35)
+            (TemplateArgList
+              (BuiltinType int)
+              (TemplateId
+                (NameRef Id -> Id@7:20)
+                (TemplateArgList
+                  (BuiltinType int)))))
+          (ArgList)))
+      (VarDecl
+        (BuiltinType int)
+        (NameRef second)
+        (CallExpr -> bump@9:35
+          (TemplateId -> bump@9:35
+            (NameRef bump -> bump@9:35)
+            (TemplateArgList
+              (BuiltinType int)
+              (BuiltinType int)))
+          (ArgList)))
+      (ReturnStmt
+        (BinaryOp +
+          (BinaryOp *
+            (NameRef first -> first@16:5)
+            (IntegerLit 10))
+          (NameRef second -> second@17:5))))))
+
+== Instance: bump<int, int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef bump<int, int>)
+  (ParamList)
+  (Block
+    (DeclModifierList
+      (TokenKw static)
+      (VarDecl
+        (BuiltinType int)
+        (NameRef c)
+        (IntegerLit 0)))
+    (ExprStmt
+      (BinaryOp =
+        (NameRef c -> c@10:12)
+        (BinaryOp +
+          (NameRef c -> c@10:12)
+          (IntegerLit 1))))
+    (ReturnStmt
+      (NameRef c -> c@10:12))))
+

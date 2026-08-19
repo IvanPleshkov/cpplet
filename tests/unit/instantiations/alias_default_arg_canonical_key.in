@@ -1,0 +1,19 @@
+// #359: the slow-path canonical-key speller (materialize_one's
+// synth_template_id fallback, taken because the second param is
+// UNNAMED with a default) must spell through alias_reduce_hook like
+// the fast path. Hookless, the appended default `Id<int>` keys the
+// registry as `bump<int, Id<int>>` — an alias-bearing spelling no
+// hooked consumer ever produces. The golden pins `bump<int, int>`.
+template <class T> using Id = T;
+
+template <class T, class = Id<T>> int bump() {
+    static int c = 0;
+    c = c + 1;
+    return c;
+}
+
+int main() {
+    int first = bump<int>();
+    int second = bump<int, int>();
+    return first * 10 + second;
+}
