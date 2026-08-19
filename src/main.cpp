@@ -35,6 +35,7 @@ int run_compiler(int argc, char** argv) {
     bool dump_instance_symbols = false;
     bool dump_tree_ir = false;
     bool execute = false;
+    bool program_mode = false;
     int max_instantiation_depth = 1024;
     int max_overload_hops = 32;
     int max_resolve_rounds = 8;
@@ -82,6 +83,11 @@ int run_compiler(int argc, char** argv) {
             dump_after = std::string(arg.substr(13));
         } else if (arg == "--execute") {
             execute = true;
+        } else if (arg == "--program") {
+            // Build-system stage 1 (#711): treat the whole input list as
+            // ONE program — merged symbol space, one main, one execution —
+            // instead of N independent sequential compilations.
+            program_mode = true;
         } else if (arg.size() > 26
                     && arg.substr(0, 26) == "--max-instantiation-depth=") {
             // argv strings are null-terminated, so we can read from
@@ -157,6 +163,9 @@ int run_compiler(int argc, char** argv) {
             "  --dump-tree-ir                lowered Tree IR module\n"
             "\n"
             "options:\n"
+            "  --program                     treat all inputs as ONE program (merged symbol\n"
+            "                                space, one main, one execution) instead of N\n"
+            "                                independent sequential compilations\n"
             "  -I <dir>                      add an include search directory\n"
             "  -o <file>                     output path (inert; no codegen yet)\n"
             "  -std=c++23 | -std=c++26       select the language standard (default c++26)\n"
@@ -170,14 +179,35 @@ int run_compiler(int argc, char** argv) {
         return 2;
     }
 
+    // --program (#711) runs the canonical pipeline once over the merged
+    // program, so it only composes with the modes that go through it; the
+    // token dumps and --dump-ast are per-TU views by construction.
+    if (program_mode) {
+        const bool pipeline_mode = dump_symbols || dump_resolved_ast
+            || dump_instantiations || dump_instance_symbols || dump_tree_ir
+            || execute;
+        if (!pipeline_mode) {
+            Diagnostics::emit_tool_error(
+                std::cerr,
+                "--program requires --execute or a pipeline dump mode "
+                "(--dump-symbols and later); token/AST dumps are per-TU — "
+                "run them on each input separately");
+            return 2;
+        }
+    }
+
     // N inputs behave exactly like N sequential cpplet processes: a fresh
     // Compiler (and file system) per input, argv order, stop at the first
     // nonzero exit. An exception from any input propagates to `main`'s
     // handler below and exits 1 — same as the lone-process case, and later
-    // inputs never start.
-    for (std::string& input : inputs) {
+    // inputs never start. Under --program the loop degenerates to a single
+    // iteration: one Compiler sees the whole list and merges it.
+    for (std::size_t i = 0; i < inputs.size();) {
         DiskFileSystem file_system(include_paths);
-        Compiler compiler(std::move(input), output, file_system);
+        Compiler compiler(std::move(inputs[i++]), output, file_system);
+        if (program_mode)
+            for (; i < inputs.size(); ++i)
+                compiler.add_program_input(std::move(inputs[i]));
         compiler.set_max_instantiation_depth(max_instantiation_depth);
         compiler.set_max_overload_hops(max_overload_hops);
         compiler.set_max_resolve_rounds(max_resolve_rounds);

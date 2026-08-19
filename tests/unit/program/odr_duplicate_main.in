@@ -1,0 +1,4 @@
+// --program negative test (#711): both TUs define main. "Exactly one
+// main" falls out of the same ODR redefinition diagnostic as any other
+// duplicate strong definition — exit 1, nothing runs.
+int main() { return 8; }
