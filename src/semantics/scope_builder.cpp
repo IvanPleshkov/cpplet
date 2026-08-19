@@ -1,6 +1,7 @@
 #include "semantics/scope_builder.h"
 
 #include "parser/ast.h"
+#include "parser/rule_helpers.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
 #include "semantics/lookup.h"
@@ -2327,6 +2328,34 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 st.bind_node_scope(body, catch_scope);
                 visit_children(st, *body, catch_scope);
             }
+            return;
+        }
+        case NodeKind::IfStmt: {
+            // Per [stmt.pre]/2 a name declared in the if-statement's
+            // HEADER — the C++17 init-statement (`if (T x = e; cond)`)
+            // or the condition declaration (`if (T x = e)`) — is
+            // scoped to the if-statement, not to the enclosing block.
+            // `if_stmt.cpp` parks either form in slot 0 and shifts the
+            // later slots along (#714), so a STATEMENT there is the
+            // header declaration and an EXPRESSION there is a plain
+            // condition. Only the first shape needs a scope; opening
+            // one for every `if` in every std/ header would be pure
+            // overhead.
+            //
+            // Without this the header's VarDecl is walked straight
+            // into the enclosing block scope, so two SIBLING headers
+            // reusing one name collide and the second use resolves to
+            // the first declaration (#715) — exactly the collision the
+            // ForStmt case below exists to avoid.
+            if (!node.children.empty() && node.children[0]
+                && rules::is_stmt_kind(node.children[0]->kind)) {
+                Scope* if_scope = st.make_scope(ScopeKind::Block, current,
+                                                 &node);
+                st.bind_node_scope(&node, if_scope);
+                visit_children(st, node, if_scope);
+                return;
+            }
+            visit_children(st, node, current);
             return;
         }
         case NodeKind::ForStmt: {
