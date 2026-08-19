@@ -439,6 +439,18 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
         if (c) ++arg_count;
     }
 
+    // [over.match.list]/1: for a braced-init-list the `initializer_list`
+    // constructors are the ONLY candidates of the first phase of
+    // list-initialization; the element-wise ctors are considered only if
+    // that phase finds nothing viable. Scanning the ctor list once in
+    // declaration order would let an element-wise ctor whose arity happens
+    // to equal the brace element count win — and bind a defaulted class
+    // param from a brace element (`V v{3,1,4}` picking
+    // `V(unsigned long, const T&, const A&)` and deducing `A = int`, #710).
+    // So brace-init sweeps the ctor list twice: pass 0 accepts only the
+    // initializer-list shortcut below, pass 1 is the general match. Paren
+    // init starts at pass 1 — there is no init-list phase for it.
+    for (int pass = is_brace ? 0 : 1; pass <= 1; ++pass)
     for (const Declaration* ctor_decl : *hits) {
         if (!ctor_decl || !ctor_decl->ast_node) continue;
         const Node& ctor_ast = *ctor_decl->ast_node;
@@ -506,8 +518,9 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
         // brace-init, prefer a single-param `initializer_list<X>` ctor
         // over per-element matching. Synthesise a virtual arg of type
         // `initializer_list<infer_type(brace_args[0])>`, then deduce
-        // the ctor's `initializer_list<X>` param-type against it.
-        if (is_brace && required_param_count <= 1 && !ctor_params.empty()) {
+        // the ctor's `initializer_list<X>` param-type against it. This
+        // is the whole of pass 0 (`pass == 0` implies `is_brace`).
+        if (pass == 0 && required_param_count <= 1 && !ctor_params.empty()) {
             const Node* pd0 = ctor_params[0];
             if (pd0 && !pd0->children.empty()) {
                 const Node& pt = *pd0->children[0];
@@ -552,6 +565,11 @@ NodePtr try_implicit_ctor_guide(SymbolTable& st, const Scope* scope,
                 }
             }
         }
+
+        // Pass 0 is the initializer-list phase: a ctor that isn't an
+        // `initializer_list` one contributes nothing to it, and must NOT
+        // fall through to the element-wise match below.
+        if (!ok && pass == 0) continue;
 
         if (!ok) {
             // Determine if there's a pack ParamDecl. ParamDecl is
