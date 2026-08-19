@@ -1,0 +1,102 @@
+// #714 regression — `if` with a declaration in its header.
+//
+// `lower_if` read `children[0]` as the controlling EXPRESSION
+// unconditionally, but the `if-stmt` parser rule parks a declaration
+// there for both header forms and shifts every later slot along:
+//
+//   if (T x = e) S       -> IfStmt(VarDecl, then [, else])
+//   if (init; cond) S    -> IfStmt(init-stmt, cond, then [, else])
+//
+// So the condition-declaration form lowered the VarDecl through
+// `lower_condition` (Placeholder "unsupported expression kind"), and
+// the init-statement form lowered the real condition as the THEN
+// statement (Placeholder "unsupported statement kind") while the
+// then-block silently became the else-branch. Both traps only fired
+// under `--execute`; every dump mode exited 0.
+//
+// Fix: detect the leading statement-kinded child, lower it into a
+// wrap-Block that scopes the declaration to the if-statement (same
+// contract as `lower_for`'s for-init), and shift the condition /
+// then / else indices. For the condition-declaration form the
+// controlling value is the declared variable itself ([stmt.select]/2),
+// contextually converted to bool.
+//
+// The three sibling `if`s below deliberately use DISTINCT declaration
+// names: an if-header declaration is not given its own scope by
+// scope_builder, so reusing one name across two sibling headers still
+// collides. That is a separate semantics-phase gap, not this fix.
+
+int trace = 0;
+
+struct Guard {
+    int v;
+    Guard(int x) : v(x) { trace = trace * 10 + 1; }
+    ~Guard() { trace = trace * 10 + 2; }
+    explicit operator bool() const { return v != 0; }
+};
+
+int id(int v) { return v; }
+
+// The declaration's dtor must run when control leaves via `return`
+// from inside the then-branch, not just on normal completion.
+int leave_via_return() {
+    if (Guard g = Guard(1)) { return trace; }
+    return -1;
+}
+
+int main() {
+    // 1 — condition-declaration, condition false.
+    if (int a = id(0)) return 1;
+
+    // 2 — condition-declaration, condition true, value readable.
+    if (int b = id(7)) { if (b != 7) return 2; } else return 2;
+
+    // 3 — condition-declaration with a class type: `operator bool`
+    //     is called on the declared object itself. Exactly one ctor
+    //     and one dtor — materialising a copy to test it would run a
+    //     second dtor (trace 122 instead of 12).
+    trace = 0;
+    if (Guard g1 = Guard(5)) { } else return 3;
+    if (trace != 12) return 3;
+
+    // 4 — same, disengaged: the else-branch runs and the dtor still
+    //     fires exactly once.
+    trace = 0;
+    if (Guard g2 = Guard(0)) return 4;
+    if (trace != 12) return 4;
+
+    // 5 — the declaration is destroyed on the `return` path too.
+    trace = 0;
+    if (leave_via_return() != 1) return 5;
+    if (trace != 12) return 5;
+
+    // 6 — C++17 init-statement form, declaration + separate condition.
+    if (int c = id(4); c == 4) { if (c != 4) return 6; } else return 6;
+
+    // 7 — init-statement declaring a class local; scoped to the `if`.
+    trace = 0;
+    if (Guard g3(9); g3.v == 9) { } else return 7;
+    if (trace != 12) return 7;
+
+    // 8 — init-statement that is an expression-statement, not a decl.
+    int n = 0;
+    if (n = 3; n == 3) { } else return 8;
+    if (n != 3) return 8;
+
+    // 9 — else-if chain over condition-declarations.
+    int r = 0;
+    if (int d = 0) r = 1;
+    else if (int e = 2) r = e;
+    else r = 3;
+    if (r != 2) return 9;
+
+    // 10 — nesting: an if-with-declaration inside another one.
+    if (int f = 1; f) {
+        if (int g = f + 1; g == 2) { } else return 10;
+    } else return 10;
+
+    // 11 — a plain `if (expr)` keeps the untouched slot order.
+    if (id(1) == 1) { } else return 11;
+
+    return 0;
+}
