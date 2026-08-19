@@ -1,0 +1,145 @@
+(Scope Global
+  (Decl Type __lambda_0_0
+    (Scope Class
+      (Decl Function operator())
+      (Decl Variable vs_0)
+      (Decl Variable vs_1)
+      (Decl Variable vs_2)
+      (Scope Function
+        (Scope Block))))
+  (Decl Type __lambda_0_1
+    (Scope Class
+      (Decl Function operator())
+      (Decl Variable vs_0)
+      (Decl Variable vs_1)
+      (Scope Function
+        (Scope Block))))
+  (Decl Function sum_via_lambda template
+    (Scope TemplateParams
+      (Decl TemplateParam Ts dependent)
+      (Scope Function
+        (Decl Variable vs)
+        (Scope Block
+          (Decl Variable f)
+          (Scope Function
+            (Scope Block))))))
+  (Decl Function sum_via_lambda specialization)
+  (Decl Function sum_via_lambda specialization)
+  (Decl Function sum_via_lambda<int, int, int> specialization
+    (Scope Function
+      (Decl Variable vs_0)
+      (Decl Variable vs_1)
+      (Decl Variable vs_2)
+      (Scope Block
+        (Decl Variable f)
+        (Scope Function
+          (Decl Variable vs_0)
+          (Scope Block)))))
+  (Decl Function sum_via_lambda<int, int> specialization
+    (Scope Function
+      (Decl Variable vs_0)
+      (Decl Variable vs_1)
+      (Scope Block
+        (Decl Variable f)
+        (Scope Function
+          (Decl Variable vs_0)
+          (Scope Block)))))
+  (Decl Type __lambda_0
+    (Scope Class
+      (Decl Function operator()
+        (Scope Function
+          (Scope Block)))))
+  (Decl Function main
+    (Scope Function
+      (Scope Block))))
+(Scope Global
+  (Decl Type __lambda_0_0
+    (Scope Class
+      (Decl Function operator())
+      (Decl Variable vs_0)
+      (Decl Variable vs_1)
+      (Decl Variable vs_2)
+      (Scope Function
+        (Scope Block))))
+  (Decl Function prod_via_lambda template
+    (Scope TemplateParams
+      (Decl TemplateParam Ts dependent)
+      (Scope Function
+        (Decl Variable vs)
+        (Scope Block
+          (Decl Variable g)
+          (Scope Function
+            (Scope Block))))))
+  (Decl Function prod_via_lambda specialization)
+  (Decl Function prod_via_lambda<int, int, int> specialization
+    (Scope Function
+      (Decl Variable vs_0)
+      (Decl Variable vs_1)
+      (Decl Variable vs_2)
+      (Scope Block
+        (Decl Variable g)
+        (Scope Function
+          (Decl Variable vs_0)
+          (Scope Block)))))
+  (Decl Type __lambda_0
+    (Scope Class
+      (Decl Function operator()
+        (Scope Function
+          (Scope Block)))))
+  (Decl Function main
+    (Scope Function
+      (Scope Block))))
+(Scope Global
+  (Decl Type __lambda_0_0
+    (Scope Class
+      (Decl Function operator())
+      (Decl Variable vs_0)
+      (Decl Variable vs_1)
+      (Decl Variable vs_2)
+      (Scope Function
+        (Scope Block))))
+  (Decl Type __lambda_0_1
+    (Scope Class
+      (Decl Function operator())
+      (Decl Variable vs_0)
+      (Decl Variable vs_1)
+      (Scope Function
+        (Scope Block))))
+  (Decl Function sum_via_lambda template
+    (Scope TemplateParams
+      (Decl TemplateParam Ts dependent)
+      (Scope Function
+        (Decl Variable vs)
+        (Scope Block
+          (Decl Variable f)
+          (Scope Function
+            (Scope Block))))))
+  (Decl Function sum_via_lambda specialization)
+  (Decl Function sum_via_lambda specialization)
+  (Decl Function sum_via_lambda<int, int, int> specialization
+    (Scope Function
+      (Decl Variable vs_0)
+      (Decl Variable vs_1)
+      (Decl Variable vs_2)
+      (Scope Block
+        (Decl Variable f)
+        (Scope Function
+          (Decl Variable vs_0)
+          (Scope Block)))))
+  (Decl Function sum_via_lambda<int, int> specialization
+    (Scope Function
+      (Decl Variable vs_0)
+      (Decl Variable vs_1)
+      (Scope Block
+        (Decl Variable f)
+        (Scope Function
+          (Decl Variable vs_0)
+          (Scope Block)))))
+  (Decl Type __lambda_0
+    (Scope Class
+      (Decl Function operator()
+        (Scope Function
+          (Scope Block)))))
+  (Decl Function main
+    (Scope Function
+      (Scope Block))))

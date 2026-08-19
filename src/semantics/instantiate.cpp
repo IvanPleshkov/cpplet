@@ -2668,11 +2668,18 @@ bool synthesize_for_lambda(Node& le, SymbolTable& st, Node& root,
     return true;
 }
 
+// Counter shared across every `synthesize_pack_capture_closures` call
+// of one compilation: per-lambda fresh suffix prevents collisions when
+// the same pack lambda template is instantiated multiple times. At
+// namespace scope (not function-local static) so
+// `reset_instantiation_process_state` can zero it between the
+// sequential compilations of one multi-input process (#291) — a
+// carried-over counter renamed run 2's closures `__lambda_0_2...`
+// instead of `__lambda_0_0...`, breaking N-processes bit-identity.
+int g_pack_closure_fresh_id = 0;
+
 void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
-    // Counter shared across the whole instance: per-lambda fresh
-    // suffix prevents collisions when the same pack lambda template
-    // is instantiated multiple times.
-    static int fresh_id = 0;
+    int& fresh_id = g_pack_closure_fresh_id;
     // Walk a copy-list of pointers — `synthesize_for_lambda` adds
     // ClassDecls to `root.children`, and mutating during iteration
     // is unsafe. We scan first into `pending`, then process.
@@ -3787,6 +3794,29 @@ Instance* materialize_one(const Node& template_decl,
 }
 
 }  // namespace
+
+void reset_instantiation_process_state() {
+    // #291 — this TU's cross-pass mutable state outlives the Compiler
+    // (function-local static / namespace scope / thread_local), so a
+    // second compilation in the same process would start from the
+    // first one's leftovers. Reset everything here, once per Compiler
+    // (run_pipeline head), so N inputs behave exactly like N
+    // sequential processes.
+    //   * default_filled_tids — NodeKeys into the previous
+    //     compilation's freed AST. The serial half of NodeKey (CB-215)
+    //     already makes a stale entry unmatchable, so this is a leak
+    //     fix, not an output fix.
+    //   * g_pack_closure_fresh_id — the `__lambda_X_<seq>` suffix
+    //     counter; carrying it over renames run 2's synthesized
+    //     closures (observable in --dump-instantiations /
+    //     --dump-instance-symbols / --dump-tree-ir).
+    //   * g_member_specs — borrowed Node* into the previous root;
+    //     cleared at each `instantiate_all` head anyway, but a stale
+    //     table must not be readable even before that.
+    default_filled_tids().clear();
+    g_pack_closure_fresh_id = 0;
+    g_member_specs.clear();
+}
 
 int instantiate_all(SymbolTable& st,
                     InstanceRegistry& registry,

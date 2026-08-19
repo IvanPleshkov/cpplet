@@ -1,0 +1,42 @@
+// #291 tri-compile bit-identity harness, execute mode, std-heavy.
+// The .args make the runner invoke this ONE process as inputs
+// [A, B, A] where A = this file and B = aux_tri_std_b.cpp; the
+// golden is byte-for-byte the concatenation of the three separate
+// single-process runs — in particular the third section must equal
+// the first (run 2 of A starts from a fresh Compiler, not from run
+// 1's instantiation-module leftovers).
+//
+// A is deliberately template/instantiation-heavy through std/
+// (vector<int> growth, transform/copy_if through back_inserter,
+// sort over vector iterators) — adapted from
+// tests/std/algorithm/all_combined_workflow.in.
+
+#include <algorithm>
+#include <vector>
+#include <iterator>
+#include <iostream>
+
+struct Triple { int operator()(int x) const { return x * 3; } };
+struct IsBig { bool operator()(int x) const { return x > 10; } };
+
+int main() {
+    int src[] = {1, 5, 2, 8, 3, 7, 4, 6};
+    std::vector<int> v;
+    Triple t;
+    std::transform(src, src + 8, std::back_inserter(v), t);
+    std::vector<int> big;
+    IsBig is_big;
+    int* vd = v.data();
+    std::copy_if(vd, vd + 8, std::back_inserter(big), is_big);
+    auto b = big.begin();
+    auto e = big.end();
+    std::sort(b, e);
+    int sum = 0;
+    for (int x : big) sum = sum + x;
+    int n = big.size();
+    int lo = big[0];
+    int hi = big[4];
+    std::cout << "A: n=" << n << " sum=" << sum
+              << " lo=" << lo << " hi=" << hi << "\n";
+    return 0;
+}

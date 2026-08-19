@@ -1,0 +1,6 @@
+# Tri-compile P, Q, P in one process under --dump-instance-symbols
+# (#291). The dump flag wins over the runner-appended --execute; the
+# runner's own <name>.in lands as input 3.
+--dump-instance-symbols
+tests/unit/multi_input/tri_pack_closures.in
+tests/unit/multi_input/aux_tri_pack_q.cpp

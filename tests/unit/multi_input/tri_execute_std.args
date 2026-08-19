@@ -1,0 +1,7 @@
+# Tri-compile A, B, A in one process (#291). Runner argv order is
+# [.args entries..., --execute, <name>.in], so with these two extra
+# inputs the process sees [A, B, A] with A = this test's own .in.
+-I
+std
+tests/unit/multi_input/tri_execute_std.in
+tests/unit/multi_input/aux_tri_std_b.cpp
