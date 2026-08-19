@@ -19,131 +19,211 @@ public:
     const char* what() const noexcept override { return "bad_variant_access"; }
 };
 
-// https://en.cppreference.com/w/cpp/utility/variant
+template<class... Types> class variant;
+
+// cpplet V2 layout (issue #270): keep ALL alternatives resident in a
+// recursive head/tail chain (same scheme as std/tuple's storage), and
+// track the ACTIVE arm by the ADDRESS of its slot (`__active_`), not by
+// a stored integer. Standard wording requires discriminated-union
+// storage; observable behaviour matches for the supported subset
+// because every accessor gates through the active-slot address.
 //
-// cpplet V1 layout: keep ALL alternatives resident in their own
-// slots, with `index_` as the active-arm tag. Standard wording
-// requires a discriminated-union storage so only one alternative
-// is alive at a time; observable behaviour matches for the
-// supported subset (index / get-by-index / by-value ctor) because
-// every accessor gates through `index_`. Costs the sum of every
-// alternative's size, plus the index. Specialised for 1 and 2
-// alternatives — the variadic surface ships as `throw 0` until
-// member-pack expansion lands.
+// Why an address instead of an index: computing "index of T in
+// Types..." inside a member template of variant (the converting
+// constructor) trips a compiler bug — a recursive walker's nested call
+// `W<U, Tail...>::f(...)` re-resolves to the OUTER instance when the
+// walker is anything other than the one blessed shape (single
+// `storage&` parameter, dependent-reference return), so every
+// value-returning index walk runs off the end of the chain. The
+// blessed shape can deliver a slot REFERENCE, so the constructor
+// stores `&slot` and `index()` recovers the ordinal lazily with an
+// address-compare walk (value-returning walkers ARE reliable from
+// non-template members and free functions — std/tuple's `assign`/`eq`
+// pin that). The mis-binding is issue #716 (minimized repros there).
+//
+// Supported subset restrictions (all deliberate, all loud when hit):
+// - Alternatives must be distinct, default-constructible, copyable
+//   types; the by-value converting ctor matches an alternative's type
+//   EXACTLY (no implicit-conversion ranking across alternatives).
+// - No converting `operator=(T&&)`: a forwarding/templated assign
+//   steals `variant = variant` from the copy-assign (CB-198 picker
+//   rank bug, see a09d620) — use emplace<T>() or construct fresh.
+// - rvalue-variant `get` overloads stay stubbed: returning through a
+//   static_cast-to-reference yields zero today (#347-family).
+namespace __variant_detail {
+
+// Recursive slot storage; default member-init value-initialises every
+// slot, so a default-constructed variant holds alternative 0
+// value-initialised (matches [variant.ctor]/2 for the subset).
+template<class... Ts> struct storage;
+template<> struct storage<> {};
+template<class Head, class... Tail>
+struct storage<Head, Tail...> {
+    Head head_{};
+    storage<Tail...> tail_{};
+};
+
+// By-TYPE slot access — the one walker shape that is safe to call from
+// variant's member templates (single storage& parameter, dependent
+// reference return; mirrors std/tuple's `tget`).
+template<class U, class... Ts> struct tget;
+template<class U, class... Tail>
+struct tget<U, U, Tail...> {
+    static constexpr U& at(storage<U, Tail...>& s) { return s.head_; }
+    static constexpr const U& cat(const storage<U, Tail...>& s) { return s.head_; }
+};
+template<class U, class Head, class... Tail>
+struct tget<U, Head, Tail...> {
+    static constexpr U& at(storage<Head, Tail...>& s) { return tget<U, Tail...>::at(s.tail_); }
+    static constexpr const U& cat(const storage<Head, Tail...>& s) { return tget<U, Tail...>::cat(s.tail_); }
+};
+
+// slot address -> ordinal. Called from non-template members / free
+// functions only (value-returning walkers mis-key inside member
+// templates, see header comment). Address past the chain returns the
+// pack length, i.e. an out-of-range index — callers treat that as
+// "no active arm", which cannot happen through the public surface.
+template<class... Ts> struct afind;
+template<> struct afind<> {
+    static constexpr size_t run(const storage<>&, const void*) { return 0; }
+};
+template<class Head, class... Tail>
+struct afind<Head, Tail...> {
+    static constexpr size_t run(const storage<Head, Tail...>& s, const void* p) {
+        if ((const void*)(&s.head_) == p) return 0;
+        return afind<Tail...>::run(s.tail_, p) + 1;
+    }
+};
+
+// ordinal -> slot address (for re-pointing __active_ after a copy).
+template<class... Ts> struct aslot;
+template<> struct aslot<> {
+    static constexpr const void* run(const storage<>&, size_t) { return nullptr; }
+};
+template<class Head, class... Tail>
+struct aslot<Head, Tail...> {
+    static constexpr const void* run(const storage<Head, Tail...>& s, size_t k) {
+        if (k == 0) return &s.head_;
+        return aslot<Tail...>::run(s.tail_, k - 1);
+    }
+};
+
+// Runtime-index visitor dispatch, one variant. All visitor arms must
+// yield the same (non-reference) result type. Keyed on the PACK only —
+// the visitor type is a per-call member-template parameter — because a
+// second mixed-key walker (a type parameter in front of the pack, like
+// tget's) in the same TU makes nested walker calls re-pin to the wrong
+// instance (the constructor's tget starts self-recursing).
+// Visitor dispatch as FREE-function overload recursion (deduction
+// peels the storage type level by level). A struct walker whose key
+// mixes the visitor type with the pack — or one holding member
+// templates — makes the constructor's tget instance self-recurse
+// (nested-call mis-pinning, same family as the header-top note), so
+// no struct is involved here at all. The result travels through an
+// out-parameter; every visitor arm must yield the same
+// default-constructible result type.
+template<class V, class R>
+constexpr void vrun(V& vis, storage<>& s, size_t, R& out) {}
+template<class V, class R, class Head, class... Tail>
+constexpr void vrun(V& vis, storage<Head, Tail...>& s, size_t k, R& out) {
+    if (k == 0) { out = vis(s.head_); return; }
+    vrun(vis, s.tail_, k - 1, out);
+}
+template<class V, class R>
+constexpr void vcrun(V& vis, const storage<>& s, size_t, R& out) {}
+template<class V, class R, class Head, class... Tail>
+constexpr void vcrun(V& vis, const storage<Head, Tail...>& s, size_t k, R& out) {
+    if (k == 0) { out = vis(s.head_); return; }
+    vcrun(vis, s.tail_, k - 1, out);
+}
+
+// Active-arm equality at a runtime index.
+template<class... Ts> struct veq;
+template<> struct veq<> {
+    static constexpr bool run(const storage<>&, const storage<>&, size_t) { return false; }
+};
+template<class Head, class... Tail>
+struct veq<Head, Tail...> {
+    static constexpr bool run(const storage<Head, Tail...>& a, const storage<Head, Tail...>& b, size_t k) {
+        if (k == 0) return bool(a.head_ == b.head_);
+        return veq<Tail...>::run(a.tail_, b.tail_, k - 1);
+    }
+};
+
+}  // namespace __variant_detail
+
+// https://en.cppreference.com/w/cpp/utility/variant
 template<class... Types>
 class variant {
 public:
-    constexpr variant() noexcept { throw 0; }
-    constexpr variant(const variant&) { throw 0; }
-    constexpr variant(variant&&) noexcept { throw 0; }
-    template<class T> constexpr variant(T&&) { throw 0; }
+    // Exposed (double-underscored) for the free accessors below —
+    // cpplet's friend-template lookup gap means free `get` can't read
+    // private slots through a friend declaration today (same note as
+    // the old two-alternative specialisation carried).
+    __variant_detail::storage<Types...> __store_;
+    const void* __active_;
+
+    constexpr variant() noexcept : __active_(&__store_.head_) {}
+    constexpr variant(const variant& o) : __store_(o.__store_), __active_(nullptr) {
+        __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
+    }
+    // By-value converting ctor: T must BE one of Types (exact match) —
+    // see the subset note above. KNOWN LIMIT: in a TU that declares
+    // any operator() (a functor — even unused — or any lambda), the
+    // walker call below self-recurses (constructor templates only;
+    // the same walk inside emplace<T> stays sound, and delegating to
+    // emplace from here never resolves). In such TUs construct with
+    // the default ctor and switch arms via emplace<T>(). #716.
+    template<class T> constexpr variant(const T& v) : __active_(nullptr) {
+        T& slot = __variant_detail::tget<T, Types...>::at(__store_);
+        slot = v;
+        __active_ = &slot;
+    }
     template<class T, class... Args> constexpr explicit variant(in_place_type_t<T>, Args&&...) { throw 0; }
     template<class T, class U, class... Args> constexpr explicit variant(in_place_type_t<T>, initializer_list<U>, Args&&...) { throw 0; }
     template<size_t I, class... Args> constexpr explicit variant(in_place_index_t<I>, Args&&...) { throw 0; }
     template<size_t I, class U, class... Args> constexpr explicit variant(in_place_index_t<I>, initializer_list<U>, Args&&...) { throw 0; }
-    ~variant() { throw 0; }
+    ~variant() {}
 
     // https://en.cppreference.com/w/cpp/utility/variant/operator%3D
-    constexpr variant& operator=(const variant&) { throw 0; }
-    constexpr variant& operator=(variant&&) noexcept { throw 0; }
-    // Stubbed converting `operator=(T&&)` removed because CB-198's
-    // picker fix lets it win against the partial-spec's concrete
-    // `operator=(const variant&)` for `variant lvalue = variant
-    // lvalue` (forwarding-reference template deduces to `variant&`
-    // which beats const-binding cv-adjust rank). The primary
-    // template stays an unimplemented stub overall — when
-    // member-pack expansion lands the partial-spec will absorb the
-    // 2-alt path's concrete overloads. CB-198.
-    // template<class T> variant& operator=(T&&) { throw 0; }
+    constexpr variant& operator=(const variant& o) {
+        __store_ = o.__store_;
+        __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
+        return *this;
+    }
+    // Converting `operator=(T&&)` deliberately absent (CB-198, see the
+    // subset note above). Use emplace<T>() to switch arms in place.
 
     // https://en.cppreference.com/w/cpp/utility/variant/emplace
-    template<class T, class... Args> T& emplace(Args&&...) { throw 0; }
+    template<class T, class... Args> T& emplace(Args&&... args) {
+        T& slot = __variant_detail::tget<T, Types...>::at(__store_);
+        slot = T(static_cast<Args&&>(args)...);
+        __active_ = &slot;
+        return slot;
+    }
     template<class T, class U, class... Args> T& emplace(initializer_list<U>, Args&&...) { throw 0; }
+    // emplace<I> needs an NTTP-keyed walker instantiated from a member
+    // template — the #716 mis-keyed-instance bug again; use emplace<T>.
     template<size_t I, class... Args> auto& emplace(Args&&...) { throw 0; }
     template<size_t I, class U, class... Args> auto& emplace(initializer_list<U>, Args&&...) { throw 0; }
 
-    // https://en.cppreference.com/w/cpp/utility/variant/index
-    constexpr size_t index() const noexcept { throw 0; }
-    // https://en.cppreference.com/w/cpp/utility/variant/valueless_by_exception
-    constexpr bool valueless_by_exception() const noexcept { throw 0; }
-    // https://en.cppreference.com/w/cpp/utility/variant/swap
-    void swap(variant&) noexcept { throw 0; }
-};
-
-template<class T0, class T1>
-class variant<T0, T1> {
-    T0 v0_;
-    T1 v1_;
-    size_t index_;
-public:
-    constexpr variant() : v0_(), v1_(), index_(0) {}
-    constexpr variant(const variant& o) : v0_(o.v0_), v1_(o.v1_), index_(o.index_) {}
-    constexpr variant(variant&& o) noexcept : v0_(static_cast<T0&&>(o.v0_)), v1_(static_cast<T1&&>(o.v1_)), index_(o.index_) {}
-    constexpr variant(const T0& v) : v0_(v), v1_(), index_(0) {}
-    constexpr variant(T0&& v) : v0_(static_cast<T0&&>(v)), v1_(), index_(0) {}
-    constexpr variant(const T1& v) : v0_(), v1_(v), index_(1) {}
-    constexpr variant(T1&& v) : v0_(), v1_(static_cast<T1&&>(v)), index_(1) {}
-    ~variant() {}
-
-    constexpr variant& operator=(const variant& o) {
-        v0_ = o.v0_; v1_ = o.v1_; index_ = o.index_; return *this;
-    }
-    constexpr variant& operator=(variant&& o) noexcept {
-        v0_ = static_cast<T0&&>(o.v0_); v1_ = static_cast<T1&&>(o.v1_); index_ = o.index_; return *this;
-    }
-    constexpr variant& operator=(const T0& v) { v0_ = v; index_ = 0; return *this; }
-    constexpr variant& operator=(T0&& v) { v0_ = static_cast<T0&&>(v); index_ = 0; return *this; }
-    constexpr variant& operator=(const T1& v) { v1_ = v; index_ = 1; return *this; }
-    constexpr variant& operator=(T1&& v) { v1_ = static_cast<T1&&>(v); index_ = 1; return *this; }
-
-    // Generic `emplace<I>(args...)` per spec — switches active arm
-    // to alternative I and constructs in-place. Post-CB-138 the
-    // picker dispatches `v.emplace<0>(...)` correctly.
-    template<size_t I, class... Args> auto& emplace(Args&&... args) {
-        if constexpr (I == 0) {
-            ::new ((void*)&v0_) T0(static_cast<Args&&>(args)...);
-            index_ = 0;
-            return v0_;
-        } else {
-            ::new ((void*)&v1_) T1(static_cast<Args&&>(args)...);
-            index_ = 1;
-            return v1_;
-        }
-    }
-    // Type-tagged `emplace<T>(args...)` — T must be one of T0/T1.
-    template<class T, class... Args> T& emplace(Args&&... args) {
-        if constexpr (is_same_v<T, T0>) {
-            ::new ((void*)&v0_) T0(static_cast<Args&&>(args)...);
-            index_ = 0;
-            return v0_;
-        } else {
-            ::new ((void*)&v1_) T1(static_cast<Args&&>(args)...);
-            index_ = 1;
-            return v1_;
-        }
-    }
     // Legacy per-arm wrappers — kept for source-compat with tests
-    // written before CB-138 closed.
-    T0& emplace0() { ::new ((void*)&v0_) T0(); index_ = 0; return v0_; }
-    T0& emplace0(const T0& v) { ::new ((void*)&v0_) T0(v); index_ = 0; return v0_; }
-    T1& emplace1() { ::new ((void*)&v1_) T1(); index_ = 1; return v1_; }
-    T1& emplace1(const T1& v) { ::new ((void*)&v1_) T1(v); index_ = 1; return v1_; }
+    // written before CB-138 closed. Direct field paths, no walker.
+    template<class V> auto& emplace0(const V& v) { __store_.head_ = v; __active_ = &__store_.head_; return __store_.head_; }
+    template<class V> auto& emplace1(const V& v) { __store_.tail_.head_ = v; __active_ = &__store_.tail_.head_; return __store_.tail_.head_; }
 
-    constexpr size_t index() const noexcept { return index_; }
-    constexpr bool valueless_by_exception() const noexcept { return false; }
-    void swap(variant& o) noexcept {
-        T0 t0 = static_cast<T0&&>(v0_); v0_ = static_cast<T0&&>(o.v0_); o.v0_ = static_cast<T0&&>(t0);
-        T1 t1 = static_cast<T1&&>(v1_); v1_ = static_cast<T1&&>(o.v1_); o.v1_ = static_cast<T1&&>(t1);
-        size_t ti = index_; index_ = o.index_; o.index_ = ti;
+    // https://en.cppreference.com/w/cpp/utility/variant/index
+    constexpr size_t index() const noexcept {
+        return __variant_detail::afind<Types...>::run(__store_, __active_);
     }
-    // Exposed for the free get<I>() friends below; underscored
-    // because cpplet's friend-template lookup gap means free
-    // `get` can't directly read the private slots through a
-    // friend declaration today.
-    constexpr T0& __v0() noexcept { return v0_; }
-    constexpr const T0& __v0() const noexcept { return v0_; }
-    constexpr T1& __v1() noexcept { return v1_; }
-    constexpr const T1& __v1() const noexcept { return v1_; }
+    // https://en.cppreference.com/w/cpp/utility/variant/valueless_by_exception
+    // Always false: the resident layout never destroys an arm.
+    constexpr bool valueless_by_exception() const noexcept { return false; }
+    // https://en.cppreference.com/w/cpp/utility/variant/swap
+    // Blocked like std/tuple's member swap: the element-wise recursive
+    // swap helper works standalone but Placeholders when reached
+    // through a member of the assembled header.
+    void swap(variant&) noexcept { throw 0; }
 };
 
 // https://en.cppreference.com/w/cpp/utility/variant/variant_size
@@ -156,62 +236,99 @@ template<class T> inline constexpr size_t variant_size_v = variant_size<T>::valu
 
 // https://en.cppreference.com/w/cpp/utility/variant/variant_alternative
 template<size_t I, class T> struct variant_alternative;
-template<size_t I, class... Types> struct variant_alternative<I, variant<Types...>> { using type = void; };
+template<size_t I, class Head, class... Tail>
+struct variant_alternative<I, variant<Head, Tail...>> : variant_alternative<I - 1, variant<Tail...>> {};
+template<class Head, class... Tail>
+struct variant_alternative<0, variant<Head, Tail...>> { using type = Head; };
 template<size_t I, class T> struct variant_alternative<I, const T> { using type = const typename variant_alternative<I, T>::type; };
 template<size_t I, class T> struct variant_alternative<I, volatile T> { using type = volatile typename variant_alternative<I, T>::type; };
 template<size_t I, class T> using variant_alternative_t = typename variant_alternative<I, T>::type;
 
 // https://en.cppreference.com/w/cpp/utility/variant/holds_alternative
 template<class T, class... Types>
-constexpr bool holds_alternative(const variant<Types...>& v) noexcept { throw 0; }
+constexpr bool holds_alternative(const variant<Types...>& v) noexcept {
+    return (const void*)(&__variant_detail::tget<T, Types...>::cat(v.__store_)) == v.__active_;
+}
 
 // https://en.cppreference.com/w/cpp/utility/variant/get
-// Two-alternative specialisations on the public `__v0` / `__v1`
-// accessors (see comment in `variant<T0, T1>` for why these aren't
-// friends).
-template<size_t I, class T0, class T1>
-constexpr auto& get(variant<T0, T1>& v) {
+template<size_t I, class... Types>
+constexpr auto& get(variant<Types...>& v) {
     if (v.index() != I) throw bad_variant_access();
-    if constexpr (I == 0) return v.__v0();
-    else return v.__v1();
+    return __variant_detail::tget<variant_alternative_t<I, variant<Types...>>, Types...>::at(v.__store_);
 }
-template<size_t I, class T0, class T1>
-constexpr const auto& get(const variant<T0, T1>& v) {
+template<size_t I, class... Types>
+constexpr const auto& get(const variant<Types...>& v) {
     if (v.index() != I) throw bad_variant_access();
-    if constexpr (I == 0) return v.__v0();
-    else return v.__v1();
+    return __variant_detail::tget<variant_alternative_t<I, variant<Types...>>, Types...>::cat(v.__store_);
 }
-// Variadic surface — kept as `throw 0` until member-pack
-// expansion lands the general implementation.
+// rvalue-variant overloads — blocked on returning through a
+// static_cast-to-reference (#347-family); see subset note.
 template<size_t I, class... Types>
 constexpr variant_alternative_t<I, variant<Types...>>&& get(variant<Types...>&& v) { throw 0; }
 template<size_t I, class... Types>
 constexpr const variant_alternative_t<I, variant<Types...>>&& get(const variant<Types...>&& v) { throw 0; }
 
-template<class T, class... Types> constexpr T& get(variant<Types...>& v) { throw 0; }
-template<class T, class... Types> constexpr const T& get(const variant<Types...>& v) { throw 0; }
+template<class T, class... Types>
+constexpr T& get(variant<Types...>& v) {
+    if (!holds_alternative<T>(v)) throw bad_variant_access();
+    return __variant_detail::tget<T, Types...>::at(v.__store_);
+}
+template<class T, class... Types>
+constexpr const T& get(const variant<Types...>& v) {
+    if (!holds_alternative<T>(v)) throw bad_variant_access();
+    return __variant_detail::tget<T, Types...>::cat(v.__store_);
+}
 template<class T, class... Types> constexpr T&& get(variant<Types...>&& v) { throw 0; }
 template<class T, class... Types> constexpr const T&& get(const variant<Types...>&& v) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/utility/variant/get_if
-template<size_t I, class... Types>
-constexpr auto* get_if(variant<Types...>* pv) noexcept { throw 0; }
-template<size_t I, class... Types>
-constexpr const auto* get_if(const variant<Types...>* pv) noexcept { throw 0; }
-template<class T, class... Types>
-constexpr T* get_if(variant<Types...>* pv) noexcept { throw 0; }
-template<class T, class... Types>
-constexpr const T* get_if(const variant<Types...>* pv) noexcept { throw 0; }
+// Deduces the whole variant type as one parameter: deducing the
+// alternative PACK through a pointer parameter mis-keys every nested
+// walker instance in the body (same bug family as the constructor
+// note above), so the body re-deduces from `*pv` instead.
+template<class T, class V>
+constexpr T* get_if(V* pv) noexcept {
+    if (!pv) return nullptr;
+    if (!holds_alternative<T>(*pv)) return nullptr;
+    T& r = get<T>(*pv);
+    return &r;
+}
+template<class T, class V>
+constexpr const T* get_if(const V* pv) noexcept {
+    if (!pv) return nullptr;
+    if (!holds_alternative<T>(*pv)) return nullptr;
+    const T& r = get<T>(*pv);
+    return &r;
+}
 
 // https://en.cppreference.com/w/cpp/utility/variant/visit
-template<class Visitor, class... Variants>
-constexpr decltype(auto) visit(Visitor&& vis, Variants&&... vars) { throw 0; }
+// One-variant arity; every visitor arm must yield the same
+// non-reference, default-constructible result type (the result is
+// carried through an out-parameter — see vdisp — and returned by
+// value).
+template<class Visitor, class... Types>
+constexpr auto visit(Visitor&& vis, variant<Types...>& v) {
+    using __R = decltype(vis(v.__store_.head_));
+    __R out{};
+    __variant_detail::vrun(vis, v.__store_, v.index(), out);
+    return out;
+}
+template<class Visitor, class... Types>
+constexpr auto visit(Visitor&& vis, const variant<Types...>& v) {
+    using __R = decltype(vis(v.__store_.head_));
+    __R out{};
+    __variant_detail::vcrun(vis, v.__store_, v.index(), out);
+    return out;
+}
 template<class R, class Visitor, class... Variants>
 constexpr R visit(Visitor&& vis, Variants&&... vars) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/utility/variant/operator_cmp
 template<class... Types>
-constexpr bool operator==(const variant<Types...>&, const variant<Types...>&) { throw 0; }
+constexpr bool operator==(const variant<Types...>& a, const variant<Types...>& b) {
+    if (a.index() != b.index()) return false;
+    return __variant_detail::veq<Types...>::run(a.__store_, b.__store_, a.index());
+}
 template<class... Types>
 constexpr auto operator<=>(const variant<Types...>&, const variant<Types...>&) { throw 0; }
 
