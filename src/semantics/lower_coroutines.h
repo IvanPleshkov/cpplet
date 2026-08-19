@@ -4,90 +4,112 @@ class Diagnostics;
 struct Node;
 class SymbolTable;
 
-// B3 Tier 1 — synchronous coroutine body rewrite.
+// Coroutine body rewrite — turns every `Declaration::is_coroutine`
+// function into a heap-frame state machine spelled with ordinary AST
+// shapes (`goto` + labels), so overload resolution, IR lowering and
+// the interpreter can treat it as plain code. Runs LATE, after the
+// resolve_overloads/resolve_auto chain and after
+// `resolve_coroutine_promise_types`, and is therefore invisible to
+// `--dump-ast` / `--dump-symbols` — the rewritten bodies first appear
+// in `--dump-resolved-ast`. Subsystem map:
+// docs/maps/coroutines-lambdas.md.
 //
-// Transforms every `Declaration::is_coroutine` function's body into a
-// regular function body that uses only ordinary AST shapes. After
-// the rewrite the function is no longer marked `is_coroutine` —
-// downstream passes (overload resolution, IR lowering, interp) treat
-// it as a plain function.
+// This is the second of two passes: `synth_coroutine_frames` (below)
+// has already spliced the frame class and an empty resume function
+// into the AST before `build_scopes`. `lower_coroutines` fills them
+// in. For a coroutine `<key>` (see the key rule below) it produces:
 //
-// What the rewrite produces for a coroutine `R f(args…)` whose
-// promise type is `P`:
+//   void __<key>_resume(__CoroFrame_<key>* __frame) {
+//       if (__frame->state == 1) goto __coro_resume_1;   // dispatcher
+//       …                                                 // one per slot
+//       // the original body, flattened and rewritten:
+//       //   `co_yield E;`  → the suspend protocol over
+//       //                    `__frame->promise.yield_value(E)`
+//       //   `co_await E;`  → await_ready / await_suspend /
+//       //                    await_resume around a
+//       //                    `state = K; return;` + `__coro_resume_K:`
+//       //   `co_return E;` → `__frame->promise.return_value(E);
+//       //                     goto __coro_final;`
+//       __coro_final: ;
+//       __frame->state = -1;
+//       // final-suspend protocol
+//   }
 //
-//   R f(args…) {
-//       P __promise;                               // (Tier 1: default ctor; Tier 2 forwards args)
-//       R __ret = __promise.get_return_object();
-//
-//       __promise.initial_suspend().await_resume(); // (Tier 1: assume sync; Tier 2 handles real suspends)
-//
-//       // ── original body, rewritten ─────────────
-//       // `co_yield E;`   → `co_await __promise.yield_value(E);`
-//       // `co_await E;`   → expand `as_awaiter(E).await_resume()` (sync path)
-//       // `co_return;`    → `__promise.return_void(); goto __coro_final;`
-//       // `co_return E;`  → `__promise.return_value(E); goto __coro_final;`
-//       …
-//
-//   __coro_final: ;
-//       __promise.final_suspend().await_resume();
+//   R f(args…) {                                    // the original
+//       __CoroFrame_<key>* __frame = new __CoroFrame_<key>;
+//       __frame->state = 0;
+//       __frame->__this = this;                     // members only
+//       __frame->arg_<p> = <p>;                     // one per param
+//       __cpplet_set_current_frame(__frame);
+//       R __ret = __frame->promise.get_return_object();
+//       __cpplet_coro_resume(__frame);
 //       return __ret;
 //   }
 //
-// Side effects:
-//   * Adds two `Variable` Declarations (`__promise`, `__ret`) to the
-//     function's scope.
-//   * Synthesises a `LabelStmt(__coro_final)` (label name interned
-//     in the SymbolTable's string pool).
-//   * Clears the `is_coroutine` flag on the function's Declaration.
+// Locals that live across a suspend are spilled to `__local_<name>_<n>`
+// frame fields and body references rewritten; awaiters are spilled to
+// `__awaiter_<K>` fields so the awaited expression is evaluated ONCE.
+// Control flow containing a `co_*` (`if` / `while` / `for` / `do` /
+// `switch` / bare `Block`) is flattened into the resume function's
+// statement list first, so the dispatcher's walk-up `goto` can reach
+// every suspend label. On success the function's `is_coroutine` flag
+// is cleared — the rewrite consumed it, and every later pass sees a
+// plain function.
 //
 // Pre-conditions:
 //   * `resolve_coroutine_promise_types` has run, so each coroutine's
-//     `promise_type_node` is populated. Functions whose promise
-//     type couldn't be resolved are left alone (the rewrite would
-//     produce non-compilable code); a diagnostic is emitted instead.
+//     `promise_type_node` is populated. A function whose promise type
+//     didn't resolve is left alone and a diagnostic is emitted — its
+//     `co_*` nodes then reach IR lowering as a Placeholder.
 //
-// Tier 1 limitations (called out in `coroutines.md`):
-//   * An embedded `co_await` / `co_yield` (`int x = co_await E;`,
-//     `y = co_await E;`, `f(co_await E)`) is hoisted: the suspend
-//     protocol is spliced in front of the statement and the awaited
-//     value (`<awaiter>.await_resume()`) replaces the co_* node. Only
-//     inside a statement list, and only for VarDecl / ExprStmt /
-//     ReturnStmt / CoReturnStmt — a co_* in a loop condition still
-//     survives into IR lowering as a Placeholder.
-//   * `await_ready()` is invoked for side effects but the suspend
-//     branch is NOT emitted — assumes the awaiter always reports
-//     ready. `suspend_never` works; `suspend_always` would loop
-//     forever once Tier 2 lands.
+// Known gaps (each has an open issue; see the map's landmines):
+//   * A `co_*` outside a statement slot the rewriter recognises
+//     (a loop CONDITION, a nested non-`Block` slot) survives into IR
+//     lowering as a Placeholder, with no diagnostic.
+//   * A coroutine whose name child isn't a plain `NameRef` — a lambda
+//     `operator()` (OperatorName) or an out-of-line member definition
+//     (QualifiedName) — is skipped by BOTH passes, silently. In-class
+//     member coroutines do work.
+//   * A template return type (`generator<T>::promise_type`) fails
+//     promise-class resolution and falls back to a 3-eval suspend
+//     protocol: an effectful awaited expression runs three times
+//     (#397).
 //   * `unhandled_exception` wrapping is skipped — an uncaught
-//     exception propagates through the dispatcher (correct
-//     semantics, just no `promise.unhandled_exception()` callback).
+//     exception propagates through the dispatcher instead of
+//     reaching `promise.unhandled_exception()`.
 void lower_coroutines(SymbolTable& st, Node& root, Diagnostics& diag);
 
-// B3 Tier 2 — pre-scope frame-class synthesis.
+// Pre-scope frame-class synthesis — the FIRST of the two coroutine
+// passes. Runs BEFORE `build_scopes` so everything it splices is seen
+// by the scope builder as ordinary user code.
 //
-// Runs BEFORE `build_scopes`. For each free-function FuncDef whose
-// body contains any `co_*` construct (lambdas excluded), synthesises a
-// top-level frame class right before the function:
+// Walks Root, namespace bodies and class bodies (a `ClassDecl` under a
+// `TemplateDecl` is NOT reached), and for every `FuncDef` whose body
+// contains a `co_*` construct splices, immediately before it:
 //
-//   struct __CoroFrame_<fn> {
+//   struct __CoroFrame_<key> {
 //       int state;
 //       R::promise_type promise;
+//       <Owner>* __this;          // member coroutines only
+//       <type> arg_<name>;        // one per ramp parameter
+//       …                         // spilled locals / awaiters, added
+//                                 // later by lower_coroutines
 //   };
+//   void __<key>_resume(__CoroFrame_<key>* __frame) { }
 //
-// Where `R` is the function's declared return type (deep-copied from
-// the FuncDef). The frame is later allocated on the heap by the
-// `lower_coroutines` Tier 2 rewrite (`new __CoroFrame_<fn>`) so the
-// promise outlives the ramp call — necessary for the standard
-// `coroutine_handle::from_promise` pattern.
+// `<key>` is `<fn>` at namespace scope and `<Owner>_<fn>` for a
+// member, because the IR module stores methods under their unqualified
+// name and two classes with a same-named coroutine would otherwise
+// share one resume function. A member's frame and resume land INSIDE
+// the class body and the resume stays a non-static member. Both
+// passes derive `<key>` independently through the same helper and must
+// agree — `lower_coroutines` finds what this pass spliced purely by
+// name.
 //
-// Tier 2 scope notes (deferred to a later pass):
-//   * Member-function coroutines, lambda coroutines, template
-//     coroutines. Free functions only for now; the others need the
-//     frame class to live in a different scope (enclosing class /
-//     closure synth / per-instance).
-//   * Parameter copies + spilled locals as frame fields. The frame
-//     currently holds `state` and `promise` only.
-//   * Overload disambiguation in the frame name (two `f()` overloads
-//     would collide on `__CoroFrame_f`). One coroutine per name
-//     suffices for the Tier 2 demos.
+// The frame is heap-allocated by the ramp so the promise outlives the
+// ramp call, which is what makes `coroutine_handle::from_promise`
+// work.
+//
+// Known gap: the frame name carries no overload disambiguation, so two
+// overloads of a coroutine `f()` would collide on `__CoroFrame_f`.
 void synth_coroutine_frames(SymbolTable& st, Node& root);

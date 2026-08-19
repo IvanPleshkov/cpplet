@@ -5,21 +5,47 @@ struct Node;
 
 namespace semantics {
 
-// Class-template argument deduction for aggregate templates whose
-// public shape is `template<class T, size_t N> struct C { T elems[N]; … };`
-// (std::array is the canonical case). When a VarDecl has type =
-// `NameRef` / `QualifiedName` pointing at such a primary AND init =
-// `InitList{e0, e1, …}`, this pass deduces `T = infer_type(e0)` and
-// `N = element-count`, then rewrites the VarDecl's type slot to a
-// fully-formed `TemplateId(head, TemplateArgList(T, N))`. The normal
-// instantiation pipeline materialises the concrete class instance from
+// Class-template argument deduction ([over.match.class.deduct]).
+// Rewrites a bare class-template name that is used as a type into a
+// fully-formed `TemplateId(head, TemplateArgList(args…))`; the normal
+// instantiation pipeline materialises the concrete instance from
 // there.
 //
-// Idempotent: no-op when the type slot is already a `TemplateId`, when
-// the class doesn't match the single-array-field shape, when the init
-// isn't an InitList, or when the first element's type can't be
-// inferred. Other CTAD shapes (explicit deduction guides, non-aggregate
-// constructor-derived guides) are out of scope here.
+// Two CTAD contexts are handled, both by the same deducer:
+//   - a `VarDecl` whose type slot is a `NameRef` / `QualifiedName`
+//     naming a class-template primary — `Tmpl x{…}`, `Tmpl x(…)`;
+//   - a functional cast / explicit temporary spelled with the bare
+//     template name — `CallExpr` and `NewExpr` (`return W(7);`,
+//     `f(W{1,2})`, `new W(7)`), where the callee slot is rewritten
+//     instead of a type slot.
+// Argument holders recognised: `InitList(e0, …)` (brace form),
+// `ParenGroup(ArgList(e0, …))` and single-arg `ParenExpr(e0)`.
+//
+// Guides are tried in standard order, first match wins:
+//   0. the copy deduction candidate ([over.match.best]/2.10);
+//   1. explicit `DeductionGuide`s attached to the primary (pack-aware:
+//      a trailing `PackExpansion` absorbs the tail of the call);
+//   2. constructor-derived implicit guides ([over.match.class.deduct]
+//      /1.7), synthesised from each ctor without materialising a
+//      guide node — for a brace-init call an `initializer_list<E>`
+//      ctor is matched first, per [over.match.list]/1;
+//   3. the aggregate deduction candidate (/1.8), brace-init only,
+//      matching args against the public data members in order;
+//   4. a single-array-field fallback for
+//      `template<class T, size_t N> struct C { T elems[N]; … };`
+//      (std::array, whose explicit guide spells `1 + sizeof...(U)`,
+//      which the plain deduce-and-substitute path cannot fold).
+// A deduced head that lost its qualifier (`std::vector` → `vector`)
+// is rebuilt from the original type node before hand-off, since
+// `instantiate_all` looks the primary up through the head as written.
+//
+// Idempotent / one-sided: no-op when the slot already carries a
+// `TemplateId` with a non-empty `TemplateArgList`, when the name
+// doesn't resolve to a class-template primary, when the init has no
+// arguments to deduce from, or when no guide matches.
+//
+// Ordering note: this runs BEFORE `resolve_auto_types`, so an `auto`
+// in a deduced position is still a placeholder here (#667).
 void apply_ctad(SymbolTable& st, Node& root);
 
 }  // namespace semantics
