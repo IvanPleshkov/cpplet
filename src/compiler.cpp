@@ -14,6 +14,7 @@
 #include "semantics/fold_variable_templates.h"
 #include "semantics/instantiate.h"
 #include "semantics/intrinsics.h"
+#include "semantics/merge_program.h"
 #include "semantics/lower_lambdas.h"
 #include "semantics/overload.h"
 #include "semantics/desugar_range_for.h"
@@ -765,16 +766,19 @@ int Compiler::run_pipeline(Stage stop) {
     // ---- LINK (--program, #711): merge per-TU parse trees into one Root -----
     // "Linking" is an in-process symbol merge: the TU roots' children are
     // concatenated in argv order, so scope build and every validator see
-    // ONE program — a duplicate strong definition across TUs is diagnosed
-    // by `validate_redefinitions` exactly like one inside a single TU
-    // (ODR), and `stamp_tu_order` below gives the merged tree a single
-    // document order (= global-init order). Single-TU runs take their
-    // root as-is.
+    // ONE program, and `stamp_tu_order` below gives the merged tree a
+    // single document order (= global-init order). `ProgramMerger` dedups
+    // header-shared entities across TUs on the way in — a token-identical
+    // repeat of an already-merged definition is dropped, a differing one
+    // is a real ODR `redefinition` diagnostic (see merge_program.h for
+    // the full contract). Single-TU runs take their root as-is, merger
+    // untouched.
     root = std::move(tus.front()->root);
-    for (std::size_t i = 1; i < tus.size(); ++i) {
-        for (NodePtr& child : tus[i]->root->children)
-            root->children.push_back(std::move(child));
-        tus[i]->root->children.clear();
+    if (tus.size() > 1) {
+        semantics::ProgramMerger merger(diagnostics_);
+        merger.seed(*root);
+        for (std::size_t i = 1; i < tus.size(); ++i)
+            merger.merge_into(*root, *tus[i]->root);
     }
 
     // ---- PRE: pre-scope desugars + scope build -------------------------------

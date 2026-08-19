@@ -1,0 +1,10 @@
+// --program dedup + overload test (F1 / #711): both TUs share the
+// header's inline `twice(int)`; TU 1 additionally defines its own
+// `twice(long)` overload. The shared definition dedups, the TU-private
+// overload survives, and each call site picks its exact match —
+// exit = twice(3) + impl_val() = 6 + 20 = 26.
+#include "aux_dedup_shared.h"
+
+int impl_val();
+
+int main() { return twice(3) + impl_val(); }
