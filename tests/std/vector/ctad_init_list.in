@@ -1,0 +1,41 @@
+// CTAD on `std::vector` from a braced-init-list (#710). The
+// initializer_list ctor is the whole first phase of list-initialization
+// ([over.match.list]/1); before the fix the element-wise
+// `vector(size_type, const T&, const Allocator&)` ctor matched by arity
+// and deduced `Allocator` from a brace element (`vector<int, int>`),
+// whose body then lowered to a Placeholder.
+
+#include <vector>
+
+int main() {
+    // 1-3: three brace elements — deduced as vector<int, allocator<int>>.
+    std::vector v{3, 1, 4};
+    if (v.size() != 3) return 1;
+    if (v[0] != 3) return 2;
+    if (v[1] != 1) return 3;
+    if (v[2] != 4) return 4;
+
+    // 5-6: the deduced type matches the explicitly-spelled one.
+    std::vector<int> e{3, 1, 4};
+    if (e.size() != v.size()) return 5;
+    if (e[2] != v[2]) return 6;
+
+    // 7-8: two brace elements — the arity that also matches
+    //      `vector(size_type, const T&)`; the list ctor still wins.
+    std::vector w{7, 8};
+    if (w.size() != 2) return 7;
+    if (w[0] != 7) return 8;
+
+    // 9-10: paren-init has no initializer_list phase — this really is
+    //       the (count, value) ctor.
+    std::vector p(3, 5);
+    if (p.size() != 3) return 9;
+    if (p[2] != 5) return 10;
+
+    // 11-12: the deduced vector is a normal vector afterwards.
+    v.push_back(1);
+    if (v.size() != 4) return 11;
+    if (v[3] != 1) return 12;
+
+    return 0;
+}

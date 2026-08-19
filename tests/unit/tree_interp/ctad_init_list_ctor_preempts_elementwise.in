@@ -1,0 +1,39 @@
+// #710: for a braced-init-list the initializer_list ctors are the whole
+// first phase of list-initialization ([over.match.list]/1). Before the
+// fix apply_ctad scanned the ctors in declaration order, so the 3-param
+// element-wise ctor matched `V v{3, 1, 4}` by arity and deduced the
+// DEFAULTED class param `A` from the third brace element -> `V<int, int>`.
+#include <initializer_list>
+
+template <class T> struct alloc { int tag = 7; };
+
+template <class T, class A = alloc<T>>
+struct V {
+    int n;
+    V(unsigned long, const A& = A()) : n(100) {}
+    V(unsigned long, const T&, const A& = A()) : n(200) {}
+    V(std::initializer_list<T> il, const A& = A()) : n((int)il.size()) {}
+};
+
+int probe(const V<int, alloc<int>>& v) { return v.n; }
+
+int main() {
+    // 1: brace-init picks the initializer_list ctor, and `A` falls back
+    //    to its default template argument (`alloc<int>`), not `int`.
+    V v{3, 1, 4};
+    if (v.n != 3) return 1;
+    // 2: the deduced type really is `V<int, alloc<int>>` -- binding it to
+    //    a reference spelled with the defaulted arg must work.
+    if (probe(v) != 3) return 2;
+    // 3: a single brace element is still an initializer_list of size 1,
+    //    not the 1-required-param element-wise ctor (n == 100).
+    V w{9};
+    if (w.n != 1) return 3;
+    // 4: paren-init has no initializer_list phase -- element-wise wins.
+    V x(5ul, 7);
+    if (x.n != 200) return 4;
+    // 5: ... including the 1-arg element-wise ctor.
+    V<int> y(5ul);
+    if (y.n != 100) return 5;
+    return 0;
+}
