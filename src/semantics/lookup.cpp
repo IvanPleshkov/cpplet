@@ -46,11 +46,28 @@ bool spell_type_canonical(const Node& n, std::string& out) {
     return canonical::spell(n, out);
 }
 
+// Scratch storage for one `walk_chain` call. The union/dtor-filtered
+// candidate lists cannot be shared between nested walks: `walk_chain`
+// hands back a pointer INTO this storage and its caller iterates that
+// pointer while calling `alias_target_scope` per candidate, which
+// reenters `walk_chain` (#387). With one shared buffer the nested walk
+// clear()ed the vector the outer loop was mid-iteration over —
+// reallocating it is a use-after-free, and refilling it silently swaps
+// the remaining candidates for the nested walk's. Owning the storage in
+// the caller's frame makes nesting safe by construction; the lifetime
+// rule is then just "the buffer outlives the loop", which the type
+// enforces.
+struct WalkScratch {
+    std::vector<Declaration*> uni;      // the unioned candidate set
+    std::vector<Declaration*> nodtor;   // direct hit minus dtor entries
+};
+
 // Forward decl — `alias_target_scope` falls back to walk_chain when
 // the resolver didn't pin the alias body's class-template head.
 const std::vector<Declaration*>* walk_chain(const Scope* from,
                                              std::string_view name,
-                                             bool& ambiguous_out);
+                                             bool& ambiguous_out,
+                                             WalkScratch& scratch);
 
 // Like `spell_type_canonical` but additionally fills defaults for
 // nested TemplateId args, so the registered instance name (which
@@ -207,8 +224,9 @@ Scope* alias_target_scope(const Declaration* d) {
             if (!path.empty()) {
                 bool ambiguous_dummy = false;
                 const Scope* cur_scope = nullptr;
+                WalkScratch scratch;
                 const auto* first = walk_chain(
-                    d->owning_scope, path[0], ambiguous_dummy);
+                    d->owning_scope, path[0], ambiguous_dummy, scratch);
                 if (first) {
                     for (const Declaration* cand : *first) {
                         if (!cand) continue;
@@ -626,7 +644,10 @@ void collect_from_using_directives(const Scope* ns,
 // inherited (transitively) from public bases. Ambiguity from
 // distinct base paths surfaces as `LookupResult::is_ambiguous` via
 // the `ambiguous_out` parameter.
-thread_local std::vector<Declaration*> tls_union;
+//
+// The returned pointer is either a stable `Scope::by_name` bucket or
+// a pointer into the caller-owned `scratch` — valid exactly as long as
+// that `WalkScratch` lives, and unaffected by nested walks.
 
 // [class.dtor]/1 — a destructor has no name and is never found by
 // name lookup. cpplet registers dtors in the class scope under the
@@ -645,10 +666,10 @@ bool is_invisible_dtor_entry(const Declaration* d) {
             || d->ast_node->kind == NodeKind::DtorDecl);
 }
 
-thread_local std::vector<Declaration*> tls_direct_nodtor;
 const std::vector<Declaration*>* walk_chain(const Scope* from,
                                             std::string_view name,
-                                            bool& ambiguous_out) {
+                                            bool& ambiguous_out,
+                                            WalkScratch& scratch) {
     for (const Scope* s = from; s != nullptr; s = s->parent) {
         const auto* direct = s->find_direct(name);
         // Strip invisible dtor entries from the direct hit; a bucket
@@ -661,14 +682,14 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
                 if (is_invisible_dtor_entry(d)) { any_dtor = true; break; }
             }
             if (any_dtor) {
-                tls_direct_nodtor.clear();
+                scratch.nodtor.clear();
                 for (Declaration* d : *direct) {
                     if (!is_invisible_dtor_entry(d)) {
-                        tls_direct_nodtor.push_back(d);
+                        scratch.nodtor.push_back(d);
                     }
                 }
-                direct = tls_direct_nodtor.empty() ? nullptr
-                                                    : &tls_direct_nodtor;
+                direct = scratch.nodtor.empty() ? nullptr
+                                                : &scratch.nodtor;
             }
         }
         const bool has_using = !s->using_directives.empty();
@@ -716,17 +737,17 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         }
         // Union: collect direct + each using-directive's direct +
         // inherited names from class bases (transitively).
-        tls_union.clear();
+        scratch.uni.clear();
         if (direct) {
-            for (Declaration* d : *direct) tls_union.push_back(d);
+            for (Declaration* d : *direct) scratch.uni.push_back(d);
         }
         if (inject_candidate) {
             Declaration* cls = const_cast<Declaration*>(s->owning_decl);
             bool dup = false;
-            for (Declaration* e : tls_union) {
+            for (Declaration* e : scratch.uni) {
                 if (e == cls) { dup = true; break; }
             }
-            if (!dup) tls_union.push_back(cls);
+            if (!dup) scratch.uni.push_back(cls);
         }
         for (const Scope* ud : s->using_directives) {
             if (!ud) continue;
@@ -734,17 +755,17 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             if (!udh) continue;
             for (Declaration* d : *udh) {
                 bool dup = false;
-                for (Declaration* e : tls_union) {
+                for (Declaration* e : scratch.uni) {
                     if (e == d) { dup = true; break; }
                 }
-                if (!dup) tls_union.push_back(d);
+                if (!dup) scratch.uni.push_back(d);
             }
         }
         if (has_bases) {
-            const std::size_t before = tls_union.size();
+            const std::size_t before = scratch.uni.size();
             std::unordered_set<const Declaration*> seen;
             bool base_ambiguous = false;
-            collect_from_bases(s->owning_decl, name, tls_union,
+            collect_from_bases(s->owning_decl, name, scratch.uni,
                                 seen, base_ambiguous);
             // Ambiguity rule: the class's own direct hit always
             // wins over inherited ones (a derived member hides a
@@ -754,13 +775,13 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         }
         // Same invisibility rule for the union path — a base class's
         // dtor entry (collect_from_bases) must not surface either.
-        tls_union.erase(
-            std::remove_if(tls_union.begin(), tls_union.end(),
+        scratch.uni.erase(
+            std::remove_if(scratch.uni.begin(), scratch.uni.end(),
                            [](Declaration* d) {
                                return is_invisible_dtor_entry(d);
                            }),
-            tls_union.end());
-        if (!tls_union.empty()) return &tls_union;
+            scratch.uni.end());
+        if (!scratch.uni.empty()) return &scratch.uni;
     }
     return nullptr;
 }
@@ -835,10 +856,13 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
     LookupResult result;
     if (req.path.empty() || !req.from_scope) return result;
 
-    // First component: scope chain.
+    // First component: scope chain. `scratch` must outlive every use of
+    // `first` below — the multi-component loop iterates it while
+    // `alias_target_scope` runs a nested walk_chain (#387).
     bool first_ambiguous = false;
+    WalkScratch scratch;
     const auto* first = walk_chain(req.from_scope, req.path[0],
-                                    first_ambiguous);
+                                    first_ambiguous, scratch);
     if (!first) return result;
     if (first_ambiguous) result.is_ambiguous = true;
 

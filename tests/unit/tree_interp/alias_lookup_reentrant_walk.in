@@ -1,0 +1,26 @@
+// #387 — qualified lookup whose FIRST component is found through a
+// class-scope union (here: `A` in a derived class, unioned with the
+// inherited `A`) hands the candidate list back as a buffer that
+// `lookup()` iterates while it chases each candidate. Chasing the alias
+// `A` reenters `walk_chain` (alias_target_scope's fallback), which used
+// to write into the very same shared buffer. `A::v()` must still see the
+// alias, and the inherited `A()` must stay a plain (skipped) function
+// candidate rather than whatever the nested walk left behind.
+template <class T>
+struct Box {
+    static int v() { return 7; }
+};
+
+struct Base {
+    static int A() { return 0; }
+};
+
+struct D : Base {
+    using A = Box<int>;
+    int f() { return A::v(); }
+};
+
+int main() {
+    D d;
+    return d.f();
+}

@@ -163,8 +163,10 @@ docs/pipeline-inventory.md.
   Check the consumer before reusing a flag.
 - `substitute()` fires only on NameRefs pre-marked `is_dependent`;
   instantiation **mutates the input AST** (appends default args in place);
-  `lookup.cpp` returns a pointer into a `thread_local` vector (invalid after
-  the next lookup on the same thread).
+  `lookup.cpp`'s internal `walk_chain` hands back a pointer into a
+  caller-owned `WalkScratch` (#387 — it used to be a shared `thread_local`
+  a nested lookup clear()ed mid-iteration), so a new caller must own the
+  scratch for as long as it reads the candidates.
 - std/ house rules: when a declaration can't compile yet, keep the signature
   as a `throw 0;` stub or a prose comment — **do not delete** it.
   Correctness first, no half-measures (owner directive 2026-08-09): never
