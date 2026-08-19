@@ -137,6 +137,21 @@ public:
         if (third->kind == NodeKind::ParenExpr
             && third->children.size() == 1
             && is_expr_kind(third->children[0]->kind)) {
+            // #713 — `void f(Node& root);` / `int g(a * b);` reach us
+            // with the parameter mis-folded into `ParenExpr(BinaryOp)`,
+            // which is indistinguishable here from a direct-initialiser.
+            // At declaration scope the declaration reading wins
+            // ([dcl.ambig.res]) and `func-param-rescue` knows how to
+            // rebuild the ParamList — defer to it rather than freezing
+            // the function declaration into a variable. Block scope is
+            // left alone: the rescue does not run there, so declining
+            // would strand the shape unfolded.
+            if ((p.kind == NodeKind::Root
+                 || p.kind == NodeKind::NamespaceBody
+                 || p.kind == NodeKind::ClassBody)
+                && (n->kind == NodeKind::NameRef
+                    || n->kind == NodeKind::QualifiedName)
+                && is_vexing_param_paren_expr(third)) return {};
             const Node* s = peek(p, i, 3);
             if (!is_punct(s, PunctuatorId::Semicolon)) return {};
             auto rep = fresh(NodeKind::VarDecl, *t, *s);

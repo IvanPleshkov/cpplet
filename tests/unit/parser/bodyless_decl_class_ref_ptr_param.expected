@@ -1,0 +1,31 @@
+(Root
+  (ClassDecl struct
+    (NameRef Node)
+    (ClassBody struct))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef bump)
+    (ParamList
+      (ParamDecl
+        (ReferenceType
+          (NameRef Node))
+        (NameRef root))))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef twice)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (NameRef Node))
+        (NameRef p))))
+  (ClassDecl struct
+    (NameRef Holder)
+    (ClassBody struct
+      (FuncDecl
+        (BuiltinType int)
+        (NameRef out)
+        (ParamList
+          (ParamDecl
+            (ReferenceType
+              (NameRef Node))
+            (NameRef o)))))))

@@ -234,20 +234,17 @@ public:
                 }
             }
         }
-        if (inner.kind != NodeKind::BinaryOp) return {};
         // `&` / `*` / `&&` (rvalue / forwarding reference). The
         // `&&` case is rare in non-template params but common in
         // function templates whose param-type slot starts with a
         // dependent NameRef — `BinaryOp(&&, T, x)` is the parser's
-        // ambiguous parse of `T&& x`.
-        if (inner.punct_id != PunctuatorId::Amp
-            && inner.punct_id != PunctuatorId::Star
-            && inner.punct_id != PunctuatorId::LogicalAnd) return {};
-        if (inner.children.size() != 2) return {};
+        // ambiguous parse of `T&& x`. The shape test lives in
+        // `is_vexing_param_paren_expr` because `var-decl` outranks this
+        // rule and has to recognise exactly the same silhouette to
+        // defer (#713).
+        if (!is_vexing_param_paren_expr(pe)) return {};
         const Node& lhs = *inner.children[0];
         const Node& rhs = *inner.children[1];
-        if (!is_type_kind(lhs.kind)) return {};
-        if (rhs.kind != NodeKind::NameRef) return {};
 
         // Synthesise ReferenceType(lhs) / PointerType(lhs). The
         // `&&` form stamps the rvalue-ref marker (`punct_id =

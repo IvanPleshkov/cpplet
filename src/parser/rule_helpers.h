@@ -926,6 +926,31 @@ inline bool is_func_param_paren(const Node* pg) {
     return false;
 }
 
+// #713 — the "vexing parse" silhouette a SINGLE-parameter function
+// declarator collapses into when the parameter type is a bare name:
+// `void f(Node& root);` reaches the declaration rules as
+// `[Type, Name, ParenExpr(BinaryOp(&, NameRef Node, NameRef root))]`,
+// because `reference-type` / `pointer-type` cannot tell `Node & root`
+// from a bitwise-AND without a comma to their right. `func-param-rescue`
+// decodes the shape back into a ParamList; this predicate names it so
+// the higher-priority `var-decl` — which would otherwise claim the
+// ParenExpr as a direct-initialiser and turn the declaration into a
+// variable — can defer to the rescue. [dcl.ambig.res] agrees with the
+// deferral: what can be a declaration IS a declaration.
+inline bool is_vexing_param_paren_expr(const Node* pe) {
+    if (!pe || pe->kind != NodeKind::ParenExpr) return false;
+    if (pe->children.size() != 1 || !pe->children[0]) return false;
+    const Node& inner = *pe->children[0];
+    if (inner.kind != NodeKind::BinaryOp) return false;
+    if (inner.punct_id != PunctuatorId::Amp
+        && inner.punct_id != PunctuatorId::Star
+        && inner.punct_id != PunctuatorId::LogicalAnd) return false;
+    if (inner.children.size() != 2) return false;
+    if (!inner.children[0] || !inner.children[1]) return false;
+    if (!is_type_kind(inner.children[0]->kind)) return false;
+    return inner.children[1]->kind == NodeKind::NameRef;
+}
+
 // Build a ParamList from a ParenGroup that the call-side has confirmed
 // to be in a function-head context. Handles the three shapes accepted
 // by `is_func_param_paren`:

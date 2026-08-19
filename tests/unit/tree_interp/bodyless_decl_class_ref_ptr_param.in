@@ -1,0 +1,47 @@
+// #713 — a BODYLESS function declaration whose single parameter is a
+// class-typed reference / pointer with a NAME (`void f(Node& root);`).
+// `reference-type` / `pointer-type` cannot tell `Node & root` from a
+// bitwise-AND without a comma to their right, so the parameter reaches
+// the declaration rules as `ParenExpr(BinaryOp(&, Node, root))`.
+// `func-param-rescue` knows how to decode that shape, but `var-decl`
+// outranks it and used to freeze the whole declaration into a variable
+// initialized with `(Node & root)` — the parameter name then read as a
+// use of an undeclared identifier. Same shape for a member declaration
+// defined out-of-line, and at namespace scope.
+
+struct Node { int v; };
+
+void bump(Node& root);          // reference param, file scope
+void twice(Node* p);            // pointer param, file scope
+int  pick(const Node& a);       // const-reference param
+
+namespace ns {
+    void scale(Node& r);        // reference param, namespace scope
+    void scale(Node& r) { r.v = r.v * 3; }
+}
+
+struct Holder {
+    int out(Node& o);           // member declaration, defined below
+    int outp(Node* o);
+    int val;
+};
+
+void bump(Node& root) { root.v = root.v + 1; }
+void twice(Node* p) { p->v = p->v * 2; }
+int  pick(const Node& a) { return a.v; }
+int  Holder::out(Node& o) { return o.v + val; }
+int  Holder::outp(Node* o) { return o->v * 2; }
+
+int main() {
+    Node n;
+    n.v = 3;
+    bump(n);                 // n.v = 4
+    twice(&n);               // n.v = 8
+    ns::scale(n);            // n.v = 24
+    int a = pick(n);         // 24
+    Holder h;
+    h.val = 1;
+    int b = h.out(n);        // 25
+    int c = h.outp(&n);      // 48
+    return (a + b + c) % 100;   // 97
+}
