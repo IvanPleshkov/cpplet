@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "ir/callable_select.h"
+#include "parser/rule_helpers.h"
 #include "semantics/value_category.h"
 
 // Statement + variable-declaration lowering.
@@ -595,12 +596,93 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
         }
         return out;
     }
-    out->children.push_back(lower_condition(*n.children[0]));
-    out->children.push_back(lower_stmt(*n.children[1]));
-    if (n.children.size() >= 3 && n.children[2]) {
-        out->children.push_back(lower_stmt(*n.children[2]));
+    // C++17 init-statement `if (init; cond)` and the C++03 condition-
+    // declaration `if (T x = e)` — `if-stmt` parks the declaration in
+    // slot 0 and shifts every later slot along, so slot 0 is NOT
+    // always the controlling expression (#714). The two declaration
+    // forms differ in slot 1: an EXPRESSION there is the real
+    // condition, a STATEMENT is already the then-branch and the
+    // condition is the declared variable itself. `is_stmt_kind` and
+    // `is_expr_kind` are disjoint, so a plain `if (expr)` matches
+    // neither test and keeps the old indices.
+    const Node* init_ast = nullptr;
+    const Node* cond_ast = n.children[0].get();
+    std::size_t then_i = 1;
+    if (cond_ast && rules::is_stmt_kind(cond_ast->kind)) {
+        init_ast = cond_ast;
+        cond_ast = nullptr;
+        if (n.children.size() >= 3 && n.children[1]
+            && rules::is_expr_kind(n.children[1]->kind)) {
+            cond_ast = n.children[1].get();
+            then_i = 2;
+        }
     }
-    return out;
+    if (n.children.size() <= then_i || !n.children[then_i]) {
+        return placeholder(n, "if missing parts");
+    }
+    auto lower_branches = [&](IrNodePtr cond) {
+        out->children.push_back(std::move(cond));
+        out->children.push_back(lower_stmt(*n.children[then_i]));
+        if (n.children.size() > then_i + 1 && n.children[then_i + 1]) {
+            out->children.push_back(lower_stmt(*n.children[then_i + 1]));
+        }
+    };
+
+    if (!init_ast) {
+        if (!cond_ast) return placeholder(n, "if missing parts");
+        lower_branches(lower_condition(*cond_ast));
+        return out;
+    }
+
+    // The init-statement's declaration is scoped to the if-statement,
+    // so push a frame: its dtor belongs on the wrap-Block's cleanup,
+    // not on the enclosing block's (same contract as `lower_for`'s
+    // for-init).
+    block_locals_.emplace_back();
+    IrNodePtr init_ir = lower_stmt(*init_ast);
+    IrNodePtr cond_ir;
+    if (cond_ast) {
+        cond_ir = lower_condition(*cond_ast);
+    } else {
+        // Condition-declaration: [stmt.select]/2 makes the controlling
+        // value the declared variable, contextually converted to bool.
+        // `lower_var_decl` stamps the IR Variable with the VarDecl it
+        // came from, which is how we find it again — `block_locals_`
+        // is not the place to look, it only collects the locals that
+        // need a scope-exit dtor.
+        Variable* decl_var = nullptr;
+        if (current_fn_) {
+            for (std::size_t k = current_fn_->locals.size(); k > 0; --k) {
+                Variable* v = current_fn_->locals[k - 1].get();
+                if (v && v->ast_back == init_ast) { decl_var = v; break; }
+            }
+        }
+        if (!decl_var) {
+            block_locals_.pop_back();
+            return placeholder(n, "if condition declaration did not lower");
+        }
+        auto vr = make_node(IrKind::VarRef, *init_ast);
+        vr->var_ref = decl_var;
+        vr->type = decl_var->type;
+        // Convert on the LVALUE, before `to_rvalue` — `operator bool`
+        // needs the object's address, and materialising an
+        // `LValueToRValue` of a class value would build (and then
+        // destroy) a raw copy of the just-declared variable.
+        cond_ir = to_rvalue(contextual_to_bool(std::move(vr), *init_ast));
+    }
+    lower_branches(std::move(cond_ir));
+
+    auto wrap = make_node(IrKind::Block, n);
+    if (init_ir) wrap->children.push_back(std::move(init_ir));
+    wrap->children.push_back(std::move(out));
+    auto& init_frame = block_locals_.back();
+    for (auto it = init_frame.rbegin(); it != init_frame.rend(); ++it) {
+        if (auto dtor = emit_local_dtor_call(*it, n)) {
+            wrap->cleanup.push_back(std::move(dtor));
+        }
+    }
+    block_locals_.pop_back();
+    return wrap;
 }
 
 IrNodePtr Lowerer::lower_while(const Node& n) {
