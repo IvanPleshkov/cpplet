@@ -1,0 +1,68 @@
+// std::variant<Ts...> — variadic surface (#270): 3+ alternatives via
+// the recursive-storage primary (the old 2-alternative specialisation
+// is gone; this file pins that the general layout serves N arms).
+// Subset rules (header doc): distinct, default-constructible, copyable
+// alternatives; converting ctor matches exactly.
+#include <variant>
+
+int main() {
+    // 1-2: default construction activates alternative 0, value-init.
+    std::variant<int, double, char> d;
+    if (d.index() != 0) return 1;
+    if (std::get<0>(d) != 0) return 2;
+
+    // 3-5: converting construction picks the exact-type arm.
+    std::variant<int, double, char> v(2.5);
+    if (v.index() != 1) return 3;
+    std::variant<int, double, char> c('x');
+    if (c.index() != 2) return 4;
+    std::variant<int, double, char> i(7);
+    if (i.index() != 0) return 5;
+
+    // 6-8: holds_alternative agrees with index().
+    if (!std::holds_alternative<double>(v)) return 6;
+    if (std::holds_alternative<int>(v)) return 7;
+    if (!std::holds_alternative<char>(c)) return 8;
+
+    // 9-11: get<T> reads and writes the active arm.
+    if (std::get<double>(v) != 2.5) return 9;
+    std::get<double>(v) = 3.5;
+    if (std::get<double>(v) != 3.5) return 10;
+    if (std::get<int>(i) != 7) return 11;
+
+    // 12: get<T> on an inactive arm throws bad_variant_access.
+    bool threw = false;
+    try { std::get<int>(v); } catch (const std::bad_variant_access&) { threw = true; }
+    if (!threw) return 12;
+
+    // 13-14: get<I> agrees with get<T>, wrong index throws.
+    if (std::get<1>(v) != 3.5) return 13;
+    threw = false;
+    try { std::get<0>(v); } catch (const std::bad_variant_access&) { threw = true; }
+    if (!threw) return 14;
+
+    // 15-16: copy construction preserves arm + value.
+    std::variant<int, double, char> cp(v);
+    if (cp.index() != 1) return 15;
+    if (std::get<double>(cp) != 3.5) return 16;
+
+    // 17-18: copy assignment switches the arm.
+    d = c;
+    if (d.index() != 2) return 17;
+    if (std::get<char>(d) != 'x') return 18;
+
+    // 19: valueless_by_exception is always false (resident layout).
+    if (v.valueless_by_exception()) return 19;
+
+    // 20-21: variant_size / variant_alternative see the pack.
+    if (std::variant_size_v<std::variant<int, double, char>> != 3) return 20;
+    std::variant_alternative_t<2, std::variant<int, double, char>> ch = 'q';
+    if (ch != 'q') return 21;
+
+    // 22-23: four alternatives — the chain is not depth-2 special.
+    std::variant<int, double, char, bool> w(true);
+    if (w.index() != 3) return 22;
+    if (!std::get<bool>(w)) return 23;
+
+    return 0;
+}
