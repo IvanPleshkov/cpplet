@@ -55,6 +55,12 @@ bool is_decl_kind(NodeKind k) {
 //      AttributeList becomes a child of the DeclModifierList,
 //      decorating the inner declaration. Semantics (per-attribute
 //      effects) is intentionally not interpreted today.
+//   `[extern, StringLit, Decl]` — the unbraced linkage specification
+//      `extern "C" int f();`. The language string is absorbed as an
+//      extra child right after the keyword, the same way the
+//      conditional-explicit argument is. The braced
+//      `extern "C" { … }` form is a different shape and folds to a
+//      NamespaceDecl in the linkage-spec rule instead (#589).
 class DeclModifierRule : public Rule {
 public:
     std::string_view name() const override { return "decl-modifier"; }
@@ -86,15 +92,30 @@ public:
         // Detect `explicit ( expr )` conditional-explicit form. The
         // parenthesised expression sits immediately after the keyword
         // — either as ParenExpr (after paren-expr lifted the single
-        // Expr) or as ParenGroup (still raw).
-        bool has_explicit_arg = false;
+        // Expr) or as ParenGroup (still raw). `has_prefix_arg` covers
+        // it and the linkage-specification language string below:
+        // both sit at the same place (immediately after the keyword)
+        // and become an extra child of the resulting list.
+        bool has_prefix_arg = false;
         std::size_t cur = i + 1;
         if (m_is_kw && m->keyword_id == KeywordId::Explicit) {
             const Node* maybe_arg = peek(p, cur);
             if (maybe_arg
                 && (maybe_arg->kind == NodeKind::ParenExpr
                      || maybe_arg->kind == NodeKind::ParenGroup)) {
-                has_explicit_arg = true;
+                has_prefix_arg = true;
+                ++cur;
+            }
+        }
+        // `extern "C" <decl>` — without absorbing the string literal
+        // the declaration never folds into the list and `extern` /
+        // `"C"` are left as unreduced siblings, which reads to later
+        // passes as "this region did not parse" (#712: it disabled
+        // validate_redefinitions for the whole enclosing region).
+        if (m_is_kw && m->keyword_id == KeywordId::Extern) {
+            const Node* lang = peek(p, cur);
+            if (lang && lang->kind == NodeKind::StringLit) {
+                has_prefix_arg = true;
                 ++cur;
             }
         }
@@ -107,7 +128,7 @@ public:
         if (d->kind == NodeKind::DeclModifierList) {
             auto rep = fresh(NodeKind::DeclModifierList, *m, *d);
             rep->children.push_back(std::move(p.children[i]));
-            if (has_explicit_arg) {
+            if (has_prefix_arg) {
                 rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
             }
             for (auto& c : p.children[cur]->children) {
@@ -118,7 +139,7 @@ public:
 
         auto rep = fresh(NodeKind::DeclModifierList, *m, *d);
         rep->children.push_back(std::move(p.children[i]));
-        if (has_explicit_arg) {
+        if (has_prefix_arg) {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]));
         }
         rep->children.push_back(std::move(p.children[cur]));

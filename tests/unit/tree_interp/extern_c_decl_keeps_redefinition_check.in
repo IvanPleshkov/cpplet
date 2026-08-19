@@ -1,0 +1,18 @@
+// issue #712: the unbraced linkage specification `extern "C" decl;`
+// never folded — `extern` and the language string stayed as unreduced
+// siblings of the declaration. `validate_redefinitions` skips any
+// region holding an unreduced token (that is its "this region did not
+// parse" signal), so a single `extern "C"` line anywhere in the file
+// silently disabled the ODR check for the whole enclosing region, and
+// the program below ran and returned the FIRST `foo`.
+//
+// The declaration now folds into a DeclModifierList, so the duplicate
+// definition is diagnosed again. `tree_interp/extern_c_block_funcdef`
+// covers the other direction: the folded form must still bind, and a
+// declaration paired with its definition is NOT a redefinition.
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+
+int foo() { return 1; }
+int foo() { return 2; }
+
+int main() { return foo(); }
