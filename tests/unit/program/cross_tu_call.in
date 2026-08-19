@@ -1,0 +1,7 @@
+// --program whole-program slice (#711): this TU declares foo() and
+// calls it from main; aux_defines_foo.cpp (listed in `.args`, so it is
+// the FIRST TU in argv order) provides the definition. The merged
+// program resolves the call across the TU boundary and exits with
+// foo()'s return value.
+int foo();
+int main() { return foo(); }

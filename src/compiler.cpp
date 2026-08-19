@@ -651,27 +651,6 @@ int Compiler::run_pipeline(Stage stop) {
     // would otherwise leak the previous compilation's counters and
     // AST pointers into this one.
     reset_instantiation_process_state();
-    // Phases 1-7. These owners (source buffer + intermediate token vectors)
-    // must outlive the whole pipeline: parser AST nodes hold `string_view`s
-    // into this storage, so it stays in function scope, exactly as the six
-    // former copies each kept it in method scope.
-    auto source_file = read_input(file_system_, input_path_, diagnostics_);
-    if (!source_file) {
-        diagnostics_.emit_to(std::cerr);
-        return 1;
-    }
-    Preprocessor preprocessor(file_system_,
-                              diagnostics_,
-                              std::move(source_file->path),
-                              std::move(source_file->contents),
-                              cpp_standard_);
-    const std::vector<PreprocessedToken> preprocessed = preprocessor.run();
-    LiteralEscapeResolver resolver(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> resolved = resolver.run(preprocessed);
-    StringLiteralConcatenator concatenator(diagnostics_, input_path_);
-    const std::vector<PreprocessedToken> concatenated = concatenator.run(resolved);
-    TokenLexer token_lexer(diagnostics_, input_path_);
-    const std::vector<Token> tokens = token_lexer.run(concatenated);
 
     // Per-phase timing, opt-in via `CPPLET_PHASE_TIMING=1`. Now uniform
     // across every mode (previously only dump_tree_ir/execute); when the
@@ -701,7 +680,6 @@ int Compiler::run_pipeline(Stage stop) {
     NodePtr root;
     SymbolTable st;
     InstanceRegistry registry;
-    StepTraceFile step_trace(input_path_);
 
     auto finish_ast_dump = [&]() {
         print_ast(*root, std::cout);
@@ -717,14 +695,89 @@ int Compiler::run_pipeline(Stage stop) {
             if (want_stop((NAME))) return finish_ast_dump(); \
         } while (0)
 
-    // ---- PRE: parse + pre-scope desugars + scope build ----------------------
-    STEP("parse_tokens_spike", root = parse_tokens_spike(tokens, parser_options(step_trace.get(), diagnostics_, input_path_, max_parse_passes_)));
-    // Over-nested input (#298). Every pass below this line recurses on
-    // the native stack, so the only safe move is to stop here.
-    if (diagnostics_.has_fatal()) {
-        diagnostics_.emit_to(std::cerr);
-        return 1;
+    // ---- FRONT END: phases 1-7 + parse, once per TU --------------------------
+    // These owners (source buffer inside the Preprocessor + the intermediate
+    // token vectors) must outlive the whole pipeline: parser AST nodes hold
+    // `string_view`s into this storage, so it stays in function scope,
+    // exactly as the six former pipeline copies each kept it in method
+    // scope. `--program` (#711) additionally keeps EVERY TU's owners alive
+    // together — the program-arena rule from docs/build-system.md. Each TU
+    // gets a fresh Preprocessor, so macros do not leak between TUs.
+    struct TuFrontEnd {
+        std::unique_ptr<Preprocessor> preprocessor;
+        std::vector<PreprocessedToken> preprocessed;
+        std::unique_ptr<LiteralEscapeResolver> resolver;
+        std::vector<PreprocessedToken> resolved;
+        std::unique_ptr<StringLiteralConcatenator> concatenator;
+        std::vector<PreprocessedToken> concatenated;
+        std::unique_ptr<TokenLexer> token_lexer;
+        std::vector<Token> tokens;
+        NodePtr root;
+    };
+    std::vector<std::string> tu_paths;
+    tu_paths.reserve(1 + program_inputs_.size());
+    tu_paths.push_back(input_path_);
+    tu_paths.insert(tu_paths.end(), program_inputs_.begin(),
+                    program_inputs_.end());
+    std::vector<std::unique_ptr<TuFrontEnd>> tus;
+    for (const std::string& path : tu_paths) {
+        auto source_file = read_input(file_system_, path, diagnostics_);
+        if (!source_file) {
+            diagnostics_.emit_to(std::cerr);
+            return 1;
+        }
+        auto tu = std::make_unique<TuFrontEnd>();
+        tu->preprocessor = std::make_unique<Preprocessor>(
+            file_system_, diagnostics_, std::move(source_file->path),
+            std::move(source_file->contents), cpp_standard_);
+        tu->preprocessed = tu->preprocessor->run();
+        tu->resolver =
+            std::make_unique<LiteralEscapeResolver>(diagnostics_, path);
+        tu->resolved = tu->resolver->run(tu->preprocessed);
+        tu->concatenator =
+            std::make_unique<StringLiteralConcatenator>(diagnostics_, path);
+        tu->concatenated = tu->concatenator->run(tu->resolved);
+        tu->token_lexer = std::make_unique<TokenLexer>(diagnostics_, path);
+        tu->tokens = tu->token_lexer->run(tu->concatenated);
+        StepTraceFile step_trace(path);
+        // Hand-rolled STEP: the macro's `--dump-after` path prints the
+        // merged `root`, which doesn't exist yet — dump this TU's tree
+        // instead (in program mode that means the first TU, then stop).
+        timed("parse_tokens_spike", [&] {
+            tu->root = parse_tokens_spike(
+                tu->tokens, parser_options(step_trace.get(), diagnostics_,
+                                           path, max_parse_passes_));
+        });
+        if (want_stop("parse_tokens_spike")) {
+            print_ast(*tu->root, std::cout);
+            diagnostics_.emit_to(std::cerr);
+            return diagnostics_.has_errors() ? 1 : 0;
+        }
+        // Over-nested input (#298). Every pass below this line recurses on
+        // the native stack, so the only safe move is to stop here.
+        if (diagnostics_.has_fatal()) {
+            diagnostics_.emit_to(std::cerr);
+            return 1;
+        }
+        tus.push_back(std::move(tu));
     }
+
+    // ---- LINK (--program, #711): merge per-TU parse trees into one Root -----
+    // "Linking" is an in-process symbol merge: the TU roots' children are
+    // concatenated in argv order, so scope build and every validator see
+    // ONE program — a duplicate strong definition across TUs is diagnosed
+    // by `validate_redefinitions` exactly like one inside a single TU
+    // (ODR), and `stamp_tu_order` below gives the merged tree a single
+    // document order (= global-init order). Single-TU runs take their
+    // root as-is.
+    root = std::move(tus.front()->root);
+    for (std::size_t i = 1; i < tus.size(); ++i) {
+        for (NodePtr& child : tus[i]->root->children)
+            root->children.push_back(std::move(child));
+        tus[i]->root->children.clear();
+    }
+
+    // ---- PRE: pre-scope desugars + scope build -------------------------------
     // #682: freeze the TU's document order while the tree still IS the
     // parse tree. Two-phase lookup needs "declared before this point"
     // and `SourceLocation` can't answer that across `#include`s.

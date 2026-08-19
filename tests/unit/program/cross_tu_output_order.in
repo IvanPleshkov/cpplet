@@ -1,0 +1,11 @@
+// --program whole-program slice (#711): ONE merged execution, not two
+// sequential ones — main (here, TU 2) calls a function defined in TU 1
+// and then prints its own line, so the combined output interleaves the
+// TUs in CALL order, which no per-TU sequential run could produce.
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+void greet();
+int main() {
+    greet();
+    __cpplet_write_stdout("main in TU2\n", 12);
+    return 0;
+}

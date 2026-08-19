@@ -4,6 +4,7 @@
 #include "diagnostics/diagnostics.h"
 
 #include <string>
+#include <vector>
 
 class VirtualFileSystem;
 
@@ -105,6 +106,17 @@ public:
     void set_contracts_semantic(ContractsSemantic s) { contracts_semantic_ = s; }
     ContractsSemantic contracts_semantic() const { return contracts_semantic_; }
 
+    // --program (build-system stage 1, #711): an additional translation
+    // unit merged into this compilation. Each TU runs the lexer+parser
+    // front end on its own (fresh Preprocessor — macros do not leak),
+    // then the parse trees are merged into one Root in argv order before
+    // scope build, so the whole pipeline sees ONE program: merged symbol
+    // space, ODR redefinition diagnostics across TUs, exactly one main,
+    // one execution. Empty (default) = ordinary single-TU run.
+    void add_program_input(std::string path) {
+        program_inputs_.push_back(std::move(path));
+    }
+
     // Debug aid, backs the CLI `--dump-after=<pass>` flag. When set to a
     // pass name that `run_pipeline` runs, the pipeline prints the AST
     // (via `print_ast`) immediately after that pass and stops — regardless
@@ -134,6 +146,7 @@ private:
     int run_pipeline(Stage stop);
 
     std::string input_path_;
+    std::vector<std::string> program_inputs_;
     std::string output_path_;
     VirtualFileSystem& file_system_;
     // Accumulates diagnostics from every phase that runs during one of the

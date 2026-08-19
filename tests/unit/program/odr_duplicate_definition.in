@@ -1,0 +1,13 @@
+// --program negative test (#711): the same strong function is defined
+// in both TUs. The merged program must diagnose the redefinition (ODR)
+// and exit 1 WITHOUT running — main's marker line must never appear in
+// the output. The write intrinsic is deliberately declared WITHOUT
+// extern "C": an extern "C" declaration in the TU defeats
+// validate_redefinitions even in a single file (pre-existing validator
+// gap, unrelated to --program).
+void __cpplet_write_stdout(const char* bytes, long count);
+int foo() { return 2; }
+int main() {
+    __cpplet_write_stdout("ran anyway\n", 11);
+    return foo();
+}

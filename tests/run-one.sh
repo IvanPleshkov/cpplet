@@ -93,6 +93,7 @@ case "${suite}/${kind}" in
     std/*)                            ;;  # --execute -I std
     unit/tree_interp)                 ;;  # --execute
     unit/multi_input)                 ;;  # --execute; extra inputs via .args
+    unit/program)                     ;;  # --execute; --program + extra TUs via .args
     unit/pp_lexer)                    dump_flag="--dump-pp-tokens" ;;
     unit/preprocessor)                dump_flag="--dump-preprocessed-tokens" ;;
     unit/literal_escape_resolver)     dump_flag="--dump-escape-resolved-tokens" ;;
