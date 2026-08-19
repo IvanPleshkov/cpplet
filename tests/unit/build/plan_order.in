@@ -1,0 +1,5 @@
+// Placeholder — see plan_order.args. `cpplet build --plan` prints the
+// resolved TU list and stops. The golden pins BOTH ordering rules: the
+// manifest's src order is preserved (main.cpp first, though "lib/..."
+// sorts before it byte-wise), and a directory entry expands sorted by
+// byte-wise relative path (util_a.cpp before util_b.cpp).

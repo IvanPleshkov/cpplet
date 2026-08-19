@@ -1,0 +1,3 @@
+# manifest v0 happy path: build the fixture project and run it.
+build
+tests/unit/build/proj_hello

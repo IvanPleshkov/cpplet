@@ -1,0 +1,2 @@
+// Placeholder — see err_missing_manifest.args. Building a directory
+// with no project.cpplet is a tool error, exit 2.

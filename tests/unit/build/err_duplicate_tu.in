@@ -1,0 +1,3 @@
+// Placeholder — see err_duplicate_tu.args. The fixture's src lists
+// main.cpp explicitly AND "." whose expansion reaches the same file:
+// a hard error (never a silent double), exit 2.

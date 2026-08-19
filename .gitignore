@@ -1,4 +1,5 @@
-build/
+# Anchored: only the root object dir — tests/unit/build/ is a test kind.
+/build/
 *.o
 *.obj
 *.exe

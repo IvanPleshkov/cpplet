@@ -1,6 +1,7 @@
 #include "compile_options.h"
 #include "compiler.h"
 #include "diagnostics/diagnostics.h"
+#include "driver/manifest.h"
 #include "file_system/disk_file_system.h"
 
 #include <cstdio>
@@ -41,11 +42,22 @@ int run_compiler(int argc, char** argv) {
     int max_resolve_rounds = 8;
     int max_parse_passes = 0;  // 0 = kDefaultMaxParsePasses
     CppStandard cpp_standard = CppStandard::Cpp26;
+    bool std_flag_given = false;  // a CLI -std overrides the manifest's `std`
     ContractsSemantic contracts_semantic = ContractsSemantic::Enforce;
     std::string dump_after;
     std::vector<std::filesystem::path> include_paths;
 
-    for (int i = 1; i < argc; ++i) {
+    // `cpplet build [dir]` (manifest v0, docs/build-system.md): read
+    // <dir>/project.cpplet and feed its expanded TU list to the ordinary
+    // --program path below. The subcommand must be argv[1]; everything
+    // after it is parsed by the same option loop, with the one positional
+    // argument meaning the project directory instead of an input file.
+    const bool build_mode = argc >= 2 && std::string_view(argv[1]) == "build";
+    bool build_plan = false;
+    std::string build_dir = ".";
+    bool build_dir_given = false;
+
+    for (int i = build_mode ? 2 : 1; i < argc; ++i) {
         std::string_view arg = argv[i];
         if (arg == "-o" && i + 1 < argc) {
             output = argv[++i];
@@ -88,6 +100,8 @@ int run_compiler(int argc, char** argv) {
             // ONE program — merged symbol space, one main, one execution —
             // instead of N independent sequential compilations.
             program_mode = true;
+        } else if (build_mode && arg == "--plan") {
+            build_plan = true;
         } else if (arg.size() > 26
                     && arg.substr(0, 26) == "--max-instantiation-depth=") {
             // argv strings are null-terminated, so we can read from
@@ -110,8 +124,10 @@ int run_compiler(int argc, char** argv) {
             if (max_parse_passes < 1) max_parse_passes = 1;
         } else if (arg == "-std=c++23") {
             cpp_standard = CppStandard::Cpp23;
+            std_flag_given = true;
         } else if (arg == "-std=c++26") {
             cpp_standard = CppStandard::Cpp26;
+            std_flag_given = true;
         } else if (arg.size() > 5 && arg.substr(0, 5) == "-std=") {
             Diagnostics::emit_tool_error(
                 std::cerr,
@@ -136,7 +152,19 @@ int run_compiler(int argc, char** argv) {
                 return 2;
             }
         } else if (!arg.empty() && arg[0] != '-') {
-            inputs.emplace_back(arg);
+            if (build_mode) {
+                if (build_dir_given) {
+                    Diagnostics::emit_tool_error(
+                        std::cerr,
+                        "build takes at most one project directory (got '"
+                            + build_dir + "' and '" + std::string(arg) + "')");
+                    return 2;
+                }
+                build_dir = arg;
+                build_dir_given = true;
+            } else {
+                inputs.emplace_back(arg);
+            }
         } else {
             Diagnostics::emit_tool_error(std::cerr,
                                          std::string("unknown option ") + argv[i]);
@@ -144,9 +172,45 @@ int run_compiler(int argc, char** argv) {
         }
     }
 
+    if (build_mode) {
+        driver::Manifest manifest;
+        std::string error;
+        if (!driver::load_manifest(build_dir, manifest, error)) {
+            Diagnostics::emit_tool_error(std::cerr, error);
+            return 2;
+        }
+        if (build_plan) {
+            // The deterministic build plan: the resolved TU list, in
+            // build order, one per line — then stop.
+            for (const std::string& tu : manifest.tus)
+                std::cout << tu << '\n';
+            return 0;
+        }
+        for (std::string& tu : manifest.tus)
+            inputs.emplace_back(std::move(tu));
+        // Manifest include dirs come after any CLI -I so a command-line
+        // override can shadow a project header.
+        for (std::filesystem::path& dir : manifest.include_dirs)
+            include_paths.emplace_back(std::move(dir));
+        if (!std_flag_given && manifest.std_version == "c++23")
+            cpp_standard = CppStandard::Cpp23;
+        // A build IS a whole program; with no mode flag the default
+        // action is to run it. An accompanying pipeline dump flag dumps
+        // the merged program instead; a per-TU token/AST dump flag is
+        // rejected by the --program check below, exit 2.
+        program_mode = true;
+        const bool mode_selected = dump_pp_tokens || dump_preprocessed_tokens
+            || dump_escape_resolved_tokens || dump_concatenated_tokens
+            || dump_tokens || dump_ast || dump_symbols || dump_resolved_ast
+            || dump_instantiations || dump_instance_symbols || dump_tree_ir
+            || execute;
+        if (!mode_selected) execute = true;
+    }
+
     if (inputs.empty()) {
         std::fputs(
             "usage: cpplet [MODE] [options] <input.cpp>...\n"
+            "       cpplet build [dir] [--plan] [options]\n"
             "\n"
             "modes (pick one; default runs the incomplete phases-4-7 stub):\n"
             "  --execute                     run the program through the CPS interpreter\n"
@@ -163,6 +227,9 @@ int run_compiler(int argc, char** argv) {
             "  --dump-tree-ir                lowered Tree IR module\n"
             "\n"
             "options:\n"
+            "  build [dir] [--plan]          read <dir>/project.cpplet (default: .) and run\n"
+            "                                its expanded TU list as one --program;\n"
+            "                                --plan prints the resolved list and stops\n"
             "  --program                     treat all inputs as ONE program (merged symbol\n"
             "                                space, one main, one execution) instead of N\n"
             "                                independent sequential compilations\n"

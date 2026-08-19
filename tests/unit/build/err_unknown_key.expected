@@ -1,0 +1,1 @@
+cpplet: tests/unit/build/proj_unknown_key/project.cpplet:5: unknown key 'sources' in [project]

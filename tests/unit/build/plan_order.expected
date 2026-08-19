@@ -1,0 +1,3 @@
+tests/unit/build/proj_hello/main.cpp
+tests/unit/build/proj_hello/lib/util_a.cpp
+tests/unit/build/proj_hello/lib/util_b.cpp
