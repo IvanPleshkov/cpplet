@@ -24,7 +24,9 @@ docker build -t cpplet-autofix .devcontainer
 SNAP=$(mktemp -d "${TMPDIR:-/tmp}/cpplet-autofix-snap.XXXXXX")
 cp autofix/*.md autofix/*.sh "$SNAP/"
 
-NAME="cpplet-night-$(date +%F)"
+# Date+time, matching loop.sh's branch naming: two runs on one day
+# (or two concurrent containers) must not collide on the name.
+NAME="cpplet-night-$(date +%F-%H%M)"
 docker run -d --name "$NAME" \
     --cap-add=NET_ADMIN --cap-add=NET_RAW \
     -e CLAUDE_CODE_OAUTH_TOKEN -e GH_TOKEN \
