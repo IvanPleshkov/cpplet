@@ -8,36 +8,51 @@ class Diagnostics;
 struct Node;
 struct Scope;
 
-// Slice-5 overload-resolution pass.
+// Overload resolution — the "pin a declaration, instantiate what the
+// pin needs" half of `run_pipeline`'s resolve cascade. Subsystem map:
+// docs/maps/resolve.md (read it before opening overload.cpp, ~5k
+// lines).
 //
-// Walks the AST, finds every `CallExpr(callee, ArgList)`, runs the
-// existing `lookup()` against the callee's name from the surrounding
-// scope, and annotates `callee.resolved_decl` with the picked
-// declaration.
+// The pass post-order-walks the AST and dispatches by node shape;
+// each shape assembles its OWN candidate list (there is no shared
+// "overload set" type):
+//   - `CallExpr` with a `MemberAccess` callee → `resolve_member_call`
+//   - any other `CallExpr`                    → `resolve_callee`
+//   - operator expressions                    → `resolve_operator`
+//     (member `operator@` first, then the `==` / `<=>` rewrites)
+//   - literal suffixes                        → `resolve_udl`
+//   - constructor calls additionally route through
+//     `maybe_instantiate_template_ctor`, which instantiates a ctor
+//     template WITHOUT going through `pick_best` and never writes a
+//     `resolved_decl`.
 //
-// Picking rule (slice 5 — argument count only):
-//   - Filter candidates to `DeclKind::Function`.
-//   - Deduplicate by `Declaration::ast_node` so the bare-name shadow
-//     decl that `register_declaration` creates for an instance
-//     doesn't double-count against its mangled-name twin.
-//   - Match by `ParamList::children.size()`.
-//   - If exactly one match → annotate.
-//   - If a non-template candidate exists alongside template (`is_template`)
-//     candidates of the same arity, prefer the non-template (slice-4
-//     mangled instances win over their original is_template Decl).
-//   - Otherwise leave `resolved_decl = nullptr`; the dump renders the
-//     callee with an `overloads(N)` chip.
+// Candidates are ranked by the full standard-conversion-sequence
+// ranker (`conversion_rank`), not by arity: a template candidate goes
+// through `rank_template_candidate` → `deduce_template_args`
+// (deduce.h) → `evaluate_constraint` (constraint.h), and on a win the
+// picker instantiates the body on demand (instantiate.h) before the
+// pin is written to `callee.resolved_decl`. `pick_best` owns the
+// tie-breaks only — non-template beats template, more-specialised
+// beats less (`is_more_specialized`), more-constrained beats less
+// (`is_more_constrained`) — so a wrong pick is usually a wrong RANK
+// upstream, not a wrong tie-break. Namespace-scope candidates
+// declared after the call site are filtered out first, by
+// `NodePayload::tu_order` (two-phase lookup, #682); the ADL merge
+// stays unfiltered because ADL is the point-of-instantiation half.
+// A tie with no winner leaves `resolved_decl` null and the dump
+// renders the callee with an `overloads(N)` chip.
 //
-// Single-candidate calls are also annotated so dumps show the link.
-// Slices 6-7 extend the picker with substitution / type matching;
-// slice 5's interface stays the same.
-// Returns true if at least one CallExpr / BinaryOp / etc had its
-// `resolved_decl` newly set during this pass, OR a new instance was
-// appended to the registry. The caller (compiler.cpp) chains
-// several (resolve_overloads, resolve_auto_types) pairs to settle
-// auto-deduction chains and can short-circuit the chain once a
-// pass returns false — the fixed-point is reached and subsequent
-// passes would re-walk the AST without producing new bindings.
+// Return value = "something happened this round", and BOTH halves are
+// load-bearing (#330): true when at least one node had its
+// `resolved_decl` newly set OR at least one new instance was appended
+// to the registry. Several paths create an instance while pinning
+// nothing, so dropping the instance half makes an instantiation-only
+// round read as "no progress"; `run_pipeline`'s fixed point then
+// stops one hop early and the lowerer silently falls back to the
+// first same-arity overload. `run_pipeline` chains
+// (resolve_overloads, resolve_auto_types) pairs and short-circuits
+// once a round returns false; `CPPLET_DBG_CHAIN=1` prints the
+// per-call `resolve_overloads pins=N inst_created=M` progress line.
 bool resolve_overloads(SymbolTable& st,
                        InstanceRegistry& registry,
                        Diagnostics& diagnostics,

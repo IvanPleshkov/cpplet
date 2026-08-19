@@ -17,24 +17,31 @@ struct ConstraintResult {
 
 // Evaluate a constraint expression against a candidate's template-
 // argument mapping. The walker substitutes lazily — atoms that
-// matter (concept-ids, requires-body simple requirements) get
-// substituted in isolation, so a single failing sub-expression
-// inside a logical disjunction doesn't take down the whole
-// constraint.
+// matter get substituted in isolation, so a single failing
+// sub-expression inside a logical disjunction doesn't take down the
+// whole constraint.
 //
-// Tier 2 atoms: boolean literals, logical `&&` / `||` / `!`, and
-// concept-ids (TemplateId whose name resolves to a `DeclKind::Concept`
-// declaration in `scope`). Tier 3 adds `RequiresExpr`-body simple
-// requirements: each `expr;` in the body is checked by substituting
-// `expr` and piggy-backing on `SubstitutionResult.ok` (slice-6
-// SFINAE substrate). Type requirements (`typename T::name;`) share
-// the same path because the parser produces them as
-// `ExprStmt(QualifiedName)` siblings of the `typename` keyword.
+// Recognised shapes:
+//   - boolean literals and logical `&&` / `||` / `!`;
+//   - concept-ids (a `TemplateId` whose head resolves to a
+//     `DeclKind::Concept`), evaluated by re-fetching the concept's
+//     body from the live AST and recursing under a mapping keyed by
+//     the concept's own parameters;
+//   - `RequiresExpr` bodies, whose four requirement forms are all
+//     walked: simple (`expr;`) and type (`typename T::name;`)
+//     requirements go through substitution and piggy-back on
+//     `SubstitutionResult.ok`; nested (`requires bool-expr;`)
+//     requirements recurse into this same evaluator; compound
+//     (`{ expr } -> Concept;`) requirements substitute the block's
+//     expression and then check `Concept<decltype(expr), …>`;
+//   - atoms that reduce to a constant after substitution —
+//     `sizeof(T)` over a builtin type shape is folded in place first,
+//     so `sizeof(T) >= 4`-style comparisons answer concretely.
 //
-// Shapes not yet recognised (compound `{ expr } -> Concept;` and
-// nested `requires bool-expr;` requirements, sizeof comparisons,
-// arbitrary type traits) default to `satisfied = true` with a TODO
-// marker, to be filled in by Tier 4+.
+// One-sided, like the validators: every shape the walker cannot
+// introspect (and every lookup that comes back empty) falls open to
+// `satisfied = true`. A `true` answer therefore only means "no
+// provable failure", never "checked and valid".
 ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,

@@ -10,8 +10,12 @@ class SymbolTable;
 struct Node;
 struct Scope;
 
-// Slice-7 helpers: infer expression types and deduce template
-// arguments from a call.
+// Expression type inference and template-argument deduction — the
+// helpers `resolve_overloads`/`pick_best` (overload.h) call to turn a
+// call's arguments into a `SubstitutionMap` before constraints are
+// checked and the body is instantiated, plus the two partial-ordering
+// predicates the picker uses as tie-breaks. Subsystem map:
+// docs/maps/resolve.md.
 
 // Infer the type of `expr` in `scope`. Returns a freshly-allocated
 // AST subtree (BuiltinType for literals, deep-copy of the Decl's
