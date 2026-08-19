@@ -30,6 +30,7 @@ docker run -d --name "$NAME" \
     -e CLAUDE_CODE_OAUTH_TOKEN -e GH_TOKEN \
     -e MAX_ITER="${MAX_ITER:-20}" \
     -e MAX_HOURS="${MAX_HOURS:-8}" \
+    -e ITER_TIMEOUT_MIN="${ITER_TIMEOUT_MIN:-50}" \
     -e MODEL="${MODEL:-}" \
     -e DRY_RUN="${DRY_RUN:-0}" \
     -v cpplet-claude-config:/home/ubuntu/.claude \
