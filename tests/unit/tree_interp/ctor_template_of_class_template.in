@@ -1,0 +1,73 @@
+// #716 — a member-template CONSTRUCTOR of a class template was never
+// instantiated: `maybe_instantiate_template_ctor` resolved the VarDecl's
+// type through ordinary lookup, which cannot follow a `V<Args...>`
+// TemplateId. The ctor body then ran with the ctor's own `T` still
+// dependent, so a recursive pack-walker called from it re-bound to the
+// enclosing instance and walked off the storage chain
+// (`FieldAccess index out of range`).
+
+template<class... Ts> struct storage;
+template<> struct storage<> {};
+template<class Head, class... Tail>
+struct storage<Head, Tail...> { Head head_{}; storage<Tail...> tail_{}; };
+
+template<class U, class... Ts> struct tget;
+template<class U, class... Tail>
+struct tget<U, U, Tail...> {
+    static constexpr U& at(storage<U, Tail...>& s) { return s.head_; }
+};
+template<class U, class Head, class... Tail>
+struct tget<U, Head, Tail...> {
+    static constexpr U& at(storage<Head, Tail...>& s) {
+        return tget<U, Tail...>::at(s.tail_);
+    }
+};
+
+// A value-returning, two-parameter walker — the shape that used to
+// self-recurse even in the contexts where the reference-returning one
+// happened to survive.
+template<class U, class... Ts> struct tcount;
+template<class U, class... Tail>
+struct tcount<U, U, Tail...> {
+    static int run(storage<U, Tail...>& s, const U& v) { s.head_ = v; return 0; }
+};
+template<class U, class Head, class... Tail>
+struct tcount<U, Head, Tail...> {
+    static int run(storage<Head, Tail...>& s, const U& v) {
+        return 1 + tcount<U, Tail...>::run(s.tail_, v);
+    }
+};
+
+// Any `operator()` in the TU used to be enough to break the ctor
+// template's walk on its own.
+struct Fn { void operator()() const {} };
+
+template<class... Types>
+struct variant {
+    storage<Types...> store_;
+    int idx_ = -1;
+    template<class T> variant(const T& v) { tget<T, Types...>::at(store_) = v; }
+};
+
+template<class... Types>
+struct counted {
+    storage<Types...> store_;
+    int idx_ = -1;
+    template<class T> counted(const T& v) { idx_ = tcount<T, Types...>::run(store_, v); }
+};
+
+int main() {
+    variant<int, double, char> v(2.5);
+    if (v.store_.tail_.head_ != 2.5) return 1;
+    if (v.store_.head_ != 0) return 2;
+
+    counted<int, double, char> c(2.5);
+    if (c.idx_ != 1) return 3;
+    if (c.store_.tail_.head_ != 2.5) return 4;
+
+    // The last alternative, one hop further down the chain.
+    variant<int, double, char> w('x');
+    if (w.store_.tail_.tail_.head_ != 'x') return 5;
+
+    return 0;
+}

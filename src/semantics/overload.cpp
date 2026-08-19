@@ -5634,7 +5634,18 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
     }
     if (args.empty()) return;
 
-    const Declaration* cls_decl = resolve_class_decl(*type_n, st, scope);
+    // #716 — `V<int, double> v(2.5)` spells its type as a TemplateId,
+    // which ordinary lookup can't follow. Route it to the materialised
+    // instance instead: the instance's class body already has the
+    // enclosing template's params substituted, so deducing the ctor
+    // template's own params against it yields a fully concrete ctor
+    // instance. Without this the ctor template of a CLASS TEMPLATE was
+    // never instantiated and its body ran with the dependent `T` still
+    // in place.
+    const Declaration* cls_decl =
+        type_n->kind == NodeKind::TemplateId
+            ? resolve_templateid_instance(*type_n)
+            : resolve_class_decl(*type_n, st, scope);
     if (!cls_decl || cls_decl->kind != DeclKind::Type
         || !cls_decl->ast_node
         || cls_decl->ast_node->kind != NodeKind::ClassDecl) {
