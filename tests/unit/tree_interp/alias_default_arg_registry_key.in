@@ -1,0 +1,18 @@
+// #359: a class template whose UNNAMED defaulted param defaults to an
+// alias-TID takes materialize_one's slow spelling path. Hookless, the
+// instance keys as `Box<int, Id<int>>` while the hooked use-site
+// lookup (lower_type) spells `Box<int, int>` — registry miss, member
+// access lowers as a Placeholder and traps at run time. Fixed: both
+// spell through alias_reduce_hook; expected exit 12 (5 + 7).
+template <class T> using Id = T;
+
+template <class T, class = Id<T>> struct Box {
+    T v;
+    int get() { return v + 7; }
+};
+
+int main() {
+    Box<int> b;
+    b.v = 5;
+    return b.get();
+}

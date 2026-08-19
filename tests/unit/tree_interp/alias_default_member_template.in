@@ -1,0 +1,18 @@
+// #359 companion: same alias-TID unnamed-default shape, plus a member
+// function template reached through the outer instance — covers the
+// CB-214 outer-use-site lookup (spelled hookless it desyncs from the
+// now-hooked registry key). Expected exit 42 (12 + 30).
+template <class T> using Id = T;
+
+template <class T, class = Id<T>> struct Outer {
+    using P = T;
+    template <class U> P add(U u) {
+        P r = u;
+        return r + 30;
+    }
+};
+
+int main() {
+    Outer<int> o;
+    return o.add(12);
+}

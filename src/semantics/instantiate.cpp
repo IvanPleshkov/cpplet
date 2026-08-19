@@ -2893,7 +2893,15 @@ Instance* materialize_one(const Node& template_decl,
         synth = synth_template_id(template_decl, mapping, st, pack_mapping);
         if (!synth) return nullptr;
         canonical.clear();
-        spell(*synth, canonical);
+        // #359: spell through the alias-reduce hook, exactly like
+        // the fast path above. A hookless spelling here keys the
+        // registry under an alias-bearing name (`Box<int, Id<int>>`
+        // when an unnamed defaulted param's default is an alias-TID
+        // that `build_mapping` substitutes verbatim) — a spelling no
+        // hooked consumer (lookup.cpp / lower_type.cpp) ever
+        // produces, so every use-site lookup misses and lowers as a
+        // Placeholder.
+        spell_with_st(*synth, canonical, st);
     }
     // Save the unprefixed (bare) function-template name so the new
     // method instance's IR Function gets `fn->name = "eb<int, int>"`
@@ -3932,7 +3940,14 @@ int instantiate_all(SymbolTable& st,
         if (req.outer_use_site
             && req.outer_use_site->kind == NodeKind::TemplateId) {
             std::string outer_canon;
-            canonical::spell(*req.outer_use_site, outer_canon);
+            // #359: the registry is keyed through the alias-reduce
+            // hook (both `spell_canonical` and the slow path above);
+            // spelling the outer use site hookless here makes this
+            // lookup miss whenever the use site carries an alias-TID
+            // arg the key spelling reduced (e.g. an appended
+            // `= Id<T>` default) — silently skipping the CB-214
+            // local-template swap.
+            spell_with_st(*req.outer_use_site, outer_canon, st);
             if (!outer_canon.empty()) {
                 if (const Instance* o = registry.find(outer_canon)) {
                     if (o->decl && o->decl->is_specialization) {
