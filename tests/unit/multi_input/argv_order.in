@@ -1,0 +1,9 @@
+// Multi-input driver (T2): two DIFFERENT files, outputs strictly in
+// argv order. aux_prints_first.cpp comes first (via `.args`), this file
+// second — so the combined output is "first" then "second", with each
+// input's stdout flushed at its process-equivalent exit boundary.
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+int main() {
+    __cpplet_write_stdout("second\n", 7);
+    return 0;
+}

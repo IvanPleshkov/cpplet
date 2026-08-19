@@ -1,0 +1,10 @@
+// Multi-input driver (T2): compiling the SAME file twice in one process
+// must behave exactly like two sequential cpplet runs — the combined
+// output is the single-run output doubled, exit 0. The second input is
+// this very file, supplied via `.args` (which the runners place BEFORE
+// the `.in` path, so both argv slots name this file either way).
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+int main() {
+    __cpplet_write_stdout("twice\n", 6);
+    return 0;
+}

@@ -1,0 +1,10 @@
+// Multi-input driver (T2): the first input (aux_exit_seven.cpp via
+// `.args` — the runner puts .args entries FIRST in argv) exits 7, so
+// this second input must NEVER compile or run, and the process exit
+// code is the first input's. If "second ran" appears in the output, or
+// the exit is not 7, independent-sequential semantics are broken.
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+int main() {
+    __cpplet_write_stdout("second ran\n", 11);
+    return 0;
+}
