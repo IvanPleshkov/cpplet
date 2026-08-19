@@ -11,7 +11,7 @@ SRCS := $(shell find $(SRC_DIR) -name '*.cpp')
 OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(SRCS))
 DEPS := $(OBJS:.o=.d)
 
-.PHONY: all clean test test-unit test-std compdb
+.PHONY: all clean test test-unit test-std compdb bench
 
 all: $(TARGET)
 
@@ -22,6 +22,12 @@ test-unit: $(TARGET)
 
 test-std: $(TARGET)
 	tests/run-std.sh
+
+# Build-system baseline benchmark: K separate processes vs one
+# multi-input invocation over a generated template-heavy corpus.
+# Prints a table, asserts nothing. See docs/build-system.md.
+bench: $(TARGET)
+	bench/run.sh
 
 $(TARGET): $(OBJS)
 	$(CXX) $(LDFLAGS) -o $@ $^
