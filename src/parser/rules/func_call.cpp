@@ -3,6 +3,8 @@
 #include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
+#include <cassert>
+
 using namespace rules;
 
 namespace {
@@ -122,7 +124,27 @@ public:
         // never a callee and its argument list. Without this,
         // `f(a, (b))` reads the second argument as a call `a(b)` and
         // the outer call loses an argument (#274).
-        if (p.kind == NodeKind::ArgList) return {};
+        //
+        // That refusal is only sound while the invariant holds, and it
+        // was asserted in prose and enforced nowhere (#482). Every
+        // ArgList producer (arg-list, func-call's own type-argument
+        // shapes, builtin-functional-cast, mem-init-list, var-decl's
+        // direct-init split, template-id-ambig) pushes complete
+        // elements, so a raw token here means a producer regressed and
+        // an argument is about to be silently swallowed. Assertions are
+        // live in the default build; fail loudly instead.
+        if (p.kind == NodeKind::ArgList) {
+            assert([&] {
+                for (const auto& c : p.children) {
+                    if (!c) continue;  // tombstone
+                    if (!is_expr_kind(c->kind) && !is_type_kind(c->kind)) {
+                        return false;
+                    }
+                }
+                return true;
+            }() && "ArgList element is not a complete expression/type");
+            return {};
+        }
         const Node* callee = peek(p, i);
         const Node* tail = peek(p, i, 1);
         if (!callee || !is_expr_kind(callee->kind)) return {};

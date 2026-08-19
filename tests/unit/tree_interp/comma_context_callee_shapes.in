@@ -1,0 +1,40 @@
+// #482 — the NEGATIVE side of the shared comma-context predicate
+// (`angle::in_argument_slot`, angle_disambig.h): a `(a, b)` group whose
+// left neighbour is a CALLEE — or a function-pointer declarator's
+// `(*g)` — is an argument list, never a comma expression.
+//
+// The two positive directions already have goldens (#274
+// comma_stmt_and_multi_arg, #634 comma_expr_nested_in_paren_group) and
+// the angle disambiguator's own comma judgement has #228
+// angle_call_argument_pair; this pins the shapes the predicate must
+// keep DECLINING, which is the half that silently loses an argument
+// when it drifts.
+//
+// Exit codes cross-checked against g++ -std=c++17.
+int two(int a, int b) { return a * 10 + b; }
+
+int main() {
+    // 1 — parenthesised callee. The left neighbour of `(1, 2)` is a
+    //     ParenExpr, not a `,` or an operator, so the group stays an
+    //     argument list.
+    if ((two)(1, 2) != 12) return 1;
+
+    // 2 — function-pointer declarator: `(int, int)` is a parameter
+    //     list. `is_pack` marks the group, so the expression-paren
+    //     premise is false for it.
+    int (*g)(int, int) = two;
+    if (g(3, 4) != 34) return 2;
+
+    // 3 — call through the dereferenced pointer; the callee is again
+    //     a parenthesised expression.
+    if ((*g)(5, 6) != 56) return 3;
+
+    // 4 — a genuine comma expression in the SAME statement shapes,
+    //     for contrast: after an operator it folds, and its value is
+    //     the last operand.
+    if (two(1 + (0, 2), 3) != 33) return 4;
+    bool c = true;
+    if ((c ? (7, 8) : 0) != 8) return 5;
+
+    return 0;
+}

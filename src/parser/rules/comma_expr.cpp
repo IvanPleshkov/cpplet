@@ -1,65 +1,10 @@
 #include "parser/rules/all.h"
+#include "parser/angle_disambig.h"
 #include "parser/rule_helpers.h"
 
 using namespace rules;
 
 namespace {
-
-// Punctuators after which a `(` can only open a parenthesised OPERAND —
-// never a call's argument list, because a callee is an expression and
-// none of these can end one. Deliberately an allowlist: `>` / `>>` are
-// left out (they close an unfolded template-id, and `f<int>(1, 2)` IS a
-// call), as are the member-access and postfix tokens.
-bool operand_follows(PunctuatorId id) {
-    switch (id) {
-        case PunctuatorId::Question:
-        case PunctuatorId::Colon:
-        case PunctuatorId::Plus:
-        case PunctuatorId::Minus:
-        case PunctuatorId::Star:
-        case PunctuatorId::Slash:
-        case PunctuatorId::Percent:
-        case PunctuatorId::Assign:
-        case PunctuatorId::PlusAssign:
-        case PunctuatorId::MinusAssign:
-        case PunctuatorId::StarAssign:
-        case PunctuatorId::SlashAssign:
-        case PunctuatorId::PercentAssign:
-        case PunctuatorId::AmpAssign:
-        case PunctuatorId::PipeAssign:
-        case PunctuatorId::CaretAssign:
-        case PunctuatorId::LeftShiftAssign:
-        case PunctuatorId::RightShiftAssign:
-        case PunctuatorId::Amp:
-        case PunctuatorId::Pipe:
-        case PunctuatorId::Caret:
-        case PunctuatorId::Tilde:
-        case PunctuatorId::LeftShift:
-        case PunctuatorId::Equal:
-        case PunctuatorId::NotEqual:
-        case PunctuatorId::Less:
-        case PunctuatorId::LessEqual:
-        case PunctuatorId::GreaterEqual:
-        case PunctuatorId::Spaceship:
-        case PunctuatorId::LogicalNot:
-        case PunctuatorId::LogicalAnd:
-        case PunctuatorId::LogicalOr:
-            return true;
-        default:
-            return false;
-    }
-}
-
-// True when slot `i` of a `ParenGroup` can only ever hold an argument:
-// it is the first live slot, or the live slot before it is a `,` — or
-// an operator token that no callee could ever end with (#634: the `:`
-// arm of `(c ? 0 : (0, 1))`, the `+` of `(1 + (0, 1))`).
-bool in_argument_slot(const Node& p, std::size_t i) {
-    const Node* left = i > 0 ? peek(p, i, -1) : nullptr;
-    if (!left) return is_punct(peek(p, i, 1), PunctuatorId::Comma);
-    if (is_punct(left, PunctuatorId::Comma)) return true;
-    return left->kind == NodeKind::TokenPunct && operand_follows(left->punct_id);
-}
 
 // `(a, b, c)` in expression position → ParenExpr(CommaExpr(a, b, c)).
 // Disambiguated from a call's argument list by priority + position:
@@ -98,6 +43,11 @@ bool in_argument_slot(const Node& p, std::size_t i) {
 // (index 0, or right after a `,`): a callee would occupy that slot
 // otherwise, and shapes like `(f)(a, b)` / `int (*g)(int, int)` keep
 // their `ParenGroup` left sibling and stay untouched (#274).
+//
+// Both comma-context predicates used below (`in_expression_paren`,
+// `in_argument_slot`) live in angle_disambig.h next to the angle
+// disambiguator's own comma judgement — see the COMMA CONTEXT note
+// there for which question each one answers (#482).
 class CommaExprRule : public Rule {
 public:
     std::string_view name() const override { return "comma-expr"; }
@@ -107,8 +57,11 @@ public:
         const bool in_paren = p.kind == NodeKind::ParenGroup;
         // CB-178 — a declarator's param list is never a call-arg list;
         // its `(a, b)` groups are param types, not comma expressions.
-        if (in_paren && p.is_pack) return {};
-        if (in_paren && p.children.size() != 1 && !in_argument_slot(p, i)) return {};
+        // `in_expression_paren` is the shared spelling of that premise
+        // (it is `ParenGroup && !is_pack`).
+        if (in_paren && !angle::in_expression_paren(p)) return {};
+        if (in_paren && p.children.size() != 1
+            && !angle::in_argument_slot(p, i)) return {};
         const Node* pg = peek(p, i);
         if (!pg || pg->kind != NodeKind::ParenGroup) return {};
         if (pg->children.size() != 1) return {};
