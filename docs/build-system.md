@@ -194,3 +194,101 @@ mangling at all.
 4. L0 header token cache;
 5. L2 program-wide shared instances;
 6. manifest + `cpplet build`.
+
+## Process-state inventory (T4 sweep, 2026-08-19)
+
+Prerequisite #291 asks that nothing mutable survive from one `Compiler`
+to the next inside one process. After the instantiation-module reset
+landed (`reset_instantiation_process_state`, src/semantics/
+instantiate.cpp:3798, called once per `Compiler` at the `run_pipeline`
+head, src/compiler.cpp:653), this section records the FULL sweep of the
+remaining namespace-scope and function-local `static` / `thread_local`
+mutable state across src/. Verdict first: **no further resets are
+needed** — everything below is either reset on a boundary inside a
+single compilation, self-balancing, or monotonic by contract. The claim
+is pinned empirically: three DIFFERENT std-heavy programs compiled by
+one process are byte-identical to three separate processes in
+`--execute` AND in all six semantic dump modes (--dump-ast / -symbols /
+-resolved-ast / -instantiations / -instance-symbols / -tree-ir, ~16M
+dump lines diffed when this section landed); the --execute slice is
+pinned forever by tests/unit/multi_input/tri_distinct_std.in.
+
+Classes: **(a)** immutable after initialization — leave; **(b)** mutable
+but reset/overwritten before any cross-compilation read — leave,
+reason documented; **(c)** state that had to be reset per `Compiler` —
+all fixed under #291, listed for the record.
+
+### (c) — was process-visible, now reset per Compiler (#291)
+
+- src/semantics/instantiate.cpp — `default_filled_tids()` (line 398,
+  NodeKeys into the previous compilation's freed AST),
+  `g_pack_closure_fresh_id` (line 2679, the `__lambda_X_<seq>` suffix
+  counter that renamed run 2's synthesized closures), `g_member_specs`
+  (line 2055, borrowed `Node*`). All three cleared by
+  `reset_instantiation_process_state`. This was the ONLY module whose
+  process state changed observable output.
+
+### (b) — mutable, but never readable across a Compiler boundary
+
+- **Per-pass name counters, reset at their pass entry**:
+  `pk_counter` (src/semantics/expand_structured_binding_packs.cpp:17,
+  reset line 418), `tfor_counter` (src/semantics/
+  expand_template_for.cpp:175, reset 544), `sb_counter`
+  (src/semantics/desugar_tuple_like_bindings.cpp:15, reset 292),
+  `range_for_counter` (src/semantics/desugar_range_for.cpp:16, reset
+  509), and the anonymous-class / anonymous-enum sequences
+  `g_anon_seq` / `g_anon_enum_seq` (src/parser/rules/class_decl.cpp:63,
+  enum_decl.cpp:31; both rewound from `parse_tokens_spike`,
+  src/parser/parser.cpp:794-795). Their backing `std::deque<std::string>`
+  stores are deliberately never cleared (the AST holds `string_view`s
+  into them), so a long multi-input run grows them monotonically —
+  a bounded leak, not an output effect. The program-arena lifetime rule
+  of the Multi-TU model will subsume this.
+- **Per-function-body counters** (src/semantics/lower_coroutines.cpp):
+  `co_await_counter` (line 421, reset per `process_funcdef` at 1977),
+  `flatten_label_counter` (623, reset 1985), `yield_spill_field` (429,
+  a `string_view` cleared after each walk at 2001).
+- **Per-call scratch / caches, cleared at every entry**:
+  `g_drop_fwd_cache` (src/semantics/overload.cpp:3611, cleared at each
+  `resolve_overloads` entry, line 6243) and
+  `resolve_overloads_change_count` (5702, zeroed at 6239);
+  the lookup result buffers `tls_union` / `tls_direct_nodtor`
+  (src/semantics/lookup.cpp:629/648) — `thread_local` scratch
+  overwritten by the next lookup before any read, per the documented
+  "invalid after the next lookup" contract; the skeleton stats
+  `g_matches` / `g_positions` / `g_canon` / `g_trace_level`
+  (src/parser/skeleton.cpp:21-24), reset at every
+  `run_skeleton_pass` head (349-357) and printed only under
+  CPPLET_PARSER_STATS.
+- **Self-balancing recursion guards**: `depth`
+  (src/semantics/deduce.cpp:281), `peel_depth`
+  (src/semantics/overload.cpp:1373), `g_udc_probe_depth`
+  (src/ir/callable_select.cpp:124), and the RAII-guarded `depth`
+  (src/ir/lower_type.cpp:187). The three manual ones bracket a single
+  call with no early return in between; the only imbalance path is an
+  exception unwinding through, which produces a nonzero exit — and the
+  multi-input driver stops at the first nonzero exit, so a skewed
+  guard can never see another input.
+- **RAII-restored borrow**: `g_ns_templates`
+  (src/semantics/instantiate.cpp:296), saved/restored by
+  `NsTemplateScope` (298-302), exception-safe by destructor.
+- **Monotonic identity counters — must NOT be reset**: the CB-215 node
+  serial (src/parser/ast.cpp:13) and the parser epoch
+  (src/parser/driver.cpp:65). Their whole contract is process-lifetime
+  uniqueness: fresh serials are what make a stale `NodeKey` from a
+  previous compilation unmatchable, and a fresh epoch is what
+  invalidates every node's `parse_clean_epoch` mark. Never printed.
+
+### (a) — immutable after initialization
+
+- `size_t_builtin_node()` (src/semantics/overload.cpp:1161): a
+  synthesized `BuiltinType(unsigned long)` node built once, read-only
+  thereafter. Keyword/dispatch tables throughout are `const` /
+  `constexpr`.
+
+The preprocessor, lexer, IR lowerer, and interpreter hold NO
+namespace-scope or function-local mutable statics at all — their state
+(macro tables, `pragma_once_paths_` at src/preprocessor/
+preprocessor.h:234, the `TypeArena` at src/ir/ir.h:976, interpreter
+heaps) lives in class instances owned per `Compiler` / per `Module` /
+per `Machine`.

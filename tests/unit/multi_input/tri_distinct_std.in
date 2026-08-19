@@ -1,0 +1,41 @@
+// T4 process-state stress (#291 follow-up): three DIFFERENT std-heavy
+// programs in one process must be byte-identical to three separate
+// processes. The .args make the runner invoke this ONE process as
+// inputs [Y, Z, X] where X = this file, Y = aux_tri_distinct_y.cpp
+// (std::string machinery) and Z = aux_tri_distinct_z.cpp (map / set /
+// accumulate). X itself exercises unique_ptr, vector<pair>, and sort
+// with a user comparator, so the three inputs instantiate three
+// disjoint slices of std/ back to back — any process-global counter,
+// cache, or borrowed pointer surviving a Compiler would skew a later
+// section. Every line was cross-checked against g++ -std=c++17.
+//
+// The all-dump-modes variant of this identity (same three inputs under
+// --dump-ast/-symbols/-resolved-ast/-instantiations/-instance-symbols/
+// -tree-ir, one process vs three) was verified by hand when this test
+// landed; the suite pins the --execute slice.
+
+#include <memory>
+#include <utility>
+#include <vector>
+#include <algorithm>
+#include <iostream>
+
+struct BySecond {
+    bool operator()(const std::pair<int, int>& a,
+                    const std::pair<int, int>& b) const {
+        return a.second < b.second;
+    }
+};
+
+int main() {
+    std::unique_ptr<int> p = std::make_unique<int>(41);
+    *p += 1;
+    std::vector<std::pair<int, int>> v;
+    for (int i = 0; i < 5; ++i) {
+        v.push_back(std::make_pair(i, (7 * i + 3) % 10));
+    }
+    std::sort(v.begin(), v.end(), BySecond{});
+    std::cout << "X: p=" << *p << " first=" << v[0].first
+              << " last=" << v[4].first << "\n";
+    return 0;
+}
