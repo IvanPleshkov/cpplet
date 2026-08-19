@@ -1,0 +1,6 @@
+# Runner argv order is [.args entries..., --execute, <name>.in].
+--program
+-I
+std
+tests/unit/program/aux_std_vector_builder.cpp
+tests/unit/program/aux_std_scaled_sum.cpp
