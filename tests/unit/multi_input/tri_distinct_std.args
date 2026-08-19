@@ -1,0 +1,7 @@
+# Three DIFFERENT std-heavy programs in one process (T4 / #291).
+# Runner argv order is [.args entries..., --execute, <name>.in], so
+# the process sees inputs [Y, Z, X] with X = this test's own .in.
+-I
+std
+tests/unit/multi_input/aux_tri_distinct_y.cpp
+tests/unit/multi_input/aux_tri_distinct_z.cpp
