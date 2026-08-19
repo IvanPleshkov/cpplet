@@ -22,9 +22,10 @@
 // contextually converted to bool.
 //
 // The three sibling `if`s below deliberately use DISTINCT declaration
-// names: an if-header declaration is not given its own scope by
-// scope_builder, so reusing one name across two sibling headers still
-// collides. That is a separate semantics-phase gap, not this fix.
+// names: when this test was written an if-header declaration was not
+// given its own scope by scope_builder, so reusing one name across two
+// sibling headers collided. That separate semantics-phase gap is #715,
+// covered by `if_header_declaration_scope.in`.
 
 int trace = 0;
 

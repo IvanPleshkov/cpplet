@@ -1,0 +1,93 @@
+// #715 regression — a declaration in an `if` HEADER is scoped to the
+// if-statement ([stmt.pre]/2), not to the enclosing block.
+//
+// `scope_builder` had no IfStmt case, so the header's VarDecl was
+// walked straight into the enclosing block scope: two SIBLING headers
+// reusing one name looked like two declarations at the same level and
+// the second use resolved to the FIRST declaration. With distinct
+// types that showed up as `(Placeholder "member-access on non-class
+// type")` in the Tree IR (the shape #714 made reachable at all).
+//
+// The fix gives the IfStmt its own Scope when slot 0 holds the header
+// declaration — the same thing the ForStmt case already did for
+// `for`-init, which is why the sibling `for` loops below always
+// passed.
+//
+// Each numbered comment matches the exit code of its assert.
+
+struct G { int v; G(int x) : v(x) {} };
+struct H { int w; H(int x) : w(x) {} };
+
+int trace = 0;
+
+struct Guard {
+    int v;
+    Guard(int x) : v(x) { trace = trace * 10 + 1; }
+    ~Guard() { trace = trace * 10 + 2; }
+};
+
+int main() {
+    // 1 — the issue repro: two sibling init-statement headers reusing
+    //     one name, with different types.
+    if (G g(1); g.v == 1) { } else return 1;
+    if (H g(2); g.w == 2) { } else return 1;
+
+    // 2 — the same for the condition-declaration form `if (T x = e)`.
+    if (int x = 0) return 2;
+    if (long x = 1) { } else return 2;
+
+    // 3 — a header name must not leak into the enclosing block, so a
+    //     block-scope declaration of that name afterwards is a fresh
+    //     variable and not a redefinition.
+    if (int leaked = 7; leaked == 7) { } else return 3;
+    int leaked = 4;
+    if (leaked != 4) return 3;
+
+    // 4 — the header declaration shadows an enclosing one for the
+    //     whole if-statement (header, then-branch and else-branch),
+    //     and leaves the outer variable untouched.
+    int s = 1;
+    if (int s = 2; s == 2) { if (s != 2) return 4; } else return 4;
+    if (int s = 0) return 4; else { if (s != 0) return 4; }
+    if (s != 1) return 4;
+
+    // 5 — the header declaration's lifetime still ends with the
+    //     if-statement: exactly one ctor and one dtor, and the dtor
+    //     runs before the NEXT sibling header's ctor.
+    trace = 0;
+    if (Guard g(1); g.v == 1) { } else return 5;
+    if (trace != 12) return 5;
+    if (Guard g(2); g.v == 2) { } else return 5;
+    if (trace != 1212) return 5;
+
+    // 6 — an else-if chain: each header owns its own scope, so the
+    //     three `c`s are three different variables.
+    int r = 0;
+    if (int c = 0; c) r = 1;
+    else if (long c = 2; c == 2) r = 2;
+    else if (int c = 3; c) r = 3;
+    if (r != 2) return 6;
+
+    // 7 — nesting: an inner header shadows the enclosing header's
+    //     name, and the outer one is readable again after the inner
+    //     if-statement ends.
+    if (int n = 1; n == 1) {
+        if (int n = 5; n == 5) { } else return 7;
+        if (n != 1) return 7;
+    } else return 7;
+
+    // 8 — control: the sibling `for`-init form this mirrors, which
+    //     scope_builder already handled.
+    int t = 0;
+    for (G g(0); g.v < 2; g.v = g.v + 1) t = t + 1;
+    for (H g(0); g.w < 3; g.w = g.w + 1) t = t + 10;
+    if (t != 32) return 8;
+
+    // 9 — control: a plain `if (expr)` header declares nothing and
+    //     must not gain a scope of its own — a declaration in the
+    //     then-branch of one still belongs to that branch's block.
+    if (t == 32) { int u = 1; if (u != 1) return 9; } else return 9;
+    if (t == 32) { int u = 2; if (u != 2) return 9; } else return 9;
+
+    return 0;
+}
