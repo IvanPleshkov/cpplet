@@ -1,0 +1,9 @@
+// #713 — a bodyless declaration whose single parameter is a named
+// class-typed reference / pointer folds to a FuncDecl, not to a
+// VarDecl initialized with the `(Node & root)` paren-expression.
+struct Node {};
+void bump(Node& root);
+void twice(Node* p);
+struct Holder {
+    int out(Node& o);
+};
