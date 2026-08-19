@@ -1,0 +1,3 @@
+# Second input = this test's own .in file (repo-root-relative; the
+# runner argv order is [.args entries..., --execute, <name>.in]).
+tests/unit/multi_input/same_file_twice.in

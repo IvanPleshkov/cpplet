@@ -8,9 +8,11 @@
 # The test's parent directory selects the cpplet invocation, e.g.
 # `tests/unit/pp_lexer/` runs `cpplet --dump-pp-tokens <input>`.
 #
-# `tree_interp/` is the only kind that goes through `--execute` and
-# observes BEHAVIOUR rather than a deterministic dump. It follows the
-# same convention as the std-test runner:
+# `tree_interp/` and `multi_input/` go through `--execute` and observe
+# BEHAVIOUR rather than a deterministic dump (`multi_input/` supplies
+# its extra input paths via `.args`, repo-root-relative — the runner
+# always executes from the repo root). Both follow the same convention
+# as the std-test runner:
 #   <name>.expected — combined stdout + stderr; absent ≡ assert empty
 #   <name>.exit     — expected exit code; absent ≡ 0
 #
@@ -62,9 +64,9 @@ read_extra_args() {
 
 # Maps a test kind (the .in file's parent directory name) to the cpplet
 # dump flag that produces its golden. Prints the flag; returns 1 when the
-# kind has no mapping. `tree_interp` deliberately has none — it runs the
-# program via --execute instead of dumping. Single source of truth so a
-# new kind can't be half-registered.
+# kind has no mapping. `tree_interp` and `multi_input` deliberately have
+# none — they run the program via --execute instead of dumping. Single
+# source of truth so a new kind can't be half-registered.
 dump_flag_for() {
     case "$1" in
         pp_lexer)                    echo "--dump-pp-tokens" ;;
@@ -224,7 +226,7 @@ run_one() {
         echo "SKIP ${rel} (${reason})" > "${res_file}"
         return
     fi
-    if [[ "${kind}" == "tree_interp" ]]; then
+    if [[ "${kind}" == "tree_interp" || "${kind}" == "multi_input" ]]; then
         check_tree_interp "${in_file}" "${rel}" > "${res_file}"
     else
         check_dump "${kind}" "${in_file}" "${rel}" > "${res_file}"

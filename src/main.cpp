@@ -21,7 +21,7 @@ namespace {
 // entry points, and any allocation can raise `std::bad_alloc` — so the
 // process must never reach `std::terminate` with a raw libc++ message.
 int run_compiler(int argc, char** argv) {
-    std::string input;
+    std::vector<std::string> inputs;
     std::string output = "out.wasm";
     bool dump_pp_tokens = false;
     bool dump_preprocessed_tokens = false;
@@ -130,12 +130,7 @@ int run_compiler(int argc, char** argv) {
                 return 2;
             }
         } else if (!arg.empty() && arg[0] != '-') {
-            if (!input.empty()) {
-                Diagnostics::emit_tool_error(std::cerr,
-                                             "multiple inputs not supported");
-                return 2;
-            }
-            input = arg;
+            inputs.emplace_back(arg);
         } else {
             Diagnostics::emit_tool_error(std::cerr,
                                          std::string("unknown option ") + argv[i]);
@@ -143,9 +138,9 @@ int run_compiler(int argc, char** argv) {
         }
     }
 
-    if (input.empty()) {
+    if (inputs.empty()) {
         std::fputs(
-            "usage: cpplet [MODE] [options] <input.cpp>\n"
+            "usage: cpplet [MODE] [options] <input.cpp>...\n"
             "\n"
             "modes (pick one; default runs the incomplete phases-4-7 stub):\n"
             "  --execute                     run the program through the CPS interpreter\n"
@@ -175,28 +170,42 @@ int run_compiler(int argc, char** argv) {
         return 2;
     }
 
-    DiskFileSystem file_system(std::move(include_paths));
-    Compiler compiler(std::move(input), std::move(output), file_system);
-    compiler.set_max_instantiation_depth(max_instantiation_depth);
-    compiler.set_max_overload_hops(max_overload_hops);
-    compiler.set_max_resolve_rounds(max_resolve_rounds);
-    compiler.set_max_parse_passes(max_parse_passes);
-    compiler.set_cpp_standard(cpp_standard);
-    compiler.set_contracts_semantic(contracts_semantic);
-    compiler.set_dump_after(std::move(dump_after));
-    if (dump_pp_tokens) return compiler.dump_pp_tokens();
-    if (dump_preprocessed_tokens) return compiler.dump_preprocessed_tokens();
-    if (dump_escape_resolved_tokens) return compiler.dump_escape_resolved_tokens();
-    if (dump_concatenated_tokens) return compiler.dump_concatenated_tokens();
-    if (dump_tokens) return compiler.dump_tokens();
-    if (dump_ast) return compiler.dump_ast();
-    if (dump_symbols) return compiler.dump_symbols();
-    if (dump_resolved_ast) return compiler.dump_resolved_ast();
-    if (dump_instantiations) return compiler.dump_instantiations();
-    if (dump_instance_symbols) return compiler.dump_instance_symbols();
-    if (dump_tree_ir) return compiler.dump_tree_ir();
-    if (execute) return compiler.execute();
-    return compiler.run();
+    // N inputs behave exactly like N sequential cpplet processes: a fresh
+    // Compiler (and file system) per input, argv order, stop at the first
+    // nonzero exit. An exception from any input propagates to `main`'s
+    // handler below and exits 1 — same as the lone-process case, and later
+    // inputs never start.
+    for (std::string& input : inputs) {
+        DiskFileSystem file_system(include_paths);
+        Compiler compiler(std::move(input), output, file_system);
+        compiler.set_max_instantiation_depth(max_instantiation_depth);
+        compiler.set_max_overload_hops(max_overload_hops);
+        compiler.set_max_resolve_rounds(max_resolve_rounds);
+        compiler.set_max_parse_passes(max_parse_passes);
+        compiler.set_cpp_standard(cpp_standard);
+        compiler.set_contracts_semantic(contracts_semantic);
+        compiler.set_dump_after(dump_after);
+        int rc;
+        if (dump_pp_tokens) rc = compiler.dump_pp_tokens();
+        else if (dump_preprocessed_tokens) rc = compiler.dump_preprocessed_tokens();
+        else if (dump_escape_resolved_tokens) rc = compiler.dump_escape_resolved_tokens();
+        else if (dump_concatenated_tokens) rc = compiler.dump_concatenated_tokens();
+        else if (dump_tokens) rc = compiler.dump_tokens();
+        else if (dump_ast) rc = compiler.dump_ast();
+        else if (dump_symbols) rc = compiler.dump_symbols();
+        else if (dump_resolved_ast) rc = compiler.dump_resolved_ast();
+        else if (dump_instantiations) rc = compiler.dump_instantiations();
+        else if (dump_instance_symbols) rc = compiler.dump_instance_symbols();
+        else if (dump_tree_ir) rc = compiler.dump_tree_ir();
+        else if (execute) rc = compiler.execute();
+        else rc = compiler.run();
+        // A separate process flushes everything at exit; match that boundary
+        // so concatenated stdout/stderr stay byte-identical to N runs.
+        std::cout.flush();
+        std::fflush(stdout);
+        if (rc != 0) return rc;
+    }
+    return 0;
 }
 
 }  // namespace

@@ -1,0 +1,2 @@
+# First input in argv order: prints "first", exits 0.
+tests/unit/multi_input/aux_prints_first.cpp

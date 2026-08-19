@@ -1,0 +1,3 @@
+# First input in argv order: prints "first failed" and exits 7.
+# NOT a .in file, so the suite never runs it as its own test.
+tests/unit/multi_input/aux_exit_seven.cpp
