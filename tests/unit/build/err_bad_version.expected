@@ -1,0 +1,1 @@
+cpplet: tests/unit/build/proj_bad_version/project.cpplet:1: unsupported manifest version 2 (this cpplet reads version 1)

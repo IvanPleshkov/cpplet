@@ -1,0 +1,3 @@
+// Placeholder — see err_bad_version.args. A manifest whose version
+// line says `cpplet = 2` is from a future format this cpplet cannot
+// read: tool error, exit 2.

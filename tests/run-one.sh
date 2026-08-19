@@ -94,6 +94,7 @@ case "${suite}/${kind}" in
     unit/tree_interp)                 ;;  # --execute
     unit/multi_input)                 ;;  # --execute; extra inputs via .args
     unit/program)                     ;;  # --execute; --program + extra TUs via .args
+    unit/build)                       ;;  # `build` + fixture dir via .args; no input appended
     unit/pp_lexer)                    dump_flag="--dump-pp-tokens" ;;
     unit/preprocessor)                dump_flag="--dump-preprocessed-tokens" ;;
     unit/literal_escape_resolver)     dump_flag="--dump-escape-resolved-tokens" ;;
@@ -112,6 +113,10 @@ cmd=("${CPPLET}")
 [[ ${#extra_args[@]} -gt 0 ]] && cmd+=("${extra_args[@]}")
 if [[ -n "${dump_flag}" ]]; then
     cmd+=("${dump_flag}" "${input}")
+elif [[ "${suite}/${kind}" == "unit/build" ]]; then
+    :  # the whole invocation lives in .args (`build` + a fixture project
+       # dir under tests/unit/build/); the .in is a placeholder that the
+       # command never reads.
 elif [[ "${suite}" == "std" ]]; then
     cmd+=(--execute -I std "${input}")
 else

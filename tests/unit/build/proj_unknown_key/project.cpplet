@@ -1,0 +1,5 @@
+cpplet = 1
+
+[project]
+name = "typo"
+sources = ["main.cpp"]

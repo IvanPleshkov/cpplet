@@ -1,0 +1,2 @@
+// Placeholder — see err_unknown_key.args. `sources = [...]` is not a
+// key of [project] (it is spelled `src`): tool error, exit 2.

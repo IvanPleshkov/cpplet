@@ -1,0 +1,5 @@
+// Placeholder — the command for this test lives entirely in
+// happy_path.args (`cpplet build tests/unit/build/proj_hello`); this
+// file is never read. The fixture manifest expands src = ["main.cpp",
+// "lib/"] to three TUs sharing include/util.h via the manifest's
+// include dir, and the build runs them as one --program --execute.

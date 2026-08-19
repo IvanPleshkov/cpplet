@@ -1,0 +1,5 @@
+cpplet = 2
+
+[project]
+name = "future"
+src = ["main.cpp"]

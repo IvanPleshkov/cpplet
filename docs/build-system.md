@@ -71,6 +71,44 @@ symlinks are not followed; everything is UTF-8; two names that collide
 after NFC normalization are an error; names differing only by case are
 a portability warning.
 
+### Manifest v0 (F4, 2026-08-19)
+
+The implemented slice: `cpplet build [dir]` (default `.`) reads
+`<dir>/project.cpplet`, expands `src`, and feeds the TU list to exactly
+the `--program` path — `--execute` when no mode flag accompanies
+`build`, a pipeline dump when one does (a per-TU token/AST dump is
+rejected by the existing `--program` check, exit 2). `cpplet build
+--plan` prints the resolved TU list in build order, one per line, and
+stops. The parser is `driver::load_manifest`
+(src/driver/manifest.{h,cpp}), deliberately ignorant of the compilation
+pipeline; main.cpp turns the result into the ordinary inputs +
+include-path + `-std` state.
+
+Subset recognized in v0: the `cpplet = 1` version line (anything else
+is "unsupported manifest version", so a future format may change
+everything after line 1), one `[project]` section with `name` (string,
+informational), `std` (`"c++23"`/`"c++26"`; a CLI `-std` overrides it),
+`src` (required non-empty ordered array: files and directories), and
+`include` (array of dirs, project-relative, appended AFTER any CLI `-I`
+so the command line can shadow project headers). Arrays may span lines;
+`#` comments; unknown key/section, duplicate key, or a type mismatch is
+a hard error → `cpplet:` tool error + exit 2, like every manifest
+error.
+
+Directory expansion implements the `src` model above minus the
+`[src."dir/"]` policy tables: recursive walk, `*.cpp` only, sorted by
+byte-wise relative path (`std::string` comparison is unsigned-char-wise
+= `LC_ALL=C`), symlinks never followed (a symlinked src entry is an
+error; the walk skips symlinked files and does not descend into
+symlinked directories), duplicate file via two entries a hard error.
+**NFC normalization and the case-collision warning are NOT in v0** —
+paths compare as raw bytes; that plus `depth`/`match`/`exclude`/
+`order`, `[options]`, dependencies, and the lockfile remain future
+slices. Pinned by tests/unit/build/ (happy path, `--plan` ordering,
+missing manifest / bad version / unknown key / duplicate-TU errors);
+the test kind's `.args` carries the whole invocation and fixture
+projects live under the kind directory.
+
 ## Multi-TU model
 
 "Linking" is an in-process symbol merge:

@@ -1,0 +1,7 @@
+# The directory entry "." re-reaches main.cpp, which the explicit
+# first entry already added — a hard error, never a silent double.
+cpplet = 1
+
+[project]
+name = "dup"
+src = ["main.cpp", "."]

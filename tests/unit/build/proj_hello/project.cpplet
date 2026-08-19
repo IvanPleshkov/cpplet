@@ -1,0 +1,8 @@
+# Happy-path fixture for `cpplet build` (manifest v0, F4).
+cpplet = 1
+
+[project]
+name = "hello"
+std = "c++26"
+src = ["main.cpp", "lib/"]
+include = ["include"]

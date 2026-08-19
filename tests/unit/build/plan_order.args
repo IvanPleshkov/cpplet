@@ -1,0 +1,3 @@
+build
+tests/unit/build/proj_hello
+--plan

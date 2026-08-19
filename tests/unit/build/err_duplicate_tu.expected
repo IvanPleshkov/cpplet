@@ -1,0 +1,1 @@
+cpplet: tests/unit/build/proj_dup_entry/project.cpplet:7: duplicate source file 'tests/unit/build/proj_dup_entry/main.cpp' (reached via two src entries)

@@ -8,12 +8,14 @@
 # The test's parent directory selects the cpplet invocation, e.g.
 # `tests/unit/pp_lexer/` runs `cpplet --dump-pp-tokens <input>`.
 #
-# `tree_interp/`, `multi_input/` and `program/` go through `--execute`
-# and observe BEHAVIOUR rather than a deterministic dump (`multi_input/`
-# and `program/` supply their extra input paths — and, for `program/`,
-# the `--program` flag itself — via `.args`, repo-root-relative — the
-# runner always executes from the repo root). All follow the same
-# convention as the std-test runner:
+# `tree_interp/`, `multi_input/`, `program/` and `build/` observe
+# BEHAVIOUR rather than a deterministic dump (`multi_input/` and
+# `program/` supply their extra input paths — and, for `program/`, the
+# `--program` flag itself — via `.args`, repo-root-relative — the
+# runner always executes from the repo root; `build/` carries its WHOLE
+# invocation in `.args` — `build` + a fixture project dir under the
+# kind directory — and its `.in` is a placeholder the command never
+# reads). All follow the same convention as the std-test runner:
 #   <name>.expected — combined stdout + stderr; absent ≡ assert empty
 #   <name>.exit     — expected exit code; absent ≡ 0
 #
@@ -145,19 +147,27 @@ check_dump() {
     return 1
 }
 
-# `tree_interp` runs the program and gates on both combined output
+# Behavioural kinds run the program and gate on both combined output
 # and exit code. Returns 0 on PASS, 1 on FAIL; prints PASS/FAIL line.
+# The `build` kind's command is its .args alone (the .in placeholder is
+# never passed — `cpplet build` takes a project dir, not an input file).
 check_tree_interp() {
-    local input="$1" rel="$2"
+    local input="$1" rel="$2" kind="${3:-tree_interp}"
     local expected="${input%.in}.expected"
     local exit_file="${input%.in}.exit"
 
     read_extra_args "${input}"
     local actual_file
     actual_file="$(mktemp)"
-    run_with_timeout "${TIMEOUT}" \
-        "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --execute "${input}" \
-        > "${actual_file}" 2>&1
+    if [[ "${kind}" == "build" ]]; then
+        run_with_timeout "${TIMEOUT}" \
+            "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} \
+            > "${actual_file}" 2>&1
+    else
+        run_with_timeout "${TIMEOUT}" \
+            "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --execute "${input}" \
+            > "${actual_file}" 2>&1
+    fi
     local actual_exit=$?
 
     # A timeout is always a FAIL, never a golden match: checking it here
@@ -229,8 +239,8 @@ run_one() {
         return
     fi
     if [[ "${kind}" == "tree_interp" || "${kind}" == "multi_input" \
-          || "${kind}" == "program" ]]; then
-        check_tree_interp "${in_file}" "${rel}" > "${res_file}"
+          || "${kind}" == "program" || "${kind}" == "build" ]]; then
+        check_tree_interp "${in_file}" "${rel}" "${kind}" > "${res_file}"
     else
         check_dump "${kind}" "${in_file}" "${rel}" > "${res_file}"
     fi
