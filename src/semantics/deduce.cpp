@@ -33,6 +33,104 @@ NodePtr make_builtin(KeywordId kw, const Node& loc_src) {
     return n;
 }
 
+// #405 — infer_type's MemberAccess receiver lookup must reproduce the
+// several key shapes a class-template instance may be registered
+// under (they differ by registration path and era). Those
+// reconstructions used to be six copy-pasted lambdas whose shared
+// leaf cases drifted independently (#517's spell_qual_args and
+// #532's spell_bare_full each re-hand-rolled the same table); they
+// are now this ONE parameterized speller. The knobs are the only
+// axes the shapes ever differed on:
+//   full_head      — spell a QualifiedName in HEAD position with its
+//                    full `a::b` path instead of its leaf;
+//   full_args      — the same choice for QualifiedName paths in ARG
+//                    position;
+//   strip_defaults — skip `is_default_filled_arg` args (appended by
+//                    build_mapping AFTER the registry keyed the
+//                    user-written shape).
+// LANDMINE (#405 / a09d620): do NOT delegate this to
+// `canonical::spell` — the engine peels aliases and spells builtin
+// modifiers, but these keys must match the as-registered spelling
+// VERBATIM, alias names included. Same two-contract split as
+// overload.cpp's spell_tid_canonical.
+struct InstanceKeyStyle {
+    bool full_head = false;
+    bool full_args = false;
+    bool strip_defaults = false;
+};
+
+bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
+                        std::string& out, bool in_head = true) {
+    switch (n.kind) {
+        case NodeKind::NameRef:
+            out.append(n.text.data(), n.text.size());
+            return true;
+        case NodeKind::QualifiedName: {
+            const bool full = in_head ? style.full_head : style.full_args;
+            if (!full) {
+                if (n.children.empty() || !n.children.back()
+                    || n.children.back()->kind != NodeKind::NameRef) {
+                    return false;
+                }
+                const Node& leaf = *n.children.back();
+                out.append(leaf.text.data(), leaf.text.size());
+                return true;
+            }
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                if (!n.children[i]) return false;
+                if (!spell_instance_key(*n.children[i], style, out,
+                                        /*in_head=*/false)) {
+                    return false;
+                }
+                if (i + 1 < n.children.size()) out += "::";
+            }
+            return true;
+        }
+        case NodeKind::IntegerLit:
+            out += std::to_string(n.int_value);
+            return true;
+        case NodeKind::BuiltinType:
+            switch (n.keyword_id) {
+                case KeywordId::Void:   out += "void"; return true;
+                case KeywordId::Bool:   out += "bool"; return true;
+                case KeywordId::Int:    out += "int"; return true;
+                case KeywordId::Char:   out += "char"; return true;
+                case KeywordId::Float:  out += "float"; return true;
+                case KeywordId::Double: out += "double"; return true;
+                case KeywordId::Long:   out += "long"; return true;
+                case KeywordId::Short:  out += "short"; return true;
+                default: return false;
+            }
+        case NodeKind::TemplateId: {
+            if (n.children.size() < 2) return false;
+            if (!spell_instance_key(*n.children[0], style, out, in_head)) {
+                return false;
+            }
+            out += '<';
+            const Node& args = *n.children[1];
+            if (args.kind != NodeKind::TemplateArgList) return false;
+            bool need_comma = false;
+            for (std::size_t i = 0; i < args.children.size(); ++i) {
+                if (!args.children[i]) return false;
+                if (style.strip_defaults
+                    && args.children[i]->is_default_filled_arg) {
+                    continue;
+                }
+                if (need_comma) out += ", ";
+                if (!spell_instance_key(*args.children[i], style, out,
+                                        /*in_head=*/false)) {
+                    return false;
+                }
+                need_comma = true;
+            }
+            out += '>';
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
 // Extract a NameRef's owning declaration, used by infer_type when the
 // expression is a variable / parameter / field reference.
 const Declaration* lookup_name_decl(const Node& name_ref,
@@ -1656,73 +1754,12 @@ NodePtr infer_type(const Node& expr,
                 // primary template's begin (whose return-type
                 // NameRef points at the primary's nested iter —
                 // not in `class_ast_to_ir_`).
-                std::function<bool(const Node&)> spell;
-                spell = [&](const Node& n) -> bool {
-                    switch (n.kind) {
-                        case NodeKind::NameRef:
-                            tid_canonical.append(n.text.data(),
-                                                  n.text.size());
-                            return true;
-                        case NodeKind::QualifiedName: {
-                            if (n.children.empty()
-                                || !n.children.back()
-                                || n.children.back()->kind
-                                        != NodeKind::NameRef) {
-                                return false;
-                            }
-                            const Node& leaf = *n.children.back();
-                            tid_canonical.append(leaf.text.data(),
-                                                  leaf.text.size());
-                            return true;
-                        }
-                        case NodeKind::IntegerLit:
-                            tid_canonical +=
-                                std::to_string(n.int_value);
-                            return true;
-                        case NodeKind::BuiltinType: {
-                            switch (n.keyword_id) {
-                                case KeywordId::Void:
-                                    tid_canonical += "void"; return true;
-                                case KeywordId::Bool:
-                                    tid_canonical += "bool"; return true;
-                                case KeywordId::Int:
-                                    tid_canonical += "int"; return true;
-                                case KeywordId::Char:
-                                    tid_canonical += "char"; return true;
-                                case KeywordId::Float:
-                                    tid_canonical += "float"; return true;
-                                case KeywordId::Double:
-                                    tid_canonical += "double"; return true;
-                                case KeywordId::Long:
-                                    tid_canonical += "long"; return true;
-                                case KeywordId::Short:
-                                    tid_canonical += "short"; return true;
-                                default:
-                                    return false;
-                            }
-                        }
-                        case NodeKind::TemplateId: {
-                            if (n.children.size() < 2) return false;
-                            if (!spell(*n.children[0])) return false;
-                            tid_canonical += '<';
-                            const Node& args = *n.children[1];
-                            if (args.kind != NodeKind::TemplateArgList) {
-                                return false;
-                            }
-                            for (std::size_t i = 0;
-                                 i < args.children.size(); ++i) {
-                                if (i) tid_canonical += ", ";
-                                if (!args.children[i]) return false;
-                                if (!spell(*args.children[i])) return false;
-                            }
-                            tid_canonical += '>';
-                            return true;
-                        }
-                        default:
-                            return false;
-                    }
-                };
-                if (!spell(*base)) return nullptr;
+                // Leaf-everywhere shape: QualifiedNames truncate to
+                // their leaf in head AND arg position, defaults kept.
+                if (!spell_instance_key(*base, InstanceKeyStyle{},
+                                        tid_canonical)) {
+                    return nullptr;
+                }
             } else if (base->kind != NodeKind::NameRef) {
                 return nullptr;
             }
@@ -1744,7 +1781,8 @@ NodePtr infer_type(const Node& expr,
                 base->kind == NodeKind::TemplateId
                     ? st.intern(tid_canonical)
                     : base->text};
-            // #517 — `spell` above truncates a QualifiedName ARGUMENT to
+            // #517 — the leaf-everywhere `tid_canonical` spelling above
+            // truncates a QualifiedName ARGUMENT to
             // its leaf, so `RI<Cont<int>::iterator>` keys as
             // `RI<iterator>`. That degenerate key can COLLIDE with a
             // real instance the instantiator filed for a class-scope
@@ -1771,81 +1809,14 @@ NodePtr infer_type(const Node& expr,
                      && strip_defaults >= 0;
                  --strip_defaults) {
                 std::string full_arg_key;
-                bool ok = true;
-                std::function<bool(const Node&, bool)> spell_qual_args;
-                spell_qual_args = [&](const Node& m, bool is_top_head) -> bool {
-                    switch (m.kind) {
-                        case NodeKind::NameRef:
-                            full_arg_key.append(m.text.data(), m.text.size());
-                            return true;
-                        case NodeKind::QualifiedName:
-                            if (is_top_head) {
-                                if (m.children.empty() || !m.children.back()
-                                    || m.children.back()->kind
-                                            != NodeKind::NameRef) {
-                                    return false;
-                                }
-                                full_arg_key.append(
-                                    m.children.back()->text.data(),
-                                    m.children.back()->text.size());
-                                return true;
-                            }
-                            for (std::size_t i = 0;
-                                 i < m.children.size(); ++i) {
-                                if (!m.children[i]) return false;
-                                if (!spell_qual_args(*m.children[i], false)) {
-                                    return false;
-                                }
-                                if (i + 1 < m.children.size()) {
-                                    full_arg_key += "::";
-                                }
-                            }
-                            return true;
-                        case NodeKind::IntegerLit:
-                            full_arg_key += std::to_string(m.int_value);
-                            return true;
-                        case NodeKind::BuiltinType:
-                            switch (m.keyword_id) {
-                                case KeywordId::Void:   full_arg_key += "void"; return true;
-                                case KeywordId::Bool:   full_arg_key += "bool"; return true;
-                                case KeywordId::Int:    full_arg_key += "int"; return true;
-                                case KeywordId::Char:   full_arg_key += "char"; return true;
-                                case KeywordId::Float:  full_arg_key += "float"; return true;
-                                case KeywordId::Double: full_arg_key += "double"; return true;
-                                case KeywordId::Long:   full_arg_key += "long"; return true;
-                                case KeywordId::Short:  full_arg_key += "short"; return true;
-                                default: return false;
-                            }
-                        case NodeKind::TemplateId: {
-                            if (m.children.size() < 2) return false;
-                            if (!spell_qual_args(*m.children[0], is_top_head)) {
-                                return false;
-                            }
-                            full_arg_key += '<';
-                            const Node& ma = *m.children[1];
-                            if (ma.kind != NodeKind::TemplateArgList) return false;
-                            bool need_comma = false;
-                            for (std::size_t i = 0;
-                                 i < ma.children.size(); ++i) {
-                                if (!ma.children[i]) return false;
-                                if (strip_defaults
-                                    && ma.children[i]->is_default_filled_arg) {
-                                    continue;
-                                }
-                                if (need_comma) full_arg_key += ", ";
-                                if (!spell_qual_args(*ma.children[i], false)) {
-                                    return false;
-                                }
-                                need_comma = true;
-                            }
-                            full_arg_key += '>';
-                            return true;
-                        }
-                        default:
-                            return false;
-                    }
-                };
-                ok = spell_qual_args(*base, /*is_top_head=*/true);
+                // Bare head, full-path args; the loop tries the
+                // default-stripped shape first, then as-written.
+                bool ok = spell_instance_key(
+                    *base,
+                    InstanceKeyStyle{/*full_head=*/false,
+                                     /*full_args=*/true,
+                                     /*strip_defaults=*/strip_defaults != 0},
+                    full_arg_key);
                 if (ok && full_arg_key != tid_canonical) {
                     LookupResult full_res =
                         try_lookup({st.intern(full_arg_key)});
@@ -1915,73 +1886,12 @@ NodePtr infer_type(const Node& expr,
                 // name followed by spell()'d args. Nested QualifiedName
                 // ARG paths are emitted in FULL so they line up with
                 // the canonical_name.cpp `spell` used at registration.
-                std::function<bool(const Node&, bool)> spell_strip;
-                spell_strip = [&](const Node& m, bool is_top_head) -> bool {
-                    switch (m.kind) {
-                        case NodeKind::NameRef:
-                            stripped.append(m.text.data(), m.text.size());
-                            return true;
-                        case NodeKind::QualifiedName:
-                            if (is_top_head) {
-                                if (m.children.empty()
-                                    || !m.children.back()
-                                    || m.children.back()->kind
-                                            != NodeKind::NameRef) {
-                                    return false;
-                                }
-                                stripped.append(m.children.back()->text.data(),
-                                                m.children.back()->text.size());
-                                return true;
-                            }
-                            for (std::size_t i = 0;
-                                 i < m.children.size(); ++i) {
-                                if (!m.children[i]) return false;
-                                if (!spell_strip(*m.children[i], false)) return false;
-                                if (i + 1 < m.children.size()) stripped += "::";
-                            }
-                            return true;
-                        case NodeKind::IntegerLit:
-                            stripped += std::to_string(m.int_value);
-                            return true;
-                        case NodeKind::BuiltinType:
-                            switch (m.keyword_id) {
-                                case KeywordId::Void:   stripped += "void"; return true;
-                                case KeywordId::Bool:   stripped += "bool"; return true;
-                                case KeywordId::Int:    stripped += "int"; return true;
-                                case KeywordId::Char:   stripped += "char"; return true;
-                                case KeywordId::Float:  stripped += "float"; return true;
-                                case KeywordId::Double: stripped += "double"; return true;
-                                case KeywordId::Long:   stripped += "long"; return true;
-                                case KeywordId::Short:  stripped += "short"; return true;
-                                default: return false;
-                            }
-                        case NodeKind::TemplateId: {
-                            if (m.children.size() < 2) return false;
-                            if (!spell_strip(*m.children[0], is_top_head)) return false;
-                            stripped += '<';
-                            const Node& ma = *m.children[1];
-                            if (ma.kind != NodeKind::TemplateArgList) return false;
-                            bool need_comma = false;
-                            for (std::size_t i = 0;
-                                 i < ma.children.size(); ++i) {
-                                if (!ma.children[i]) return false;
-                                if (ma.children[i]->is_default_filled_arg) {
-                                    continue;
-                                }
-                                if (need_comma) stripped += ", ";
-                                // Args use full-path even when the
-                                // top-level head was bare.
-                                if (!spell_strip(*ma.children[i], false)) return false;
-                                need_comma = true;
-                            }
-                            stripped += '>';
-                            return true;
-                        }
-                        default:
-                            return false;
-                    }
-                };
-                if (spell_strip(*base, /*is_top_head=*/true)
+                if (spell_instance_key(*base,
+                                       InstanceKeyStyle{
+                                           /*full_head=*/false,
+                                           /*full_args=*/true,
+                                           /*strip_defaults=*/true},
+                                       stripped)
                     && stripped != tid_canonical) {
                     res = try_lookup({st.intern(stripped)});
                     // Also try qpath when the base's head is a
@@ -2018,68 +1928,19 @@ NodePtr infer_type(const Node& expr,
                 if (!res.found_any()
                     && base->kind == NodeKind::TemplateId) {
                     std::string stripped_full;
-                    std::function<bool(const Node&)> spell_full_strip;
-                    spell_full_strip = [&](const Node& m) -> bool {
-                        switch (m.kind) {
-                            case NodeKind::NameRef:
-                                stripped_full.append(m.text.data(),
-                                                     m.text.size());
-                                return true;
-                            case NodeKind::QualifiedName:
-                                for (std::size_t i = 0;
-                                     i < m.children.size(); ++i) {
-                                    if (!m.children[i]) return false;
-                                    if (!spell_full_strip(*m.children[i])) return false;
-                                    if (i + 1 < m.children.size()) stripped_full += "::";
-                                }
-                                return true;
-                            case NodeKind::IntegerLit:
-                                stripped_full += std::to_string(m.int_value);
-                                return true;
-                            case NodeKind::BuiltinType:
-                                switch (m.keyword_id) {
-                                    case KeywordId::Void:   stripped_full += "void"; return true;
-                                    case KeywordId::Bool:   stripped_full += "bool"; return true;
-                                    case KeywordId::Int:    stripped_full += "int"; return true;
-                                    case KeywordId::Char:   stripped_full += "char"; return true;
-                                    case KeywordId::Float:  stripped_full += "float"; return true;
-                                    case KeywordId::Double: stripped_full += "double"; return true;
-                                    case KeywordId::Long:   stripped_full += "long"; return true;
-                                    case KeywordId::Short:  stripped_full += "short"; return true;
-                                    default: return false;
-                                }
-                            case NodeKind::TemplateId: {
-                                if (m.children.size() < 2) return false;
-                                if (!spell_full_strip(*m.children[0])) return false;
-                                stripped_full += '<';
-                                const Node& ma = *m.children[1];
-                                if (ma.kind != NodeKind::TemplateArgList) return false;
-                                bool need_comma = false;
-                                for (std::size_t i = 0;
-                                     i < ma.children.size(); ++i) {
-                                    if (!ma.children[i]) return false;
-                                    if (ma.children[i]->is_default_filled_arg) {
-                                        continue;
-                                    }
-                                    if (need_comma) stripped_full += ", ";
-                                    if (!spell_full_strip(*ma.children[i])) return false;
-                                    need_comma = true;
-                                }
-                                stripped_full += '>';
-                                return true;
-                            }
-                            default:
-                                return false;
-                        }
-                    };
-                    if (spell_full_strip(*base)
+                    if (spell_instance_key(*base,
+                                           InstanceKeyStyle{
+                                               /*full_head=*/true,
+                                               /*full_args=*/true,
+                                               /*strip_defaults=*/true},
+                                           stripped_full)
                         && stripped_full != tid_canonical
                         && stripped_full != stripped) {
                         res = try_lookup({st.intern(stripped_full)});
                     }
                 }
             }
-            // CB-125 second-attempt: the spell lambda above truncates
+            // CB-125 second-attempt: the `tid_canonical` spelling truncates
             // a QualifiedName arg to its leaf
             // (`Node<std::tracked<int>>` → `Node<tracked<int>>`),
             // missing instances the instantiator registered under
@@ -2102,55 +1963,13 @@ NodePtr infer_type(const Node& expr,
             if ((!res.found_any() || res.is_ambiguous || only_primary)
                 && base->kind == NodeKind::TemplateId) {
                 std::string full;
-                std::function<bool(const Node&)> spell_full;
-                spell_full = [&](const Node& n) -> bool {
-                    switch (n.kind) {
-                        case NodeKind::NameRef:
-                            full.append(n.text.data(), n.text.size());
-                            return true;
-                        case NodeKind::QualifiedName:
-                            for (std::size_t i = 0;
-                                 i < n.children.size(); ++i) {
-                                if (!n.children[i]) return false;
-                                if (!spell_full(*n.children[i])) return false;
-                                if (i + 1 < n.children.size()) full += "::";
-                            }
-                            return true;
-                        case NodeKind::IntegerLit:
-                            full += std::to_string(n.int_value);
-                            return true;
-                        case NodeKind::BuiltinType:
-                            switch (n.keyword_id) {
-                                case KeywordId::Void:   full += "void"; return true;
-                                case KeywordId::Bool:   full += "bool"; return true;
-                                case KeywordId::Int:    full += "int"; return true;
-                                case KeywordId::Char:   full += "char"; return true;
-                                case KeywordId::Float:  full += "float"; return true;
-                                case KeywordId::Double: full += "double"; return true;
-                                case KeywordId::Long:   full += "long"; return true;
-                                case KeywordId::Short:  full += "short"; return true;
-                                default: return false;
-                            }
-                        case NodeKind::TemplateId: {
-                            if (n.children.size() < 2) return false;
-                            if (!spell_full(*n.children[0])) return false;
-                            full += '<';
-                            const Node& args = *n.children[1];
-                            if (args.kind != NodeKind::TemplateArgList) return false;
-                            for (std::size_t i = 0;
-                                 i < args.children.size(); ++i) {
-                                if (i) full += ", ";
-                                if (!args.children[i]) return false;
-                                if (!spell_full(*args.children[i])) return false;
-                            }
-                            full += '>';
-                            return true;
-                        }
-                        default:
-                            return false;
-                    }
-                };
-                if (spell_full(*base) && full != tid_canonical) {
+                if (spell_instance_key(*base,
+                                       InstanceKeyStyle{
+                                           /*full_head=*/true,
+                                           /*full_args=*/true,
+                                           /*strip_defaults=*/false},
+                                       full)
+                    && full != tid_canonical) {
                     LookupResult full_res = try_lookup({st.intern(full)});
                     bool got_concrete = false;
                     if (full_res.found_any() && !full_res.is_ambiguous) {
@@ -2181,75 +2000,12 @@ NodePtr infer_type(const Node& expr,
             if ((!res.found_any() || res.is_ambiguous)
                 && base->kind == NodeKind::TemplateId) {
                 std::string bare_full;
-                std::function<bool(const Node&, bool)> spell_bare_full;
-                spell_bare_full = [&](const Node& m, bool is_top_head) -> bool {
-                    switch (m.kind) {
-                        case NodeKind::NameRef:
-                            bare_full.append(m.text.data(), m.text.size());
-                            return true;
-                        case NodeKind::QualifiedName:
-                            if (is_top_head) {
-                                if (m.children.empty()
-                                    || !m.children.back()
-                                    || m.children.back()->kind
-                                            != NodeKind::NameRef) {
-                                    return false;
-                                }
-                                bare_full.append(
-                                    m.children.back()->text.data(),
-                                    m.children.back()->text.size());
-                                return true;
-                            }
-                            for (std::size_t i = 0;
-                                 i < m.children.size(); ++i) {
-                                if (!m.children[i]) return false;
-                                if (!spell_bare_full(*m.children[i], false)) {
-                                    return false;
-                                }
-                                if (i + 1 < m.children.size()) {
-                                    bare_full += "::";
-                                }
-                            }
-                            return true;
-                        case NodeKind::IntegerLit:
-                            bare_full += std::to_string(m.int_value);
-                            return true;
-                        case NodeKind::BuiltinType:
-                            switch (m.keyword_id) {
-                                case KeywordId::Void:   bare_full += "void"; return true;
-                                case KeywordId::Bool:   bare_full += "bool"; return true;
-                                case KeywordId::Int:    bare_full += "int"; return true;
-                                case KeywordId::Char:   bare_full += "char"; return true;
-                                case KeywordId::Float:  bare_full += "float"; return true;
-                                case KeywordId::Double: bare_full += "double"; return true;
-                                case KeywordId::Long:   bare_full += "long"; return true;
-                                case KeywordId::Short:  bare_full += "short"; return true;
-                                default: return false;
-                            }
-                        case NodeKind::TemplateId: {
-                            if (m.children.size() < 2) return false;
-                            if (!spell_bare_full(*m.children[0], is_top_head)) {
-                                return false;
-                            }
-                            bare_full += '<';
-                            const Node& ma = *m.children[1];
-                            if (ma.kind != NodeKind::TemplateArgList) return false;
-                            for (std::size_t i = 0;
-                                 i < ma.children.size(); ++i) {
-                                if (i) bare_full += ", ";
-                                if (!ma.children[i]) return false;
-                                if (!spell_bare_full(*ma.children[i], false)) {
-                                    return false;
-                                }
-                            }
-                            bare_full += '>';
-                            return true;
-                        }
-                        default:
-                            return false;
-                    }
-                };
-                if (spell_bare_full(*base, /*is_top_head=*/true)
+                if (spell_instance_key(*base,
+                                       InstanceKeyStyle{
+                                           /*full_head=*/false,
+                                           /*full_args=*/true,
+                                           /*strip_defaults=*/false},
+                                       bare_full)
                     && bare_full != tid_canonical) {
                     res = try_lookup({st.intern(bare_full)});
                     // The instance is parked in the primary
