@@ -197,6 +197,9 @@
 //        Note binary-op's F3 encodes the SAME belief (`closed &&
 //        saw_comma → defer`), so the two agree here; fixing #228
 //        means changing both, consistently, in stage 3.
+//        `comma-expr` asks a related but DIFFERENT question about the
+//        same comma — see the COMMA CONTEXT note next to the API
+//        declarations (#482).
 //
 //   C3 empty_args (`Foo<>`), #143 — SOUND: `a < > b` has no operand
 //        between the two operators.
@@ -453,6 +456,37 @@ Enclosing find_enclosing_angle(const Node& p, std::size_t from,
 // Does `head` name a template per `mask`? Null head → false.
 bool head_matches(const Node* head, const HeadMask& mask);
 
+// ------------------------------------------------------------
+//  COMMA CONTEXT — three predicates, one judgement (#482)
+// ------------------------------------------------------------
+// "What does this `,` separate?" is asked at two different
+// granularities, and both answers used to be hand-rolled in the rule
+// that needed them. They live here TOGETHER so a change to one is made
+// in sight of the other:
+//
+//   in_expression_paren(p)          — the shared premise. Is this
+//        ParenGroup an expression context at all? Both predicates below
+//        are false outside one, and neither may be read as evidence in
+//        a declarator's param list.
+//
+//   comma_is_call_separator(p, at)  — PAREN-level, asked by the angle
+//        disambiguator (S1/C2, S2/F3). "The span `<…,…>` I am looking
+//        at sits in this paren; is the paren's comma an argument
+//        separator, so the comparison reading `(x < A), (B > name)`
+//        also parses?" Evidence: a declarator-shaped slot after the
+//        closing `>`.
+//
+//   in_argument_slot(p, i)          — SLOT-level, asked by `comma-expr`
+//        (#274). "Can slot `i` hold anything but an argument?"
+//        Evidence: the slot is first, or the live slot in front of it
+//        is a `,` or an operator no callee could end with.
+//
+// They are NOT interchangeable and neither implies the other: the
+// paren-level one is about a comma that has already been seen inside an
+// angle span, the slot-level one is about the position a `(…)` group
+// occupies among its siblings. What they must not do is disagree about
+// the premise — hence the single `in_expression_paren`.
+//
 // Is `p` a parenthesised EXPRESSION context — a call-argument list —
 // rather than a declarator param-list? Inside one, a top-level `,`
 // between a `<` and a `>` may be the ARGUMENT separator, so it is not
@@ -478,6 +512,19 @@ bool in_expression_paren(const Node& p);
 // declines to fold the template-id and the other has to be willing to
 // fold the two comparisons, or nothing folds at all.
 bool comma_is_call_separator(const Node& p, std::size_t close_idx);
+
+// #274 / #634 — is slot `i` of `p` a position that can ONLY hold a
+// call ARGUMENT? True when it is the first live slot, when the live
+// slot in front of it is a `,`, or when that slot is an operator token
+// that no callee could ever end with (the `:` of `(c ? 0 : (0, 1))`,
+// the `+` of `(1 + (0, 1))`). A callee — or a declarator's `(*g)` —
+// would occupy the slot otherwise, so `(f)(a, b)` and
+// `int (*g)(int, int)` are both excluded.
+//
+// Only meaningful inside an `in_expression_paren`; `comma-expr`, the
+// one caller, gates on that first. See the COMMA CONTEXT note above
+// for how this differs from `comma_is_call_separator`.
+bool in_argument_slot(const Node& p, std::size_t i);
 
 // S5 — prefold. `at` is the index of a `>` / `>>` in a RAW token
 // vector; returns the index of the matching `<`, or SIZE_MAX when the
