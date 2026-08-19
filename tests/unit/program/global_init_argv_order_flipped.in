@@ -1,0 +1,13 @@
+// Flipped twin of global_init_argv_order (#711, F3): identical TUs,
+// but .args lists beta before alpha — the B block must now precede
+// the A block. Same bytes, different argv, different output: the
+// initialization order is a property of the command line.
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+struct MainInit {
+    MainInit(const char* s, long n) { __cpplet_write_stdout(s, n); }
+};
+MainInit m{"M\n", 2};
+int main() {
+    __cpplet_write_stdout("main\n", 5);
+    return 0;
+}

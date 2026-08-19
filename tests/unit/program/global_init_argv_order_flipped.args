@@ -1,0 +1,3 @@
+--program
+tests/unit/program/aux_global_ctor_beta.cpp
+tests/unit/program/aux_global_ctor_alpha.cpp

@@ -118,6 +118,17 @@ well-formed tree. Consequences and deliberate edges:
   `unsigned int`) key apart and fall through to the downstream
   validators, exactly as before.
 
+Global-initialization order (F3, 2026-08-19): for the current CLI the
+"expanded manifest order" of the `src` model is simply TU argv order,
+and the rule is already a consequence of the merge — TU children are
+concatenated in argv order, `collect_globals` walks the merged tree in
+document order, and the interpreter's `init_globals_eagerly` runs
+`module_->globals` in collection order (#483). Dynamic initializers
+therefore run in TU argv order, top-to-bottom within each TU,
+regardless of which TU defines `main`; no code seam exists to get it
+wrong from. Pinned by tests/unit/program/global_init_argv_order and
+its argv-flipped twin (same TU bytes, flipped .args, flipped output).
+
 The lifetime rule that makes this cheap: a **program arena** — every
 TU's tokens and AST live until process end. IR nodes carry direct
 back-pointers into the AST (`ast_back` on `IrNodePayload` and `IrNode`,

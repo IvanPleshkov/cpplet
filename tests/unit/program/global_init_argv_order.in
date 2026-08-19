@@ -1,0 +1,14 @@
+// --program global-init order (#711, F3): dynamic initializers run in
+// TU argv order, top-to-bottom within a TU. argv is alpha, beta, then
+// this TU, so the ctor lines must read A1 A2 B1 B2 M before main runs.
+// The flipped .args twin (global_init_argv_order_flipped) proves the
+// order tracks argv, not file names or discovery order.
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+struct MainInit {
+    MainInit(const char* s, long n) { __cpplet_write_stdout(s, n); }
+};
+MainInit m{"M\n", 2};
+int main() {
+    __cpplet_write_stdout("main\n", 5);
+    return 0;
+}
