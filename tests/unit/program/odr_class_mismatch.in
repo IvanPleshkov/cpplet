@@ -1,0 +1,12 @@
+// --program negative test (F1 / #711): the same class name is defined
+// in both TUs with DIFFERENT bodies. Duplicate classes were previously
+// a silent double (validate_redefinitions only judges functions and
+// variables); the link merge now diagnoses the mismatch at the later
+// definition and nothing runs — main's exit value must never surface.
+class Cfg {
+ public:
+    long a;
+    long b;
+};
+
+int main() { return 7; }

@@ -1,0 +1,14 @@
+// --program dedup positive test (F1 / #711): a header included by BOTH
+// TUs contributes a class, an inline function and a function template
+// to both parse trees. The link merge drops the second TU's
+// token-identical copies, so the program builds and runs instead of
+// dying on a false "redefinition" — exit = 5 + 20 + 10 = 35.
+#include "aux_dedup_shared.h"
+
+int from_impl();
+
+int main() {
+    Acc m(pick_second(2, 5));
+    m.bump(twice(10));
+    return m.total + from_impl();
+}

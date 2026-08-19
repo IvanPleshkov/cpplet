@@ -81,6 +81,38 @@ a portability warning.
 - exactly one `main`;
 - one merged IR module, one execution.
 
+The dedup mechanism (F1, 2026-08-19; `semantics::ProgramMerger`,
+src/semantics/merge_program.{h,cpp}, invoked from `run_pipeline`'s LINK
+step): as each TU's parse tree is appended, every top-level definition
+gets an **identity key** — enclosing namespace path + spelled modifier /
+template-head prefix + kind tag + the definition's identity children
+(name + parameter list for functions, head name for classes, declarator
+for variables), spelled by a deterministic parse-subtree serializer over
+kind + all parse-time payload fields (locations, `tu_order` and serials
+excluded, since they differ between TUs by construction). A later TU's
+definition whose key matches one merged from a PREVIOUS TU is compared
+by FULL subtree spelling: token-identical → dropped (the header-shared
+case); differing → `redefinition of 'name'` at the later definition,
+which is then dropped so downstream passes see a well-formed tree.
+Consequences and deliberate edges:
+
+- declarations (bodyless functions, forward classes, `extern` variables
+  without initializers) never conflict and pass through untouched;
+- TU-local entities — `static` definitions, anonymous-namespace
+  contents — never participate: each TU keeps its own;
+- named namespaces merge recursively (their members are the entities,
+  keyed under the namespace path); the namespace node itself never
+  conflicts;
+- enums / alias-declarations / typedefs / concepts dedup only when
+  token-identical and never diagnose (the parse tree cannot reliably
+  split their declaration from definition, e.g. `enum class E : int;`);
+- a TU is never deduped against itself — its registrations apply after
+  its walk — so single-TU semantics (`validate_redefinitions`) stay
+  byte-identical, and that validator still owns same-TU duplicates;
+- functions spelling the same signature differently (`unsigned` vs
+  `unsigned int`) key apart and fall through to the downstream
+  validators, exactly as before.
+
 The lifetime rule that makes this cheap: a **program arena** — every
 TU's tokens and AST live until process end. IR nodes carry direct
 back-pointers into the AST (`ast_back` on `IrNodePayload` and `IrNode`,
