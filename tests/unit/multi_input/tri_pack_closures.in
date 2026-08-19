@@ -1,0 +1,19 @@
+// #291 tri-compile bit-identity harness, dump mode. The .args switch
+// the runner's invocation into --dump-instance-symbols over inputs
+// [P, Q, P] with P = this file and Q = aux_tri_pack_q.cpp (a dump
+// flag takes precedence over the runner-appended --execute).
+//
+// Pack-capture lambdas are the shape that BROKE before the #291
+// reset: `synthesize_pack_capture_closures` minted `__lambda_X_<seq>`
+// names from a process-lifetime counter, so run 2 of P named its
+// closures `__lambda_0_2` / `__lambda_0_3` instead of `__lambda_0_0`
+// / `__lambda_0_1`. The golden's third section is byte-identical to
+// its first, pinning the per-Compiler reset.
+
+template<class... Ts>
+int sum_via_lambda(Ts... vs) {
+    auto f = [vs...]() { return (vs + ...); };
+    return f();
+}
+
+int main() { return sum_via_lambda(1, 2, 3) + sum_via_lambda(10, 20) == 36 ? 0 : 9; }

@@ -646,6 +646,11 @@ int Compiler::dump_tree_ir()         { return run_pipeline(Stage::TreeIr); }
 int Compiler::execute()              { return run_pipeline(Stage::Execute); }
 
 int Compiler::run_pipeline(Stage stop) {
+    // #291 — a multi-input process runs one Compiler per input; the
+    // instantiation module keeps process-lifetime mutable state that
+    // would otherwise leak the previous compilation's counters and
+    // AST pointers into this one.
+    reset_instantiation_process_state();
     // Phases 1-7. These owners (source buffer + intermediate token vectors)
     // must outlive the whole pipeline: parser AST nodes hold `string_view`s
     // into this storage, so it stays in function scope, exactly as the six

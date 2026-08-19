@@ -180,6 +180,14 @@ int instantiate_all(SymbolTable& st,
                     Node& root,
                     int max_depth = 1024);
 
+// #291 — reset this module's process-lifetime mutable state (the
+// default-arg-fill NodeKey set, the synthesized pack-closure name
+// counter, the borrowed member-specialization table). Called once per
+// Compiler at the head of `run_pipeline` so the sequential
+// compilations of one multi-input process stay bit-identical to N
+// separate processes and hold no pointers into a freed AST.
+void reset_instantiation_process_state();
+
 // Reduce `Tmpl<ConcreteArgs>::member_alias` shapes sitting in
 // TEMPLATE-ARGUMENT position anywhere under `root` to their
 // underlying types (`duration<float, milli>::rep` → `float`).
