@@ -303,12 +303,19 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
                 auto it = defs_.find(e.key);
                 if (mode == Mode::Dedup && it != defs_.end()) {
                     drop = true;
-                    if (it->second != e.spelling) {
+                    bool matched = false;
+                    for (const std::string& s : it->second) {
+                        if (s == e.spelling) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (!matched) {
                         diag_.error(loc_of(*e.diag_node),
                                     "redefinition of '" + e.name + "'");
                     }
                 } else if (mode == Mode::Seed) {
-                    defs_.emplace(std::move(e.key), std::move(e.spelling));
+                    defs_[std::move(e.key)].push_back(std::move(e.spelling));
                 } else {
                     pending_defs_.emplace_back(std::move(e.key),
                                                std::move(e.spelling));
@@ -333,7 +340,15 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
 
 void ProgramMerger::flush_pending() {
     for (auto& kv : pending_defs_) {
-        defs_.emplace(std::move(kv.first), std::move(kv.second));
+        std::vector<std::string>& spellings = defs_[std::move(kv.first)];
+        bool present = false;
+        for (const std::string& s : spellings) {
+            if (s == kv.second) {
+                present = true;
+                break;
+            }
+        }
+        if (!present) spellings.push_back(std::move(kv.second));
     }
     pending_defs_.clear();
     for (auto& k : pending_opaque_) opaque_.insert(std::move(k));

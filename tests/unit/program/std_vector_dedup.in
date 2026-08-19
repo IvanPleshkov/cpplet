@@ -1,0 +1,21 @@
+// F2 (#711): two TUs both include <vector> and <string> via the std/
+// include path and exchange a std::vector<int> across the TU boundary
+// (the aux TU builds it, this TU's main consumes it through a declared
+// function). Exercises the link merge's dedup over the full std/
+// surface — hundreds of shared classes, templates and inline entities,
+// including same-key-different-body pairs std/ legitimately contains
+// (unwrap_ref_decay in <type_traits> vs <functional>, the function_ref
+// partial specializations). Exit = (3+4+5) + strlen("ok!") = 15.
+#include <vector>
+#include <string>
+
+std::vector<int> build_values();
+std::string label();
+
+int main() {
+    std::vector<int> v = build_values();
+    int sum = 0;
+    for (std::size_t i = 0; i < v.size(); ++i) sum += v[i];
+    std::string s = label();
+    return sum + (int)s.size();
+}

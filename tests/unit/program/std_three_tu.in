@@ -1,0 +1,22 @@
+// F2 (#711): THREE TUs, all including <vector> and <string>. The
+// builder TU makes a std::vector<int>, the middle TU consumes it and
+// computes a scaled sum, this TU's main consumes both — so the std/
+// dedup must hold with two later TUs each re-presenting the whole
+// header surface. v = {3,4,5, scaled_sum(2)=24} sums to 36;
+// label() + "??" is 5 chars. Exit = 36 + 5 = 41.
+#include <vector>
+#include <string>
+
+std::vector<int> build_values();
+std::string label();
+int scaled_sum(int factor);
+
+int main() {
+    std::vector<int> v = build_values();
+    v.push_back(scaled_sum(2));
+    int sum = 0;
+    for (std::size_t i = 0; i < v.size(); ++i) sum += v[i];
+    std::string s = label();
+    s += "??";
+    return sum + (int)s.size();
+}

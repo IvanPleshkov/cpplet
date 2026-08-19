@@ -89,12 +89,17 @@ template-head prefix + kind tag + the definition's identity children
 (name + parameter list for functions, head name for classes, declarator
 for variables), spelled by a deterministic parse-subtree serializer over
 kind + all parse-time payload fields (locations, `tu_order` and serials
-excluded, since they differ between TUs by construction). A later TU's
-definition whose key matches one merged from a PREVIOUS TU is compared
-by FULL subtree spelling: token-identical → dropped (the header-shared
-case); differing → `redefinition of 'name'` at the later definition,
-which is then dropped so downstream passes see a well-formed tree.
-Consequences and deliberate edges:
+excluded, since they differ between TUs by construction). Each key maps
+to EVERY full-subtree spelling previous TUs registered under it (F2: one
+TU can legitimately hold several differing definitions of one key —
+std/ defines `unwrap_ref_decay` in both `<type_traits>` and
+`<functional>`, and partial specializations of one template share a
+key — and single-TU semantics tolerate that, so the merge must too). A
+later TU's definition whose key matches one merged from a PREVIOUS TU is
+compared against all registered spellings: matching ANY → dropped (the
+header-shared case); matching none → `redefinition of 'name'` at the
+later definition, which is then dropped so downstream passes see a
+well-formed tree. Consequences and deliberate edges:
 
 - declarations (bodyless functions, forward classes, `extern` variables
   without initializers) never conflict and pass through untouched;

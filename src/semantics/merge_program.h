@@ -52,8 +52,15 @@ private:
 
     Diagnostics& diag_;
     // Bucket A — keyed definitions (functions, classes, variables,
-    // template-wrapped forms): identity key -> full subtree spelling.
-    std::unordered_map<std::string, std::string> defs_;
+    // template-wrapped forms): identity key -> every subtree spelling a
+    // previous TU registered under it. One TU can legitimately hold
+    // SEVERAL differing definitions of one key (std/ defines
+    // unwrap_ref_decay in both <type_traits> and <functional>; partial
+    // specializations of one template share a key) — single-TU semantics
+    // tolerate that, so the merge must too: a later TU's copy is dropped
+    // when it matches ANY registered spelling and diagnosed only when it
+    // matches none.
+    std::unordered_map<std::string, std::vector<std::string>> defs_;
     // Bucket B — identical-only dedup (enums, aliases, typedefs,
     // concepts, whose decl-vs-def split the parse tree can't pin): the
     // key IS the full spelling, so a differing sibling never collides.
