@@ -2073,10 +2073,30 @@ struct __find_end_fn {
         return std::find_end(f1, l1, f2, l2);
     }
 };
+// `ranges::find_first_of(R1&&, R2&&, Pred = {})` returns
+// `borrowed_iterator_t<R1>` — an iterator, which is what the
+// four-argument form already hands back, so the range form can be
+// added without touching the return shape (#495; the *subrange*-
+// returning siblings `find_end` / `search` are #368's item).
 struct __find_first_of_fn {
     template<class It1, class S1, class It2, class S2>
     constexpr It1 operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
         return std::find_first_of(f1, l1, f2, l2);
+    }
+    template<class It1, class S1, class It2, class S2, class Pred>
+    constexpr It1 operator()(It1 f1, S1 l1, It2 f2, S2 l2, Pred pred) const {
+        return std::find_first_of(f1, l1, f2, l2, pred);
+    }
+    template<class R1, class R2>
+    constexpr auto operator()(R1&& r1, R2&& r2) const {
+        return std::find_first_of(std::ranges::begin(r1), std::ranges::end(r1),
+                                  std::ranges::begin(r2), std::ranges::end(r2));
+    }
+    template<class R1, class R2, class Pred>
+    constexpr auto operator()(R1&& r1, R2&& r2, Pred pred) const {
+        return std::find_first_of(std::ranges::begin(r1), std::ranges::end(r1),
+                                  std::ranges::begin(r2), std::ranges::end(r2),
+                                  pred);
     }
 };
 // A "range-ish" first argument for CPO overload splitting: the 2-arg
@@ -2271,10 +2291,31 @@ struct __generate_n_fn {
         return std::generate_n(first, n, gen);
     }
 };
+// The value-picking CPOs each have a range form
+// ([alg.min.max]/`ranges::min(R&&, Comp = {})`) that returns the
+// element BY VALUE — unlike the two-argument form, which returns a
+// reference into its arguments. `min` and `max` get theirs here;
+// `minmax` cannot yet have one (see the note in `__minmax_fn`).
+// The range overloads below are
+// `__cpo_rangeish`-guarded so `min(3, 7)` still lands on the
+// two-value form, and the comparator form additionally excludes a
+// range-ish / pointer second argument so `min(s1, s2)` over two
+// strings and `min(arr, arr + n)` cannot mistake the second range
+// for a comparator (#495 — without these overloads the range call
+// had no viable candidate at all and lowered to Placeholder).
+//
+// The `initializer_list` overloads must stay: a braced-init-list
+// argument only ever deduces against an `initializer_list<T>`
+// parameter, never against `R&&`.
 struct __min_fn {
     template<class T>
     constexpr const T& operator()(const T& a, const T& b) const {
         return std::min(a, b);
+    }
+    template<class T, class Compare>
+        requires (!__cpo_rangeish<Compare> && !is_pointer_v<Compare>)
+    constexpr const T& operator()(const T& a, const T& b, Compare comp) const {
+        return std::min(a, b, comp);
     }
     template<class T>
     constexpr T operator()(initializer_list<T> il) const {
@@ -2284,11 +2325,27 @@ struct __min_fn {
     constexpr T operator()(initializer_list<T> il, Compare comp) const {
         return std::min(il, comp);
     }
+    template<class R>
+        requires __cpo_rangeish<R>
+    constexpr range_value_t<R> operator()(R&& r) const {
+        return *std::min_element(std::ranges::begin(r), std::ranges::end(r));
+    }
+    template<class R, class Compare>
+        requires (__cpo_rangeish<R> && !__cpo_rangeish<Compare>
+                  && !is_pointer_v<Compare>)
+    constexpr range_value_t<R> operator()(R&& r, Compare comp) const {
+        return *std::min_element(std::ranges::begin(r), std::ranges::end(r), comp);
+    }
 };
 struct __max_fn {
     template<class T>
     constexpr const T& operator()(const T& a, const T& b) const {
         return std::max(a, b);
+    }
+    template<class T, class Compare>
+        requires (!__cpo_rangeish<Compare> && !is_pointer_v<Compare>)
+    constexpr const T& operator()(const T& a, const T& b, Compare comp) const {
+        return std::max(a, b, comp);
     }
     template<class T>
     constexpr T operator()(initializer_list<T> il) const {
@@ -2298,12 +2355,36 @@ struct __max_fn {
     constexpr T operator()(initializer_list<T> il, Compare comp) const {
         return std::max(il, comp);
     }
+    template<class R>
+        requires __cpo_rangeish<R>
+    constexpr range_value_t<R> operator()(R&& r) const {
+        return *std::max_element(std::ranges::begin(r), std::ranges::end(r));
+    }
+    template<class R, class Compare>
+        requires (__cpo_rangeish<R> && !__cpo_rangeish<Compare>
+                  && !is_pointer_v<Compare>)
+    constexpr range_value_t<R> operator()(R&& r, Compare comp) const {
+        return *std::max_element(std::ranges::begin(r), std::ranges::end(r), comp);
+    }
 };
 struct __minmax_fn {
     template<class T>
     constexpr pair<const T&, const T&> operator()(const T& a, const T& b) const {
         return a < b ? pair<const T&, const T&>(a, b) : pair<const T&, const T&>(b, a);
     }
+    // BLOCKED: the range form `minmax(R&&)` must return
+    // `minmax_result<range_value_t<R>>` ([alg.min.max]), and that
+    // spelling — a class template whose argument is itself an alias
+    // template specialisation — lowers to Placeholder in a dependent
+    // function's return type or in the type of a local it returns.
+    // Repro (no niebloid involved), see #495:
+    //     template<class R>
+    //     std::ranges::minmax_result<std::ranges::range_value_t<R>>
+    //     f(R&& r) { … }
+    // Left unimplemented rather than papered over with a body-local
+    // `using`, per the std/ no-half-measures rule; `min` and `max`
+    // above need no such dance because they return `range_value_t<R>`
+    // directly.
 };
 struct __min_element_fn {
     template<class It, class S>
@@ -2569,6 +2650,20 @@ struct __includes_fn {
     constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
         return std::includes(f1, l1, f2, l2);
     }
+    template<class It1, class S1, class It2, class S2, class Compare>
+    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2, Compare comp) const {
+        return std::includes(f1, l1, f2, l2, comp);
+    }
+    template<class R1, class R2>
+    constexpr bool operator()(R1&& r1, R2&& r2) const {
+        return std::includes(std::ranges::begin(r1), std::ranges::end(r1),
+                             std::ranges::begin(r2), std::ranges::end(r2));
+    }
+    template<class R1, class R2, class Compare>
+    constexpr bool operator()(R1&& r1, R2&& r2, Compare comp) const {
+        return std::includes(std::ranges::begin(r1), std::ranges::end(r1),
+                             std::ranges::begin(r2), std::ranges::end(r2), comp);
+    }
 };
 struct __set_union_fn {
     template<class It1, class S1, class It2, class S2, class Out>
@@ -2754,6 +2849,22 @@ struct __lexicographical_compare_fn {
     template<class It1, class S1, class It2, class S2>
     constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2) const {
         return std::lexicographical_compare(f1, l1, f2, l2);
+    }
+    template<class It1, class S1, class It2, class S2, class Compare>
+    constexpr bool operator()(It1 f1, S1 l1, It2 f2, S2 l2, Compare comp) const {
+        return std::lexicographical_compare(f1, l1, f2, l2, comp);
+    }
+    template<class R1, class R2>
+    constexpr bool operator()(R1&& r1, R2&& r2) const {
+        return std::lexicographical_compare(
+            std::ranges::begin(r1), std::ranges::end(r1),
+            std::ranges::begin(r2), std::ranges::end(r2));
+    }
+    template<class R1, class R2, class Compare>
+    constexpr bool operator()(R1&& r1, R2&& r2, Compare comp) const {
+        return std::lexicographical_compare(
+            std::ranges::begin(r1), std::ranges::end(r1),
+            std::ranges::begin(r2), std::ranges::end(r2), comp);
     }
 };
 struct __fold_left_fn {

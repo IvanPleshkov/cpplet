@@ -1,0 +1,79 @@
+// #495 ranges cluster: the range-taking overloads of the value- and
+// two-range CPOs. Before the fix `std::ranges::min/max` had only the
+// (a, b) and initializer_list forms and `find_first_of` / `includes` /
+// `lexicographical_compare` had only the four-iterator form, so every
+// call below had NO viable candidate and lowered to a Placeholder that
+// trapped at run time (and made the static_asserts unevaluatable).
+//
+// Expectations cross-checked against g++ 13.3 -std=c++20.
+#include <algorithm>
+#include <array>
+#include <functional>
+#include <ranges>
+
+constexpr std::array<int, 6> v{1, 2, 2, 3, 4, 5};
+constexpr std::array<int, 2> sub{2, 3};      // sorted, a subset of v
+constexpr std::array<int, 2> notsub{2, 9};   // sorted, NOT a subset of v
+constexpr std::array<int, 3> q{9, 4, 7};
+
+// ranges::min / ranges::max, range form (returns the element by value).
+static_assert(std::ranges::min(v) == 1);
+static_assert(std::ranges::max(v) == 5);
+static_assert(std::ranges::min(v, std::greater<int>{}) == 5);
+static_assert(std::ranges::max(v, std::greater<int>{}) == 1);
+
+// The two-value and initializer_list forms must keep working: the
+// range overloads are `__cpo_rangeish`-guarded exactly so `min(3, 7)`
+// does not get dragged onto them.
+static_assert(std::ranges::min(3, 7) == 3);
+static_assert(std::ranges::max(3, 7) == 7);
+static_assert(std::ranges::min(3, 7, std::greater<int>{}) == 7);
+static_assert(std::ranges::max(3, 7, std::greater<int>{}) == 3);
+static_assert(std::ranges::max({2, 16, 8, 10}) == 16);
+static_assert(std::ranges::min({2, 16, 8, 10}) == 2);
+
+// Two-range CPOs whose conforming return type is a bool / an iterator.
+static_assert(std::ranges::find_first_of(v, q) != std::ranges::end(v));
+static_assert(std::ranges::includes(v, sub));
+static_assert(!std::ranges::includes(v, notsub));
+static_assert(std::ranges::lexicographical_compare(v, q));
+static_assert(!std::ranges::lexicographical_compare(q, v));
+
+int main() {
+    // 1..4: the range forms again, outside constant evaluation.
+    if (std::ranges::min(v) != 1) return 1;
+    if (std::ranges::max(v) != 5) return 2;
+    if (std::ranges::min(v, std::greater<int>{}) != 5) return 3;
+    if (std::ranges::max(v, std::greater<int>{}) != 1) return 4;
+
+    // 5..6: find_first_of over two ranges finds v's 4 (q = {9, 4, 7}).
+    auto it = std::ranges::find_first_of(v, q);
+    if (it == std::ranges::end(v)) return 5;
+    if (*it != 4) return 6;
+
+    // 7..8: the predicate form of the range overload — the first v
+    // element that sums to 12 with some element of q is the 3.
+    auto it2 = std::ranges::find_first_of(
+        v, q, [](int a, int b) { return a + b == 12; });
+    if (it2 == std::ranges::end(v)) return 7;
+    if (*it2 != 3) return 8;
+
+    // 9..12: includes / lexicographical_compare, range and comparator
+    // forms.
+    if (!std::ranges::includes(v, sub)) return 9;
+    if (std::ranges::includes(v, notsub)) return 10;
+    if (!std::ranges::lexicographical_compare(v, q)) return 11;
+    if (std::ranges::lexicographical_compare(
+            v, q, [](int a, int b) { return a > b; })) return 12;
+
+    // 13..15: the four-iterator forms the CPOs already had must be
+    // untouched by the new overloads.
+    int big[6] = {1, 2, 2, 3, 4, 5};
+    int nee[2] = {2, 3};
+    if (!std::ranges::includes(big, big + 6, nee, nee + 2)) return 13;
+    if (std::ranges::find_first_of(big, big + 6, nee, nee + 2) != big + 1)
+        return 14;
+    if (!std::ranges::lexicographical_compare(big, big + 6, nee, nee + 2))
+        return 15;
+    return 0;
+}
