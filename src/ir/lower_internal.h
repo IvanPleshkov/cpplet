@@ -2022,13 +2022,17 @@ private:
             // Same class is a plain copy; base/derived slicing and
             // up-casts are handled elsewhere.
             Class* dst_cls = dst->class_def;
-            std::string want = "operator ";
-            want.append(dst_cls->name.data(), dst_cls->name.size());
+            // Identity is the RETURN TYPE, not the spelling. #494: the
+            // operator is written with whatever name is in scope at the
+            // declaration — `operator sys_days()` for a class whose own
+            // name is `time_point<system_clock, duration<long long,
+            // ratio<86400, 1>>>` — so matching `"operator " +
+            // dst_cls->name` silently missed every alias-spelled
+            // conversion (all of chrono's calendar → sys_days ones).
             for (Function* m : cls->methods) {
                 if (!m || m->owning_class != cls) continue;
-                if (m->name != want) continue;
-                if (!m->return_type
-                    || m->return_type->kind != TypeKind::Struct
+                if (!is_conversion_op(m)) continue;
+                if (m->return_type->kind != TypeKind::Struct
                     || m->return_type->class_def != dst_cls) continue;
                 op_fn = m; break;
             }

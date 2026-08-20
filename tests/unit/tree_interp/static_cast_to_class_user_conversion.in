@@ -1,0 +1,80 @@
+// #494 — `static_cast<C>(x)` / `(C)x` with a CLASS target direct-
+// initialises the temporary, so the user-defined conversions apply.
+// Before the fix the cast was a bare type-restamp: the source object's
+// payload was relabelled a `C`, so every assert below read back the
+// SOURCE's first field instead of the converted value.
+//
+// Exit code names the failing assert.
+
+struct B {
+    int v;
+    constexpr B(int x) : v(x) {}
+};
+
+// Source-side direction: a conversion OPERATOR on A.
+struct A {
+    int n;
+    constexpr A(int x) : n(x) {}
+    constexpr operator B() const { return B(n + 40); }
+};
+
+// Target-side direction: a converting CTOR on C.
+struct C {
+    int w;
+    constexpr C(int x) : w(x) {}
+    constexpr C(A a) : w(a.n + 70) {}
+};
+
+// The conversion operator is spelled through an ALIAS, the way
+// chrono's calendar types name `sys_days`. Identity is the return
+// type, not the spelling.
+using BAlias = B;
+struct D {
+    int m;
+    constexpr D(int x) : m(x) {}
+    constexpr operator BAlias() const { return B(m + 50); }
+};
+
+struct Base { int b; constexpr Base(int x) : b(x) {} };
+struct Derived : Base { int d; constexpr Derived(int x, int y) : Base(x), d(y) {} };
+
+int main() {
+    A a(2);
+
+    // 1 — conversion operator via static_cast.
+    B b1 = static_cast<B>(a);
+    if (b1.v != 42) return 1;
+
+    // 2 — same via the C-style cast spelling.
+    B b2 = (B)a;
+    if (b2.v != 42) return 2;
+
+    // 3 — converting ctor via static_cast (no operator C on A).
+    C c1 = static_cast<C>(a);
+    if (c1.w != 72) return 3;
+
+    // 4 — alias-spelled conversion operator.
+    D d(3);
+    B b3 = static_cast<B>(d);
+    if (b3.v != 53) return 4;
+
+    // 5 — copy-init still routes through the operator.
+    B b4 = a;
+    if (b4.v != 42) return 5;
+
+    // 6 — a base/derived pair is NOT a user conversion, so the cast
+    //     must keep the path it had: `slice_to_base_subobject` at the
+    //     var-decl site. (`Base sliced = static_cast<Base>(dv);` is a
+    //     SEPARATE, pre-existing gap — the cast restamps first, so the
+    //     slicer never sees a `Derived` and `sliced.b` reads 0. Asserted
+    //     here only through the reference spelling, which works.)
+    Derived dv(7, 9);
+    Base& bref = static_cast<Base&>(dv);
+    if (bref.b != 7) return 6;
+
+    // 7 — same-class cast is a plain copy.
+    B b5 = static_cast<B>(b1);
+    if (b5.v != 42) return 7;
+
+    return 0;
+}

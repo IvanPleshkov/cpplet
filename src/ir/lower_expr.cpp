@@ -491,6 +491,51 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     return call;
                 }
             }
+            // #494 — a CLASS target. `static_cast<C>(x)` / `(C)x`
+            // direct-initialises a `C` temporary from `x`
+            // ([expr.static.cast]/4), so the user-defined conversions
+            // apply exactly as they do at a copy-init or by-value
+            // argument site. Without this the cast fell through to the
+            // type-restamp below and the SOURCE object's payload was
+            // relabelled a `C`: silent wrong values wherever the two
+            // layouts line up (chrono's `static_cast<sys_days>(ymd)`
+            // read back as day 0 for every date).
+            //
+            // Both directions run, in the order `lower_var_decl` runs
+            // them: the source's conversion OPERATOR first (CB-159),
+            // then the target's converting CTOR (#649). A base/derived
+            // pair is claimed by neither helper, so slicing keeps the
+            // restamp path it has today.
+            if (target_type->kind == TypeKind::Struct
+                && target_type->class_def
+                && inner_struct_t
+                && inner_struct_t->kind == TypeKind::Struct
+                && inner_struct_t->class_def
+                && inner_struct_t->class_def != target_type->class_def) {
+                // Re-lower as an LVALUE — the conversion needs the
+                // subject's identity for the `this` argument, same as
+                // the scalar arm above.
+                IrNodePtr subject = lower_expr(*n.children[1]);
+                if (!subject) {
+                    return placeholder(n, "cast: operand didn't lower");
+                }
+                IrNodePtr conv =
+                    apply_user_conversion(std::move(subject), target_type, n);
+                // The helper returns its argument untouched when no
+                // operator matched; it fired iff the result now names
+                // the target class.
+                if (conv && conv->type
+                    && conv->type->kind == TypeKind::Struct
+                    && conv->type->class_def == target_type->class_def) {
+                    return conv;
+                }
+                if (conv
+                    && maybe_convert_arg_via_ctor(conv, target_type, n,
+                                                  /*bind_reference=*/false,
+                                                  /*allow_class_arg=*/true)) {
+                    return conv;
+                }
+            }
             inner->type = target_type;
             return inner;
         }
