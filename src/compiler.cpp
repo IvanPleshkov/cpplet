@@ -35,6 +35,7 @@
 #include "semantics/validate_ambiguous_calls.h"
 #include "semantics/validate_const_correctness.h"
 #include "semantics/validate_designated_inits.h"
+#include "semantics/validate_fallthrough.h"
 #include "semantics/validate_member_access.h"
 #include "semantics/validate_narrowing.h"
 #include "semantics/validate_out_of_line_defs.h"
@@ -819,6 +820,7 @@ int Compiler::run_pipeline(Stage stop) {
     STEP("validate_redefinitions", validate_redefinitions(st, diagnostics_, *root));
     STEP("validate_out_of_line_defs", validate_out_of_line_defs(st, diagnostics_, *root));
     STEP("validate_subscript_arity", validate_subscript_arity(st, diagnostics_, *root));
+    STEP("validate_fallthrough", validate_fallthrough(st, diagnostics_, *root));
 
     // --dump-symbols: snapshot the symbol table after scope build. It runs an
     // early `resolve_coroutine_promise_types` (the CORO head) so coroutine
@@ -837,7 +839,7 @@ int Compiler::run_pipeline(Stage stop) {
     // the validators already called ill-formed buys nothing: the extra
     // diagnostics they produce are cascades of the first error, and the walks
     // themselves are the malformed-input crash surface the audit flagged. The
-    // eleven `validate_*` passes above all ran, so this gate never costs a
+    // twelve `validate_*` passes above all ran, so this gate never costs a
     // diagnostic that a later validator would have found — only later-PHASE
     // noise. Dump stages that stop above (--dump-ast, --dump-symbols) keep
     // printing their snapshot: they are debugging tools, and their whole job

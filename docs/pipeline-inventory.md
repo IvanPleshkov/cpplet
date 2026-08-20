@@ -16,7 +16,7 @@ The pipeline factors into ordered segments. Each mode selects a subset.
 | Segment | Passes (in canonical `execute()` order) |
 |---|---|
 | **LEX** | read source · Preprocessor · LiteralEscapeResolver · StringLiteralConcatenator · TokenLexer |
-| **PRE** | parse_tokens_spike · parser_rescue · lower_lambdas · derive_comparison_ops · abbreviate_function_templates · fold_noexcept_operator · desugar_range_for_loops · expand_template_for · synth_coroutine_frames · build_scopes · bind_capture_types · **expand_structured_binding_packs** · desugar_tuple_like_bindings · validate_designated_inits · validate_void_usage · validate_undeclared_names · validate_narrowing · validate_member_access · validate_const_correctness · validate_ambiguous_calls |
+| **PRE** | parse_tokens_spike · parser_rescue · lower_lambdas · derive_comparison_ops · abbreviate_function_templates · fold_noexcept_operator · desugar_range_for_loops · expand_template_for · synth_coroutine_frames · build_scopes · bind_capture_types · **expand_structured_binding_packs** · desugar_tuple_like_bindings · validate_designated_inits · validate_void_usage · validate_undeclared_names · validate_narrowing · validate_member_access · validate_const_correctness · validate_ambiguous_calls · validate_redefinitions · validate_out_of_line_defs · validate_subscript_arity · validate_fallthrough |
 | **PRELUDE** | resolve_ambiguous · mark_dependent_names · fold_reflection_operator · fold_splicer · mark_dependent_names · (complete_aggregates → mark_dependent_names) |
 | **INST** | fold_variable_templates · rebind_constraint_exprs · fold_intrinsics · expand_template_for · expand_template_for_tuple_like · mark_dependent_names · apply_ctad · fold_intrinsics · fold_template_arg_constants · instantiate_all · mark_dependent_names_with_instances · fold_intrinsics · evaluate_if_constexpr |
 | **CHAIN** | resolve_auto_types_with_instances · [resolve_overloads / sync_closure_init_resolutions / resolve_auto]× to fixpoint (`--max-overload-hops`, default 32; hitting it = error) |
@@ -35,7 +35,7 @@ remaining pass:
 | After | Gate | Reached by |
 |---|---|---|
 | parse (per TU) | `has_fatal()` — #298 depth / #316 non-convergence | every mode |
-| **PRE** | `has_errors()` — the eleven `validate_*` passes | PRELUDE and below |
+| **PRE** | `has_errors()` — the twelve `validate_*` passes | PRELUDE and below |
 | **CORO** | `has_errors()` — resolve / instantiate / coroutine lowering | FINAL + LOWER (`--dump-tree-ir`, `--execute`) |
 
 The gates sit *after* the mode's own early-stop, so `--dump-ast` and
@@ -45,7 +45,7 @@ segment N suppresses everything a later segment would have said (a failing
 `static_assert` is evaluated in LOWER, so it never reports on a TU the
 validators already rejected — see
 `tests/unit/tree_interp/front_end_error_gate.in`). Same-segment
-diagnostics are unaffected: all eleven validators run before the PRE gate.
+diagnostics are unaffected: all twelve validators run before the PRE gate.
 
 ## Mode → segment selection
 
