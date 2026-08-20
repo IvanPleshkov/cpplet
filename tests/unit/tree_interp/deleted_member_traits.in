@@ -1,0 +1,115 @@
+// `= delete` was invisible to the constructibility / assignability
+// trait probes (src/semantics/overload.cpp, probe_construct /
+// probe_assign): every deleted candidate was either skipped or scored
+// as a plain match, so `is_copy_constructible` / `is_copy_assignable`
+// answered `true` for move-only types and `is_default_constructible`
+// answered `true` for `T() = delete;`.
+//
+// [dcl.fct.def.delete]/2: a deleted function still takes part in
+// overload resolution — only SELECTING it makes the program
+// ill-formed. So the probes rank the whole candidate set and answer
+// `false` when a deleted candidate wins outright; a tie leaves the
+// usable candidate in charge (the move-only shape depends on that:
+// `T&&` must still beat the deleted `const T&`).
+//
+// The same fix routes `__is_constructible(T, const T&)` through the
+// same-class block, which is what models the IMPLICIT copy ctor — a
+// class with any user-written ctor previously reported NOT
+// copy-constructible (checks 20/21 below).
+//
+// Every expectation was cross-checked against g++ -std=c++23. The
+// checks are RUN, not `static_assert`ed, so a trait that folds to a
+// silent pass cannot hide.
+// Exit code = the number of the first check that fails.
+
+#include <type_traits>
+
+struct Plain { int a; };
+struct WithCtor { WithCtor(int); };
+
+struct NoDefault { NoDefault() = delete; NoDefault(int); };
+struct NoCopy { NoCopy(); NoCopy(const NoCopy&) = delete; };
+struct NoAssign { NoAssign& operator=(const NoAssign&) = delete; };
+
+struct MoveOnly {
+    MoveOnly() {}
+    MoveOnly(const MoveOnly&) = delete;
+    MoveOnly(MoveOnly&&) {}
+    MoveOnly& operator=(const MoveOnly&) = delete;
+    MoveOnly& operator=(MoveOnly&&) { return *this; }
+};
+
+struct DeletedConverting {
+    DeletedConverting(int) = delete;
+    DeletedConverting(double);
+};
+
+// A class template: its members live one scope below the
+// TemplateParams scope the class Declaration introduces, and the
+// copy/move parameters are spelled with the injected class name
+// (`const Box&`, not `const Box<int>&`).
+template<class T> struct Box {
+    Box() {}
+    Box(const Box&) = delete;
+    Box(Box&&) {}
+    Box& operator=(const Box&) = delete;
+    Box& operator=(Box&&) { return *this; }
+    T v;
+};
+
+int main() {
+    // ---- deleted ctors are not constructible ----------------------
+    if (__is_constructible(NoDefault)) return 1;
+    if (!__is_constructible(NoDefault, int)) return 2;
+    if (__is_constructible(NoCopy, const NoCopy&)) return 3;
+    if (!__is_constructible(NoCopy)) return 4;
+
+    // ---- deleted operator= is not assignable ----------------------
+    if (__is_assignable(NoAssign&, const NoAssign&)) return 5;
+
+    // ---- move-only: the move member still wins the tie ------------
+    if (__is_constructible(MoveOnly, const MoveOnly&)) return 6;
+    if (!__is_constructible(MoveOnly, MoveOnly&&)) return 7;
+    if (!__is_constructible(MoveOnly, MoveOnly)) return 8;
+    if (__is_assignable(MoveOnly&, const MoveOnly&)) return 9;
+    if (!__is_assignable(MoveOnly&, MoveOnly&&)) return 10;
+
+    // ---- a deleted converting ctor loses to a viable one ----------
+    // `DeletedConverting(int)` is deleted, so an `int` argument is
+    // ill-formed; a `double` still constructs.
+    if (__is_constructible(DeletedConverting, int)) return 11;
+    if (!__is_constructible(DeletedConverting, double)) return 12;
+
+    // ---- the <type_traits> spellings agree ------------------------
+    if (std::is_copy_constructible<MoveOnly>::value) return 13;
+    if (!std::is_move_constructible<MoveOnly>::value) return 14;
+    if (std::is_copy_assignable<MoveOnly>::value) return 15;
+    if (!std::is_move_assignable<MoveOnly>::value) return 16;
+    if (std::is_default_constructible<NoDefault>::value) return 17;
+    if (std::is_copy_constructible<NoCopy>::value) return 18;
+    if (std::is_copy_assignable<NoAssign>::value) return 19;
+
+    // ---- an ordinary class keeps its implicit copy ----------------
+    if (!std::is_copy_constructible<Plain>::value) return 20;
+    if (!std::is_copy_constructible<WithCtor>::value) return 21;
+    if (!std::is_copy_assignable<Plain>::value) return 22;
+    if (!std::is_move_constructible<Plain>::value) return 23;
+    if (!__is_constructible(Plain, const Plain&)) return 24;
+    if (!__is_constructible(WithCtor, int)) return 25;
+    if (__is_constructible(WithCtor, Plain)) return 26;
+
+    // ---- class templates ------------------------------------------
+    if (std::is_copy_constructible<Box<int>>::value) return 27;
+    if (!std::is_move_constructible<Box<int>>::value) return 28;
+    if (std::is_copy_assignable<Box<int>>::value) return 29;
+    if (!std::is_move_assignable<Box<int>>::value) return 30;
+
+    // The move-only type still MOVES at run time.
+    MoveOnly m;
+    MoveOnly n(static_cast<MoveOnly&&>(m));
+    (void)n;
+    Box<int> b;
+    Box<int> c(static_cast<Box<int>&&>(b));
+    (void)c;
+    return 0;
+}
