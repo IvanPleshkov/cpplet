@@ -942,6 +942,17 @@ private:
         }
         if (t->kind == TypeKind::Int) {
             std::int64_t i = to_int(v);
+            // #724 — a pointer converted to an integer answers with its
+            // ADDRESS, not `to_int`'s catch-all 0. The interpreter's
+            // addresses are the host `Value*` cells, which are unique and
+            // stable for as long as the object lives, so this keeps the
+            // one property the conversion is used for:
+            // `(size_t)p == (size_t)q` exactly when `p == q`. That is
+            // `std::hash<T*>`, and with every pointer hashing to 0 an
+            // `unordered_set<T*>` degenerated to one bucket at best.
+            if (auto* p = std::get_if<Value*>(&v.payload))
+                i = static_cast<std::int64_t>(
+                    reinterpret_cast<std::uintptr_t>(*p));
             const std::uint8_t bits = t->int_.bits ? t->int_.bits : 64;
             if (bits < 64) {
                 const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;

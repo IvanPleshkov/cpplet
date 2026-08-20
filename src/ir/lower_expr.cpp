@@ -388,6 +388,22 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 inner->type && inner->type->kind == TypeKind::Bool;
             const bool inner_is_int_strict =
                 inner->type && inner->type->kind == TypeKind::Int;
+            // #724 — pointer → integer (`reinterpret_cast<size_t>(p)`,
+            // `(long)p`, `(std::uintptr_t)p`). Without a Convert the cast
+            // was a no-op type-restamp: the value kept its `Value*`
+            // payload while claiming an Int type, so the very next
+            // arithmetic op on it hit apply_bin_op's pointer path and
+            // died with "unsupported pointer binary op". This is the
+            // whole of `std::hash<T*>`, hence every `unordered_set<T*>` /
+            // `unordered_map<T*, V>`.
+            const bool inner_is_ptr =
+                inner->type && inner->type->kind == TypeKind::Pointer;
+            if (target_is_int_strict && inner_is_ptr) {
+                auto cv = make_node(IrKind::Convert, n);
+                cv->type = target_type;
+                cv->children.push_back(std::move(inner));
+                return cv;
+            }
             if ((target_is_fp && inner_is_int)
                 || (target_is_int && inner_is_fp)
                 || (target_is_int_strict && inner_is_bool_strict)
