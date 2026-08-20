@@ -64,9 +64,7 @@ That second point also means the tables below were **not** all produced
 in one mode: `placeholder hit: …` and `tree-interp: …` lines (and the
 `P1-tree-interp-*` bucket names) only exist at `--execute`, so the
 error distribution comes from run-mode output while the 559/624
-headline claims a compile gate. For what the same corpus scores when it
-is actually executed, see #279 (~11 % on `types+utility+concepts` at
-audit time, against the ~90 % headline).
+headline claims a compile gate.
 
 The report directory was regenerated against a newer cpplet baseline.
 The categorised buckets only enumerate the *remaining* failing tests
@@ -75,9 +73,21 @@ buckets, so direct bucket comparisons across regenerations are not
 meaningful.
 
 Focused subset (`tests/cpp/{types,concepts,utility,io}`) as recorded on
-2026-05-18: **559 / 624 ≈ 90 %**. Full-corpus snapshot from earlier in
-that session interrupted at 2050 / 3602 with **1777 pass / 273 fail**
-(~87 %).
+2026-05-18: **559 / 624 ≈ 90 %** *at the compile gate*. Full-corpus
+snapshot from earlier in that session interrupted at 2050 / 3602 with
+**1777 pass / 273 fail** (~87 %), same gate.
+
+> **Never quote the 90 % without this line (#279).** The same corpus
+> under `--execute` — i.e. counting a snippet only when it actually
+> runs and exits 0 — scored **42 / 398 ≈ 11 %** on the
+> `types+utility+concepts` part of that focused subset when the
+> 2026-06-08 audit measured it
+> ([`docs/audit-2026-06-08.md:620`](audit-2026-06-08.md)). The `io`
+> part (226 tests) was not executed; even at a hypothetical 100 % it
+> would cap the focused subset at ~43 % run-mode, not ~90 %. The two
+> numbers are ~9× apart because they measure different things, and the
+> smaller one is the one a reader means by "passing". Neither is
+> re-runnable from this repo — see the methodology note above.
 
 Per-bucket failures left in that regenerated report — a 2026-05-18
 snapshot, never refreshed. A newer corpus run (2026-08-09/08-10) was
