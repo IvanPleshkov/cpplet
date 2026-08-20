@@ -227,9 +227,107 @@ records which macro queries occurred (including queries that answered
 environment gives the same answers is a hit, and the cached result is
 spliced in.
 
+### L0 implemented (G3, 2026-08-20) — `CPPLET_HEADER_CACHE=1`
+
+The L0 token cache is in (`HeaderTokenCache`, src/preprocessor/
+preprocessor.{h,cpp}), OFF by default behind `CPPLET_HEADER_CACHE=1`.
+`run_pipeline` shares ONE cache across its per-TU Preprocessors (the
+`--program` win: a header fingerprinted in TU 1 splices into TU 2..K
+without being re-read or re-lexed); any Preprocessor constructed
+without a shared cache falls back to a private one when the env var is
+set, so single-TU runs and the token dump modes reuse within-TU
+repeats of `#ifndef`-guarded headers (`#pragma once` repeats are
+skipped before the cache and cost nothing either way).
+
+**Fingerprint** (recorded per included file, into a stack of frames so
+an enclosing file's fingerprint includes everything its nested
+includes consumed): the PRE-TOUCH environment answer to every macro
+query — expansion lookups, `#ifdef`/`#elifdef`, `defined()` and
+`#if`-expression expansion, `#embed limit()`, rescan splices — where
+"answer" is undefined-ness or the full definition (flags, parameters,
+replacement tokens with spelling and spacing); plus every
+`#pragma once` set probe made when resolving nested includes. A query
+on a name (or path) the span itself already defined/undefined/marked
+is span-internal and deliberately NOT recorded — that is what makes
+the classic include-guard pattern converge to two entries (guard
+undefined → full body; guard defined → empty). One resolved path holds
+up to 4 entries, probed in insertion order.
+
+**Entry payload**: the file's post-phase-4 token contribution (a
+contiguous slice of the output, nested includes included), the macro
+delta surviving to the file's end (final state per touched name, in
+first-touch order), the `#pragma once` paths marked during the span,
+and the maximum relative include depth reached (a replay needs that
+much headroom under the depth limit). A hit splices the tokens,
+applies the delta, re-marks the pragma-once paths, and propagates the
+entry's fingerprint into any enclosing recording frame.
+
+**Bypass conditions — correctness first, silence never cached
+wrongly**: a span is dropped (processed normally, never stored) when
+it emitted ANY diagnostic (a `#warning` header must re-warn on every
+inclusion), when it left the conditional stack unbalanced (its effect
+is not representable as tokens + delta), when its `#endif` closed a
+conditional opened by an INCLUDER, when the include-depth limit fired
+inside it, or on the defensive missing-EOF pop. `__DATE__`/`__TIME__`
+need no special case: they are ordinary macro-table answers, so a span
+that consumed them simply fingerprints on their values. `__LINE__` /
+`__FILE__` / `_Pragma` expansions are per-file-deterministic and are
+correctly absent from the fingerprint.
+
+**Lifetime / invalidation**: entries hold `string_view`s into the
+recording Preprocessor's buffers — the shared cache is valid exactly
+as long as every contributing TU front end, which is the program-arena
+rule `run_pipeline` already enforces; nothing escapes the process, so
+no invalidation is needed (the VFS is fixed for a run). Process
+purity (#291) is untouched: no process-global state, cache scope is
+one pipeline.
+
+**Knobs**: `CPPLET_HEADER_CACHE=1` enables; `CPPLET_HEADER_CACHE_STATS=1`
+additionally prints `[header-cache] hits/misses/spliced_tokens` to
+stderr after the front-end loop (separate knob because the golden
+protocol asserts on combined stdout+stderr);
+`CPPLET_HEADER_CACHE_DEBUG=1` attributes each miss to the first
+mismatching fingerprint answer and each uncached span to its bypass
+reason.
+
+**Verified** (2026-08-20 feature-night container): full unit
+(1556/1556) and std (845/845) suites green with the flag OFF and
+byte-identical green with the flag ON; harness self-test holds both
+ways. Measured, same container (load noise was high — the same-night
+baseline re-measured ~2× the daytime table above, so only interleaved
+off/on pairs are comparable):
+
+- `make bench` corpus (K=20, M=5), mode (c), three interleaved pairs:
+  off 3915/3891/3650 ms vs on 3816/3648/5150 ms — a WASH within
+  noise, honestly reported. The corpus's headers are ~15 lines each
+  and its cost is instantiation-dominated, so L0 engages fully
+  (hits=95 misses=5, 18620 tokens spliced — every later TU splices
+  all five headers) but has almost nothing to save. L0 is necessary
+  for the economics headline, not sufficient — L2 is where this
+  corpus's redundancy lives.
+- std-heavy `--program` (10 TUs + driver, each including
+  `<vector>`/`<string>`/`<algorithm>`), three interleaved pairs: off
+  18595/17096/16488 ms vs on 17109/15456/11882 ms — medians 17.1 s vs
+  15.5 s, a ~9% whole-run win (front end is a minority of this
+  workload; the interpreter and instantiation dominate). Stats:
+  hits=9 misses=26, 1 102 230 tokens spliced — each later TU's entire
+  `<vector>` include tree (122 470 tokens) is one splice, and its
+  `<string>`/`<algorithm>` includes are then pragma-once replays that
+  never touch the disk.
+
+**Residue / next slices**: modes (a)/(b) get no cross-process or
+cross-Compiler sharing (each input builds a fresh Compiler; sharing
+there needs entry serialization or a Compiler-spanning arena);
+recording overhead is paid on every miss (per-identifier per-frame
+hash probes — measured in the noise tonight, but unbounded include
+depth multiplies it); the per-path entry cap (4) silently stops
+caching context-polymorphic headers — `CPPLET_HEADER_CACHE_DEBUG`
+makes that visible; no eviction.
+
 Levels, in build order:
 
-- **L0** — token-stream cache (post-preprocess splice);
+- **L0** — token-stream cache (post-preprocess splice) — landed, see
+  above;
 - **L2** — program-wide shared `InstanceRegistry`, so a template
   instance exists once per program (prerequisites: #405, #359, #291);
 - **L1** — header AST cache, deliberately deferred until L0+L2 are

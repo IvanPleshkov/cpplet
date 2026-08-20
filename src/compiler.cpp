@@ -729,6 +729,16 @@ int Compiler::run_pipeline(Stage stop) {
     // below) fill in a file. The sink applies this only under the flag.
     if (program_inputs_.empty())
         diagnostics_.set_default_file(input_path_);
+    // L0 header token cache (docs/build-system.md "Header sharing"), opt-in
+    // via CPPLET_HEADER_CACHE=1: ONE cache shared by every TU's
+    // Preprocessor, so a header fingerprinted in TU 1 splices into TU 2
+    // without being re-read. Declared alongside `tus` because its entries
+    // hold string_views into the TU front ends' buffers — the same
+    // program-arena lifetime rule that already governs everything here.
+    const char* header_cache_env = std::getenv("CPPLET_HEADER_CACHE");
+    std::unique_ptr<HeaderTokenCache> header_cache;
+    if (header_cache_env != nullptr && *header_cache_env == '1')
+        header_cache = std::make_unique<HeaderTokenCache>();
     std::vector<std::unique_ptr<TuFrontEnd>> tus;
     for (const std::string& path : tu_paths) {
         auto source_file = read_input(file_system_, path, diagnostics_);
@@ -739,7 +749,8 @@ int Compiler::run_pipeline(Stage stop) {
         auto tu = std::make_unique<TuFrontEnd>();
         tu->preprocessor = std::make_unique<Preprocessor>(
             file_system_, diagnostics_, std::move(source_file->path),
-            std::move(source_file->contents), cpp_standard_);
+            std::move(source_file->contents), cpp_standard_,
+            header_cache.get());
         tu->preprocessed = tu->preprocessor->run();
         tu->resolver =
             std::make_unique<LiteralEscapeResolver>(diagnostics_, path);
@@ -770,6 +781,17 @@ int Compiler::run_pipeline(Stage stop) {
             return 1;
         }
         tus.push_back(std::move(tu));
+    }
+
+    // Cache effectiveness counters, opt-in separately from the cache
+    // itself: the golden protocol asserts on combined stdout+stderr, so
+    // the byte-identical flag-on suite runs must stay silent.
+    if (header_cache != nullptr
+        && std::getenv("CPPLET_HEADER_CACHE_STATS") != nullptr) {
+        std::fprintf(stderr,
+                     "[header-cache] hits=%zu misses=%zu spliced_tokens=%zu\n",
+                     header_cache->hits, header_cache->misses,
+                     header_cache->spliced_tokens);
     }
 
     // ---- LINK (--program, #711): merge per-TU parse trees into one Root -----

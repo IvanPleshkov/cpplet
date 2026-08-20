@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <system_error>
@@ -30,10 +31,22 @@ Preprocessor::Preprocessor(VirtualFileSystem& file_system,
                            Diagnostics& diagnostics,
                            std::string root_path,
                            std::string root_raw_source,
-                           CppStandard cpp_standard)
+                           CppStandard cpp_standard,
+                           HeaderTokenCache* header_cache)
     : file_system_(file_system),
       diagnostics_(diagnostics),
       cpp_standard_(cpp_standard) {
+    if (header_cache != nullptr) {
+        header_cache_ = header_cache;
+    } else if (const char* env = std::getenv("CPPLET_HEADER_CACHE");
+               env != nullptr && *env == '1') {
+        // No shared cache supplied but the feature is switched on: fall
+        // back to a private per-instance cache, so single-TU pipelines and
+        // the token dump modes still reuse repeated inclusions within one
+        // translation unit.
+        owned_header_cache_ = std::make_unique<HeaderTokenCache>();
+        header_cache_ = owned_header_cache_.get();
+    }
     init_predefined_macros();
     push_source(std::move(root_path), root_raw_source);
 }
@@ -142,6 +155,254 @@ void Preprocessor::push_source(std::string path, std::string_view raw_source) {
     active_stack_.push_back(all_sources_.size() - 1);
 }
 
+namespace {
+
+// Fingerprint-relevant token identity: kind, spelling, and spacing (which
+// `#` stringification observes). Location is deliberately excluded — the
+// same definition re-lexed from the same file carries the same locations
+// anyway, and a semantically identical definition from a different line
+// must still compare equal.
+bool pp_tokens_equal(const PreprocessingToken& a, const PreprocessingToken& b) {
+    return a.kind == b.kind
+        && a.lexeme == b.lexeme
+        && a.has_leading_space == b.has_leading_space;
+}
+
+}  // namespace
+
+bool Preprocessor::macro_definitions_equal(const MacroDefinition& a,
+                                           const MacroDefinition& b) {
+    // The `*_uses_paste_or_stringify` / `body_has_paste` flags are derived
+    // from `parameters` + `replacement` at definition time, so comparing
+    // the inputs covers them.
+    if (a.is_function_like != b.is_function_like) return false;
+    if (a.is_variadic != b.is_variadic) return false;
+    if (a.parameters != b.parameters) return false;
+    if (a.replacement.size() != b.replacement.size()) return false;
+    for (std::size_t i = 0; i < a.replacement.size(); ++i) {
+        if (!pp_tokens_equal(a.replacement[i], b.replacement[i])) return false;
+    }
+    return true;
+}
+
+void Preprocessor::record_macro_query(std::string_view name) {
+    if (record_frames_.empty()) return;
+    const auto it = macros_.find(name);
+    for (RecordingFrame& frame : record_frames_) {
+        if (frame.poisoned) continue;
+        if (!frame.macro_seen.insert(std::string(name)).second) continue;
+        frame.macro_queries.emplace_back(
+            std::string(name),
+            it == macros_.end() ? std::optional<MacroDefinition>()
+                                : std::optional<MacroDefinition>(it->second));
+    }
+}
+
+void Preprocessor::record_macro_touch(std::string_view name) {
+    for (RecordingFrame& frame : record_frames_) {
+        if (frame.poisoned) continue;
+        frame.macro_seen.insert(std::string(name));
+        if (frame.macro_touched.insert(std::string(name)).second) {
+            frame.macro_touched_order.emplace_back(name);
+        }
+    }
+}
+
+void Preprocessor::record_pragma_query(const std::string& canonical_path,
+                                       bool answer) {
+    for (RecordingFrame& frame : record_frames_) {
+        if (frame.poisoned) continue;
+        if (frame.pragma_touched.count(canonical_path) != 0) continue;
+        if (!frame.pragma_seen.insert(canonical_path).second) continue;
+        frame.pragma_queries.emplace_back(canonical_path, answer);
+    }
+}
+
+void Preprocessor::record_pragma_touch(const std::string& canonical_path) {
+    for (RecordingFrame& frame : record_frames_) {
+        if (frame.poisoned) continue;
+        frame.pragma_seen.insert(canonical_path);
+        if (frame.pragma_touched.insert(canonical_path).second) {
+            frame.pragma_inserts.push_back(canonical_path);
+        }
+    }
+}
+
+void Preprocessor::poison_record_frames() {
+    for (RecordingFrame& frame : record_frames_) frame.poisoned = true;
+}
+
+void Preprocessor::note_conditional_pop() {
+    for (RecordingFrame& frame : record_frames_) {
+        if (conditional_stack_.size() < frame.entry_cond_depth) {
+            frame.poisoned = true;
+        }
+    }
+}
+
+bool Preprocessor::try_header_cache_splice(
+    const std::string& resolved_path,
+    std::vector<PreprocessedToken>& out) {
+    if (header_cache_ == nullptr) return false;
+    const auto map_it = header_cache_->entries.find(resolved_path);
+    if (map_it == header_cache_->entries.end()) return false;
+
+    for (const HeaderTokenCache::Entry& entry : map_it->second) {
+        // A replay needs the same depth headroom the recording had, or the
+        // non-cached path would have truncated at kMaxIncludeDepth.
+        if (active_stack_.size() + entry.max_rel_depth > kMaxIncludeDepth) {
+            continue;
+        }
+        // Does the current environment give the same answers?
+        static const bool debug_mismatch =
+            std::getenv("CPPLET_HEADER_CACHE_DEBUG") != nullptr;
+        bool match = true;
+        for (const auto& [name, answer] : entry.macro_queries) {
+            const auto it = macros_.find(name);
+            if ((it != macros_.end()) != answer.has_value()) {
+                if (debug_mismatch)
+                    std::fprintf(stderr, "[hc-miss] %s: macro '%s' definedness %d -> %d\n",
+                                 resolved_path.c_str(), name.c_str(),
+                                 (int)answer.has_value(), (int)(it != macros_.end()));
+                match = false;
+                break;
+            }
+            if (answer.has_value()
+                && !macro_definitions_equal(*answer, it->second)) {
+                if (debug_mismatch)
+                    std::fprintf(stderr, "[hc-miss] %s: macro '%s' definition differs\n",
+                                 resolved_path.c_str(), name.c_str());
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            for (const auto& [path, answer] : entry.pragma_queries) {
+                if ((pragma_once_paths_.count(path) != 0) != answer) {
+                    if (debug_mismatch)
+                        std::fprintf(stderr, "[hc-miss] %s: pragma '%s' %d -> %d\n",
+                                     resolved_path.c_str(), path.c_str(),
+                                     (int)answer, (int)(pragma_once_paths_.count(path) != 0));
+                    match = false;
+                    break;
+                }
+            }
+        }
+        if (!match) continue;
+
+        // HIT. Propagate the entry's fingerprint into the active recording
+        // frames FIRST (an enclosing file's fingerprint depends on what
+        // this include consumed), pre-touch answers before touches, with
+        // each frame's own touched-filter applied by the record hooks.
+        for (const auto& query : entry.macro_queries) {
+            for (RecordingFrame& frame : record_frames_) {
+                if (frame.poisoned) continue;
+                if (frame.macro_seen.insert(query.first).second) {
+                    frame.macro_queries.push_back(query);
+                }
+            }
+        }
+        for (const auto& [path, answer] : entry.pragma_queries) {
+            record_pragma_query(path, answer);
+        }
+
+        // Splice the recorded token contribution.
+        out.insert(out.end(), entry.tokens.begin(), entry.tokens.end());
+
+        // Apply the macro delta. The map key must outlive the entry (a
+        // cache shared across Preprocessors dies in an unspecified order
+        // relative to this instance), so route it through the stable
+        // synthetic-lexeme storage.
+        for (const auto& [name, definition] : entry.macro_delta) {
+            record_macro_touch(name);
+            if (definition.has_value()) {
+                synthetic_lexeme_storage_.emplace_back(name);
+                macros_[synthetic_lexeme_storage_.back()] = *definition;
+            } else {
+                macros_.erase(std::string_view(name));
+            }
+        }
+        for (const std::string& path : entry.pragma_inserts) {
+            record_pragma_touch(path);
+            pragma_once_paths_.insert(path);
+        }
+
+        // Depth bookkeeping for enclosing recordings.
+        for (RecordingFrame& frame : record_frames_) {
+            const std::size_t rel =
+                active_stack_.size() - frame.base_depth + entry.max_rel_depth;
+            if (rel > frame.max_rel_depth) frame.max_rel_depth = rel;
+        }
+
+        ++header_cache_->hits;
+        header_cache_->spliced_tokens += entry.tokens.size();
+        return true;
+    }
+    return false;
+}
+
+void Preprocessor::begin_record_frame(const std::string& resolved_path,
+                                      std::size_t out_size) {
+    // The file about to be pushed will sit at depth base_depth + 1;
+    // enclosing recordings must count it.
+    const std::size_t base_depth = active_stack_.size();
+    for (RecordingFrame& frame : record_frames_) {
+        const std::size_t rel = base_depth + 1 - frame.base_depth;
+        if (rel > frame.max_rel_depth) frame.max_rel_depth = rel;
+    }
+    RecordingFrame frame;
+    frame.path = resolved_path;
+    frame.out_base = out_size;
+    frame.base_depth = base_depth;
+    frame.entry_cond_depth = conditional_stack_.size();
+    frame.entry_diag_count = diagnostics_.count();
+    record_frames_.push_back(std::move(frame));
+}
+
+void Preprocessor::end_record_frame(const std::vector<PreprocessedToken>& out) {
+    RecordingFrame frame = std::move(record_frames_.back());
+    record_frames_.pop_back();
+    // CPPLET_HEADER_CACHE_DEBUG=1: say why a span was NOT cached — the
+    // silent-bypass design is correct-by-default but opaque to diagnose.
+    static const bool dbg = std::getenv("CPPLET_HEADER_CACHE_DEBUG") != nullptr;
+    if (dbg
+        && (frame.poisoned
+            || diagnostics_.count() != frame.entry_diag_count
+            || conditional_stack_.size() != frame.entry_cond_depth)) {
+        std::fprintf(stderr, "[hc-drop] %s poisoned=%d diag=%d cond=%d\n",
+                     frame.path.c_str(), (int)frame.poisoned,
+                     (int)(diagnostics_.count() != frame.entry_diag_count),
+                     (int)(conditional_stack_.size() != frame.entry_cond_depth));
+    }
+    if (frame.poisoned) return;
+    // Any diagnostic emitted inside the span (lexer errors, #warning,
+    // expression-evaluator reports, ...) would not re-fire on a splice,
+    // while non-cached reprocessing re-fires it — bypass, correctness
+    // first. Same for a span that leaves the conditional stack unbalanced:
+    // its effect is not representable as tokens + macro delta.
+    if (diagnostics_.count() != frame.entry_diag_count) return;
+    if (conditional_stack_.size() != frame.entry_cond_depth) return;
+
+    std::vector<HeaderTokenCache::Entry>& slot =
+        header_cache_->entries[frame.path];
+    if (slot.size() >= HeaderTokenCache::kMaxEntriesPerPath) return;
+
+    HeaderTokenCache::Entry entry;
+    entry.macro_queries = std::move(frame.macro_queries);
+    entry.pragma_queries = std::move(frame.pragma_queries);
+    entry.tokens.assign(out.begin() + frame.out_base, out.end());
+    for (const std::string& name : frame.macro_touched_order) {
+        const auto it = macros_.find(name);
+        entry.macro_delta.emplace_back(
+            name,
+            it == macros_.end() ? std::optional<MacroDefinition>()
+                                : std::optional<MacroDefinition>(it->second));
+    }
+    entry.pragma_inserts = std::move(frame.pragma_inserts);
+    entry.max_rel_depth = frame.max_rel_depth;
+    slot.push_back(std::move(entry));
+}
+
 PreprocessedToken Preprocessor::to_preprocessed(const PreprocessingToken& pp) {
     PreprocessedToken out;
     out.lexeme = pp.lexeme;
@@ -218,6 +479,7 @@ void Preprocessor::process_ifdef(bool invert) {
     bool local_taken = false;
     if (s.position < s.tokens.size()
         && s.tokens[s.position].kind == PreprocessingTokenKind::Identifier) {
+        record_macro_query(s.tokens[s.position].lexeme);
         const bool defined = macros_.find(s.tokens[s.position].lexeme) != macros_.end();
         local_taken = invert ? !defined : defined;
     }
@@ -292,6 +554,7 @@ void Preprocessor::process_elifdef(bool invert) {
     bool local_taken = false;
     if (s.position < s.tokens.size()
         && s.tokens[s.position].kind == PreprocessingTokenKind::Identifier) {
+        record_macro_query(s.tokens[s.position].lexeme);
         const bool defined =
             macros_.find(s.tokens[s.position].lexeme) != macros_.end();
         local_taken = invert ? !defined : defined;
@@ -324,6 +587,7 @@ void Preprocessor::process_else() {
 void Preprocessor::process_endif() {
     if (!conditional_stack_.empty()) {
         conditional_stack_.pop_back();
+        note_conditional_pop();
     } else {
         diagnostics_.error(current_diag_location(),
                            "'#endif' without matching '#if'");
@@ -360,6 +624,7 @@ bool Preprocessor::evaluate_directive_expression() {
 
     ExpressionEvaluator::Callbacks callbacks;
     callbacks.is_macro_defined = [this](std::string_view name) {
+        record_macro_query(name);
         return macros_.find(name) != macros_.end();
     };
     callbacks.expand_at =
@@ -418,6 +683,7 @@ void Preprocessor::process_undef() {
     Source& s = top();
     if (s.position < s.tokens.size()
         && s.tokens[s.position].kind == PreprocessingTokenKind::Identifier) {
+        record_macro_touch(s.tokens[s.position].lexeme);
         macros_.erase(s.tokens[s.position].lexeme);
     } else {
         diagnostics_.error(current_diag_location(),
@@ -562,10 +828,11 @@ void Preprocessor::process_define() {
         }
     }
 
+    record_macro_touch(name);
     macros_[name] = std::move(definition);
 }
 
-void Preprocessor::process_include() {
+void Preprocessor::process_include(std::vector<PreprocessedToken>& out) {
     Source& s = top();
 
     // Two paths to a header name:
@@ -662,9 +929,25 @@ void Preprocessor::process_include() {
     // `#pragma once`: skip this include if the resolved file has already
     // marked itself as include-once. We canonicalise before lookup so the
     // same file referenced via two different spellings still collides.
-    if (pragma_once_paths_.count(
-            canonicalise_for_pragma_once(resolved->path))) {
-        return;
+    // The probe is part of any recording span's fingerprint — whether a
+    // nested include was skipped here is exactly the kind of environment
+    // dependence a replay must re-check.
+    const std::string canonical_path =
+        canonicalise_for_pragma_once(resolved->path);
+    const bool once_marked = pragma_once_paths_.count(canonical_path) != 0;
+    record_pragma_query(canonical_path, once_marked);
+    if (once_marked) return;
+
+    if (header_cache_ != nullptr) {
+        if (try_header_cache_splice(resolved->path, out)) return;
+        ++header_cache_->misses;
+        if (active_stack_.size() >= kMaxIncludeDepth) {
+            // push_source would silently refuse; a span truncated by the
+            // depth limit is only honest at this exact depth — poison.
+            poison_record_frames();
+            return;
+        }
+        begin_record_frame(resolved->path, out.size());
     }
 
     push_source(std::move(resolved->path), resolved->contents);
@@ -735,7 +1018,7 @@ void Preprocessor::process_directive(std::vector<PreprocessedToken>& out) {
     } else if (name == "undef") {
         process_undef();
     } else if (name == "include") {
-        process_include();
+        process_include(out);
     } else if (name == "embed") {
         process_embed(out);
     } else if (name == "pragma") {
@@ -1064,6 +1347,7 @@ void Preprocessor::process_embed(std::vector<PreprocessedToken>& out) {
             ExpressionEvaluator::Callbacks cb;
             cb.is_macro_defined =
                 [this](std::string_view nm) {
+                    record_macro_query(nm);
                     return macros_.find(nm) != macros_.end();
                 };
             cb.expand_at =
@@ -1177,7 +1461,9 @@ void Preprocessor::process_pragma() {
     if (s.position < s.tokens.size()
         && s.tokens[s.position].kind == PreprocessingTokenKind::Identifier
         && s.tokens[s.position].lexeme == "once") {
-        pragma_once_paths_.insert(canonicalise_for_pragma_once(s.path));
+        std::string canonical = canonicalise_for_pragma_once(s.path);
+        record_pragma_touch(canonical);
+        pragma_once_paths_.insert(std::move(canonical));
     }
     skip_to_end_of_directive();
 }
@@ -1215,7 +1501,9 @@ void Preprocessor::apply_pragma_op(std::string_view literal_lexeme) {
         const std::size_t after = b + 4;
         if (after == body.size() || body[after] == ' '
             || body[after] == '\t') {
-            pragma_once_paths_.insert(canonicalise_for_pragma_once(top().path));
+            std::string canonical = canonicalise_for_pragma_once(top().path);
+            record_pragma_touch(canonical);
+            pragma_once_paths_.insert(std::move(canonical));
         }
     }
 }
@@ -1483,6 +1771,7 @@ void Preprocessor::expand_at_to_pp(
         return;
     }
 
+    record_macro_query(trigger.lexeme);
     const auto it = macros_.find(trigger.lexeme);
     if (it == macros_.end()) {
         out.push_back(trigger);
@@ -1796,6 +2085,7 @@ void Preprocessor::splice_trailing_invocation(
         // otherwise `#define f(x) f` would re-enter itself on `f(1)(2)`.
         if (pending.lexeme == just_expanded) return;
         if (disabled.find(pending.lexeme) != disabled.end()) return;
+        record_macro_query(pending.lexeme);
         const auto it = macros_.find(pending.lexeme);
         if (it == macros_.end() || !it->second.is_function_like) return;
 
@@ -1862,7 +2152,14 @@ std::vector<PreprocessedToken> Preprocessor::run() {
     while (!active_stack_.empty()) {
         Source& s = top();
         if (s.position >= s.tokens.size()) {
-            // Defensive: a frame without an EOF token. Just pop.
+            // Defensive: a frame without an EOF token. Just pop. Whatever
+            // produced this is not a span the cache should trust.
+            poison_record_frames();
+            if (!record_frames_.empty()
+                && record_frames_.back().base_depth + 1
+                       == active_stack_.size()) {
+                end_record_frame(out);
+            }
             active_stack_.pop_back();
             continue;
         }
@@ -1890,6 +2187,15 @@ std::vector<PreprocessedToken> Preprocessor::run() {
                 // would dangle them.
                 out.push_back(to_preprocessed(token));
                 return out;
+            }
+            // An included file reached its EOF: finalize its recording
+            // frame (if the cache is on and this pop matches the innermost
+            // frame — a depth-limited push has no frame, so match on the
+            // recorded stack depth rather than assuming 1:1).
+            if (!record_frames_.empty()
+                && record_frames_.back().base_depth + 1
+                       == active_stack_.size()) {
+                end_record_frame(out);
             }
             active_stack_.pop_back();
             continue;

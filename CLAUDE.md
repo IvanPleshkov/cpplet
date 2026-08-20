@@ -100,7 +100,11 @@ indeterminate so a guest use-after-free READ traps loudly with node kind
 + frame stack instead of silently serving recycled data — the go-to tool
 for #451-class corruption, cps_interp.cpp free_block/read_through) ·
 `CPPLET_TRACE_CALLS=1` (print every entered function to stderr; pair
-with HEAP_POISON to see the call sequence leading to a trap).
+with HEAP_POISON to see the call sequence leading to a trap) ·
+`CPPLET_HEADER_CACHE=1` (L0 header token cache — splice a header's
+phase-4 tokens on re-inclusion instead of re-reading it; off by
+default; `_STATS=1` prints hit counters, `_DEBUG=1` attributes misses
+and uncached spans — docs/build-system.md "Header sharing").
 
 ## Pipeline map (phase → code → dump flag)
 

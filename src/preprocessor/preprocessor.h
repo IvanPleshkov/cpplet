@@ -9,11 +9,14 @@
 #include <cstddef>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+class HeaderTokenCache;
 
 // Phase 4: PreprocessingToken stream -> PreprocessedToken stream.
 //
@@ -33,15 +36,28 @@
 //   - `_Pragma`
 class Preprocessor {
 public:
+    // `header_cache` (L0 header token cache, docs/build-system.md "Header
+    // sharing"): when non-null, included files are fingerprinted and their
+    // phase-4 token contribution reused across inclusions whose macro
+    // environment gives the same answers. Passing a cache shared between
+    // the per-TU Preprocessors of one `--program` pipeline is what makes a
+    // header process once per BUILD; lifetime contract: the cache holds
+    // `string_view`s into this Preprocessor's buffers, so it must not be
+    // read after any contributing Preprocessor dies (the program-arena
+    // rule keeps all of them alive together). When null, the constructor
+    // creates a private per-instance cache iff CPPLET_HEADER_CACHE=1 —
+    // off by default, zero cost when the env var is unset.
     Preprocessor(VirtualFileSystem& file_system,
                  Diagnostics& diagnostics,
                  std::string root_path,
                  std::string root_raw_source,
-                 CppStandard cpp_standard = CppStandard::Cpp26);
+                 CppStandard cpp_standard = CppStandard::Cpp26,
+                 HeaderTokenCache* header_cache = nullptr);
 
     std::vector<PreprocessedToken> run();
 
 private:
+    friend class HeaderTokenCache;
     struct MacroDefinition {
         bool is_function_like = false;
         // `is_variadic` => the parameter list ended with `...`. The variable
@@ -87,13 +103,72 @@ private:
         std::string_view file_override;
     };
 
+    // L0 header cache: one frame per included file currently being
+    // recorded. Frames form a stack parallel to `active_stack_`'s non-root
+    // entries (only when the cache is enabled); a macro/pragma-once event
+    // is recorded into EVERY active frame, because an enclosing file's
+    // fingerprint depends on everything its nested includes consumed.
+    struct RecordingFrame {
+        std::string path;              // cache key (resolved include path)
+        std::size_t out_base = 0;      // out.size() when the file was entered
+        std::size_t base_depth = 0;    // active_stack_.size() BEFORE the push
+        std::size_t entry_cond_depth = 0;
+        std::size_t entry_diag_count = 0;
+        std::size_t max_rel_depth = 1;  // deepest nested include, relative
+        bool poisoned = false;          // span not honestly cacheable
+        // Fingerprint: first pre-touch answer per name. A name the span
+        // itself already (un)defined is span-internal, not part of the
+        // environment, and must NOT be recorded — `seen` holds both
+        // recorded and touched names so each is decided exactly once.
+        std::vector<std::pair<std::string, std::optional<MacroDefinition>>>
+            macro_queries;
+        std::unordered_set<std::string> macro_seen;
+        std::unordered_set<std::string> macro_touched;
+        std::vector<std::string> macro_touched_order;
+        std::vector<std::pair<std::string, bool>> pragma_queries;
+        std::unordered_set<std::string> pragma_seen;
+        std::unordered_set<std::string> pragma_touched;
+        std::vector<std::string> pragma_inserts;
+    };
+
+    // Record hooks, called at every `macros_` / `pragma_once_paths_` read
+    // or write site. All are no-ops when no frame is active (cache off, or
+    // processing the root file outside any include).
+    void record_macro_query(std::string_view name);
+    void record_macro_touch(std::string_view name);
+    void record_pragma_query(const std::string& canonical_path, bool answer);
+    void record_pragma_touch(const std::string& canonical_path);
+    void poison_record_frames();
+    // Called by process_endif after a pop: a file whose `#endif` closes a
+    // conditional opened by its INCLUDER cannot be replayed as tokens+delta.
+    void note_conditional_pop();
+    // Try to satisfy an inclusion of `resolved_path` from the cache. On a
+    // hit: splices the cached token contribution into `out`, applies the
+    // recorded macro delta and pragma-once insertions, and propagates the
+    // entry's fingerprint into the active recording frames. Returns false
+    // on a miss (including "no cache").
+    bool try_header_cache_splice(const std::string& resolved_path,
+                                 std::vector<PreprocessedToken>& out);
+    void begin_record_frame(const std::string& resolved_path,
+                            std::size_t out_size);
+    // Finalize the innermost frame at its file's EOF: verify the span was
+    // honest (no diagnostics, balanced conditionals, not poisoned) and
+    // store a cache entry with the contribution `out[out_base..]`.
+    void end_record_frame(const std::vector<PreprocessedToken>& out);
+
+    static bool macro_definitions_equal(const MacroDefinition& a,
+                                        const MacroDefinition& b);
+
     void push_source(std::string path, std::string_view raw_source);
     void init_predefined_macros();
 
     void process_directive(std::vector<PreprocessedToken>& out);
     void process_define();
     void process_undef();
-    void process_include();
+    // `out` is where a header-cache hit splices its recorded contribution;
+    // the non-cached path never writes to it (the included file's tokens
+    // are produced by the main loop as usual).
+    void process_include(std::vector<PreprocessedToken>& out);
     void process_ifdef(bool invert);
     void process_if();
     void process_elif();
@@ -237,4 +312,59 @@ private:
     // A deque is used so that string_views into the stored strings stay valid
     // as the storage grows.
     std::deque<std::string> synthetic_lexeme_storage_;
+
+    // L0 header token cache (may be external and shared across the per-TU
+    // Preprocessors of one pipeline, or privately owned — see the
+    // constructor comment). Null when the cache is disabled.
+    HeaderTokenCache* header_cache_ = nullptr;
+    std::unique_ptr<HeaderTokenCache> owned_header_cache_;
+    std::vector<RecordingFrame> record_frames_;
+};
+
+// L0 header token cache (docs/build-system.md "Header sharing"). The key
+// for a header pass is a fingerprint of the CONSUMED state, ccache-direct-
+// mode style: the recorded pre-touch answers to every macro query (and
+// every `#pragma once` set probe) the pass made. One resolved path can
+// hold several entries — an `#ifndef`-guarded header legitimately has two
+// (guard undefined → full body + delta; guard defined → empty).
+//
+// Lifetime: entries hold `string_view`s into the recording Preprocessor's
+// buffers (spliced sources, synthetic lexemes). The owner must keep every
+// contributing Preprocessor alive for as long as the cache is read — in
+// `run_pipeline` that is the program-arena rule.
+class HeaderTokenCache {
+public:
+    using MacroDefinition = Preprocessor::MacroDefinition;
+
+    struct Entry {
+        // Fingerprint: pre-touch environment answers, in query order.
+        std::vector<std::pair<std::string, std::optional<MacroDefinition>>>
+            macro_queries;
+        std::vector<std::pair<std::string, bool>> pragma_queries;
+        // The file's post-phase-4 token contribution (nested includes'
+        // tokens included).
+        std::vector<PreprocessedToken> tokens;
+        // Macro delta surviving to the file's end: name -> final state
+        // (nullopt = undefined), in first-touch order.
+        std::vector<std::pair<std::string, std::optional<MacroDefinition>>>
+            macro_delta;
+        // `#pragma once` paths marked during the span (canonicalised).
+        std::vector<std::string> pragma_inserts;
+        // Deepest include nesting the span reached, relative to the
+        // includer's stack depth; a replay needs that much headroom below
+        // kMaxIncludeDepth or it is skipped (the non-cached path would
+        // have truncated at the limit).
+        std::size_t max_rel_depth = 1;
+    };
+
+    // A path's entries are probed in insertion order; first match wins.
+    std::unordered_map<std::string, std::vector<Entry>> entries;
+    std::size_t hits = 0;
+    std::size_t misses = 0;
+    std::size_t spliced_tokens = 0;
+
+    // Cap on entries per path: the guard/pragma-once patterns need 2; a
+    // header whose fingerprint varies unboundedly with its inclusion
+    // context would otherwise grow the cache without ever hitting.
+    static constexpr std::size_t kMaxEntriesPerPath = 4;
 };
