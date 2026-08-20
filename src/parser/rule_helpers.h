@@ -766,6 +766,53 @@ inline bool left_is_pending_postfix(const Node& p, std::size_t i) {
     return true;
 }
 
+// True when the sibling immediately left of `i` is the `->` of a
+// TRAILING RETURN TYPE — i.e. `i` holds the return type of
+// `(params) [specifiers] -> T`, not the right-hand side of a member
+// access `p->m`.
+//
+// The name-less pointer-/reference-type branches key off a punctuator
+// terminator (`;`, `,`, `)`, `>`), which covers every trailing-return
+// DECLARATION. A DEFINITION terminates with its body Block instead, so
+// `-> int* { … }` never folded: the `*` stayed a loose token and the
+// whole declaration went with it — for a lambda, the entire VarDecl
+// (#720).
+//
+// Telling the two `->`s apart is what the left walk is for: a trailing
+// return type is preceded by the parameter ParenGroup, possibly across
+// the cv-/ref-qualifiers, `noexcept` and attributes that may sit in
+// between; a member access is preceded by an expression.
+inline bool left_is_trailing_return_arrow(const Node& p, std::size_t i) {
+    if (i == 0) return false;
+    if (!is_punct(peek(p, i, -1), PunctuatorId::Arrow)) return false;
+    for (long back = 2; back <= 12; ++back) {
+        const Node* x = peek(p, i, -back);
+        if (!x) return false;
+        if (x->kind == NodeKind::ParenGroup) return true;
+        if (x->kind == NodeKind::AttributeList
+            || x->kind == NodeKind::NoexceptExpr) continue;
+        if (x->kind == NodeKind::TokenKw) {
+            switch (x->keyword_id) {
+                case KeywordId::Const:
+                case KeywordId::Volatile:
+                case KeywordId::Noexcept:
+                case KeywordId::Mutable:
+                case KeywordId::Constexpr:
+                case KeywordId::Consteval:
+                case KeywordId::Static:
+                    continue;
+                default:
+                    return false;
+            }
+        }
+        // Ref-qualifier `&` / `&&` on a member function declarator.
+        if (is_punct(x, PunctuatorId::Amp)
+            || is_punct(x, PunctuatorId::LogicalAnd)) continue;
+        return false;
+    }
+    return false;
+}
+
 inline NodePtr fresh(NodeKind k, const Node& start, const Node& end) {
     auto n = std::make_unique<Node>();
     n->kind = k;
