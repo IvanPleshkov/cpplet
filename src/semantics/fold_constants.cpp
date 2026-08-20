@@ -3,6 +3,7 @@
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
 #include "semantics/declaration.h"
+#include "semantics/instantiate.h"
 #include "semantics/value_category.h"
 
 #include <cstdint>
@@ -500,6 +501,17 @@ void evaluate_if_constexpr(Node& n) {
     }
     for (auto& c : n.children) {
         if (c) evaluate_if_constexpr(*c);
+    }
+}
+
+void evaluate_if_constexpr_with_instances(Node& root,
+                                          InstanceRegistry& registry) {
+    evaluate_if_constexpr(root);
+    for (const auto& inst : registry.entries()) {
+        // Pruned instances are ill-formed by construction and are kept
+        // only so dumps can show their shape — leave them untouched.
+        if (!inst || inst->pruned || !inst->tree) continue;
+        evaluate_if_constexpr(*inst->tree);
     }
 }
 

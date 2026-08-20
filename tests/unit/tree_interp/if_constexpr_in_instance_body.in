@@ -1,0 +1,54 @@
+// #368 — `if constexpr` inside a TEMPLATE body: the discarded branch has
+// to be dropped from the *instance* tree too. `evaluate_if_constexpr`
+// used to walk only the root AST, so an instantiated body kept both
+// branches: the return type deduced from two differently-typed returns
+// collapsed to a Placeholder, and a discarded branch that is ill-formed
+// for the taken specialisation still had to lower.
+//
+// Exit 0 on success; each numbered return marks the assert that failed.
+
+struct A { int v = 1; };
+struct B { int v = 2; };
+
+// 1. Deduced return type whose two branches have different class types.
+template <class T>
+constexpr auto pick() {
+    if constexpr (__is_same(T, int)) return A{};
+    else return B{};
+}
+
+// 2. Discarded branch that would not compile for the taken branch's type.
+struct HasFoo { int foo() const { return 3; } };
+struct NoFoo { int bar() const { return 4; } };
+
+template <class T>
+constexpr int call(const T& t) {
+    if constexpr (__is_same(T, HasFoo)) return t.foo();
+    else return t.bar();
+}
+
+// 3. Same, as a non-template member of a class template.
+template <class T>
+struct Box {
+    constexpr auto get() const {
+        if constexpr (__is_same(T, int)) return A{};
+        else return B{};
+    }
+};
+
+int main() {
+    if (pick<int>().v != 1) return 1;
+    if (pick<char>().v != 2) return 2;
+
+    HasFoo a;
+    NoFoo b;
+    if (call(a) != 3) return 3;
+    if (call(b) != 4) return 4;
+
+    Box<int> bi;
+    Box<char> bc;
+    if (bi.get().v != 1) return 5;
+    if (bc.get().v != 2) return 6;
+
+    return 0;
+}

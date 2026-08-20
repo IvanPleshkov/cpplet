@@ -911,7 +911,8 @@ int Compiler::run_pipeline(Stage stop) {
             STEP("rebind_constraint_exprs#post-instantiate", rebind_constraint_exprs(st));
             STEP("fold_intrinsics#post-instantiate", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
         }
-        STEP("evaluate_if_constexpr", semantics::evaluate_if_constexpr(*root));
+        STEP("evaluate_if_constexpr",
+             semantics::evaluate_if_constexpr_with_instances(*root, registry));
     }
 
     // ---- CHAIN: auto deduction + overload resolution (iterate to fixpoint) --
@@ -1074,7 +1075,7 @@ int Compiler::run_pipeline(Stage stop) {
     });
     if (any_folded) {
         timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
-        timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr(*root); });
+        timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry); });
         timed("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
         timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
         timed("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });

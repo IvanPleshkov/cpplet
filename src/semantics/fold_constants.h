@@ -6,6 +6,7 @@
 
 class Diagnostics;
 class SymbolTable;
+class InstanceRegistry;
 
 namespace ir {
 struct Module;
@@ -78,6 +79,17 @@ void fold_noexcept_operator(Node& root);
 // ordinary IfStmt; lowering and the interpreter treat it like any
 // runtime `if`.
 void evaluate_if_constexpr(Node& root);
+
+// Same, plus every instance body in `registry`. Instance trees live
+// in the registry, NOT under the root AST, so the root-only walk
+// above leaves their `if constexpr` intact — both branches then
+// survive into `resolve_auto_types`, and a deduced return type whose
+// two branches have DIFFERENT types (the whole point of the
+// construct) collapses to a Placeholder (#368). Run wherever
+// `evaluate_if_constexpr` was run, after the post-instantiate
+// intrinsic fold that turns `__is_same(int, int)` into a literal.
+void evaluate_if_constexpr_with_instances(Node& root,
+                                          InstanceRegistry& registry);
 
 // Phase N v2.5 — second-wave NTTP folding that uses a fully-built
 // ir::Module + Backend to evaluate `CallExpr`-bearing template args.
