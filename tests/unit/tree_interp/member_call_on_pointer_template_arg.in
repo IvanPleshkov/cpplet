@@ -1,0 +1,62 @@
+// #725 — `infer_type`'s receiver lookup spells the class-instance
+// registry key with `spell_instance_key` (deduce.cpp), which had no leg
+// for a POINTER / REFERENCE / cv-qualified template argument. So for a
+// `C<int*>` receiver the key came back empty, the instance lookup was
+// skipped, and the member call's result type was never inferred.
+//
+// Visible only when the member is OVERLOADED (`begin()` /
+// `begin() const` — the shape every std container has): with a single
+// candidate the primary template's declaration is enough, but with two
+// the picker needs the instance to rank them, so the call's type stayed
+// unknown. `auto` over it stayed `auto`, and a free `operator==`
+// template never deduced its argument — the comparison degraded to a
+// bitwise struct compare that answered "equal" for two different
+// iterators.
+
+template<class Key>
+struct It {
+    int _bi;
+};
+
+template<class Key>
+bool operator==(const It<Key>& a, const It<Key>& b) { return a._bi == b._bi; }
+
+template<class Key>
+struct C {
+    It<Key> begin() { It<Key> r; r._bi = 1; return r; }
+    It<Key> begin() const { It<Key> r; r._bi = 2; return r; }
+    It<Key> end() { It<Key> r; r._bi = 9; return r; }
+    It<Key> end() const { It<Key> r; r._bi = 9; return r; }
+};
+
+int main() {
+    // 1 — the non-const overload is picked on a non-const receiver, and
+    //     its return type is known (`auto` deduces `It<int*>`).
+    C<int*> p;
+    auto pi = p.begin();
+    if (pi._bi != 1) return 1;
+
+    // 2 — the const overload on a const receiver.
+    const C<int*> cp;
+    auto cpi = cp.begin();
+    if (cpi._bi != 2) return 2;
+
+    // 3 — the free `operator==` template deduces `Key = int*` from the
+    //     two prvalue call results instead of falling back to a
+    //     bitwise compare of the two structs.
+    if (p.begin() == p.end()) return 3;
+    if (!(p.end() == p.end())) return 4;
+
+    // 5 — the same for a cv-qualified pointer arg and a reference arg,
+    //     the other two spellings the key was missing.
+    C<const int*> q;
+    if (q.begin() == q.end()) return 5;
+    C<int&> r;
+    if (r.begin() == r.end()) return 6;
+
+    // 7 — the long-working non-pointer arg still works.
+    C<int> i;
+    if (i.begin() == i.end()) return 7;
+
+    return 0;
+}
