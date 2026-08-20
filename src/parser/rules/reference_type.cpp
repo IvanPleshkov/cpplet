@@ -112,6 +112,19 @@ public:
             rep->children.push_back(std::move(p.children[i]));
             return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
         }
+        // Trailing return type of a DEFINITION: `-> T & { body }` (or a
+        // function-try-block) — the pointer-type twin of #720. The
+        // name-less branch above only accepts a punctuator terminator,
+        // which covers `-> T &;` but not the body of a definition or a
+        // lambda.
+        if (name && (name->kind == NodeKind::Block
+                     || name->kind == NodeKind::TryStmt)
+            && left_is_trailing_return_arrow(p, i)) {
+            auto rep = fresh(NodeKind::ReferenceType, *t, *amp);
+            rep->punct_id = amp->punct_id;
+            rep->children.push_back(std::move(p.children[i]));
+            return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
+        }
         // `int& C::f() { … }` — an out-of-line member definition whose
         // declarator already folded into a QualifiedName (the skeleton
         // composer runs qualified-name ahead of the type-suffix rules).

@@ -1,0 +1,38 @@
+// #720 — a trailing return type of POINTER (or reference) form is
+// followed by the function BODY, not by a `;`, so the name-less
+// pointer-type / reference-type fold never fired: the `*` stayed a
+// loose token and the whole declaration was dropped (for a lambda,
+// the entire VarDecl — every later use then read as an undeclared
+// identifier).
+static int g_v = 7;
+
+auto ptr() -> int* { return &g_v; }
+auto ref() -> int& { return g_v; }
+auto pp() -> int** { static int* q = &g_v; return &q; }
+auto cptr() -> const int* { return &g_v; }
+
+struct C {
+    int m = 3;
+    auto get() const -> const int* { return &m; }
+    auto mref() -> int& { return m; }
+};
+
+int main() {
+    auto lp = [](int x) -> int* { static int v = 5; return x ? &v : nullptr; };
+    auto lr = [&]() -> int& { return g_v; };
+    auto ln = []() noexcept -> int* { return nullptr; };
+    C c;
+
+    if (*ptr() != 7) return 1;
+    if (ref() != 7) return 2;
+    if (**pp() != 7) return 3;
+    if (*cptr() != 7) return 4;
+    if (*c.get() != 3) return 5;
+    c.mref() = 9;
+    if (c.m != 9) return 6;
+    if (lp(1) == nullptr) return 7;
+    if (lp(0) != nullptr) return 8;
+    if (lr() != 7) return 9;
+    if (ln() != nullptr) return 10;
+    return 0;
+}
