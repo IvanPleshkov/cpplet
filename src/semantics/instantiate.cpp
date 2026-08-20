@@ -16,6 +16,7 @@
 #include "semantics/specialize.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
+#include "semantics/value_category.h"
 
 #include <algorithm>
 #include <deque>
@@ -1986,9 +1987,112 @@ void reduce_member_alias_args_all(Node& subtree, SymbolTable& st) {
     reduce_typename_member_aliases_in_template_args(subtree, st);
 }
 
+namespace {
+
+// True if any node in `t` still spells a placeholder type (`auto`,
+// `decltype(auto)`). Such a slot is not an answer yet — the reducer
+// below refuses to bake one into a registry key, the same rule
+// `fold_intrinsics` applies to its `decltype` arguments.
+bool spells_placeholder(const Node& t) {
+    if (t.kind == NodeKind::BuiltinType && t.keyword_id == KeywordId::Auto) {
+        return true;
+    }
+    for (const auto& c : t.children) {
+        if (c && spells_placeholder(*c)) return true;
+    }
+    return false;
+}
+
+// `decltype(expr)` sitting directly in a template-argument position —
+// `minmax_result<range_value_t<R>>` after substitution, or the plain
+// `Res<decltype(1 + 1)>` a user can write by hand. `canonical::spell`
+// only knows the `decltype(name)` form (it peels the name's declared
+// type); every other operand shape made it return false, and the two
+// sides of the contract then disagreed: the instantiator's `spell`
+// wrapper filled the position with its `<expr>` placeholder and
+// registered `Res<<expr>>`, while `lower_type`'s
+// `canonicalize_template_id` failed outright and gave the variable a
+// null type. The result was a class instance nobody could name —
+// `(Local out ?)` and a `member-access on non-class type` Placeholder
+// at every use (#495, the blocker under `ranges::minmax(R&&)`).
+//
+// Reducing here rather than in `canonical::spell` is deliberate: the
+// speller is purely syntactic, and answering "what type is this
+// expression" needs the SymbolTable. The hook is the designed
+// st-aware extension point and is applied by BOTH sides at every
+// argument position, so the registration key and the lookup key move
+// together — the one rule this file must never break.
+//
+// Deliberately conservative. A dependent operand keeps its verbatim
+// spelling: its type is not knowable until the enclosing template is
+// instantiated, and rewriting it would desynchronise the primary's
+// key from its instances. Anything `infer_type` can't answer, or
+// answers with a placeholder or an unspellable shape, falls back to
+// the previous behaviour.
+NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st) {
+    if (a.kind != NodeKind::DecltypeExpr) return nullptr;
+    if (a.children.empty() || !a.children[0]) return nullptr;
+    if (has_dependent(a)) return nullptr;
+    const Node* inner = a.children[0].get();
+    // `decltype(auto)` is a placeholder, not an operand to type.
+    if (inner->kind == NodeKind::BuiltinType) return nullptr;
+    // A PARENTHESISED operand is typed by its value category, not by
+    // the declared type of the name inside it
+    // ([dcl.type.decltype]/1.2): `decltype((x))` is `int&` where
+    // `decltype(x)` is `int`. Peel every layer — `((x))` is still a
+    // parenthesised lvalue — and re-add the reference below. The same
+    // fold, against the same shared classifier, already guards the
+    // intrinsic-argument path (intrinsics.cpp, `was_paren_form`) and
+    // the IR type path (lower_type.cpp, #644).
+    const bool paren_form = (inner->kind == NodeKind::ParenExpr);
+    while (inner->kind == NodeKind::ParenExpr
+           && inner->children.size() == 1
+           && inner->children[0]) {
+        inner = inner->children[0].get();
+    }
+    NodePtr ty = infer_type(*inner, st, nullptr);
+    // `infer_type(NameRef)` consults `lookup_name_decl`, which needs a
+    // scope handle; spelling runs scope-less, so fall back to the
+    // `resolved_decl` the resolve passes pinned — the same fallback
+    // `fold_intrinsics` keeps for its own `decltype` operands. Only
+    // the parenthesised form needs this: `canonical::spell` already
+    // peels a bare `decltype(name)` itself.
+    if (!ty && inner->kind == NodeKind::NameRef && inner->resolved_decl) {
+        const Declaration& d = *inner->resolved_decl;
+        if (d.ast_node
+            && (d.ast_node->kind == NodeKind::VarDecl
+                || d.ast_node->kind == NodeKind::ParamDecl
+                || d.ast_node->kind == NodeKind::FieldDecl)
+            && !d.ast_node->children.empty()
+            && d.ast_node->children[0]) {
+            ty = deep_copy(*d.ast_node->children[0]);
+        }
+    }
+    if (!ty || spells_placeholder(*ty)) return nullptr;
+    if (paren_form
+        && ty->kind != NodeKind::ReferenceType
+        && value_category::is_lvalue_expr_shape(*inner)) {
+        auto ref = std::make_unique<Node>();
+        ref->kind = NodeKind::ReferenceType;
+        ref->start_loc = a.start_loc;
+        ref->end_loc = a.end_loc;
+        ref->children.push_back(std::move(ty));
+        ty = std::move(ref);
+    }
+    // Only accept a replacement the speller can actually render;
+    // otherwise the key would degrade to `<expr>` anyway and we would
+    // have paid for the inference for nothing.
+    std::string probe;
+    if (!canonical::spell(*ty, probe) || probe.empty()) return nullptr;
+    return ty;
+}
+
+}  // namespace
+
 canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
     return [&st](const Node& a) -> NodePtr {
         if (NodePtr r = try_reduce_alias_template_id(a, st)) return r;
+        if (NodePtr r = try_reduce_decltype_arg(a, st)) return r;
         return try_reduce_alias_nameref(a, st);
     };
 }

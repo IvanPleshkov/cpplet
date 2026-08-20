@@ -1,0 +1,78 @@
+// #495 — `decltype(expr)` written directly in a template-ARGUMENT
+// position must key the class instance on the type it denotes.
+//
+// `canonical::spell` only knew the `decltype(name)` form, and the two
+// sides of the spelling contract then disagreed about everything else:
+// the instantiator's `spell` wrapper filled the position with its
+// `<expr>` placeholder and registered `Res<<expr>>`, while
+// `lower_type`'s `canonicalize_template_id` failed outright and left
+// the variable with a null type — `(Local out ?)` in the tree IR and a
+// `member-access on non-class type` Placeholder at every use, i.e. a
+// class instance nobody could name. Reducing the argument through the
+// shared `alias_reduce_hook` (which BOTH sides apply at every argument
+// position) keys it as `Res<int>` and both sides agree by construction.
+//
+// The alias spelling (`using D = decltype(...); Res<D>`) was the only
+// working form before the fix and is the control here.
+
+template <class T> struct Res { T v; };
+
+template <class T> T mk();
+
+int g();
+int g() { return 3; }
+
+using D = decltype(mk<int>());
+
+template <class R> Res<decltype(mk<R>())> wrap(R r) {
+    Res<decltype(mk<R>())> out{r};
+    return out;
+}
+
+int main() {
+    // The minimal shape: a non-dependent arithmetic operand.
+    Res<decltype(1 + 1)> a{7};
+    if (a.v != 7) return 1;
+
+    // A call to a named function — `infer_type` answers from the
+    // declared return type.
+    Res<decltype(g())> b{8};
+    if (b.v != 8) return 2;
+
+    // A call to a function TEMPLATE, the shape the ranges aliases in
+    // std/ are built from.
+    Res<decltype(mk<int>())> c{9};
+    if (c.v != 9) return 3;
+
+    // The same spelling reaching a dependent function's return type
+    // AND the type of the returned local. Both positions used to
+    // degrade; the return type degrading left `wrap` with no return
+    // type at all.
+    Res<int> d = wrap(11);
+    if (d.v != 11) return 4;
+
+    // Control: the named-alias form, which always worked. It keys on
+    // the alias name, so it must keep doing exactly that.
+    Res<D> e{12};
+    if (e.v != 12) return 5;
+
+    // A parenthesised operand is value-category-sensitive
+    // ([dcl.type.decltype]/1.2): `decltype((x))` is `int&`, not `int`.
+    // The reducer deliberately leaves that form verbatim rather than
+    // answering with `infer_type`, which does not model the
+    // distinction — so the reference must survive and write through.
+    int x = 4;
+    Res<decltype((x))> f{x};
+    f.v = 13;
+    if (x != 13) return 6;
+
+    // Two different operands denoting DIFFERENT types must not
+    // collapse onto one instance the way the shared `<expr>`
+    // placeholder made them.
+    Res<decltype(1 + 1)> i{20};
+    Res<decltype(1.5 + 1.5)> h{2.5};
+    if (i.v != 20) return 7;
+    if (h.v < 2.4 || h.v > 2.6) return 8;
+
+    return 0;
+}
