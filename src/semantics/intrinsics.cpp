@@ -720,6 +720,124 @@ void collect_bases(const Declaration* d, int depth,
     }
 }
 
+// One `: [virtual] [access] Base` edge of a class. `Declaration::bases`
+// keeps only the resolved base Declaration — the access specifier and
+// the `virtual` marker live on the BaseSpec AST node, and both decide
+// whether a derived→base CONVERSION is legal (`__is_base_of` is
+// deliberately blind to them, so the two questions can't share a
+// walker).
+struct BaseEdge {
+    const Declaration* base = nullptr;
+    bool is_public = true;
+    bool is_virtual = false;
+};
+
+// Pair a class's BaseSpec nodes with its resolved `bases` entries.
+// scope_builder fills `bases` by walking the same BaseSpec nodes in the
+// same order (pushing a null for an unresolvable base), so a positional
+// zip is exact whenever the two lists have equal length. When they
+// don't — a degenerate base-clause shape scope_builder skipped without
+// recording a slot — fall back to "every base public and non-virtual",
+// which reproduces the pre-existing access-blind behaviour rather than
+// inventing an answer.
+std::vector<BaseEdge> base_edges(const Declaration* d) {
+    std::vector<BaseEdge> out;
+    if (!d || d->kind != DeclKind::Type) return out;
+    std::vector<const Node*> specs;
+    if (d->ast_node && d->ast_node->kind == NodeKind::ClassDecl) {
+        for (const auto& c : d->ast_node->children) {
+            if (!c) continue;
+            if (c->kind == NodeKind::BaseSpec) {
+                specs.push_back(c.get());
+            } else if (c->kind == NodeKind::BaseSpecList) {
+                for (const auto& b : c->children) {
+                    if (b && b->kind == NodeKind::BaseSpec) specs.push_back(b.get());
+                }
+            }
+        }
+    }
+    const bool zip = specs.size() == d->bases.size();
+    // Unspecified access follows the class-key ([class.access.base]/2):
+    // public for `struct` / `union`, private for `class`.
+    const bool default_public =
+        !(d->ast_node && d->ast_node->keyword_id == KeywordId::Class);
+    for (std::size_t i = 0; i < d->bases.size(); ++i) {
+        BaseEdge e;
+        e.base = d->bases[i];
+        if (zip && specs[i]) {
+            const KeywordId acc = specs[i]->keyword_id;
+            e.is_public = acc == KeywordId::Public
+                || (acc != KeywordId::Private && acc != KeywordId::Protected
+                    && default_public);
+            e.is_virtual = specs[i]->int_value == 1;
+        }
+        out.push_back(e);
+    }
+    return out;
+}
+
+// One derivation path from a class down to a base, reduced to the base
+// SUBOBJECT it designates. Every virtual base of a given type is a
+// single shared subobject, so two paths that agree from their last
+// virtual edge onwards reach the same subobject even when they differ
+// above it — that is what makes the virtual diamond unambiguous and the
+// non-virtual one ambiguous.
+struct BasePath {
+    std::vector<const Declaration*> subobject;
+    bool accessible = true;
+};
+
+void collect_base_paths(const Declaration* cur, const Declaration* target,
+                        std::vector<const Declaration*>& chain,
+                        int last_virtual, bool accessible,
+                        std::vector<BasePath>& out, int depth) {
+    // The path cap is a runaway guard for a wide hierarchy; hitting it
+    // can only add paths, i.e. report ambiguity, never invent one.
+    if (!cur || depth > 16 || out.size() > 64) return;
+    if (cur == target) {
+        BasePath p;
+        const std::size_t start =
+            last_virtual < 0 ? 0u : static_cast<std::size_t>(last_virtual);
+        p.subobject.assign(chain.begin() + static_cast<std::ptrdiff_t>(start),
+                            chain.end());
+        p.accessible = accessible;
+        out.push_back(std::move(p));
+        return;
+    }
+    for (const BaseEdge& e : base_edges(cur)) {
+        if (!e.base) continue;
+        chain.push_back(e.base);
+        collect_base_paths(e.base, target, chain,
+                            e.is_virtual ? static_cast<int>(chain.size()) - 1
+                                          : last_virtual,
+                            accessible && e.is_public, out, depth + 1);
+        chain.pop_back();
+    }
+}
+
+// [conv.ptr]/3 and [dcl.init.ref]/5: `D*` → `B*` (and `D&` → `B&`, and
+// the by-value slice) require B to be an ACCESSIBLE, UNAMBIGUOUS base
+// class of D. `is_derived_from` answers the weaker "is B anywhere in
+// D's base graph", which is right for `__is_base_of` but reports a
+// private base and a non-virtual diamond as convertible.
+bool derived_to_base_convertible(const Declaration* d,
+                                 const Declaration* base) {
+    if (!d || !base) return false;
+    if (d == base) return true;
+    std::vector<const Declaration*> chain;
+    std::vector<BasePath> paths;
+    collect_base_paths(d, base, chain, -1, true, paths, 0);
+    if (paths.empty()) return false;
+    bool accessible = false;
+    for (const BasePath& p : paths) {
+        // A second, distinct subobject makes the conversion ambiguous —
+        // no path is chosen and access never comes up.
+        if (p.subobject != paths.front().subobject) return false;
+        accessible = accessible || p.accessible;
+    }
+    return accessible;
+}
+
 bool class_is_standard_layout(const Declaration* d, SymbolTable& st,
                               int depth) {
     if (!d || depth > 16) return true;
@@ -3592,7 +3710,14 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             return make_bool_lit(false, call);
         }
         if (fd == td) return make_bool_lit(true, call);
-        return make_bool_lit(is_derived_from(fd, td), call);
+        // Derived→base needs more than "is a base": the subobject must
+        // be accessible and unambiguous, or there is no conversion at
+        // all ([conv.ptr]/3, [dcl.init.ref]/5). `std::is_convertible`
+        // is the guard `std::derived_from` and the container/iterator
+        // constraints lean on, so a private or diamond-duplicated base
+        // answering `true` here made those concepts accept types no
+        // conversion exists for (#403).
+        return make_bool_lit(derived_to_base_convertible(fd, td), call);
     }
 
     return nullptr;

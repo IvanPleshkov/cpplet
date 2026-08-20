@@ -1,0 +1,85 @@
+// `__is_convertible_to` answered the derived→base question with
+// `is_derived_from`, i.e. "is this class anywhere in the base graph"
+// (#403). That is the right rule for `__is_base_of`, which is
+// deliberately blind to access and ambiguity, but a CONVERSION also
+// needs the base subobject to be accessible and unambiguous
+// ([conv.ptr]/3, [dcl.init.ref]/5) — so a private base and a
+// non-virtual diamond both reported `is_convertible` as true.
+//
+// Every expectation below was cross-checked against g++ -std=c++20
+// via std::is_convertible / std::is_base_of.
+// Exit code = the number of the first check that fails.
+
+#include <type_traits>
+
+struct PubB {};
+struct PubD : public PubB {};
+
+class PrivB {};
+class PrivD : PrivB {};              // `class` -> unspecified is private
+class PrivD2 : private PrivB {};
+struct StructD : PrivB {};           // `struct` -> unspecified is public
+
+struct ProtB {};
+struct ProtD : protected ProtB {};
+struct ProtGrand : public ProtD {};  // ProtB stays inaccessible
+
+// Non-virtual diamond: two distinct AmbB subobjects.
+struct AmbB {};
+struct AmbL : public AmbB {};
+struct AmbR : public AmbB {};
+struct AmbD : public AmbL, public AmbR {};
+
+// Virtual diamond: one shared VirtB subobject.
+struct VirtB {};
+struct VirtL : public virtual VirtB {};
+struct VirtR : public virtual VirtB {};
+struct VirtD : public VirtL, public VirtR {};
+
+// One inaccessible and one accessible path to the same shared virtual
+// base — the public path is enough.
+struct MixL : private virtual VirtB {};
+struct MixD : public MixL, public VirtR {};
+
+int main() {
+    // ---- accessible, unambiguous: unchanged ------------------------
+    if (!std::is_convertible<PubD*, PubB*>::value) return 1;
+    if (!std::is_convertible<PubD&, PubB&>::value) return 2;
+    if (!std::is_convertible<PrivD2*, PrivD2*>::value) return 3;
+    if (!std::is_convertible<StructD*, PrivB*>::value) return 4;
+
+    // ---- inaccessible base: no conversion --------------------------
+    if (std::is_convertible<PrivD*, PrivB*>::value) return 10;
+    if (std::is_convertible<PrivD2*, PrivB*>::value) return 11;
+    if (std::is_convertible<PrivD&, PrivB&>::value) return 12;
+    if (std::is_convertible<ProtD*, ProtB*>::value) return 13;
+    if (std::is_convertible<ProtGrand*, ProtB*>::value) return 14;
+    // The by-value slice needs the same accessible base.
+    if (std::is_convertible<PrivD, PrivB>::value) return 15;
+
+    // ---- ambiguous base: no conversion -----------------------------
+    if (std::is_convertible<AmbD*, AmbB*>::value) return 20;
+    if (std::is_convertible<AmbD&, AmbB&>::value) return 21;
+    // The intermediate hop is still fine.
+    if (!std::is_convertible<AmbD*, AmbL*>::value) return 22;
+    if (!std::is_convertible<AmbL*, AmbB*>::value) return 23;
+
+    // ---- a virtual base is one subobject, so not ambiguous ---------
+    if (!std::is_convertible<VirtD*, VirtB*>::value) return 30;
+    if (!std::is_convertible<VirtD&, VirtB&>::value) return 31;
+    if (!std::is_convertible<MixD*, VirtB*>::value) return 32;
+
+    // ---- __is_base_of stays access- and ambiguity-blind ------------
+    if (!std::is_base_of<PrivB, PrivD>::value) return 40;
+    if (!std::is_base_of<ProtB, ProtGrand>::value) return 41;
+    if (!std::is_base_of<AmbB, AmbD>::value) return 42;
+
+    // The conversions the trait accepts have to actually work.
+    PubD d;
+    PubB* bp = &d;
+    if (bp == nullptr) return 50;
+    VirtD vd;
+    VirtB* vbp = &vd;
+    if (vbp == nullptr) return 51;
+    return 0;
+}
