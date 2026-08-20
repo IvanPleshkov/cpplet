@@ -967,6 +967,17 @@ private:
     // the Lowerer, i.e. released once lowering finishes — nothing
     // dereferences `IrNode::ast_back` after that point.)
     const Node& synth_empty_init_list(const Node& src);
+
+    // Same contract, one level lower: hand ANY lowerer-built AST node
+    // to the arena and get back a reference that stays valid for the
+    // rest of lowering. Every rewrite that recurses through a
+    // synthesised source node has to route it through here — a
+    // stack-local `unique_ptr<Node>` dies when the rewrite returns
+    // while the IR it produced keeps `ast_back` pointing at it, and
+    // the freed address can be handed to a later `Node` (the
+    // node-pointer-keyed maps — `lower_type` cache, `class_ast_to_ir_`
+    // — would then alias). #440.
+    const Node& own_synth_node(NodePtr n);
     std::vector<std::unique_ptr<Node>> synth_ast_nodes_;
 
     IrNodePtr lower_var_decl(const Node& n);

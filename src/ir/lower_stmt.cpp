@@ -2340,13 +2340,17 @@ void Lowerer::emit_array_assigns(IrNode& block,
     block.children.push_back(std::move(stmt));
 }
 
+const Node& Lowerer::own_synth_node(NodePtr n) {
+    synth_ast_nodes_.push_back(std::move(n));
+    return *synth_ast_nodes_.back();
+}
+
 const Node& Lowerer::synth_empty_init_list(const Node& src) {
     auto n = std::make_unique<Node>();
     n->kind = NodeKind::InitList;
     n->start_loc = src.start_loc;
     n->end_loc = src.end_loc;
-    synth_ast_nodes_.push_back(std::move(n));
-    return *synth_ast_nodes_.back();
+    return own_synth_node(std::move(n));
 }
 
 bool Lowerer::emit_array_default_ctors(IrNode& block,
