@@ -1,0 +1,36 @@
+// #440 — the two call-expression rewrites in `lower_call_expr` that
+// recurse through a lowerer-SYNTHESISED `CallExpr` node. Both used to
+// build that node in a stack-local `unique_ptr<Node>`, so it died when
+// the rewrite returned while every IR node lowered from it kept an
+// `ast_back` back-pointer into the freed memory (heap-use-after-free,
+// visible under ASan with a post-lowering walk over `IrNode::ast_back`;
+// the freed address can also be recycled for a later `Node`, which
+// would alias the node-pointer-keyed `lower_type` / class maps).
+// The synthesised nodes are arena-owned now. This test pins that both
+// shapes still lower and evaluate correctly.
+
+// Shape 1: `static_cast<F&&>(f)(args)` — a NamedCast wrapping a
+// NameRef in callee position. Rewritten to `f(args)` through a
+// synthesised CallExpr so the callable object's `operator()` is found.
+struct F {
+    int operator()(int x) const { return x + 1; }
+};
+
+// Shape 2: `(T)(arg)` where `T` names a type — a C-style cast the
+// parser could only spell as `CallExpr(ParenExpr(TypeName), ArgList)`.
+// Rewritten to a functional cast through a synthesised CallExpr.
+typedef int MyInt;
+
+int main() {
+    F f;
+    if (static_cast<F&&>(f)(41) != 42) return 1;
+
+    double d = 3.9;
+    if ((MyInt)(d) != 3) return 2;
+
+    // Both shapes nested in one expression, so the second rewrite
+    // runs while the first one's synthesised node is still live.
+    if ((MyInt)(static_cast<F&&>(f)(7)) != 8) return 3;
+
+    return 0;
+}

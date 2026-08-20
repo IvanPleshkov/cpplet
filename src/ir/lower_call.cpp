@@ -1233,7 +1233,10 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         }
         synth->children.push_back(std::move(synth_callee));
         synth->children.push_back(deep_copy(*n.children[1]));
-        return lower_call_expr(*synth);
+        // #440 — the IR this recursion builds keeps `ast_back`
+        // pointers into `synth`, so the arena owns it rather than
+        // this stack frame.
+        return lower_call_expr(own_synth_node(std::move(synth)));
     }
     const Node& callee = *n.children[0];
 
@@ -1274,7 +1277,9 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             synth->end_loc = n.end_loc;
             synth->children.push_back(deep_copy(inner_callee));
             synth->children.push_back(deep_copy(*n.children[1]));
-            return lower_call_expr(*synth);
+            // #440 — arena-owned, same reason as the NamedCast
+            // rewrite above.
+            return lower_call_expr(own_synth_node(std::move(synth)));
         }
     }
 
