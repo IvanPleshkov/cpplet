@@ -54,6 +54,7 @@ Intrinsics dispatch has no table: `fold_intrinsics` (intrinsics.cpp:2863-2882) w
 - cps_interp.cpp:447-489 `global_slot`/`thread_local_global_slot` + `tls_host()` (419) — nested-Machine TLS ownership (landmine above).
 - cps_interp.cpp:102-109 `dynamic_method_lookup` — arity-blind virtual-dispatch fallback.
 - interp_ops.cpp:113-205 `apply_bin_op` — integer/float arithmetic core; `narrow_int` wrapping applied inconsistently (signed shift, landmine above).
+- interp_ops.cpp:345+ `try_dispatch_meta` — runtime `std::meta` predicate dispatch over a non-literal `info`; the AST-fold twin is intrinsics.cpp's ladder and the two must answer alike. It reads `Declaration` flags only — the class-key legs (`is_class`/`is_union`) go through `class_key_of` (semantics/declaration.cpp), the ONE place allowed to recover a class-key from the AST back-pointer (#290). Do not re-add an `ast_node->keyword_id` read here.
 - intrinsics.cpp:739-2861 `try_fold_intrinsic_call` — ~2100-line flat if-ladder; this function IS the intrinsics dispatch table (see Debug recipe).
 - intrinsics.cpp:763-829 `match_std_meta` — bare-NameRef allow-list matcher (landmine above).
 - intrinsics.cpp:2036-2650 `__is_*`/`__has_*` trait ladder (~45 traits, string-matched) — no shared alias-peel/defaulted-ctor helper reused across them.

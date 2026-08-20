@@ -2022,22 +2022,15 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             }
             if (fn == "is_class") {
                 // True for class / struct ClassDecls (not unions).
-                bool yes = false;
-                if (d && d->kind == DeclKind::Type && d->ast_node
-                    && d->ast_node->kind == NodeKind::ClassDecl) {
-                    const KeywordId k = d->ast_node->keyword_id;
-                    yes = (k == KeywordId::Class
-                            || k == KeywordId::Struct);
-                }
-                return make_bool_lit(yes, call);
+                // `class_key_of` is shared with the runtime dispatcher
+                // in backends/interp_ops.cpp so both answer alike.
+                const ClassKey k = class_key_of(d);
+                return make_bool_lit(k == ClassKey::Class
+                                         || k == ClassKey::Struct, call);
             }
             if (fn == "is_union") {
-                bool yes = false;
-                if (d && d->kind == DeclKind::Type && d->ast_node
-                    && d->ast_node->kind == NodeKind::ClassDecl) {
-                    yes = (d->ast_node->keyword_id == KeywordId::Union);
-                }
-                return make_bool_lit(yes, call);
+                return make_bool_lit(class_key_of(d) == ClassKey::Union,
+                                     call);
             }
             if (fn == "is_type_alias" || fn == "is_alias") {
                 return make_bool_lit(

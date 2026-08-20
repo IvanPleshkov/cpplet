@@ -16,6 +16,18 @@ const char* decl_kind_name(DeclKind kind) {
     return "?";
 }
 
+ClassKey class_key_of(const Declaration* d) {
+    if (!d || d->kind != DeclKind::Type) return ClassKey::None;
+    const Node* n = d->ast_node;
+    if (!n || n->kind != NodeKind::ClassDecl) return ClassKey::None;
+    switch (n->keyword_id) {
+        case KeywordId::Class:  return ClassKey::Class;
+        case KeywordId::Struct: return ClassKey::Struct;
+        case KeywordId::Union:  return ClassKey::Union;
+        default:                return ClassKey::None;
+    }
+}
+
 bool is_derived_from(const Declaration* derived, const Declaration* base) {
     if (!derived || !base) return false;
     if (derived == base) return true;
