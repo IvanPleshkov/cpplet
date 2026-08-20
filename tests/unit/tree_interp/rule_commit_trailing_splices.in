@@ -1,0 +1,46 @@
+// Every declarator shape whose rule hands a `trailing` node back to
+// the parent child-list, exercised at BOTH commit sites: namespace
+// scope (folded by the skeleton pass) and block scope (folded by the
+// rule-engine dispatcher). Both paths run the same commit routine
+// (`commit_rule_result`, parser/rule.h) since #320, so a shape that
+// folds at one scope must fold identically at the other.
+
+template <class A> struct Box { A v; };
+template <class T> struct Outer { Box<Box<T>> nested; };  // `>>` split
+
+constexpr int g_a = 1, g_b = 2;   // multi-declarator, modifier copy-forward
+static int g_c = 3, g_d = 4;
+int g_arr[3] = {1, 2, 3};         // array-type declarator
+struct { int x; } g_anon;         // anonymous struct + trailing declarator
+enum { GE0, GE1 = 5 } g_enum;     // anonymous enum + trailing declarator
+
+int add1(int v) { return v + 1; }
+int (*g_fp)(int) = add1;          // function-pointer declarator
+
+int main() {
+    g_anon.x = 6;
+    g_enum = GE1;
+
+    Outer<int> o;
+    o.nested.v.v = 7;
+
+    // The same shapes one scope down.
+    constexpr int l_a = 1, l_b = 2;
+    static int l_c = 3, l_d = 4;
+    int l_arr[3] = {1, 2, 3};
+    Box<Box<Box<int>>> deep;
+    deep.v.v.v = 8;
+    int (*l_fp)(int) = add1;
+
+    int sum = g_a + g_b + g_c + g_d;        // 10
+    sum += g_arr[0] + g_arr[1] + g_arr[2];  // +6  -> 16
+    sum += g_anon.x;                        // +6  -> 22
+    sum += (int)g_enum;                     // +5  -> 27
+    sum += g_fp(9);                         // +10 -> 37
+    sum += o.nested.v.v;                    // +7  -> 44
+    sum += l_a + l_b + l_c + l_d;           // +10 -> 54
+    sum += l_arr[0] + l_arr[1] + l_arr[2];  // +6  -> 60
+    sum += deep.v.v.v;                      // +8  -> 68
+    sum += l_fp(l_arr[2]);                  // +4  -> 72
+    return sum;
+}

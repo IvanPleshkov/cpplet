@@ -30,6 +30,62 @@ struct RuleResult {
     std::vector<NodePtr> trailing_extra;
 };
 
+// Splice a rule's `trailing` node back into `parent` right after a
+// match committed at `i` that consumed `consumed` children. ONE
+// spelling of the "reuse the first tombstone the commit just opened,
+// otherwise insert" contract — shared by the rule-engine dispatcher
+// (driver.cpp), the skeleton's rule dispatch and the skeleton's decl
+// dispatch (which has a `trailing` but no RuleResult around it).
+inline void commit_trailing_node(Node& parent, std::size_t i,
+                                 std::size_t consumed, NodePtr trailing) {
+    if (!trailing) return;
+    if (consumed >= 2 && i + 1 < parent.children.size()
+        && !parent.children[i + 1]) {
+        parent.children[i + 1] = std::move(trailing);
+        parent.children.refresh_kind(i + 1);
+        return;
+    }
+    parent.children.insert(parent.children.begin() + i + 1,
+                           std::move(trailing));
+}
+
+// Install a fired rule's result at `parent.children[i]`: replace the
+// pivot, tombstone the rest of the consumed window, splice `trailing`
+// and then `trailing_extra` back into the parent.
+//
+// The ONE commit path — both the rule-engine dispatcher (driver.cpp)
+// and the skeleton pass (skeleton.cpp) go through it, so what folds
+// during the skeleton pass cannot drift from what folds in the main
+// fixpoint (#320).
+//
+// Returns true when a `trailing` node was installed at `i + 1`. The
+// caller MUST use that return value rather than re-testing
+// `res.trailing`: the splice moves out of it, so `res.trailing` is
+// null on every path after this call.
+inline bool commit_rule_result(Node& parent, std::size_t i, RuleResult& res) {
+    parent.children[i] = std::move(res.replacement);
+    parent.children.refresh_kind(i);
+    if (res.consumed > 1) {
+        parent.children.erase_tomb_range(i + 1, i + res.consumed);
+    }
+    const bool had_trailing = static_cast<bool>(res.trailing);
+    commit_trailing_node(parent, i, res.consumed, std::move(res.trailing));
+    // Multi-trailing extension: extra trailing nodes splay in order
+    // after the first `trailing` slot. Used by multi-declarator-with-
+    // modifiers so leading `constexpr` / `static` tokens copy forward
+    // to wrap each split-out VarDecl.
+    if (!res.trailing_extra.empty()) {
+        std::size_t insert_pos = i + (had_trailing ? 2 : 1);
+        for (auto& extra : res.trailing_extra) {
+            if (!extra) continue;
+            parent.children.insert(parent.children.begin() + insert_pos,
+                                   std::move(extra));
+            ++insert_pos;
+        }
+    }
+    return had_trailing;
+}
+
 // Abstract base for every rewrite rule. Implementations live in
 // `src/parser/rules/<name>.cpp` and are exposed to the registry via a
 // `make_<name>_rule()` factory function declared in

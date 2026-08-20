@@ -132,8 +132,8 @@ bool try_decl_at(Node& parent, std::size_t i) {
                         // `struct { … } s;` — the type name goes back
                         // into the scope so the walk's next position
                         // sees a plain `T decl-list ;` (#566).
-                        commit_trailing(parent, i, consumed,
-                                        std::move(trailing));
+                        commit_trailing_node(parent, i, consumed,
+                                             std::move(trailing));
                         return true;
                     }
                     return false;
@@ -145,8 +145,8 @@ bool try_decl_at(Node& parent, std::size_t i) {
                         // `enum { … } e;` — the type name goes back into
                         // the scope so the walk's next position sees a
                         // plain `T decl-list ;` (#584).
-                        commit_trailing(parent, i, consumed,
-                                        std::move(trailing));
+                        commit_trailing_node(parent, i, consumed,
+                                             std::move(trailing));
                         return true;
                     }
                     return false;
