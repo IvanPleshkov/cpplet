@@ -1,0 +1,49 @@
+// #494 — `year_month_day → sys_days` goes through the calendar type's
+// conversion OPERATOR. That operator is declared `operator sys_days()`,
+// i.e. through an alias for `time_point<system_clock, days>`, and the
+// IR's conversion lookup used to match on `"operator " + <class name>`
+// — a spelling the alias never produces. Every date therefore converted
+// to a bit-relabelled `year_month_day`, which reads back as day 0.
+//
+// Both the copy-init and the `static_cast` spelling are checked; before
+// the fix the cast form had no user-conversion site at all.
+
+#include <chrono>
+
+int main() {
+    using namespace std::chrono;
+
+    // 1970-01-01 is the epoch. A wrong lowering also lands on 0 here,
+    // so this one only pins the anchor.
+    year_month_day epoch = year{1970} / January / 1;
+    sys_days e = epoch;
+    if (e.time_since_epoch().count() != 0) return 1;
+
+    // The day-of-month must reach the conversion.
+    year_month_day d2 = year{1970} / January / 2;
+    sys_days s2 = d2;
+    if (s2.time_since_epoch().count() != 1) return 2;
+
+    // 1970 is not a leap year: 31 + 28 = 59 days before March 1st.
+    year_month_day mar1 = year{1970} / March / 1;
+    sys_days s3 = mar1;
+    if (s3.time_since_epoch().count() != 59) return 3;
+
+    // static_cast spelling — same result.
+    if (static_cast<sys_days>(mar1).time_since_epoch().count() != 59) {
+        return 4;
+    }
+
+    // Before the epoch.
+    year_month_day dec31 = year{1969} / December / 31;
+    sys_days s5 = dec31;
+    if (s5.time_since_epoch().count() != -1) return 5;
+
+    // Round-trip back through the sys_days ctor.
+    year_month_day back = year_month_day(s3);
+    if (back.year() != year{1970}) return 6;
+    if (back.month() != March) return 7;
+    if (back.day() != day{1}) return 8;
+
+    return 0;
+}
