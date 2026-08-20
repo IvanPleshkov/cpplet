@@ -1136,6 +1136,19 @@ private:
     IrNodePtr build_global_il_init(GlobalVar& gv, const Node& init_list,
                                    std::vector<std::unique_ptr<GlobalVar>>& pending_globals);
 
+    // Block-scope IL constant (`constexpr auto a = {1, 2};`, #495):
+    // `a.begin()` / `a.end()` inside a `static_assert`. The condition
+    // was folded by `substitute_constexpr_locals`, so the receiver is
+    // a bare `InitList` copy with no storage behind it. Materialise
+    // one hidden global backing array per constexpr local — keyed on
+    // the owning Declaration via `il_subst_decl_`, so the `begin()`
+    // and `end()` of the same variable index the SAME array even
+    // though each use folded to its own copy — and return
+    // `&arr[0]` (`at_end == false`) or `&arr[0] + N`. Null when the
+    // receiver isn't a folded IL local or an element won't lower;
+    // the caller then keeps the older synthetic-index answer.
+    IrNodePtr build_const_il_iter(const Node& init_list, bool at_end);
+
     // CB-47 call-site form. The arg is a brace-init `{e0, e1, ...}`
     // and the callee param's type is `initializer_list<E>`. We
     // synthesise a hidden IL local + backing array in the current
@@ -2444,6 +2457,21 @@ private:
     // at scope close — a slot missing here keeps the old
     // unconditional destruction.
     std::set<std::pair<const Variable*, std::size_t>> ctor_progress_slots_;
+
+    // (#495) Folded `initializer_list` constants: the InitList copy
+    // `substitute_constexpr_locals` spliced into a `static_assert`
+    // condition → the constexpr local it came from. Keys point into
+    // the transient condition clone, so the map is cleared at the top
+    // of every `substitute_constexpr_locals` call and is only read
+    // during the `lower_expr` of that same clone.
+    std::unordered_map<const Node*, const Declaration*> il_subst_decl_;
+
+    // (#495) One hidden global backing array per folded IL constant,
+    // so every `begin()` / `end()` of one variable shares an array
+    // and their difference and ordering stay meaningful. Outlives
+    // `il_subst_decl_` — the GlobalVar it points at is owned by
+    // `module_->globals`.
+    std::unordered_map<const Declaration*, GlobalVar*> il_const_backing_;
 
     // Bumped each time `make_materialize` synthesises a temp Variable.
     // Per-function counter so temp names like `__tmp_3` are unique

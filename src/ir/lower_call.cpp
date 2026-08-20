@@ -2586,10 +2586,19 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             }
             if (method_ast.text == "begin"
                 || method_ast.text == "end") {
-                // No real pointer — synthesize a typed null. Used
-                // only by static_assert chains that compare two
-                // such "pointers" or pass them to other constexpr
-                // helpers that bottom out before dereferencing.
+                // A fold of a constexpr `initializer_list` LOCAL gets
+                // a real pointer into a hidden backing array, so
+                // `*a.begin()` reads an element instead of trapping
+                // on a null deref (#495).
+                if (auto iter = build_const_il_iter(
+                        obj_ast, method_ast.text == "end")) {
+                    return iter;
+                }
+                // Otherwise: no real pointer — synthesize a typed
+                // null. Used only by static_assert chains that
+                // compare two such "pointers" or pass them to other
+                // constexpr helpers that bottom out before
+                // dereferencing.
                 auto out = make_node(IrKind::IntConst, n);
                 out->int_value = (method_ast.text == "end")
                     ? static_cast<std::int64_t>(obj_ast.children.size())
