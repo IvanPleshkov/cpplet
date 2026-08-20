@@ -131,7 +131,8 @@ docs/pipeline-inventory.md.
    recipe, hotspots with file:line) BEFORE opening any source file.
 4. Diagnostics are LIMITED but real since #257-#264: eleven `validate_*`
    passes (compiler.cpp run_pipeline, PRE segment; one Diagnostics sink;
-   error → exit 1, program never runs) cover undeclared names/calls,
+   error → exit 1 at the next segment gate, so no later phase — and never
+   the program — runs on the rejected tree, #299) cover undeclared names/calls,
    void misuse, brace narrowing, unrelated pointer conversions, access
    control, const violations,
    ambiguous calls, redefinitions/case-labels/arity, unconsumed

@@ -1,0 +1,33 @@
+// #299 — front-end error gating.
+//
+// The eleven `validate_*` passes run as ONE block, so every diagnostic they
+// find is still reported together (both pointer errors below appear). What
+// must NOT happen is the pipeline walking on: an AST the front end already
+// called ill-formed used to be pushed through resolve / instantiate /
+// lowering / the interpreter, which is where the audit's "internal jargon as
+// the user-facing diagnostic" came from.
+//
+// The two later-phase complaints seeded here — a failing `static_assert`
+// (evaluated after lowering) and an ambiguous non-virtual-diamond member
+// (diagnosed by the IR member picker) — are therefore absent from the
+// expected output: the run stops at the gate, one segment earlier.
+
+struct W { int w; };
+
+struct A { int x; };
+struct B { int x; };
+struct D : A, B {};
+
+int main() {
+    W w{7};
+    int** bad = &w;      // validator error #1 (validate_pointer_init)
+    int** worse = (int**)0;
+    W* back = worse;     // validator error #2 (validate_pointer_init)
+
+    static_assert(sizeof(int) == 99, "would fail after lowering");
+
+    D d;
+    d.x = 1;             // would be "ambiguous member 'x' in 'D'" at lowering
+
+    return bad == 0 && back == 0 ? 0 : 1;
+}

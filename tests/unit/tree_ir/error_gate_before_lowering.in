@@ -1,0 +1,15 @@
+// #299 — the second front-end error gate: a TU that failed instantiation
+// never reaches LOWER. `--dump-tree-ir` therefore prints no module at all
+// (the IR it could dump here is meaningless), only the diagnostic.
+//
+// Depth is capped from the .args file so the runaway chain below trips the
+// backstop instead of the wall clock.
+
+template <int N>
+struct R {
+    static const int v = R<N + 1>::v;
+};
+
+int main() {
+    return R<0>::v;
+}

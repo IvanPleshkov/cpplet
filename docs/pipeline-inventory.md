@@ -26,6 +26,27 @@ The pipeline factors into ordered segments. Each mode selects a subset.
 | **LOWER** | lower_to_ir · compile_module · second-wave (fold_template_arg_constants_with_backend · enforce_consteval_calls · re-instantiate/lower/compile if folded) · evaluate_static_asserts |
 | **RUN** | backend.evaluate(main) |
 
+### Error gates between segments (#299)
+
+`run_pipeline` stops at a segment boundary once the shared `Diagnostics`
+sink holds an error, instead of walking an ill-formed tree through every
+remaining pass:
+
+| After | Gate | Reached by |
+|---|---|---|
+| parse (per TU) | `has_fatal()` — #298 depth / #316 non-convergence | every mode |
+| **PRE** | `has_errors()` — the eleven `validate_*` passes | PRELUDE and below |
+| **CORO** | `has_errors()` — resolve / instantiate / coroutine lowering | FINAL + LOWER (`--dump-tree-ir`, `--execute`) |
+
+The gates sit *after* the mode's own early-stop, so `--dump-ast` and
+`--dump-symbols` still print their snapshot of the broken tree — that is
+what those flags are for. Consequence for goldens: a diagnostic raised in
+segment N suppresses everything a later segment would have said (a failing
+`static_assert` is evaluated in LOWER, so it never reports on a TU the
+validators already rejected — see
+`tests/unit/tree_interp/front_end_error_gate.in`). Same-segment
+diagnostics are unaffected: all eleven validators run before the PRE gate.
+
 ## Mode → segment selection
 
 | Mode | LEX | PRE | PRELUDE | INST | CHAIN | CB200 | CORO | FINAL | LOWER | output |

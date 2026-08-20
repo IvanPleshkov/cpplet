@@ -831,6 +831,22 @@ int Compiler::run_pipeline(Stage stop) {
         return diagnostics_.has_errors() ? 1 : 0;
     }
 
+    // ---- GATE 1 (#299): stop before PRELUDE if the front end rejected the TU.
+    // Everything below re-walks the tree recursively (resolve, instantiate,
+    // lowering, and finally the interpreter). Running those passes over an AST
+    // the validators already called ill-formed buys nothing: the extra
+    // diagnostics they produce are cascades of the first error, and the walks
+    // themselves are the malformed-input crash surface the audit flagged. The
+    // eleven `validate_*` passes above all ran, so this gate never costs a
+    // diagnostic that a later validator would have found — only later-PHASE
+    // noise. Dump stages that stop above (--dump-ast, --dump-symbols) keep
+    // printing their snapshot: they are debugging tools, and their whole job
+    // is to show what the broken tree looks like.
+    if (diagnostics_.has_errors()) {
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    }
+
     // ---- PRELUDE: ambiguity + dependent-name + reflection/splice folding ----
     STEP("resolve_ambiguous", resolve_ambiguous(st, *root));
     STEP("mark_dependent_names", mark_dependent_names(st, *root));
@@ -1036,6 +1052,16 @@ int Compiler::run_pipeline(Stage stop) {
         st.dump(std::cout);
         diagnostics_.emit_to(std::cerr);
         return diagnostics_.has_errors() ? 1 : 0;
+    }
+
+    // ---- GATE 2 (#299): stop before lowering if resolve/instantiate/CORO
+    // rejected the TU. Same contract as GATE 1 one segment later: the three
+    // dump stages that want to see a half-resolved tree have already returned
+    // above, so only `--dump-tree-ir` and `--execute` reach here, and neither
+    // has anything honest to say about an AST that failed semantic analysis.
+    if (diagnostics_.has_errors()) {
+        diagnostics_.emit_to(std::cerr);
+        return 1;
     }
 
     // ---- FINAL: last mark/fold before lowering (tree_ir + execute) ----------
