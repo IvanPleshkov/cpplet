@@ -1,0 +1,79 @@
+// #728 — the #723 vexing param shape COMBINED with a trailing return
+// type used to lose the whole lambda declaration.
+//
+// `[](N* p)` closes as `ParenGroup{BinaryOp(*, N, p)}` (see #723), and
+// `lambda-expr` decodes that silhouette — but only if it gets to claim
+// the group. It defers a pass whenever the trailing return type is
+// still more than ONE node at that moment (`-> unsigned long`,
+// `-> ns::T`, `-> N*` all start out as two-plus nodes), and in that
+// same pass `paren-expr` lifted the group to a `ParenExpr`. The lift is
+// terminal: the group can never become a ParamList again, and since
+// `ParenExpr` IS an Expr, `member-access` went on to eat the `->` as an
+// arrow operator. Result: `auto f = …;` produced no VarDecl at all and
+// every use of `f` was an undeclared name.
+//
+// `paren-expr` now refuses to lift a lambda's declarator parens, so
+// lambda-expr may take as many passes as it needs. A single-node
+// trailing return (`-> int`) always worked — those cases are kept here
+// as guards.
+
+namespace ns {
+using size_type = unsigned long;
+}
+
+struct N {
+    int x;
+};
+
+int main() {
+    N n{7};
+
+    // Two-keyword builtin return type — the shape in the #728 repro
+    // (`-> std::size_t` reduces to this).
+    auto by_ptr = [](N* p) -> unsigned long { return p->x; };
+    if (by_ptr(&n) != 7) return 1;
+
+    // Qualified return type: this one also mis-folded into a
+    // `MemberAccess ->` over the lifted parens.
+    auto qual_ret = [](N& r) -> ns::size_type { return r.x + 1; };
+    if (qual_ret(n) != 8) return 2;
+
+    // Pointer return type.
+    auto ptr_ret = [](N* p) -> N* { return p; };
+    if (ptr_ret(&n)->x != 7) return 3;
+
+    // Rvalue-ref parameter — `&&` folds to a BinaryOp too.
+    auto rref = [](N&& r) -> unsigned long { return r.x + 100; };
+    if (rref(N{5}) != 105) return 4;
+
+    // Capture default present, plus a specifier before the arrow.
+    int bias = 10;
+    auto with_capture = [&](N* p) mutable -> unsigned long {
+        return p->x + bias;
+    };
+    if (with_capture(&n) != 17) return 5;
+
+    // C++20 explicit template-parameter list between the introducer
+    // and the declarator parens.
+    auto templated = []<typename T>(T* p) -> unsigned long { return p->x; };
+    if (templated(&n) != 7) return 6;
+
+    // Shapes that already worked — a single-node trailing return, a
+    // builtin-typed parameter, and a comma-pinned param list.
+    auto single_node_ret = [](N* p) -> int { return p->x; };
+    if (single_node_ret(&n) != 7) return 7;
+
+    auto builtin_param = [](int* p) -> unsigned long { return *p; };
+    if (builtin_param(&n.x) != 7) return 8;
+
+    auto two_params = [](N* p, int q) -> unsigned long { return p->x + q; };
+    if (two_params(&n, 2) != 9) return 9;
+
+    // paren-expr must still lift a genuine parenthesised expression
+    // that follows a subscript — `t[1]` is not a lambda introducer.
+    int t[2] = {3, 4};
+    int k = t[1] * (2 + 1);
+    if (k != 12) return 10;
+
+    return 0;
+}
