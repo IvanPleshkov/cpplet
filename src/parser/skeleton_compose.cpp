@@ -84,6 +84,7 @@ struct ComposerRules {
     RulePtr constrained_auto;
     RulePtr qualified_type_const;
     RulePtr qualified_name;
+    RulePtr global_qualifier;
     RulePtr template_disambiguator;
     RulePtr typename_prefix;
     RulePtr member_pointer_type;
@@ -104,6 +105,7 @@ const ComposerRules& composer_rules() {
         make_constrained_auto_rule(),
         make_qualified_type_const_rule(),
         make_qualified_name_rule(),
+        make_global_qualifier_rule(),
         make_template_disambiguator_rule(),
         make_typename_prefix_rule(),
         make_member_pointer_type_rule(),
@@ -211,6 +213,15 @@ void compose_types_at_scope(Node& parent) {
         cr.template_disambiguator.get(),
         cr.typename_prefix.get(),
         cr.qualified_name.get(),
+        // `global-qualifier` strips a leading `::` so the cv / ptr /
+        // ref composers see a bare type where the source wrote
+        // `const ::S&` (#721). This is the rule's ONLY registration:
+        // those composers run here and nowhere else, so a `::` still
+        // in their way at the end of this pass is never cleared in
+        // time for them. Placed after `qualified-name` so a separator
+        // `::` folds with its head first; the restart-zero loop then
+        // re-runs `qualified-type-const` over the stripped shape.
+        cr.global_qualifier.get(),
         // CB-183.b — pack-expansion BEFORE template-id-typed so
         // `Base<Args...>` inside a class body folds during compose.
         // Without it, `Args ...` stays as separate siblings,

@@ -33,6 +33,7 @@ RulePtr make_brace_construct_expr_rule();
 RulePtr make_typename_prefix_rule();
 RulePtr make_template_disambiguator_rule();
 RulePtr make_qualified_name_rule();
+RulePtr make_global_qualifier_rule();
 
 RulePtr make_cast_unary_ambig_rule();
 RulePtr make_cast_builtin_rule();
