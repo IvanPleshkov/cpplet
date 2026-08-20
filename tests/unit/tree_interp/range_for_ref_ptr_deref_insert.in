@@ -1,0 +1,15 @@
+// #729 (partial): a range-for variable bound by reference to a
+// pointer-typed element (`auto& p` over `T* v[]`) left `*p`'s type
+// uninferred — the Star branch of infer_type peeled aliases but not
+// the ReferenceType wrapper the loop variable carries — so the
+// member call taking `*p` was never pinned and lowering's fallback
+// re-derivation misreported it as an ambiguous member.
+#include <string_view>
+#include <unordered_set>
+int main() {
+    std::string_view a("x");
+    std::string_view* v[1] = {&a};
+    std::unordered_set<std::string_view> s;
+    for (auto& p : v) s.insert(*p);
+    return s.size() == 1 ? 0 : 1;
+}

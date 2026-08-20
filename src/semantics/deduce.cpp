@@ -1535,6 +1535,22 @@ NodePtr infer_type(const Node& expr,
                     // lowers to Placeholder). #532.
                     const Node* d = unwrap_alias(o.get());
                     if (!d) d = o.get();
+                    // A reference/cv wrapper hides the pointer the same
+                    // way an alias does: `for (auto& p : v)` types `p`
+                    // as ReferenceType(PointerType(T)), and deref acts
+                    // on the referred-to value — peel like the
+                    // postfix-++ case above, re-unwrapping aliases the
+                    // wrapper may have hidden (#729: the unpeeled shape
+                    // returned null here, the member call taking `*p`
+                    // was never pinned, and lowering's fallback
+                    // re-derivation misreported it as an ambiguous
+                    // member).
+                    while (d->kind == NodeKind::ReferenceType
+                           || d->kind == NodeKind::QualifiedType) {
+                        if (d->children.empty() || !d->children[0]) break;
+                        d = d->children[0].get();
+                        if (const Node* u = unwrap_alias(d)) d = u;
+                    }
                     if (d->kind == NodeKind::PointerType
                         && !d->children.empty()) {
                         return deep_copy(*d->children[0]);
