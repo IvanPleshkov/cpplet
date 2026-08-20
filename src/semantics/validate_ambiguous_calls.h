@@ -14,16 +14,23 @@ struct Node;
 // (#263).
 //
 // Scope: deliberately narrow, so a false report is very unlikely.
-// The pass only judges a call when
-//   * the callee is an unqualified `NameRef`,
-//   * every candidate the name resolves to is a non-template, non-member
-//     function declared at namespace scope with a parameter list of
-//     fundamental arithmetic types (`bool`, the `char` family without the
-//     `charN_t` / `wchar_t` members, the `int` family, `float`, `double`),
-//     no default argument and no `...`, and
-//   * every argument is a literal or a plain variable whose declared type
-//     is one of those same fundamental types.
+// Two callee shapes are judged, and both require
+//   * every candidate to be a non-template, non-deleted function with a
+//     parameter list of fundamental arithmetic types (`bool`, the `char`
+//     family without the `charN_t` / `wchar_t` members, the `int` family,
+//     `float`, `double`), no default argument and no `...`, and
+//   * every argument to be a literal or a plain variable whose declared
+//     type is one of those same fundamental types.
+// On top of that:
+//   * an unqualified `NameRef` callee: every candidate the name resolves
+//     to is a non-member function declared at namespace scope;
+//   * `obj.g(…)` / `p->g(…)` (#239): the receiver is a plain variable of a
+//     base-less, non-template class (so the class's own declarations of
+//     the name are the whole candidate set — no hiding, no
+//     using-declaration merge), and every candidate is a non-static member
+//     with the same cv-qualification, which makes the implicit object
+//     argument's conversion sequence identical across the set.
 // Anything else — a class type, a reference or pointer parameter, a
-// template, a member function, an argument the pass cannot type — makes
-// the whole call unjudged.
+// template, a static member, a mixed-cv overload set, an argument the pass
+// cannot type — makes the whole call unjudged.
 void validate_ambiguous_calls(SymbolTable& st, Diagnostics& diag, Node& root);

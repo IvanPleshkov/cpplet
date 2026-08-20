@@ -73,7 +73,8 @@ int main() {
     if (tpl(1) != 2) return 9;
     if (tpl(1.5) != 1) return 9;
 
-    // 10 — a member call is not an unqualified name lookup.
+    // 10 — a member call is judged too since #239, and this set has a
+    // unique best candidate either way.
     Box b;
     b.v = 0;
     if (b.take(1) != 1) return 10;
