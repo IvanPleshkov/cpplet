@@ -1,0 +1,59 @@
+// `std::constructible_from` and everything layered on it reported a
+// move-only type as copy-constructible (#719). Two independent gaps
+// stacked up:
+//
+//  1. `constructible_from` is `destructible<T> && is_constructible_v<T,
+//     Args...>` — a VARIADIC concept whose pack was never bound, so
+//     `Args...` stayed an unexpanded PackExpansion in the body.
+//  2. `fold_variable_templates` reduces that variadic var-template
+//     body only one step, to `is_constructible<T, Args...>::value`,
+//     and stops there because an unexpanded dependent pack defers the
+//     value-alias fold. No branch of `evaluate_constraint` claimed the
+//     leftover QualifiedName, so the whole constraint took the
+//     fail-open "satisfied" default — for ANY type.
+//
+// The underlying `std::is_constructible_v` answered correctly the
+// whole time (#718), which is what pins this as a constraint-
+// evaluation bug rather than a trait bug.
+//
+// Expectations cross-checked against g++ -std=c++23. Exit code = the
+// number of the first check that fails.
+
+#include <concepts>
+#include <type_traits>
+
+struct MoveOnly {
+    MoveOnly() = default;
+    MoveOnly(const MoveOnly&) = delete;
+    MoveOnly& operator=(const MoveOnly&) = delete;
+    MoveOnly(MoveOnly&&) = default;
+    MoveOnly& operator=(MoveOnly&&) = default;
+    ~MoveOnly() = default;
+};
+
+struct Plain { Plain(); Plain(int); ~Plain(); };
+
+int main() {
+    // The trait half — already correct, kept as the control.
+    if (std::is_constructible_v<MoveOnly, const MoveOnly&>) return 1;
+    if (!std::is_constructible_v<MoveOnly, MoveOnly&&>) return 2;
+
+    // The concept half.
+    if (std::constructible_from<MoveOnly, const MoveOnly&>) return 10;
+    if (!std::constructible_from<MoveOnly, MoveOnly&&>) return 11;
+    // Zero-length pack: `Args...` must expand to nothing, leaving the
+    // default-construction question.
+    if (!std::constructible_from<MoveOnly>) return 12;
+
+    // Non-variadic use sites must not regress.
+    if (!std::constructible_from<int, int>) return 20;
+    if (!std::constructible_from<Plain, int>) return 21;
+    if (!std::constructible_from<Plain, const Plain&>) return 22;
+    if (!std::constructible_from<Plain>) return 23;
+
+    // Layered on top of `constructible_from`.
+    if (!std::move_constructible<MoveOnly>) return 30;
+    if (std::copy_constructible<MoveOnly>) return 31;
+    if (!std::default_initializable<MoveOnly>) return 32;
+    return 0;
+}

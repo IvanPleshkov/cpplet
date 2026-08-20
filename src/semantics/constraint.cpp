@@ -279,17 +279,37 @@ const Node* live_concept_body(const Declaration& cd) {
     return cd.constraint_expr;
 }
 
-// Substitute each entry of `args` against the outer mapping and
-// build a fresh inner mapping keyed by the concept's parameter
-// names. The owned, substituted arg trees are appended to `storage`
-// so the inner mapping's borrowed pointers stay valid for the
-// caller's lifetime.
+// Substitute `args` against the outer mapping and build a fresh inner
+// mapping keyed by the concept's parameter names. The owned,
+// substituted arg tree is appended to `storage` so the inner mapping's
+// borrowed pointers stay valid for the caller's lifetime.
+//
+// A pack parameter (`template<class T, class... A> concept c = …`)
+// binds into `inner_packs_out`, NOT `inner_out` (#719). Pairing the
+// pack name with a single arg in the value map leaves every `A...` in
+// the body an unexpanded `PackExpansion`, and the two evaluator
+// branches then answer wrong in OPPOSITE directions: a trait CallExpr
+// body reads the leftover expansion as a bogus extra argument and
+// folds a wrong `false`, while a variable-template body
+// (`is_constructible_v<T, Args...>`) fails to fold at all and falls
+// through to `evaluate_constraint`'s fail-open "satisfied" default.
+// Head/pack/tail positions follow the layout `build_mapping`
+// (instantiate.cpp) already uses for class templates. Binding an
+// EMPTY pack is meaningful too — that is what expands `A...` to zero
+// arguments for `constructible_from<T>`.
+//
+// The whole TemplateArgList is substituted in ONE call rather than
+// arg-by-arg, because only the list-level walk expands a
+// `PackExpansion` argument — the shape a `C<T, A...>` reference
+// written inside another variadic template presents — into N
+// arguments before the parameters are matched against them.
 bool build_concept_arg_mapping(const Declaration& concept_d,
                                  const Node& args,
                                  const SubstitutionMap& outer_mapping,
                                  const SubstitutionPackMap& outer_packs,
                                  std::vector<NodePtr>& storage,
                                  SubstitutionMap& inner_out,
+                                 SubstitutionPackMap& inner_packs_out,
                                  SymbolTable& st) {
     if (args.kind != NodeKind::TemplateArgList) return false;
     if (!concept_d.template_decl_node) return false;
@@ -297,29 +317,63 @@ bool build_concept_arg_mapping(const Declaration& concept_d,
     if (td.children.empty()) return false;
     const Node& params = *td.children[0];
     if (params.kind != NodeKind::TemplateParamList) return false;
-    const std::size_t n = std::min(params.children.size(),
-                                    args.children.size());
-    for (std::size_t i = 0; i < n; ++i) {
-        const Node& p = *params.children[i];
-        std::string_view pn;
-        if (p.kind == NodeKind::TemplateTypeParam && !p.children.empty()
-            && p.children[0]->kind == NodeKind::NameRef) {
-            pn = p.children[0]->text;
-        } else if (p.kind == NodeKind::TemplateNonTypeParam
-                    && p.children.size() >= 2
-                    && p.children[1]->kind == NodeKind::NameRef) {
-            pn = p.children[1]->text;
+
+    SubstitutionResult sub = substitute(args, outer_mapping, outer_packs);
+    if (!sub.ok || !sub.tree) return false;
+    // Nested alias spellings survive substitution verbatim
+    // (`const remove_reference_t<int&>&`); reduce them so the
+    // concept body's atoms see the underlying types (#494).
+    reduce_alias_types_deep(sub.tree, st);
+    storage.push_back(std::move(sub.tree));
+    const Node& sargs = *storage.back();
+
+    auto param_name = [](const Node* p) -> std::string_view {
+        if (!p) return {};
+        if (p->kind == NodeKind::TemplateTypeParam && !p->children.empty()
+            && p->children[0]->kind == NodeKind::NameRef) {
+            return p->children[0]->text;
         }
-        if (pn.empty()) continue;
-        SubstitutionResult sub = substitute(*args.children[i],
-                                              outer_mapping, outer_packs);
-        if (!sub.ok || !sub.tree) return false;
-        // Nested alias spellings survive substitution verbatim
-        // (`const remove_reference_t<int&>&`); reduce them so the
-        // concept body's atoms see the underlying types (#494).
-        reduce_alias_types_deep(sub.tree, st);
-        inner_out[pn] = sub.tree.get();
-        storage.push_back(std::move(sub.tree));
+        if (p->kind == NodeKind::TemplateNonTypeParam
+            && p->children.size() >= 2
+            && p->children[1]->kind == NodeKind::NameRef) {
+            return p->children[1]->text;
+        }
+        return {};
+    };
+    auto bind_value = [&](std::size_t param_i, std::size_t arg_i) {
+        std::string_view pn = param_name(params.children[param_i].get());
+        if (pn.empty() || !sargs.children[arg_i]) return;
+        inner_out[pn] = sargs.children[arg_i].get();
+    };
+
+    // At most one pack, at any position (head, middle, tail).
+    std::size_t pack_idx = SIZE_MAX;
+    for (std::size_t i = 0; i < params.children.size(); ++i) {
+        if (params.children[i] && params.children[i]->is_pack) {
+            if (pack_idx != SIZE_MAX) return false;
+            pack_idx = i;
+        }
+    }
+    if (pack_idx == SIZE_MAX) {
+        const std::size_t n = std::min(params.children.size(),
+                                        sargs.children.size());
+        for (std::size_t i = 0; i < n; ++i) bind_value(i, i);
+        return true;
+    }
+    const std::size_t head_count = pack_idx;
+    const std::size_t tail_count = params.children.size() - pack_idx - 1;
+    if (sargs.children.size() < head_count + tail_count) return false;
+    for (std::size_t i = 0; i < head_count; ++i) bind_value(i, i);
+    const std::size_t pack_end = sargs.children.size() - tail_count;
+    for (std::size_t k = 0; k < tail_count; ++k) {
+        bind_value(pack_idx + 1 + k, pack_end + k);
+    }
+    std::string_view pack_name = param_name(params.children[pack_idx].get());
+    if (!pack_name.empty()) {
+        auto& pack_list = inner_packs_out[pack_name];
+        for (std::size_t i = head_count; i < pack_end; ++i) {
+            if (sargs.children[i]) pack_list.push_back(sargs.children[i].get());
+        }
     }
     return true;
 }
@@ -413,11 +467,13 @@ NormalForm normalize(const Node& expr,
         if (const Declaration* cd = lookup_concept(*expr.children[0], scope)) {
             if (const Node* body = live_concept_body(*cd)) {
                 SubstitutionMap inner;
+                SubstitutionPackMap inner_packs;
                 std::vector<NodePtr> storage;  // keeps `inner` alive
                 if (build_concept_arg_mapping(*cd, *expr.children[1],
                                                 mapping, packs,
-                                                storage, inner, st)) {
-                    return normalize(*body, inner, SubstitutionPackMap{},
+                                                storage, inner, inner_packs,
+                                                st)) {
+                    return normalize(*body, inner, inner_packs,
                                       st, scope, mode, depth + 1,
                                       /*in_concept=*/true);
                 }
@@ -509,12 +565,13 @@ ConstraintResult eval_concept_id(const Node& tid,
     if (!ce) return {true, nullptr};
 
     SubstitutionMap inner_mapping;
+    SubstitutionPackMap inner_packs;
     std::vector<NodePtr> storage;   // keeps substituted args alive
     if (!build_concept_arg_mapping(*cd, *tid.children[1], mapping, pack_mapping,
-                                     storage, inner_mapping, st)) {
+                                     storage, inner_mapping, inner_packs, st)) {
         return {false, &tid};
     }
-    return evaluate_constraint(*ce, inner_mapping, {}, st, scope);
+    return evaluate_constraint(*ce, inner_mapping, inner_packs, st, scope);
 }
 
 bool is_type_shaped(NodeKind k) {
@@ -1251,6 +1308,104 @@ void fold_sizeof_in_place(Node& n) {
     n.int_value = sz;
 }
 
+// Substitute one atom, run the one-shot variable-template / value-
+// alias fold over the result, and turn what comes out into a verdict.
+// Returns false when nothing decisive came out, which leaves the
+// caller on its own fallback path (fail-open, per the module's
+// one-sided contract).
+//
+// `fold_head` is the TemplateId whose declaration the fold needs as
+// its source: the atom itself for a `v<args>` var-template reference,
+// the qualified head for a `Trait<args>::value` one.
+//
+// `chain_qname` allows one more hop when the fold lands on a
+// `Trait<args>::value` QualifiedName (the shape a variadic
+// var-template body reduces to). It is OFF for the call that already
+// came from the QualifiedName branch, so a fold that makes no
+// progress ends the chain instead of re-entering itself.
+bool fold_atom_verdict(const Node& expr,
+                        const Node& fold_head,
+                        const SubstitutionMap& mapping,
+                        const SubstitutionPackMap& pack_mapping,
+                        SymbolTable& st, const Scope* scope,
+                        bool chain_qname,
+                        ConstraintResult& out) {
+    SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
+    if (!sub.ok || !sub.tree) return false;
+    // Wrap in a synthetic ExprStmt so `fold_variable_templates`'
+    // child-walk has a parent to rewrite into; the helper mutates
+    // children of its input rather than the input itself.
+    Node wrapper;
+    wrapper.kind = NodeKind::ExprStmt;
+    wrapper.children.push_back(std::move(sub.tree));
+    // `Tmpl<Concrete>::alias` / alias-template args must reduce
+    // before the fold's structural spec matching —
+    // `is_same_v<common_reference_t<A, B>, X>` inside a concept body
+    // otherwise always lands on the primary (#494; same ordering as
+    // the pipeline-level reduce_member_alias_args STEP).
+    reduce_member_alias_args_all(wrapper, st);
+    // #371: the wrapper holds one expression and no declaration, so
+    // the plain entry point collects empty maps and folds nothing.
+    // Hand it the head's own live `TemplateDecl` instead — for a
+    // user-written `template<class T> constexpr bool v = …;` that is
+    // the only declaration the fold needs (explicit / partial specs
+    // are reached through the SymbolTable).
+    std::vector<const Node*> fold_sources;
+    if (const Node* td = template_decl_for_head(fold_head, scope)) {
+        fold_sources.push_back(td);
+    }
+    if (fold_sources.empty()) {
+        semantics::fold_variable_templates(wrapper, &st);
+    } else {
+        semantics::fold_variable_templates_in(wrapper, fold_sources, &st);
+    }
+    const Node* folded_root = wrapper.children.empty()
+        ? nullptr : wrapper.children[0].get();
+    if (!folded_root) return false;
+    if (folded_root->kind == NodeKind::BoolLit) {
+        const bool v = (folded_root->keyword_id == KeywordId::True);
+        out = {v, v ? nullptr : &expr};
+        return true;
+    }
+    // After folding, the result may itself be a `CallExpr` wrapping a
+    // trait intrinsic. Try the intrinsic folder once more on the
+    // post-var-template tree.
+    if (folded_root->kind == NodeKind::CallExpr) {
+        NodePtr folded = semantics::try_fold_intrinsic_call(*folded_root, st);
+        if (folded && folded->kind == NodeKind::BoolLit) {
+            const bool v = (folded->keyword_id == KeywordId::True);
+            out = {v, v ? nullptr : &expr};
+            return true;
+        }
+    }
+    // Recurse into the folded result so an inlined var-template
+    // definition that expands to a logical-op chain of intrinsics
+    // (`__is_same(T, P1) || __is_same(T, P2) || …` for
+    // `is_execution_policy_v<T>`) folds through the BinaryOp /
+    // UnaryOp / ParenExpr branches of `evaluate_constraint`. Without
+    // this recursion the chain reached `eval_concept_id`'s
+    // default-satisfied fallthrough and the constraint silently
+    // passed for any T.
+    if (folded_root->kind == NodeKind::BinaryOp
+        || folded_root->kind == NodeKind::UnaryOp
+        || folded_root->kind == NodeKind::ParenExpr
+        || (chain_qname && folded_root->kind == NodeKind::QualifiedName)) {
+        // The folded body's leaf NameRefs already had the
+        // outer-template-param substitution applied (it ran BEFORE
+        // fold_variable_templates), so pass empty mappings here —
+        // the body has no remaining dependent names that the outer
+        // mapping would resolve.
+        SubstitutionMap empty;
+        SubstitutionPackMap empty_packs;
+        ConstraintResult cr =
+            evaluate_constraint(*folded_root, empty, empty_packs, st, scope);
+        out = cr.satisfied ? ConstraintResult{true, nullptr}
+                            : ConstraintResult{false, &expr};
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 bool expression_well_formed(const Node& expr, SymbolTable& st,
@@ -1349,82 +1504,34 @@ ConstraintResult evaluate_constraint(const Node& expr,
         // overload whose constraint was `!is_integral_v<T>` for a
         // pointer T, leaving only the wrong-arg non-template
         // candidate viable.
-        SubstitutionResult sub = substitute(expr, mapping, pack_mapping);
-        if (sub.ok && sub.tree) {
-            // Wrap in a synthetic ExprStmt so
-            // `fold_variable_templates`' child-walk has a parent to
-            // rewrite into; the helper mutates children of its
-            // input rather than the input itself.
-            Node wrapper;
-            wrapper.kind = NodeKind::ExprStmt;
-            wrapper.children.push_back(std::move(sub.tree));
-            // `Tmpl<Concrete>::alias` / alias-template args must
-            // reduce before the fold's structural spec matching —
-            // `is_same_v<common_reference_t<A, B>, X>` inside a
-            // concept body otherwise always lands on the primary
-            // (#494; same ordering as the pipeline-level
-            // reduce_member_alias_args STEP).
-            reduce_member_alias_args_all(wrapper, st);
-            // #371: the wrapper holds one expression and no
-            // declaration, so the plain entry point collects empty
-            // maps and folds nothing. Hand it the head's own live
-            // `TemplateDecl` instead — for a user-written
-            // `template<class T> constexpr bool v = …;` that is the
-            // only declaration the fold needs (explicit / partial
-            // specs are reached through the SymbolTable).
-            std::vector<const Node*> fold_sources;
-            if (const Node* td = template_decl_for_head(expr, scope)) {
-                fold_sources.push_back(td);
-            }
-            if (fold_sources.empty()) {
-                semantics::fold_variable_templates(wrapper, &st);
-            } else {
-                semantics::fold_variable_templates_in(wrapper, fold_sources,
-                                                        &st);
-            }
-            const Node* folded_root = wrapper.children.empty()
-                ? nullptr : wrapper.children[0].get();
-            if (folded_root && folded_root->kind == NodeKind::BoolLit) {
-                const bool v = (folded_root->keyword_id == KeywordId::True);
-                return {v, v ? nullptr : &expr};
-            }
-            // After folding, the result may itself be a `CallExpr`
-            // wrapping a trait intrinsic. Try the intrinsic folder
-            // once more on the post-var-template tree.
-            if (folded_root && folded_root->kind == NodeKind::CallExpr) {
-                NodePtr folded = semantics::try_fold_intrinsic_call(*folded_root, st);
-                if (folded && folded->kind == NodeKind::BoolLit) {
-                    const bool v = (folded->keyword_id == KeywordId::True);
-                    return {v, v ? nullptr : &expr};
-                }
-            }
-            // Recurse into the folded result so an inlined var-
-            // template definition that expands to a logical-op
-            // chain of intrinsics (`__is_same(T, P1) || __is_same(T,
-            // P2) || …` for `is_execution_policy_v<T>`) folds
-            // through the BinaryOp / UnaryOp / ParenExpr branches
-            // above. Without this recursion the chain reached
-            // `eval_concept_id`'s default-satisfied fallthrough
-            // and the constraint silently passed for any T.
-            if (folded_root
-                && (folded_root->kind == NodeKind::BinaryOp
-                     || folded_root->kind == NodeKind::UnaryOp
-                     || folded_root->kind == NodeKind::ParenExpr)) {
-                // The folded body's leaf NameRefs already had the
-                // outer-template-param substitution applied (it ran
-                // BEFORE fold_variable_templates), so pass empty
-                // mappings here — the body has no remaining
-                // dependent names that the outer mapping would
-                // resolve.
-                SubstitutionMap empty;
-                SubstitutionPackMap empty_packs;
-                ConstraintResult cr = evaluate_constraint(
-                    *folded_root, empty, empty_packs, st, scope);
-                if (cr.satisfied) return {true, nullptr};
-                return {false, &expr};
-            }
+        ConstraintResult folded;
+        if (fold_atom_verdict(expr, expr, mapping, pack_mapping, st, scope,
+                               /*chain_qname=*/true, folded)) {
+            return folded;
         }
         return eval_concept_id(expr, mapping, pack_mapping, st, scope);
+    }
+    // `Trait<args>::value` atom (#719). `fold_variable_templates`
+    // inlines a VARIADIC var-template concept body only one step —
+    // `is_constructible_v<T, Args...>` becomes
+    // `is_constructible<T, Args...>::value` — and then stops, because
+    // an unexpanded dependent pack defers the value-alias fold
+    // (#223 / CB-236). The non-variadic spelling folds all the way
+    // down to the trait CallExpr, so this half-folded QualifiedName
+    // is what the variadic std concepts (`constructible_from` and
+    // everything layered on it) actually present here, and no branch
+    // claimed it — they all took the fail-open "satisfied" default.
+    // The pack is bound by the time we get here, so the same fold the
+    // TemplateId branch runs can finish the job.
+    if (expr.kind == NodeKind::QualifiedName && expr.children.size() >= 2) {
+        const Node* head = expr.children[expr.children.size() - 2].get();
+        if (head && head->kind == NodeKind::TemplateId) {
+            ConstraintResult folded;
+            if (fold_atom_verdict(expr, *head, mapping, pack_mapping, st,
+                                   scope, /*chain_qname=*/false, folded)) {
+                return folded;
+            }
+        }
     }
     if (expr.kind == NodeKind::RequiresExpr) {
         return eval_requires_expr(expr, mapping, pack_mapping, st, scope);
