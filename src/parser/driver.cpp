@@ -249,6 +249,48 @@ struct TreeRewriter::BlockScanCtx {
     bool& fired_here;
 };
 
+// One `[fire]` line per committed rewrite (#322). The shape is
+//
+//   [fire] <rule> parent=<ParentKind> pos=<i> consumed=<n> -> <ProductKind>
+//
+// with ` trailing=<Kind>` appended when the rule splayed a token back
+// into the parent. `pos` is the RAW child index the rule matched at —
+// the same number the rule saw, tombstones included — so a trace line
+// can be lined up against `--dump-ast` of the same input.
+//
+// The product's own text is printed for leaf-ish kinds (NameRef,
+// TokenId, literals, …): "which identifier did this fold" is the first
+// question when a rule fires where it shouldn't, and the kind name
+// alone doesn't answer it.
+void TreeRewriter::log_firing(const Node& parent, std::size_t i,
+                             std::size_t ri, std::size_t consumed,
+                             bool had_trailing) const {
+    const Node* product = parent.children[i].get();
+    const std::string_view rule = rules_[ri]->name();
+    const std::string_view parent_kind = node_kind_name(parent.kind);
+    const std::string_view kind =
+        product ? node_kind_name(product->kind) : std::string_view("<null>");
+    std::fprintf(fire_trace_,
+                 "[fire] %.*s parent=%.*s pos=%zu consumed=%zu -> %.*s",
+                 static_cast<int>(rule.size()), rule.data(),
+                 static_cast<int>(parent_kind.size()), parent_kind.data(),
+                 i, consumed,
+                 static_cast<int>(kind.size()), kind.data());
+    if (product && !product->text.empty() && product->children.empty()) {
+        std::fprintf(fire_trace_, "(%.*s)",
+                     static_cast<int>(product->text.size()),
+                     product->text.data());
+    }
+    if (had_trailing && i + 1 < parent.children.size()
+        && parent.children[i + 1]) {
+        const std::string_view tk =
+            node_kind_name(parent.children[i + 1]->kind);
+        std::fprintf(fire_trace_, " trailing=%.*s",
+                     static_cast<int>(tk.size()), tk.data());
+    }
+    std::fputc('\n', fire_trace_);
+}
+
 bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
     const RuleDispatch& d = dispatch_[ri];
     // Short-circuit on parent-kind: rule never targets this kind of
@@ -610,6 +652,7 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
             }
             ++total_applications;
             ++per_rule_firings[ri];
+            if (fire_trace_) log_firing(node, i, ri, res.consumed, had_trailing);
             ctx.any_progress = true;
             ctx.fired_here = true;
             // Fold the freshly-installed subtree(s) so their inner

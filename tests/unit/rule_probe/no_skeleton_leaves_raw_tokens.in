@@ -1,0 +1,26 @@
+// Per-rule probe (#322), `--no-skeleton`: the rule fixpoint runs over
+// the raw pre-folded token tree instead of the skeleton's output.
+//
+// Pins the contract the probe's help text states: leaf conversion
+// (TokenId -> NameRef, TokenIntLit -> IntegerLit, TokenKw -> BuiltinType)
+// is a skeleton job — leaf rules are dropped from the main fixpoint as a
+// CLASS by `RuleSet::add` in spike_rules.cpp — so without the skeleton
+// there is nothing for an expression rule to match. `binary-op` needs
+// Expr-shaped operands and its operands here are still TokenId /
+// TokenIntLit, so it never fires: an empty trace and a tree of tokens,
+// with only the pre-fold pass's ParenGroup / Block grouping applied.
+//
+// (`(ParenGroup pack)` in the golden is not a pack expansion: pre-fold
+// marks a group it opened in a declarator context by reusing the
+// `is_pack` flag — one of the per-kind flag overloads CLAUDE.md lists —
+// and print_ast renders that flag as " pack" for every kind.)
+//
+// The value of the mode is exactly this contrast with
+// `binary_op_isolated.in` (same rule, same input, skeleton on): it says
+// how much of a "the rule didn't fire" bisection result is the rule's
+// own doing and how much is its input never arriving.
+
+int main() {
+    int a = 1;
+    return a + 2 * 3;
+}

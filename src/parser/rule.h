@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -216,3 +217,9 @@ using RulePtr = std::unique_ptr<Rule>;
 // `spike_rules.cpp` for the audit / exclusion list. Priority order
 // is preserved from the full source list.
 std::vector<RulePtr> spike_rules();
+
+// The names in that list, in the same order. Lets a caller name a rule
+// (`ParserOptions::only_rules`) without constructing the rule objects,
+// and gives the per-rule probe something to validate a `--rule=` spelling
+// against.
+std::vector<std::string> spike_rule_names();

@@ -1,0 +1,20 @@
+// Per-rule probe (#322): the rule fixpoint with ONLY `binary-op`
+// enabled (see .args).
+//
+// Two things are asserted at once. First, that a single rule can be
+// exercised on its own at all — every `[fire]` line below belongs to
+// `binary-op`, so the diff attributes each rewrite to it without any
+// reasoning about the other ~106 rules. Second, the rationale
+// spike_rules.cpp gives for its priority order: `binary-op` also
+// matches the `=` of a declaration, so with `var-decl` out of the set
+// `int a = 1;` folds into a BinaryOp between a dangling BuiltinType
+// and an Expr. `var_decl_outranks_binary_op.in` is the same input with
+// `var-decl` put back.
+//
+// The statement rules are absent too, which is why the `;` tokens and
+// the `return` keyword stay unfolded in the tree.
+
+int main() {
+    int a = 1;
+    return a + 2 * 3;
+}

@@ -1,0 +1,16 @@
+// Per-rule probe (#322): the same input as `binary_op_isolated.in`,
+// run with `var-decl` added back to the rule subset (the .args uses the
+// repeated `--rule=` form; the sibling test uses the comma-separated
+// one, so both spellings stay exercised).
+//
+// This is the pinned half of spike_rules.cpp's priority rationale #5:
+// `var-decl` and `binary-op` both match the `=`, and `var-decl` is
+// registered first, so the declaration wins and `binary-op` never sees
+// that `=`. Its only firings here are the arithmetic ones. Diffing
+// this golden against `binary_op_isolated.expected` shows the whole
+// effect of one rule's presence — which is what the probe is for.
+
+int main() {
+    int a = 1;
+    return a + 2 * 3;
+}

@@ -1,0 +1,17 @@
+(Root
+  (TokenKw int)
+  (TokenId main)
+  (ParenGroup pack)
+  (Block
+    (TokenKw int)
+    (TokenId a)
+    (TokenPunct =)
+    (TokenIntLit 1)
+    (TokenPunct ;)
+    (TokenKw return)
+    (TokenId a)
+    (TokenPunct +)
+    (TokenIntLit 2)
+    (TokenPunct *)
+    (TokenIntLit 3)
+    (TokenPunct ;)))

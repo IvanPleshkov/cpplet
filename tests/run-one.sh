@@ -16,6 +16,9 @@
 # Semantics mirror run-unit.sh / run-std.sh exactly:
 #   unit dump kinds  — diff <name>.expected vs dump output (stdout+stderr);
 #                      a MISSING golden is a FAIL, not a pass (#294)
+#   unit rule_probe  — same golden protocol, but the command is the
+#                      per-rule parser probe (#322) with the test's
+#                      .args (`--rule=…`) instead of a cpplet dump flag
 #   unit tree_interp — --execute; .expected (absent = assert empty) + .exit
 #   std tests        — --execute -I std; same golden protocol
 #
@@ -23,6 +26,8 @@ set -u
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 CPPLET="${CPPLET:-${REPO_ROOT}/cpplet}"
+# Per-rule parser probe (#322) — the binary the `rule_probe` kind runs.
+PROBE="${PROBE:-${REPO_ROOT}/rule-probe}"
 cd "${REPO_ROOT}"
 TIMEOUT="${TIMEOUT:-20}"
 source "${REPO_ROOT}/tests/lib/timeout.sh"
@@ -88,10 +93,16 @@ if [[ -f "${args_file}" ]]; then
     done < "${args_file}"
 fi
 
+# `is_dump` (not "dump_flag is non-empty") is what selects the golden
+# protocol below: `rule_probe` is a dump kind whose command carries no
+# flag at all — the rule selection lives entirely in the test's .args.
 dump_flag=""
+binary="${CPPLET}"
+is_dump=0
 case "${suite}/${kind}" in
     std/*)                            ;;  # --execute -I std
     unit/tree_interp)                 ;;  # --execute
+    unit/rule_probe)                  binary="${PROBE}"; is_dump=1 ;;
     unit/multi_input)                 ;;  # --execute; extra inputs via .args
     unit/program)                     ;;  # --execute; --program + extra TUs via .args
     unit/pp_lexer)                    dump_flag="--dump-pp-tokens" ;;
@@ -107,11 +118,13 @@ case "${suite}/${kind}" in
     unit/tree_ir)                     dump_flag="--dump-tree-ir" ;;
     *) die "unknown test kind '${suite}/${kind}' for ${input}" ;;
 esac
+[[ -n "${dump_flag}" ]] && is_dump=1
 
-cmd=("${CPPLET}")
+cmd=("${binary}")
 [[ ${#extra_args[@]} -gt 0 ]] && cmd+=("${extra_args[@]}")
-if [[ -n "${dump_flag}" ]]; then
-    cmd+=("${dump_flag}" "${input}")
+if [[ ${is_dump} -eq 1 ]]; then
+    [[ -n "${dump_flag}" ]] && cmd+=("${dump_flag}")
+    cmd+=("${input}")
 elif [[ "${suite}" == "std" ]]; then
     cmd+=(--execute -I std "${input}")
 else
@@ -136,7 +149,7 @@ fi
 
 # ---- bless -----------------------------------------------------------------
 if [[ "${mode}" == "bless" ]]; then
-    if [[ -n "${dump_flag}" ]]; then
+    if [[ ${is_dump} -eq 1 ]]; then
         cp "${actual_file}" "${expected}"
         echo "blessed ${expected} ($(wc -l < "${expected}" | tr -d ' ') lines)"
     else
@@ -163,7 +176,7 @@ fi
 
 # ---- check -----------------------------------------------------------------
 fail=0
-if [[ -n "${dump_flag}" ]]; then
+if [[ ${is_dump} -eq 1 ]]; then
     # No golden ⇒ nothing is being asserted. Exiting 0 here made
     # "run-one.sh <new test> passes" a meaningless statement, which is
     # the single-test half of #294 — say FAIL and mean it.

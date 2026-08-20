@@ -110,7 +110,10 @@ post-parse rescue pass `semantics::parser_rescue`
    `#ifndef NDEBUG` assert in driver.cpp trips when a rule fires at a
    position its own filters reject, and the default build does not
    define `NDEBUG`, so that check is live.
-5. Add a golden under `tests/unit/parser/` (see Testing).
+5. Add a golden under `tests/unit/parser/` (see Testing). While
+   developing, `rule-probe --rule=<name>` (below) runs the fixpoint
+   with only your rule enabled, so a firing you don't expect is
+   attributable immediately.
 
 ---
 
@@ -153,6 +156,51 @@ combined stdout+stderr, so any always-on trace would break every test.
 `parse_tokens_spike` does not pass one — it is available for
 temporary local instrumentation, not a supported knob.
 
+### The per-rule probe (#322)
+
+The knobs above answer "which rules fired across the whole input".
+`rule-probe` (tools/rule-probe.cpp, built by `make` next to `cpplet`)
+answers the narrower question: **what does ONE rule do to this input?**
+
+```
+rule-probe --list-rules                     # every selectable rule, in priority order
+rule-probe --rule=binary-op snippet.cpp     # run the fixpoint with ONLY that rule
+rule-probe --rule=var-decl,binary-op x.cpp  # …or that subset (repeatable, or comma-separated)
+rule-probe --rule=cast-builtin --no-skeleton x.cpp   # feed it raw pre-folded tokens
+rule-probe --no-ast x.cpp                   # firings only, no tree
+```
+
+It prints one line per committed firing —
+
+```
+[fire] binary-op parent=Block pos=6 consumed=3 -> BinaryOp
+```
+
+— i.e. the `RuleResult` as installed (` trailing=<Kind>` is appended
+when the rule splayed a token back), followed by the resulting tree.
+`pos` is the raw child index the rule matched at, tombstones included,
+so `consumed` can exceed the number of live children in the window.
+
+Mechanics: the probe links the same objects the compiler does and
+drives `ParserOptions::only_rules` / `skip_skeleton` / `fire_trace`
+(parser.h). Those three fields are inert for every production caller,
+and rule selection filters `spike_rules()` by name in `select_rules`
+(parser.cpp) — priority order is preserved, so a subset behaves
+exactly as it does inside the full set, minus the rules you dropped.
+
+Two limits worth knowing before you read a probe result as a finding:
+
+* Only main-fixpoint rules are selectable. Leaf conversions and the
+  composer set are dispatched inline by the skeleton
+  (`skeleton_only()` / `is_leaf_conversion()`), and `[fire]` lines
+  cover the fixpoint only — skeleton firings are traced by
+  `CPPLET_SKEL_TRACE=1` instead.
+* With `--no-skeleton` the leaves are never canonicalised, so any rule
+  that wants `NameRef` / `IntegerLit` / `BuiltinType` operands finds
+  none and correctly does nothing. "Didn't fire" in that mode usually
+  means "its input never arrived", not "the rule is broken" — see
+  `tests/unit/rule_probe/no_skeleton_leaves_raw_tokens`.
+
 Recipe: `--dump-ast` first to find *where* folding gave up, then
 `CPPLET_PARSER_STATS=12` / `CPPLET_SKEL_TRACE=1` to find *which* rule
 did (or didn't) fire, then read docs/maps/parser.md before opening the
@@ -167,6 +215,13 @@ whole pipeline.
   `.expected`, optional `.args`). Run one with
   `tests/run-one.sh tests/unit/parser/<name>`; `--cmd` prints the
   underlying command line.
+* `tests/unit/rule_probe/` — per-rule goldens (#322). Same protocol,
+  but the command is `rule-probe` with the test's `.args` supplying the
+  rule selection, and the golden is the `[fire]` trace plus the tree.
+  This is where a rule's *own* behaviour and its priority relative to
+  another rule can be pinned without a whole-program parse standing in
+  between — `binary_op_isolated` vs `var_decl_outranks_binary_op` is
+  the worked example.
 * House rule: never bless a golden you haven't read.
 * Almost all parser goldens are self-contained. The exception is
   `structured_bindings_variants`, which includes `<utility>` via

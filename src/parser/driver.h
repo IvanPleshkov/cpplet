@@ -88,6 +88,16 @@ public:
     // the FILE*; null disables tracing.
     void set_step_trace(std::FILE* f) { step_trace_ = f; }
 
+    // Optional sink for a one-line-per-FIRING trace (#322): every time
+    // a rule's `apply()` returns a replacement and the result is
+    // committed, one `[fire] …` line describing the RuleResult is
+    // written here. This is the observation channel the per-rule probe
+    // (`tools/rule-probe.cpp`) asserts on — `set_step_trace` above is a
+    // different thing (per-NODE hotspot summary, only above a noise
+    // floor). Caller owns the FILE*; null (the default, and what the
+    // compiler driver leaves it at) disables the trace entirely.
+    void set_fire_trace(std::FILE* f) { fire_trace_ = f; }
+
     // Runaway backstop for the outer fixpoint (#316). Defaults to
     // `kDefaultMaxParsePasses`; `--max-parse-passes=N` lowers it, which
     // is how a test reaches the non-convergence path.
@@ -139,10 +149,19 @@ private:
     // restart from rule 0). On false, the rule's scan completed and
     // ctx.scan_pos was advanced.
     bool scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri);
+    // Write one `[fire]` line for the firing of rule `ri` that was just
+    // committed at `parent.children[i]`. Called only when `fire_trace_`
+    // is set; reads the committed product back out of the parent, so it
+    // must run AFTER `commit_rule_result` (which moves out of the
+    // RuleResult).
+    void log_firing(const Node& parent, std::size_t i, std::size_t ri,
+                    std::size_t consumed, bool had_trailing) const;
 
     std::vector<RulePtr> rules_;
     // Optional per-node trace sink. Null = no tracing.
     std::FILE* step_trace_ = nullptr;
+    // Optional per-firing trace sink (#322). Null = no tracing.
+    std::FILE* fire_trace_ = nullptr;
     // Current `step` recursion depth and the sticky "we hit the cap"
     // flag (#298). `step`'s frame is >1 KiB (two 128-entry count
     // arrays plus the scan vectors), so an unbounded descent overflows

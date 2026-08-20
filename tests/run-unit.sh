@@ -8,6 +8,11 @@
 # The test's parent directory selects the cpplet invocation, e.g.
 # `tests/unit/pp_lexer/` runs `cpplet --dump-pp-tokens <input>`.
 #
+# `rule_probe/` is the one kind whose binary is not cpplet: it runs the
+# per-rule parser probe (#322, tools/rule-probe.cpp), which takes its
+# rule selection from the test's `.args` and prints the rule-firing
+# trace plus the resulting AST. Golden protocol is the dump one.
+#
 # `tree_interp/`, `multi_input/` and `program/` go through `--execute`
 # and observe BEHAVIOUR rather than a deterministic dump (`multi_input/`
 # and `program/` supply their extra input paths — and, for `program/`,
@@ -35,6 +40,8 @@ set -u
 
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 CPPLET="${REPO_ROOT}/cpplet"
+# Per-rule parser probe (#322) — the binary the `rule_probe` kind runs.
+PROBE="${REPO_ROOT}/rule-probe"
 # Run cpplet from the repo root so paths in diagnostics stay relative
 # (`tests/unit/.../foo.in` rather than the user's absolute home path).
 cd "${REPO_ROOT}"
@@ -50,6 +57,12 @@ if [[ ! -x "${CPPLET}" ]]; then
     echo "cpplet binary not found at ${CPPLET}; run \`make\` first." >&2
     exit 2
 fi
+# `make` builds both binaries; a missing probe would otherwise turn every
+# rule_probe test into an unexplained FAIL.
+if [[ ! -x "${PROBE}" ]]; then
+    echo "rule-probe binary not found at ${PROBE}; run \`make\` first." >&2
+    exit 2
+fi
 
 # Reads optional <name>.args (one token per line, # comments OK) into
 # the global `extra_args` array.
@@ -63,14 +76,27 @@ read_extra_args() {
     done < "${args_file}"
 }
 
+# The binary a dump kind runs. Everything is a cpplet dump except
+# `rule_probe`, which drives the per-rule parser probe (#322) — its
+# rule selection (`--rule=…`, `--no-skeleton`, …) comes from the test's
+# `.args` file, so the kind needs no flag of its own, just its own
+# binary.
+binary_for() {
+    case "$1" in
+        rule_probe) echo "${PROBE}" ;;
+        *)          echo "${CPPLET}" ;;
+    esac
+}
+
 # Maps a test kind (the .in file's parent directory name) to the cpplet
 # dump flag that produces its golden. Prints the flag; returns 1 when the
 # kind has no mapping. `tree_interp`, `multi_input` and `program`
 # deliberately have none — they run the program via --execute instead
-# of dumping. Single
+# of dumping; `rule_probe` prints its golden with no flag at all. Single
 # source of truth so a new kind can't be half-registered.
 dump_flag_for() {
     case "$1" in
+        rule_probe)                  echo "" ;;
         pp_lexer)                    echo "--dump-pp-tokens" ;;
         preprocessor)                echo "--dump-preprocessed-tokens" ;;
         literal_escape_resolver)     echo "--dump-escape-resolved-tokens" ;;
@@ -87,14 +113,16 @@ dump_flag_for() {
 }
 
 run_dump_for() {
-    local kind="$1" input="$2" flag
+    local kind="$1" input="$2" flag bin
     if ! flag="$(dump_flag_for "${kind}")"; then
         echo "unknown test kind: ${kind}" >&2
         return 2
     fi
+    bin="$(binary_for "${kind}")"
     read_extra_args "${input}"
     run_with_timeout "${TIMEOUT}" \
-        "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} "${flag}" "${input}" 2>&1
+        "${bin}" ${extra_args[@]+"${extra_args[@]}"} ${flag:+"${flag}"} \
+        "${input}" 2>&1
 }
 
 check_dump() {
@@ -239,8 +267,8 @@ run_one() {
 # xargs invokes `bash -c '...'` per item; the worker helpers and the
 # few env-vars they reference cross the process boundary via `export`.
 export -f run_one check_dump check_tree_interp run_dump_for dump_flag_for \
-          read_extra_args run_with_timeout
-export CPPLET UNIT_DIR RESULTS_DIR TIMEOUT
+          binary_for read_extra_args run_with_timeout
+export CPPLET PROBE UNIT_DIR RESULTS_DIR TIMEOUT
 
 find "${UNIT_DIR}" -mindepth 2 -maxdepth 2 -name '*.in' -print0 \
     | xargs -0 -n 1 -P "${JOBS}" -I {} bash -c 'run_one "$@"' _ {}
