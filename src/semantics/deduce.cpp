@@ -89,6 +89,44 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
         case NodeKind::IntegerLit:
             out += std::to_string(n.int_value);
             return true;
+        case NodeKind::BoolLit:
+            // Same encoding split as the engine: fold-synthesized
+            // BoolLits carry the value in `int_value` with
+            // `keyword_id` unset.
+            out += (n.keyword_id == KeywordId::True
+                    || n.int_value != 0) ? "true" : "false";
+            return true;
+        // #725 — pointer / reference / cv-qualified ARGUMENTS
+        // (`unordered_set<const int*>`, `C<int*>`). Without these
+        // legs the speller bailed on the whole key, `infer_type`
+        // returned null for every `obj.method()` on such a receiver,
+        // and the call's result type went unknown: `auto it =
+        // s.begin()` stayed `auto` and `s.begin() == s.end()`
+        // degraded to a bitwise struct compare instead of the free
+        // `operator==` template. Spellings mirror
+        // overload.cpp's `spell_tid_canonical` byte-for-byte.
+        case NodeKind::PointerType:
+            if (n.children.empty() || !n.children[0]) return false;
+            if (!spell_instance_key(*n.children[0], style, out, in_head)) {
+                return false;
+            }
+            out += '*';
+            return true;
+        case NodeKind::ReferenceType:
+            if (n.children.empty() || !n.children[0]) return false;
+            if (!spell_instance_key(*n.children[0], style, out, in_head)) {
+                return false;
+            }
+            out += '&';
+            return true;
+        case NodeKind::QualifiedType:
+            if (n.children.empty() || !n.children[0]) return false;
+            switch (n.keyword_id) {
+                case KeywordId::Const:    out += "const "; break;
+                case KeywordId::Volatile: out += "volatile "; break;
+                default: return false;
+            }
+            return spell_instance_key(*n.children[0], style, out, in_head);
         case NodeKind::BuiltinType:
             switch (n.keyword_id) {
                 case KeywordId::Void:   out += "void"; return true;

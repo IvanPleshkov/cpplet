@@ -5,9 +5,12 @@
 // "unsupported pointer binary op" — so no pointer-keyed hash container
 // worked at all.
 //
-// Lookup is spelled with `count` / `contains`, not `find(k) != end()`:
-// iterator comparison over a pointer element type is separately broken
-// (see the follow-up issue) and is not what this test pins.
+// #725 extended this with iteration and `find(k) != end()`: iterator
+// comparison over a pointer element type used to answer "equal" for any
+// two iterators, because `infer_type` could not spell the registry key
+// for a `C<int*>` receiver and so never typed `begin()`'s result — the
+// free `operator==` template then never deduced and the comparison
+// degraded to a bitwise struct compare.
 
 #include <unordered_set>
 #include <unordered_map>
@@ -39,9 +42,16 @@ int main() {
     if (s.count(&other) != 0) return 8;
     if (s.contains(&other)) return 9;
 
-    // (Iteration is deliberately not exercised here — `begin() == end()`
-    // over a pointer element type is the separate iterator-comparison
-    // gap noted above, not the conversion this test pins.)
+    // 10 — #725: iteration and `find(k) != end()` over a pointer key.
+    if (s.begin() == s.end()) return 10;
+    for (int i = 0; i < 4; ++i)
+        if (s.find(&a[i]) == s.end()) return 10;
+    if (s.find(&other) != s.end()) return 10;
+    int seen = 0;
+    int sum = 0;
+    for (const int* p : s) { ++seen; sum += *p; }
+    if (seen != 4) return 10;
+    if (sum != 10) return 10;
 
     // 11 — erase by key.
     if (s.erase(&a[0]) != 1) return 11;
