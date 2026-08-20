@@ -1,0 +1,52 @@
+// #724 — a pointer converted to an integer must land as an INTEGER
+// value, not keep its pointer payload under an integer type. Before the
+// fix the cast was a no-op type-restamp in the lowerer, so the first
+// arithmetic op on the result hit the interpreter's pointer path and
+// died with "unsupported pointer binary op". This is the body of
+// `std::hash<T*>`, hence every `unordered_set<T*>` / `unordered_map<T*,V>`.
+//
+// Assert only what the conversion actually guarantees: arithmetic works
+// at all, and the address is injective (`(size_t)p == (size_t)q` exactly
+// when `p == q`) — never a concrete numeric value.
+
+typedef unsigned long size_t;
+
+int main() {
+    int a = 1;
+    int b = 2;
+
+    // 1 — the modulo that used to abort (the bucket index of a hash).
+    size_t ha = reinterpret_cast<size_t>(&a);
+    size_t hb = reinterpret_cast<size_t>(&b);
+    if (ha % 16 == ha % 16 + 1) return 1;   // just force the op to run
+
+    // 2 — distinct objects give distinct integers.
+    if (ha == hb) return 2;
+
+    // 3 — the same object always gives the same integer.
+    if (ha != reinterpret_cast<size_t>(&a)) return 3;
+
+    // 4 — a null pointer converts to 0.
+    int* np = nullptr;
+    if (reinterpret_cast<size_t>(np) != 0) return 4;
+
+    // 5 — a non-null pointer does not.
+    int* p = &a;
+    if (reinterpret_cast<size_t>(p) == 0) return 5;
+
+    // 6 — the C-style spelling takes the same path.
+    if ((size_t)&a != ha) return 6;
+
+    // 7 — and so does a narrower integer target (truncation, not 0).
+    unsigned u = (unsigned)(ha % 4096);
+    if (u != (unsigned)(reinterpret_cast<size_t>(&a) % 4096)) return 7;
+
+    // 8 — adjacent members of one object differ by their byte offset.
+    struct S { int x; int y; };
+    S s;
+    size_t sx = reinterpret_cast<size_t>(&s.x);
+    size_t sy = reinterpret_cast<size_t>(&s.y);
+    if (sx == sy) return 8;
+
+    return 0;
+}

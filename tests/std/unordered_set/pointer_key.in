@@ -1,0 +1,67 @@
+// #724 — `std::unordered_set<T*>` / `std::unordered_map<T*, V>`.
+// `std::hash<T*>` is `reinterpret_cast<size_t>(v)`, and the bucket index
+// is that hash `% bucket_count`. Until the pointer-to-integer conversion
+// produced an actual integer, that modulo aborted the interpreter with
+// "unsupported pointer binary op" — so no pointer-keyed hash container
+// worked at all.
+//
+// Lookup is spelled with `count` / `contains`, not `find(k) != end()`:
+// iterator comparison over a pointer element type is separately broken
+// (see the follow-up issue) and is not what this test pins.
+
+#include <unordered_set>
+#include <unordered_map>
+
+int main() {
+    int a[4] = {1, 2, 3, 4};
+    int other = 9;
+
+    std::unordered_set<const int*> s;
+    if (!s.empty()) return 1;
+
+    // 2 — every distinct address is a distinct key.
+    for (int i = 0; i < 4; ++i)
+        if (!s.insert(&a[i]).second) return 2;
+    if (s.size() != 4) return 3;
+
+    // 4 — re-inserting the same address is a duplicate.
+    for (int i = 0; i < 4; ++i)
+        if (s.insert(&a[i]).second) return 4;
+    if (s.size() != 4) return 5;
+
+    // 6 — every inserted address is found again.
+    for (int i = 0; i < 4; ++i)
+        if (s.count(&a[i]) != 1) return 6;
+    for (int i = 0; i < 4; ++i)
+        if (!s.contains(&a[i])) return 7;
+
+    // 8 — an address that was never inserted is not.
+    if (s.count(&other) != 0) return 8;
+    if (s.contains(&other)) return 9;
+
+    // (Iteration is deliberately not exercised here — `begin() == end()`
+    // over a pointer element type is the separate iterator-comparison
+    // gap noted above, not the conversion this test pins.)
+
+    // 11 — erase by key.
+    if (s.erase(&a[0]) != 1) return 11;
+    if (s.size() != 3) return 12;
+    if (s.contains(&a[0])) return 13;
+    if (s.erase(&other) != 0) return 14;
+
+    // 15 — the same for a pointer-keyed map.
+    std::unordered_map<int*, int> m;
+    for (int i = 0; i < 4; ++i) m[&a[i]] = i * 7;
+    if (m.size() != 4) return 15;
+    for (int i = 0; i < 4; ++i)
+        if (m[&a[i]] != i * 7) return 16;
+    if (m.count(&other) != 0) return 17;
+
+    // 18 — a null key hashes to 0 and behaves like any other key.
+    std::unordered_set<const int*> n;
+    n.insert(nullptr);
+    if (n.count(nullptr) != 1) return 18;
+    if (n.count(&other) != 0) return 19;
+
+    return 0;
+}
