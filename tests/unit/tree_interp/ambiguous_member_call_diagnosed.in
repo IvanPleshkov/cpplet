@@ -1,0 +1,39 @@
+// #239 companion — the member-call half of `validate_ambiguous_calls`.
+// `obj.g(args)` / `p->g(args)` never reached the pass, so an overload set
+// with no unique best viable function was silently resolved by the
+// picker's rank *sum*: `s.g(c, 1)` below ran and returned 2, where
+// [over.match.best]/2 makes the call ill-formed (neither candidate's
+// conversion sequence is no-worse in every argument and better in one).
+// Every call here is rejected by g++ with "call of overloaded ... is
+// ambiguous".
+
+struct S {
+    int g(int a, long b) { return 1; }
+    int g(long a, int b) { return 2; }
+};
+
+struct C {
+    int g(int a, long b) const { return 1; }
+    int g(long a, int b) const { return 2; }
+};
+
+int main() {
+    char c = 'a';
+    S s;
+    C cv;
+    S* p = &s;
+
+    // 1 — `char -> int` is a promotion but `int -> long` a conversion,
+    // and the other candidate trades the two the other way round.
+    int a = s.g(c, 1);
+
+    // 2 — the same set through the arrow form.
+    int b = p->g(c, 1);
+
+    // 3 — a set whose members are uniformly `const`: the implicit object
+    // argument is identical for both, so the written arguments decide,
+    // and they do not.
+    int d = cv.g(c, 1);
+
+    return a + b + d;
+}

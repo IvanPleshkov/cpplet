@@ -1,0 +1,88 @@
+// #239 companion — every member call below is well-formed C++ (verified
+// against g++ -std=c++17: this file compiles clean and exits 0 there), so
+// the member-call half of `validate_ambiguous_calls` has to stay silent.
+// The asserts double as a check that the calls still resolve the way they
+// used to. Exit 0 = all good, exit N = block N is wrong.
+
+struct Win {
+    int g(int a, long b) { return 1; }
+    int g(long a, long b) { return 2; }
+};
+
+struct Arity {
+    int g(int a) { return 1; }
+    int g(int a, int b) { return 2; }
+};
+
+struct Mixed {
+    int g(int a) { return 1; }
+    static int g(long a, long b) { return 2; }
+};
+
+struct Base {
+    int g(int a, long b) { return 1; }
+};
+
+struct Derived : Base {
+    int g(long a, int b) { return 2; }
+};
+
+struct Cls {
+    int g(int a) { return 1; }
+    int g(Cls* a) { return 2; }
+};
+
+template <typename T>
+struct Boxed {
+    int g(T a, long b) { return 1; }
+    int g(long a, T b) { return 2; }
+};
+
+struct One {
+    int g(int a) { return a + 1; }
+};
+
+int main() {
+    char c = 'a';
+
+    // 1 — a unique best candidate: `char -> int` promotes where the other
+    // candidate only converts, and the second argument ties.
+    Win w;
+    Win* wp = &w;
+    if (w.g(c, 1) != 1) return 1;
+    if (wp->g(c, 1) != 1) return 1;
+
+    // 2 — overloads that differ in arity do not compete.
+    Arity ar;
+    if (ar.g(1) != 1) return 2;
+    if (ar.g(1, 2) != 2) return 2;
+
+    // 3 — a static member in the set has no implicit object argument, so
+    // the set is left unjudged rather than mis-ranked.
+    Mixed m;
+    if (m.g(1) != 1) return 3;
+    if (m.g(1L, 2L) != 2) return 3;
+
+    // 4 — the derived declaration hides the base one ([class.member.lookup]
+    // /4): the base `g` is not part of the candidate set at all, so this
+    // is a one-candidate call, not an ambiguous two-candidate one.
+    Derived d;
+    if (d.g(c, 1) != 2) return 4;
+
+    // 5 — a class-typed parameter is outside the pass's vocabulary.
+    Cls cl;
+    if (cl.g(1) != 1) return 5;
+    if (cl.g(&cl) != 2) return 5;
+
+    // 6 — a class template's members rank against arguments only after
+    // substitution, so an instance is left alone.
+    Boxed<int> b;
+    if (b.g(1, 2L) != 1) return 6;
+
+    // 7 — a single candidate is never ambiguous, however bad the
+    // conversion.
+    One o;
+    if (o.g(c) != 98) return 7;
+
+    return 0;
+}

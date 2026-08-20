@@ -5,15 +5,21 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
+#include "semantics/object_class.h"
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
+
+bool is_synthesised_name(std::string_view name) {
+    return name.size() >= 2 && name[0] == '_' && name[1] == '_';
+}
 
 DiagnosticLocation loc_of(const Node& n) {
     DiagnosticLocation loc;
@@ -288,52 +294,41 @@ bool better(const Candidate& a, const Candidate& b) {
     return strictly_better;
 }
 
-void check_call(const Node& call, Scope* s, const SymbolTable& st,
-                Diagnostics& diag) {
-    if (call.children.size() < 2) return;
-    const Node* callee = call.children[0].get();
-    const Node* arglist = call.children[1].get();
-    if (!callee || !arglist) return;
-    if (callee->kind != NodeKind::NameRef || callee->text.empty()) return;
-    if (arglist->kind != NodeKind::ArgList) return;
-
-    // Argument types first: `lookup` hands back a view into a thread_local
-    // buffer, so the callee's overload set must be read out after the last
-    // per-argument lookup, not before it.
-    std::vector<Arith> args;
-    for (const auto& a : arglist->children) {
-        if (!a) return;
+// The argument types of one call, or "not judgeable". Read BEFORE the
+// callee's overload set: `lookup` hands back a view into scratch storage,
+// so the candidate list must be taken after the last per-argument lookup.
+bool collect_args(const Node& arglist, Scope* s, const SymbolTable& st,
+                  std::vector<Arith>& args) {
+    for (const auto& a : arglist.children) {
+        if (!a) return false;
         Arith t;
-        if (!arg_type(a.get(), s, st, t)) return;
+        if (!arg_type(a.get(), s, st, t)) return false;
         args.push_back(t);
     }
-    if (args.empty()) return;   // no conversions to disagree about
+    return !args.empty();   // no arguments, no conversions to disagree about
+}
 
-    LookupRequest req;
-    req.path.push_back(callee->text);
-    req.from_scope = s;
-    req.kind = LookupKind::Ordinary;
-    LookupResult res = lookup(st, req);
-    if (!res.found_any() || res.is_ambiguous) return;
+// The shape gate every judged declaration must pass: a plain, non-template
+// function with an AST node to read a parameter list off.
+bool judgeable_function(const Declaration* d) {
+    return d && d->kind == DeclKind::Function && !d->is_template
+           && !d->is_dependent && !d->is_specialization && !d->is_deleted
+           && !d->is_compiler_builtin && d->ast_node
+           && (d->ast_node->kind == NodeKind::FuncDef
+               || d->ast_node->kind == NodeKind::FuncDecl);
+}
 
+// Ranks `decls` — already gated by the caller as one complete, comparable
+// overload set — against `args` and reports the call at `where` when the
+// set has no single best candidate. One unreadable parameter list
+// disqualifies the whole set: the member this pass cannot rank might have
+// been the one that ordered the call.
+void judge(const Node& where, std::string_view name,
+           const std::vector<Arith>& args,
+           const std::vector<const Declaration*>& decls, Diagnostics& diag) {
     std::vector<Candidate> cands;
-    for (const Declaration* d : res.candidates) {
-        if (!d || d->kind != DeclKind::Function) return;
-        if (d->is_template || d->is_dependent || d->is_specialization) return;
-        if (d->is_deleted || d->is_static_member) return;
-        // A member function reached by unqualified lookup brings an
-        // implicit object argument and access control into the ranking.
-        if (d->access != Declaration::Access::Unspecified) return;
-        if (!d->owning_scope
-            || (d->owning_scope->kind != ScopeKind::Namespace
-                && d->owning_scope->kind != ScopeKind::Global)) {
-            return;
-        }
+    for (const Declaration* d : decls) {
         const Node* n = d->ast_node;
-        if (!n) return;
-        if (n->kind != NodeKind::FuncDef && n->kind != NodeKind::FuncDecl) {
-            return;
-        }
         const Node* plist = nullptr;
         for (const auto& c : n->children) {
             if (c && c->kind == NodeKind::ParamList) {
@@ -381,8 +376,109 @@ void check_call(const Node& call, Scope* s, const SymbolTable& st,
     }
     if (winners == 1) return;
 
-    diag.error(loc_of(*callee),
-               "call to '" + std::string(callee->text) + "' is ambiguous");
+    diag.error(loc_of(where),
+               "call to '" + std::string(name) + "' is ambiguous");
+}
+
+// A class head that names a base: `using Base::f;` can then merge base
+// members into the derived overload set, and a base declaration of the
+// name can be hidden rather than overloaded. Neither is modelled here.
+bool has_base(const Declaration& cls) {
+    const Node* n = cls.ast_node;
+    if (!n) return true;
+    for (const auto& c : n->children) {
+        if (c && (c->kind == NodeKind::BaseSpec
+                  || c->kind == NodeKind::BaseSpecList)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// `obj.g(a, b)` / `p->g(a, b)`. The candidate set is the receiver class's
+// own declarations of the name ([class.member.lookup]) — the receiver must
+// therefore be a base-less, non-template class, so that set is complete.
+// Every candidate is a non-static member with the same cv-qualification,
+// which makes the implicit object argument's conversion sequence identical
+// across the set and leaves the written arguments to order the call.
+void check_member_call(const Node& access, const Node& arglist, Scope* s,
+                       SymbolTable& st, Diagnostics& diag) {
+    const bool arrow = access.punct_id == PunctuatorId::Arrow;
+    if (!arrow && access.punct_id != PunctuatorId::Dot) return;
+    if (access.children.size() < 2) return;
+    const Node* obj = access.children[0].get();
+    const Node* member = access.children[1].get();
+    if (!obj || !member) return;
+    if (member->kind != NodeKind::NameRef || member->text.empty()) return;
+    // A `__`-spelled name is a synthesised receiver or an intrinsic, whose
+    // parameter list does not model the real calling convention.
+    if (is_synthesised_name(member->text)) return;
+    if (obj->kind == NodeKind::NameRef && is_synthesised_name(obj->text)) {
+        return;
+    }
+
+    std::vector<Arith> args;
+    if (!collect_args(arglist, s, st, args)) return;
+
+    const Declaration* cls = object_class(st, *obj, s, arrow);
+    if (!cls || cls->is_template) return;
+    if (has_base(*cls)) return;
+    const Scope* body = class_scope_of(*cls);
+    if (!body) return;
+    const std::vector<Declaration*>* found = body->find_direct(member->text);
+    if (!found || found->size() < 2) return;
+
+    std::vector<const Declaration*> decls;
+    for (const Declaration* d : *found) {
+        if (!judgeable_function(d)) return;
+        // A static member has no implicit object argument, so it does not
+        // rank against the rest of the set on equal terms; a cv-qualifier
+        // mismatch gives the set two different object-argument sequences.
+        if (d->is_static_member) return;
+        if (d->is_const_method != (*found)[0]->is_const_method) return;
+        decls.push_back(d);
+    }
+    judge(*member, member->text, args, decls, diag);
+}
+
+void check_call(const Node& call, Scope* s, SymbolTable& st,
+                Diagnostics& diag) {
+    if (call.children.size() < 2) return;
+    const Node* callee = call.children[0].get();
+    const Node* arglist = call.children[1].get();
+    if (!callee || !arglist) return;
+    if (arglist->kind != NodeKind::ArgList) return;
+    if (callee->kind == NodeKind::MemberAccess) {
+        check_member_call(*callee, *arglist, s, st, diag);
+        return;
+    }
+    if (callee->kind != NodeKind::NameRef || callee->text.empty()) return;
+
+    std::vector<Arith> args;
+    if (!collect_args(*arglist, s, st, args)) return;
+
+    LookupRequest req;
+    req.path.push_back(callee->text);
+    req.from_scope = s;
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    if (!res.found_any() || res.is_ambiguous) return;
+
+    std::vector<const Declaration*> decls;
+    for (const Declaration* d : res.candidates) {
+        if (!judgeable_function(d)) return;
+        if (d->is_static_member) return;
+        // A member function reached by unqualified lookup brings an
+        // implicit object argument and access control into the ranking.
+        if (d->access != Declaration::Access::Unspecified) return;
+        if (!d->owning_scope
+            || (d->owning_scope->kind != ScopeKind::Namespace
+                && d->owning_scope->kind != ScopeKind::Global)) {
+            return;
+        }
+        decls.push_back(d);
+    }
+    judge(*callee, callee->text, args, decls, diag);
 }
 
 void walk(Node& n, Scope* current, SymbolTable& st, Diagnostics& diag) {
