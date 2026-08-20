@@ -1,0 +1,71 @@
+// A concept whose template parameter list ends in a pack never bound
+// that pack (#719): `build_concept_arg_mapping` zipped params with
+// args one-to-one into the value map, so every `A...` in the body
+// stayed an unexpanded `PackExpansion` and the verdict was wrong in
+// BOTH directions — a trait-CallExpr body read the leftover expansion
+// as a bogus extra argument and answered a hard `false`, while a
+// variable-template body could not fold at all and fell through to
+// the evaluator's fail-open `true`.
+//
+// Every expectation below was cross-checked against g++ -std=c++23.
+// The checks are RUN, not `static_assert`ed. Exit code = the number
+// of the first check that fails.
+
+struct Ctible { Ctible(int); };
+struct MoveOnly {
+    MoveOnly() = default;
+    MoveOnly(const MoveOnly&) = delete;
+    MoveOnly(MoveOnly&&) = default;
+    ~MoveOnly() = default;
+};
+
+// Two body shapes reaching two different evaluator branches: the
+// trait intrinsic directly, and the same trait through a variadic
+// variable template.
+template<class T, class... A> concept c_intrinsic = __is_constructible(T, A...);
+template<class T, class... A> constexpr bool ctible_v = __is_constructible(T, A...);
+template<class T, class... A> concept c_var_tmpl = ctible_v<T, A...>;
+
+// A body that ignores the pack, and one that only counts it: both
+// worked before the fix, so they pin that this is about USING the
+// pack, not about having one.
+template<class T, class... A> concept c_pack_unused = __is_class(T);
+template<class T, class... A> concept c_pack_counted = (sizeof...(A) == 1);
+
+// A variadic concept referenced from inside another variadic
+// template: the `A...` argument is a PackExpansion that has to expand
+// into N arguments before the inner concept's params are matched.
+template<class T, class... A> concept c_forwarded = c_intrinsic<T, A...>;
+
+int main() {
+    // ---- intrinsic body ------------------------------------------
+    if (!c_intrinsic<Ctible, int>) return 1;
+    if (c_intrinsic<Ctible, MoveOnly>) return 2;
+    if (!c_intrinsic<int, int>) return 3;
+    // Zero-length pack: `A...` must expand to nothing, leaving the
+    // default-construction question.
+    if (!c_intrinsic<int>) return 4;
+    if (c_intrinsic<MoveOnly, const MoveOnly&>) return 5;
+    if (!c_intrinsic<MoveOnly, MoveOnly&&>) return 6;
+
+    // ---- variable-template body ----------------------------------
+    if (!c_var_tmpl<Ctible, int>) return 10;
+    if (c_var_tmpl<Ctible, MoveOnly>) return 11;
+    if (c_var_tmpl<MoveOnly, const MoveOnly&>) return 12;
+    if (!c_var_tmpl<MoveOnly, MoveOnly&&>) return 13;
+
+    // ---- shapes that already worked -------------------------------
+    if (!c_pack_unused<Ctible, int>) return 30;
+    if (c_pack_unused<int, int>) return 31;
+    if (!c_pack_counted<int, char>) return 32;
+    if (c_pack_counted<int, char, char>) return 33;
+
+    // ---- pack forwarded into another variadic concept -------------
+    if (!c_forwarded<Ctible, int>) return 50;
+    if (c_forwarded<Ctible, MoveOnly>) return 51;
+    if (c_forwarded<MoveOnly, const MoveOnly&>) return 52;
+
+    // ---- the constraint still gates overload resolution ------------
+    if (!ctible_v<Ctible, int>) return 60;
+    return 0;
+}
