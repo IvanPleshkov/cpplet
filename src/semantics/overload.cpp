@@ -5873,6 +5873,98 @@ const Node* unwrap_type_for_probe(const Node* t) {
     return t;
 }
 
+// The reference / constness shape of a probe argument or parameter
+// type *as written* — exactly what `unwrap_type_for_probe` erases.
+// Both spellings of const are folded (`const T&` parses as
+// ReferenceType(QualifiedType) west and QualifiedType(ReferenceType)
+// east).
+struct ProbeRefShape {
+    bool is_ref = false;
+    bool is_rvalue_ref = false;
+    bool is_const = false;
+};
+
+ProbeRefShape probe_ref_shape(const Node& t) {
+    ProbeRefShape s;
+    const Node* cur = &t;
+    while (cur) {
+        if (cur->kind == NodeKind::ReferenceType) {
+            s.is_ref = true;
+            // Rvalue-ref shape encodes punct_id == LogicalAnd (`&&`).
+            if (cur->punct_id == PunctuatorId::LogicalAnd) {
+                s.is_rvalue_ref = true;
+            }
+        } else if (cur->kind == NodeKind::QualifiedType) {
+            if (cur->keyword_id == KeywordId::Const) s.is_const = true;
+        } else {
+            break;
+        }
+        cur = cur->children.empty() ? nullptr : cur->children[0].get();
+    }
+    return s;
+}
+
+// How well an argument of shape `a` binds to a parameter spelled `p`,
+// both naming the SAME class. Lower is better; -1 = cannot bind. This
+// is the copy-vs-move tiebreak — the only distinction that matters for
+// `is_copy_constructible` (`T, const T&`) vs `is_move_constructible`
+// (`T, T&&`) once the class is fixed, and the one conversion_rank
+// cannot make on unwrapped types.
+int probe_bind_score(const ProbeRefShape& p, const ProbeRefShape& a) {
+    const bool arg_is_lvalue = a.is_ref && !a.is_rvalue_ref;
+    if (p.is_ref && p.is_rvalue_ref) {
+        // `T&&` takes rvalues, and not a const one unless it says so.
+        if (arg_is_lvalue) return -1;
+        if (a.is_const && !p.is_const) return -1;
+        return 0;
+    }
+    if (p.is_ref) {
+        // `const T&` binds anything, but always loses to an exact
+        // `T&&` / `T&` match; plain `T&` needs a modifiable lvalue.
+        if (p.is_const) return 1;
+        if (!arg_is_lvalue || a.is_const) return -1;
+        return 0;
+    }
+    // By-value parameter — one copy away from any argument.
+    return 1;
+}
+
+// The class-BODY scope of a possibly-templated class Declaration: a
+// class template's `introduced_scope` is its TemplateParams scope,
+// with the members one level down (same descent as the member-lookup
+// path above). Used by the deleted-member scan so `Box<int>` sees the
+// ctors of `template<class T> struct Box`.
+Scope* probe_class_body_scope(const Declaration& cls) {
+    Scope* s = cls.introduced_scope;
+    if (!s || s->kind != ScopeKind::TemplateParams) return s;
+    for (Scope* c : s->children) {
+        if (c && c->kind == ScopeKind::Class) return c;
+    }
+    return s;
+}
+
+// Leaf identifier of a type-name shape (`ns::Box<int>` → `Box`).
+// Used to recognise a copy/move parameter spelled with the injected
+// class name: inside `template<class T> struct Box`, the copy ctor's
+// parameter is `const Box&`, which does not conversion_rank against
+// the `Box<int>` the trait was asked about.
+std::string_view probe_leaf_name(const Node& t) {
+    const Node* cur = &t;
+    if (cur->kind == NodeKind::TemplateId && !cur->children.empty()) {
+        cur = cur->children[0].get();
+    }
+    if (!cur) return {};
+    if (cur->kind == NodeKind::QualifiedName) {
+        std::string_view leaf;
+        for (const auto& c : cur->children) {
+            if (c && c->kind == NodeKind::NameRef) leaf = c->text;
+        }
+        return leaf;
+    }
+    if (cur->kind == NodeKind::NameRef) return cur->text;
+    return {};
+}
+
 // Resolve a type-name shape (NameRef / QualifiedName / TemplateId) to
 // the Declaration of the class it names. Prefers the cached
 // `Node::resolved_decl` from `mark_dependent_names` so we don't need
@@ -5942,6 +6034,37 @@ bool ctor_looks_trivial(const Declaration& decl) {
     return true;
 }
 
+// Deleted-candidate bookkeeping for the constructibility /
+// assignability probes.
+//
+// [dcl.fct.def.delete]/2: a deleted function still takes part in
+// overload resolution — it is only the *selection* of it that makes
+// the program ill-formed. So a trait may neither skip a deleted
+// candidate (that would report the runner-up and answer a wrong
+// `true`) nor let one match answer `true`. Rank the whole candidate
+// set instead and compare the best deleted score against the best
+// usable one: lower score = better match, and a deleted candidate
+// only decides when it beats every usable one outright (a tie means
+// the usable candidate is at least as good — the move-only shape
+// `T& operator=(T&&); T& operator=(const T&) = delete;` relies on
+// this, since `unwrap_type_for_probe` erases the ref/cv difference
+// the real tiebreak would use).
+constexpr int kProbeNoMatch = 1 << 30;
+
+struct ProbeCandidates {
+    int best_usable = kProbeNoMatch;
+    int best_deleted = kProbeNoMatch;
+
+    void add(int score, bool deleted) {
+        int& slot = deleted ? best_deleted : best_usable;
+        if (score < slot) slot = score;
+    }
+    bool has_usable() const { return best_usable != kProbeNoMatch; }
+    bool deleted_wins() const {
+        return best_deleted != kProbeNoMatch && best_deleted < best_usable;
+    }
+};
+
 // Try `T(args...)` constructibility. Built-in / pointer / reference
 // `T` handle via conversion_rank. Class `T` walks ctors. Aggregate
 // classes (no user-written ctors) accept empty args (default-init).
@@ -5999,17 +6122,72 @@ bool probe_construct(const Node& target_type,
     const auto* ctors = cls_scope->find_direct(cls_decl->name);
 
     // Implicit copy / move ctor: a single argument of the same class
-    // type always constructs (the implicit copy is suppressed only
-    // when explicitly deleted, which cpplet doesn't yet track). We
-    // accept it before walking user-declared ctors so structs with
-    // a user-written non-copy ctor still report constructible from
-    // their own type. Trivial/nothrow probes must NOT short-circuit
+    // type always constructs, unless a user-declared copy/move ctor
+    // that is `= delete`d wins the match. We accept it before walking
+    // user-declared ctors so structs with a user-written non-copy ctor
+    // still report constructible from their own type.
+    // Trivial/nothrow probes must NOT short-circuit
     // past a user-declared copy/move ctor (#341): one exists → it
     // decides; none → the implicit copy is trivial and noexcept.
-    if (arg_types.size() == 1) {
-        const Declaration* src_cls = probe_resolve_class_decl(
-            *arg_types[0], st, scope);
+    // The source type is read UNWRAPPED here: `is_copy_constructible`
+    // asks `__is_constructible(T, const T&)` and
+    // `is_move_constructible` asks `__is_constructible(T, T&&)`, so a
+    // raw-node compare would send both down the general ctor walk,
+    // where no candidate models the implicit copy (a class with any
+    // user-written ctor then reported NOT copy-constructible). The
+    // ref/const spelling is not lost — `probe_bind_score` below reads
+    // it off the original node.
+    if (arg_types.size() == 1 && arg_types[0]) {
+        const Node* src_named = unwrap_type_for_probe(arg_types[0]);
+        const Declaration* src_cls = src_named
+            ? probe_resolve_class_decl(*src_named, st, scope)
+            : nullptr;
         if (src_cls == cls_decl) {
+            // Same-class ctor set, ranked with deletion in view. An
+            // outright-winning `= delete`d copy/move ctor makes the
+            // type non-constructible from its own type.
+            ProbeCandidates same_cls;
+            const ProbeRefShape arg_shape =
+                probe_ref_shape(*arg_types[0]);
+            Scope* body = probe_class_body_scope(*cls_decl);
+            const auto* same_cls_ctors =
+                body ? body->find_direct(cls_decl->name) : ctors;
+            if (same_cls_ctors) {
+                for (Declaration* ctor : *same_cls_ctors) {
+                    if (!ctor || !ctor->ast_node) continue;
+                    if (ctor->is_compiler_builtin) continue;
+                    if (ctor->ast_node->kind != NodeKind::CtorDecl
+                        && ctor->ast_node->kind != NodeKind::CtorDef) {
+                        continue;
+                    }
+                    if (ctor_param_count(*ctor) != 1) continue;
+                    const Node* pt = ctor_param_type_at(*ctor, 0);
+                    const Node* dst = pt ? unwrap_type_for_probe(pt)
+                                         : nullptr;
+                    if (!dst || !src_named) continue;
+                    // Viability via conversion_rank (it answers
+                    // without a scope cursor, which
+                    // probe_resolve_class_decl cannot), then the
+                    // copy-vs-move tiebreak the unwrapped rank erases.
+                    int cr = conversion_rank(*src_named, *dst, st, scope,
+                                              ctor->owning_scope,
+                                              /*allow_udc=*/false);
+                    if (cr == kRankIncompat) {
+                        // Injected-class-name parameter of a class
+                        // template (`Box(const Box&)` probed as
+                        // `Box<int>`) — same class, exact match.
+                        if (probe_leaf_name(*dst) != cls_decl->name) {
+                            continue;
+                        }
+                        cr = kRankExact;
+                    }
+                    int b = probe_bind_score(probe_ref_shape(*pt),
+                                              arg_shape);
+                    if (b < 0) continue;
+                    same_cls.add(cr + b, ctor->is_deleted);
+                }
+            }
+            if (same_cls.deleted_wins()) return false;
             if (!require_trivial && !require_nothrow) return true;
             bool found_user_copy = false;
             bool copy_ok = true;
@@ -6052,6 +6230,7 @@ bool probe_construct(const Node& target_type,
         return true;
     }
 
+    ProbeCandidates cands;
     for (Declaration* ctor : *ctors) {
         if (!ctor) continue;
         if (ctor->is_compiler_builtin) continue;
@@ -6069,6 +6248,7 @@ bool probe_construct(const Node& target_type,
         // such calls at runtime.
         if (pc != arg_types.size()) continue;
         bool all_ok = true;
+        int score = 0;
         for (std::size_t i = 0; i < arg_types.size(); ++i) {
             const Node* pt = ctor_param_type_at(*ctor, i);
             if (!pt) { all_ok = false; break; }
@@ -6079,10 +6259,12 @@ bool probe_construct(const Node& target_type,
                                      ctor->owning_scope,
                                      /*allow_udc=*/false);
             if (r == kRankIncompat) { all_ok = false; break; }
+            score += r;
         }
-        if (all_ok) return true;
+        if (all_ok) cands.add(score, ctor->is_deleted);
     }
-    return false;
+    if (cands.deleted_wins()) return false;
+    return cands.has_usable();
 }
 
 bool probe_assign(const Node& target_type,
@@ -6137,18 +6319,22 @@ bool probe_assign(const Node& target_type,
     Scope* cls_scope = cls_decl->introduced_scope;
 
     // Implicit copy-assign / move-assign: same-class source is
-    // assignable unless explicitly deleted. cpplet doesn't model
-    // the `= delete` case for operator= yet, so we report `true`
-    // monotonically. Trivial/nothrow probes must NOT short-circuit
+    // assignable unless a user-declared same-class `operator=` that
+    // is `= delete`d wins the match.
+    // Trivial/nothrow probes must NOT short-circuit
     // past a user-declared same-class operator= (#341): one exists →
     // it decides; none → the implicit assign is trivial and noexcept.
     {
         const Declaration* src_cls = probe_resolve_class_decl(*u, st, scope);
         if (src_cls == cls_decl) {
-            if (!require_trivial && !require_nothrow) return true;
             bool found_user_assign = false;
             bool assign_ok = true;
-            for (auto& [_, decls] : cls_scope->by_name) {
+            ProbeCandidates same_cls;
+            // Class-BODY scope: a class template's operator= sits one
+            // level below `introduced_scope` (the TemplateParams
+            // scope), so `Box<int>` would otherwise see no members.
+            Scope* body = probe_class_body_scope(*cls_decl);
+            for (auto& [_, decls] : (body ? body : cls_scope)->by_name) {
                 for (Declaration* op : decls) {
                     if (!op || !op->ast_node) continue;
                     if (op->kind != DeclKind::Function) continue;
@@ -6163,11 +6349,27 @@ bool probe_assign(const Node& target_type,
                     const Node* pt = ctor_param_type_at(*op, 0);
                     const Node* dst = pt ? unwrap_type_for_probe(pt)
                                          : nullptr;
-                    if (!dst
-                        || probe_resolve_class_decl(*dst, st, scope)
-                               != cls_decl) {
-                        continue;
+                    if (!dst) continue;
+                    // Viability via conversion_rank (it answers
+                    // without a scope cursor, which
+                    // probe_resolve_class_decl cannot), then the
+                    // copy-vs-move tiebreak the unwrapped rank erases.
+                    int cr = conversion_rank(*u, *dst, st, scope,
+                                              op->owning_scope,
+                                              /*allow_udc=*/false);
+                    if (cr == kRankIncompat) {
+                        // Injected-class-name parameter of a class
+                        // template — same class, exact match.
+                        if (probe_leaf_name(*dst) != cls_decl->name) {
+                            continue;
+                        }
+                        cr = kRankExact;
                     }
+                    int b = probe_bind_score(probe_ref_shape(*pt),
+                                              probe_ref_shape(source_type));
+                    if (b < 0) continue;
+                    same_cls.add(cr + b, op->is_deleted);
+                    if (op->is_deleted) continue;
                     found_user_assign = true;
                     if (require_trivial && a.kind == NodeKind::FuncDef) {
                         assign_ok = false;
@@ -6177,6 +6379,8 @@ bool probe_assign(const Node& target_type,
                     }
                 }
             }
+            if (same_cls.deleted_wins()) return false;
+            if (!require_trivial && !require_nothrow) return true;
             return found_user_assign ? assign_ok : true;
         }
     }
@@ -6185,6 +6389,7 @@ bool probe_assign(const Node& target_type,
     // is an OperatorName, not a NameRef text. cpplet's scope_builder
     // registers them under a synthetic spelling — find by walking
     // the class scope's direct members and matching ast_node shape.
+    ProbeCandidates cands;
     for (auto& [_, decls] : cls_scope->by_name) {
         for (Declaration* op : decls) {
             if (!op || !op->ast_node) continue;
@@ -6206,9 +6411,11 @@ bool probe_assign(const Node& target_type,
             if (!dst) continue;
             int r = conversion_rank(*u, *dst, st, scope, op->owning_scope,
                                       /*allow_udc=*/false);
-            if (r != kRankIncompat) return true;
+            if (r != kRankIncompat) cands.add(r, op->is_deleted);
         }
     }
+    if (cands.deleted_wins()) return false;
+    if (cands.has_usable()) return true;
     // No user-written operator=: implicit copy/move-assign exists for
     // classes whose members are all assignable. Approximate via
     // conversion_rank from source to target.
