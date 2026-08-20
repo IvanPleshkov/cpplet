@@ -1,0 +1,32 @@
+// --program (#717): second TU of the traits-extension pattern. It
+// repeats the primary template verbatim (shared header -> must dedup) and
+// adds specializations the other TU never saw. A merge that keyed all
+// specializations of one primary together would spelling-mismatch here
+// and report a bogus "redefinition of 'Tag'".
+template <class T>
+struct Tag {
+    static int id() { return 0; }
+};
+
+template <class T>
+struct Tag<T&> {
+    static int id() { return 2; }
+};
+
+template <>
+struct Tag<bool> {
+    static int id() { return 20; }
+};
+
+int from_first_tu();
+
+int main() {
+    // 1: this TU's own specializations still select correctly.
+    if (Tag<int&>::id() != 2) return 1;
+    if (Tag<bool>::id() != 20) return 2;
+    // 3: the other TU's specializations survived the merge.
+    if (from_first_tu() != 110) return 3;
+    // 4: the deduped primary is still the fallback for everything else.
+    if (Tag<double>::id() != 0) return 4;
+    return 0;
+}
