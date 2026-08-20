@@ -1,0 +1,14 @@
+// --program negative test (#717): the shared primary dedups, but this
+// TU's `Box<T*>` disagrees with the other TU's. The merge diagnoses the
+// later definition and nothing runs, so main's exit value never surfaces.
+template <class T>
+struct Box {
+    static int size() { return 0; }
+};
+
+template <class T>
+struct Box<T*> {
+    static int size() { return 4; }
+};
+
+int main() { return Box<int*>::size(); }

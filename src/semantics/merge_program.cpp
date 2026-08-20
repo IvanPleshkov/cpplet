@@ -92,11 +92,14 @@ std::string spell(const Node& n) {
 
 // Last NameRef text in the subtree — the human name for the diagnostic
 // (`K::m` names m, matching validate_redefinitions' bare-NameRef style).
+// Template arguments are skipped: the entity a specialization defines is
+// `X`, not the last name mentioned inside its argument list (`X<T*>`
+// would otherwise diagnose as 'T').
 std::string_view last_name_ref(const Node& n) {
     std::string_view found;
     if (n.kind == NodeKind::NameRef && !n.text.empty()) found = n.text;
     for (const NodePtr& c : n.children) {
-        if (!c) continue;
+        if (!c || c->kind == NodeKind::TemplateArgList) continue;
         std::string_view inner = last_name_ref(*c);
         if (!inner.empty()) found = inner;
     }

@@ -1,0 +1,3 @@
+# The other TU defines the same Box<T*> with a different body.
+--program
+tests/unit/program/aux_odr_partial_spec_other.cpp
