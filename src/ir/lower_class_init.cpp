@@ -808,6 +808,101 @@ IrNodePtr Lowerer::build_global_il_init(
     return out;
 }
 
+// Block-scope sibling of `build_global_il_init` (#495). A
+// `static_assert` can't read a runtime local's storage, so
+// `substitute_constexpr_locals` folds `constexpr auto a = {5, 6, 7};`
+// down to a copy of its `InitList` at every use, and the member-call
+// shortcut in `lower_call_expr` answered `a.begin()` / `a.end()` with
+// the plain integers 0 / N. Their difference comes out right by
+// accident, but `*a.begin()` dereferences a null pointer — the exact
+// shape the namespace-scope form handles correctly. So give the
+// folded list the same treatment: one hidden global backing array,
+// shared by every fold of the same variable, and a real pointer into
+// it.
+//
+// Why a GLOBAL and not a local of the current function: the assert is
+// evaluated outside any frame (`module_->static_asserts`), which is
+// what made the local unreadable in the first place. This runs during
+// `lower_bodies`, before `lower_global_initializers` starts iterating
+// `module_->globals`, so appending here is safe; the array carries no
+// `ast_back`, so that later loop skips it.
+IrNodePtr Lowerer::build_const_il_iter(const Node& init_list, bool at_end) {
+    auto owner = il_subst_decl_.find(&init_list);
+    if (owner == il_subst_decl_.end()) return nullptr;
+    const Declaration* d = owner->second;
+
+    GlobalVar* arr = nullptr;
+    auto cached = il_const_backing_.find(d);
+    if (cached != il_const_backing_.end()) {
+        arr = cached->second;
+    } else {
+        auto arr_init = make_node(IrKind::Construct, init_list);
+        arr_init->class_ref = nullptr;
+        TypePtr elem = nullptr;
+        std::uint32_t n = 0;
+        for (const auto& e : init_list.children) {
+            if (!e) continue;
+            auto rhs = to_rvalue(lower_expr(*e));
+            if (!rhs || rhs->kind == IrKind::Placeholder) return nullptr;
+            if (!elem) elem = rhs->type;
+            arr_init->children.push_back(std::move(rhs));
+            ++n;
+        }
+        // An empty list has no element type to build an array from,
+        // and `begin() == end()` is all it can be asked — which the
+        // caller's 0 / N answer already gets right.
+        if (!elem || n == 0) return nullptr;
+        TypePtr arr_type = module_->types.array_of(elem, n);
+        arr_init->type = arr_type;
+
+        auto arr_gv = std::make_unique<GlobalVar>();
+        // Numbered off the globals table, not `temp_counter_` —
+        // that one resets per function body, and two functions each
+        // holding a folded IL constant would mint the same name.
+        std::string nm = "__il_carr_";
+        nm.append(std::to_string(module_->globals.size()));
+        arr_gv->name = st_.intern(nm);
+        arr_gv->type = arr_type;
+        arr_gv->start_loc = init_list.start_loc;
+        arr_gv->init = std::move(arr_init);
+        arr = arr_gv.get();
+        module_->globals.push_back(std::move(arr_gv));
+        il_const_backing_[d] = arr;
+    }
+    if (!arr->type || arr->type->kind != TypeKind::Array) return nullptr;
+    TypePtr elem = arr->type->array.elem;
+    const std::uint32_t n = arr->type->array.size;
+
+    // &__il_carr[0]
+    auto vr = make_node(IrKind::GlobalRef, init_list);
+    vr->global_ref = arr;
+    vr->type = arr->type;
+    auto idx0 = make_node(IrKind::IntConst, init_list);
+    idx0->int_value = 0;
+    idx0->type = module_->types.int_t(32, true);
+    auto subs = make_node(IrKind::Subscript, init_list);
+    subs->type = elem;
+    subs->children.push_back(std::move(vr));
+    subs->children.push_back(std::move(idx0));
+    auto addr = make_node(IrKind::UnaryOp, init_list);
+    addr->un_op = UnOp::AddrOf;
+    addr->type = module_->types.pointer_to(elem);
+    addr->children.push_back(std::move(subs));
+    if (!at_end) return addr;
+
+    // `end()` is `begin() + N` — the one-past-the-end pointer the
+    // real `initializer_list::end()` computes from its two fields.
+    auto n_const = make_node(IrKind::IntConst, init_list);
+    n_const->int_value = static_cast<std::int64_t>(n);
+    n_const->type = module_->types.int_t(64, true);
+    auto sum = make_node(IrKind::BinaryOp, init_list);
+    sum->bin_op = BinOp::Add;
+    sum->type = addr->type;
+    sum->children.push_back(std::move(addr));
+    sum->children.push_back(std::move(n_const));
+    return sum;
+}
+
 // CB-47 call-site form. The arg is a brace-init `{e0, e1, ...}`
 // and the callee param's type is `initializer_list<E>`. We
 // synthesise a hidden IL local + backing array in the current

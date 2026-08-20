@@ -1,0 +1,65 @@
+// #495 — BLOCK-SCOPE `static constexpr auto a = {…}` read from a
+// `static_assert`. The compile-time evaluator runs outside main()'s
+// flow, so the fold in `substitute_constexpr_locals` replaces every
+// use of `a` with a copy of its brace-init list; `.begin()` / `.end()`
+// used to answer with the bare integers 0 / N, which made
+// `a.end() - a.begin()` right by accident and `*a.begin()` a null
+// pointer deref. The folded list now gets a hidden backing array,
+// shared by every fold of the same variable — so the two iterators
+// point into ONE array and dereferencing them reads elements.
+//
+// Cross-checked against `g++ -std=c++23`: every assert below holds,
+// and g++ also needs the `static` (an automatic backing array is not
+// a constant expression).
+namespace std {
+using size_t = decltype(sizeof(0));
+template<class E>
+class initializer_list {
+public:
+    constexpr initializer_list() noexcept : begin_(nullptr), size_(0) {}
+    constexpr size_t size() const noexcept { return size_; }
+    constexpr const E* begin() const noexcept { return begin_; }
+    constexpr const E* end() const noexcept { return begin_ + size_; }
+private:
+    constexpr initializer_list(const E* b, size_t s) : begin_(b), size_(s) {}
+    const E* begin_;
+    size_t size_;
+};
+}
+
+// A second function with its own folded constant: the backing
+// arrays are globals, so their names must not be numbered off a
+// per-function counter.
+int other() {
+    static constexpr auto c = {9, 8};
+    static_assert(*c.begin() == 9);
+    static_assert(*(c.end() - 1) == 8);
+    return static_cast<int>(c.size());
+}
+
+int main() {
+    static constexpr auto a = {5, 6, 7};
+    static_assert(a.size() == 3);
+    static_assert(*a.begin() == 5);
+    static_assert(a.begin()[2] == 7);
+    static_assert(*(a.end() - 1) == 7);
+    static_assert(a.end() - a.begin() == 3);
+
+    // A second constant in the same function gets its OWN array —
+    // one shared cache entry for both would make these asserts read
+    // each other's elements.
+    static constexpr auto b = {2, 4};
+    static_assert(b.size() == 2);
+    static_assert(*b.begin() == 2);
+    static_assert(*(b.end() - 1) == 4);
+
+    // The runtime side keeps working: the fold only rewrites the
+    // assert's condition clone, never the variable itself.
+    int sum = 0;
+    for (int v : a) sum += v;
+    for (int v : b) sum += v;
+    if (sum != 24) return 1;
+    if (a.size() != 3) return 2;
+    if (other() != 2) return 3;
+    return 0;
+}

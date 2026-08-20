@@ -1129,6 +1129,11 @@ void Lowerer::seed_param_var_map(Function& fn, const Node& fn_ast) {
 // initializer side: if the initializer itself references
 // further constexpr locals, we recurse after the replacement.
 void Lowerer::substitute_constexpr_locals(Node& cond) {
+    // The keys parked below point into `cond`, which every caller
+    // owns only for the duration of its own `lower_expr`. Drop the
+    // previous condition's entries before recording this one's so no
+    // freed node address can be matched by a later lookup (#495).
+    il_subst_decl_.clear();
     std::unordered_set<const Declaration*> in_progress;
     substitute_constexpr_locals_impl(cond, in_progress);
 }
@@ -1219,6 +1224,11 @@ void Lowerer::substitute_constexpr_locals_impl(
         if (!type_is_const) return;
     }
     NodePtr replacement;
+    // Set when the fold splices a bare `InitList` that stands for an
+    // `initializer_list<E>` local, i.e. the one shape whose members
+    // (`begin`/`end`) need storage the folded list doesn't have
+    // (#495). Recorded against the spliced node below.
+    bool folded_il_local = false;
     // Brace-init shape (`Type name{args}`) — the init slot is a
     // raw `InitList`, which isn't a stand-alone expression. Wrap
     // it back into a `CallExpr(Type, InitList)` so downstream
@@ -1272,6 +1282,7 @@ void Lowerer::substitute_constexpr_locals_impl(
             replacement = deep_copy(*single_copy);
         } else if (var_is_array || var_is_init_list) {
             replacement = deep_copy(*init);
+            folded_il_local = var_is_init_list;
         } else {
             replacement = std::make_unique<Node>();
             replacement->kind = NodeKind::CallExpr;
@@ -1290,6 +1301,7 @@ void Lowerer::substitute_constexpr_locals_impl(
     // We can't reseat the unique_ptr from inside the callee
     // (the parent owns it), so move-assign the contents.
     cond = std::move(*replacement);
+    if (folded_il_local) il_subst_decl_[&cond] = d;
 }
 
 }  // namespace detail
