@@ -57,6 +57,31 @@ struct ParserOptions {
     std::size_t max_parse_passes = 0;
     // Path reported in that diagnostic's location. Purely cosmetic.
     std::string input_path;
+
+    // ---- per-rule probe knobs (#322) ---------------------------------
+    // All three default to "off"; the compiler driver never sets them,
+    // so production parsing is exactly what it was. They exist so ONE
+    // grammar rule can be exercised on its own — see
+    // `tools/rule-probe.cpp`, the harness built on top of them.
+
+    // When non-empty, the main rule-engine fixpoint runs ONLY the rules
+    // whose `Rule::name()` appears here (priority order is preserved
+    // from `spike_rules()`; unknown names are silently ignored — the
+    // probe validates them against `spike_rule_names()` first). Empty =
+    // the full rule set.
+    std::vector<std::string> only_rules;
+
+    // Skip the skeleton phase, handing the rule fixpoint the raw
+    // pre-folded token tree. The skeleton folds declaration structure
+    // with its own inline rule dispatch, so leaving it on means a rule
+    // under probe sees realistic partially-folded input; turning it off
+    // is what isolates a rule down to tokens.
+    bool skip_skeleton = false;
+
+    // Optional sink for the rule-engine's one-line-per-firing trace
+    // (see `TreeRewriter::set_fire_trace`). Covers the main fixpoint
+    // only — firings inside the skeleton phase are not traced.
+    std::FILE* fire_trace = nullptr;
 };
 
 // Spike entry point: lexer Token stream → parsed AST.

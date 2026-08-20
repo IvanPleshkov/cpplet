@@ -12,7 +12,9 @@ the eleven CB-113…CB-123 tags that have no issue at all.
 ## Build & test
 
 ```
-make -j8                 # full build, ~24s clean, incremental via -MMD
+make -j8                 # full build, ~24s clean, incremental via -MMD;
+                         # builds TWO binaries: cpplet and rule-probe
+                         # (the per-rule parser probe, #322 — see below)
 tests/run-one.sh <name>  # ONE test by name/path; --bless regenerates golden;
                          # --cmd prints the underlying cpplet command;
                          # TIMEOUT=N (default 20s), exit 124 on hang
@@ -53,6 +55,15 @@ separately, never as passes. Those three rules are pinned by
 does.
 std tests are assert-chains (`if (!cond) return N;`) — exit code N tells you
 which assert failed; read the numbered comment in the .in file.
+
+`tests/unit/rule_probe/` is the one kind whose binary is NOT cpplet: it
+runs `./rule-probe` (#322), which parses with a chosen subset of the
+grammar rules and prints one `[fire]` line per rule firing before the
+tree. `rule-probe --list-rules` names the selectable rules;
+`rule-probe --rule=<name> [--no-skeleton] <file>` isolates one. Use it
+to attribute a mis-parse to a rule (or to prove a rule is NOT the one
+folding a shape) without reading the other 106. Details:
+src/parser/README.md.
 
 ## CLI flags (main.cpp)
 

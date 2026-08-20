@@ -1,0 +1,20 @@
+[fire] var-decl parent=Block pos=0 consumed=5 -> VarDecl
+[fire] binary-op parent=Block pos=8 consumed=3 -> BinaryOp
+[fire] binary-op parent=Block pos=6 consumed=3 -> BinaryOp
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef a)
+        (IntegerLit 1))
+      (TokenKw return)
+      (BinaryOp +
+        (NameRef a)
+        (BinaryOp *
+          (IntegerLit 2)
+          (IntegerLit 3)))
+      (TokenPunct ;))))

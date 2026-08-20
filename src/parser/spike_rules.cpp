@@ -514,3 +514,16 @@ RuleSet build_rules() {
 // handle block-scope decls. Extending the skeleton to Block-scope decl
 // dispatch would be a future improvement.
 std::vector<RulePtr> spike_rules() { return std::move(build_rules().main); }
+
+// Every name `spike_rules()` hands the dispatcher, in priority order —
+// the vocabulary `ParserOptions::only_rules` accepts (#322). Built from
+// the same `build_rules()` call as the rule set itself, so the probe's
+// `--list-rules` output can never list a rule the fixpoint doesn't run
+// (or miss one it does).
+std::vector<std::string> spike_rule_names() {
+    std::vector<std::string> names;
+    for (const RulePtr& r : build_rules().main) {
+        names.emplace_back(r->name());
+    }
+    return names;
+}

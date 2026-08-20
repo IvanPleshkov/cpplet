@@ -6,14 +6,18 @@ LDFLAGS  ?=
 BUILD_DIR := build
 SRC_DIR   := src
 TARGET    := cpplet
+# Per-rule parser probe (#322) — a second front end over the same
+# objects. See tools/rule-probe.cpp and tests/unit/rule_probe/.
+PROBE     := rule-probe
 
 SRCS := $(shell find $(SRC_DIR) -name '*.cpp')
 OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(SRCS))
-DEPS := $(OBJS:.o=.d)
+PROBE_OBJ := $(BUILD_DIR)/tools/rule-probe.o
+DEPS := $(OBJS:.o=.d) $(PROBE_OBJ:.o=.d)
 
 .PHONY: all clean test test-unit test-std compdb bench
 
-all: $(TARGET)
+all: $(TARGET) $(PROBE)
 
 test: test-unit test-std
 
@@ -32,6 +36,17 @@ bench: $(TARGET)
 $(TARGET): $(OBJS)
 	$(CXX) $(LDFLAGS) -o $@ $^
 
+# The probe brings its own main(), so it links every compiler object
+# EXCEPT main.o. Linking the real objects (rather than a private mini
+# parser) is the point: a harness whose parser can drift from the
+# shipped one asserts nothing.
+$(PROBE): $(PROBE_OBJ) $(filter-out $(BUILD_DIR)/main.o,$(OBJS))
+	$(CXX) $(LDFLAGS) -o $@ $^
+
+$(BUILD_DIR)/tools/%.o: tools/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c -o $@ $<
+
 # -MMD writes a .d file listing this .cpp's header dependencies (excluding
 # system headers). -MP adds phony targets for each header so deleting one
 # doesn't break the build.
@@ -42,13 +57,14 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp
 -include $(DEPS)
 
 clean:
-	rm -rf $(BUILD_DIR) $(TARGET)
+	rm -rf $(BUILD_DIR) $(TARGET) $(PROBE)
 
 # clangd/LSP compilation database. Regenerate after adding/removing a
-# source file; flags mirror the compile rule above.
+# source file; flags mirror the compile rule above. tools/ sources are
+# listed too — same flags, and clangd is just as useful there.
 compdb:
 	@{ echo '['; sep=''; \
-	for f in $(SRCS); do \
+	for f in $(SRCS) tools/rule-probe.cpp; do \
 	  printf '%s\n  {"directory": "%s", "file": "%s", "command": "$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c %s"}' \
 	    "$$sep" "$$(pwd)" "$$f" "$$f"; \
 	  sep=','; \

@@ -714,6 +714,26 @@ private:
     std::string_view name_;
 };
 
+// The rule set the main fixpoint runs. Normally that is all of
+// `spike_rules()`; with `ParserOptions::only_rules` set (#322) it is
+// the named subset, in the registry's priority order — dropping every
+// other rule is what lets the probe attribute a rewrite to ONE rule.
+// Names that match nothing are dropped here; `tools/rule-probe.cpp`
+// rejects them against `spike_rule_names()` before parsing, so a typo
+// never silently degrades into "ran with no rules at all".
+std::vector<RulePtr> select_rules(const std::vector<std::string>& only) {
+    std::vector<RulePtr> rules = spike_rules();
+    if (only.empty()) return rules;
+    std::vector<RulePtr> kept;
+    for (auto& r : rules) {
+        if (std::find(only.begin(), only.end(), std::string(r->name()))
+            != only.end()) {
+            kept.push_back(std::move(r));
+        }
+    }
+    return kept;
+}
+
 // #298 — bound the input's `(`/`[`/`{` nesting BEFORE anything walks it.
 // Every consumer of the pre-folded tree recurses on the native stack
 // (skeleton's `walk_recursive`, the rule fixpoint's post-order descent,
@@ -830,12 +850,18 @@ NodePtr parse_tokens_spike(const std::vector<Token>& tokens,
     // The borrow-only raw pointer to the rule-fixpoint phase lets
     // the post-run stats block reach its TreeRewriter. Pipeline
     // owns the unique_ptr lifetime.
+    //
+    // `opts.skip_skeleton` / `opts.only_rules` (#322) subset the
+    // pipeline for the per-rule probe. Both are off for every
+    // production caller, so the assembled pipeline below is the same
+    // three phases it always was.
     Pipeline pipeline;
     pipeline.add(std::make_unique<PreFoldPhase>());
-    pipeline.add(std::make_unique<SkeletonPhase>());
-    auto rfp = std::make_unique<RuleFixpointPhase>(spike_rules(),
-                                                    "main-fixpoint");
+    if (!opts.skip_skeleton) pipeline.add(std::make_unique<SkeletonPhase>());
+    auto rfp = std::make_unique<RuleFixpointPhase>(
+        select_rules(opts.only_rules), "main-fixpoint");
     rfp->set_step_trace(opts.step_trace);
+    rfp->rewriter().set_fire_trace(opts.fire_trace);
     if (opts.max_parse_passes) rfp->rewriter().set_max_passes(opts.max_parse_passes);
     RuleFixpointPhase* rfp_ptr = rfp.get();
     pipeline.add(std::move(rfp));

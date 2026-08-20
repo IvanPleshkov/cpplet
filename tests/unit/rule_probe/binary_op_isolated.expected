@@ -1,0 +1,21 @@
+[fire] binary-op parent=Block pos=1 consumed=3 -> BinaryOp
+[fire] binary-op parent=Block pos=8 consumed=3 -> BinaryOp
+[fire] binary-op parent=Block pos=6 consumed=3 -> BinaryOp
+(Root
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (BuiltinType int)
+      (BinaryOp =
+        (NameRef a)
+        (IntegerLit 1))
+      (TokenPunct ;)
+      (TokenKw return)
+      (BinaryOp +
+        (NameRef a)
+        (BinaryOp *
+          (IntegerLit 2)
+          (IntegerLit 3)))
+      (TokenPunct ;))))
