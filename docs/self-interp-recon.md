@@ -68,3 +68,37 @@ include of all five TUs (their std surface: `<cstdint>`, `<utility>`,
 - Cost is low: ~1s per TU per dump stage at current std/ scale. A
   full-src/ sweep (~200 TUs × 4 stages) is a ~15-minute batch job once
   #713/#714 stop dominating every stream.
+
+## Full-src/ sweep (2026-08-20, all 189 TUs)
+
+Method above, scripted as `tools/self-interp-sweep.sh` (first-failing
+dump stage + normalized one-line signature per TU). Headline:
+**160/189 TUs (85%) exit 0 through all four dump stages** two days
+after the first 5-TU probe. First-failure distribution: 25 at
+--dump-symbols, 4 at --dump-tree-ir, 0 at --dump-ast (silence there is
+not validity — the symbols failures are silent misparses one stage
+earlier).
+
+Clusters, each verified by a minimal repro where noted:
+
+| # | shape | TUs | issue |
+|---|---|---|---|
+| 1 | lambda with pointer trailing-return-type loses its declaration (3-line repro) | ≥6 (+3 likely: the void-return secondaries) | #720 |
+| 2 | `auto p = (const N*)nullptr;` C-style-cast initializer loses the declaration (2-line repro) | 8 (all Lowerer TUs via lower_internal.h:1719) | #722 |
+| 3 | `const ::Node& tgt = …;` leading-:: qualified type drops the declarator (2-line repro) | 1 | #721 |
+| 4 | ambiguous member via non-virtual inheritance (unordered_set/deque) at tree-ir; unminimized | 4 | #723 |
+| 5 | interp: unsupported pointer binary op on pointer-key unordered_set (found probing #723; blocks EXECUTE, not compile) | n/a | #724 |
+
+Residue (single TUs, unattributed — next sweep's targets):
+`namespace fs = std::filesystem;` at function scope
+(disk_file_system.cpp:35), `const Node*&` parameter
+(instantiate.cpp:2312), multi-line `const double/bool x =` initializers
+(parser.cpp:911, rules/enum_decl.cpp:117), `Variable* most_derived`
+parameter (lower_collect.cpp:2594), `localtime_r`
+(preprocessor.cpp — POSIX shim gap, #595 family),
+`spell_owner_class_prefix` (canonical_name.cpp) and a digit-bearing
+name in deduce.cpp that the signature normalizer mangled — re-derive
+both from a fresh run.
+
+Reading: the fixes for #720+#722 alone should flip ~11-17 TUs; the
+plausible ceiling after this issue wave is ~180/189 compile-clean.
