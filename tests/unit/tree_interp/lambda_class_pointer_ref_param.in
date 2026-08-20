@@ -1,0 +1,54 @@
+// #723 — a lambda's SINGLE parameter whose type is a bare class name
+// used to be DROPPED silently.
+//
+// `[&](N* p)` closes as `ParenGroup{BinaryOp(*, N, p)}`: `binary-op`
+// folds the group's contents before `lambda-expr` can claim it (nothing
+// marks a lambda's declarator parens as a param-list context, the way
+// close_frame's `Type Name (` silhouette does for ordinary functions),
+// and `take_param_list_from` had no arm for a BinaryOp child. The
+// parameter vanished, `p` in the body became an undeclared name, and
+// inside a std container call site the fallout degraded further into a
+// bogus "ambiguous member … multiple subobjects" diagnostic.
+//
+// `int* p` and `N* p, int q` always worked — a builtin type keyword
+// pins the pointer-type rule, and a comma pins param-list — so this
+// covers the un-pinned shapes only: `*`, `&` and `&&` over a NameRef
+// type, alone in the parens.
+
+struct N {
+    int x;
+};
+
+int main() {
+    N n{7};
+
+    auto by_ptr = [](N* p) { return p->x; };
+    if (by_ptr(&n) != 7) return 1;
+
+    // By-reference: proves the parameter really binds (mutation is
+    // visible in the caller), not just that the body compiles.
+    auto by_ref = [](N& r) { r.x += 1; return r.x; };
+    if (by_ref(n) != 8) return 2;
+    if (n.x != 8) return 3;
+
+    auto by_rref = [](N&& r) { return r.x + 100; };
+    if (by_rref(N{5}) != 105) return 4;
+
+    // Capture-default present — the shape the #723 repro used.
+    int bias = 10;
+    auto with_capture = [&](N* p) { return p->x + bias; };
+    if (with_capture(&n) != 18) return 5;
+
+    // Regression guard for the shapes that already worked, so a future
+    // change to the decoder can't silently take them away.
+    auto builtin_ptr = [](int* p) { return *p; };
+    if (builtin_ptr(&n.x) != 8) return 6;
+
+    auto two_params = [](N* p, int q) { return p->x + q; };
+    if (two_params(&n, 2) != 10) return 7;
+
+    auto qualified = [](const N& r) { return r.x; };
+    if (qualified(n) != 8) return 8;
+
+    return 0;
+}

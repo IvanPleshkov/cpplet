@@ -1445,6 +1445,38 @@ NodePtr infer_type(const Node& expr,
                         return deep_copy(fallback);
                 }
             };
+            // #723 — `a++` / `a--` on a built-in operand. A user-
+            // defined `operator++` is already handled above (the
+            // resolved-overload branch reads its return type); this is
+            // the fallback for scalars and pointers, which had NO arm
+            // at all: PostfixUnaryOp shares the case label with
+            // UnaryOp / BinaryOp but neither of their arithmetic
+            // ladders below tests for it, so the node fell out of
+            // `infer_type` as null. An un-typed argument ranks
+            // identically against EVERY candidate of an overload set,
+            // so `std::to_string(g++)` (nine overloads) never picked
+            // one and lowered to a Placeholder — which in turn left
+            // `"x" + std::to_string(g++)` untyped and surfaced two
+            // frames up as a bogus "ambiguous member 'push_back' …
+            // multiple subobjects" on the enclosing container call.
+            //
+            // [expr.post.incr]/1: the result is a PRVALUE of the
+            // cv-unqualified operand type. No integral promotion —
+            // unlike unary `+` / `-` / `~` below, `char c; c++` stays
+            // a `char` — so hand back the operand's own type with any
+            // reference / cv wrapper peeled off.
+            if (expr.kind == NodeKind::PostfixUnaryOp
+                && expr.children.size() == 1) {
+                NodePtr o = infer_type(*expr.children[0], st, scope);
+                if (!o) return nullptr;
+                const Node* v = o.get();
+                while (v->kind == NodeKind::ReferenceType
+                       || v->kind == NodeKind::QualifiedType) {
+                    if (v->children.empty() || !v->children[0]) break;
+                    v = v->children[0].get();
+                }
+                return v == o.get() ? std::move(o) : deep_copy(*v);
+            }
             if (expr.kind == NodeKind::UnaryOp
                 && expr.children.size() == 1) {
                 NodePtr o = infer_type(*expr.children[0], st, scope);
