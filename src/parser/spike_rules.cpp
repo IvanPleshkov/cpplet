@@ -144,6 +144,20 @@ RuleSet build_rules() {
     rs.add(make_array_type_rule());
     rs.skeleton_only(make_template_disambiguator_rule());
     rs.add(make_qualified_name_rule());
+    // `global-qualifier` strips a LEADING `::` (`::S s;`, `const ::S&
+    // r`, #721). Sits directly AFTER `qualified-name` because that is
+    // the rule it has to lose to: a `::` with a nested-name head is
+    // `qualified-name`'s, and only a `::` no head can claim is a
+    // global qualifier.
+    //
+    // `skeleton_only` because the cv / pointer / reference composers
+    // right above are, and they are the ones that need the `::` gone:
+    // a strip that happens later than the skeleton pass happens too
+    // late for them, so a fixpoint copy could only ever fold shapes
+    // they no longer care about. Confirmed by ablation — with the rule
+    // ALSO enrolled in the fixpoint, all 1542 unit + 842 std tests
+    // behave identically.
+    rs.skeleton_only(make_global_qualifier_rule());
     // `fold-expr` recognises C++17 fold-expression shapes inside a
     // `ParenGroup`. Must run before `pack-expansion` (which would
     // otherwise fold the `...`-containing operand fragment) and

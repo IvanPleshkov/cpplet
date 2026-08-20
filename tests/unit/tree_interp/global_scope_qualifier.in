@@ -1,0 +1,77 @@
+// #721 regression — a LEADING `::` (global-scope qualifier) survived
+// the parse as a raw `TokenPunct` sibling and wrecked the construct it
+// prefixed.
+//
+// Worst case was a declaration: `const ::S& r = s;` left `const`, `::`
+// and `S` as three stray children, so `qualified-type-const` and
+// `reference-type` (both skeleton-only composers) bailed on the
+// non-type left neighbour, `var-decl` never fired, and `binary-op`
+// mopped up the remains as `(S & r) = s`. The declarator vanished and
+// every later use reported "use of undeclared identifier 'r'".
+//
+// Fix: `global-qualifier` (src/parser/rules/global_qualifier.cpp)
+// strips the leading `::` and hands the name through, the same way
+// `typename-prefix` strips `typename` and `global-new-prefix` strips
+// the `::` of `::new`. Registered in the main fixpoint AND in the
+// skeleton composer — the cv / pointer / reference composers are
+// skeleton-only, so a `::` cleared later than that pass is cleared too
+// late for them.
+//
+// Not covered, deliberately: the qualifier's actual MEANING. `::X`
+// parses as plain `X`, so a nearer `X` still shadows the global one;
+// honouring it needs a global-scope-rooted lookup at every resolve
+// site. See the rule's header comment.
+
+namespace ns { struct S { int a; }; }
+
+struct T {
+    int b;
+    int twice() { return b + b; }
+};
+
+template <class X> struct Box {
+    X v;
+    static int tag() { return 11; }
+};
+
+int gv = 5;
+int fn(int x) { return x + 1; }
+
+int main() {
+    // Declaration whose type carries the qualifier — the #721 shape.
+    T t; t.b = 2;
+    const ::T& cr = t;
+    if (cr.b != 2) return 1;
+    if (cr.twice() != 4) return 2;
+
+    // Same, without the cv-qualifier, and through a pointer.
+    ::T& r = t;
+    r.b = 6;
+    if (t.b != 6) return 3;
+    ::T* p = &t;
+    if (p->b != 6) return 4;
+
+    // Plain declaration, statement-initial and mid-block.
+    ::T u; u.b = 7;
+    if (u.b != 7) return 5;
+
+    // Multi-segment and template-id heads.
+    ::ns::S s; s.a = 3;
+    if (s.a != 3) return 6;
+    ::Box<int> bx; bx.v = 4;
+    if (bx.v != 4) return 7;
+
+    // Expression position: qualified call, qualified variable, and a
+    // qualified functional-cast operand.
+    if (::fn(::gv) != 6) return 8;
+    if (::T{9}.b != 9) return 9;
+
+    // The separator `::` must still fold with its head. A template-id
+    // head is exactly the case the rule's left-context guard exists
+    // for: when the `<…>` has not folded yet, the `::` sits behind a
+    // bare `>` token.
+    if (Box<int>::tag() != 11) return 10;
+    if (ns::S{12}.a != 12) return 11;
+
+    return 0;
+}

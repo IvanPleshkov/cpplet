@@ -55,7 +55,7 @@ add a second one.
 | `driver.h` / `driver.cpp` | `TreeRewriter` — the rule dispatcher: `accepts_*` bitmaps, the post-order walk, `scan_rule_in_block`, the outer fixpoint. |
 | `rule.h` | `Rule` base class, `RuleResult`, and the single commit path. |
 | `rule_helpers.h` | Shared read-only helpers every rule may use: `peek` / `peek_prev_alive` / `peek_next_alive`, `is_kw` / `is_punct`, kind classifiers, `op_precedence`, the vexing-declarator predicate. |
-| `rules/` | 103 `.cpp` files, one grammar rule family each, plus `all.h` (the `make_*_rule()` factory declarations) and `RULE_LOGIC.md` (the `*_logic::try_match` extraction contract). |
+| `rules/` | 104 `.cpp` files, one grammar rule family each, plus `all.h` (the `make_*_rule()` factory declarations) and `RULE_LOGIC.md` (the `*_logic::try_match` extraction contract). |
 | `spike_rules.cpp` | The registry: `build_rules()` lists every rule **in priority order**; `spike_rules()` returns the main-fixpoint subset. |
 | `skeleton.h` / `skeleton.cpp` / `skeleton_compose.cpp` / `skeleton_decls.cpp` / `skeleton_internal.h` | Phase 2. |
 | `angle_disambig.h` / `angle_disambig.cpp` | The **only** place that decides whether a `<` opens a template argument list or is a comparison (#318). Its header comment is a reference document (decision tables A–D). |
@@ -79,7 +79,7 @@ post-parse rescue pass `semantics::parser_rescue`
   and rationale in the priority list) and drops it, because the
   skeleton composer covers that shape completely. Leaf-conversion
   rules are dropped automatically via `is_leaf_conversion()`.
-* 128 factories are declared in `rules/all.h`, 124 are registered.
+* 129 factories are declared in `rules/all.h`, 125 are registered.
   The gap is deliberate: `paren-group`, `bracket-group` and `block`
   were replaced by the pre-fold sweep, and
   `func-type-template-arg-composer` is instantiated only by the
