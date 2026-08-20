@@ -1,6 +1,8 @@
 # Parser (rule-rewriting fixpoint) — module map (2026-07-06; `<` disambiguation section updated 2026-08-08, #318)
 
-Note: the post-parse rescue pass lives OUTSIDE src/parser — `semantics::parser_rescue` (src/semantics/parser_rescue.cpp), called right after `parse_tokens_spike` in every compiler.cpp pipeline copy.
+Orientation first (what the pieces are, how to run the trace knobs, how to add a rule): **[src/parser/README.md](../../src/parser/README.md)**. This map is the deep reference — anchors, invariants, hotspots.
+
+Note: the post-parse rescue pass lives OUTSIDE src/parser — `semantics::parser_rescue` (src/semantics/parser_rescue.cpp), the `STEP("parser_rescue", …)` right after `parse_tokens_spike` in `Compiler::run_pipeline` (src/compiler.cpp:785, one site since #289).
 
 ## Entry points & flow
 `parse_tokens_spike()` (parser.cpp:599) wraps tokens as a flat `Root`, then runs a 3-phase `Pipeline` (pipeline.h):
@@ -30,7 +32,7 @@ Note: the post-parse rescue pass lives OUTSIDE src/parser — `semantics::parser
 
 ## Debug recipe
 - `--dump-ast`: each line is `(Kind payload child...)`. Look for `TokenId`/`TokenPunct`/`TokenKw`/`TokenIntLit`/… surviving below the top few levels, or a bare `ParenGroup`/`Block`/`BracketGroup` where a `FuncDecl`/`CallExpr`/`VarDecl` was expected — that position is where folding silently gave up.
-- `CPPLET_PARSER_STATS=1` prints `[parser-stats] passes=... apps=... apply_calls=... kind_skips=... inner_iters=... outer_passes=...` (parser.cpp:523-526) plus `[skeleton-stats] matches=... positions_walked=... leaves_canon=...` (skeleton.cpp:341-345); value `2` adds a per-rule top-20 breakdown by failed apply_calls / total apply_calls / inner_iters (parser.cpp:528-574) — use to spot a spinning or misfiring rule.
+- `CPPLET_PARSER_STATS=1` prints `[parser-stats] passes=... apps=... apply_calls=... kind_skips=... inner_iters=... outer_passes=...` (parser.cpp:861-867) plus `[skeleton-stats] matches=... positions_walked=... leaves_canon=...` (skeleton.cpp:330-334); value `12` adds a per-rule top-20 breakdown by failed apply_calls / total apply_calls / inner_iters (parser.cpp:868-916) — use to spot a spinning or misfiring rule. It really is `12`, not `2`: the outer gate tests `s[0]=='1'` and the breakdown gate tests `s[1]=='2'`, so a bare `2` prints nothing at all.
 - `CPPLET_SKEL_TRACE=1` traces skeleton walk-enter + successful fires; `=2` adds failed `try_decl_at`/`try_apply_at` attempts (very noisy) — see trace_* helpers, skeleton.cpp:34-96.
 - Bisect by running dump flags in pipeline order: the first dump showing an unfolded/misshapen node names the phase (prefold vs skeleton vs main-fixpoint); the stats breakdown then names the rule.
 
