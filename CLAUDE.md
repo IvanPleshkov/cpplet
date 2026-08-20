@@ -181,6 +181,9 @@ docs/pipeline-inventory.md.
 **docs/maps/*.md** — per-subsystem maps (entry points, data structures,
 landmines, debug recipe, hotspots with verified file:line). Read the map
 first; open sources only at the file:line the map points to.
+**src/parser/README.md** (#323) is the parser's orientation layer — phase
+model, file layout, rule registration/priority, every trace knob, how to
+add a rule; docs/maps/parser.md stays the deep reference.
 Files >2000 lines — never read whole, use Grep/offsets, or send a subagent:
 overload.cpp 5085 · instantiate.cpp 3227 · deduce.cpp 2992 · intrinsics.cpp
 2884 · lower_call.cpp 2664 · cps_interp.cpp 2495 · lower_type.cpp 2406 ·
