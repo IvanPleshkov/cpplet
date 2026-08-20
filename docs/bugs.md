@@ -13,8 +13,9 @@ by report so a single fix can retire multiple entries.
 - ❌ open
 - 🚧 in progress
 
-Update the pass counts after each meaningful root fix. The
-per-set breakdown lives in [Pass counts](#pass-counts).
+The per-set breakdown lives in [Pass counts](#pass-counts) — read the
+methodology note at the top of that section before quoting a number
+from it.
 
 The "Locale" column of the older tables names the file as of the fix.
 Where that file has since moved, the link points at today's location
@@ -25,9 +26,47 @@ retired in favour of [`src/backends/cps_interp/cps_interp.cpp`](../src/backends/
 
 ## Pass counts
 
-Mode: `--parse-only` (compile gate only; runtime/iostream samples count
-as "passing" once the snippet is fully parsed, instantiated and tree-IR
-lowered).
+> **Methodology note — the mode named below does not exist (#278).**
+> This section used to open with "Mode: `--parse-only` (compile gate
+> only; runtime/iostream samples count as 'passing' once the snippet is
+> fully parsed, instantiated and tree-IR lowered)". cpplet has never had
+> that flag: `cpplet --parse-only x.cpp` prints
+> `cpplet: unknown option --parse-only` and exits 2 (option table:
+> [`src/main.cpp:142`](../src/main.cpp)). So the numbers in this section
+> cannot be reproduced as documented, and nothing committed here
+> reproduces them at all — the corpus lives in the sibling
+> `cpplet-cppreference-tests` checkout, no runner script is committed in
+> this repo, and at audit time that repo's own README said runner
+> scripts only "(eventually)" live there (#295). Everything below is a
+> **dated snapshot of an external, ad-hoc measurement**, not something
+> you can re-run.
+
+What a "compile gate" means with today's binary, if you re-measure:
+`cpplet --dump-tree-ir -I std <snippet>` runs the whole
+`Compiler::run_pipeline` through IR lowering and stops. It exits 1 when
+the lexer, one of the two parser fatals, or a `validate_*` pass reported
+an error, and 0 otherwise — which is a **much weaker signal than a
+pass**, in both directions:
+
+- a construct the parser rules never fold exits 0 with no diagnostic and
+  the raw tokens still in the tree — `struct S { int a }` (missing `;`)
+  dumps `(Root (TokenKw struct) (NameRef S) (ClassBody …) (FuncDef …))`
+  and exits 0;
+- a `Placeholder` left in the IR also exits 0. The placeholder is
+  *created* during lowering ([`src/ir/lower_expr.cpp:1421`](../src/ir/lower_expr.cpp))
+  but only *reported* when the interpreter walks onto it
+  ([`src/backends/cps_interp/cps_interp.cpp:3714`](../src/backends/cps_interp/cps_interp.cpp)).
+  `tests/unit/tree_interp/var_template_self_recursion_no_hang.in` passes
+  the gate and then fails under `--execute` with
+  `cps-interp: expression kind not yet supported: Placeholder`.
+
+That second point also means the tables below were **not** all produced
+in one mode: `placeholder hit: …` and `tree-interp: …` lines (and the
+`P1-tree-interp-*` bucket names) only exist at `--execute`, so the
+error distribution comes from run-mode output while the 559/624
+headline claims a compile gate. For what the same corpus scores when it
+is actually executed, see #279 (~11 % on `types+utility+concepts` at
+audit time, against the ~90 % headline).
 
 The report directory was regenerated against a newer cpplet baseline.
 The categorised buckets only enumerate the *remaining* failing tests
@@ -35,12 +74,17 @@ The categorised buckets only enumerate the *remaining* failing tests
 buckets, so direct bucket comparisons across regenerations are not
 meaningful.
 
-Latest focused subset (`tests/cpp/{types,concepts,utility,io}`)
-in parse-only mode: **559 / 624 ≈ 90 %**. Full-corpus snapshot from
-earlier in the session interrupted at 2050 / 3602 with **1777 pass /
-273 fail** (~87 %).
+Focused subset (`tests/cpp/{types,concepts,utility,io}`) as recorded on
+2026-05-18: **559 / 624 ≈ 90 %**. Full-corpus snapshot from earlier in
+that session interrupted at 2050 / 3602 with **1777 pass / 273 fail**
+(~87 %).
 
-Per-bucket failures left in the regenerated report:
+Per-bucket failures left in that regenerated report — a 2026-05-18
+snapshot, never refreshed. A newer corpus run (2026-08-09/08-10) was
+recorded only in the tracker, not written back here: #494 (67
+static_asserts a conforming compiler proves true), #495 (46 ranges
+snippets), #496 (6 negative snippets accepted — this table's
+`P3-compile-fail-accepted` row says 8), #595 (~24 POSIX/C shim gaps).
 
 | Set | Failing tests left | Currently passing | Last verified |
 |---|---|---|---|
@@ -52,8 +96,9 @@ Per-bucket failures left in the regenerated report:
 | P2-static-assert-stricter | 53 | 2 | 2026-05-18 |
 | P3-compile-fail-accepted | 8 | 0 | 2026-05-18 |
 
-The aggregate error distribution (top 20 categories across all sets,
-parse-only mode):
+The aggregate error distribution (top 20 categories across all sets).
+Most of these lines are `--execute` output, not compile-gate output —
+see the methodology note above:
 
 | Count | First-line error |
 |---|---|
