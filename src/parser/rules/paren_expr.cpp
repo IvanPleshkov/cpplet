@@ -5,6 +5,47 @@ using namespace rules;
 
 namespace {
 
+// #728 — do the parens at `i` belong to a LAMBDA's declarator?
+//
+// When the single parameter is the #723 vexing shape (`[](N* p)` folds
+// to `ParenGroup{BinaryOp(*, N, p)}`) paren-expr matches the group, and
+// `lambda-expr` is not guaranteed to have claimed it first: lambda-expr
+// defers a pass whenever the trailing return type is still more than
+// one node (`-> unsigned long`, `-> ns::T`, `-> N*`), because
+// `body_idx` then lands on a stray token instead of the body Block.
+// The lift is terminal — the group can never become a ParamList again
+// — and worse, `ParenExpr` IS an Expr, so `member-access` proceeds to
+// eat the `->` as an arrow operator and the whole declaration
+// disappears.
+//
+// A BracketGroup to our left means a lambda introducer UNLESS it is a
+// subscript (an operand precedes it) or an array-new bound — the same
+// two exclusions `lambda-expr` itself applies. A C++20 explicit
+// template-parameter list (`[]<typename T>(N* p)`) sits between the
+// two, still unfolded at this point, so step back over it first.
+bool is_lambda_declarator_paren(const Node& p, std::size_t i) {
+    long back = -1;
+    const Node* before = peek(p, i, back);
+    if (is_punct(before, PunctuatorId::Greater)) {
+        int depth = 1;
+        long j = back - 1;
+        while (const Node* x = peek(p, i, j)) {
+            if (is_punct(x, PunctuatorId::Greater)) ++depth;
+            else if (is_punct(x, PunctuatorId::Less) && --depth == 0) break;
+            --j;
+        }
+        if (depth != 0) return false;
+        back = j - 1;
+        before = peek(p, i, back);
+    }
+    if (!before || before->kind != NodeKind::BracketGroup) return false;
+    const Node* head = peek(p, i, back - 1);
+    if (head && is_expr_kind(head->kind)) return false;          // subscript
+    if (head && is_type_kind(head->kind)
+        && is_kw(peek(p, i, back - 2), KeywordId::New)) return false;
+    return true;
+}
+
 // `ParenGroup{single Expr}` → `ParenExpr`. Lifts a parenthesised
 // expression to a first-class Expr so it can compose with binary ops,
 // member access, etc. Only fires once cast-unary-ambig and cast-builtin
@@ -18,6 +59,10 @@ public:
         if (!g || g->kind != NodeKind::ParenGroup) return {};
         if (g->children.size() != 1) return {};
         if (!is_expr_kind(g->children[0]->kind)) return {};
+        // #728 — a lambda's declarator parens are a param list, not an
+        // expression; leave them for `lambda-expr` however many passes
+        // it needs.
+        if (is_lambda_declarator_paren(p, i)) return {};
         auto rep = fresh(NodeKind::ParenExpr, *g, *g);
         rep->children.push_back(std::move(p.children[i]->children[0]));
         return {1, std::move(rep)};
