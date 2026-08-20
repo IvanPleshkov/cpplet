@@ -1,0 +1,3 @@
+<unknown>:83:13: error: '[[fallthrough]]' is not followed by a case or default label of the enclosing switch
+<unknown>:93:13: error: '[[fallthrough]]' is not followed by a case or default label of the enclosing switch
+<unknown>:101:5: error: '[[fallthrough]]' outside a switch statement

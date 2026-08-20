@@ -1,0 +1,108 @@
+// #496 (cppreference P3/compile-fail-accepted bucket) — [dcl.attr.fallthrough]/1
+// makes `[[fallthrough]];` ill-formed unless the next statement executed is a
+// case/default label of the SAME switch. cppreference's own fallthrough example
+// ends with the trailing form and cpplet used to accept it silently: the
+// attribute statement lowers to nothing, so no later phase ever notices.
+//
+// `validate_fallthrough` is one-sided (see the header): only a fallthrough
+// sitting DIRECTLY in a switch body with no later label of that switch, and one
+// with no switch anywhere in its function, are provably ill-formed. The
+// conservative shapes below are the silence half of the contract — they must
+// produce no diagnostic even though a conforming compiler rejects two of them.
+//
+// g++ 13 is NOT the oracle here: like the #706 comma-subscript case it accepts
+// every shape in this file silently, even under -Wall -Wextra -pedantic. The
+// standard text is: "A fallthrough statement may only appear within an
+// enclosing switch statement. The next statement that would be executed after
+// a fallthrough statement shall be a labeled statement whose label is a case
+// label or default label for the same switch statement."
+
+void g();
+void h();
+
+// --- well-formed: the classic fallthrough chain --------------------------
+int chain(int n) {
+    int s = 0;
+    switch (n) {
+        case 1:
+        case 2:
+            s = 1;
+            [[fallthrough]];
+        case 3:
+            s += 2;
+            [[fallthrough]];
+        default:
+            s += 4;
+    }
+    return s;
+}
+
+// --- well-formed: the following label is nested in a later sibling -------
+// (Duff's-device shape: `case 2:` belongs to this switch even though it sits
+// inside the `if`.)
+int nested_label(int n) {
+    int s = 0;
+    switch (n) {
+        case 1:
+            [[fallthrough]];
+            if (n) { case 2: s = 5; }
+    }
+    return s;
+}
+
+// --- silent by design: fallthrough is the last statement of a NESTED block
+// Ill-formed for a conforming compiler, but the pass only claims the shapes it
+// can pin, and "block ends here, so the label after it is next" needs
+// control-flow reasoning this pass does not do.
+int nested_block(int n) {
+    int s = 0;
+    switch (n) {
+        case 1: { s = 1; [[fallthrough]]; }
+        case 2: s += 2;
+    }
+    return s;
+}
+
+// --- silent by design: no enclosing switch, but the function has one -----
+// A reparenting misparse could have moved the statement out of that switch, so
+// "this function mentions no switch at all" is the only guard the pass trusts.
+int has_other_switch(int n) {
+    switch (n) { case 1: break; }
+    [[fallthrough]];
+    return 0;
+}
+
+// --- ill-formed 1: nothing follows inside the switch body ----------------
+int trailing(int n) {
+    int s = 0;
+    switch (n) {
+        case 1:
+            g();
+        case 2:
+            h();
+            [[fallthrough]];
+    }
+    return s;
+}
+
+// --- ill-formed 2: the only labels that follow belong to an inner switch --
+int inner_switch_labels(int n) {
+    int s = 0;
+    switch (n) {
+        case 1:
+            [[fallthrough]];
+            switch (s) { case 7: break; }
+    }
+    return s;
+}
+
+// --- ill-formed 3: no switch anywhere in this function -------------------
+int no_switch() {
+    [[fallthrough]];
+    return 0;
+}
+
+int main() {
+    return chain(1) + nested_label(1) + nested_block(1) + has_other_switch(1)
+           + trailing(1) + inner_switch_labels(1) + no_switch();
+}
