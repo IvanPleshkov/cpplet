@@ -4,7 +4,6 @@
 #include <variant>
 
 #include "ir/arith_conv.h"
-#include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/symbol_table.h"
 
@@ -391,21 +390,18 @@ bool try_dispatch_meta(const Function& fn, const std::vector<Value>& args,
     if (name == "is_template_specialization" || name == "is_specialization") {
         out = bool_value(d && d->is_specialization); return true;
     }
+    // Class-key predicates go through the semantic accessor rather than
+    // the Declaration's AST back-pointer: the backend consumes semantic
+    // facts, not parser node shape (#290). The AST-fold twin of this
+    // dispatcher (intrinsics.cpp) reads the same accessor, so the two
+    // answers cannot drift.
     if (name == "is_class") {
-        bool yes = false;
-        if (d && d->kind == DeclKind::Type && d->ast_node
-            && d->ast_node->kind == NodeKind::ClassDecl) {
-            const KeywordId k = d->ast_node->keyword_id;
-            yes = (k == KeywordId::Class || k == KeywordId::Struct);
-        }
-        out = bool_value(yes); return true;
+        const ClassKey k = class_key_of(d);
+        out = bool_value(k == ClassKey::Class || k == ClassKey::Struct);
+        return true;
     }
     if (name == "is_union") {
-        bool yes = false;
-        if (d && d->kind == DeclKind::Type && d->ast_node
-            && d->ast_node->kind == NodeKind::ClassDecl)
-            yes = (d->ast_node->keyword_id == KeywordId::Union);
-        out = bool_value(yes); return true;
+        out = bool_value(class_key_of(d) == ClassKey::Union); return true;
     }
     if (name == "is_type_alias" || name == "is_alias") {
         out = bool_value(d && d->kind == DeclKind::TypeAlias); return true;

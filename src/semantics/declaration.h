@@ -4,6 +4,7 @@
 #include "parser/ast.h"
 #include "semantics/module_id.h"
 
+#include <cstdint>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -248,6 +249,23 @@ struct Declaration {
 };
 
 const char* decl_kind_name(DeclKind kind);
+
+// The class-key a type Declaration was introduced with. `None` for
+// everything that is not a class-head definition: enums, aliases,
+// builtin types (whose reflection entry has no Declaration at all),
+// and every non-type declaration.
+enum class ClassKey : std::uint8_t { None, Class, Struct, Union };
+
+// Semantic query for a declaration's class-key.
+//
+// This is the ONE place allowed to recover the class-key from the AST
+// back-pointer. Consumers must not re-derive it from
+// `ast_node->keyword_id`: the two reflection dispatchers (the AST fold
+// in intrinsics.cpp and the runtime one in backends/interp_ops.cpp)
+// have to agree, and the backend must not read parser AST shape at all
+// (#290). Null-safe: a null `d` or a declaration whose `ast_node` is
+// not a ClassDecl answers `None`.
+ClassKey class_key_of(const Declaration* d);
 
 // Returns true when `derived` is the same class as `base` or
 // inherits transitively from it through any path in its `bases`

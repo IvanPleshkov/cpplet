@@ -1,0 +1,63 @@
+// C1 reflection — `is_class` / `is_union` agree across class-key
+// shapes AND across the two dispatchers.
+//
+// The same predicate has two implementations: the AST fold in
+// semantics/intrinsics.cpp (literal `^^X` operand) and the runtime
+// dispatch in backends/interp_ops.cpp (operand routed through a
+// `std::meta::info` variable). Both now answer through the single
+// semantic accessor `class_key_of` (#290) instead of each poking at
+// the Declaration's parser AST back-pointer, so this test pins that
+// they stay in lockstep over every class-key shape:
+//
+//   - namespaced `struct` and `union`
+//   - a `struct` that was forward-declared before its definition
+//   - a class-template instance
+//   - the negative shapes: an enum, and a builtin type-id (whose
+//     reflection entry has no Declaration at all — the accessor's
+//     null leg)
+//
+// Assert-chain: the returned exit code names the failing assert.
+
+#include "meta"
+
+namespace ns {
+struct Inner { int x; };
+union U { int a; float b; };
+}
+template<class T> struct Tmpl { T x; };
+struct Fwd;
+struct Fwd { int y; };
+enum E { e0 };
+
+int main() {
+    // --- AST-fold path: literal `^^X` operands. ---
+    if (!std::meta::is_class(^^ns::Inner))  return 1;
+    if (!std::meta::is_union(^^ns::U))      return 2;
+    if (std::meta::is_class(^^ns::U))       return 3;   // union is not a class
+    if (!std::meta::is_class(^^Fwd))        return 4;
+    if (!std::meta::is_class(^^Tmpl<int>))  return 5;
+    if (std::meta::is_class(^^E))           return 6;   // enum is not a class
+    if (std::meta::is_union(^^E))           return 7;
+    if (std::meta::is_class(^^int))         return 8;   // builtin: no Decl
+    if (std::meta::is_union(^^int))         return 9;
+
+    // --- Runtime path: the same reflections through `info` vars. ---
+    std::meta::info r_inner = ^^ns::Inner;
+    std::meta::info r_union = ^^ns::U;
+    std::meta::info r_fwd   = ^^Fwd;
+    std::meta::info r_tmpl  = ^^Tmpl<int>;
+    std::meta::info r_enum  = ^^E;
+    std::meta::info r_int   = ^^int;
+
+    if (!std::meta::is_class(r_inner))      return 11;
+    if (!std::meta::is_union(r_union))      return 12;
+    if (std::meta::is_class(r_union))       return 13;
+    if (!std::meta::is_class(r_fwd))        return 14;
+    if (!std::meta::is_class(r_tmpl))       return 15;
+    if (std::meta::is_class(r_enum))        return 16;
+    if (std::meta::is_union(r_enum))        return 17;
+    if (std::meta::is_class(r_int))         return 18;
+    if (std::meta::is_union(r_int))         return 19;
+
+    return 0;
+}
