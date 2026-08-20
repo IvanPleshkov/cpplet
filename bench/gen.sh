@@ -4,11 +4,20 @@
 # on purpose — NO std/ includes — so the benchmark isolates compiler cost
 # (lex + parse + instantiate) instead of measuring the std/ headers.
 #
-# Every TU is a standalone program (its own main), because the T2
-# multi-input mode being benchmarked runs each input as an independent
-# compilation. Each main computes a checksum over the templates it
-# instantiated and returns 0 only on a match, so a miscompile shows up as
-# a nonzero exit in run.sh's table rather than as a silently wrong timing.
+# Two variants of the same corpus are generated side by side:
+#
+#   tu_NNN.cpp   — every TU is a standalone program (its own main), for
+#                  the per-process mode (a) and the T2 multi-input mode
+#                  (b), which run each input as an independent
+#                  compilation.
+#   ptu_NNN.cpp  — the SAME per-TU computation as int tu_entry_NNN()
+#   + driver.cpp   with no main; driver.cpp's main calls every entry and
+#                  sums the failures. Together they are ONE program for
+#                  the --program mode (c).
+#
+# Each TU checks a checksum over the templates it instantiated (entry
+# functions return 0 only on a match), so a miscompile shows up as a
+# nonzero exit in run.sh's table rather than as a silently wrong timing.
 #
 # Deterministic: same (K, M) → byte-identical corpus.
 #
@@ -29,7 +38,7 @@ while getopts "k:m:o:" opt; do
 done
 
 mkdir -p "$OUTDIR"
-rm -f "$OUTDIR"/h*.h "$OUTDIR"/tu_*.cpp
+rm -f "$OUTDIR"/h*.h "$OUTDIR"/tu_*.cpp "$OUTDIR"/ptu_*.cpp "$OUTDIR"/driver.cpp
 
 fib() { # fib N — mirrors the Fib_<j> template so gen can bake the checksum
     local n=$1 a=0 b=1 t
@@ -61,49 +70,84 @@ EOF
     j=$((j + 1))
 done
 
-# --- K TUs: each includes every header and instantiates each family with
-# --- (i, j)-varied parameters, so instance sets overlap across TUs (the
-# --- sharing opportunity later stages must exploit) without being equal.
+emit_includes() {
+    local j=0
+    while [ "$j" -lt "$M" ]; do
+        echo "#include \"h$j.h\""
+        j=$((j + 1))
+    done
+}
+
+# Emit the body of TU i (between the braces): instantiate each family
+# with (i, j)-varied parameters, so instance sets overlap across TUs
+# (the sharing opportunity later stages must exploit) without being
+# equal. Returns 0 only when acc matches the checksum gen bakes in.
+emit_body() {
+    local i=$1 j=0 f d1 d2 v a w expected=0
+    echo "    int acc = 0;"
+    while [ "$j" -lt "$M" ]; do
+        f=$((10 + (i + j) % 8))
+        d1=$((4 + (i + 2 * j) % 8))
+        d2=$((3 + (i + 3 * j) % 7))
+        v=$(((i * 7 + j * 3) % 101))
+        a=$(((i * 5 + j) % 97))
+        w=$(((i + j) % 50))
+        echo "    acc = acc + Fib_$j<$f>::value;"
+        echo "    Chain_$j<int, $d1> ci$j;"
+        echo "    acc = acc + ci$j.depth();"
+        echo "    Chain_$j<double, $d2> cd$j;"
+        echo "    acc = acc + cd$j.depth();"
+        echo "    Box_$j<int> b$j;"
+        echo "    b$j.v = $v;"
+        echo "    acc = acc + b$j.get();"
+        echo "    Pair_$j<int, double> p$j;"
+        echo "    p$j.a = $a;"
+        echo "    acc = acc + p$j.a;"
+        echo "    acc = acc + twice_$j($w);"
+        expected=$((expected + $(fib "$f") + d1 * (d1 + 1) / 2 + d2 * (d2 + 1) / 2 + v + a + 2 * w))
+        j=$((j + 1))
+    done
+    echo "    if (acc != $expected) { return 1; }"
+    echo "    return 0;"
+}
+
+# --- K standalone TUs (modes a/b) + K main-less TUs (mode c).
 i=0
 while [ "$i" -lt "$K" ]; do
-    tu="$OUTDIR/tu_$(printf '%03d' "$i").cpp"
+    n=$(printf '%03d' "$i")
     {
-        j=0
-        while [ "$j" -lt "$M" ]; do
-            echo "#include \"h$j.h\""
-            j=$((j + 1))
-        done
+        emit_includes
         echo "int main() {"
-        echo "    int acc = 0;"
-        expected=0
-        j=0
-        while [ "$j" -lt "$M" ]; do
-            f=$((10 + (i + j) % 8))
-            d1=$((4 + (i + 2 * j) % 8))
-            d2=$((3 + (i + 3 * j) % 7))
-            v=$(((i * 7 + j * 3) % 101))
-            a=$(((i * 5 + j) % 97))
-            w=$(((i + j) % 50))
-            echo "    acc = acc + Fib_$j<$f>::value;"
-            echo "    Chain_$j<int, $d1> ci$j;"
-            echo "    acc = acc + ci$j.depth();"
-            echo "    Chain_$j<double, $d2> cd$j;"
-            echo "    acc = acc + cd$j.depth();"
-            echo "    Box_$j<int> b$j;"
-            echo "    b$j.v = $v;"
-            echo "    acc = acc + b$j.get();"
-            echo "    Pair_$j<int, double> p$j;"
-            echo "    p$j.a = $a;"
-            echo "    acc = acc + p$j.a;"
-            echo "    acc = acc + twice_$j($w);"
-            expected=$((expected + $(fib "$f") + d1 * (d1 + 1) / 2 + d2 * (d2 + 1) / 2 + v + a + 2 * w))
-            j=$((j + 1))
-        done
-        echo "    if (acc != $expected) { return 1; }"
-        echo "    return 0;"
+        emit_body "$i"
         echo "}"
-    } > "$tu"
+    } > "$OUTDIR/tu_$n.cpp"
+    {
+        emit_includes
+        echo "int tu_entry_$n() {"
+        emit_body "$i"
+        echo "}"
+    } > "$OUTDIR/ptu_$n.cpp"
     i=$((i + 1))
 done
 
-echo "bench corpus: $K TUs x $M shared headers -> $OUTDIR"
+# --- the mode-(c) driver: one main over all K entries. Failures are
+# --- non-negative, so the sum is zero exactly when every TU passed.
+{
+    i=0
+    while [ "$i" -lt "$K" ]; do
+        echo "int tu_entry_$(printf '%03d' "$i")();"
+        i=$((i + 1))
+    done
+    echo "int main() {"
+    echo "    int bad = 0;"
+    i=0
+    while [ "$i" -lt "$K" ]; do
+        echo "    bad = bad + tu_entry_$(printf '%03d' "$i")();"
+        i=$((i + 1))
+    done
+    echo "    if (bad != 0) { return 1; }"
+    echo "    return 0;"
+    echo "}"
+} > "$OUTDIR/driver.cpp"
+
+echo "bench corpus: $K TUs x $M shared headers (+ program variant) -> $OUTDIR"
