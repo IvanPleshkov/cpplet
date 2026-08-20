@@ -102,3 +102,25 @@ both from a fresh run.
 
 Reading: the fixes for #720+#722 alone should flip ~11-17 TUs; the
 plausible ceiling after this issue wave is ~180/189 compile-clean.
+
+## Re-sweep after the wave (2026-08-20 evening)
+
+Same tool, tree at the day-run merge (12 fixes: #720-#726 wave + #440
+#717 #290 #299 #496): **170/191 clean (89%)**, up from 160/189 — and
+the tree itself grew by the build-system feature TUs, which pass. The
+21-TU residue re-clusters into two follow-ups plus known singles:
+
+- **#728** — #720's sibling: a lambda with a CLASS-pointer parameter
+  AND a trailing return type still loses its declaration (6-line
+  repro); suspected to cover most of the remaining --dump-symbols
+  singles.
+- **#729** — #723's sibling: ambiguous member append/insert, 9 TUs at
+  tree-ir (8× the two-arg `msg.append(ptr,len)` via
+  lower_internal.h:2123, 2× the original unordered_set shape #723's
+  fix missed). Standalone repro still clean — context-dependent.
+- Known singles, unchanged: function-scope `namespace fs = ...`
+  (disk_file_system), `localtime_r` (POSIX gap, #595 family),
+  `spell_impl` default-arg arity (canonical_name — possibly distinct).
+
+Trajectory: 85% → 89% in one wave; #728+#729 plausibly cover 17 of
+the 21 — the ceiling after the next wave is ~187/191.
