@@ -84,6 +84,9 @@ void Diagnostics::emit_to(std::ostream& out) const {
         }
         if (!d.location.file.empty()) {
             out << d.location.file;
+        } else if (paths_enabled_ && !default_file_.empty()
+                   && d.location.line > 0) {
+            out << default_file_;
         } else {
             out << "<unknown>";
         }

@@ -1,0 +1,1 @@
+tests/unit/program/aux_diag_paths_odr_second.cpp:4:1: error: redefinition of 'Gap'

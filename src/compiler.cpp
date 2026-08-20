@@ -721,6 +721,14 @@ int Compiler::run_pipeline(Stage stop) {
     tu_paths.push_back(input_path_);
     tu_paths.insert(tu_paths.end(), program_inputs_.begin(),
                     program_inputs_.end());
+    // #481 (`--diag-paths`): in a single-TU pipeline every diagnostic
+    // position belongs to this input's preprocessed stream, so the sink
+    // may attribute file-less locations to it wholesale. A merged
+    // multi-TU tree has no such single answer — there the default stays
+    // unset and only emitters that know their TU (the ProgramMerger
+    // below) fill in a file. The sink applies this only under the flag.
+    if (program_inputs_.empty())
+        diagnostics_.set_default_file(input_path_);
     std::vector<std::unique_ptr<TuFrontEnd>> tus;
     for (const std::string& path : tu_paths) {
         auto source_file = read_input(file_system_, path, diagnostics_);
@@ -779,7 +787,7 @@ int Compiler::run_pipeline(Stage stop) {
         semantics::ProgramMerger merger(diagnostics_);
         merger.seed(*root);
         for (std::size_t i = 1; i < tus.size(); ++i)
-            merger.merge_into(*root, *tus[i]->root);
+            merger.merge_into(*root, *tus[i]->root, tu_paths[i]);
     }
 
     // ---- PRE: pre-scope desugars + scope build -------------------------------

@@ -87,6 +87,22 @@ public:
     // verdict about the same construct checks this and stays quiet.
     bool has_error_at(const DiagnosticLocation& location) const;
 
+    // #481 slice: `--diag-paths` — render real input paths where a
+    // diagnostic would otherwise print `<unknown>`. Opt-in because ~50
+    // existing goldens pin the `<unknown>` spelling; flipping the default
+    // is a future bless-wave. When enabled, a diagnostic whose location
+    // has a position (line > 0) but no file falls back to `default_file_`
+    // — the pipeline sets it to the input path for single-TU runs, where
+    // every position belongs to that TU's preprocessed stream. Multi-TU
+    // (`--program`) runs leave it unset (a merged-tree position is
+    // ambiguous across TUs); there, emitters that know their TU set
+    // `location.file` explicitly (the ProgramMerger ODR diagnostics do).
+    // The fallback is applied at EMIT time, never stored, so
+    // `has_error_at`'s empty-file position matching is unaffected.
+    void set_paths_enabled(bool on) { paths_enabled_ = on; }
+    bool paths_enabled() const { return paths_enabled_; }
+    void set_default_file(std::string path) { default_file_ = std::move(path); }
+
     const std::vector<Diagnostic>& entries() const { return entries_; }
 
     // Render all accumulated diagnostics to `out` in source order.
@@ -103,4 +119,6 @@ private:
     std::vector<Diagnostic> entries_;
     std::size_t error_count_ = 0;
     std::size_t fatal_count_ = 0;
+    bool paths_enabled_ = false;
+    std::string default_file_;
 };

@@ -1,0 +1,1 @@
+tests/unit/tree_interp/diag_paths_single_tu.in:6:12: error: use of undeclared identifier 'missing_name'

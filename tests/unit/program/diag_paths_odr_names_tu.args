@@ -1,0 +1,4 @@
+--program
+--diag-paths
+tests/unit/program/aux_diag_paths_odr_first.cpp
+tests/unit/program/aux_diag_paths_odr_second.cpp

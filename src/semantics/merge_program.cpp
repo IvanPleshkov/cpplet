@@ -314,7 +314,9 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
                         }
                     }
                     if (!matched) {
-                        diag_.error(loc_of(*e.diag_node),
+                        DiagnosticLocation loc = loc_of(*e.diag_node);
+                        loc.file = tu_file_;  // empty unless --diag-paths
+                        diag_.error(std::move(loc),
                                     "redefinition of '" + e.name + "'");
                     }
                 } else if (mode == Mode::Seed) {
@@ -362,7 +364,9 @@ void ProgramMerger::seed(Node& first_root) {
     walk_scope(first_root, "", Mode::Seed);
 }
 
-void ProgramMerger::merge_into(Node& program_root, Node& tu_root) {
+void ProgramMerger::merge_into(Node& program_root, Node& tu_root,
+                               std::string_view tu_path) {
+    tu_file_ = diag_.paths_enabled() ? std::string(tu_path) : std::string();
     walk_scope(tu_root, "", Mode::Dedup);
     flush_pending();
     for (NodePtr& child : tu_root.children) {

@@ -37,6 +37,7 @@ int run_compiler(int argc, char** argv) {
     bool dump_tree_ir = false;
     bool execute = false;
     bool program_mode = false;
+    bool diag_paths = false;
     int max_instantiation_depth = 1024;
     int max_overload_hops = 32;
     int max_resolve_rounds = 8;
@@ -95,6 +96,11 @@ int run_compiler(int argc, char** argv) {
             dump_after = std::string(arg.substr(13));
         } else if (arg == "--execute") {
             execute = true;
+        } else if (arg == "--diag-paths") {
+            // #481 slice: print real input paths in diagnostics instead
+            // of `<unknown>`. Opt-in — the `<unknown>` spelling is
+            // pinned by existing goldens.
+            diag_paths = true;
         } else if (arg == "--program") {
             // Build-system stage 1 (#711): treat the whole input list as
             // ONE program — merged symbol space, one main, one execution —
@@ -233,6 +239,8 @@ int run_compiler(int argc, char** argv) {
             "  --program                     treat all inputs as ONE program (merged symbol\n"
             "                                space, one main, one execution) instead of N\n"
             "                                independent sequential compilations\n"
+            "  --diag-paths                  print real input paths in diagnostics instead\n"
+            "                                of <unknown>\n"
             "  -I <dir>                      add an include search directory\n"
             "  -o <file>                     output path (inert; no codegen yet)\n"
             "  -std=c++23 | -std=c++26       select the language standard (default c++26)\n"
@@ -281,6 +289,7 @@ int run_compiler(int argc, char** argv) {
         compiler.set_max_parse_passes(max_parse_passes);
         compiler.set_cpp_standard(cpp_standard);
         compiler.set_contracts_semantic(contracts_semantic);
+        compiler.set_diag_paths(diag_paths);
         compiler.set_dump_after(dump_after);
         int rc;
         if (dump_pp_tokens) rc = compiler.dump_pp_tokens();

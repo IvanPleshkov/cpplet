@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -42,8 +43,12 @@ public:
     void seed(Node& first_root);
 
     // Dedup `tu_root`'s entities against every previous TU, then append
-    // the surviving top-level children to `program_root`.
-    void merge_into(Node& program_root, Node& tu_root);
+    // the surviving top-level children to `program_root`. `tu_path` is
+    // the TU's input path; under `--diag-paths` (#481) the ODR
+    // redefinition diagnostic carries it, so a multi-TU error names
+    // WHICH TU redefined.
+    void merge_into(Node& program_root, Node& tu_root,
+                    std::string_view tu_path);
 
 private:
     enum class Mode { Seed, Dedup };
@@ -69,6 +74,10 @@ private:
     // TU never dedups against itself.
     std::vector<std::pair<std::string, std::string>> pending_defs_;
     std::vector<std::string> pending_opaque_;
+    // The merging TU's input path for diagnostic locations — set per
+    // `merge_into` call, and only when the sink has `--diag-paths` on
+    // (an empty file keeps the pinned `<unknown>` rendering).
+    std::string tu_file_;
 };
 
 }  // namespace semantics

@@ -178,6 +178,46 @@ rearchitecting the IR to own its inputs — which is also why #290
 (backend reaching back through semantics into the parser AST) is not a
 stage-1 prerequisite.
 
+## Diagnostic file attribution (`--diag-paths`, G1 — #481 slice, 2026-08-20)
+
+Diagnostics historically printed `<unknown>` where the file belongs,
+which multi-TU builds cannot live with: an ODR "redefinition" must say
+WHICH TU redefined. The chosen design threads paths at the two points
+where the answer is actually known, rather than stamping a file id into
+every node:
+
+- **Single-TU pipelines** (`program_inputs_` empty): every diagnostic
+  position refers to that TU's preprocessed stream, so `run_pipeline`
+  registers the input path as the sink's *default file*
+  (`Diagnostics::set_default_file`). At emission, a diagnostic that has
+  a position (`line > 0`) but no file renders the default instead of
+  `<unknown>`. The fallback is applied at emit time only — stored
+  locations stay file-less, so `has_error_at`'s duplicate-suppression
+  matching (#530) is unaffected.
+- **Multi-TU (`--program`) pipelines**: a merged-tree position is
+  ambiguous across TUs, so no default is set. Emitters that know their
+  TU stamp `DiagnosticLocation::file` explicitly: the parser already
+  carried per-TU paths (its fatals always printed real paths), and the
+  `ProgramMerger` ODR diagnostics now carry the merging TU's path
+  (threaded through `merge_into`), so a cross-TU redefinition names the
+  later TU's file. Pinned by tests/unit/program/diag_paths_odr_names_tu
+  (two aux TUs collide; the diagnostic names the second aux file, a
+  path distinct from the primary input).
+
+**The rendering is opt-in via `--diag-paths`** because ~50 existing
+goldens (tree_interp negatives, the program/odr_* pair, and friends)
+pin the `<unknown>` spelling, and goldens are never edited in this
+protocol; flipping the default is a one-flag change plus a bless wave.
+Honest limitations, deliberate: a position inside an `#include`d header
+attributes to the including TU's path with the header's own line
+numbers (`SourceLocation` has no file axis — the slice answers "which
+TU", which is what the build axis needs); location-less diagnostics
+(`line == 0`, e.g. the instantiation-depth error) keep `<unknown>`;
+and post-merge validator diagnostics in a multi-TU run keep
+`<unknown>` too — attributing those needs a per-node file id (or a
+`tu_order`-range side table consulted by every validator's `loc_of`),
+which is the natural next slice of #481.
+
 ## Header sharing
 
 The cache key for a header pass is a fingerprint of the CONSUMED

@@ -1,0 +1,7 @@
+// --diag-paths (#481 slice): with the flag on, a semantic validator's
+// diagnostic prints the real input path where the default rendering
+// prints `<unknown>` (the default spelling stays pinned by the other
+// negative goldens; this test opts in via .args).
+int main() {
+    return missing_name;
+}

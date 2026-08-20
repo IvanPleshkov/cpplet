@@ -1,0 +1,6 @@
+// --program + --diag-paths (#481 slice): two aux TUs define 'Gap' with
+// differing bodies; the ODR redefinition diagnostic must name the SECOND
+// aux TU's file — a path distinct from this primary input, so the test
+// proves per-TU attribution rather than a whole-run default. The error
+// gate stops the pipeline, so main never runs.
+int main() { return 3; }

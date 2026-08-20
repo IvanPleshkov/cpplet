@@ -117,6 +117,13 @@ public:
         program_inputs_.push_back(std::move(path));
     }
 
+    // #481 slice — backs the CLI `--diag-paths` flag: diagnostics print
+    // the real input path where they would otherwise print `<unknown>`.
+    // Opt-in; the default rendering is pinned by existing goldens (see
+    // Diagnostics::set_paths_enabled for the mechanism and the split
+    // between the single-TU default file and per-TU emitter stamps).
+    void set_diag_paths(bool on) { diagnostics_.set_paths_enabled(on); }
+
     // Debug aid, backs the CLI `--dump-after=<pass>` flag. When set to a
     // pass name that `run_pipeline` runs, the pipeline prints the AST
     // (via `print_ast`) immediately after that pass and stops — regardless
