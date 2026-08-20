@@ -274,15 +274,11 @@ basic_string_view(R&&) -> basic_string_view<typename iterator_traits<decltype(de
 // [string.view.comparison] puts `type_identity_t<basic_string_view>`
 // (a non-deduced context) on the SECOND operand so a string_view also
 // compares against anything convertible to one (`sv == "literal"`,
-// `sv == std::string`). cpplet cannot dispatch comparison operators
-// with a `type_identity_t<T>` parameter: with it, the same-type forms
-// (`sv == sv`, `sv <=> sv`) hit a Placeholder, so we keep both
-// parameters deduced for now. Consequence: mixed-operand comparisons
-// (`sv == "literal"`) don't resolve. Tracked as a compiler blocker
-// (see plan/std/cb-candidates-from-std-work.md) — NOT worked around
-// here with bespoke const-CharT* overloads.
+// `sv == std::string`). CharT/Traits are deduced from the FIRST operand
+// only; the second is then an ordinary implicit conversion.
 template<class CharT, class Traits>
-constexpr bool operator==(basic_string_view<CharT, Traits> a, basic_string_view<CharT, Traits> b) noexcept {
+constexpr bool operator==(basic_string_view<CharT, Traits> a,
+                          type_identity_t<basic_string_view<CharT, Traits>> b) noexcept {
     if (a.size() != b.size()) return false;
     for (typename basic_string_view<CharT, Traits>::size_type i = 0; i < a.size(); ++i) {
         if (a[i] != b[i]) return false;
@@ -290,7 +286,8 @@ constexpr bool operator==(basic_string_view<CharT, Traits> a, basic_string_view<
     return true;
 }
 template<class CharT, class Traits>
-constexpr auto operator<=>(basic_string_view<CharT, Traits> a, basic_string_view<CharT, Traits> b) noexcept {
+constexpr auto operator<=>(basic_string_view<CharT, Traits> a,
+                           type_identity_t<basic_string_view<CharT, Traits>> b) noexcept {
     using sz = typename basic_string_view<CharT, Traits>::size_type;
     sz n = a.size() < b.size() ? a.size() : b.size();
     for (sz i = 0; i < n; ++i) {

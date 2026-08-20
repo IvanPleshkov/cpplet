@@ -1,0 +1,32 @@
+// The constant-evaluation half of the [string.view.comparison] fix:
+// with both operands deduced, `static_assert(sv == "hello")` found no
+// viable operator, degraded to a built-in struct comparison, and the
+// assert FAILED at compile time — the "static_assert a conforming
+// compiler proves true evaluates to false" shape of #494.
+//
+// Nothing here runs; if any static_assert regresses, cpplet exits 1
+// with `static_assert failed` before main is reached.
+//
+// Cross-checked against g++ -std=c++20 -fsyntax-only: accepted.
+
+#include <string_view>
+
+constexpr std::string_view sv = "hello";
+
+static_assert(sv == "hello");
+static_assert(sv != "world");
+static_assert(!(sv == "world"));
+static_assert("hello" == sv);
+
+static_assert(sv < "hellp");
+static_assert(sv > "hellN");
+static_assert(sv <= "hello");
+static_assert(sv >= "hello");
+
+// Same-type forms, kept alongside so a fix that trades one for the
+// other cannot pass.
+constexpr std::string_view same = "hello";
+static_assert(sv == same);
+static_assert(!(sv < same));
+
+int main() { return 0; }

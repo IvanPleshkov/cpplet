@@ -1,0 +1,67 @@
+// [string.view.comparison] gives every comparison operator a
+// `type_identity_t<basic_string_view>` SECOND operand, i.e. a
+// non-deduced context: CharT/Traits come from the left operand only
+// and the right one is an ordinary implicit conversion. That is what
+// makes `sv == "literal"` and `sv == std::string(...)` work at all.
+//
+// std/string_view used to spell BOTH operands as a deduced
+// `basic_string_view<CharT, Traits>`, with a header comment claiming
+// cpplet could not dispatch a `type_identity_t<T>` parameter. That
+// blocker is gone (a free operator template with a non-deduced second
+// parameter resolves fine), so the standard signature is back and the
+// mixed-operand forms below resolve.
+//
+// Before the fix `sv == "hello"` found no viable operator and silently
+// degraded to a built-in comparison on the struct, which answered
+// FALSE — so assert 1 failed.
+//
+// Cross-checked against g++ -std=c++20: exit 0.
+//
+// Exit codes: 0 = every assert held; N = the N-th assert failed.
+
+#include <string_view>
+#include <string>
+
+int main() {
+    std::string_view sv = "hello";
+
+    // == / != against a string literal (const char* -> string_view).
+    if (!(sv == "hello")) return 1;
+    if (sv != "hello") return 2;
+    if (sv == "world") return 3;
+    if (!(sv != "world")) return 4;
+
+    // Reversed operand order: the literal on the left. C++20 finds
+    // the same operator with the operands swapped.
+    if (!("hello" == sv)) return 5;
+    if ("hello" != sv) return 6;
+
+    // Relational forms are rewritten through `operator<=>`.
+    if (!(sv < "hellp")) return 7;
+    if (!(sv > "hellN")) return 8;
+    if (!(sv <= "hello")) return 9;
+    if (!(sv >= "hello")) return 10;
+
+    // The same-type forms must keep working — they are the ones the
+    // old both-deduced signature existed to protect.
+    std::string_view other = "hello";
+    if (!(sv == other)) return 11;
+    if (sv < other) return 12;
+    if (!(sv <= other)) return 13;
+
+    // A std::string operand converts to string_view as well.
+    std::string s = "hello";
+    if (!(sv == s)) return 14;
+
+    // A const char* variable, not just a literal.
+    const char* p = "hello";
+    if (!(sv == p)) return 15;
+
+    // Empty / prefix cases, so the size comparison is exercised too.
+    std::string_view empty;
+    if (!(empty == "")) return 16;
+    if (!(sv > "hell")) return 17;
+    if (!(sv != "hell")) return 18;
+
+    return 0;
+}
