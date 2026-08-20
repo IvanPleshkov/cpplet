@@ -1,0 +1,54 @@
+// #723 — `infer_type` had no arm for `PostfixUnaryOp`, so `g++` as a
+// call ARGUMENT had no type at all. An un-typed argument ranks the same
+// against every candidate of an overload set, so nothing was picked and
+// the call lowered to a Placeholder. `std::to_string(g++)` (nine
+// overloads) is the shape that surfaced it; the failure then travelled:
+// the untyped result poisoned `"x" + std::to_string(g++)` and the
+// enclosing `deque<string>::push_back(...)` reported a bogus "ambiguous
+// member … multiple subobjects".
+//
+// A single-candidate call always worked (nothing to discriminate), so
+// the overload set is the point of this test. Kept free of std/ headers
+// — the local `pick` set reproduces the ranking problem directly.
+//
+// [expr.post.incr]/1: the result is a prvalue of the cv-unqualified
+// operand type, and NO integral promotion applies — `c++` on a `char`
+// stays a `char`, which is why this can't just reuse the unary ladder.
+
+int pick(int)           { return 1; }
+int pick(long)          { return 2; }
+int pick(double)        { return 3; }
+int pick(char)          { return 4; }
+int pick(unsigned)      { return 5; }
+
+int main() {
+    int i = 0;
+    if (pick(i++) != 1) return 1;
+    if (i != 1) return 2;
+
+    long l = 0;
+    if (pick(l++) != 2) return 3;
+
+    double d = 0.0;
+    if (pick(d++) != 3) return 4;
+
+    // No promotion to `int`: the `char` overload must still win.
+    char c = 0;
+    if (pick(c++) != 4) return 5;
+
+    unsigned u = 0;
+    if (pick(u++) != 5) return 6;
+
+    // Postfix decrement takes the same path.
+    if (pick(i--) != 1) return 7;
+    if (i != 0) return 8;
+
+    // Through a reference the operand type is `Reference(Int)`; the
+    // arm peels it before answering.
+    int base = 5;
+    int& r = base;
+    if (pick(r++) != 1) return 9;
+    if (base != 6) return 10;
+
+    return 0;
+}

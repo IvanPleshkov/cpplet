@@ -8,6 +8,55 @@ using namespace rules;
 
 namespace {
 
+// #723 — decode the "vexing parse" silhouette a lambda's SINGLE
+// parameter collapses into when its type is a bare class name:
+// `[&](N* p) {…}` reaches us as `ParenGroup{BinaryOp(*, N, p)}`
+// because `binary-op` folds the group's contents before `lambda-expr`
+// gets to claim it, and nothing marks a lambda's declarator parens as
+// a param-list context (close_frame's `Type Name (` silhouette has no
+// counterpart for `] (`). `take_param_list_from` has no arm for a
+// BinaryOp child, so the parameter was dropped SILENTLY — the body's
+// uses of the name then became undeclared, or (inside a template
+// instantiation, where the undeclared-name validator doesn't reach)
+// degraded into an unrelated overload-resolution failure.
+//
+// Same shape `func-param-rescue` decodes for `void f(N& p);` (#713),
+// but here the lambda introducer has already proven the parens are a
+// declarator, so no left-context gating is needed. Returns null when
+// the group isn't that shape — the caller then falls back to
+// `take_param_list_from`.
+NodePtr decode_vexing_lambda_param(const Node& pg_node) {
+    if (pg_node.kind != NodeKind::ParenGroup) return nullptr;
+    if (pg_node.children.size() != 1 || !pg_node.children[0]) return nullptr;
+    const Node& inner = *pg_node.children[0];
+    if (inner.kind != NodeKind::BinaryOp) return nullptr;
+    if (inner.punct_id != PunctuatorId::Amp
+        && inner.punct_id != PunctuatorId::Star
+        && inner.punct_id != PunctuatorId::LogicalAnd) return nullptr;
+    if (inner.children.size() != 2
+        || !inner.children[0] || !inner.children[1]) return nullptr;
+    if (!is_type_kind(inner.children[0]->kind)) return nullptr;
+    if (inner.children[1]->kind != NodeKind::NameRef) return nullptr;
+    const Node& lhs = *inner.children[0];
+    const Node& rhs = *inner.children[1];
+    // `&&` stamps the rvalue-ref marker so deduction's forwarding-ref
+    // special case still fires (mirrors func-param-rescue).
+    auto wrap = fresh(inner.punct_id == PunctuatorId::Star
+                          ? NodeKind::PointerType
+                          : NodeKind::ReferenceType,
+                      lhs, lhs);
+    wrap->punct_id = (inner.punct_id == PunctuatorId::LogicalAnd)
+        ? PunctuatorId::LogicalAnd
+        : PunctuatorId::Amp;
+    wrap->children.push_back(deep_copy(lhs));
+    auto pd = fresh(NodeKind::ParamDecl, lhs, rhs);
+    pd->children.push_back(std::move(wrap));
+    pd->children.push_back(deep_copy(rhs));
+    auto pl = fresh(NodeKind::ParamList, pg_node, pg_node);
+    pl->children.push_back(std::move(pd));
+    return pl;
+}
+
 // `[captures] (params) [-> R] body` → LambdaExpr. Captures live in
 // a `BracketGroup`; params in a `ParenGroup`; body is a Block (or a
 // function-try-block via TryStmt, mirroring FuncDef). The trailing
@@ -436,9 +485,14 @@ public:
         // (`[]() {}`) is legal — produce an empty ParamList. The
         // paren-less shape `[]{ body }` ([expr.prim.lambda]/3)
         // synthesises an empty ParamList here.
-        NodePtr param_list = no_param_list
-            ? fresh(NodeKind::ParamList, *body, *body)
-            : take_param_list_from(*p.children[after_tparams]);
+        NodePtr param_list;
+        if (no_param_list) {
+            param_list = fresh(NodeKind::ParamList, *body, *body);
+        } else {
+            Node& pg_node = *p.children[after_tparams];
+            param_list = decode_vexing_lambda_param(pg_node);
+            if (!param_list) param_list = take_param_list_from(pg_node);
+        }
 
         auto rep = fresh(NodeKind::LambdaExpr, *bg, *body);
         // Record `static` (C++23 P1169) on the LambdaExpr so
