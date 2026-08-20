@@ -1,7 +1,8 @@
 # cpplet
 
-A self-hosting C++ front end with a CPS interpreter backend. Target: ≤5 MB
-binary, no codegen optimizations. Tracks C++23 and C++26.
+A C++ front end with a CPS interpreter backend, written in C++17. Target: ≤5 MB
+binary, no codegen optimizations. Tracks C++23 and C++26. Self-hosting is the
+**goal**, not the current state — see [Status](#status).
 
 There is **no native or WebAssembly code generator yet** — the only way to run
 a program is `--execute`, which walks the lowered Tree IR in the interpreter
@@ -103,9 +104,32 @@ tools/        helper scripts (one-off ergonomic utilities, not in the build)
 
 ## Status
 
-cpplet self-hosts a substantial fragment of C++23/C++26. The overall picture
-lives in [`docs/roadmap.md`](docs/roadmap.md); per-header library status is
-under [`docs/std/`](docs/std/) — start with
+The only readiness numbers this repository can regenerate are its own suites:
+**1516 unit golden tests + 836 std behavioural tests, all green** (`make test`,
+re-measured 2026-08-20 on this checkout).
+
+Everything else you may have heard — in particular "~90 % of the cppreference
+corpus" — is a dated snapshot of an *external* corpus that is not committed
+here, and it is a **compile-gate** figure: a snippet counts once it parses,
+instantiates and lowers, not once it runs. When the same corpus was actually
+executed (audit of 2026-06-08), the `types+utility+concepts` subset scored
+42/398 ≈ 11 % — a ~9× gap against the headline. Read the methodology note in
+[`docs/bugs.md`](docs/bugs.md#pass-counts) before quoting either number (#279).
+
+The gap is visible without the corpus, because the compile gate exits 0 on
+input the interpreter cannot run:
+
+```
+./cpplet --dump-tree-ir -I std -I src src/diagnostics/diagnostics.cpp | grep -c Placeholder
+```
+
+cpplet exits 0 on that file, and the count is 273 (2026-08-20) — each
+`Placeholder` a construct `--execute` refuses at the moment it is reached. So
+cpplet parses a fair amount of its own source and runs none of it;
+"self-hosting" describes the target, not today.
+
+For the feature-by-feature picture see [`docs/roadmap.md`](docs/roadmap.md);
+per-header library status is under [`docs/std/`](docs/std/) — start with
 [`docs/std/memory.md`](docs/std/memory.md) for the `<memory>` story. The active
 issue list is GitHub issues (`gh issue list`), labelled `area:*`, `severity:*`
 and `size:*`.
