@@ -597,38 +597,14 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
                 if (node.children[i + cj])
                     bm_dec(*node.children[i + cj]);
             }
-            node.children[i] = std::move(res.replacement);
-            node.children.refresh_kind(i);
-            if (res.consumed > 1) {
-                node.children.erase_tomb_range(i + 1, i + res.consumed);
-            }
-            const bool had_trailing = static_cast<bool>(res.trailing);
-            if (res.trailing) {
-                if (res.consumed >= 2 && i + 1 < node.children.size()
-                    && !node.children[i + 1]) {
-                    node.children[i + 1] = std::move(res.trailing);
-                    node.children.refresh_kind(i + 1);
-                } else {
-                    node.children.insert(node.children.begin() + i + 1,
-                                         std::move(res.trailing));
-                }
-            }
-            // Multi-trailing extension: extra trailing nodes splay in
-            // order after the first `trailing` slot. Used by multi-
-            // declarator-with-modifiers so leading `constexpr` / `static`
-            // tokens copy forward to wrap each split-out VarDecl.
-            if (!res.trailing_extra.empty()) {
-                std::size_t insert_pos = i + (had_trailing ? 2 : 1);
-                for (auto& extra : res.trailing_extra) {
-                    if (!extra) continue;
-                    node.children.insert(node.children.begin() + insert_pos,
-                                         std::move(extra));
-                    ++insert_pos;
-                }
-            }
+            // Shared commit path (rule.h) — the skeleton pass installs
+            // its matches through the same routine, so the two can't
+            // drift (#320). `res.trailing` is moved-from once this
+            // returns; every check below asks `had_trailing` instead.
+            const bool had_trailing = commit_rule_result(node, i, res);
             kinds = node.children.kinds_data();
             if (node.children[i]) bm_inc(*node.children[i]);
-            if (res.trailing && i + 1 < node.children.size()
+            if (had_trailing && i + 1 < node.children.size()
                 && node.children[i + 1]) {
                 bm_inc(*node.children[i + 1]);
             }
@@ -645,7 +621,7 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
             // being moved in.
             if (r->produces_raw_container()) {
                 if (node.children[i]) step(*node.children[i]);
-                if (res.trailing && i + 1 < node.children.size()
+                if (had_trailing && i + 1 < node.children.size()
                     && node.children[i + 1]) {
                     step(*node.children[i + 1]);
                 }
@@ -657,7 +633,7 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
             if (node.children[i]) {
                 new_kind_idx = static_cast<std::size_t>(node.children[i]->kind);
             }
-            if (res.trailing && i + 1 < node.children.size()
+            if (had_trailing && i + 1 < node.children.size()
                 && node.children[i + 1]) {
                 trail_kind_idx = static_cast<std::size_t>(node.children[i + 1]->kind);
             }
@@ -735,7 +711,7 @@ bool TreeRewriter::scan_rule_in_block(BlockScanCtx& ctx, std::size_t ri) {
                         min_higher_prio_for_kind_[ri * kind_count_ + k]);
                 }
             }
-            if (res.trailing && i + 1 < node.children.size()
+            if (had_trailing && i + 1 < node.children.size()
                 && node.children[i + 1]) {
                 const auto k = static_cast<std::size_t>(node.children[i + 1]->kind);
                 if (k < kind_count_) {

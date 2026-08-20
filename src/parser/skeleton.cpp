@@ -102,20 +102,6 @@ namespace skel {
 // Rule dispatch helper
 // ===========================================================================
 
-void commit_trailing(Node& parent, std::size_t i, std::size_t consumed,
-                      NodePtr trailing) {
-    if (!trailing) return;
-    if (consumed >= 2 && i + 1 < parent.children.size()
-        && !parent.children[i + 1]) {
-        // Reuse the first tombstone the commit just opened.
-        parent.children[i + 1] = std::move(trailing);
-        parent.children.refresh_kind(i + 1);
-        return;
-    }
-    parent.children.insert(parent.children.begin() + i + 1,
-                            std::move(trailing));
-}
-
 bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
     // Pre-filter via accepts_* virtuals before paying for the full
     // rule.apply() call. Mirrors the rule-engine dispatcher's
@@ -134,27 +120,11 @@ bool try_apply_at(const Rule& rule, Node& parent, std::size_t i) {
 
     RuleResult r = rule.apply(parent, i);
     if (!r.replacement) return false;
-    parent.children[i] = std::move(r.replacement);
-    parent.children.refresh_kind(i);
-    if (r.consumed > 1) {
-        parent.children.erase_tomb_range(i + 1, i + r.consumed);
-    }
-    // Trailing handling mirrors what TreeRewriter does inside the
-    // dispatcher (see driver.cpp ~line 600). template-id-typed
-    // splits a `>>` digraph into the closing `>` (consumed) plus a
-    // trailing `>` that must be returned to the parent so an outer
-    // template-id can close on it.
-    const bool had_trailing = static_cast<bool>(r.trailing);
-    commit_trailing(parent, i, r.consumed, std::move(r.trailing));
-    if (!r.trailing_extra.empty()) {
-        std::size_t insert_pos = i + (had_trailing ? 2 : 1);
-        for (auto& extra : r.trailing_extra) {
-            if (!extra) continue;
-            parent.children.insert(parent.children.begin() + insert_pos,
-                                    std::move(extra));
-            ++insert_pos;
-        }
-    }
+    // Same commit routine the dispatcher runs (rule.h) — including the
+    // trailing splice, which template-id-typed needs when it splits a
+    // `>>` digraph into the closing `>` (consumed) plus a trailing `>`
+    // handed back to the parent so an outer template-id can close on it.
+    commit_rule_result(parent, i, r);
     ++g_canon;
     if (g_trace_level > 0) {
         // `rule.name()` returns string_view; fprintf wants char*.
