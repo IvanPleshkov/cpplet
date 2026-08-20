@@ -1,0 +1,68 @@
+// C-style cast to a POINTER/REFERENCE-decorated class name:
+// `(const N*)nullptr`, `(N*)p`, `(const N&)n`.
+//
+// Pre-fix the parser had no rule for these. `cast-builtin` only
+// accepted a type spec with no NameRef anywhere in it (so `(int*)p`
+// folded but `(N*)p` did not); `cast-unary-ambig` only covers the
+// `(name) * x` shape; `cast-named-primary-ambig` only covers a BARE
+// `(name)` in the parens. So the `(N*)` ParenGroup was left unfolded
+// and the whole declaration never became a VarDecl — `auto p =
+// (const N*)nullptr;` decayed into loose `auto`/`p`/`=`/ParenGroup
+// siblings in the Block, and the next use of `p` reported
+// "use of undeclared identifier 'p'". That shape is all over the
+// compiler's own sources (every .cpp of the Lowerer), which is how
+// the self-interpretation recon found it. #722.
+//
+// Fix in src/parser/rules/cast_builtin.cpp: accept a second type-spec
+// form whose OUTERMOST node is a PointerType / ReferenceType, with
+// NameRef / QualifiedName / TemplateId permitted at the leaves. That
+// shape has no expression reading at all — `(N*)` is never a
+// parenthesised value — so it needs no Ambiguous node. A bare
+// `(N)x` is deliberately still left to cast-named-primary-ambig,
+// where the ambiguity is real. The named form additionally takes
+// cast-named-primary-ambig's left-context gate so `sizeof(N*)` and
+// friends keep their parens.
+
+struct N { int k; };
+struct D : N { int j; };
+
+int deref(const N* a) { return a->k; }
+
+int main() {
+    // 1 — the issue's exact repro: `auto` + pointer-to-const-class cast.
+    auto p = (const N*)nullptr;
+    if (p != nullptr) return 1;
+
+    N n;
+    n.k = 7;
+    N* pn = &n;
+
+    // 2 — plain `(N*)` on a named pointer.
+    auto q = (N*)pn;
+    if (q->k != 7) return 2;
+
+    // 3 — reference-decorated form.
+    const N& r = (const N&)n;
+    if (r.k != 7) return 3;
+
+    // 4 — derived-to-base pointer cast.
+    D d;
+    d.k = 3;
+    d.j = 4;
+    N* b = (N*)&d;
+    if (b->k != 3) return 4;
+
+    // 5 — round trip through `void*` (the builtin half still folds).
+    void* v = (void*)pn;
+    N* back = (N*)v;
+    if (back->k != 7) return 5;
+
+    // 6 — the left-context gate: `sizeof(N*)` keeps its parens as the
+    //     sizeof operand instead of being eaten as a cast of `+ 0`.
+    if (sizeof(N*) + 0 == 0) return 6;
+
+    // 7 — a cast in a call argument, and one applied to a call result.
+    if (deref((const N*)pn) != 7) return 7;
+
+    return 0;
+}
