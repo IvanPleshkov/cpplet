@@ -1,0 +1,51 @@
+// `std::ranges::iota_view<W>` with the default `Bound =
+// unreachable_sentinel_t` — the unbounded iota (#368). `end()` has to
+// be `unreachable_sentinel`; it used to be `iterator{bound_}`, i.e. an
+// iterator built out of the sentinel, which compared equal to
+// `begin()` and made every unbounded iota_view silently empty.
+//
+// `views::iota` (the CPO) is NOT exercised here — it still loses the
+// view's type through its deduced return; see iota_view_direct.in.
+
+#include <ranges>
+
+int main() {
+    std::ranges::iota_view<int> v(0);
+
+    auto it = v.begin();
+    auto en = v.end();
+    if (it == en) return 1;             // 1: unbounded end() is never reached
+    if (!(it != en)) return 2;          // 2: and the negation agrees
+
+    int sum = 0;
+    for (int i = 0; i < 5; ++i) {
+        sum += *it;
+        ++it;
+    }
+    if (sum != 10) return 3;            // 3: 0+1+2+3+4
+    if (it == v.end()) return 4;        // 4: still unreachable after 5 steps
+
+    // A range-for over the unbounded view has to enter the body; the
+    // `break` is what ends it.
+    int seen = 0;
+    int guard = 0;
+    for (int x : v) {
+        if (x >= 4) break;
+        seen += x;
+        if (++guard > 40) return 5;     // 5: runaway — end() compared wrong
+    }
+    if (seen != 6) return 6;            // 6: 0+1+2+3
+
+    // The bounded form keeps its iterator-typed end().
+    std::ranges::iota_view<int, int> b(1, 5);
+    if (b.size() != 4) return 7;        // 7
+    int s2 = 0;
+    for (int x : b) s2 += x;
+    if (s2 != 10) return 8;             // 8: 1+2+3+4
+    if (b.begin() == b.end()) return 9; // 9
+
+    std::ranges::iota_view<int, int> empty(7, 7);
+    if (!(empty.begin() == empty.end())) return 10;  // 10
+
+    return 0;
+}
