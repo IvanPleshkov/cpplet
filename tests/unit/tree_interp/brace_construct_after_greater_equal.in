@@ -1,0 +1,58 @@
+// #763 — `v >= T{lit}` left the `{lit}` stuck as a `Block`, because
+// brace-construct-expr excluded `>=` from its expression-introducer
+// set (lumping it in with `>` / `>>`, the two tokens that really do
+// double as the template-arg-list closer — angle_disambig tables A/B
+// count no others). The damage was not a missing brace-init but a
+// DROPPED DECLARATION: with a stray Block in the initializer var-decl
+// never folds, so the declared name does not exist and its own
+// initializer reports it undeclared. Verbatim shape from
+// src/semantics/deduce.cpp's `fits32` (qualified type + brace-init,
+// negative payload, inside parenthesized ternary arms), which made
+// `--dump-symbols -I std -I src src/semantics/deduce.cpp` exit 1.
+namespace foo { using i64 = long long; }
+
+template<class T>
+struct Box { T v; };
+
+int main() {
+    long long v = 3000000000;
+
+    // 1 — the deduce.cpp shape: ternary, both arms parenthesized,
+    // `&`-masked condition, qualified name, negative brace payload.
+    unsigned mods = 0;
+    const bool fits32 =
+        (mods & 1u)
+            ? (v >= 0 && v <= foo::i64{4294967295})
+            : (v >= foo::i64{-2147483648}
+               && v <= foo::i64{2147483647});
+    if (fits32) return 1;  // 3000000000 overflows signed 32-bit
+
+    // 2 — the same shape with the unsigned arm taken.
+    mods = 1;
+    const bool fits32u =
+        (mods & 1u)
+            ? (v >= 0 && v <= foo::i64{4294967295})
+            : (v >= foo::i64{-2147483648}
+               && v <= foo::i64{2147483647});
+    if (!fits32u) return 2;
+
+    // 3 — bare `>=` + brace-init, no ternary and no qualification.
+    bool a = v >= foo::i64{5};
+    if (!a) return 3;
+
+    // 4 — `<=>` is the other token that only LOOKS like the `>`
+    // family; it is never an angle closer either.
+    bool b = (v <=> foo::i64{5}) > 0;
+    if (!b) return 4;
+
+    // 5 — the exclusion that MUST still hold: a real template-id's
+    // closing `>` in front of a braced initializer is a DECLARATION,
+    // not `Box < int > (b{99})`. `>` and `>>` stay out of the
+    // introducer set for exactly this shape.
+    Box<int> bx{99};
+    Box<Box<int>> cx{bx};
+    if (bx.v != 99) return 5;
+    if (cx.v.v != 99) return 6;
+
+    return 0;
+}

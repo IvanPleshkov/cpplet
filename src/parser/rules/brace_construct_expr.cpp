@@ -144,7 +144,7 @@ public:
                     case PunctuatorId::Caret:
                     case PunctuatorId::LeftShift:
                     // `>>` (RightShift) excluded for the same reason
-                    // as `>` / `>=`: it doubles as the template-arg-list
+                    // as `>`: it doubles as the template-arg-list
                     // closer `Foo<A<int>>`. Accepting it here lets
                     // `bce` fire on `Foo<A<int>> v{init}` BEFORE the
                     // inner `A<int>` template-id-typed has folded,
@@ -156,15 +156,38 @@ public:
                     case PunctuatorId::LogicalOr:
                     case PunctuatorId::Less:
                     case PunctuatorId::LessEqual:
-                    // `>` / `>=` are excluded: they double as the
-                    // template-id closing `>`, and brace-construct-expr
-                    // runs BEFORE `template-id-typed`. Accepting them
-                    // here misreads `Box<int> b{99};` as
-                    // `Box < int > (b{99})` — eating the variable name
-                    // as a prvalue functor. The legitimate
-                    // `a > T{...}` shape is rare and the parser still
-                    // folds it through binary-op once `T{...}` lands
-                    // via another iteration.
+                    // `>=` and `<=>` ARE accepted (#763). They only
+                    // LOOK like the `>` family: no site in
+                    // angle_disambig ever counts them towards an angle
+                    // span — decision tables A and B count `<`, `>`
+                    // and `>>` and nothing else — so `Box<int>= …` is
+                    // not a reading cpplet has, and there is no
+                    // declaration these can continue. Exactly the call
+                    // builtin-functional-cast already made for the
+                    // `T(x)` spelling (#701, `is_binary_infix_punct`),
+                    // which likewise keeps `<` / `>` out.
+                    //
+                    // The cost of leaving them out was not a missing
+                    // brace-init but a DROPPED DECLARATION: with `{5}`
+                    // stuck as a `Block`, `var-decl` never folds, so in
+                    //     const bool fits32 =
+                    //         … v >= std::int64_t{-2147483648} …;
+                    // (deduce.cpp) `fits32` is not declared at all and
+                    // its own initializer reports it as an undeclared
+                    // identifier.
+                    case PunctuatorId::GreaterEqual:
+                    case PunctuatorId::Spaceship:
+                    // `>` itself stays excluded: it genuinely doubles
+                    // as the template-id closing `>`, and
+                    // brace-construct-expr runs BEFORE
+                    // `template-id-typed`. Accepting it here misreads
+                    // `Box<int> b{99};` as `Box < int > (b{99})` —
+                    // eating the variable name as a prvalue functor.
+                    // Separating the two readings needs a backward
+                    // angle walk (`angle::find_enclosing_angle`), i.e.
+                    // another heuristic on the most contested token in
+                    // the grammar; `a > T{...}` is rare enough that the
+                    // one-sided refusal stays the safer default.
                     case PunctuatorId::Equal:
                     case PunctuatorId::NotEqual:
                     // `?` is fine — only the ternary uses it as a
