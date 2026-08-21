@@ -232,3 +232,18 @@ Execution-ladder blockers already filed: #797 #801 (nullptr/pair
 ctor materialization), #802 (captured-callable call w/o receiver),
 #803 (implicit this-capture), #804 (unordered_map iterator
 std-departure vs our own sources' .first/.second).
+
+## Re-sweep after wave 2 (2026-08-21, night)
+
+Tree at 4a82e9ac (ebf5bce1 func_pointer guard (f); 15bfc4c4
+bind_capture_types namespace-spine closure lookup — a same-day
+363f4c51 regression, silent miscompile of every namespaced [=]/[&]
+lambda; 4a82e9ac [P11] no-absolute-score-floor + CB-111 mirror):
+**188/191 clean (98.4%)**, up from 185. Remaining 3:
+
+- lower_collect.cpp — tree-ir `append` re-pick tie on basic_string
+  (2-arg append, capture-typed args; same #530-misnomer family).
+- disk_file_system.cpp (`fs`) + preprocessor.cpp (`localtime_r`) —
+  C/POSIX surface, gated on the C-interop design.
+
+Trajectory: 85% → 89% → 94% → 97% → 98.4%. Non-gated ceiling: 189/191.
