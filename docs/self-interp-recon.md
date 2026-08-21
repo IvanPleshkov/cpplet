@@ -124,3 +124,17 @@ the tree itself grew by the build-system feature TUs, which pass. The
 
 Trajectory: 85% → 89% in one wave; #728+#729 plausibly cover 17 of
 the 21 — the ceiling after the next wave is ~187/191.
+
+## 2026-08-21 — #729 root-caused
+
+Hand debugging split the #729 cluster in two: the range-for `*p`
+shape fell to 6c8af629 (deduce.cpp reference/cv peel), and the
+remaining 9 TUs bottom out in **#731** — `infer_type`'s member-call
+branch reads the return type from the primary TEMPLATE (still `auto`)
+instead of from the already-deduced instance, so chained auto returns
+across instances never resolve and lowering's fallback misreports the
+call as an ambiguous member. The #577 truncation was re-landed along
+the way (cff0036b: the CB-200 loop no longer stops while first-time
+deductions are still landing) but does not flip these TUs on its own —
+verified post-re-land: lower.cpp and bind_capture_types.cpp still fail
+with the same signature. Next sweep gate: fix #731, expect ~187/191.
