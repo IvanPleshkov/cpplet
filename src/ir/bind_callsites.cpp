@@ -1293,28 +1293,23 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
 // resolved_decl / name-fallback paths can land on it), redirect to the
 // definition. Matches by name + arity + param-type identity + the same
 // owning_class / ctor / dtor role so overloads stay distinct. CB-167.
+//
+// #763 — "is a definition" must be read off the AST, not off `body`.
+// This helper runs from `bind_callsites_in_body`, which is called at
+// the START of each per-function lowering iteration: at that point
+// `lower_bodies` has attached a body to nothing but the functions it
+// already walked, so a definition that comes LATER in the module still
+// has `body == nullptr` and the old `!f->body` guard skipped it. The
+// call then stayed pinned to the forward declaration and the run died
+// with "function 'f' has no body". The AST kind is known from collect
+// time onward, so it answers the question at every point in the
+// pipeline.
 Function* Lowerer::prefer_definition_over_declaration(Function* target) {
-    if (!target || target->body) return target;
-    const std::size_t np = target->params.size();
+    if (!target || callable_select::is_definition(*target)) return target;
     for (const auto& cand : module_->functions) {
         Function* f = cand.get();
-        if (!f || f == target || !f->body) continue;
-        if (f->name != target->name) continue;
-        if (f->owning_class != target->owning_class) continue;
-        if (f->is_constructor != target->is_constructor) continue;
-        if (f->is_destructor != target->is_destructor) continue;
-        if (f->params.size() != np) continue;
-        bool params_match = true;
-        for (std::size_t i = 0; i < np; ++i) {
-            const Variable* pa = target->params[i].get();
-            const Variable* pb = f->params[i].get();
-            // Arena-interned TypePtrs compare by identity.
-            if (!pa || !pb || pa->type != pb->type) {
-                params_match = false;
-                break;
-            }
-        }
-        if (params_match) return f;
+        if (!f || f == target || !callable_select::is_definition(*f)) continue;
+        if (callable_select::same_signature(*f, *target)) return f;
     }
     return target;
 }

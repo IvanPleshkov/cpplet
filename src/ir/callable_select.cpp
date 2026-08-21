@@ -92,6 +92,81 @@ bool param_is_rvalue_ref(const Variable& pv) {
         && pv.ast_back->children[0]->punct_id == PunctuatorId::LogicalAnd;
 }
 
+bool is_definition(const Function& fn) {
+    if (fn.body) return true;
+    if (!fn.ast_back) return false;
+    switch (fn.ast_back->kind) {
+        case NodeKind::FuncDef:
+        case NodeKind::CtorDef:
+        case NodeKind::DtorDef:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool same_signature(const Function& a, const Function& b) {
+    if (a.name != b.name) return false;
+    if (a.owning_class != b.owning_class) return false;
+    if (a.is_constructor != b.is_constructor) return false;
+    if (a.is_destructor != b.is_destructor) return false;
+    if (a.params.size() != b.params.size()) return false;
+    for (std::size_t i = 0; i < a.params.size(); ++i) {
+        const Variable* pa = a.params[i].get();
+        const Variable* pb = b.params[i].get();
+        // Arena-interned TypePtrs compare by identity.
+        if (!pa || !pb || pa->type != pb->type) return false;
+    }
+    return true;
+}
+
+namespace {
+// The `index`-th ParamDecl of `fn`'s parameter list, or null.
+// `index` counts USER parameters, so it lines up with the AST rather
+// than with `Function::params` (which carries the implicit `this` at
+// slot 0 for members).
+const Node* param_decl_at(const Function& fn, std::size_t index) {
+    if (!fn.ast_back) return nullptr;
+    const Node& n = *fn.ast_back;
+    std::size_t pl_idx = 0;
+    if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::FuncDecl) {
+        pl_idx = 2;
+    } else if (n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl) {
+        pl_idx = 1;
+    } else {
+        return nullptr;
+    }
+    if (n.children.size() <= pl_idx || !n.children[pl_idx]) return nullptr;
+    const Node& pl = *n.children[pl_idx];
+    if (pl.kind != NodeKind::ParamList) return nullptr;
+    std::size_t seen = 0;
+    for (const auto& c : pl.children) {
+        if (!c || c->kind != NodeKind::ParamDecl) continue;
+        if (seen == index) return c.get();
+        ++seen;
+    }
+    return nullptr;
+}
+
+// ParamDecl shape is (Type, Name[, DefaultArg]).
+const Node* default_of(const Node* pd) {
+    if (!pd || pd->children.size() < 3) return nullptr;
+    return pd->children[2].get();
+}
+}  // namespace
+
+const Node* default_arg_for_param(const Module& module, const Function& fn,
+                                  std::size_t index) {
+    if (const Node* own = default_of(param_decl_at(fn, index))) return own;
+    for (const auto& cand : module.functions) {
+        const Function* f = cand.get();
+        if (!f || f == &fn) continue;
+        if (!same_signature(*f, fn)) continue;
+        if (const Node* d = default_of(param_decl_at(*f, index))) return d;
+    }
+    return nullptr;
+}
+
 // Pick a constructor of `cls` whose declared params match
 // `arg_count`. Exact arity only — no default-arg window ([P1]
 // EXACT_ARITY). Returns nullptr when no unique ctor matches.

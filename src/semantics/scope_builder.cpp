@@ -668,10 +668,24 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
     // created — nothing can refer to the namespace by name.
     // (Internal linkage is irrelevant for the interpreter
     // backend; issue #381.)
+    //
+    // Like a named namespace, it is RE-OPENED rather than restarted:
+    // [namespace.unnamed]/1 gives one enclosing scope exactly one
+    // unnamed namespace, so every `namespace { … }` block here shares
+    // a single body scope (#763). Starting a fresh scope per block put
+    // a function's declaration and its out-of-line definition into
+    // different scopes, so a call in the later block found only the
+    // definition and lost the default arguments spelled on the earlier
+    // declaration. The reuse slot lives on the enclosing scope because
+    // that scope is exactly what identifies the unnamed namespace.
     if (nd.children[0]->kind == NodeKind::NamespaceBody) {
-        Scope* body_scope = st.make_scope(ScopeKind::Namespace, parent, &nd);
-        body_scope->is_inline_namespace = true;
-        parent->has_inline_namespace_children = true;
+        Scope* body_scope = parent->anon_namespace_scope;
+        if (!body_scope) {
+            body_scope = st.make_scope(ScopeKind::Namespace, parent, &nd);
+            body_scope->is_inline_namespace = true;
+            parent->has_inline_namespace_children = true;
+            parent->anon_namespace_scope = body_scope;
+        }
         st.bind_node_scope(&nd, body_scope);
         visit_children(st, *nd.children[0], body_scope);
         return;

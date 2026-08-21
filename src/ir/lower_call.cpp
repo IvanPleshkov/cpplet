@@ -3754,9 +3754,17 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
     }
     const std::size_t supplied = i;
     for (std::size_t k = supplied; k < param_decls.size(); ++k) {
-        const Node* pd = param_decls[k];
-        if (!pd || pd->children.size() < 3 || !pd->children[2]) return;
-        const Node& init_ast = *pd->children[2];
+        // #763 — the default may be spelled on a DIFFERENT declaration
+        // of this same function: `int g(int a, int b = 40);` followed by
+        // a bare `int g(int a, int b) { … }`. Defaults accumulate across
+        // a function's declarations ([dcl.fct.default]/4), but cpplet
+        // gives each declaration its own IR Function, so the bound one
+        // may be the bare one. Left unhandled the argument was silently
+        // dropped and the callee frame read an uninitialised slot.
+        const Node* init = callable_select::default_arg_for_param(
+            *module_, *callee, k);
+        if (!init) return;
+        const Node& init_ast = *init;
         const std::size_t pidx = param_base + k;
         TypePtr ref_type = nullptr;
         if (pidx < callee->params.size()) {

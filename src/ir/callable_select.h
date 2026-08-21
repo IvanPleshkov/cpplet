@@ -237,6 +237,41 @@ std::optional<ArityWindow> arity_window(const Node* fn_ast);
 // `= default` ctors require exact arity ([P1] EXACT_ARITY).
 std::size_t ctor_trailing_defaults(const Function& ctor);
 
+// Does this Function stand for a DEFINITION (a body exists in the
+// source) rather than a bare forward declaration?
+//
+// `fn.body` cannot answer this before `lower_bodies` has walked the
+// function: bodies are attached one at a time, so a definition later
+// in the module still reads `body == nullptr` while an earlier
+// function is being bound (#763). The AST kind is settled at collect
+// time, so it is the reliable signal at every point in the pipeline;
+// `fn.body` is still honoured for synthesised functions that have no
+// `ast_back` at all.
+bool is_definition(const Function& fn);
+
+// Do these two Functions stand for the SAME function — i.e. are they
+// a declaration/definition pair (or two re-declarations) rather than
+// two overloads? Name + owning_class + ctor/dtor role + arity +
+// param-type identity (arena-interned TypePtrs compare by identity).
+// Used to reunite the IR Functions that one source function is split
+// across when it is declared once and defined again (#763, CB-167).
+bool same_signature(const Function& a, const Function& b);
+
+// The default-argument expression for parameter `index` of `fn`, or
+// null when that parameter has none.
+//
+// C++ lets the defaults for one function accumulate across its
+// declarations ([dcl.fct.default]/4) — the usual spelling puts them
+// on the forward declaration and leaves the out-of-line definition
+// bare. cpplet collects each declaration into its own IR Function,
+// so the default lives on whichever one happened to spell it; a call
+// bound to the other saw a bare parameter and silently dropped the
+// argument (#763). This looks past the bound Function to every
+// same-signature sibling in `module`, so the default is found no
+// matter which declaration the call ended up pinned to.
+const Node* default_arg_for_param(const Module& module, const Function& fn,
+                                  std::size_t index);
+
 // Shared `T&&`-param probe: the synthesized-ctor flag
 // (`is_rvalue_ref_param`, #466) OR the ParamDecl-AST
 // ReferenceType(`&&`) peek. Replaces four inline copies.

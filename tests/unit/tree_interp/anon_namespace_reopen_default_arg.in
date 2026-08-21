@@ -1,0 +1,49 @@
+// #763 — [namespace.unnamed]/1: every `namespace { … }` block written in
+// one enclosing scope names the SAME unnamed namespace, so a later block
+// RE-OPENS it exactly as a named namespace is re-opened. scope_builder
+// used to start a fresh scope per block instead, which split a function's
+// declaration from its out-of-line definition. A call in a later block
+// then saw only the definition and lost the default arguments spelled on
+// the earlier declaration:
+//   error: too few arguments to function 'g': expected 2, have 1
+// That is the shape cpplet's own src/semantics/canonical_name.cpp uses
+// for `spell_impl` — decl-with-default, bare re-declaration, out-of-line
+// definition, each in its own `namespace { }` block.
+
+namespace {
+int g(int a, int b = 40);
+}
+
+// The unnamed namespace's members are visible in the enclosing scope, so
+// a call from out here binds the default too.
+int outer() { return g(2); }
+
+namespace {
+int g(int a, int b);            // re-declaration; the default is NOT restated
+
+// The call that used to fail: same unnamed namespace, later block.
+int inner() { return g(2); }
+
+int bump();
+}
+
+namespace {
+int g(int a, int b) { return a + b; }
+
+// One namespace also means one set of names: a later block sees what an
+// earlier one declared, without going through the enclosing scope.
+int counter = 0;
+}
+
+namespace {
+int bump() { return ++counter; }
+}
+
+int main() {
+    if (outer() != 42) return 1;
+    if (inner() != 42) return 2;
+    if (bump() != 1) return 3;
+    if (bump() != 2) return 4;
+    if (counter != 2) return 5;
+    return 0;
+}

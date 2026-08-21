@@ -70,6 +70,16 @@ struct Scope {
     // is unchanged when the flag is true — preserves original
     // child-order semantics.
     bool has_inline_namespace_children = false;
+    // [namespace.unnamed]/1 — the unnamed namespace of a given enclosing
+    // scope is ONE namespace: every `namespace { … }` block written in
+    // this scope RE-OPENS it, exactly as a named namespace is re-opened.
+    // scope_builder caches that single body scope here so the second and
+    // later blocks reuse it instead of each starting a fresh scope.
+    // Splitting them used to split a function's declaration from its
+    // out-of-line definition — a call in the later block then saw only
+    // the definition and lost the default arguments spelled on the
+    // earlier declaration (#763).
+    Scope* anon_namespace_scope = nullptr;
     // Module attachment of this scope (typically inherited from parent).
     ModuleId module{};
 

@@ -1,0 +1,52 @@
+// #763 — default arguments accumulate across a function's declarations
+// ([dcl.fct.default]/4). The usual spelling puts them on the forward
+// declaration and leaves the out-of-line definition bare, but cpplet
+// collects each declaration into its OWN IR Function, so a call could
+// end up pinned to the declaration that does not spell the default.
+// Both directions were broken, and which one you hit depended only on
+// whether the caller sat before or after the definition:
+//
+//   caller BEFORE the definition — the call pinned to the body-less
+//     forward declaration and the run died with "function 'g' has no
+//     body". `prefer_definition_over_declaration` was supposed to
+//     redirect, but it tested `Function::body`, which `lower_bodies`
+//     has not filled in yet while the binding pass is running.
+//
+//   caller AFTER the definition — the call pinned to the definition,
+//     whose ParamList carries no default, so the trailing argument was
+//     silently DROPPED and the callee read an uninitialised slot.
+//     `before_def()` returned 2 instead of 42 with no diagnostic.
+
+int g(int a, int b = 40);
+
+// caller before the definition
+int before_def() { return g(2); }
+
+int g(int a, int b) { return a + b; }
+
+// caller after the definition
+int after_def() { return g(2); }
+
+// A defaulted parameter that is not the only one, plus an explicit
+// argument that must still override the default.
+int h(int a, int b = 3, int c = 4);
+int h(int a, int b, int c) { return a * 100 + b * 10 + c; }
+
+// Out-of-line member definition: the default is spelled in-class only.
+struct S {
+    int m(int a, int b = 7);
+};
+int S::m(int a, int b) { return a - b; }
+
+int main() {
+    if (before_def() != 42) return 1;
+    if (after_def() != 42) return 2;
+    if (g(2, 5) != 7) return 3;          // explicit arg beats the default
+    if (h(1) != 134) return 4;
+    if (h(1, 2) != 124) return 5;
+    if (h(1, 2, 3) != 123) return 6;
+    S s;
+    if (s.m(10) != 3) return 7;
+    if (s.m(10, 4) != 6) return 8;
+    return 0;
+}
