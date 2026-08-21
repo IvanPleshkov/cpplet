@@ -216,6 +216,105 @@ bool operator_kw_is_expression_pinned(
     return true;
 }
 
+// #763 — does this `(` open a LAMBDA's declarator (its parameter
+// list)? `sibs` are the live siblings already emitted into the parent
+// frame; the `[…]` introducer closed earlier, so it is sitting there
+// as a BracketGroup.
+//
+// close_frame's other silhouettes all key on a return-type slot
+// (`Type Name (`), and a lambda has none — so its parameter parens
+// were the ONE function declarator that reached the rules unmarked.
+// Everything that keys on `is_pack` then read them as an expression:
+// `arg-list` claimed the group, `binary-op` folded a default argument
+// `= nullptr` into the param list, and pointer-type's CB-195
+// reference-to-pointer arm (`T*& p`) — which fires only inside a
+// marked ParenGroup — never ran. All three drop parameters silently
+// (#723 and #728 patched two of the symptoms one decoder at a time).
+//
+// FALSE POSITIVES ARE THE EXPENSIVE DIRECTION here: marking an
+// expression's parens blocks arg-list and strands the group as a
+// Placeholder, whereas missing a lambda merely keeps today's
+// behaviour. So the slot before the brackets is matched against an
+// explicit list of things that can be SUBSCRIPTED (`v[i](args)`,
+// `(*fp)[i](x)`, `new int[3](…)`); anything else — an operator, a
+// statement keyword, or the start of the frame — reads as a lambda.
+bool paren_opens_lambda_declarator(const std::vector<NodePtr>& sibs) {
+    auto live_before = [&sibs](std::size_t from, std::size_t& out) -> const Node* {
+        for (std::size_t z = from; z-- > 0;) {
+            if (sibs[z]) { out = z; return sibs[z].get(); }
+        }
+        return nullptr;
+    };
+    std::size_t idx = 0;
+    const Node* n = live_before(sibs.size(), idx);
+    if (!n) return false;
+    // A C++20 explicit template-parameter list (`[]<class T>(T* p)`)
+    // sits between the introducer and the declarator and is still raw
+    // tokens at prefold time — step back over the balanced `<…>`.
+    if (n->kind == NodeKind::TokenPunct
+        && n->punct_id == PunctuatorId::Greater) {
+        int depth = 1;
+        std::size_t z = idx;
+        while (z-- > 0) {
+            const Node* x = sibs[z].get();
+            if (!x || x->kind != NodeKind::TokenPunct) continue;
+            if (x->punct_id == PunctuatorId::Greater) ++depth;
+            else if (x->punct_id == PunctuatorId::Less && --depth == 0) break;
+        }
+        if (depth != 0) return false;
+        n = live_before(z, idx);
+        if (!n) return false;
+    }
+    if (n->kind != NodeKind::BracketGroup) return false;
+    // `[[attr]] (…)` — an attribute list nests one BracketGroup inside
+    // another; a lambda introducer never does.
+    if (n->children.size() == 1 && n->children[0]
+        && n->children[0]->kind == NodeKind::BracketGroup) return false;
+    std::size_t head_idx = 0;
+    const Node* head = live_before(idx, head_idx);
+    if (!head) return true;                  // introducer opens the frame
+    switch (head->kind) {
+        // An operand before the brackets makes them a subscript, and
+        // the trailing parens a call through the indexed value.
+        case NodeKind::TokenId:
+        case NodeKind::NameRef:
+        case NodeKind::TokenIntLit:
+        case NodeKind::TokenFloatLit:
+        case NodeKind::TokenStringLit:
+        case NodeKind::TokenCharLit:
+        case NodeKind::ParenGroup:
+        case NodeKind::ParenExpr:
+        case NodeKind::BracketGroup:
+        case NodeKind::InitList:
+        case NodeKind::Block:
+        case NodeKind::ClassBody:
+            return false;
+        case NodeKind::TokenKw: {
+            // `operator[](…)` — the subscript operator's own name, in
+            // BOTH its spellings: the declarator `int operator[](int)`
+            // (already claimed by the CB-191 operator scan in
+            // close_frame, which knows whether it is a declarator or
+            // the `f.operator[](k)` call form) and the explicit member
+            // call (#622), whose parens hold ARGUMENTS. Neither is a
+            // lambda introducer.
+            if (head->keyword_id == KeywordId::Operator) return false;
+            // `this[i](…)`, and the array-new initialiser
+            // `new int[n]()` — whose element type is a keyword, so the
+            // `new` sits one slot further back. Every other keyword —
+            // `return`, `co_return`, `case`, … — opens an expression,
+            // where a lambda is exactly what follows.
+            if (head->keyword_id == KeywordId::New
+                || head->keyword_id == KeywordId::This) return false;
+            std::size_t nidx = 0;
+            const Node* before_head = live_before(head_idx, nidx);
+            return !(before_head && before_head->kind == NodeKind::TokenKw
+                     && before_head->keyword_id == KeywordId::New);
+        }
+        default:
+            return true;
+    }
+}
+
 // Close the top frame and merge into the parent frame as a group node.
 void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
     PrefoldFrame top = std::move(stack.back());
@@ -557,6 +656,13 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                     }
                 };
                 if (is_member_boundary(before)) decl_context = true;
+            }
+            // #763 — a LAMBDA's declarator parens. Unlike the
+            // silhouettes above this one needs no decl-scope gate: the
+            // `[…]` introducer to the left already proves the parens
+            // are a parameter list wherever they appear.
+            if (!decl_context && paren_opens_lambda_declarator(sibs)) {
+                decl_context = true;
             }
         }
         if (decl_context) group->is_pack = true;

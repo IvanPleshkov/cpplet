@@ -939,6 +939,39 @@ inline bool is_assign_punct(PunctuatorId p) {
     }
 }
 
+// #763 — a punctuator that, sitting immediately LEFT of a type slot,
+// proves the slot is an expression operand and not a declarator's
+// type. Two families, both invisible to `op_precedence` (which
+// returns 0 for all of them):
+//
+//   - the prefix-only unary operators `!` `~` `++` `--`. Their right
+//     operand is always an expression; C++ has no declarator whose
+//     type specifier can follow one. Unlike `-` / `+` / `*` / `&`
+//     they have no binary counterpart, so `op_precedence` scores
+//     them 0 and the generic operator-punct guard in
+//     `pointer-type` / `reference-type` lets them through — which is
+//     how `bool b = !t && u;` used to fold as the rvalue-reference
+//     declaration `t&& u` and lose the whole `b` VarDecl.
+//   - the ternary separators `?` / `:`. The slot after either is an
+//     operand of the surrounding conditional.
+//
+// One-sided by construction: it only ever makes a declarator rule
+// DECLINE, and the punctuators listed here are still raw tokens at
+// skeleton time (the expression rules that would consume them run
+// much later, in the main fixpoint).
+inline bool left_punct_pins_expression_operand(const Node* prev) {
+    if (!prev || prev->kind != NodeKind::TokenPunct) return false;
+    switch (prev->punct_id) {
+        case PunctuatorId::LogicalNot:
+        case PunctuatorId::Tilde:
+        case PunctuatorId::PlusPlus:
+        case PunctuatorId::MinusMinus:
+        case PunctuatorId::Question:
+        case PunctuatorId::Colon:  return true;
+        default:                   return false;
+    }
+}
+
 // Is this ParenGroup the function-shape (empty, or single ParamList
 // child)? Used by func-def / func-decl / ctor-* / dtor-* to
 // distinguish a declarator from an expression-statement call.

@@ -60,7 +60,7 @@
       (TokenPunct ...)
       (NameRef Ts)
       (TokenPunct >)
-      (ParenGroup
+      (ParenGroup pack
         (ParamList
           (ParamDecl pack
             (NameRef Ts)
@@ -79,7 +79,7 @@
       (TokenKw typename)
       (NameRef T)
       (TokenPunct >)
-      (ParenGroup
+      (ParenGroup pack
         (ParamList
           (ParamDecl
             (NameRef T)

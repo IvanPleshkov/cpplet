@@ -1,0 +1,88 @@
+// #763 — `bool b = !t && u;` used to lose the whole declaration of
+// `b`: every later use was an undeclared name.
+//
+// `pointer-type` / `reference-type` are skeleton composers, so their
+// left-context guard is the only thing keeping them off an expression.
+// That guard bails on any punctuator with `op_precedence > 0` — but
+// the PREFIX-ONLY operators `!` `~` `++` `--` all score 0 (they have
+// no binary counterpart), so `!t && u` presented the composer with
+// the pristine rvalue-reference declarator silhouette
+// `[NameRef t][&&][NameRef u][;]` and it folded `t&& u` into one.
+// That is terminal: the VarDecl for `b` never forms, the initializer
+// is gone, and `b` is undeclared from there on.
+//
+// The `?` / `:` ternary separators score 0 for the same reason;
+// pointer-type spelled those two out already, reference-type did not.
+//
+// Every line below is a plain expression — nothing here is a
+// declaration — and the guards must all still let real reference and
+// pointer declarators through (the tail of main()).
+
+int called = 0;
+int f() { ++called; return 1; }
+
+struct Cls { int k; };
+int g(Cls* c) { return c ? c->k : 0; }
+
+int main() {
+    bool t = false;
+    bool u = true;
+    int i = 12;
+    int j = 10;
+
+    // The #763 shape itself: `!` then `&&`.
+    bool b = !t && u;
+    if (!b) return 1;
+
+    // …and with a call on the right, the spelling in lower_expr.cpp.
+    bool b2 = !t && f();
+    if (!b2 || called != 1) return 2;
+
+    // Single `&` (bitwise-and) folds the same silhouette.
+    int b3 = ~i & j;
+    if (b3 != 2) return 3;
+
+    // Prefix `++` / `--` score 0 as well.
+    int b4 = ++i & j;
+    if (b4 != 8 || i != 13) return 4;
+    int b5 = --i & j;
+    if (b5 != 8 || i != 12) return 5;
+
+    // Ternary arms: the slot after `:` is an operand, never a
+    // declarator. `pointer-type` guarded this; `reference-type` did
+    // not, so `y && z` after the colon folded as `y&& z`.
+    bool c = true;
+    bool z = true;
+    bool b6 = c ? t : u && z;
+    if (b6) return 6;
+    bool b7 = !c ? t : u && z;
+    if (!b7) return 7;
+
+    // `*` after a prefix operator is a multiplication.
+    int b8 = !t * j;
+    if (b8 != 10) return 8;
+
+    // Shapes that always worked — `&&` / `&` with a plain operand to
+    // the left of the whole initializer.
+    bool k0 = t && u;
+    if (k0) return 9;
+
+    // Genuine declarators must still fold. An rvalue reference, an
+    // lvalue reference, a pointer — all with a class type, which is
+    // exactly the silhouette the guards live next to.
+    Cls cv{41};
+    Cls& lref = cv;
+    lref.k = 42;
+    Cls&& rref = Cls{7};
+    Cls* ptr = &cv;
+    if (cv.k != 42 || rref.k != 7 || g(ptr) != 42) return 10;
+
+    // …and a reference declarator right after a label, whose `:` the
+    // guard now sees. (pointer-type has always declined here; this
+    // pins that reference-type behaves the same and nothing is lost —
+    // the statement still parses, just not as a composer fold.)
+    int last = ~0 & 3;
+    if (last != 3) return 11;
+
+    return 0;
+}

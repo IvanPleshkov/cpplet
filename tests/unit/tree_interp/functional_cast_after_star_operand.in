@@ -1,0 +1,60 @@
+// #763 — `const double x = 100.0 * double(ap);` used to lose the
+// whole declaration of `x`.
+//
+// `builtin-functional-cast` only fires in proven expression position.
+// #701 taught it that a BINARY operator to its left is such a proof,
+// but deliberately held `*` and `&` out of that set because those two
+// also spell a pointer / reference declarator (`T * p(x);` is a real
+// declaration). That exclusion was one slot too wide: the rule's head
+// is a builtin type KEYWORD, which can never be a declarator name, so
+// `Expr * double(ap)` has no declaration reading at all. With the
+// rule declining, `paren-expr` lifted `(ap)` to a ParenExpr, the
+// initializer never became one Expr, and `var-decl` never fired.
+//
+// The guard now asks for an expression-shaped node two slots back, so
+// the genuine `T * p(x);` silhouette (a TYPE there) still defers.
+
+struct Wrap {
+    int v;
+    int get() const { return v; }
+};
+
+int main() {
+    unsigned ap = 4;
+    unsigned fr = 1;
+
+    // The parser.cpp `fail_pct` shape, verbatim.
+    const double fail_pct =
+        ap ? 100.0 * double(ap - fr) / double(ap) : 0.0;
+    if (fail_pct < 74.9 || fail_pct > 75.1) return 1;
+
+    // Minimal form: one `*`, one functional cast.
+    const double a = 100.0 * double(ap);
+    if (a < 399.9 || a > 400.1) return 2;
+
+    // `&` (bitwise-and) on the left of a functional cast.
+    int mask = 12;
+    int b = mask & int(10);
+    if (b != 8) return 3;
+
+    // A NameRef operand rather than a literal.
+    double scale = 2.0;
+    const double c = scale * double(ap);
+    if (c < 7.9 || c > 8.1) return 4;
+
+    // The shapes that already worked stay working: cast at the head
+    // of the initializer, and after one of the #701 operators.
+    const double d = double(ap) / double(ap);
+    if (d < 0.9 || d > 1.1) return 5;
+    const double e = 1.0 + double(ap);
+    if (e < 4.9 || e > 5.1) return 6;
+
+    // A genuine pointer declarator with a parenthesised initializer —
+    // a TYPE sits two slots back, so the rule must keep deferring and
+    // this must stay a declaration.
+    Wrap w{42};
+    Wrap* wp(&w);
+    if (wp->get() != 42) return 7;
+
+    return 0;
+}

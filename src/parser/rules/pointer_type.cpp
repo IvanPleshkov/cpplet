@@ -479,10 +479,17 @@ public:
                 // Without this, `n * factorial(n-1)` after `:`
                 // would mis-fold as `n* factorial = (n-1)` (a
                 // pointer-to-`n` declaration).
-                if (is_punct(prev, PunctuatorId::Question)
-                    || is_punct(prev, PunctuatorId::Colon)) {
-                    return {};
-                }
+                //
+                // #763 folded that pair together with the prefix-only
+                // unary operators `!` `~` `++` `--`, which score 0 for
+                // the same reason and pin their right neighbour as an
+                // expression operand just as firmly. Here the #533
+                // sibling check above already covered the common
+                // `!t * u` spelling; the shared predicate closes the
+                // cases where `t` is a parameter or an outer-scope
+                // name (reference-type had neither guard — see the
+                // twin site there).
+                if (left_punct_pins_expression_operand(prev)) return {};
                 // Pending C-style cast left of `Name * Name` — the
                 // ParenGroup carries a pure-builtin type spec
                 // (`(double) q * y`), so the `*` is multiplication

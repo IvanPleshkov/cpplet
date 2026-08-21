@@ -287,6 +287,17 @@ public:
                 // Mirror pointer-type: defer when an unfolded qualified-
                 // name's `::` is sitting just left of the type slot.
                 if (is_punct(prev, PunctuatorId::ScopeResolution)) return {};
+                // #763 — the prefix-only unary operators (`!` `~` `++`
+                // `--`) and the ternary separators (`?` `:`) all score
+                // 0 in `op_precedence`, so the guard above waves them
+                // through. But each one pins its right-hand neighbour
+                // as an EXPRESSION operand: `bool b = !t && u;` is a
+                // logical-and, not the rvalue-reference declaration
+                // `t&& u` — and folding it as the latter swallowed
+                // `b`'s VarDecl outright, making every later use of
+                // `b` an undeclared name. pointer-type carries the
+                // `?` / `:` half of this already.
+                if (left_punct_pins_expression_operand(prev)) return {};
             }
         }
 

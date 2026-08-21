@@ -57,6 +57,18 @@ public:
         // tombstone (#314) — see the same guard in func-call.
         const Node* left_of_sub = (i > 0) ? peek(p, i, -1) : nullptr;
         if (left_of_sub && is_type_kind(left_of_sub->kind)) return {};
+        // #763 — an UNFOLDED `.` / `->` immediately left means our
+        // callee is the right-hand side of an in-flight member access:
+        // `h.back()->kid[0]` is `(h.back()->kid)[0]`, so member-access
+        // has to bind first. It cannot do so in the same pass whenever
+        // its own left operand is still a ParenGroup awaiting func-call
+        // — and by the next pass we have already folded `kid[0]`, which
+        // is TERMINAL: member-access only accepts a NameRef on the
+        // right, so the `->` is stranded as a loose token and the whole
+        // enclosing declaration dissolves. Same defer that pointer-type
+        // and reference-type apply at this silhouette.
+        if (is_punct(left_of_sub, PunctuatorId::Dot)
+            || is_punct(left_of_sub, PunctuatorId::Arrow)) return {};
 
         auto rep = fresh(NodeKind::SubscriptExpr, *callee, *tail);
         rep->children.push_back(std::move(p.children[i]));

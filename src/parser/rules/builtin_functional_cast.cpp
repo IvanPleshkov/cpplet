@@ -185,9 +185,28 @@ public:
                     return false;
             }
         };
+        // #763 — `*` and `&` are held out of the set above because they
+        // also spell a pointer/reference declarator, but that reading
+        // needs a declarator NAME after the punct and our head slot is a
+        // builtin type KEYWORD (or a `decltype`), which can never be
+        // one: `100.0 * double(ap)` has no declaration reading at all.
+        // Require an expression-shaped node before the punct, so the
+        // genuine `T * p(x);` silhouette — a TYPE, not an Expr, two
+        // slots back — keeps deferring exactly as before. Without this,
+        // paren-expr lifted the `(ap)` first and the whole enclosing
+        // declaration was stranded as loose tokens (parser.cpp's
+        // `fail_pct`).
+        auto is_infix_star_amp = [&](const Node* op) {
+            if (!is_punct(op, PunctuatorId::Star)
+                && !is_punct(op, PunctuatorId::Amp)) return false;
+            if (i < 2) return false;
+            const Node* before = peek(p, i, -2);
+            return before && is_expr_kind(before->kind);
+        };
         if (i > 0
             && (is_unary_prefix_punct(peek(p, i, -1))
-                || is_binary_infix_punct(peek(p, i, -1)))) {
+                || is_binary_infix_punct(peek(p, i, -1))
+                || is_infix_star_amp(peek(p, i, -1)))) {
             ok_context = true;
         } else if (pk == NodeKind::ParenGroup
             || pk == NodeKind::BracketGroup

@@ -1,0 +1,89 @@
+// #763 — a lambda's declarator parens are now marked as a param-list
+// context at prefold time (`close_frame`), the way every other
+// function declarator already was.
+//
+// close_frame's silhouettes all anchor on a return-type slot
+// (`Type Name (`), and a lambda has none — so its parameter parens
+// were the ONE function declarator reaching the rules unmarked, and
+// everything keyed on that mark misread them:
+//
+//   * `pointer-type`'s reference-to-pointer arm (`T*& p`) fires only
+//     inside a marked ParenGroup, so `[](Node*& out)` never composed:
+//     `unary-prefix` took `&out` as an address-of, `binary-op` took
+//     the `*` as a multiply, and the ENTIRE parameter list vanished
+//     (an empty `ParamList` in the dump). Every use of every
+//     parameter in the body was then an undeclared name.
+//   * `arg-list` claimed the group ahead of `param-list` in the
+//     multi-parameter spelling, with the same result.
+//
+// #723 and #728 patched two symptoms of this one gap a decoder at a
+// time; the mark closes the family. The free-function spellings of
+// each shape below have always worked — they are kept as the control.
+
+struct Node { int k; };
+
+bool free_fn(int nm, Node*& out) { out = nullptr; return nm != 0; }
+
+int main() {
+    Node n{7};
+    Node* p = &n;
+
+    // Pointer-to-reference parameter — the instantiate.cpp shape
+    // (`const Node*& out_type`).
+    auto ptr_ref = [](Node*& out) -> bool { out = nullptr; return true; };
+    if (!ptr_ref(p) || p != nullptr) return 1;
+
+    // …with a leading by-value parameter, so the group only folds via
+    // `param-list` (the single-parameter vexing decoder cannot help).
+    p = &n;
+    auto two = [](int nm, Node*& out) -> bool {
+        out = nullptr;
+        return nm != 0;
+    };
+    if (!two(1, p) || p != nullptr) return 2;
+
+    // Const-qualified, and with a deduced (no trailing) return type.
+    const Node* cp = nullptr;
+    auto const_ptr_ref = [&n](const Node*& out) {
+        out = &n;
+        return true;
+    };
+    if (!const_ptr_ref(cp) || cp != &n) return 3;
+
+    // Default arguments in a lambda parameter list — `binary-op` used
+    // to fold the `= nullptr` into the list before `param-list` could
+    // claim it (lower_collect.cpp's `build_body`).
+    int acc = 0;
+    auto defaulted = [&](int kind, Node* a, Node* b, Node* most_derived,
+                          Node* extra = nullptr) -> int {
+        acc = kind + a->k + b->k + most_derived->k
+            + (extra ? extra->k : 0);
+        return acc;
+    };
+    Node x{1}, y{2}, z{4};
+    if (defaulted(8, &x, &y, &z) != 15) return 4;
+    if (defaulted(8, &x, &y, &z, &n) != 22) return 5;
+
+    // The control: the same signature as a free function.
+    Node* q = &n;
+    if (!free_fn(1, q) || q != nullptr) return 6;
+
+    // Things that are NOT lambda introducers must keep their old
+    // reading — the prefold check excludes each one explicitly.
+    // A subscript followed by a call:
+    struct Callable { int operator()(int v) const { return v + 1; } };
+    Callable table[2];
+    if (table[1](5) != 6) return 7;
+    // The explicit member-operator spelling `f.operator[](k)`, whose
+    // `[]` closes into a BracketGroup right before the ARGUMENT
+    // parens (#622):
+    struct Sub { int operator[](int i) const { return i * 3; } };
+    Sub s;
+    int k = 2;
+    if (s.operator[](k) != 6) return 8;
+    // An attribute list before a parenthesised expression:
+    [[maybe_unused]] int unused_local = (k + 1);
+    if (unused_local != 3) return 9;
+
+    return 0;
+}
