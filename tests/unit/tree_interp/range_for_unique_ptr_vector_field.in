@@ -1,0 +1,44 @@
+// #731 / #729 — the self-interp cluster shape: range-for over a
+// `vector<unique_ptr<Node>>` FIELD reached through a member call and
+// `operator->`. Deducing the desugared `__range/__it/p` chain needs
+// three pieces the fix added: structural receiver->instance matching
+// (the registered key holds substituted dependent defaults no
+// spelling can reconstruct), `operator->` dispatch in member-access
+// inference, and splicing wrapped class-scope alias returns
+// (`reference` -> `NodePtr&`).
+#include <memory>
+#include <vector>
+#include <string_view>
+#include <unordered_set>
+
+struct Node;
+using NodePtr = std::unique_ptr<Node>;
+
+struct Node {
+    std::string_view text;
+    std::vector<NodePtr> children;
+};
+
+void collect(Node& le, std::unordered_set<std::string_view>& out) {
+    for (const auto& p : le.children.front()->children) {
+        out.insert(p->text);
+    }
+}
+
+int main() {
+    NodePtr a = std::make_unique<Node>();
+    NodePtr b = std::make_unique<Node>();
+    a->text = "alpha";
+    b->text = "beta";
+    NodePtr mid = std::make_unique<Node>();
+    mid->children.push_back(std::move(a));
+    mid->children.push_back(std::move(b));
+    Node root;
+    root.children.push_back(std::move(mid));
+    std::unordered_set<std::string_view> names;
+    collect(root, names);
+    if (names.size() != 2) return 1;
+    if (names.count("alpha") != 1) return 2;
+    if (names.count("beta") != 1) return 3;
+    return 0;
+}

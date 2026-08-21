@@ -9,6 +9,7 @@
 class SymbolTable;
 struct Node;
 struct Scope;
+class InstanceRegistry;
 
 // Expression type inference and template-argument deduction — the
 // helpers `resolve_overloads`/`pick_best` (overload.h) call to turn a
@@ -21,9 +22,22 @@ struct Scope;
 // AST subtree (BuiltinType for literals, deep-copy of the Decl's
 // type slot for NameRefs, the TemplateId itself for TemplateIds).
 // Returns nullptr for expressions whose type we can't (yet) infer.
+//
+// `registry` (#731, optional): when provided, the MemberAccess
+// receiver lookup falls back to a STRUCTURAL match against the
+// instance registry after every string-key spelling missed. A
+// receiver whose declared type omits defaulted template args
+// (`vector<unique_ptr<Leaf>>`) can never be spelled into the
+// registered key (`vector<unique_ptr<Leaf, default_delete<Leaf>>,
+// allocator<...>>`) — the defaults are dependent and require
+// substitution — so string reconstruction is a dead end; the
+// registry's own arg trees are compared instead, modulo trailing
+// defaults. Passing nullptr keeps the historical string-only
+// behaviour.
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
-                    const Scope* scope);
+                    const Scope* scope,
+                    const InstanceRegistry* registry = nullptr);
 
 // Recursive structural equality on type-shape nodes. Same-kind +
 // same-payload + same-children, locations ignored. Used by deduction

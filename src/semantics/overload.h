@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 class SymbolTable;
@@ -99,3 +100,11 @@ bool can_assign_type(const Node& target_type,
                      const Scope* scope,
                      bool require_trivial = false,
                      bool require_nothrow = false);
+
+// #731 — registry-key speller for MemberAccess receiver lookups in
+// deduce.cpp: spells `receiver_tid` completing missing trailing args
+// from the head template's parameter defaults, recursively — the
+// form the instantiator registers instances under. Only consulted
+// after the as-written spellings missed.
+bool spell_receiver_key_fill_defaults(const Node& receiver_tid,
+                                      std::string& out);

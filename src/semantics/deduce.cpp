@@ -2,7 +2,9 @@
 
 #include "parser/ast.h"
 #include "semantics/declaration.h"
+#include "semantics/instantiate.h"
 #include "semantics/lookup.h"
+#include "semantics/overload.h"
 #include "semantics/scope.h"
 #include "semantics/substitute.h"
 #include "semantics/symbol_table.h"
@@ -349,6 +351,218 @@ const Node* type_slot_of(const Declaration& d) {
 bool is_bare_auto_slot(const Node& n) {
     return n.kind == NodeKind::BuiltinType
         && n.keyword_id == KeywordId::Auto;
+}
+
+// ---- #731 part 2: structural receiver -> instance matching ---------
+//
+// String-key reconstruction (spell_instance_key above, and
+// overload.cpp's fill-defaults retry) fundamentally cannot reach an
+// instance whose key contains SUBSTITUTED defaults: `vector<
+// unique_ptr<Leaf>>` registers as `vector<unique_ptr<Leaf,
+// default_delete<Leaf>>, allocator<unique_ptr<Leaf,
+// default_delete<Leaf>>>>` — the defaults are dependent
+// (`allocator<T>`), so completing them requires the instantiator's
+// build_mapping, not a spelling table. These helpers instead compare
+// the receiver's WRITTEN TemplateId against each registry entry's
+// pinned `specialization_args` tree, arg by arg, treating trailing
+// registered args the written form omitted as defaults.
+
+// Single-name Ordinary lookup used to re-resolve NameRefs inside
+// resolved_decl-less copies (deep_copy drops `resolved_decl` by the
+// #472 payload contract).
+const Declaration* lookup_single_decl(std::string_view name,
+                                      SymbolTable& st,
+                                      const Scope* scope) {
+    LookupRequest r;
+    r.path = {name};
+    r.from_scope = const_cast<Scope*>(scope);
+    r.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, r);
+    if (!res.found_any() || res.is_ambiguous) return nullptr;
+    for (const Declaration* d : res.candidates) {
+        if (d) return d;
+    }
+    return nullptr;
+}
+
+// Alias peel that survives copies: prefer the node's own
+// resolved_decl (via unwrap_alias), fall back to name lookup.
+const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
+                               const Scope* scope) {
+    for (int i = 0; t && i < 8; ++i) {
+        if (const Node* u = unwrap_alias(t); u && u != t) {
+            t = u;
+            continue;
+        }
+        if (t->kind != NodeKind::NameRef) return t;
+        const Declaration* d = lookup_single_decl(t->text, st, scope);
+        if (!d || !d->ast_node) return t;
+        const Node& decl = *d->ast_node;
+        const Node* target = nullptr;
+        if (decl.kind == NodeKind::UsingAliasDecl
+            && decl.children.size() >= 2) {
+            target = decl.children[1].get();
+        } else if (decl.kind == NodeKind::TypedefDecl
+                   && !decl.children.empty()) {
+            target = decl.children[0].get();
+        }
+        if (!target || target == t) return t;
+        t = target;
+    }
+    return t;
+}
+
+const Node* tid_head_leaf(const Node& head) {
+    const Node* h = &head;
+    if (h->kind == NodeKind::QualifiedName && !h->children.empty()
+        && h->children.back()) {
+        h = h->children.back().get();
+    }
+    return h;
+}
+
+bool written_matches_registered(const Node& w0, const Node& r0,
+                                SymbolTable& st, const Scope* scope,
+                                int depth = 0);
+
+bool written_matches_registered(const Node& w0, const Node& r0,
+                                SymbolTable& st, const Scope* scope,
+                                int depth) {
+    if (depth > 8) return false;
+    const Node* w = peel_alias_by_name(&w0, st, scope);
+    const Node* r = unwrap_alias(&r0);
+    if (!w || !r) return false;
+    if (w->kind == NodeKind::TemplateId
+        && r->kind == NodeKind::TemplateId) {
+        if (w->children.size() < 2 || r->children.size() < 2
+            || !w->children[0] || !r->children[0]
+            || !w->children[1] || !r->children[1]) {
+            return false;
+        }
+        const Node* wh = tid_head_leaf(*w->children[0]);
+        const Node* rh = tid_head_leaf(*r->children[0]);
+        if (wh->kind != NodeKind::NameRef || rh->kind != NodeKind::NameRef
+            || wh->text != rh->text) {
+            return false;
+        }
+        const auto& wa = w->children[1]->children;
+        const auto& ra = r->children[1]->children;
+        // Either side may carry trailing args the other omitted:
+        // registered keys hold substituted defaults the written form
+        // never spelled, while the written node may have been
+        // default-filled IN PLACE by build_mapping (instantiation
+        // mutates the input AST) after the registry keyed the shorter
+        // as-written spelling. Written extras must carry the
+        // default-filled mark; registered extras are accepted as the
+        // defaults they are.
+        const std::size_t common = wa.size() < ra.size() ? wa.size()
+                                                         : ra.size();
+        for (std::size_t i = 0; i < common; ++i) {
+            if (!wa[i] || !ra[i]) return false;
+            if (!written_matches_registered(*wa[i], *ra[i], st, scope,
+                                            depth + 1)) {
+                return false;
+            }
+        }
+        for (std::size_t i = common; i < wa.size(); ++i) {
+            if (!wa[i] || !wa[i]->is_default_filled_arg) return false;
+        }
+        return true;
+    }
+    // Leaf name forms: compare by (leaf) text so `Node` matches both
+    // a bare NameRef and the trailing component of a QualifiedName.
+    const bool w_name = w->kind == NodeKind::NameRef
+                     || w->kind == NodeKind::QualifiedName;
+    const bool r_name = r->kind == NodeKind::NameRef
+                     || r->kind == NodeKind::QualifiedName;
+    if (w_name && r_name) {
+        const Node* wl = w->kind == NodeKind::QualifiedName
+                             ? tid_head_leaf(*w) : w;
+        const Node* rl = r->kind == NodeKind::QualifiedName
+                             ? tid_head_leaf(*r) : r;
+        return wl->kind == NodeKind::NameRef
+            && rl->kind == NodeKind::NameRef
+            && wl->text == rl->text;
+    }
+    return types_equal(*w, *r);
+}
+
+// Walk the registry for the unique instance whose head template name
+// and (modulo trailing defaults) argument list match the receiver's
+// written TemplateId. Returns the instance's registered class
+// Declaration, or null when nothing (or more than one distinct
+// candidate) matches.
+const Declaration* find_instance_structural(const Node& receiver_tid,
+                                            const InstanceRegistry& registry,
+                                            SymbolTable& st,
+                                            const Scope* scope) {
+    if (receiver_tid.kind != NodeKind::TemplateId
+        || receiver_tid.children.size() < 2
+        || !receiver_tid.children[0]) {
+        return nullptr;
+    }
+    const Node* head = tid_head_leaf(*receiver_tid.children[0]);
+    if (head->kind != NodeKind::NameRef) return nullptr;
+    const std::string_view head_name = head->text;
+    const Declaration* match = nullptr;
+    for (const auto& inst : registry.entries()) {
+        if (!inst || inst->pruned || !inst->decl) continue;
+        if (inst->decl->kind != DeclKind::Type
+            || !inst->decl->introduced_scope) {
+            continue;
+        }
+        // Cheap head filter on the registered name: `head<...`.
+        const std::string& name = inst->name;
+        if (name.size() <= head_name.size()
+            || name.compare(0, head_name.size(), head_name) != 0
+            || name[head_name.size()] != '<') {
+            continue;
+        }
+        const Node* spec = inst->decl->specialization_args;
+        if (!spec || spec->kind != NodeKind::TemplateArgList) continue;
+        // Compare via a synthetic pairing: receiver args against the
+        // pinned specialization args.
+        if (receiver_tid.children[1]
+            && receiver_tid.children[1]->kind == NodeKind::TemplateArgList) {
+            const auto& wa = receiver_tid.children[1]->children;
+            const auto& ra = spec->children;
+            if (wa.size() > ra.size()) continue;
+            bool ok = true;
+            for (std::size_t i = 0; i < wa.size() && ok; ++i) {
+                ok = wa[i] && ra[i]
+                  && written_matches_registered(*wa[i], *ra[i], st, scope);
+            }
+            if (!ok) continue;
+        } else {
+            continue;
+        }
+        if (match && match != inst->decl) return nullptr;  // ambiguous
+        match = inst->decl;
+    }
+    return match;
+}
+
+// #731 — an `auto` anchor anywhere under a Reference / Qualified /
+// Pointer wrapper chain (mirrors resolve_auto.cpp's
+// `contains_auto_anchor`, including the `decltype(auto)` shape). Used
+// by the MemberAccess branch to recognise that a return type read off
+// a PRIMARY template's method carries no information yet — the
+// receiver's instance (whose copy of the method has a deduced return)
+// must be consulted instead.
+bool type_contains_auto_anchor(const Node& t) {
+    if (is_bare_auto_slot(t)) return true;
+    if (t.kind == NodeKind::DecltypeExpr && t.children.size() == 1
+        && t.children[0] && is_bare_auto_slot(*t.children[0])) {
+        return true;
+    }
+    if (t.kind == NodeKind::ReferenceType
+        || t.kind == NodeKind::QualifiedType
+        || t.kind == NodeKind::PointerType) {
+        if (!t.children.empty() && t.children[0]) {
+            return type_contains_auto_anchor(*t.children[0]);
+        }
+    }
+    return false;
 }
 
 bool type_mentions_dependent(const Node& n) {
@@ -790,7 +1004,8 @@ NodePtr substitute_member_ret(const Declaration& member,
 
 NodePtr infer_type(const Node& expr,
                     SymbolTable& st,
-                    const Scope* scope) {
+                    const Scope* scope,
+                    const InstanceRegistry* registry) {
     // A literal carrying a `ud_suffix` IS a call to the matching
     // literal operator ([lex.ext]/2), so its value type is that
     // operator's RETURN type, not the constant's own. `resolve_udl`
@@ -1090,7 +1305,7 @@ NodePtr infer_type(const Node& expr,
             if (expr.kind == NodeKind::UnaryOp
                 && expr.punct_id == PunctuatorId::Amp
                 && expr.children.size() == 1) {
-                NodePtr inner_ty = infer_type(*expr.children[0], st, scope);
+                NodePtr inner_ty = infer_type(*expr.children[0], st, scope, registry);
                 if (inner_ty) {
                     // `&x` yields a pointer to the operand's type
                     // (function pointer for free functions, ordinary
@@ -1272,7 +1487,7 @@ NodePtr infer_type(const Node& expr,
                 && expr.children.size() >= 1
                 && expr.children[0]
                 && expr.children[0]->kind == NodeKind::MemberAccess) {
-                if (NodePtr ret = infer_type(*expr.children[0], st, scope)) {
+                if (NodePtr ret = infer_type(*expr.children[0], st, scope, registry)) {
                     return ret;
                 }
             }
@@ -1382,7 +1597,7 @@ NodePtr infer_type(const Node& expr,
                     && args.children.size() == 1
                     && args.children[0]) {
                     NodePtr operand =
-                        infer_type(*args.children[0], st, scope);
+                        infer_type(*args.children[0], st, scope, registry);
                     if (!operand) return nullptr;
                     return decay_bare_auto(std::move(operand));
                 }
@@ -1398,7 +1613,7 @@ NodePtr infer_type(const Node& expr,
             // `auto` element-type deduction off raw arrays.
             if (expr.kind == NodeKind::SubscriptExpr
                 && expr.children.size() == 2) {
-                NodePtr base_owner = infer_type(*expr.children[0], st, scope);
+                NodePtr base_owner = infer_type(*expr.children[0], st, scope, registry);
                 if (!base_owner) return nullptr;
                 // Peel ReferenceType / QualifiedType wrappers before
                 // asking for the element type — a reference bound to
@@ -1505,7 +1720,7 @@ NodePtr infer_type(const Node& expr,
             // reference / cv wrapper peeled off.
             if (expr.kind == NodeKind::PostfixUnaryOp
                 && expr.children.size() == 1) {
-                NodePtr o = infer_type(*expr.children[0], st, scope);
+                NodePtr o = infer_type(*expr.children[0], st, scope, registry);
                 if (!o) return nullptr;
                 const Node* v = o.get();
                 while (v->kind == NodeKind::ReferenceType
@@ -1517,7 +1732,7 @@ NodePtr infer_type(const Node& expr,
             }
             if (expr.kind == NodeKind::UnaryOp
                 && expr.children.size() == 1) {
-                NodePtr o = infer_type(*expr.children[0], st, scope);
+                NodePtr o = infer_type(*expr.children[0], st, scope, registry);
                 if (!o) return nullptr;
                 // `*ptr` → pointee type. ArrayType decays to its
                 // element type via the same path (`*arr` indexes the
@@ -1570,8 +1785,8 @@ NodePtr infer_type(const Node& expr,
             }
             if (expr.kind == NodeKind::BinaryOp
                 && expr.children.size() == 2) {
-                NodePtr l = infer_type(*expr.children[0], st, scope);
-                NodePtr r = infer_type(*expr.children[1], st, scope);
+                NodePtr l = infer_type(*expr.children[0], st, scope, registry);
+                NodePtr r = infer_type(*expr.children[1], st, scope, registry);
                 if (!l || !r) return nullptr;
                 // Peel using-alias / typedef chains so the pointer-
                 // arithmetic and rank ladders below see the concrete
@@ -1646,7 +1861,7 @@ NodePtr infer_type(const Node& expr,
         }
         case NodeKind::ParenExpr:
             if (!expr.children.empty()) {
-                return infer_type(*expr.children[0], st, scope);
+                return infer_type(*expr.children[0], st, scope, registry);
             }
             return nullptr;
         case NodeKind::NamedCast:
@@ -1685,7 +1900,7 @@ NodePtr infer_type(const Node& expr,
             // Direct-list-init `auto p{X}` (C++17): a single-element
             // InitList deduces the element's type.
             if (expr.children.size() == 1 && expr.children[0]) {
-                return infer_type(*expr.children[0], st, scope);
+                return infer_type(*expr.children[0], st, scope, registry);
             }
             // Multi-element copy-list-init (`auto x = {a, b, c}`):
             // the standard says this deduces `std::initializer_list<T>`
@@ -1707,7 +1922,7 @@ NodePtr infer_type(const Node& expr,
             if (expr.children.empty()) return nullptr;
             const Node* first = expr.children[0].get();
             if (!first) return nullptr;
-            NodePtr elem_t = infer_type(*first, st, scope);
+            NodePtr elem_t = infer_type(*first, st, scope, registry);
             if (!elem_t) return nullptr;
             auto tid = std::make_unique<Node>();
             tid->kind = NodeKind::TemplateId;
@@ -1773,22 +1988,41 @@ NodePtr infer_type(const Node& expr,
                     // the dependent shape, and recursive calls like
                     // `cref(t.get())` (cref-of-cref) can't deduce
                     // their template args. CB-72.
+                    //
+                    // #731 — but when the pinned method's return slot
+                    // still carries an `auto` anchor (the primary's
+                    // return is undeduced BY DESIGN — its body is
+                    // dependent), the copy answers nothing: splicing it
+                    // kept chained instance deductions
+                    // (`auto get() { return c.get(); }`) open forever.
+                    // Fall through to the receiver lookup below, which
+                    // lands on the INSTANCE scope whose copy of the
+                    // method has a real deduced return.
                     NodePtr ret_copy = deep_copy(*fn.children[0]);
                     if (NodePtr subst = substitute_member_ret(
                             *method.resolved_decl, *expr.children[0],
                             *ret_copy, st, scope)) {
-                        return subst;
+                        if (!type_contains_auto_anchor(*subst)) {
+                            return subst;
+                        }
+                    } else if (!type_contains_auto_anchor(*ret_copy)) {
+                        return ret_copy;
                     }
-                    return ret_copy;
                 }
             }
-            NodePtr recv = infer_type(*expr.children[0], st, scope);
+            NodePtr recv = infer_type(*expr.children[0], st, scope, registry);
             if (!recv) return nullptr;
             const Node* base = recv.get();
+            // #731 — remember whether the `->` was satisfied by a raw
+            // pointer peel; a class-typed receiver keeps the arrow
+            // pending and is routed through `operator->` after the
+            // class scope is resolved below.
+            bool arrow_consumed = expr.punct_id != PunctuatorId::Arrow;
             if (expr.punct_id == PunctuatorId::Arrow
                 && base->kind == NodeKind::PointerType
                 && !base->children.empty()) {
                 base = base->children[0].get();
+                arrow_consumed = true;
             }
             // Peel one layer of ReferenceType / QualifiedType: a
             // reference-typed receiver (`const P& p; p.x`) lands
@@ -1804,6 +2038,22 @@ NodePtr infer_type(const Node& expr,
                 base = base->children[0].get();
             }
             if (!base) return nullptr;
+            // A raw pointer that was hiding under the reference/cv
+            // wrappers (`T*&`, `T* const`) satisfies the arrow the
+            // same way the top-level peel above does.
+            if (!arrow_consumed
+                && base->kind == NodeKind::PointerType
+                && !base->children.empty()) {
+                base = base->children[0].get();
+                arrow_consumed = true;
+                while (base
+                       && (base->kind == NodeKind::ReferenceType
+                           || base->kind == NodeKind::QualifiedType)) {
+                    if (base->children.empty()) break;
+                    base = base->children[0].get();
+                }
+                if (!base) return nullptr;
+            }
             // CB-125: peel using-alias chain when the base is a
             // NameRef bound to a UsingAliasDecl whose target is a
             // TemplateId. This handles the `using Node =
@@ -2122,6 +2372,57 @@ NodePtr infer_type(const Node& expr,
                     }
                 }
             }
+            // #731 — final attempt: the registration key with default
+            // args COMPLETED recursively from the head template's
+            // params (overload.cpp's CB-135 receiver-retry speller).
+            // A receiver written `vector<unique_ptr<Leaf>>` registers
+            // as `vector<unique_ptr<Leaf, default_delete<Leaf>>,
+            // allocator<...>>` — no as-written spelling above can
+            // reconstruct that, and the miss left every member call
+            // on such a receiver un-inferred (the range-for auto
+            // chain over `vector<unique_ptr<T>>` never resolved).
+            // Fires when the previous attempts found nothing OR only
+            // the primary template.
+            {
+                bool have_concrete = false;
+                if (res.found_any() && !res.is_ambiguous) {
+                    for (const Declaration* d : res.candidates) {
+                        if (d && d->kind == DeclKind::Type
+                            && !d->is_template) {
+                            have_concrete = true;
+                            break;
+                        }
+                    }
+                }
+                if (!have_concrete
+                    && base->kind == NodeKind::TemplateId) {
+                    std::string filled;
+                    if (spell_receiver_key_fill_defaults(*base, filled)) {
+                        LookupResult r = try_lookup({st.intern(filled)});
+                        if (r.found_any() && !r.is_ambiguous) {
+                            for (const Declaration* d : r.candidates) {
+                                if (d && d->kind == DeclKind::Type
+                                    && !d->is_template) {
+                                    res = std::move(r);
+                                    have_concrete = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                // Structural registry match — the only route that
+                // survives dependent defaults (`allocator<T>`) the
+                // spellings above cannot substitute.
+                if (!have_concrete && registry
+                    && base->kind == NodeKind::TemplateId) {
+                    if (const Declaration* d = find_instance_structural(
+                            *base, *registry, st, scope)) {
+                        res = LookupResult{};
+                        res.candidates.push_back(d);
+                    }
+                }
+            }
             if (!res.found_any() || res.is_ambiguous) return nullptr;
             // The candidate set may carry a Function decl (ctor /
             // dtor of the class itself) alongside the Type. In a
@@ -2151,6 +2452,138 @@ NodePtr infer_type(const Node& expr,
                     }
                 }
             }
+            // #731 — `->` on a CLASS receiver (smart pointer): no raw
+            // pointer peel fired, so the member lives behind
+            // `operator->`. Follow the operator's return type down to
+            // the pointee class — chaining like the language does,
+            // with a small cap — and re-anchor the member lookup
+            // there. Without this, `p->text` with `p` a
+            // `unique_ptr<Node>` inferred nothing, the whole
+            // desugared range-for auto chain over
+            // `vector<unique_ptr<Node>>` stayed open, and lowering's
+            // fallback misreported the downstream call as an
+            // ambiguous member.
+            for (int hop = 0; !arrow_consumed && hop < 4; ++hop) {
+                const auto* arrows = class_scope->find_direct("operator->");
+                if (!arrows || arrows->empty()) return nullptr;
+                const Node* op_ret = nullptr;
+                for (const Declaration* d : *arrows) {
+                    if (!d || !d->ast_node || d->is_template) continue;
+                    if ((d->ast_node->kind == NodeKind::FuncDef
+                         || d->ast_node->kind == NodeKind::FuncDecl)
+                        && !d->ast_node->children.empty()) {
+                        op_ret = d->ast_node->children[0].get();
+                        break;
+                    }
+                }
+                if (!op_ret) return nullptr;
+                // Peel wrappers and class-scope aliases (`pointer` =
+                // `T*`) off the operator's return type. The alias's
+                // NameRef may lack a resolved_decl inside an instance
+                // tree — fall back to a direct name lookup in the
+                // class's own scope.
+                const Node* t = op_ret;
+                for (int peel = 0; t && peel < 8; ++peel) {
+                    if (t->kind == NodeKind::ReferenceType
+                        || t->kind == NodeKind::QualifiedType) {
+                        t = t->children.empty() ? nullptr
+                                                : t->children[0].get();
+                        continue;
+                    }
+                    if (t->kind == NodeKind::NameRef) {
+                        if (const Node* u = unwrap_alias(t); u && u != t) {
+                            t = u;
+                            continue;
+                        }
+                        const auto* ali = class_scope->find_direct(t->text);
+                        const Node* target = nullptr;
+                        if (ali) {
+                            for (const Declaration* d : *ali) {
+                                if (!d || !d->ast_node) continue;
+                                const Node& dn = *d->ast_node;
+                                if (dn.kind == NodeKind::UsingAliasDecl
+                                    && dn.children.size() >= 2) {
+                                    target = dn.children[1].get();
+                                    break;
+                                }
+                                if (dn.kind == NodeKind::TypedefDecl
+                                    && !dn.children.empty()) {
+                                    target = dn.children[0].get();
+                                    break;
+                                }
+                            }
+                        }
+                        if (target && target != t) {
+                            t = target;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                if (!t) return nullptr;
+                if (t->kind == NodeKind::PointerType) {
+                    arrow_consumed = true;
+                    t = t->children.empty() ? nullptr
+                                            : t->children[0].get();
+                    while (t
+                           && (t->kind == NodeKind::ReferenceType
+                               || t->kind == NodeKind::QualifiedType)) {
+                        t = t->children.empty() ? nullptr
+                                                : t->children[0].get();
+                    }
+                    if (!t) return nullptr;
+                }
+                // Re-anchor `class_scope` on the (pointee or chained
+                // smart-pointer) class. Prefer the type node's own
+                // resolved_decl; fall back to name lookup.
+                const Declaration* next_cls = nullptr;
+                if (t->kind == NodeKind::NameRef
+                    || t->kind == NodeKind::QualifiedName) {
+                    if (t->resolved_decl
+                        && t->resolved_decl->kind == DeclKind::Type
+                        && t->resolved_decl->introduced_scope) {
+                        next_cls = t->resolved_decl;
+                    } else if (t->kind == NodeKind::NameRef) {
+                        LookupResult r = try_lookup({t->text});
+                        if (r.found_any() && !r.is_ambiguous) {
+                            for (const Declaration* d : r.candidates) {
+                                if (d && d->kind == DeclKind::Type
+                                    && d->introduced_scope) {
+                                    next_cls = d;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else if (t->kind == NodeKind::TemplateId) {
+                    std::string key;
+                    if (spell_instance_key(*t, InstanceKeyStyle{}, key)) {
+                        LookupResult r = try_lookup({st.intern(key)});
+                        if (r.found_any() && !r.is_ambiguous) {
+                            for (const Declaration* d : r.candidates) {
+                                if (d && d->kind == DeclKind::Type
+                                    && !d->is_template
+                                    && d->introduced_scope) {
+                                    next_cls = d;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!next_cls) return nullptr;
+                cls = next_cls;
+                class_scope = next_cls->introduced_scope;
+                if (class_scope->kind != ScopeKind::Class) {
+                    for (const Scope* c : class_scope->children) {
+                        if (c && c->kind == ScopeKind::Class) {
+                            class_scope = c;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!arrow_consumed) return nullptr;
             const auto* hit = class_scope->find_direct(method.text);
             if (!hit || hit->empty()) return nullptr;
             // `find_direct` returns the per-name overload set in
@@ -2321,7 +2754,50 @@ NodePtr infer_type(const Node& expr,
                                            && !ad->ast_node->children.empty()) {
                                     tgt = ad->ast_node->children[0].get();
                                 }
-                                if (tgt && tgt->kind == NodeKind::TemplateId) {
+                                // #731 — also splice wrapper chains
+                                // whose CORE is a TemplateId
+                                // (`using reference = T&;` in a
+                                // `vector<unique_ptr<...>>` instance
+                                // substitutes to `unique_ptr<...>&`).
+                                // The opaque `reference` name blocked
+                                // every downstream hop the same way
+                                // the bare-TemplateId case did.
+                                // Scalar aliases (`size_type`) still
+                                // keep their stable spelling.
+                                const Node* core = tgt;
+                                while (core
+                                       && (core->kind
+                                               == NodeKind::ReferenceType
+                                           || core->kind
+                                               == NodeKind::QualifiedType
+                                           || core->kind
+                                               == NodeKind::PointerType)) {
+                                    core = core->children.empty()
+                                               ? nullptr
+                                               : core->children[0].get();
+                                }
+                                // A WRAPPED NameRef core (`using
+                                // reference = T&;` substituted to
+                                // `NodePtr&`) is spliced too — the
+                                // wrapper is what the downstream
+                                // peel needs, and the inner name, if
+                                // itself an alias, is a lexically
+                                // visible one the caller-side peel
+                                // can chase. A BARE NameRef target
+                                // (`using value_type = T;`) keeps
+                                // its alias name — spelling-stable
+                                // like the scalar case.
+                                if (tgt
+                                    && (tgt->kind == NodeKind::TemplateId
+                                        || (core
+                                            && core != tgt
+                                            && (core->kind
+                                                    == NodeKind::TemplateId
+                                                || core->kind
+                                                    == NodeKind::NameRef
+                                                || core->kind
+                                                    == NodeKind::
+                                                           QualifiedName)))) {
                                     ret = deep_copy(*tgt);
                                 }
                                 break;

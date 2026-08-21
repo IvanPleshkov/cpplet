@@ -6496,3 +6496,15 @@ bool resolve_overloads(SymbolTable& st,
     // tests/unit/tree_interp/chain_instance_only_progress.in.
     return resolve_overloads_change_count > 0 || created > 0;
 }
+
+// #731 — expose the registry-key RETRY speller (defaults completed
+// recursively from the head template's params) to `infer_type`'s
+// MemberAccess receiver lookup in deduce.cpp. A receiver whose
+// declared type omits defaulted args (`vector<unique_ptr<Leaf>>`)
+// can only reach its instance (`vector<unique_ptr<Leaf,
+// default_delete<Leaf>>, allocator<...>>`) through this spelling —
+// the as-written spellers can never reconstruct the filled key.
+bool spell_receiver_key_fill_defaults(const Node& receiver_tid,
+                                      std::string& out) {
+    return spell_tid_canonical_fill_defaults(receiver_tid, out);
+}

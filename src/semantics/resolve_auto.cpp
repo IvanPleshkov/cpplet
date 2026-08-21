@@ -241,12 +241,13 @@ bool mentions_dependent_name(const Node& n) {
 // `auto` for `auto`, and the site "succeeds" again every round —
 // the exact self-confirming counter that made the first #577 landing
 // non-convergent on big std TUs (night-7).
-bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
+bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
+                      const InstanceRegistry* reg) {
     if (vd.children.size() < 3) return false;
     Node& type = *vd.children[0];
     if (!contains_auto_anchor(type)) return false;
     const Node& init = *vd.children[2];
-    NodePtr inferred = infer_type(init, st, scope);
+    NodePtr inferred = infer_type(init, st, scope, reg);
     if (!inferred) return false;
     if (mentions_dependent_name(*inferred)) return false;
     // #577 — an inferred type that still contains an `auto` anchor is
@@ -304,7 +305,8 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
     return true;
 }
 
-bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
+bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
+                      const InstanceRegistry* reg) {
     if (fd.children.size() < 4) return false;
     Node& type = *fd.children[0];
     if (!contains_auto_anchor(type)) return false;
@@ -314,7 +316,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
     if (returns.empty()) return false;
     const Scope* body_scope = st.scope_for(&body);
     if (!body_scope) body_scope = outer_scope;
-    NodePtr inferred = infer_type(*returns.front(), st, body_scope);
+    NodePtr inferred = infer_type(*returns.front(), st, body_scope, reg);
     if (!inferred) return false;
     // #577 — same guard as resolve_var_decl: `return g();` where g's
     // own `auto` return isn't deduced yet infers to `auto` — splicing
@@ -327,7 +329,7 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
     // instead of silently picking the first one. The check uses the
     // existing `types_equal` machinery.
     for (std::size_t i = 1; i < returns.size(); ++i) {
-        NodePtr other = infer_type(*returns[i], st, body_scope);
+        NodePtr other = infer_type(*returns[i], st, body_scope, reg);
         if (!other) return false;
         if (!types_equal(*inferred, *other)) return false;
     }
@@ -365,17 +367,18 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
 // Block / FuncDef / NamespaceDecl scope. Whenever a node carries its
 // own scope binding (Block, FuncDef body, ClassDecl, …), that scope
 // becomes the enclosing scope for its children.
-int walk(Node& n, SymbolTable& st, const Scope* current) {
+int walk(Node& n, SymbolTable& st, const Scope* current,
+         const InstanceRegistry* reg) {
     int changed = 0;
     if (n.kind == NodeKind::VarDecl) {
-        if (resolve_var_decl(n, st, current)) ++changed;
+        if (resolve_var_decl(n, st, current, reg)) ++changed;
     } else if (n.kind == NodeKind::FuncDef) {
-        if (resolve_func_def(n, st, current)) ++changed;
+        if (resolve_func_def(n, st, current, reg)) ++changed;
     }
     const Scope* child_scope = current;
     if (Scope* s = st.scope_for(&n)) child_scope = s;
     for (auto& c : n.children) {
-        if (c) changed += walk(*c, st, child_scope);
+        if (c) changed += walk(*c, st, child_scope, reg);
     }
     return changed;
 }
@@ -383,19 +386,19 @@ int walk(Node& n, SymbolTable& st, const Scope* current) {
 }  // namespace
 
 int resolve_auto_types(SymbolTable& st, Node& root) {
-    return walk(root, st, &st.root());
+    return walk(root, st, &st.root(), nullptr);
 }
 
 int resolve_auto_types_with_instances(SymbolTable& st, Node& root,
                                         InstanceRegistry& registry) {
-    int changed = walk(root, st, &st.root());
+    int changed = walk(root, st, &st.root(), &registry);
     // Snapshot the size up front — a walk that triggers new
     // instantiation could extend the registry; mirrors
     // `mark_dependent_names_with_instances`.
     for (std::size_t i = 0; i < registry.entries().size(); ++i) {
         const auto& inst = registry.entries()[i];
         if (!inst || inst->pruned || !inst->tree) continue;
-        changed += walk(*inst->tree, st, &st.root());
+        changed += walk(*inst->tree, st, &st.root(), &registry);
     }
     return changed;
 }
