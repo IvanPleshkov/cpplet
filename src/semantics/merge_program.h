@@ -59,12 +59,14 @@ private:
     // Bucket A — keyed definitions (functions, classes, variables,
     // template-wrapped forms): identity key -> every subtree spelling a
     // previous TU registered under it. One TU can legitimately hold
-    // SEVERAL differing definitions of one key (std/ defines
-    // unwrap_ref_decay in both <type_traits> and <functional>; partial
-    // specializations of one template share a key) — single-TU semantics
-    // tolerate that, so the merge must too: a later TU's copy is dropped
-    // when it matches ANY registered spelling and diagnosed only when it
-    // matches none.
+    // SEVERAL differing definitions of one key — partial specializations
+    // of one template share a key (std/'s function_ref specs, say) —
+    // and single-TU semantics tolerate that, so the merge must too: a
+    // later TU's copy is dropped when it matches ANY registered spelling
+    // and diagnosed only when it matches none. (Before #799 std/ itself
+    // supplied a non-specialization example, `unwrap_ref_decay` defined
+    // differently in <type_traits> and <functional>; that one was a real
+    // ODR violation and now has a single home.)
     std::unordered_map<std::string, std::vector<std::string>> defs_;
     // Bucket B — identical-only dedup (enums, aliases, typedefs,
     // concepts, whose decl-vs-def split the parse tree can't pin): the

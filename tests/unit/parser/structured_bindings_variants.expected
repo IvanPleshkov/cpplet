@@ -4375,12 +4375,35 @@
         (TemplateParamList
           (TemplateTypeParam class
             (NameRef T)))
+        (ClassDecl class
+          (NameRef reference_wrapper)))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
         (ClassDecl struct
           (NameRef unwrap_reference)
           (ClassBody struct
             (UsingAliasDecl
               (NameRef type)
               (NameRef T)))))
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (TemplateId
+            (NameRef unwrap_reference)
+            (TemplateArgList
+              (TemplateId
+                (NameRef reference_wrapper)
+                (TemplateArgList
+                  (NameRef T)))))
+          (ClassBody struct
+            (UsingAliasDecl
+              (NameRef type)
+              (ReferenceType
+                (NameRef T))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
@@ -4399,22 +4422,28 @@
             (NameRef T)))
         (ClassDecl struct
           (NameRef unwrap_ref_decay)
-          (ClassBody struct
-            (UsingAliasDecl
-              (NameRef type)
-              (NameRef T)))))
+          (BaseSpec
+            (TemplateId
+              (NameRef unwrap_reference)
+              (TemplateArgList
+                (TemplateId
+                  (NameRef decay_t)
+                  (TemplateArgList
+                    (NameRef T))))))
+          (ClassBody struct)))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class
             (NameRef T)))
         (UsingAliasDecl
           (NameRef unwrap_ref_decay_t)
-          (QualifiedName
-            (TemplateId
-              (NameRef unwrap_ref_decay)
-              (TemplateArgList
-                (NameRef T)))
-            (NameRef type))))
+          (TemplateId
+            (NameRef unwrap_reference_t)
+            (TemplateArgList
+              (TemplateId
+                (NameRef decay_t)
+                (TemplateArgList
+                  (NameRef T)))))))
       (TemplateDecl
         (TemplateParamList
           (TemplateTypeParam class pack))

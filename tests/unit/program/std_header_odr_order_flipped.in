@@ -1,0 +1,12 @@
+// #799, flipped twin of std_header_odr_order: same two TUs, but the
+// <optional> TU (the one reaching <functional>) merges first. This
+// order already passed before the fix — it is kept so a future merger
+// or std/ change cannot fix one order and break the other.
+#include <string_view>
+
+int one();
+
+int main() {
+    std::string_view sv = "ok";
+    return (one() == 1 && sv.size() == 2) ? 0 : 3;
+}

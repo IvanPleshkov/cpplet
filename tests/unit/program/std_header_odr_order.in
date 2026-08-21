@@ -1,0 +1,16 @@
+// #799: two TUs, one stopping at <type_traits> (<string_view>) and one
+// reaching <functional> (<optional>). std/ used to define
+// `unwrap_reference` / `unwrap_ref_decay` in BOTH headers, with
+// different bodies — a real ODR violation single-TU mode hid and the
+// link merge reported as `redefinition of 'unwrap_ref_decay'` in this
+// argv order (string_view TU merged first) while the flipped order
+// passed. The family now has one home in <type_traits>; both orders
+// must link and run. Twin: std_header_odr_order_flipped.
+#include <optional>
+
+int one();
+
+int main() {
+    std::optional<int> o = 1;
+    return (one() == 1 && o.has_value() && *o == 1) ? 0 : 3;
+}

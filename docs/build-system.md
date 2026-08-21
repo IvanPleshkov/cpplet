@@ -130,9 +130,14 @@ kind + all parse-time payload fields (locations, `tu_order` and serials
 excluded, since they differ between TUs by construction). Each key maps
 to EVERY full-subtree spelling previous TUs registered under it (F2: one
 TU can legitimately hold several differing definitions of one key —
-std/ defines `unwrap_ref_decay` in both `<type_traits>` and
-`<functional>`, and partial specializations of one template share a
-key — and single-TU semantics tolerate that, so the merge must too). A
+partial specializations of one template share a key — and single-TU
+semantics tolerate that, so the merge must too). Note the key starts
+with the **enclosing namespace path**, so same-named entities in
+different namespaces never collide: std/'s `__reverse_fn` /
+`__transform_fn` / `__iota_fn` exist twice each, but as
+`std::ranges::…` (the niebloid, `<algorithm>` / `<numeric>`) and
+`std::ranges::views::…` (the range adaptor, `<ranges>`) — different
+entities per the standard, and the merge treats them as such. A
 later TU's definition whose key matches one merged from a PREVIOUS TU is
 compared against all registered spellings: matching ANY → dropped (the
 header-shared case); matching none → `redefinition of 'name'` at the

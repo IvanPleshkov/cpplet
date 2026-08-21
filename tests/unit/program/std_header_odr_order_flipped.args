@@ -1,0 +1,6 @@
+# Runner argv order is [.args entries..., --execute, <name>.in], so the
+# <optional> TU merges FIRST here.
+--program
+-I
+std
+tests/unit/program/aux_std_optional_tu.cpp

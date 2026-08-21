@@ -1,0 +1,6 @@
+# Runner argv order is [.args entries..., --execute, <name>.in], so the
+# <string_view> TU merges FIRST here — the order that used to fail.
+--program
+-I
+std
+tests/unit/program/aux_std_string_view_tu.cpp

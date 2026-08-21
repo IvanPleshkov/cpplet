@@ -3,9 +3,10 @@
 // (the aux TU builds it, this TU's main consumes it through a declared
 // function). Exercises the link merge's dedup over the full std/
 // surface — hundreds of shared classes, templates and inline entities,
-// including same-key-different-body pairs std/ legitimately contains
-// (unwrap_ref_decay in <type_traits> vs <functional>, the function_ref
-// partial specializations). Exit = (3+4+5) + strlen("ok!") = 15.
+// including the same-key-different-body pairs std/ legitimately
+// contains (the function_ref partial specializations; the
+// unwrap_ref_decay pair this comment used to name was a real ODR
+// violation and got one home in #799). Exit = (3+4+5) + strlen("ok!") = 15.
 #include <vector>
 #include <string>
 

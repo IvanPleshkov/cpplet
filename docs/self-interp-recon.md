@@ -216,6 +216,12 @@ Verdict: **the blocker is merge/scope machinery, not scale.**
 - #799: real ODR violation in our own std/ (unwrap_ref_decay:
   type_traits vs functional) + latent __reverse_fn/__transform_fn/
   __iota_fn (algorithm vs ranges).
+  FIXED 2026-08-22: the family has one home in <type_traits>. The
+  `__*_fn` triple was a FALSE positive of the name-only scan — the
+  `<algorithm>`/`<numeric>` copies live in `std::ranges` (niebloids)
+  and the `<ranges>` copies in `std::ranges::views` (adaptors), so
+  they are different entities and the merge keys already differ
+  (verified in both argv orders).
 - #800: merger verdict argv-order-dependent; one conflict re-fires
   per remaining TU.
 

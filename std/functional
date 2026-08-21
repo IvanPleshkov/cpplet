@@ -142,9 +142,11 @@ template<class T> constexpr reference_wrapper<T> ref(reference_wrapper<T> t) noe
 template<class T> constexpr reference_wrapper<const T> cref(reference_wrapper<T> t) noexcept { return cref(t.get()); }
 
 // https://en.cppreference.com/w/cpp/types/unwrap_reference
-template<class T> struct unwrap_reference { using type = T; };
-template<class T> struct unwrap_reference<reference_wrapper<T>> { using type = T&; };
-template<class T> struct unwrap_ref_decay : unwrap_reference<decay_t<T>> {};
+// `unwrap_reference` / `unwrap_reference_t` / `unwrap_ref_decay` /
+// `unwrap_ref_decay_t` — including the `reference_wrapper` partial
+// specialization — now live in <type_traits> (included above), their
+// single home since #799; the duplicates that used to sit here were a
+// real ODR violation under `--program`.
 
 // https://en.cppreference.com/w/cpp/utility/functional/bad_function_call
 class bad_function_call : public exception {

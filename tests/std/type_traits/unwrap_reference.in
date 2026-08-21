@@ -1,0 +1,39 @@
+// `std::unwrap_reference` / `std::unwrap_ref_decay` — [refwrap.unwrapref].
+// #799 gave the family ONE home in <type_traits>; <functional> used to
+// carry a second, differing copy (a real ODR violation under
+// `--program`). Including BOTH headers is the point: it pins that the
+// family is defined exactly once and that <functional>'s
+// reference_wrapper matches the partial specialization <type_traits>
+// declares against its forward declaration. The multi-TU half — a
+// <type_traits>-only TU linked against a <functional>-reaching one, in
+// both argv orders — is tests/unit/program/std_header_odr_order{,_flipped}.
+
+#include <type_traits>
+#include <functional>
+
+int main() {
+    // unwrap_reference is identity for a non-reference_wrapper type
+    if (!std::is_same_v<std::unwrap_reference_t<int>, int>) return 1;
+    if (!std::is_same_v<std::unwrap_reference_t<const int&>, const int&>) return 2;
+
+    // ... and peels reference_wrapper to an lvalue reference
+    if (!std::is_same_v<std::unwrap_reference_t<std::reference_wrapper<int>>, int&>) return 3;
+    if (!std::is_same_v<std::unwrap_reference_t<std::reference_wrapper<const int>>, const int&>) return 4;
+
+    // unwrap_ref_decay decays first: plain types come out decayed
+    if (!std::is_same_v<std::unwrap_ref_decay_t<int>, int>) return 5;
+    if (!std::is_same_v<std::unwrap_ref_decay_t<const int&>, int>) return 6;
+    if (!std::is_same_v<std::unwrap_ref_decay_t<int&&>, int>) return 7;
+
+    // NOT asserted: `unwrap_ref_decay_t<reference_wrapper<int>>` (and
+    // `<reference_wrapper<int>&>`) must be `int&`. Neither is, because
+    // a partial specialization is not matched against an argument that
+    // is itself an alias instantiation (`decay_t<...>`) — compiler bug
+    // #821, so the peel never fires through unwrap_ref_decay and the
+    // result stays `reference_wrapper<int>`. Add the two asserts when
+    // #821 closes; do not work around it in the header. The wrong
+    // result is deliberately NOT pinned here — a golden that asserts a
+    // bug outlives the bug.
+
+    return 0;
+}
