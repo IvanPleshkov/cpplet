@@ -18,6 +18,27 @@ namespace std {
 // to-data-member dispatch (see [func.invoke]); for the common cases
 // (function pointer, lambda, generic callable) a direct
 // `f(args...)` collapses to the right call.
+//
+// BLOCKED on #807 — the member-pointer arms of [func.invoke] cannot be
+// written here yet. Spelling them needs a `(o.*pm)(rest...)` dispatch
+// selected on a DEDUCED member-pointer type, and three compiler gaps
+// stand in the way (each verified 2026-08-22, standalone, no std/):
+//   1. a cv-qualified member-function-pointer declarator does not
+//      declare its name at all — `int (S::*pm)() const = &S::get;`
+//      reports "use of undeclared identifier 'pm'". The non-const
+//      spelling `int (S::*pm)() = &S::get;` works.
+//   2. a member-function-pointer named through a using-ALIAS
+//      (`using PM = int (S::*)(); PM pm = &S::get;`) lowers to
+//      `Placeholder`, and as a class field its IR type prints `?`.
+//   3. a member-function-pointer supplied as a TEMPLATE ARGUMENT
+//      (`Box<int (S::*)()>`, i.e. exactly `__fn_holder`'s deduced `F`)
+//      lowers to `Placeholder` too.
+// Gap 3 alone makes `std::function<R(Args...)> f = &C::m;` unreachable
+// no matter what this header does, so per the std house rule the arms
+// stay unwritten rather than half-implemented. Revisit when #807's
+// compiler half closes; the other three INVOKE targets (function
+// pointer, lambda, callable object) all work today and are pinned by
+// tests/unit/tree_interp/std_function_lambda_and_functor.in.
 template<class F, class... Args>
 constexpr invoke_result_t<F, Args...> invoke(F&& f, Args&&... args)
     noexcept(is_nothrow_invocable_v<F, Args...>) {
@@ -179,6 +200,10 @@ class __fn_holder : public __fn_base<R, Args...> {
 public:
     F f;
     __fn_holder(F fn) : f(fn) {}
+    // `f(args...)` covers three of the four INVOKE targets (function
+    // pointer, closure, callable object). A member pointer needs the
+    // `(args0.*f)(rest...)` arm — BLOCKED on #807, see the note above
+    // `invoke` at the top of this header.
     R invoke(Args... args) override { return f(args...); }
     __fn_base<R, Args...>* clone() const override { return new __fn_holder<R, F, Args...>(f); }
 };

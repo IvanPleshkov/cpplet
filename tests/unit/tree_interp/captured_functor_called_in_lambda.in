@@ -1,0 +1,77 @@
+// #802 — a lambda that CAPTURES a callable object and invokes it in its
+// body must pass the closure field as the receiver. A by-REFERENCE
+// capture types the closure field `Reference(F)`, and both callable-
+// class-field dispatch branches in lower_call.cpp gated on a bare
+// `Struct` type — so the call went out RECEIVER-LESS
+// (`(Call operator() (IntConst 3))`, argument present, `this` missing).
+// By-VALUE captures already worked; every assert below pairs the two so
+// a future regression on either side is visible.
+//
+// Exit code = the numbered assert that failed, 0 when all pass.
+
+struct Doubler {
+    int operator()(int n) const { return n * 2; }
+};
+
+struct Counter {
+    int n = 0;
+    int operator()(int d) { n += d; return n; }
+};
+
+template <class T>
+struct Twice {
+    T operator()(T n) const { return n * 2; }
+};
+
+int by_ref_explicit() {
+    Doubler f;
+    int total = 0;
+    auto go = [&f, &total]() { total = f(3); };
+    go();
+    return total;
+}
+
+int by_ref_default() {
+    Doubler f;
+    auto go = [&]() { return f(4); };
+    return go();
+}
+
+int by_value() {
+    Doubler f;
+    auto go = [f]() { return f(5); };
+    return go();
+}
+
+// A NON-const `operator()` reached through a by-ref capture: the
+// receiver has to be the ORIGINAL object, so the mutation is visible
+// outside the lambda.
+int by_ref_mutating() {
+    Counter c;
+    auto go = [&c]() { return c(5); };
+    int a = go();
+    int b = go();
+    if (a != 5) return 1;
+    if (b != 10) return 2;
+    return c.n;
+}
+
+// Class-TEMPLATE instance: the resolver pins `operator()` on the
+// primary template, so this shape reaches the `!target` branch instead
+// — the same Reference peel is needed there.
+int by_ref_template_instance() {
+    Twice<int> f;
+    int total = 0;
+    auto go = [&f, &total]() { total = f(6); };
+    go();
+    return total;
+}
+
+int main() {
+    if (by_ref_explicit() != 6) return 1;
+    if (by_ref_default() != 8) return 2;
+    if (by_value() != 10) return 3;
+    if (by_ref_mutating() != 10) return 4;
+    if (by_ref_template_instance() != 12) return 5;
+    return 0;
+}

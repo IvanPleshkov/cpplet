@@ -1,0 +1,68 @@
+// #807 — `std::function` must accept every INVOKE-protocol target. Two
+// of the four were broken:
+//
+//   * a callable OBJECT (`std::function<int(int,int)> f = Mul{};`)
+//     aborted with "FieldAccess index out of range". Copy-init from a
+//     class PRVALUE of an unrelated class skipped the converting ctor
+//     template entirely and dropped a `Construct Mul` into the
+//     `function` slot, so `f(2,3)` read `function`'s `p_` off `Mul`'s
+//     (empty) layout. The `f(Mul{})`, `f = Mul{}` and lvalue spellings
+//     already worked, which is what made this a copy-init-only hole.
+//   * a `std::function` CAPTURED BY REFERENCE and invoked in a lambda
+//     body lost its receiver (#802) — the shape
+//     `fold_variable_templates.cpp` needs to run.
+//
+// The pointer-to-member-function target stays BLOCKED, see #807.
+//
+// Exit code = the numbered assert that failed, 0 when all pass.
+
+#include <functional>
+
+int add(int a, int b) { return a + b; }
+
+struct Mul {
+    int operator()(int a, int b) const { return a * b; }
+};
+
+int main() {
+    // Target 1 — plain function pointer.
+    std::function<int(int, int)> fp = add;
+    if (fp(2, 3) != 5) return 1;
+
+    // Target 2 — capturing lambda.
+    int c = 10;
+    std::function<int(int, int)> lam = [c](int a, int b) { return a + b + c; };
+    if (lam(2, 3) != 15) return 2;
+
+    // Target 3 — callable object, all four initialisation spellings.
+    std::function<int(int, int)> obj = Mul{};
+    if (obj(2, 3) != 6) return 3;
+    std::function<int(int, int)> obj_paren(Mul{});
+    if (obj_paren(4, 5) != 20) return 4;
+    Mul m;
+    std::function<int(int, int)> obj_lvalue = m;
+    if (obj_lvalue(3, 3) != 9) return 5;
+    std::function<int(int, int)> obj_assigned;
+    obj_assigned = Mul{};
+    if (obj_assigned(6, 7) != 42) return 6;
+
+    // A `std::function` captured BY REFERENCE and called from a lambda
+    // body (#802): the closure field is `Reference(function<...>)`.
+    int seen = 0;
+    std::function<void(int)> sink = [&seen](int n) { seen += n; };
+    auto push = [&sink]() { sink(4); };
+    push();
+    if (seen != 4) return 7;
+
+    // The self-recursive `[&]` shape — the lambda calls the very
+    // `std::function` that owns it, through the by-reference capture.
+    int total = 0;
+    std::function<void(int)> countdown = [&](int n) {
+        total += n;
+        if (n > 0) countdown(n - 1);
+    };
+    countdown(3);
+    if (total != 6) return 8;
+
+    return 0;
+}

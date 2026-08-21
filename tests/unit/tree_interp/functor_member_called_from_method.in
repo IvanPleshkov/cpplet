@@ -1,0 +1,56 @@
+// #802 (companion of captured_functor_called_in_lambda) — a callable
+// object held as a class MEMBER and invoked from a method body. A
+// by-value member already worked (CB-205); a REFERENCE member hit the
+// same `f_type->kind == TypeKind::Struct` gate and lost its receiver.
+// A lambda's by-reference capture is exactly this shape after
+// `lower_lambdas` turns the closure into a class, so the two tests pin
+// the same plumbing from both directions.
+//
+// Exit code = the numbered assert that failed, 0 when all pass.
+
+struct Doubler {
+    int operator()(int n) const { return n * 2; }
+};
+
+struct Counter {
+    int n = 0;
+    int operator()(int d) { n += d; return n; }
+};
+
+struct ByValue {
+    Doubler f;
+    int use(int n) { return f(n); }
+};
+
+struct ByRef {
+    Doubler& f;
+    int use(int n) { return f(n); }
+};
+
+// Non-const `operator()` through a reference member: the call must
+// reach the referent, so the mutation outlives the method.
+struct ByRefMutating {
+    Counter& c;
+    int bump(int d) { return c(d); }
+};
+
+int main() {
+    ByValue bv;
+    if (bv.use(3) != 6) return 1;
+
+    Doubler d;
+    ByRef br{d};
+    if (br.use(4) != 8) return 2;
+
+    // Explicit receiver on the reference member — the MemberAccess-
+    // callee branch rather than the implicit-`this` one.
+    if (br.f(5) != 10) return 3;
+
+    Counter c;
+    ByRefMutating bm{c};
+    if (bm.bump(7) != 7) return 4;
+    if (bm.bump(3) != 10) return 5;
+    if (c.n != 10) return 6;
+
+    return 0;
+}

@@ -3184,6 +3184,66 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             return block;
         }
     }
+    // #807 — copy-init `T t = U{…};` / `T t = U(…);` where the
+    // initializer is a class PRVALUE of an UNRELATED class `U`. The
+    // three copy-init reroutes above cover a literal (CB-146), a
+    // differently-typed NAME (CB-183.a) and a lambda (CB-183.d); a
+    // TEMPORARY of another class fell through to the bare-init path
+    // below, which drops a `Construct U` straight into `t`'s slot —
+    // `T`'s converting ctor never runs and the first member access
+    // reads `U`'s layout ("FieldAccess index out of range").
+    // `std::function<int(int,int)> f = Mul{};` is the canonical
+    // victim; the same `f(Mul{})` / `f = Mul{}` spellings already
+    // worked, which is what makes this a copy-init-only hole.
+    //
+    // Deliberately one-sided in three ways: the initializer must be
+    // a functional-cast/temporary CallExpr whose callee NAMES A TYPE
+    // (so a plain function call keeps the CB-126 / bare-copy path);
+    // `U` must be neither `T` nor related to it by inheritance (so
+    // same-class copy/move and the #475 base-slicing path keep
+    // owning their shapes); and it falls through untouched when no
+    // ctor of `T` accepts a `U`.
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::CallExpr
+        && !n.children[2]->children.empty()
+        && n.children[2]->children[0]
+        && n.children[2]->children[0]->resolved_decl
+        && n.children[2]->children[0]->resolved_decl->kind
+               == DeclKind::Type) {
+        Class* dst_cls = v_ptr->type->class_def;
+        TypePtr src_t = lower_type(*n.children[2]->children[0]);
+        if (src_t && src_t->kind == TypeKind::Struct
+            && src_t->class_def && src_t->class_def != dst_cls) {
+            std::vector<std::size_t> path;
+            bool amb = false;
+            bool related =
+                path_to_subobject(src_t->class_def, dst_cls, path, amb);
+            if (!related) {
+                path.clear();
+                amb = false;
+                related = path_to_subobject(dst_cls, src_t->class_def,
+                                            path, amb);
+            }
+            if (!related) {
+                Node args_holder;
+                args_holder.kind = NodeKind::ArgList;
+                args_holder.start_loc = n.start_loc;
+                args_holder.end_loc = n.end_loc;
+                args_holder.children.push_back(deep_copy(*n.children[2]));
+                if (auto block = build_class_ctor_call_block(
+                        n, v_ptr, args_holder)) {
+                    if (!block_locals_.empty()) {
+                        block_locals_.back().push_back(v_ptr);
+                    }
+                    return block;
+                }
+            }
+        }
+    }
     auto out = make_node(IrKind::VarDecl, n);
     out->var_ref = v_ptr;
     if (n.children.size() >= 3 && n.children[2]) {

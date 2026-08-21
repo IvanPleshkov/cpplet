@@ -1597,15 +1597,35 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // FieldAccess on this, find operator() on the field's
             // class, then call. CB-68 — unique_ptr's
             // `~unique_ptr() { ... del_(ptr_); }`.
+            //
+            // #802 — the field may be a REFERENCE to the callable
+            // (`Callable& f;`, and every by-reference lambda capture
+            // `[&f]`, whose closure field is typed `Reference(F)`).
+            // Peel a single Reference wrapper to find the class —
+            // the same CB-139 peel the local-variable form above
+            // does. The FieldAccess keeps the DECLARED type: the
+            // interpreter auto-derefs a bound reference field in
+            // `enter_field_slot`, so `&field` is already the
+            // referent's address; only the pointer TYPE has to name
+            // the peeled class.
             if (callee.kind == NodeKind::NameRef
                 && this_var_ && current_class_) {
                 std::uint32_t f_idx = 0;
                 TypePtr f_type = nullptr;
+                TypePtr f_val_type = nullptr;
                 if (find_own_field(current_class_, callee.text,
-                                    f_idx, f_type)
-                    && f_type && f_type->kind == TypeKind::Struct
-                    && f_type->class_def) {
-                    Class* field_cls = f_type->class_def;
+                                    f_idx, f_type)) {
+                    f_val_type = f_type;
+                    if (f_val_type
+                        && f_val_type->kind == TypeKind::Reference
+                        && f_val_type->pointee) {
+                        f_val_type = f_val_type->pointee;
+                    }
+                }
+                if (f_val_type
+                    && f_val_type->kind == TypeKind::Struct
+                    && f_val_type->class_def) {
+                    Class* field_cls = f_val_type->class_def;
                     bool ambig = false;
                     int operator_arg_count = -1;
                     if (n.children.size() >= 2 && n.children[1]
@@ -1644,7 +1664,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                         auto this_addr = make_node(IrKind::UnaryOp, n);
                         this_addr->un_op = UnOp::AddrOf;
                         this_addr->type =
-                            module_->types.pointer_to(f_type);
+                            module_->types.pointer_to(f_val_type);
                         this_addr->children.push_back(std::move(fa));
                         auto out = make_node(IrKind::Call, n);
                         out->callee = method;
@@ -2066,16 +2086,34 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // the call reaches `operator()` on the field, not on
             // the enclosing object. CB-205 — filter_view's
             // `while (it != e && !pred_(*it)) ++it;`.
+            //
+            // #802 — a REFERENCE-typed field (`Callable& f;`, and
+            // every by-reference lambda capture `[&f]`, whose
+            // closure field is typed `Reference(F)`) must peel one
+            // Reference wrapper before the class compare, or the
+            // branch misses and the call goes out RECEIVER-LESS.
+            // The FieldAccess keeps the declared Reference type so
+            // the interpreter auto-derefs the binding
+            // (`enter_field_slot`); only the `this` pointer type
+            // names the peeled class.
             if (callee.kind == NodeKind::NameRef
                 && target && target->owning_class
                 && this_var_ && current_class_) {
                 std::uint32_t f_idx = 0;
                 TypePtr f_type = nullptr;
+                TypePtr f_val_type = nullptr;
                 if (find_own_field(current_class_, callee.text,
-                                    f_idx, f_type)
-                    && f_type
-                    && f_type->kind == TypeKind::Struct
-                    && f_type->class_def == target->owning_class) {
+                                    f_idx, f_type)) {
+                    f_val_type = f_type;
+                    if (f_val_type
+                        && f_val_type->kind == TypeKind::Reference
+                        && f_val_type->pointee) {
+                        f_val_type = f_val_type->pointee;
+                    }
+                }
+                if (f_val_type
+                    && f_val_type->kind == TypeKind::Struct
+                    && f_val_type->class_def == target->owning_class) {
                     auto this_vr = make_node(IrKind::VarRef, n);
                     this_vr->var_ref = this_var_;
                     this_vr->type = this_var_->type;
@@ -2095,7 +2133,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     auto this_addr = make_node(IrKind::UnaryOp, n);
                     this_addr->un_op = UnOp::AddrOf;
                     this_addr->type =
-                        module_->types.pointer_to(f_type);
+                        module_->types.pointer_to(f_val_type);
                     this_addr->children.push_back(std::move(fa));
                     auto out = make_node(IrKind::Call, n);
                     out->callee = target;
