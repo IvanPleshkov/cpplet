@@ -162,14 +162,17 @@
 //        - the method re-pick scorer (site 6): value-category
 //          +10/+5 with a hard reject of `T&&` param vs lvalue arg;
 //          InitList arg vs initializer_list param +100 (CB-111);
-//          multi-element InitList arg (no pre-lowerable type) vs a
-//          class/array param +40 and vs a pointer/scalar param -20,
-//          per [dcl.init.list] on the param side alone (#763);
-//          structural type match +40; array arg decayed per
-//          [conv.array] +40/+20 against a pointer or array param,
-//          -20 against anything else (#591); same-kind scalar +15;
-//          kind-mismatch penalties -20; strict-best else the call
-//          stays ambiguous.
+//          NON-InitList arg vs an initializer_list param that the arg
+//          is not already the exact type of -20, the mirror of that
+//          arm per [over.ics.list] (#763); multi-element InitList arg
+//          (no pre-lowerable type) vs a class/array param +40 and vs
+//          a pointer/scalar param -20, per [dcl.init.list] on the
+//          param side alone (#763); structural type match +40; array
+//          arg decayed per [conv.array] +40/+20 against a pointer or
+//          array param, -20 against anything else (#591); same-kind
+//          scalar +15; kind-mismatch penalties -20; strict-best else
+//          the call stays ambiguous. This scale spans NEGATIVE
+//          totals — see [P11].
 //
 // [P8] ONE lvalue-argument classifier now: both the ctor-arg site
 //      (#526) and site 6's method re-pick scorer call
@@ -199,6 +202,22 @@
 //      kept flag-blind until characterized. (Session-1's "four
 //      inline copies" count for `param_is_rvalue_ref` was off by
 //      one: this copy differs and stays.)
+//
+// [P11] NoAbsoluteScoreFloor (site 6 only) — the re-pick's running
+//      best is seeded by a separate "have we scored anyone yet" flag,
+//      NEVER by a numeric sentinel the first candidate must beat. Its
+//      scale hands out real negative totals (the -20 "no conversion
+//      exists" penalties outweigh the +5/+10 value-category band on
+//      their own), so any seed doubles as an absolute floor and
+//      silently discards whole overload sets whose BEST member still
+//      scores below it — the call then reports a bogus ambiguity.
+//      That is exactly what killed
+//      `vector<unique_ptr<T>>::push_back(nullptr)`: `(T&&)` at -10
+//      correctly outranked `(const T&)` at -15 and the old
+//      `best_score = -1` seed threw the winner away (#763). Site 3's
+//      ctor picker may keep its -1 seed: `ctor_param_score` returns
+//      only >= 0 or the -1 reject, so no accepted candidate there can
+//      total below zero.
 //
 // Site 4 note: the member-template ctor picker's candidate GATES
 // (arity + pack windows) delegate here; its deduction / partial-
@@ -311,9 +330,11 @@ bool ctor_has_runtime_body(const Function* f);
 // overloads (`hits`), scored against the call's arg ASTs +
 // pre-lowered arg types. Arity gate: [required, total] window
 // with the [P1] PARAM_COUNT_UPPER_BOUND fallback; scoring per
-// [P7] (second engine) with the [P10] flag-blind rref peek.
-// Returns the strict-best candidate, or nullptr when the call
-// stays ambiguous (tie or no candidate).
+// [P7] (second engine) with the [P10] flag-blind rref peek and the
+// [P11] no-absolute-floor rule. Returns the strict-best candidate —
+// which may be a NEGATIVE total — or nullptr when the call stays
+// ambiguous (tie or no candidate). `CPPLET_DBG_PICK=1` traces every
+// arg shape, per-candidate total and the verdict.
 Function* repick_method_by_score(const std::vector<Function*>& hits,
                                  const Node& args_ast,
                                  const std::vector<TypePtr>& arg_types);

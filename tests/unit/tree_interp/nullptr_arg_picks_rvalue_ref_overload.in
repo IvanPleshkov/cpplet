@@ -1,0 +1,64 @@
+// #763 — a member call whose only argument is `nullptr`, against the
+// `(const T&)` / `(T&&)` pair every container's `push_back` declares.
+//
+// `nullptr` is a prvalue, so the ambiguity-recovery re-pick's
+// value-category band ranks `(T&&)` above `(const T&)` correctly — but
+// BOTH candidates also collect the "pointer arg against a non-pointer
+// param" -20, so the winner's total is NEGATIVE (-10 vs -15). The
+// re-pick seeded its running best with `best_score = -1` and only took
+// a candidate that scored strictly MORE, so it threw the winner away,
+// returned "no answer", and the caller fell through to the bogus
+// "ambiguous member 'push' … non-virtual inheritance yields multiple
+// subobjects". The score is a RELATIVE ranking, never a threshold.
+//
+// This is `std::vector<std::unique_ptr<IrNode>>::push_back(nullptr)`
+// in src/ir/lower_expr.cpp, reduced to no std/ headers.
+//
+// The two bodies deliberately never read `x` — converting a `nullptr`
+// argument to a class parameter with a `nullptr_t` constructor still
+// materialises the raw null instead of running that constructor (a
+// separate, pre-existing lowering gap that also breaks
+// `Ptr a = nullptr;`). Which overload the call BINDS to is what this
+// test pins.
+
+struct Ptr {
+    int* p;
+    Ptr() : p(nullptr) {}
+    Ptr(decltype(nullptr)) : p(nullptr) {}
+};
+
+struct Box {
+    int tag;
+    Box() : tag(0) {}
+    void push(const Ptr& x) { tag = 1; }
+    void push(Ptr&& x) { tag = 2; }
+};
+
+// Same tie inside a class template, the shape the corpus actually has
+// (the overload set belongs to an instantiated `vector<T>`).
+template<class T>
+struct Vec {
+    int tag;
+    Vec() : tag(0) {}
+    void push_back(const T& x) { tag = 1; }
+    void push_back(T&& x) { tag = 2; }
+};
+
+int main() {
+    Box b;
+    b.push(nullptr);           // prvalue -> the T&& arm
+    if (b.tag != 2) return 1;
+
+    Ptr q;
+    b.push(q);                 // lvalue -> the const T& arm
+    if (b.tag != 1) return 2;
+
+    Vec<Ptr> v;
+    v.push_back(nullptr);
+    if (v.tag != 2) return 3;
+
+    Ptr r;
+    v.push_back(r);
+    if (v.tag != 1) return 4;
+    return 0;
+}

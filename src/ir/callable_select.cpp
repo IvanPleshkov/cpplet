@@ -4,6 +4,8 @@
 #include "semantics/value_category.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <string_view>
 
 // Implementation notes live with the API docs in callable_select.h;
@@ -567,6 +569,17 @@ bool closure_matches_function_type(const Class* cls, const Type* fnt) {
     return false;
 }
 
+// `std::initializer_list<E>`, reference wrapper peeled. Recognised by
+// canonical spelling, the same string-match the CB-111 arm has always
+// used — the class is a std/ template instance, so there is no stable
+// Class* to compare against from here.
+bool is_initializer_list_type(const Type* t) {
+    if (t && t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+    return t && t->kind == TypeKind::Struct && t->class_def
+           && t->class_def->name.size() >= 17
+           && t->class_def->name.substr(0, 17) == "initializer_list<";
+}
+
 // Site 6's ambiguity-recovery re-pick, moved verbatim from
 // lower_call.cpp's inline block (the arity gate now reads
 // `arity_window`; behavior unchanged).
@@ -619,11 +632,53 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
         return argc >= w->required && argc <= w->total;
     };
 
+    // #763 — `CPPLET_DBG_PICK=1` prints one block per re-pick: the
+    // argument shapes (AST kind / value category / pre-lowered IR type
+    // kind, -1 = "could not be lowered", the blind spot this whole
+    // scoring family exists to work around) and every candidate's
+    // per-slot verdict and total. Silent by default: the golden
+    // protocol asserts on combined stdout+stderr.
+    static const bool kDbgPick = std::getenv("CPPLET_DBG_PICK") != nullptr;
+    if (kDbgPick) {
+        std::fprintf(stderr, "[pick] hits=%zu argc=%zu\n", hits.size(),
+                     args_ast.children.size());
+        for (std::size_t i = 0; i < args_ast.children.size(); ++i) {
+            const Node* a = args_ast.children[i].get();
+            std::fprintf(stderr,
+                         "[pick]   arg%zu nodekind=%d lvalue=%d irtype=%d\n",
+                         i, a ? static_cast<int>(a->kind) : -1,
+                         a ? static_cast<int>(
+                                 value_category::is_lvalue_expr_shape(*a))
+                           : -1,
+                         (i < arg_types.size() && arg_types[i])
+                             ? static_cast<int>(arg_types[i]->kind) : -1);
+        }
+    }
     Function* best = nullptr;
-    int best_score = -1;
+    // [P11] NO_ABSOLUTE_SCORE_FLOOR (#763) — `best_score` is a
+    // RELATIVE ranking, never a threshold. The arms below hand out
+    // real negative scores (-20 for "no conversion exists"), so
+    // seeding `best_score` with a sentinel the first candidate has to
+    // beat silently discards whole overload sets whose best member
+    // still scores below the sentinel. That is how
+    // `vector<unique_ptr<T>>::push_back(nullptr)` died: the rref band
+    // ranked `push_back(T&&)` (-10) correctly above
+    // `push_back(const T&)` (-15) — both carry the "pointer arg vs
+    // non-pointer param" -20 — and the old `best_score = -1` seed
+    // threw the winner away, so the caller stayed "ambiguous" and
+    // emitted the bogus "non-virtual inheritance yields multiple
+    // subobjects". Track "have we scored anyone yet" separately.
+    int best_score = 0;
+    bool have_best = false;
     bool best_ambig = false;
     for (Function* m : hits) {
-        if (!candidate_arity_ok(m)) continue;
+        if (!candidate_arity_ok(m)) {
+            if (kDbgPick) {
+                std::fprintf(stderr, "[pick]   cand#%p arity-rejected\n",
+                             static_cast<const void*>(m));
+            }
+            continue;
+        }
         const std::size_t user_param_count = m->params.size() >= 1
             ? m->params.size() - 1 : 0;
         if (user_param_count < args_ast.children.size()) continue;
@@ -670,20 +725,45 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             // `lower_call_args`'s IL detection (which
             // requires the param to be initializer_list)
             // never fired.
-            if (a->kind == NodeKind::InitList && pv && pv->type) {
-                const Type* pty = pv->type;
-                if (pty->kind == TypeKind::Reference
-                    && pty->pointee) {
-                    pty = pty->pointee;
-                }
-                if (pty && pty->kind == TypeKind::Struct
-                    && pty->class_def
-                    && pty->class_def->name.size() >= 17
-                    && pty->class_def->name.substr(0, 17)
-                            == "initializer_list<") {
-                    sum += 100;
-                    continue;
-                }
+            if (a->kind == NodeKind::InitList && pv
+                && is_initializer_list_type(pv->type)) {
+                sum += 100;
+                continue;
+            }
+            // #763 — the MIRROR of CB-111 above, and the same blind
+            // spot read from the other end. When the arg is NOT a
+            // braced list, an `initializer_list<E>` param is barely a
+            // candidate at all: [over.ics.list] ranks list-
+            // initialisation sequences only, so the sole way a plain
+            // expression reaches such a param is the IDENTITY
+            // conversion — the arg must already BE an
+            // `initializer_list<E>`, which the structural-match arm
+            // below rewards with +40 on its own. Anything else (a
+            // different type, or — the case that matters here — a type
+            // that could not be pre-lowered at all) has no conversion
+            // sequence to it.
+            //
+            // Without this arm `unordered_set<K>::insert(x)` with an
+            // unlowerable `x` tied `insert(Key)` against
+            // `insert(initializer_list<Key>)` at 5:5 — both params are
+            // by-value Structs, so the value-category band gave both
+            // the same score and the structural block below scored 0
+            // on the null arg type — and the tie surfaced as the bogus
+            // "ambiguous member … non-virtual inheritance yields
+            // multiple subobjects". That is instantiate.cpp's
+            // `child_surrounding_storage.insert(kv.first)`; `kv.first`
+            // is untyped there because cpplet's own std/unordered_map
+            // iterator is the bare node (`kv.key` / `kv.value`), a
+            // documented std-departure — but the picker must not turn
+            // an untyped argument into a bogus ambiguity either way.
+            // One-sided like the rest of the family: only the param
+            // kind a plain expression provably cannot initialise is
+            // scored down.
+            if (a->kind != NodeKind::InitList && pv
+                && is_initializer_list_type(pv->type)
+                && !is_initializer_list_type(
+                        i < arg_types.size() ? arg_types[i] : nullptr)) {
+                sum -= 20;
             }
             // #763 — same blind spot as CB-111 above, one step wider.
             // A brace-init arg with TWO OR MORE elements pre-lowers to
@@ -837,12 +917,22 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                 }
             }
         }
+        if (kDbgPick) {
+            std::fprintf(stderr, "[pick]   cand#%p params=%zu => %s sum=%d\n",
+                         static_cast<const void*>(m), user_param_count,
+                         reject ? "REJECT" : "score", sum);
+        }
         if (reject) continue;
-        if (sum > best_score) {
-            best = m; best_score = sum; best_ambig = false;
+        if (!have_best || sum > best_score) {
+            best = m; best_score = sum; have_best = true; best_ambig = false;
         } else if (sum == best_score) {
             best_ambig = true;
         }
+    }
+    if (kDbgPick) {
+        std::fprintf(stderr, "[pick] best=%p score=%d ambig=%d\n",
+                     static_cast<const void*>(best), best_score,
+                     static_cast<int>(best_ambig));
     }
     return (best && !best_ambig) ? best : nullptr;
 }

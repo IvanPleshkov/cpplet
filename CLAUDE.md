@@ -97,6 +97,12 @@ pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·
 `CPPLET_DBG_PEEL=1` (alias-peel trace: every peel_alias_by_name hop plus
 each resolve_class_decl_for_type key/structural verdict, deduce.cpp — the
 go-to tool when a deduction bottoms out in an alias chain, #729) ·
+`CPPLET_DBG_PICK=1` (member-call re-pick trace: one block per
+`repick_method_by_score` call with each arg's AST kind / value
+category / pre-lowered IR-type kind (`irtype=-1` = untyped, the blind
+spot the scoring arms exist to cover) and every candidate's total —
+the go-to tool for the "ambiguous member … multiple subobjects"
+#530/#763 family, callable_select.cpp) ·
 `CPPLET_TRACE=1` (write `<input>.trace` parser step-trace next to the
 input; off by default) · `CPPLET_HEAP_POISON=1` (mark freed heap cells
 indeterminate so a guest use-after-free READ traps loudly with node kind

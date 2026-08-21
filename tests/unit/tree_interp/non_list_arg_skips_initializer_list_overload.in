@@ -1,0 +1,60 @@
+// #763 — the MIRROR of the CB-111 arm in the ambiguity-recovery
+// re-pick: a member call whose argument is NOT a braced list, against
+// an overload set that pairs a by-value class param with an
+// `initializer_list<E>` one — the shape of `std::unordered_set<K>`'s
+// `insert(Key)` / `insert(initializer_list<Key>)`.
+//
+// Both params are by-value Structs, so the value-category band scores
+// them identically, and when the argument's type cannot be pre-lowered
+// (or is simply neither type) every structural arm scores 0 on that
+// slot for BOTH candidates. The set tied and the tie surfaced as the
+// bogus "ambiguous member 'ins' … non-virtual inheritance yields
+// multiple subobjects".
+//
+// [over.ics.list] ranks list-initialisation sequences only, so the one
+// way a plain expression reaches an `initializer_list<E>` param is the
+// identity conversion — the argument must already BE an
+// `initializer_list<E>`. Anything else provably cannot initialise it,
+// so the list overload is not a candidate at all.
+//
+// This is `child_surrounding_storage.insert(kv.first)` in
+// src/semantics/instantiate.cpp; `kv.first` is untyped there because
+// cpplet's std/unordered_map iterator is the bare node (`kv.key` /
+// `kv.value`), a documented std-departure. `nullptr` stands in for the
+// unlowerable argument here: it defeats the resolver the same way, and
+// unlike a typed argument it keeps both candidates at the same
+// structural score.
+//
+// `ins(Key)`'s body deliberately never reads `k` — converting a
+// `nullptr` argument to a class parameter with a `nullptr_t`
+// constructor still materialises the raw null instead of running that
+// constructor (a separate, pre-existing lowering gap). Which overload
+// the call BINDS to is what this test pins.
+
+#include <initializer_list>
+
+struct Key {
+    int v;
+    Key() : v(0) {}
+    Key(decltype(nullptr)) : v(9) {}
+};
+
+struct Set {
+    int tag;
+    Set() : tag(0) {}
+    void ins(Key k) { tag = 1; }
+    void ins(std::initializer_list<Key> il) { tag = 2; }
+};
+
+int main() {
+    Set s;
+    s.ins(nullptr);
+    if (s.tag != 1) return 1;
+
+    // The CB-111 direction must survive: a braced list still outranks
+    // the by-value class param.
+    Set t;
+    t.ins({Key(), Key()});
+    if (t.tag != 2) return 2;
+    return 0;
+}
