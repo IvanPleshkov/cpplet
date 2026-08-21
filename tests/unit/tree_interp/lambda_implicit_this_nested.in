@@ -1,0 +1,111 @@
+// Implicit this-capture, the cases that pin WHERE the synthesis may
+// happen (#803). `lower_lambdas` leaves two LambdaExpr copies per
+// nested closure — the original in user code and the deep copy inside
+// the enclosing closure's `operator()` — and `bind_capture_types`
+// walks both. The `__this` field and the `operator()` body rewrite
+// must be produced exactly once (the rewrite is not idempotent:
+// running it twice yields `this->__this->__this->m`), while the
+// CaptureList entry has to be added to BOTH copies, because each copy
+// constructs the closure at its own site.
+//
+// `sizeof` on the closure is the behavioural probe for that: an empty
+// closure is 1 byte, one that captured `this` holds exactly one
+// pointer.
+//
+// Each numbered `return` marks the assert that failed.
+
+struct Box {
+    int v = 2;
+    int w = 40;
+
+    // 1. Nested lambdas, only the inner one names a member: the
+    //    inner closure's `this` must be the user's Box, reached
+    //    through the outer closure's own captured this.
+    int nested_inner() {
+        auto outer = [=]() {
+            auto inner = [=]() { return v; };
+            return inner() + 1;
+        };
+        return outer();
+    }
+
+    // 2. Both levels name members, and a local rides along.
+    int nested_both() {
+        int k = 100;
+        auto outer = [=]() {
+            auto inner = [=]() { return v + k; };
+            return inner() + w;
+        };
+        return outer();
+    }
+
+    // 3. Three levels deep — every frame has to forward the same
+    //    user-visible `this` outward.
+    int nested_deep() {
+        auto a = [=]() {
+            auto b = [=]() {
+                auto c = [&]() { return v; };
+                return c() + 1;
+            };
+            return b() + 1;
+        };
+        return a();
+    }
+
+    // 4. A local of the enclosing function shadows a member name:
+    //    the LOCAL is what the name denotes, so it is captured as an
+    //    ordinary by-value capture and no this-capture appears.
+    int shadow_outer_local() {
+        int v = 100;
+        auto go = [=]() { return v; };
+        return go() + this->v;
+    }
+
+    // 5. A local declared inside the lambda body shadows a member
+    //    name too — the member `w` is still reached through this.
+    int shadow_body_local() {
+        auto go = [=]() { int v = 50; return v + w; };
+        return go();
+    }
+
+    // 6. Negative control: a lambda in a member function that names
+    //    no member gets NO `__this` field — the closure stays empty.
+    unsigned long empty_closure_size() {
+        auto go = [=](int a) { return a * 2; };
+        if (go(3) != 6) return 0;
+        return sizeof(go);
+    }
+
+    // 7. …and one that does name a member holds exactly one pointer:
+    //    the capture is synthesized once, not once per LambdaExpr
+    //    copy.
+    unsigned long this_closure_size() {
+        auto go = [=](int a) { return a * v; };
+        if (go(3) != 6) return 0;
+        return sizeof(go);
+    }
+
+    // 8. Same, for the nested shape: the inner closure captures only
+    //    `this` (forwarded from the outer frame), never a second copy
+    //    of it.
+    unsigned long nested_closure_size() {
+        auto outer = [=]() {
+            auto inner = [=]() { return v; };
+            return sizeof(inner);
+        };
+        return outer();
+    }
+};
+
+int main() {
+    Box b;
+    if (b.nested_inner() != 3) return 1;
+    if (b.nested_both() != 142) return 2;
+    if (b.nested_deep() != 4) return 3;
+    if (b.shadow_outer_local() != 102) return 4;
+    if (b.shadow_body_local() != 90) return 5;
+    if (b.empty_closure_size() != 1) return 6;
+    if (b.this_closure_size() != 8) return 7;
+    if (b.nested_closure_size() != 8) return 8;
+    return 0;
+}

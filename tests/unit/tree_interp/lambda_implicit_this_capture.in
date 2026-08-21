@@ -1,0 +1,98 @@
+// Implicit this-capture ([expr.prim.lambda.capture]/7, #803): a
+// `[=]` or `[&]` lambda written inside a non-static member function
+// that names a member — a data member, an implicit-this member call,
+// or `this` itself — captures `this`. `expand_default_captures`
+// used to drop those names on the floor (`find_outer_local` returns
+// null for a class member) and the closure ended up with neither a
+// `__this` field nor a capture entry, so the body mislowered to a
+// Placeholder at run time.
+//
+// `[=]` and `[&]` both capture `this` BY POINTER (C++17
+// [expr.prim.lambda.capture]/8) — hence `bump()` below observes the
+// mutation through a `[=]` lambda too. `[*this]` (by value) is a
+// separate, explicit-only shape and is still unimplemented.
+//
+// Each numbered `return` marks the assert that failed.
+
+struct Box {
+    int v = 7;
+    int w = 3;
+
+    int trip(int x) const { return x * 3; }
+
+    // 1. `[=]` reading a data member.
+    int by_value() {
+        auto go = [=]() { return v + 1; };
+        return go();
+    }
+
+    // 2. `[&]` reading a data member.
+    int by_ref() {
+        auto go = [&]() { return v + 2; };
+        return go();
+    }
+
+    // 3. Implicit-this member call from inside the lambda.
+    int call_member() {
+        auto go = [=]() { return trip(v); };
+        return go();
+    }
+
+    // 4. Member and enclosing local mixed in one capture list.
+    int mixed() {
+        int k = 5;
+        auto go = [=]() { return v + w + k; };
+        return go();
+    }
+
+    // 5. Explicit `this->m` inside a `[=]` lambda: the name scan
+    //    never sees a bare `v`, so the ThisExpr itself has to
+    //    trigger the capture.
+    int explicit_this() {
+        auto go = [=]() { return this->v * 2; };
+        return go();
+    }
+
+    // 6. A parameter of the lambda shadows a member name — the
+    //    parameter wins, and the member `w` still routes through
+    //    the captured this.
+    int param_shadow() {
+        auto go = [=](int v) { return v + w; };
+        return go(1);
+    }
+
+    // 7. `[=]` captures `this` by POINTER: writes through it are
+    //    visible on the original object.
+    int bump() {
+        auto go = [=]() { v = v + 10; };
+        go();
+        return v;
+    }
+
+    // 8. `[&]` writing a member and a captured local at once.
+    int bump_ref() {
+        int seen = 0;
+        auto go = [&]() { seen = v; v = v + 1; };
+        go();
+        return seen * 100 + v;
+    }
+};
+
+int main() {
+    Box b;
+    if (b.by_value() != 8) return 1;
+    if (b.by_ref() != 9) return 2;
+    if (b.call_member() != 21) return 3;
+    if (b.mixed() != 15) return 4;
+    if (b.explicit_this() != 14) return 5;
+    if (b.param_shadow() != 4) return 6;
+
+    Box c;
+    if (c.bump() != 17) return 7;
+    if (c.v != 17) return 8;
+
+    Box d;
+    if (d.bump_ref() != 708) return 9;
+    if (d.v != 8) return 10;
+    return 0;
+}
