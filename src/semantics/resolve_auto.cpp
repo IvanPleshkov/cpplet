@@ -234,7 +234,13 @@ bool mentions_dependent_name(const Node& n) {
 // something, so the CB-200 residual loop can count auto-progress in
 // its break condition. Once deduced, the type no longer contains an
 // auto anchor, so a re-walk reports false — the count is monotone
-// and cannot keep the fixpoint loop alive spuriously.
+// and cannot keep the fixpoint loop alive spuriously. That monotony
+// holds ONLY because of the contains_auto_anchor guard on the
+// inferred type below: without it, `auto v = g();` with g's own
+// `auto` return still undeduced infers to `auto`, the splice swaps
+// `auto` for `auto`, and the site "succeeds" again every round —
+// the exact self-confirming counter that made the first #577 landing
+// non-convergent on big std TUs (night-7).
 bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
     if (vd.children.size() < 3) return false;
     Node& type = *vd.children[0];
@@ -243,6 +249,13 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope) {
     NodePtr inferred = infer_type(init, st, scope);
     if (!inferred) return false;
     if (mentions_dependent_name(*inferred)) return false;
+    // #577 — an inferred type that still contains an `auto` anchor is
+    // a non-answer (e.g. the initializer calls a function whose own
+    // return type hasn't been deduced yet). Splicing it would swap
+    // `auto` for `auto` while reporting progress — the CB-200 loop's
+    // break condition counts that as forward motion forever (the
+    // night-7 non-convergence). Leave the slot open for a later hop.
+    if (contains_auto_anchor(*inferred)) return false;
     // Template-style deduction per [dcl.spec.auto.deduct]:
     //   - bare `auto` / non-reference wrapper (`const auto`): full
     //     decay — strip top-level ref + cv, decay arrays / functions.
@@ -303,6 +316,11 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope) {
     if (!body_scope) body_scope = outer_scope;
     NodePtr inferred = infer_type(*returns.front(), st, body_scope);
     if (!inferred) return false;
+    // #577 — same guard as resolve_var_decl: `return g();` where g's
+    // own `auto` return isn't deduced yet infers to `auto` — splicing
+    // that is a self-confirming no-op that keeps the fixpoint loop
+    // reporting progress forever.
+    if (contains_auto_anchor(*inferred)) return false;
     // Consistency: every additional return statement must infer to a
     // structurally-equal type. If any disagrees we leave the auto
     // unresolved — that surfaces the conflict in downstream consumers

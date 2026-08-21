@@ -1,0 +1,23 @@
+// #577 — convergence pin for the CB-200 residual loop's auto-progress
+// term. This TU instantiates enough of vector/unique_ptr/unordered_set
+// that the residual loop runs several rounds with real late-round auto
+// deductions. --max-resolve-rounds=8 (via .args) is the tripwire: a
+// re-introduced non-monotone auto counter (the night-7 shape — counting
+// auto-for-auto self-deductions as progress) keeps the loop alive every
+// round and slams into the cap as a hard error instead of passing.
+#include <memory>
+#include <vector>
+#include <string_view>
+#include <unordered_set>
+
+struct Leaf { std::string_view text; };
+
+int main() {
+    Leaf l;
+    l.text = "x";
+    std::unordered_set<std::string_view> s;
+    s.insert(l.text);
+    std::vector<std::unique_ptr<Leaf>> v;
+    v.push_back(std::make_unique<Leaf>());
+    return (s.size() == 1 && v.size() == 1) ? 0 : 1;
+}

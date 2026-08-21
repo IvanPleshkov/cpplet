@@ -1,0 +1,3 @@
+-I
+std
+--max-resolve-rounds=8

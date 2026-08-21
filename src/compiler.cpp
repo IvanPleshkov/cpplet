@@ -1029,18 +1029,22 @@ int Compiler::run_pipeline(Stage stop) {
             timed(("resolve_overloads#chain3" + suffix).c_str(), [&] {
                 ro_progress = resolve_overloads(st, registry, diagnostics_, *root);
             });
-            // #577 — REVERTED (2026-08-15): counting auto-deductions
-            // into this break condition looked monotone but is not —
-            // registry instance trees can be re-created across rounds
-            // with fresh (un-deduced) auto nodes, so under libstdc++'s
-            // container ordering big std TUs kept reporting progress
-            // every round and slammed into --max-resolve-rounds as a
-            // hard error (325/832 std tests in the night-7 container;
-            // libc++ ordering happened to converge and masked it
-            // locally). The deduced-count plumbing on
-            // resolve_auto_types* stays (harmless, useful for a
-            // future stable-site dedupe); the loop is back to the
-            // instance-delta + resolve_overloads signal. See #577.
+            // #577 — RE-LANDED (2026-08-21): the first landing of this
+            // term was non-convergent (night-7: 325/832 std failures
+            // under libstdc++) and got reverted, but the real culprit
+            // was the COUNTER, not the term: `resolve_auto_types*`
+            // counted self-confirming deductions — `auto v = g();`
+            // with g's own `auto` return still undeduced infers to
+            // `auto`, the splice swapped `auto` for `auto`, and the
+            // same ~158 template-body sites reported "progress" every
+            // round forever. resolve_auto.cpp now rejects an inferred
+            // type that still contains an auto anchor, which makes the
+            // count monotone (a real deduction removes the anchor, so
+            // a site can fire at most once per node), and the term is
+            // convergent by construction. Without it the loop breaks
+            // one round too early and truncates real deduction chains
+            // (proven live: entries stabilise at round 2 while rounds
+            // 2-3 still deduce 3+2 real sites).
             int auto_progress = 0;
             timed(("resolve_auto_types#chain3" + suffix).c_str(), [&] {
                 auto_progress = resolve_auto_types_with_instances(st, *root, registry);
@@ -1049,7 +1053,8 @@ int Compiler::run_pipeline(Stage stop) {
                 std::fprintf(stderr, "[DBG-CHAIN] round=%d auto_deduced=%d\n",
                              chain_round + 1, auto_progress);
             const std::size_t entries_after = registry.entries().size();
-            if (entries_after == entries_before && !ro_progress) break;
+            if (entries_after == entries_before && !ro_progress
+                && !auto_progress) break;
         }
         if (chain_round == max_resolve_rounds_) {
             diagnostics_.error({},
