@@ -94,6 +94,9 @@ a `pins=0 inst_created>0` line is the #330 under-iteration shape; silent
 by default because the golden protocol asserts on combined stdout+stderr),
 `CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
 pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·
+`CPPLET_DBG_PEEL=1` (alias-peel trace: every peel_alias_by_name hop plus
+each resolve_class_decl_for_type key/structural verdict, deduce.cpp — the
+go-to tool when a deduction bottoms out in an alias chain, #729) ·
 `CPPLET_TRACE=1` (write `<input>.trace` parser step-trace next to the
 input; off by default) · `CPPLET_HEAP_POISON=1` (mark freed heap cells
 indeterminate so a guest use-after-free READ traps loudly with node kind

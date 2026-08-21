@@ -1,0 +1,22 @@
+// #729 — `using type = const typename A::value_type*;` (the
+// alloc_const_pointer shape in std/memory). The cv-qualifier between
+// `=` and `typename` hid the keyword from using-alias's own leading-
+// typename swallow AND from every typename-prefix context, so the
+// alias never folded: the ClassBody kept raw tokens, every instance
+// of the template got an EMPTY class scope, and downstream the
+// vector<unique_ptr<T>> const_iterator chain bottomed out here.
+template<class A, class = void>
+struct helper { using type = const typename A::value_type*; };
+
+// And the no-pointer / volatile-spelling variants of the same gap.
+template<class A>
+struct helper2 { using type = const typename A::value_type; };
+
+struct W { using value_type = int; };
+
+int main() {
+    int x = 7;
+    helper<W>::type p = &x;
+    helper2<W>::type y = 35;
+    return *p + y == 42 ? 0 : 1;
+}

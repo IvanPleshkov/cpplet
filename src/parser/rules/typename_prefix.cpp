@@ -219,6 +219,29 @@ public:
         const bool after_template_head =
             i > 0 && peek(p, i, -1)
             && peek(p, i, -1)->kind == NodeKind::TemplateParamList;
+        // `using X = const typename T::name;` (#729): using-alias
+        // swallows a typename sitting DIRECTLY after its `=`, but a
+        // cv-qualifier in between hides it from that rule and from
+        // every context above (a ClassBody/NamespaceBody parent
+        // matches none of them). Recognise the exact back-context
+        // `[using, NameRef, =, cv+]` — unambiguous in any decl scope:
+        // template-parameter `typename` can't follow `=` + cv, and a
+        // requires-body type-requirement has no `using` head.
+        const bool in_using_target = [&] {
+            int off = -1;
+            const Node* prev = i > 0 ? peek(p, i, off) : nullptr;
+            while (prev
+                   && (is_kw(prev, KeywordId::Const)
+                       || is_kw(prev, KeywordId::Volatile))) {
+                --off;
+                prev = peek(p, i, off);
+            }
+            if (!prev || !is_punct(prev, PunctuatorId::Assign)) return false;
+            const Node* nm = peek(p, i, off - 1);
+            const Node* us = peek(p, i, off - 2);
+            return nm && nm->kind == NodeKind::NameRef
+                && is_kw(us, KeywordId::Using);
+        }();
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && p.kind != NodeKind::ArgList
@@ -226,7 +249,8 @@ public:
             && !in_block_var_decl
             && !in_unfolded_targs
             && !in_block_targs
-            && !after_template_head) {
+            && !after_template_head
+            && !in_using_target) {
             return {};
         }
         if (i > 0 && !in_block_var_decl) {

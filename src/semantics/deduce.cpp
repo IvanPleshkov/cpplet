@@ -11,6 +11,8 @@
 #include "semantics/value_category.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <unordered_set>
 
@@ -389,6 +391,7 @@ const Declaration* resolve_class_decl_for_type(
         const Node* t, SymbolTable& st, const Scope* scope,
         const InstanceRegistry* registry);
 const Scope* class_scope_of(const Declaration& d);
+const Node* tid_head_leaf(const Node& head);
 
 // Alias peel that survives copies: prefer the node's own
 // resolved_decl (via unwrap_alias), fall back to name lookup, and
@@ -399,7 +402,13 @@ const Scope* class_scope_of(const Declaration& d);
 const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
                                const Scope* scope,
                                const InstanceRegistry* registry = nullptr) {
+    static const bool dbg = std::getenv("CPPLET_DBG_PEEL") != nullptr;
     for (int i = 0; t && i < 10; ++i) {
+        if (dbg) {
+            std::fprintf(stderr, "[peel] hop %d kind=%d text='%.*s'\n", i,
+                         static_cast<int>(t->kind),
+                         static_cast<int>(t->text.size()), t->text.data());
+        }
         if (const Node* u = unwrap_alias(t); u && u != t) {
             t = u;
             continue;
@@ -429,15 +438,36 @@ const Node* peel_alias_by_name(const Node* t, SymbolTable& st,
             && t->children[t->children.size() - 2]
             && t->children[t->children.size() - 2]->kind
                    == NodeKind::TemplateId) {
+            const Node* tid = t->children[t->children.size() - 2].get();
+            if (dbg) {
+                const Node* hl = tid->children.empty()
+                                     ? nullptr
+                                     : tid_head_leaf(*tid->children[0]);
+                std::fprintf(stderr, "[peel] qn: class='%.*s' leaf='%.*s'\n",
+                             hl ? static_cast<int>(hl->text.size()) : 0,
+                             hl ? hl->text.data() : "",
+                             static_cast<int>(t->children.back()->text.size()),
+                             t->children.back()->text.data());
+            }
             const Declaration* cd = resolve_class_decl_for_type(
-                t->children[t->children.size() - 2].get(), st, scope,
-                registry);
-            if (!cd) return t;
+                tid, st, scope, registry);
+            if (!cd) {
+                if (dbg) std::fprintf(stderr, "[peel] stop: no class decl\n");
+                return t;
+            }
             const Scope* cs = class_scope_of(*cd);
-            if (!cs) return t;
+            if (!cs) {
+                if (dbg) std::fprintf(stderr, "[peel] stop: no class scope\n");
+                return t;
+            }
             const auto* hit =
                 cs->find_direct(t->children.back()->text);
-            if (!hit || hit->empty()) return t;
+            if (!hit || hit->empty()) {
+                if (dbg) std::fprintf(stderr, "[peel] stop: no member '%.*s'\n",
+                                      static_cast<int>(t->children.back()->text.size()),
+                                      t->children.back()->text.data());
+                return t;
+            }
             const Node* target = nullptr;
             for (const Declaration* ad : *hit) {
                 if (!ad || !ad->ast_node) continue;
@@ -661,17 +691,29 @@ const Declaration* resolve_class_decl_for_type(
         req.kind = LookupKind::Ordinary;
         return pick_concrete(lookup(st, req));
     };
+    static const bool dbg = std::getenv("CPPLET_DBG_PEEL") != nullptr;
     std::string key;
     if (spell_instance_key(*t, InstanceKeyStyle{}, key)) {
-        if (const Declaration* d = by_key(key)) return d;
+        if (const Declaration* d = by_key(key)) {
+            if (dbg) std::fprintf(stderr, "[rcd] key1 hit '%s'\n", key.c_str());
+            return d;
+        }
+        if (dbg) std::fprintf(stderr, "[rcd] key1 miss '%s'\n", key.c_str());
     }
     std::string key2;
     if (spell_receiver_key_fill_defaults(*t, key2)) {
-        if (const Declaration* d = by_key(key2)) return d;
+        if (const Declaration* d = by_key(key2)) {
+            if (dbg) std::fprintf(stderr, "[rcd] key2 hit '%s'\n", key2.c_str());
+            return d;
+        }
+        if (dbg) std::fprintf(stderr, "[rcd] key2 miss '%s'\n", key2.c_str());
     }
     if (registry) {
-        return find_instance_structural(*t, *registry, st, scope);
+        const Declaration* d = find_instance_structural(*t, *registry, st, scope);
+        if (dbg) std::fprintf(stderr, "[rcd] structural %s\n", d ? "hit" : "miss");
+        return d;
     }
+    if (dbg) std::fprintf(stderr, "[rcd] no registry\n");
     return nullptr;
 }
 
