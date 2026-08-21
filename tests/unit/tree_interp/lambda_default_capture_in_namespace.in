@@ -1,0 +1,105 @@
+// `[=]` / `[&]` default-capture expansion for a lambda written inside a
+// NAMESPACE (#763).
+//
+// `lower_lambdas` parks each synthesised closure class at the front of
+// its innermost enclosing `NamespaceBody` (Root only when there is no
+// enclosing namespace) so the deep-copied body keeps seeing the
+// namespace's own unqualified names. `bind_capture_types` still looked
+// for that class among Root's DIRECT children, so for every namespaced
+// lambda all three of its passes returned early: no default-capture
+// expansion, no capture-field typing, no init-capture sync. The body's
+// free names then had nothing to resolve to inside the closure and
+// escaped outward to namespace scope — lowering to a Placeholder the
+// interpreter refuses to run, or, when a same-named namespace-scope
+// function happened to exist, to that function (the self-interpretation
+// residue: a call into a captured `std::function rewrite` was checked
+// against the free `rewrite(Node&, const TargetMaps&, int, ...)` and
+// rejected as "too few arguments").
+//
+// Cases 1-3 pin the parking depths (`[&]` and `[=]` in a named
+// namespace, then one namespace deeper); case 4 pins the nested-lambda
+// ordering contract — an inner closure can only be expanded after the
+// enclosing closure's fields exist, which is what the outermost-first
+// replay of the collected closures buys; cases 5-6 pin the unnamed
+// namespace, case 5 being the shadowing shape the arity checker
+// misread. Case 7 keeps the shadowed free function itself callable.
+
+namespace N {
+
+// 1. [&] inside a named namespace: writes reach the original local.
+int by_ref() {
+    int total = 1;
+    auto go = [&]() { total = total + 4; };
+    go();
+    return total;
+}
+
+// 2. [=] inside a named namespace.
+int by_value() {
+    int seed = 3;
+    auto go = [=]() { return seed * 2; };
+    return go();
+}
+
+namespace inner {
+// 3. one namespace deeper — the closure parks in `inner`, not `N`.
+int deep() {
+    int a = 2;
+    int b = 5;
+    auto go = [&]() { return a + b; };
+    return go();
+}
+}  // namespace inner
+
+// 4. nested lambdas inside a namespace: the inner closure reads the
+//    OUTER closure's capture field, so the outer must be expanded first.
+int nested() {
+    int base = 10;
+    auto outer = [&]() {
+        auto in = [&]() { return base + 1; };
+        return in();
+    };
+    return outer();
+}
+
+}  // namespace N
+
+namespace {
+
+// 5. Unnamed namespace — the shape the self-hosting TU hits. The local
+//    `pick` shadows the namespace-scope `pick(int, int)`; from inside
+//    the lambda body the capture field must win, both for the call and
+//    for the arity check that runs over the hoisted copy. `pick(3)`
+//    used to be checked against the two-parameter free function and
+//    rejected before the program ever ran.
+int twice(int n) { return n * 2; }
+
+int pick(int a, int b) { return a + b; }
+
+int shadowed() {
+    int (*pick)(int) = &twice;
+    int total = 0;
+    auto go = [&]() { total = pick(3); };
+    go();
+    return total;
+}
+
+int anon() {
+    int n = 8;
+    auto go = [&]() { n = n * 3; };
+    go();
+    return n;
+}
+
+}  // namespace
+
+int main() {
+    if (N::by_ref() != 5) return 1;
+    if (N::by_value() != 6) return 2;
+    if (N::inner::deep() != 7) return 3;
+    if (N::nested() != 11) return 4;
+    if (shadowed() != 6) return 5;
+    if (anon() != 24) return 6;
+    if (pick(1, 2) != 3) return 7;
+    return 0;
+}

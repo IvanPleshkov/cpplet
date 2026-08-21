@@ -40,12 +40,27 @@ const Node* outer_type_for_name(std::string_view name, Scope* from,
 }
 
 // Locate the synthesised closure class for a LambdaExpr by its
-// stashed name. Searches Root's children — lower_lambdas hoists every
-// synth class to file scope.
+// stashed name. Searches Root's children AND every namespace body
+// reachable from it: since #729 (363f4c51) `lower_lambdas` parks a
+// closure at the FRONT of its INNERMOST ENCLOSING namespace body
+// rather than at Root, so a Root-only scan silently misses every
+// lambda written inside a `namespace { … }` — and each of the three
+// callers below then returns early, so `[&]`/`[=]` expansion, capture
+// field typing and init-capture syncing were all skipped for
+// namespaced lambdas (#763: a `[&]` body's free names escaped the
+// closure and resolved against namespace scope). Only the namespace
+// spine is descended — closures are never parked anywhere else — so
+// this stays proportional to the namespace structure, not the TU.
 Node* find_closure_class(Node& root, std::string_view name) {
     for (auto& c : root.children) {
+        if (!c) continue;
+        if (c->kind == NodeKind::NamespaceDecl
+            || c->kind == NodeKind::NamespaceBody) {
+            if (Node* hit = find_closure_class(*c, name)) return hit;
+            continue;
+        }
         if (c->kind != NodeKind::ClassDecl) continue;
-        if (c->children.empty()) continue;
+        if (c->children.empty() || !c->children[0]) continue;
         if (c->children[0]->kind != NodeKind::NameRef) continue;
         if (c->children[0]->text == name) return c.get();
     }
@@ -664,14 +679,23 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
     }
 }
 
-void expand_walk(Node& n, Node& root, Scope* current, SymbolTable& st) {
+// `defer_closures` non-null = the user-code leg of pass 1: a hoisted
+// closure class met on the way is recorded instead of walked, so the
+// caller can replay them after all user code (see `bind_capture_types`).
+// Null = the replay leg, which walks the closure body normally.
+void expand_walk(Node& n, Node& root, Scope* current, SymbolTable& st,
+                  std::vector<Node*>* defer_closures) {
+    if (defer_closures && is_closure_class_decl(n)) {
+        defer_closures->push_back(&n);
+        return;
+    }
     if (n.kind == NodeKind::LambdaExpr) {
         expand_for_lambda(n, root, current, st);
     }
     Scope* child_scope = current;
     if (Scope* s = st.scope_for(&n)) child_scope = s;
     for (auto& c : n.children) {
-        if (c) expand_walk(*c, root, child_scope, st);
+        if (c) expand_walk(*c, root, child_scope, st, defer_closures);
     }
 }
 
@@ -689,27 +713,28 @@ void walk(Node& n, Node& root, Scope* current, SymbolTable& st) {
 }  // namespace
 
 void bind_capture_types(SymbolTable& st, Node& root) {
-    // Pass 1 — default-capture expansion. `lower_lambdas` hoists the
-    // closure classes to the FRONT of the root, ahead of the user code
-    // the lambdas came from, and leaves one LambdaExpr copy in each
-    // place. A lambda nested in another lambda's `operator()` can only
-    // be expanded once the ENCLOSING lambda's capture fields exist, so
-    // visit user code first (every outermost lambda lives there), then
-    // the closure classes outermost-first — closures are numbered
-    // bottom-up, so reverse declaration order is outermost-first.
+    // Pass 1 — default-capture expansion. `lower_lambdas` hoists each
+    // closure class to the FRONT of its innermost enclosing namespace
+    // body (Root when there is none), ahead of the user code the lambda
+    // came from, and leaves one LambdaExpr copy in each place. A lambda
+    // nested in another lambda's `operator()` can only be expanded once
+    // the ENCLOSING lambda's capture fields exist, so visit user code
+    // first (every outermost lambda lives there), then the closure
+    // classes outermost-first — closures are numbered bottom-up, so
+    // reverse declaration order is outermost-first. The collection walks
+    // the whole tree rather than only `root.children`, because closures
+    // parked inside a namespace would otherwise be expanded in plain
+    // declaration order (i.e. innermost-first, and before the user code
+    // they came from), which is exactly backwards.
     Scope* current = &st.root();
     if (Scope* s = st.scope_for(&root)) current = s;
     std::vector<Node*> closures;
-    for (auto& c : root.children) {
-        if (!c) continue;
-        if (is_closure_class_decl(*c)) {
-            closures.push_back(c.get());
-            continue;
-        }
-        expand_walk(*c, root, current, st);
-    }
+    expand_walk(root, root, current, st, &closures);
+    // Document order across containers reverses to outermost-first
+    // within each container, which is all the contract needs — a
+    // nested lambda always shares its parent's container.
     for (auto it = closures.rbegin(); it != closures.rend(); ++it) {
-        expand_walk(**it, root, current, st);
+        expand_walk(**it, root, current, st, /*defer_closures=*/nullptr);
     }
 
     // Pass 2 — capture-field typing and `[this]` body rewriting, in
@@ -785,8 +810,9 @@ void sync_for_lambda(Node& le, Node& root, Scope* enclosing,
         // expression, using the LAMBDA'S enclosing scope (where the
         // outer locals referenced in the init are visible). The
         // closure-class side can't do this on its own — the class is
-        // hoisted to root and its scope chain doesn't include
-        // enclosing-function locals. Splice the inferred type into
+        // hoisted out to its enclosing namespace (Root when there is
+        // none) and its scope chain doesn't include the defining
+        // function's locals. Splice the inferred type into
         // the field if it's still auto-shaped or a stale dependent
         // pin from an earlier `resolve_auto` pass.
         if (NodePtr inferred = infer_type(*cap.children[1], st, enclosing)) {
