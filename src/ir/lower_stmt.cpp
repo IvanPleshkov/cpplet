@@ -929,6 +929,36 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
         return placeholder(n, "switch condition did not lower");
     }
 
+    // #763 — enter the body Block's SCOPE by hand.
+    //
+    // Every other compound-statement carrier reaches its body through
+    // `lower_stmt`, whose prologue pushes `st_.scope_for(&n)`. A switch
+    // cannot: its labels have to end up as siblings of the dispatch
+    // gotos, so pass 3 below splices `body_ast`'s children FLAT into
+    // this Block and `lower_block` — and with it that scope push —
+    // never runs on the body node.
+    //
+    // Without this, a local declared in the body (`default: … const
+    // Node* p = …;`) is lowered with `current_scope_` still pointing at
+    // the ENCLOSING block: `lower_var_decl`'s `find_direct` misses the
+    // Declaration, so no `var_map_` entry is made, and every later use
+    // of the name fails ordinary lookup too and bottoms out in the
+    // "ambiguous or unresolved name" Placeholder. Untyped placeholder
+    // arguments then reach the member-call re-pick, tie there, and
+    // surface as the bogus "ambiguous member … non-virtual inheritance
+    // yields multiple subobjects" (the #530 misnomer).
+    //
+    // The body Block is the scope every statement below is
+    // syntactically inside, so this installs exactly what `lower_block`
+    // would have. Scopes chain to their parent, so nothing that
+    // resolved before stops resolving; a body-scope declaration can
+    // only shadow an outer one, which is the C++ answer anyway.
+    // Restored at the single exit below.
+    Scope* saved_scope = current_scope_;
+    if (Scope* body_scope = st_.scope_for(body_ast)) {
+        current_scope_ = body_scope;
+    }
+
     // Pass 1 — name every label, so the dispatch chain can be emitted
     // before the body statements it jumps into. A label buried inside
     // an inner block or loop (Duff's device, #587) is named here too
@@ -1033,6 +1063,7 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
         }
     }
     block_locals_.pop_back();
+    current_scope_ = saved_scope;
     return out;
 }
 

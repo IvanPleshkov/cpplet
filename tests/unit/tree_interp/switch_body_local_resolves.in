@@ -1,0 +1,100 @@
+// #763 — a local declared inside a switch's body block must resolve at
+// its uses.
+//
+// `lower_switch` splices the body's statements FLAT into its own IR
+// Block (the case labels have to be siblings of the dispatch gotos), so
+// `lower_block` — and with it `lower_stmt`'s scope push — never runs on
+// the body node. Every local declared there was therefore lowered with
+// `current_scope_` still pointing at the ENCLOSING block: no `var_map_`
+// entry was made and every later use of the name bottomed out in the
+// "ambiguous or unresolved name" Placeholder.
+//
+// The visible symptom on real input was a MISNAMED one: the untyped
+// placeholder arguments reached the member-call re-pick, tied there, and
+// came back as "ambiguous member 'append' … non-virtual inheritance
+// yields multiple subobjects" (the #530 misnomer family). This is the
+// last non-gated failure of the self-interpretation sweep —
+// src/ir/lower_collect.cpp:1249, `buf.append(ret_ty->text.data(),
+// ret_ty->text.size())` with `ret_ty` declared in a switch `default:`.
+//
+// Asserted behaviourally, not by a dump: a wrongly-bound `append`
+// overload (`append(size_type, CharT)` is the tied sibling) would build
+// a different string.
+
+#include <string>
+#include <string_view>
+
+struct Node {
+    std::string_view text;
+};
+
+int main() {
+    int sel = 1;
+    int r = 0;
+
+    // 1 — plain scalar local declared in the body block.
+    switch (sel) {
+        case 0:
+            r = 1;
+            break;
+        default:
+            r = 2;
+            int x = 5;
+            r += x;
+            break;
+    }
+    if (r != 7) return 1;
+
+    // 2 — a pointer local declared in the body block, then dereferenced
+    //     for a two-argument member call whose overload set ties without
+    //     argument types.
+    Node n;
+    n.text = "int";
+    std::string buf = "operator";
+    switch (sel) {
+        case 0:
+            buf += "+";
+            break;
+        default:
+            if (sel == 99) { buf += "!"; break; }
+            const Node* ret_ty = &n;
+            bool ok = false;
+            if (ret_ty && !ret_ty->text.empty()) {
+                buf.append(ret_ty->text.data(), ret_ty->text.size());
+                ok = true;
+            }
+            if (!ok) return 2;
+            break;
+    }
+    // `append(const CharT*, size_type)` — the (size_type, CharT) sibling
+    // would have appended `sizeof`-many copies of one char instead.
+    if (buf != "operatorint") return 3;
+
+    // 3 — the local's lifetime still belongs to the switch: a second run
+    //     through the same switch re-initialises it.
+    int total = 0;
+    for (int i = 0; i < 3; ++i) {
+        switch (i) {
+            default:
+                int acc = i * 10;
+                total += acc;
+                break;
+        }
+    }
+    if (total != 30) return 4;
+
+    // 4 — an inner block inside the body still nests correctly, and the
+    //     body-scope name stays visible after it.
+    switch (sel) {
+        default:
+            int outer = 4;
+            {
+                int inner = 5;
+                outer += inner;
+            }
+            if (outer != 9) return 5;
+            break;
+    }
+
+    return 0;
+}
