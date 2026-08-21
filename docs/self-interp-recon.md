@@ -247,3 +247,22 @@ lambda; 4a82e9ac [P11] no-absolute-score-floor + CB-111 mirror):
   C/POSIX surface, gated on the C-interop design.
 
 Trajectory: 85% → 89% → 94% → 97% → 98.4%. Non-gated ceiling: 189/191.
+
+## Ceiling reached (2026-08-21, late night)
+
+Tree at 7e9234a3 (lower_switch enters the body Block's scope — the
+switch-body-local ingredient no minimized repro caught): **189/191
+clean (99.0%)** — the non-gated ceiling. The only remaining 2 are the
+C-interop-gated pair (disk_file_system.cpp `fs`, preprocessor.cpp
+`localtime_r`), blocked on the C/C++ surface design by policy.
+
+Day trajectory (2026-08-21): 170 → 180 (#729+#731 cluster) → 185
+(#763 wave 1) → 188 (wave 2) → 189 (switch scope). #763 closed.
+
+The compile-clean axis is done. Next axes, in dependency order:
+1. --program TU-locality (#798, critical) + std ODR (#799) + merger
+   order (#800) — whole-program merge over src/*.cpp.
+2. Execution ladder blockers: #811 (inherited-field FieldAccess —
+   gates EVERYTHING, Node : NodePayload), #801/#797 (nullptr/pair
+   ctor materialization), #802 (captured-callable receiver), #804
+   (unordered_map iterator departure), #803.
