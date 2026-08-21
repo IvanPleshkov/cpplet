@@ -138,3 +138,29 @@ the way (cff0036b: the CB-200 loop no longer stops while first-time
 deductions are still landing) but does not flip these TUs on its own —
 verified post-re-land: lower.cpp and bind_capture_types.cpp still fail
 with the same signature. Next sweep gate: fix #731, expect ~187/191.
+
+## Re-sweep after the #729 wave (2026-08-21)
+
+Tree at 33dbff13 (#731 fix 2027a973, alias-chase slice 4502ae96,
+lambda-parking + receiver alias-chase 363f4c51, `const typename`
+using-alias parser fix 33dbff13): **180/191 clean (94%)**, up from
+170/191 — the +10 is exactly the #729 cluster, closed 10/10. The
+predicted ~187 overshot: the 21-TU residue of the last sweep held 11
+non-#729 failures, not 4. Remaining 11, by signature:
+
+- **8× `--dump-symbols: use of undeclared identifier`** (lower_collect
+  `most_derived`, lower_expr `then_is_lv`, parser.cpp `fail_pct`,
+  enum_decl `declarator_form`, deduce.cpp `fitsN`, instantiate.cpp
+  `out_type`, disk_file_system `fs` (function-scope namespace alias,
+  known), preprocessor `localtime_r` (POSIX gap, #595 family, known)).
+  The six new-looking ones are plausibly one shape — likely the #728
+  lambda-with-class-pointer-param family; needs minimization.
+- **2× `too few arguments to function`** (canonical_name `spell_impl`,
+  fold_variable_templates `rewrite`) — default-arg arity on
+  out-of-line/overloaded helpers; possibly one bug.
+- **1× ambiguous member `erase`** in `set<pair<const Variable*, int>>`
+  (cps_interp, tree-ir) — NOT the #729 shape (that cluster is clean);
+  new minimization target.
+
+Trajectory: 85% → 89% → 94%. Ceiling after #728 + the two-arity bug +
+the erase single: ~191/191 compile-clean.
