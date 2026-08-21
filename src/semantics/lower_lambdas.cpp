@@ -298,8 +298,17 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
     return cd;
 }
 
-void walk(Node& n, SymbolTable& st, int& next_id,
-           std::vector<NodePtr>& synth_classes) {
+void walk(Node& n, SymbolTable& st, int& next_id, Node* current_ns,
+           std::vector<std::pair<Node*, NodePtr>>& synth_classes) {
+    // Track the innermost enclosing NamespaceDecl: the closure class
+    // is parked there rather than at Root, so the deep-copied body's
+    // unqualified references to the namespace's own names (aliases
+    // like `TypePtr`, enum types, sibling classes) stay resolvable
+    // from the closure's scope chain. Hoisting to Root severed that
+    // chain and every such name inside a namespaced lambda silently
+    // failed to infer (#729's append signature: `msg.append(p, n)`
+    // args never typed, callsite never pinned).
+    Node* ns = (n.kind == NodeKind::NamespaceDecl) ? &n : current_ns;
     // Process children first so nested LambdaExprs get their synth
     // class tag (`n.text`) BEFORE we deep-copy this node's body. The
     // outer lambda's `build_closure_class` deep-copies its body into
@@ -307,7 +316,7 @@ void walk(Node& n, SymbolTable& st, int& next_id,
     // body still had an empty text at copy-time, the deep-copy lands
     // un-tagged and `lower_expr(LambdaExpr)` later trips on it.
     for (auto& c : n.children) {
-        if (c) walk(*c, st, next_id, synth_classes);
+        if (c) walk(*c, st, next_id, ns, synth_classes);
     }
     if (n.kind == NodeKind::LambdaExpr && n.text.empty()) {
         std::string raw = "__lambda_" + std::to_string(next_id++);
@@ -316,7 +325,7 @@ void walk(Node& n, SymbolTable& st, int& next_id,
             // Tag the LambdaExpr with the synth class name so
             // infer_type can recover it via `n.text`.
             n.text = name;
-            synth_classes.push_back(std::move(cd));
+            synth_classes.emplace_back(ns, std::move(cd));
         }
     }
 }
@@ -325,14 +334,40 @@ void walk(Node& n, SymbolTable& st, int& next_id,
 
 void lower_lambdas(SymbolTable& st, Node& root) {
     int next_id = 0;
-    std::vector<NodePtr> synth_classes;
-    walk(root, st, next_id, synth_classes);
-    // Hoist all synth'd closure classes to the front of Root so they
-    // dominate every later use. (Order within the prefix doesn't
-    // matter — they're all independent types.)
+    std::vector<std::pair<Node*, NodePtr>> synth_classes;
+    walk(root, st, next_id, /*current_ns=*/nullptr, synth_classes);
+    // Hoist each synth'd closure class to the front of its innermost
+    // enclosing namespace (Root when there is none) so it dominates
+    // every later use while keeping the namespace's names visible
+    // from the closure body. (Order within a prefix doesn't matter —
+    // the closures are independent types.)
     if (synth_classes.empty()) return;
-    auto& kids = root.children;
-    kids.insert(kids.begin(),
-                 std::make_move_iterator(synth_classes.begin()),
-                 std::make_move_iterator(synth_classes.end()));
+    // Iterate in REVERSE: each closure is inserted at the FRONT of
+    // its target, so reverse iteration reconstructs the collection
+    // order — the nested-default-capture expansion pass relies on
+    // outermost-first order among the hoisted classes.
+    for (auto it = synth_classes.rbegin(); it != synth_classes.rend();
+         ++it) {
+        auto& [ns, cd] = *it;
+        if (!ns) {
+            root.children.insert(root.children.begin(), std::move(cd));
+            continue;
+        }
+        // NamespaceDecl wraps its declarations in a NamespaceBody
+        // child — the closure goes at the FRONT of that body. A
+        // namespace without one (shouldn't happen post-parse) falls
+        // back to Root parking.
+        Node* body = nullptr;
+        for (auto& c : ns->children) {
+            if (c && c->kind == NodeKind::NamespaceBody) {
+                body = c.get();
+                break;
+            }
+        }
+        if (!body) {
+            root.children.insert(root.children.begin(), std::move(cd));
+            continue;
+        }
+        body->children.insert(body->children.begin(), std::move(cd));
+    }
 }

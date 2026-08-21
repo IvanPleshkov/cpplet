@@ -1,0 +1,35 @@
+// #729 — the "append" cluster shape: a lambda inside a NESTED
+// namespace whose body makes member calls on a local typed via a
+// namespace-scope alias (std::string). Three fixes meet here:
+// closure classes are parked in their innermost enclosing namespace
+// (hoisting to Root severed the scope chain for every unqualified
+// name the body used), resolve_member_call chases receiver type
+// aliases with the alias's own scope as the lookup origin, and the
+// receiver inference can fall back to the structural registry match.
+#include <string>
+
+namespace outer {
+namespace detail {
+
+struct Piece {
+    const char* data;
+    unsigned long size;
+};
+
+inline std::string wrap(const Piece& piece) {
+    auto build = [](const Piece& x) {
+        std::string msg = "[";
+        msg.append(x.data, x.size);
+        msg += "]";
+        return msg;
+    };
+    return build(piece);
+}
+
+}  // namespace detail
+}  // namespace outer
+
+int main() {
+    outer::detail::Piece p{"ab", 2};
+    return outer::detail::wrap(p) == "[ab]" ? 0 : 1;
+}

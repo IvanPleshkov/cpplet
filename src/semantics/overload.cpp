@@ -4432,13 +4432,19 @@ void resolve_member_call(SymbolTable& st,
     // resolve through the receiver type.
     if (!is_dtor_call && method_name_node->kind != NodeKind::NameRef) return;
 
-    NodePtr recv_type = infer_type(*member_access.children[0], st, scope);
+    // #729 — hand the registry through so the receiver inference can
+    // fall back to the structural instance match when no string key
+    // resolves from this scope (lambda bodies nested in namespaces
+    // were the observable failure: `msg.append(p, n)` on a local
+    // std::string never pinned there).
+    NodePtr recv_type = infer_type(*member_access.children[0], st, scope,
+                                   &registry);
     if (!recv_type) return;
 
     // `->` follows a pointer first; strip the outermost PointerType.
     // Then peel cv-qualifiers / references so a `const` (or ref)
     // receiver still resolves to its class. CB-173.
-    const Node& base = strip_cv_ref(
+    const Node* base_p = &strip_cv_ref(
         (member_access.punct_id == PunctuatorId::Arrow)
             ? strip_pointer(*recv_type)
             : *recv_type);
@@ -4460,34 +4466,71 @@ void resolve_member_call(SymbolTable& st,
             }
         }
     };
-    if (base.kind == NodeKind::NameRef
-        || base.kind == NodeKind::QualifiedName) {
-        collect_path(base);
-    } else if (base.kind == NodeKind::TemplateId
-               && !base.children.empty()
-               && base.children[0]) {
-        collect_path(*base.children[0]);
-    }
-    if (class_path.empty()) return;
-
-    LookupRequest class_req;
-    class_req.path = class_path;
-    class_req.from_scope = scope;
-    class_req.kind = LookupKind::Ordinary;
-    LookupResult class_res = lookup(st, class_req);
-    if (!class_res.found_any() || class_res.is_ambiguous) return;
-    // Pick the first DeclKind::Type candidate. cpplet's `lookup`
-    // surfaces both the canonical Declaration and a "bare-name alias"
-    // pointing at the same underlying template — accepting the
-    // first Type-kind hit lets local class templates `V` (which
-    // surface as size=2) resolve the same way as namespace-qualified
-    // ones (`std::vector`, size=1).
+    // #729 — the receiver's declared type may be a namespace-scope
+    // ALIAS (`std::string`): the looked-up alias Declaration carries
+    // no member scope, so the resolution used to give up right here
+    // whenever the callsite's scope couldn't otherwise reach the
+    // class (lambda bodies nested in namespaces were the observable
+    // failure — `msg.append(p, n)` never pinned). Chase the alias
+    // target and retry, bounded.
     const Declaration* class_d = nullptr;
-    for (const Declaration* d : class_res.candidates) {
-        if (d && d->kind == DeclKind::Type) { class_d = d; break; }
+    // Names inside an alias's target are written in the ALIAS'S OWN
+    // scope (`using string = basic_string<...>` spells a bare
+    // `basic_string` only resolvable from inside std) — after the
+    // first hop, look up from there instead of the callsite.
+    Scope* lookup_from = scope;
+    for (int hop = 0; hop < 4; ++hop) {
+        class_path.clear();
+        if (base_p->kind == NodeKind::NameRef
+            || base_p->kind == NodeKind::QualifiedName) {
+            collect_path(*base_p);
+        } else if (base_p->kind == NodeKind::TemplateId
+                   && !base_p->children.empty()
+                   && base_p->children[0]) {
+            collect_path(*base_p->children[0]);
+        }
+        if (class_path.empty()) return;
+
+        LookupRequest class_req;
+        class_req.path = class_path;
+        class_req.from_scope = lookup_from;
+        class_req.kind = LookupKind::Ordinary;
+        LookupResult class_res = lookup(st, class_req);
+        if (!class_res.found_any() || class_res.is_ambiguous) return;
+        // Pick the first DeclKind::Type candidate. cpplet's `lookup`
+        // surfaces both the canonical Declaration and a "bare-name
+        // alias" pointing at the same underlying template — accepting
+        // the first Type-kind hit lets local class templates `V`
+        // (which surface as size=2) resolve the same way as
+        // namespace-qualified ones (`std::vector`, size=1).
+        class_d = nullptr;
+        for (const Declaration* d : class_res.candidates) {
+            if (d && d->kind == DeclKind::Type) { class_d = d; break; }
+        }
+        if (!class_d) return;
+        if (class_d->introduced_scope) break;
+        // Alias decl — retarget `base_p` and go around. Only NameRef
+        // receivers stay NameRef-shaped here; a TemplateId target
+        // also feeds the CB-106 instance lookup below.
+        if (!class_d->ast_node) return;
+        const Node& ad = *class_d->ast_node;
+        const Node* tgt = nullptr;
+        if (ad.kind == NodeKind::UsingAliasDecl
+            && ad.children.size() >= 2) {
+            tgt = ad.children[1].get();
+        } else if (ad.kind == NodeKind::TypedefDecl
+                   && !ad.children.empty()) {
+            tgt = ad.children[0].get();
+        }
+        if (!tgt) return;
+        base_p = &strip_cv_ref(*tgt);
+        if (class_d->owning_scope) {
+            lookup_from = const_cast<Scope*>(class_d->owning_scope);
+        }
+        class_d = nullptr;
     }
-    if (!class_d) return;
-    if (!class_d->introduced_scope) return;
+    if (!class_d || !class_d->introduced_scope) return;
+    const Node& base = *base_p;
     // For class templates, `introduced_scope` is the TemplateParams
     // wrapper — the actual member scope is the Class child. Mirror
     // the walk in `infer_type` / `deduce.cpp`.
