@@ -741,6 +741,31 @@ bool is_param_paren_alive_aware(const Node* pg) {
     return k == NodeKind::ParamList || is_type_kind(k);
 }
 
+// #763 / guard (f) — does the template-argument list opened by the `<`
+// at raw index `lt_idx` close on a `>` that a pointer / reference
+// DECLARATOR operator immediately follows (`…>* p`, `…>& r`, `…>&& x`)?
+//
+// This is the ONE position where letting the strict composer decline
+// actually loses information: `pointer-type` / `reference-type` /
+// `qualified-type-const` are composer-only (#661), so a `*` or `&`
+// sitting right after the closing `>` has exactly this pass to be
+// claimed. Fold the FunctionType later — in the main fixpoint — and
+// the `*` is stranded, the declaration never forms, and every name it
+// declares goes missing (the `std::function<IrNodePtr(std::size_t)>*`
+// parameter of `lower_collect.cpp`'s `build_body`, #763). Where the
+// `>` is NOT followed by a declarator operator, declining costs
+// nothing, so guard (e) keeps its veto and today's behaviour stands.
+bool arg_list_closes_into_declarator(const Node& p, std::size_t lt_idx) {
+    const angle::Match m =
+        angle::match_forward(p, lt_idx, angle::kFwdTemplateIdClose);
+    if (!m.matched) return false;
+    const Node* after = peek_next_alive(p, m.close_idx + 1);
+    if (!after || after->kind != NodeKind::TokenPunct) return false;
+    return after->punct_id == PunctuatorId::Star
+        || after->punct_id == PunctuatorId::Amp
+        || after->punct_id == PunctuatorId::LogicalAnd;
+}
+
 // Naked function type `R ( params )` used as a template argument —
 // `std::function<R(args)>`, `std::is_invocable<R(args)>`, etc. Fires
 // only when the trailing context is a `>` / `>>` / `,` punctuator,
@@ -864,7 +889,39 @@ public:
                 if (alive == 1 && sole
                     && (sole->kind == NodeKind::NameRef
                          || sole->kind == NodeKind::QualifiedName)) {
-                    return {};
+                    // (f) …with ONE exception, and it needs two
+                    //     independent proofs, because the local window
+                    //     of `std::function<IrNodePtr(std::size_t)>* p`
+                    //     and of `f(m < a, fn(N::x) > b)` is otherwise
+                    //     the same three slots (#763):
+                    //
+                    //     f1. The slot heads the WHOLE list — its left
+                    //         neighbour is the `<` opener itself, not a
+                    //         previous arg's `,`. The comparison
+                    //         reading guard (e) defends structurally
+                    //         NEEDS that comma: `f(m < a, fn(x) > b)`
+                    //         is two call arguments, and without the
+                    //         `,` there is no second argument to end
+                    //         the chain with. So this alone puts the
+                    //         `call_comparison_args_vs_functype`
+                    //         shape out of reach.
+                    //     f2. The list closes into a `*` / `&` / `&&`
+                    //         DECLARATOR operator, which is the only
+                    //         context where deferring to the main
+                    //         fixpoint is lossy rather than merely
+                    //         late (see
+                    //         `arg_list_closes_into_declarator`).
+                    //
+                    //     Both together leave one theoretical false
+                    //     compose: a doubly-chained relational
+                    //     expression `m < fn(x) > *b`. That shape
+                    //     already misparses on the unmodified base
+                    //     (template-id-typed commits on it in the main
+                    //     fixpoint), so this cannot regress it.
+                    if (!is_punct(prev, PunctuatorId::Less)) return {};
+                    if (!arg_list_closes_into_declarator(p, e.lt_idx)) {
+                        return {};
+                    }
                 }
             }
         }

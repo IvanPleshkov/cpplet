@@ -1,0 +1,63 @@
+// #763 — guard (f) of the strict `func-type-template-arg` composer.
+//
+// `Tmpl<R(ns::alias)>* p` presents the same three composer slots as the
+// comparison chain `f(m < a, fn(N::x) > b)` does:
+// [Type][ParenGroup(sole QualifiedName)][>]. Guard (e) vetoed BOTH, so
+// the FunctionType folded only in the main fixpoint — too late for
+// pointer-type / reference-type, which are composer-only (#661) — and
+// the whole declaration was stranded ("use of undeclared identifier",
+// the `std::function<IrNodePtr(std::size_t)>*` parameter of
+// src/ir/lower_collect.cpp's `build_body`).
+//
+// Guard (f) lifts the veto on two joint proofs: the slot heads the WHOLE
+// argument list (left neighbour is the `<` opener, so no `,` is
+// available to end a comparison chain with) AND the list closes into a
+// `*` / `&` / `&&` declarator operator — the only position where
+// declining is lossy rather than merely late.
+namespace ns { using sz = unsigned long; }
+namespace N { int x = 3; }
+
+template <class T> struct Fn { int n; };
+
+int fn(int x) { return x + 1; }
+int f(bool a, bool b) { return (a ? 10 : 0) + (b ? 1 : 0); }
+
+int take_ptr(const Fn<int(ns::sz)>* p) { return p ? p->n : 7; }
+int take_ref(const Fn<int(ns::sz)>& r) { return r.n; }
+
+int main() {
+    // 1/2 — pointer declarator directly after the closing `>`
+    Fn<int(ns::sz)>* p = nullptr;
+    if (p != nullptr) return 1;
+    Fn<int(ns::sz)> v;
+    v.n = 42;
+    p = &v;
+    if (p->n != 42) return 2;
+
+    // 3/4/5 — the lower_collect.cpp shape: a lambda parameter typed
+    //         `const Tmpl<R(Qualified)>*` and defaulted to nullptr. The
+    //         plain parameters in front of it used to go missing too.
+    auto g = [&](int kind, Fn<int(ns::sz)>* a,
+                 const Fn<int(ns::sz)>* b = nullptr) -> int {
+        int r = kind;
+        if (a) r += 1;
+        if (b) r += 2;
+        return r;
+    };
+    if (g(8, nullptr) != 8) return 3;
+    if (g(8, p) != 9) return 4;
+    if (g(8, p, p) != 11) return 5;
+
+    // 6/7/8 — reference and pointer parameters at namespace scope
+    if (take_ref(v) != 42) return 6;
+    if (take_ptr(nullptr) != 7) return 7;
+    if (take_ptr(p) != 42) return 8;
+
+    // 9/10 — CONTROL: the comparison chain guard (e) exists for, in its
+    //        QualifiedName spelling. `fn(N::x)` sits after a `,`, so
+    //        proof f1 fails and the composer still declines.
+    int m = 1, a = 2, b = 4;
+    if (f(m < a, fn(N::x) > b) != 10) return 9;       // 1<2 true, 4>4 false
+    if (f(m < a, fn(N::x) > b - 4) != 11) return 10;  // 4>0 — both true
+    return 0;
+}
