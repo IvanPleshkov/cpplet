@@ -1,0 +1,52 @@
+// #763 — a member call whose argument is a MULTI-element brace-init
+// list (`s.erase({k, v})`) against an overload set that pairs a
+// class-typed param with a pointer-typed one.
+//
+// `{k, v}` pre-lowers to the "multi-element brace-init" placeholder,
+// so the ambiguity-recovery re-pick saw a null arg type, every
+// structural scoring arm scored 0 on that slot for BOTH candidates,
+// the set tied, and the tie surfaced as the bogus "ambiguous member
+// 'erase' … non-virtual inheritance yields multiple subobjects".
+// [dcl.init.list]: a braced list of two or more elements initializes
+// a class or an array and nothing else, so the pointer overload is
+// not a candidate at all. This is the shape of
+// `std::set<std::pair<const Variable*, int>>::erase` in
+// cps_interp.cpp, whose `const_iterator` is `const Key*`.
+
+struct P {
+    const int* p;
+    int n;
+    P(const int* a, int b) : p(a), n(b) {}
+};
+
+struct S {
+    // Deliberately mirrors std::set: erase-by-key vs erase-by-iterator,
+    // where `iterator` is an ALIAS for a pointer to the key type.
+    using iterator = const P*;
+    int erase(const P& v) { return v.n; }        // must win
+    iterator erase(iterator pos) { return pos; } // impossible for {a, b}
+    // Same tie one arity up, with the braced list in second position.
+    int insert(int at, const P& v) { return at + v.n; }
+    iterator insert(int at, iterator pos) { return pos + at; }
+};
+
+// An array-typed param is list-initializable too, so it must outrank
+// the pointer sibling rather than tie with it.
+struct A {
+    int take(const int (&a)[2]) { return a[0] + a[1]; }
+    int take(const int* p) { return *p; }
+};
+
+int main() {
+    int k = 5;
+    S s;
+    // Picks erase(const P&) -> returns v.n == 9, not the iterator arm.
+    if (s.erase({&k, 9}) != 9) return 1;
+    if (s.insert(3, {&k, 4}) != 7) return 2;
+    // A single-element list still pre-lowers to its element's type, so
+    // the pointer overload legitimately wins there — check we did not
+    // break that direction.
+    A a;
+    if (a.take({&k}) != 5) return 3;
+    return 0;
+}

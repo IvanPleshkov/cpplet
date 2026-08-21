@@ -162,6 +162,9 @@
 //        - the method re-pick scorer (site 6): value-category
 //          +10/+5 with a hard reject of `T&&` param vs lvalue arg;
 //          InitList arg vs initializer_list param +100 (CB-111);
+//          multi-element InitList arg (no pre-lowerable type) vs a
+//          class/array param +40 and vs a pointer/scalar param -20,
+//          per [dcl.init.list] on the param side alone (#763);
 //          structural type match +40; array arg decayed per
 //          [conv.array] +40/+20 against a pointer or array param,
 //          -20 against anything else (#591); same-kind scalar +15;

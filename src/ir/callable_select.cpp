@@ -610,6 +610,40 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                     continue;
                 }
             }
+            // #763 — same blind spot as CB-111 above, one step wider.
+            // A brace-init arg with TWO OR MORE elements pre-lowers to
+            // lower_expr's "multi-element brace-init" placeholder, so
+            // `at` is null in the structural block below and EVERY arm
+            // there scores 0 on this slot for EVERY candidate: the set
+            // ties and the tie surfaces as the bogus "ambiguous member
+            // … non-virtual inheritance yields multiple subobjects".
+            // But [dcl.init.list] settles most of these from the PARAM
+            // side alone, no arg type needed — a braced list of two or
+            // more elements list-initializes a class or an array and
+            // nothing else, so a pointer or scalar param is not a
+            // candidate at all. That is exactly how
+            // `set<pair<K,V>>::erase({k, v})` tied `erase(const Key&)`
+            // against `erase(const_iterator)` — `const_iterator` is
+            // `const Key*` — in cps_interp.cpp's ctor-progress set.
+            // One-sided like the rest of the family: score up only the
+            // params a list CAN initialize, down only the ones it
+            // provably cannot, and leave every other kind at 0.
+            if (a->kind == NodeKind::InitList && a->children.size() >= 2
+                && pv && pv->type) {
+                const Type* pty = pv->type;
+                if (pty->kind == TypeKind::Reference && pty->pointee) {
+                    pty = pty->pointee;
+                }
+                if (pty && (pty->kind == TypeKind::Struct
+                            || pty->kind == TypeKind::Array)) {
+                    sum += 40;
+                } else if (pty && (pty->kind == TypeKind::Pointer
+                                   || pty->kind == TypeKind::Int
+                                   || pty->kind == TypeKind::Float
+                                   || pty->kind == TypeKind::Bool)) {
+                    sum -= 20;
+                }
+            }
             // Prefer matching value-category.
             if (!param_is_rref && arg_is_lvalue) sum += 10;
             else if (param_is_rref && !arg_is_lvalue) sum += 10;
