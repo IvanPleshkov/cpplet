@@ -193,3 +193,42 @@ the default-arg sibling scan). Sweep on an idle machine only.
 Trajectory: 85% → 89% → 94% → 97%. Ceiling without C-interop: 189/191.
 Next axis: --program whole-program merge over src/*.cpp (recon in
 flight), then the execution ladder (#797 will fire there first).
+
+## --program recon over own sources (2026-08-21, #711 ladder)
+
+Read-only recon by an Opus agent (full report in the session log;
+artifacts 764d-* incl. 764d-ladder.tsv). Invocation:
+`./cpplet --program <--execute|--dump-symbols..--dump-tree-ir> -I std
+-I src <tus...>`; token/AST dumps refuse --program (per-TU views).
+
+Ladder: 2 lexer TUs clean; 8 lexer TUs FAIL or PASS **depending on
+argv order** (std ODR seed, #799/#800); parser 112 TUs clean through
+IR (299s, 5.3GB); semantics 47 TUs FAIL (anon-ns collisions, #798);
+all 191 FAIL at dump-symbols (8 leaked single-TU errors + 3
+merge-caused).
+
+Verdict: **the blocker is merge/scope machinery, not scale.**
+- #798 (critical): one merged Root ⇒ one unnamed namespace for all
+  191 TUs ⇒ measured SILENT cross-TU miscompile (first definition
+  wins, exit 47 repro); statics false-redefinition; namespace aliases
+  leak; single-TU errors can vanish. 181/191 TUs open an anon ns;
+  ≥25 helper names collide. The 6433e832 caveat is live.
+- #799: real ODR violation in our own std/ (unwrap_ref_decay:
+  type_traits vs functional) + latent __reverse_fn/__transform_fn/
+  __iota_fn (algorithm vs ranges).
+- #800: merger verdict argv-order-dependent; one conflict re-fires
+  per remaining TU.
+
+Scale: front end dominates (parse 83% of wall, avg 1.19s/TU; all
+merged-tree passes post-LINK 1.7%, no superlinear growth). Memory is
+the axis to watch: 5.7-6.5GB resident for 191 front ends
+(program-arena keeps all alive); full-pipeline projection 10-15GB,
+unmeasured — INST/LOWER at 191 TUs unreachable until PRE is clean.
+Positive: on header-dominated own sources --program BEATS N processes
+(8 lexer TUs: 21.9s/1.06GB vs 37.7s/0.38GB-per-proc) — opposite of
+the synthetic bench verdict.
+
+Execution-ladder blockers already filed: #797 #801 (nullptr/pair
+ctor materialization), #802 (captured-callable call w/o receiver),
+#803 (implicit this-capture), #804 (unordered_map iterator
+std-departure vs our own sources' .first/.second).
