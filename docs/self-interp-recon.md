@@ -164,3 +164,32 @@ non-#729 failures, not 4. Remaining 11, by signature:
 
 Trajectory: 85% → 89% → 94%. Ceiling after #728 + the two-arity bug +
 the erase single: ~191/191 compile-clean.
+
+## Re-sweep after the #763 wave (2026-08-21, evening)
+
+Tree at 6433e832 (four Opus-agent fixes, reviewed and landed:
+3de95c57 brace-construct `>=`/`<=>`; a12e0416 four declaration-loss
+parser defects; 6c330bb8 multi-element brace-init re-pick scoring;
+6433e832 unnamed-namespace identity + cross-declaration default
+args): **185/191 clean (97%)**, up from 180. Remaining 6:
+
+- lower_collect.cpp (`most_derived`) — func_pointer strict guard (e)
+  rejects `function<R(std::size_t)>`-shaped template args; fix in
+  flight (guard (f), two joint proofs).
+- fold_variable_templates.cpp (`rewrite`) — hoisted-closure body
+  resolves free names against a same-named namespace-scope function
+  when the implicit `[&]` capture set is empty; fix in flight.
+- lower_expr.cpp (`push_back(nullptr)`) + instantiate.cpp (`insert`) —
+  single-arg members of the #530-misnomer re-pick family (the
+  multi-element half fell in 6c330bb8); fix in flight.
+- disk_file_system.cpp (`fs`) + preprocessor.cpp (`localtime_r`) —
+  C/POSIX surface, gated on the C-interop design (2026-08-13 policy).
+
+Measurement note: a sweep run CONCURRENTLY with other suites reports
+phantom 45s timeouts on the 8 big src/ir TUs (~26-40s each when idle;
+A/B-timed identical before/after the wave — no perf regression from
+the default-arg sibling scan). Sweep on an idle machine only.
+
+Trajectory: 85% → 89% → 94% → 97%. Ceiling without C-interop: 189/191.
+Next axis: --program whole-program merge over src/*.cpp (recon in
+flight), then the execution ladder (#797 will fire there first).
