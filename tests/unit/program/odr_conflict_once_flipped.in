@@ -1,0 +1,19 @@
+// --program negative test (#800), the argv-flipped twin of
+// odr_conflict_once: the SAME three TUs with the shared-header spelling
+// registered first and the disagreeing TU (aux_odr_trio_wide.cpp)
+// second. The verdict must not depend on that order — this used to
+// silent-pass whenever the TU carrying the surviving spelling happened
+// to come first. Nothing runs: the marker must never appear.
+#include "aux_odr_trio_shared.h"
+
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+
+int narrow_probe();
+int wide_probe();
+
+int main() {
+    __cpplet_write_stdout("ran anyway\n", 11);
+    Sample s;
+    s.a = 1;
+    return sample_sum(s) + narrow_probe() + wide_probe();
+}

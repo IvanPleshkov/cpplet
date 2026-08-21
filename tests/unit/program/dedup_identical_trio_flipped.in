@@ -1,0 +1,14 @@
+// --program dedup positive test (#800), argv-flipped twin of
+// dedup_identical_trio: the same three TUs, the two aux ones swapped.
+// Identical spellings dedup silently in either order.
+// Exit = sample_sum({7}) + narrow_probe() + user_probe() = 7 + 3 + 40.
+#include "aux_odr_trio_shared.h"
+
+int narrow_probe();
+int user_probe();
+
+int main() {
+    Sample s;
+    s.a = 7;
+    return sample_sum(s) + narrow_probe() + user_probe();
+}

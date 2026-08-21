@@ -1,0 +1,20 @@
+// --program negative test (#800): three TUs, one conflict. TU 1
+// (aux_odr_trio_wide.cpp) spells `Sample` one way; TU 2
+// (aux_odr_trio_narrow.cpp) and this TU take the other spelling from the
+// shared header. That is ONE disagreement, so it must produce exactly
+// ONE diagnostic — the merge used to re-report it once per remaining TU
+// because a mismatching spelling was diagnosed and then never
+// registered. Nothing runs: the marker must never appear.
+#include "aux_odr_trio_shared.h"
+
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+
+int narrow_probe();
+int wide_probe();
+
+int main() {
+    __cpplet_write_stdout("ran anyway\n", 11);
+    Sample s;
+    s.a = 1;
+    return sample_sum(s) + narrow_probe() + wide_probe();
+}

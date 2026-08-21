@@ -1,0 +1,15 @@
+// --program dedup positive test (#800): three TUs, all taking `Sample`
+// and `sample_sum` from the same header, so every spelling agrees. The
+// merge must drop the repeats silently and run — the order-independence
+// fix must not turn a header shared by N TUs into a conflict.
+// Exit = sample_sum({7}) + narrow_probe() + user_probe() = 7 + 3 + 40.
+#include "aux_odr_trio_shared.h"
+
+int narrow_probe();
+int user_probe();
+
+int main() {
+    Sample s;
+    s.a = 7;
+    return sample_sum(s) + narrow_probe() + user_probe();
+}

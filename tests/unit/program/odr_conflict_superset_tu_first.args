@@ -1,0 +1,5 @@
+# Runner argv order is [.args entries..., --execute, <name>.in]: the TU
+# with both spellings first, the disagreeing TU second.
+--program
+tests/unit/program/aux_odr_twin_both.cpp
+tests/unit/program/aux_odr_twin_one.cpp

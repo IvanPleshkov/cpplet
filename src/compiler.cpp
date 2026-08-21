@@ -807,9 +807,18 @@ int Compiler::run_pipeline(Stage stop) {
     root = std::move(tus.front()->root);
     if (tus.size() > 1) {
         semantics::ProgramMerger merger(diagnostics_);
-        merger.seed(*root);
+        // Three phases, in this order (#800): register EVERY TU's
+        // entities, judge the whole picture at once — so the ODR verdict
+        // is the same in any argv order and one conflict is one
+        // diagnostic — then drop the already-contributed definitions as
+        // each later TU is appended. `*root` is TU 0's own tree here, so
+        // observing it is observing TU 0.
+        merger.observe(*root, tu_paths.front());
         for (std::size_t i = 1; i < tus.size(); ++i)
-            merger.merge_into(*root, *tus[i]->root, tu_paths[i]);
+            merger.observe(*tus[i]->root, tu_paths[i]);
+        merger.diagnose_conflicts();
+        for (std::size_t i = 1; i < tus.size(); ++i)
+            merger.merge_into(*root, *tus[i]->root);
     }
 
     // ---- PRE: pre-scope desugars + scope build -------------------------------

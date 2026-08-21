@@ -1,0 +1,7 @@
+# Same three TUs as odr_conflict_once, disagreeing TU second instead of
+# first.
+--program
+tests/unit/program/aux_odr_trio_narrow.cpp
+tests/unit/program/aux_odr_trio_wide.cpp
+-I
+tests/unit/program

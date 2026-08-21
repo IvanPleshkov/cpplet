@@ -1,0 +1,4 @@
+# Same two aux TUs as odr_conflict_superset_tu_first, swapped.
+--program
+tests/unit/program/aux_odr_twin_one.cpp
+tests/unit/program/aux_odr_twin_both.cpp

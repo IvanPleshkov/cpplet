@@ -128,21 +128,52 @@ template-head prefix + kind tag + the definition's identity children
 for variables), spelled by a deterministic parse-subtree serializer over
 kind + all parse-time payload fields (locations, `tu_order` and serials
 excluded, since they differ between TUs by construction). Each key maps
-to EVERY full-subtree spelling previous TUs registered under it (F2: one
-TU can legitimately hold several differing definitions of one key —
-partial specializations of one template share a key — and single-TU
-semantics tolerate that, so the merge must too). Note the key starts
-with the **enclosing namespace path**, so same-named entities in
-different namespaces never collide: std/'s `__reverse_fn` /
-`__transform_fn` / `__iota_fn` exist twice each, but as
-`std::ranges::…` (the niebloid, `<algorithm>` / `<numeric>`) and
-`std::ranges::views::…` (the range adaptor, `<ranges>`) — different
-entities per the standard, and the merge treats them as such. A
-later TU's definition whose key matches one merged from a PREVIOUS TU is
-compared against all registered spellings: matching ANY → dropped (the
-header-shared case); matching none → `redefinition of 'name'` at the
-later definition, which is then dropped so downstream passes see a
-well-formed tree. Consequences and deliberate edges:
+to every distinct full-subtree spelling seen under it, plus one
+occurrence record per (TU, spelling) — so the table stays about one TU
+wide however many TUs include the same header, since a header-shared
+entity spells identically in all of them. Note the key starts with the
+**enclosing namespace path**, so same-named entities in different
+namespaces never collide: std/'s `__reverse_fn` / `__transform_fn` /
+`__iota_fn` exist twice each, but as `std::ranges::…` (the niebloid,
+`<algorithm>` / `<numeric>`) and `std::ranges::views::…` (the range
+adaptor, `<ranges>`) — different entities per the standard, and the
+merge treats them as such.
+
+The merge runs in three phases, and the split is what makes the verdict
+independent of argv order (#800): every TU is *observed* (its entities
+registered, its tree untouched), then the whole picture is judged at
+once, then the non-first TUs are merged into the first TU's tree.
+
+- **Verdict.** One key is consistent when every TU that defines it
+  defines the same SET of spellings — the header-shared case, and the
+  only shape that can be an accident of which headers a TU happens to
+  include. A spelling missing from some participant's set is a real
+  disagreement and is `redefinition of 'name'`, ONCE for the key
+  whatever the argv order, reported where the divergent spelling is
+  introduced: the first such introduction outside the key's own first
+  TU ("the redefinition is the later one", which is what #481's
+  `--diag-paths` attribution names), or in the first TU when all the
+  divergence lives there. A TU is ONE participant contributing a SET,
+  so a TU that itself holds two differing definitions of a key (F2 —
+  partial specializations of one template share a key; before #799
+  std/ itself supplied `unwrap_ref_decay` defined differently in
+  `<type_traits>` and `<functional>`, since given one home) is not by
+  itself a conflict — but a second TU that sees only one of the two
+  now IS, in either order.
+- **Merge.** A definition whose key an EARLIER TU already contributed
+  is dropped, spelling-match or not, so downstream passes see a
+  well-formed tree; a key this TU is the first to hold stays put. That
+  is unchanged, and so is the merged tree.
+
+What #800 replaced: the old walk seeded only TU 1's spellings and
+judged each later TU against them as it merged. A mismatching spelling
+was diagnosed but never registered, so ONE conflict re-fired once per
+remaining TU (`src/lexer/*.cpp` printed `redefinition of
+'unwrap_ref_decay'` six times) — and the same eight TUs with
+`literal_escape_resolver.cpp` first exited 0, because the TU that
+happened to be first had seeded BOTH spellings.
+
+Consequences and deliberate edges:
 
 - declarations (bodyless functions, forward classes, `extern` variables
   without initializers) never conflict and pass through untouched;
@@ -154,12 +185,21 @@ well-formed tree. Consequences and deliberate edges:
 - enums / alias-declarations / typedefs / concepts dedup only when
   token-identical and never diagnose (the parse tree cannot reliably
   split their declaration from definition, e.g. `enum class E : int;`);
-- a TU is never deduped against itself — its registrations apply after
-  its walk — so single-TU semantics (`validate_redefinitions`) stay
-  byte-identical, and that validator still owns same-TU duplicates;
+- a TU is never deduped against itself — only an EARLIER TU's key
+  drops a definition — so single-TU semantics
+  (`validate_redefinitions`) stay byte-identical, and that validator
+  still owns same-TU duplicates;
 - functions spelling the same signature differently (`unsigned` vs
   `unsigned int`) key apart and fall through to the downstream
   validators, exactly as before.
+
+The order-independence pins are three argv-flipped pairs in
+tests/unit/program/: `odr_conflict_once{,_flipped}` (one conflict, one
+diagnostic, whichever TU is first — it used to re-fire once per
+remaining TU), `odr_conflict_superset_tu_{first,second}` (a TU holding
+both spellings first no longer hides the conflict — that order used to
+exit 0 and RUN), and `dedup_identical_trio{,_flipped}` (three TUs
+sharing one header still merge silently and run).
 
 Global-initialization order (F3, 2026-08-19): for the current CLI the
 "expanded manifest order" of the `src` model is simply TU argv order,

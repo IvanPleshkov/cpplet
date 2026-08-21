@@ -1,5 +1,6 @@
 #include "semantics/merge_program.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 
@@ -145,7 +146,12 @@ void spell_children_except(const Node& n, std::string& out, NodeKind skip1,
     }
 }
 
-Entity classify(const Node& top, const std::string& path) {
+// `want_spelling` is false on the merge walk, which only needs the key:
+// whether a definition is dropped depends solely on whether an earlier
+// TU contributed the same key, and the full-subtree spelling (the
+// expensive part) was already recorded by the observe walk.
+Entity classify(const Node& top, const std::string& path,
+                bool want_spelling) {
     Entity e;
     const Node* cur = &top;
     bool is_extern = false;
@@ -189,7 +195,7 @@ Entity classify(const Node& top, const std::string& path) {
         e.key += tag;
         e.key += head;
         e.key += identity;
-        e.spelling = spell(top);
+        if (want_spelling) e.spelling = spell(top);
         e.diag_node = cur;
     };
 
@@ -281,11 +287,12 @@ Node* named_namespace_body(Node& n, std::string_view& name_out) {
 
 void ProgramMerger::walk_scope(Node& scope, const std::string& path,
                                Mode mode) {
+    const bool merging = mode == Mode::Merge;
     ChildList kept;
-    if (mode == Mode::Dedup) kept.reserve(scope.children.size());
+    if (merging) kept.reserve(scope.children.size());
     for (NodePtr& child : scope.children) {
         if (!child) {
-            if (mode == Mode::Dedup) kept.push_back(std::move(child));
+            if (merging) kept.push_back(std::move(child));
             continue;
         }
         std::string_view ns_name;
@@ -294,81 +301,154 @@ void ProgramMerger::walk_scope(Node& scope, const std::string& path,
             inner_path += ns_name;
             inner_path += "::";
             walk_scope(*body, inner_path, mode);
-            if (mode == Mode::Dedup) kept.push_back(std::move(child));
+            if (merging) kept.push_back(std::move(child));
             continue;
         }
-        Entity e = classify(*child, path);
+        Entity e = classify(*child, path, /*want_spelling=*/!merging);
         bool drop = false;
         switch (e.bucket) {
             case Entity::Bucket::Passthrough:
                 break;
             case Entity::Bucket::KeyedDef: {
-                auto it = defs_.find(e.key);
-                if (mode == Mode::Dedup && it != defs_.end()) {
-                    drop = true;
-                    bool matched = false;
-                    for (const std::string& s : it->second) {
-                        if (s == e.spelling) {
-                            matched = true;
-                            break;
-                        }
-                    }
-                    if (!matched) {
-                        DiagnosticLocation loc = loc_of(*e.diag_node);
-                        loc.file = tu_file_;  // empty unless --diag-paths
-                        diag_.error(std::move(loc),
-                                    "redefinition of '" + e.name + "'");
-                    }
-                } else if (mode == Mode::Seed) {
-                    defs_[std::move(e.key)].push_back(std::move(e.spelling));
-                } else {
-                    pending_defs_.emplace_back(std::move(e.key),
-                                               std::move(e.spelling));
+                if (merging) {
+                    // Drop what an EARLIER TU already contributed under
+                    // this key; a TU never dedups against itself, so a
+                    // key this TU is the first to hold stays put (that
+                    // includes several differing definitions of one key
+                    // within this one TU).
+                    auto it = defs_.find(e.key);
+                    drop = it != defs_.end()
+                           && it->second.occurrences.front().tu < cur_tu_;
+                    break;
                 }
+                KeyRecord& rec = defs_[std::move(e.key)];
+                std::uint32_t idx = 0;
+                while (idx < rec.spellings.size()
+                       && rec.spellings[idx] != e.spelling) {
+                    ++idx;
+                }
+                if (idx == rec.spellings.size()) {
+                    rec.spellings.push_back(std::move(e.spelling));
+                }
+                if (rec.occurrences.empty()) rec.name = std::move(e.name);
+                Occurrence occ;
+                occ.tu = cur_tu_;
+                occ.spelling = idx;
+                DiagnosticLocation loc = loc_of(*e.diag_node);
+                occ.line = loc.line;
+                occ.column = loc.column;
+                rec.occurrences.push_back(occ);
                 break;
             }
             case Entity::Bucket::Opaque: {
-                if (mode == Mode::Dedup && opaque_.count(e.key) != 0) {
-                    drop = true;
-                } else if (mode == Mode::Seed) {
-                    opaque_.insert(std::move(e.key));
-                } else {
-                    pending_opaque_.push_back(std::move(e.key));
+                if (merging) {
+                    auto it = opaque_.find(e.key);
+                    drop = it != opaque_.end() && it->second < cur_tu_;
+                    break;
                 }
+                opaque_.emplace(std::move(e.key), cur_tu_);
                 break;
             }
         }
-        if (mode == Mode::Dedup && !drop) kept.push_back(std::move(child));
+        if (merging && !drop) kept.push_back(std::move(child));
     }
-    if (mode == Mode::Dedup) scope.children = std::move(kept);
+    if (merging) scope.children = std::move(kept);
 }
 
-void ProgramMerger::flush_pending() {
-    for (auto& kv : pending_defs_) {
-        std::vector<std::string>& spellings = defs_[std::move(kv.first)];
-        bool present = false;
-        for (const std::string& s : spellings) {
-            if (s == kv.second) {
-                present = true;
+void ProgramMerger::observe(Node& tu_root, std::string_view tu_path) {
+    cur_tu_ = static_cast<std::uint32_t>(tu_paths_.size());
+    tu_paths_.emplace_back(tu_path);
+    walk_scope(tu_root, "", Mode::Observe);
+}
+
+// One key is consistent when every TU that defines it defines the SAME
+// SET of spellings — which is the header-shared case, and the only shape
+// that can be an accident of which headers a TU happens to include. A
+// spelling missing from some participant's set is a real disagreement
+// about the entity, and is diagnosed ONCE for the key regardless of argv
+// order (#800: the old walk judged each TU against the first TU's set as
+// it merged, so the same conflict re-fired per remaining TU and vanished
+// entirely when the TU with the larger set happened to come first).
+void ProgramMerger::diagnose_conflicts() {
+    struct Report {
+        std::uint32_t tu = 0;
+        std::uint32_t line = 0;
+        std::uint32_t column = 0;
+        const std::string* name = nullptr;
+    };
+    std::vector<Report> reports;
+    for (const auto& kv : defs_) {
+        const KeyRecord& rec = kv.second;
+        // One spelling for every TU: everybody agrees. This is the
+        // overwhelming majority of keys, so it is the fast path.
+        if (rec.spellings.size() < 2) continue;
+        // How many distinct TUs hold each spelling, and how many
+        // participate at all (occurrences are TU-ascending).
+        std::vector<std::uint32_t> tus_with(rec.spellings.size(), 0);
+        std::vector<std::uint32_t> last_tu(rec.spellings.size(), 0);
+        std::vector<bool> seen(rec.spellings.size(), false);
+        std::uint32_t participants = 0;
+        std::uint32_t prev_tu = 0;
+        bool first = true;
+        for (const Occurrence& o : rec.occurrences) {
+            if (first || o.tu != prev_tu) {
+                ++participants;
+                prev_tu = o.tu;
+                first = false;
+            }
+            if (!seen[o.spelling] || last_tu[o.spelling] != o.tu) {
+                seen[o.spelling] = true;
+                last_tu[o.spelling] = o.tu;
+                ++tus_with[o.spelling];
+            }
+        }
+        // A spelling not present in EVERY participant is the divergence.
+        // Report where a divergent spelling is INTRODUCED — the first
+        // such introduction outside the key's own first TU, which is
+        // "the redefinition is the later one" (the shape #481's
+        // `--diag-paths` attribution pins), and the first TU itself when
+        // every divergent spelling was already introduced there.
+        const std::uint32_t first_tu = rec.occurrences.front().tu;
+        std::vector<bool> introduced(rec.spellings.size(), false);
+        const Occurrence* fallback = nullptr;
+        const Occurrence* later = nullptr;
+        for (const Occurrence& o : rec.occurrences) {
+            if (introduced[o.spelling]) continue;
+            introduced[o.spelling] = true;
+            if (tus_with[o.spelling] == participants) continue;
+            if (fallback == nullptr) fallback = &o;
+            if (o.tu != first_tu) {
+                later = &o;
                 break;
             }
         }
-        if (!present) spellings.push_back(std::move(kv.second));
+        const Occurrence* pick = later != nullptr ? later : fallback;
+        if (pick == nullptr) continue;  // every spelling is universal
+        reports.push_back(Report{pick->tu, pick->line, pick->column,
+                                 &rec.name});
     }
-    pending_defs_.clear();
-    for (auto& k : pending_opaque_) opaque_.insert(std::move(k));
-    pending_opaque_.clear();
+    // `defs_` is unordered; the emitted order must not be.
+    std::sort(reports.begin(), reports.end(),
+              [](const Report& a, const Report& b) {
+                  if (a.tu != b.tu) return a.tu < b.tu;
+                  if (a.line != b.line) return a.line < b.line;
+                  if (a.column != b.column) return a.column < b.column;
+                  return *a.name < *b.name;
+              });
+    for (const Report& r : reports) {
+        DiagnosticLocation loc;
+        loc.line = r.line;
+        loc.column = r.column;
+        // Empty unless --diag-paths, which keeps the `<unknown>`
+        // rendering ~50 goldens pin (#481).
+        if (diag_.paths_enabled()) loc.file = tu_paths_[r.tu];
+        diag_.error(std::move(loc), "redefinition of '" + *r.name + "'");
+    }
 }
 
-void ProgramMerger::seed(Node& first_root) {
-    walk_scope(first_root, "", Mode::Seed);
-}
-
-void ProgramMerger::merge_into(Node& program_root, Node& tu_root,
-                               std::string_view tu_path) {
-    tu_file_ = diag_.paths_enabled() ? std::string(tu_path) : std::string();
-    walk_scope(tu_root, "", Mode::Dedup);
-    flush_pending();
+void ProgramMerger::merge_into(Node& program_root, Node& tu_root) {
+    cur_tu_ = next_merge_tu_++;
+    walk_scope(tu_root, "", Mode::Merge);
     for (NodePtr& child : tu_root.children) {
         program_root.children.push_back(std::move(child));
     }

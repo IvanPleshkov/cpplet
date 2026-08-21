@@ -1,0 +1,5 @@
+--program
+tests/unit/program/aux_odr_trio_user.cpp
+tests/unit/program/aux_odr_trio_narrow.cpp
+-I
+tests/unit/program

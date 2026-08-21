@@ -1,0 +1,16 @@
+// --program negative test (#800): the TU holding BOTH spellings of
+// `Twin` (aux_odr_twin_both.cpp) comes FIRST. This is the order that
+// used to silent-pass — the first TU seeded every spelling it had, so
+// the disagreeing TU matched one of them and nothing was reported, and
+// the program RAN (exit 3). The verdict must not depend on that:
+// aux_odr_twin_one.cpp defines a different SET of `Twin`s, which is a
+// conflict in either order. Nothing runs: no marker.
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+
+int twin_both_probe();
+int twin_one_probe();
+
+int main() {
+    __cpplet_write_stdout("ran anyway\n", 11);
+    return twin_both_probe() + twin_one_probe();
+}

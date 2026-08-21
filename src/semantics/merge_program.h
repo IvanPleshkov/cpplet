@@ -1,10 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
-#include <utility>
 #include <vector>
 
 #include "parser/ast.h"
@@ -19,10 +18,11 @@ namespace semantics {
 // a false ODR error (or a silent double). The merge contract
 // (docs/build-system.md, "Multi-TU model"):
 //
-//   - a later TU's DEFINITION whose identity key matches one already
-//     merged from a PREVIOUS TU is dropped when the two subtrees are
-//     token-identical, and diagnosed (`redefinition of 'name'`, at the
-//     later definition) then dropped when they differ;
+//   - a later TU's DEFINITION whose identity key was already contributed
+//     by a PREVIOUS TU is dropped from the merged tree;
+//   - a key whose participating TUs do NOT all spell the same SET of
+//     definitions is one `redefinition of 'name'` diagnostic — once for
+//     the key, whatever the argv order (#800);
 //   - declarations (non-defining) never conflict and are never touched;
 //   - TU-local entities (`static`, anonymous-namespace contents) never
 //     participate — each TU keeps its own;
@@ -31,55 +31,77 @@ namespace semantics {
 //   - anything the classifier does not recognise passes through
 //     untouched, appended in argv order exactly as before.
 //
-// Duplicates WITHIN one TU are deliberately not judged here — a TU's
-// entities only start matching against the merged set once that TU's
-// walk is over, so single-TU semantics (validate_redefinitions et al.)
-// stay byte-identical.
+// Duplicates WITHIN one TU are deliberately not judged here — a single
+// TU is one "participant" contributing a SET of spellings, so a TU that
+// holds two differing definitions of one key is not itself a conflict
+// (single-TU semantics, `validate_redefinitions` et al., stay
+// byte-identical and keep owning that case).
+//
+// Use is three-phase, and the phases must not interleave (#800): every
+// TU is `observe`d in argv order, then `diagnose_conflicts` judges the
+// whole picture at once, then the non-first TUs are `merge_into` the
+// first TU's tree. Judging while merging is what used to make the
+// verdict depend on argv order.
 class ProgramMerger {
 public:
     explicit ProgramMerger(Diagnostics& diag) : diag_(diag) {}
 
-    // Register the first TU's entities. Its tree is not modified.
-    void seed(Node& first_root);
+    // Phase 1 — register one TU's entities. Call once per TU, in argv
+    // order, before any `merge_into`. The tree is not modified.
+    // `tu_path` is the TU's input path; under `--diag-paths` (#481) the
+    // ODR diagnostic carries it, so a multi-TU error names WHICH TU.
+    void observe(Node& tu_root, std::string_view tu_path);
 
-    // Dedup `tu_root`'s entities against every previous TU, then append
-    // the surviving top-level children to `program_root`. `tu_path` is
-    // the TU's input path; under `--diag-paths` (#481) the ODR
-    // redefinition diagnostic carries it, so a multi-TU error names
-    // WHICH TU redefined.
-    void merge_into(Node& program_root, Node& tu_root,
-                    std::string_view tu_path);
+    // Phase 2 — one diagnostic per conflicting key, in (TU, line,
+    // column) order. Call after the last `observe`.
+    void diagnose_conflicts();
+
+    // Phase 3 — drop the entities an EARLIER TU already contributed,
+    // then append the surviving top-level children to `program_root`.
+    // Call once per non-first TU, in the same order they were observed
+    // (TU 0's tree IS `program_root` and is never merged into itself).
+    void merge_into(Node& program_root, Node& tu_root);
 
 private:
-    enum class Mode { Seed, Dedup };
+    enum class Mode { Observe, Merge };
     void walk_scope(Node& scope, const std::string& path, Mode mode);
-    void flush_pending();
 
-    Diagnostics& diag_;
+    // One observation of a keyed definition: which TU held it, which of
+    // the key's distinct spellings it was, and where to point a
+    // diagnostic. Deliberately POD-sized — there is one of these per
+    // top-level definition per TU.
+    struct Occurrence {
+        std::uint32_t tu = 0;
+        std::uint32_t spelling = 0;  // index into KeyRecord::spellings
+        std::uint32_t line = 0;
+        std::uint32_t column = 0;
+    };
     // Bucket A — keyed definitions (functions, classes, variables,
-    // template-wrapped forms): identity key -> every subtree spelling a
-    // previous TU registered under it. One TU can legitimately hold
-    // SEVERAL differing definitions of one key — partial specializations
-    // of one template share a key (std/'s function_ref specs, say) —
-    // and single-TU semantics tolerate that, so the merge must too: a
-    // later TU's copy is dropped when it matches ANY registered spelling
-    // and diagnosed only when it matches none. (Before #799 std/ itself
-    // supplied a non-specialization example, `unwrap_ref_decay` defined
-    // differently in <type_traits> and <functional>; that one was a real
-    // ODR violation and now has a single home.)
-    std::unordered_map<std::string, std::vector<std::string>> defs_;
+    // template-wrapped forms). The distinct full-subtree spellings seen
+    // under this key across ALL TUs, plus every occurrence in TU order.
+    // Header-shared entities spell identically in every TU, so
+    // `spellings` normally holds exactly one string however many TUs
+    // include the header — that is what keeps the table one TU wide.
+    // One TU can legitimately contribute SEVERAL spellings for one key
+    // (partial specializations of one template share a key — std/'s
+    // function_ref specs, say); the verdict compares per-TU SETS, so
+    // that is not by itself a conflict.
+    struct KeyRecord {
+        std::vector<std::string> spellings;   // distinct, first-seen order
+        std::vector<Occurrence> occurrences;  // TU-ascending
+        std::string name;                     // for the diagnostic
+    };
+    std::unordered_map<std::string, KeyRecord> defs_;
     // Bucket B — identical-only dedup (enums, aliases, typedefs,
     // concepts, whose decl-vs-def split the parse tree can't pin): the
-    // key IS the full spelling, so a differing sibling never collides.
-    std::unordered_set<std::string> opaque_;
-    // The current TU's own registrations, applied after its walk so a
-    // TU never dedups against itself.
-    std::vector<std::pair<std::string, std::string>> pending_defs_;
-    std::vector<std::string> pending_opaque_;
-    // The merging TU's input path for diagnostic locations — set per
-    // `merge_into` call, and only when the sink has `--diag-paths` on
-    // (an empty file keeps the pinned `<unknown>` rendering).
-    std::string tu_file_;
+    // key IS the full spelling, so a differing sibling never collides
+    // and nothing here ever diagnoses. Value = first observing TU.
+    std::unordered_map<std::string, std::uint32_t> opaque_;
+
+    Diagnostics& diag_;
+    std::vector<std::string> tu_paths_;  // observation order = argv order
+    std::uint32_t cur_tu_ = 0;           // TU the running walk belongs to
+    std::uint32_t next_merge_tu_ = 1;    // TU 0 is the program root itself
 };
 
 }  // namespace semantics

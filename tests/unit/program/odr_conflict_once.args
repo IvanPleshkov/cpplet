@@ -1,0 +1,9 @@
+# Runner argv order is [.args entries..., --execute, <name>.in], so the
+# disagreeing TU (wide) comes FIRST and two TUs carrying the shared
+# header's spelling follow. odr_conflict_once_flipped.in runs the same
+# three TUs with the disagreeing one in the middle.
+--program
+tests/unit/program/aux_odr_trio_wide.cpp
+tests/unit/program/aux_odr_trio_narrow.cpp
+-I
+tests/unit/program

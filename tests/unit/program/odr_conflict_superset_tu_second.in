@@ -1,0 +1,14 @@
+// --program negative test (#800), argv-flipped twin of
+// odr_conflict_superset_tu_first: the TU holding both spellings of
+// `Twin` comes SECOND. This order always reported the conflict; pinning
+// the pair is what makes "same verdict, either order" a test rather
+// than a claim. Nothing runs: no marker.
+extern "C" void __cpplet_write_stdout(const char* bytes, long count);
+
+int twin_both_probe();
+int twin_one_probe();
+
+int main() {
+    __cpplet_write_stdout("ran anyway\n", 11);
+    return twin_both_probe() + twin_one_probe();
+}
