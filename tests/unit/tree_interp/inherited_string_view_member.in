@@ -1,0 +1,64 @@
+// Issue #811, as reported: the shape is cpplet's own AST node
+// (`struct Node : NodePayload`, #472), where every `n->text` /
+// `n->kind` reads a member of the base subobject through a pointer.
+// `buf.append(ret_ty->text.data(), ret_ty->text.size())` trapped with
+// "cps-interp: FieldAccess parent is not a struct value" — not because
+// the base subobject could not be read, but because the earlier
+// `n.text = "int"` had stored the raw `const char*` into the
+// string_view-typed field (see inherited_member_converting_assign).
+//
+// This is the std-facing half of that test: a real `std::string_view`
+// member, assigned from a string literal through its converting ctor,
+// read back through pointer / reference / member call, mixed with the
+// derived class's own fields.
+//
+// Silent + exit 0 is the pass.
+
+#include <string>
+#include <string_view>
+
+struct Payload { std::string_view text; };
+struct N2 : Payload { int extra = 0; };
+
+int main() {
+    N2 n;
+    n.extra = 42;
+    n.text = "int";
+
+    // The inherited member survived the converting assignment as a
+    // string_view, not as a bare pointer.
+    if (n.text.size() != 3) return 1;
+    if (n.text[0] != 'i') return 2;
+    if (n.extra != 42) return 3;
+
+    // The issue's own expression, through a const pointer.
+    const N2* ret_ty = &n;
+    if (ret_ty->text.size() != 3) return 4;
+    if (ret_ty->extra != 42) return 5;
+    std::string buf = "operator";
+    buf.append(ret_ty->text.data(), ret_ty->text.size());
+    if (buf != "operatorint") return 6;
+
+    // Through a const reference.
+    const N2& r = n;
+    if (r.text.size() != 3) return 7;
+    if (r.text != "int") return 8;
+
+    // Reassignment through a non-const pointer replaces the view and
+    // leaves the derived class's own field alone.
+    N2* wp = &n;
+    wp->text = "double";
+    if (wp->text.size() != 6) return 9;
+    if (n.text != "double") return 10;
+    if (n.extra != 42) return 11;
+    wp->extra = 7;
+    if (n.text.size() != 6) return 12;
+    if (n.extra != 7) return 13;
+
+    // Copying the whole object carries both subobjects.
+    N2 copy = n;
+    if (copy.text != "double") return 14;
+    if (copy.extra != 7) return 15;
+
+    return 0;
+}

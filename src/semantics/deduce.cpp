@@ -2879,6 +2879,32 @@ NodePtr infer_type(const Node& expr,
             }
             if (!arrow_consumed) return nullptr;
             const auto* hit = class_scope->find_direct(method.text);
+            // #811 — an INHERITED member is not in the receiver class's
+            // own scope, and `find_direct` never leaves it, so
+            // `infer_type` used to answer NOTHING for `d.base_member`.
+            // Two things then broke silently, both one phase later:
+            // `auto x = d.base_member;` stayed undeduced, and the
+            // lowerer's `resolve_binary_op_target` — which reads the
+            // receiver's class back out of `infer_type` — could not find
+            // the class, so it dropped the `operator=` dispatch on
+            // `d.base_member = rhs`. The assignment then lowered to a
+            // RAW `Assign` with the RHS unconverted, storing e.g. a
+            // `StringConst` straight into a struct-typed field slot;
+            // the next read of that field trapped at runtime with
+            // "FieldAccess parent is not a struct value". Walk the
+            // transitive bases the same way qualified lookup does
+            // (lookup.cpp's `Derived::name` step). Strictly a fallback:
+            // a name in the class's own scope hides the base's, so this
+            // fires only when `find_direct` missed, and an ambiguous
+            // base path keeps the old "answer nothing" behaviour.
+            std::vector<Declaration*> base_hits;
+            if ((!hit || hit->empty()) && cls) {
+                bool base_ambiguous = false;
+                collect_class_base_members(cls, method.text, base_hits,
+                                           base_ambiguous);
+                if (base_ambiguous) return nullptr;
+                if (!base_hits.empty()) hit = &base_hits;
+            }
             if (!hit || hit->empty()) return nullptr;
             // `find_direct` returns the per-name overload set in
             // declaration order. The field's Declaration can live

@@ -788,6 +788,22 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
 
 }  // namespace
 
+// Public thin wrapper over the file-local `collect_from_bases`, for a
+// caller that already holds the class `Declaration` and so never needs
+// the scope-chain walk `lookup()` performs — but still owes the
+// inherited half of [class.member.lookup]. The `seen` diamond guard is
+// an implementation detail no caller should have to reproduce.
+// Own-scope members HIDE base ones, so a caller must consult
+// `find_direct` first and fall back here only on a miss, exactly as the
+// qualified-lookup step above does (#811).
+void collect_class_base_members(const Declaration* cls,
+                                std::string_view name,
+                                std::vector<Declaration*>& out,
+                                bool& ambiguous) {
+    std::unordered_set<const Declaration*> seen;
+    collect_from_bases(cls, name, out, seen, ambiguous);
+}
+
 bool LookupResult::is_type_only() const {
     if (candidates.empty()) return false;
     for (const Declaration* d : candidates) {

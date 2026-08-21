@@ -46,3 +46,17 @@ struct LookupResult {
 // — module visibility, ADL, and dependent-name handling will become
 // internal details rather than caller surface.
 LookupResult lookup(const SymbolTable& st, const LookupRequest& req);
+
+// The inherited half of [class.member.lookup], for a caller that has
+// already resolved the class `Declaration` itself (so the scope-chain
+// walk `lookup()` performs would be redundant) but must still see
+// members contributed by the transitive public bases. Appends to `out`
+// in declaration order, dedupes across a diamond, and sets `ambiguous`
+// when two distinct base paths contribute different declarations.
+//
+// A class's OWN members hide inherited ones, so this is a fallback:
+// call it only after `class_scope->find_direct(name)` has missed.
+void collect_class_base_members(const Declaration* cls,
+                                std::string_view name,
+                                std::vector<Declaration*>& out,
+                                bool& ambiguous);

@@ -1,0 +1,76 @@
+// Issue #811, second consumer of the same miss. `infer_type`'s
+// MemberAccess branch is also what `auto` deduction reads, so before
+// the base walk `auto x = d.inherited;` left the VarDecl's type slot as
+// a bare `auto` — `--dump-resolved-ast` printed `(BuiltinType auto)`
+// where the non-inherited spelling printed the class name. Nothing
+// diagnosed it: the local simply lowered untyped, and whether that
+// showed up as a wrong value, a dropped member call or a trap depended
+// on what the body did with it next.
+//
+// Each deduction below is immediately used through the deduced type —
+// a field read AND a member call — so a local that came back untyped
+// cannot pass by accident.
+//
+// Silent + exit 0 is the pass.
+
+struct Val {
+    int a = 0;
+    int scaled() const { return a * 3; }
+};
+
+struct Base {
+    Val v;
+    int bi = 0;
+};
+
+struct Mid : Base { int mi = 0; };
+struct Derived : Mid { int di = 0; };
+
+int main() {
+    Derived d;
+    d.v.a = 4;
+    d.bi = 5;
+    d.mi = 6;
+    d.di = 7;
+
+    // Class-typed member inherited two levels up.
+    auto x = d.v;
+    if (x.a != 4) return 1;
+    if (x.scaled() != 12) return 2;
+
+    // Scalar member inherited two levels up.
+    auto i = d.bi;
+    if (i != 5) return 3;
+
+    // Same, through a const pointer receiver.
+    const Derived* p = &d;
+    auto y = p->v;
+    if (y.a != 4) return 4;
+    if (y.scaled() != 12) return 5;
+    auto j = p->bi;
+    if (j != 5) return 6;
+
+    // Same, through a reference receiver.
+    const Derived& r = d;
+    auto z = r.v;
+    if (z.scaled() != 12) return 7;
+
+    // A deduced COPY is independent of the object it came from.
+    x.a = 100;
+    if (d.v.a != 4) return 8;
+    if (x.scaled() != 300) return 9;
+
+    // Deducing a reference to the inherited member writes through.
+    auto& ry = d.v;
+    ry.a = 8;
+    if (d.v.a != 8) return 10;
+    if (d.v.scaled() != 24) return 11;
+
+    // The intermediate and derived classes' own fields are untouched
+    // and still distinct.
+    if (d.bi != 5) return 12;
+    if (d.mi != 6) return 13;
+    if (d.di != 7) return 14;
+
+    return 0;
+}

@@ -1,0 +1,106 @@
+// Issue #811 — assigning to an INHERITED member of class type must
+// still route through the member's `operator=`, with the RHS converted
+// by its converting constructor first.
+//
+// `infer_type`'s MemberAccess branch looked the member up with
+// `find_direct` on the receiver's OWN class scope only, so an inherited
+// member resolved to nothing. The lowerer's `resolve_binary_op_target`
+// reads the receiver's class back out of `infer_type`, so it could not
+// find `Val` and dropped the `operator=` dispatch entirely: `d.v = 7;`
+// lowered to a RAW `Assign` storing the unconverted `int` straight into
+// a struct-typed field slot. The next read of that field then trapped
+// with "cps-interp: FieldAccess parent is not a struct value".
+//
+// Every access path below reaches the same inherited member — object,
+// pointer, const pointer (the issue's own `ret_ty->text` shape),
+// reference, const reference, and two levels of base — and each one is
+// read back both as a field and through a member call. The last block
+// pins the derived classes' OWN fields to values distinct from the
+// inherited one, so a wrong subobject offset shows up as a wrong value
+// rather than as a silent overlap.
+//
+// Silent + exit 0 is the pass.
+
+struct Val {
+    int a = -1;
+    int b = -1;
+    Val() {}
+    Val(int v) : a(v), b(v * 10) {}   // converting ctor
+    Val& operator=(const Val& o) { a = o.a; b = o.b; return *this; }
+    int sum() const { return a + b; }
+};
+
+struct Base { Val v; };
+struct Mid : Base { int mid_own = 0; };
+struct Derived : Mid { int own = 0; };
+
+int main() {
+    // 1. Object receiver.
+    Mid m;
+    m.v = 7;
+    if (m.v.a != 7) return 1;
+    if (m.v.b != 70) return 2;
+    if (m.v.sum() != 77) return 3;        // member call on inherited field
+
+    // 2. Pointer receiver — write through it, read back both ways.
+    Mid m2;
+    Mid* p = &m2;
+    p->v = 3;
+    if (p->v.a != 3) return 4;
+    if (p->v.b != 30) return 5;
+    if (m2.v.a != 3) return 6;            // the write landed in the object
+    if (p->v.sum() != 33) return 7;
+
+    // 3. Const pointer receiver — the issue's exact `ret_ty->text` shape.
+    const Mid* cp = &m2;
+    if (cp->v.a != 3) return 8;
+    if (cp->v.b != 30) return 9;
+    if (cp->v.sum() != 33) return 10;
+
+    // 4. Reference receiver, mutable and const.
+    Mid& r = m2;
+    r.v = 5;
+    if (r.v.a != 5) return 11;
+    if (r.v.sum() != 55) return 12;
+    const Mid& cr = m2;
+    if (cr.v.b != 50) return 13;
+    if (cr.v.sum() != 55) return 14;
+
+    // 5. Two levels of base: `v` is a grandparent's member here.
+    Derived d;
+    d.v = 9;
+    if (d.v.a != 9) return 15;
+    if (d.v.b != 90) return 16;
+    if (d.v.sum() != 99) return 17;
+    Derived* dp = &d;
+    dp->v = 4;
+    if (dp->v.sum() != 44) return 18;
+    if (d.v.a != 4) return 19;
+
+    // 6. Offsets: the derived classes' own fields must round-trip with
+    //    values distinct from the inherited one, in both directions.
+    d.own = 111;
+    d.mid_own = 222;
+    d.v = 6;
+    if (d.v.a != 6) return 20;
+    if (d.v.b != 60) return 21;
+    if (d.mid_own != 222) return 22;
+    if (d.own != 111) return 23;
+    d.own = 333;
+    d.mid_own = 444;
+    if (d.v.a != 6) return 24;
+    if (d.v.b != 60) return 25;
+    if (d.mid_own != 444) return 26;
+    if (d.own != 333) return 27;
+
+    // 7. A member of the base assigned through a base-typed pointer
+    //    still sees the same subobject.
+    Base* bp = &d;
+    bp->v = 2;
+    if (d.v.a != 2) return 28;
+    if (d.v.sum() != 22) return 29;
+    if (d.own != 333) return 30;
+    if (d.mid_own != 444) return 31;
+
+    return 0;
+}
