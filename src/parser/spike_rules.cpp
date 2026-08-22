@@ -520,8 +520,9 @@ RuleSet build_rules() {
 // DeclModifierList wrapping etc.
 //
 // Tried removing the decl rules: var-decl / typedef-decl /
-// using-alias / using-directive / concept-decl / static-assert-decl
-// all accept Block as parent (they can appear inside function
+// using-alias / using-directive / concept-decl / static-assert-decl /
+// namespace-decl (the ALIAS form only — #840) all accept Block as
+// parent (they can appear inside function
 // bodies). The skeleton's walk_decl_scope_impl only handles Root /
 // NamespaceBody / ClassBody decl scopes; it doesn't dispatch decl
 // rules inside Block. So the main fixpoint must keep these rules to

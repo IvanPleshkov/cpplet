@@ -20,8 +20,17 @@ struct Match { NodePtr node; std::size_t consumed; };
 
 std::optional<Match> try_match(Node& p, std::size_t i) {
     std::size_t cur = i;
+    // [namespace.alias] — a namespace-alias-definition is legal at
+    // namespace scope AND at block scope, but a namespace
+    // DEFINITION (named, anonymous, or inline) inside a function body
+    // is ill-formed. The rule's `accepts_parent_kind` admits Block
+    // (#840) so `namespace fs = std::filesystem;` folds inside a
+    // function; this flag keeps the definition branches from
+    // misfiring there.
+    const bool alias_only = (p.kind == NodeKind::Block);
     bool inlined = false;
     if (is_kw(peek(p, cur), KeywordId::Inline)) {
+        if (alias_only) return std::nullopt;
         inlined = true;
         ++cur;
     }
@@ -31,7 +40,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     if (!is_kw(k, KeywordId::Namespace)) return std::nullopt;
     if (!nm) return std::nullopt;
     // Anonymous namespace `namespace { … }`.
-    if (nm->kind == NodeKind::Block) {
+    if (!alias_only && nm->kind == NodeKind::Block) {
         auto inner_body = fresh(NodeKind::NamespaceBody, *nm, *nm);
         for (auto& c : p.children[cur + 1]->children) {
             inner_body->children.push_back(std::move(c));
@@ -56,6 +65,33 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         rep->children.push_back(std::move(p.children[cur + 1]->children[1]));
         return Match{std::move(rep), cur + 3 - i};
     }
+    // Block-scope alias, post-`expr-stmt` shape (#840):
+    // `[namespace, ExprStmt(BinaryOp = (NameRef) (path))]`.
+    // `expr-stmt` is registered at a HIGHER priority than this rule
+    // (spike_rules.cpp), so inside a function body it folds
+    // `ab = a::b ;` — semicolon included — before we ever get to
+    // look at the run. Reach through the wrapper, exactly as
+    // `using-directive` does for `using X;` in a Block. The ExprStmt
+    // subsumes the `;`, so this form consumes one child fewer than
+    // the namespace-scope form above.
+    if (nm->kind == NodeKind::ExprStmt
+        && nm->children.size() == 1
+        && nm->children[0]
+        && nm->children[0]->kind == NodeKind::BinaryOp
+        && nm->children[0]->punct_id == PunctuatorId::Assign
+        && nm->children[0]->children.size() == 2
+        && nm->children[0]->children[0]
+        && nm->children[0]->children[1]
+        && nm->children[0]->children[0]->kind == NodeKind::NameRef
+        && (nm->children[0]->children[1]->kind == NodeKind::NameRef
+             || nm->children[0]->children[1]->kind == NodeKind::QualifiedName)) {
+        auto rep = fresh(NodeKind::UsingDirective, *k, *nm);
+        rep->keyword_id = KeywordId::Namespace;
+        rep->text = nm->children[0]->children[0]->text;
+        rep->children.push_back(
+            std::move(p.children[cur + 1]->children[0]->children[1]));
+        return Match{std::move(rep), cur + 2 - i};
+    }
     if (nm->kind != NodeKind::NameRef
         && nm->kind != NodeKind::QualifiedName) return std::nullopt;
     // Raw `[NameRef, =, target, ;]` (when binary-op hasn't fired).
@@ -73,6 +109,8 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         rep->children.push_back(std::move(p.children[cur + 3]));
         return Match{std::move(rep), cur + 5 - i};
     }
+    // Everything below DEFINES a namespace — never legal in a Block.
+    if (alias_only) return std::nullopt;
     if (!b || b->kind != NodeKind::Block) return std::nullopt;
 
     auto inner_body = fresh(NodeKind::NamespaceBody, *b, *b);
@@ -157,7 +195,14 @@ public:
     bool accepts_first_keyword_id(KeywordId kid) const override {
         return kid == KeywordId::Namespace || kid == KeywordId::Inline;
     }
-    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody; }
+    // Block is admitted for the namespace-ALIAS form only (#840) —
+    // try_match's `alias_only` gate refuses every definition branch
+    // when the parent is a Block.
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::Root
+            || k == NodeKind::NamespaceBody
+            || k == NodeKind::Block;
+    }
     std::size_t lookforward() const override { return 4; }
     bool produces_raw_container() const override { return true; }
     RuleResult apply(Node& p, std::size_t i) const override {

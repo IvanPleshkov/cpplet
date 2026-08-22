@@ -1,0 +1,127 @@
+// issue #840 — a namespace-alias-definition is legal at BLOCK scope
+// ([namespace.alias]), not just at namespace scope. `namespace-decl`
+// used to refuse Block in accepts_parent_kind, so `namespace fs =
+// std::filesystem;` inside a function body never folded and `fs`
+// stayed "use of undeclared identifier".
+namespace outer {
+namespace inner {
+int f() { return 42; }
+int g = 7;
+struct S { int v; S() : v(9) {} };
+}  // namespace inner
+int f() { return 1; }
+}  // namespace outer
+
+namespace other { int f() { return 2; } }
+
+int f() { return 3; }
+
+// 1. Alias to a NESTED namespace, declared inside a function body,
+//    then used for qualified names (function, variable, type).
+int nested_alias() {
+    namespace ns = outer::inner;
+    if (ns::f() != 42) return 1;
+    if (ns::g != 7) return 2;
+    ns::S s;
+    if (s.v != 9) return 3;
+    return 0;
+}
+
+// 2. Alias to a single-component namespace, and no using-directive
+//    leak: unqualified `f()` must still bind ::f, not other::f.
+int single_component_alias() {
+    namespace ns = other;
+    if (ns::f() != 2) return 4;
+    if (f() != 3) return 5;
+    return 0;
+}
+
+// 3. Two aliases with the SAME name in DIFFERENT functions must not
+//    collide — each is local to its own block scope.
+int same_name_a() {
+    namespace dup = outer::inner;
+    return dup::f();
+}
+
+int same_name_b() {
+    namespace dup = other;
+    return dup::f();
+}
+
+// 4. The alias is usable from a nested block, and a fresh alias in an
+//    inner block works too.
+int nested_block_alias() {
+    namespace ns = outer::inner;
+    {
+        if (ns::f() != 42) return 6;
+        namespace ns2 = other;
+        if (ns2::f() != 2) return 7;
+    }
+    if (ns::g != 7) return 8;
+    return 0;
+}
+
+// 5. A block-scope alias of an alias, plus an alias sitting after
+//    ordinary statements rather than at the top of the body.
+namespace top_level_alias = outer::inner;
+
+int alias_chain_and_late_decl() {
+    int acc = 0;
+    acc += 1;
+    namespace ns = top_level_alias;
+    if (ns::f() != 42) return 9;
+    if (acc != 1) return 10;
+    return 0;
+}
+
+// 6. Every other flavour of Block is a Block too: a template function
+//    body, an if/for substatement block, and a try block.
+//    (NOT covered: a LAMBDA body — a UsingDirective node inside a
+//    lambda lowers to a Placeholder and traps in the interpreter.
+//    That hole is PRE-EXISTING and unrelated to the alias: plain
+//    `using namespace X;` inside a lambda fails identically with no
+//    alias anywhere in the program.)
+template <typename T>
+int in_template() {
+    namespace ns = outer::inner;
+    return ns::f();
+}
+
+int in_try() {
+    try {
+        namespace ns = outer::inner;
+        return ns::f();
+    } catch (...) {
+        return 0;
+    }
+}
+
+int in_if_and_for() {
+    int acc = 0;
+    if (true) {
+        namespace ns = outer::inner;
+        acc += ns::f();
+    }
+    for (int i = 0; i < 1; ++i) {
+        namespace ns = outer::inner;
+        acc += ns::f();
+    }
+    return acc;
+}
+
+int main() {
+    int r = nested_alias();
+    if (r != 0) return r;
+    r = single_component_alias();
+    if (r != 0) return r;
+    if (same_name_a() != 42) return 11;
+    if (same_name_b() != 2) return 12;
+    r = nested_block_alias();
+    if (r != 0) return r;
+    r = alias_chain_and_late_decl();
+    if (r != 0) return r;
+    if (in_template<int>() != 42) return 13;
+    if (in_try() != 42) return 14;
+    if (in_if_and_for() != 84) return 15;
+    return 0;
+}
