@@ -1,0 +1,98 @@
+// #792 — the RUNTIME half of `[[fallthrough]];`.
+//
+// #496 added `validate_fallthrough`, which diagnoses the misplaced
+// forms (pinned by fallthrough_attribute_placement.in — that test
+// stops at the error gate and never executes anything). A correctly
+// placed `[[fallthrough]];` was still rejected: the parser wraps a
+// stand-alone attribute statement as `ExprStmt(AttributeList)`
+// (expr_stmt.cpp) and the lowerer had no arm for it, so `lower_expr`
+// handed back a Placeholder and the whole function trapped with
+// "expression kind not yet supported" at run time. The statement has
+// no runtime effect, so it now lowers to the IR's empty-Block no-op —
+// the same thing `EmptyStmt` gets.
+//
+// Every check below proves BOTH cases ran, so a fix that simply
+// dropped the fall-through edge would fail too.
+//
+// Assert-chain: each check returns its own number, 0 means all passed.
+
+// --- the issue's repro: attribute after a plain statement ----------
+int chain(int x) {
+    int r = 0;
+    switch (x) {
+        case 1: r += 1; [[fallthrough]];
+        case 2: r += 2; break;
+        default: r += 100;
+    }
+    return r;
+}
+
+// --- the block form: attribute after a compound statement ----------
+int after_block(int x) {
+    int r = 0;
+    switch (x) {
+        case 1: { r += 1; } [[fallthrough]];
+        case 2: r += 2; break;
+    }
+    return r;
+}
+
+// --- a two-hop chain, so the no-op survives being repeated ----------
+int two_hops(int x) {
+    int r = 0;
+    switch (x) {
+        case 1:
+            r += 1;
+            [[fallthrough]];
+        case 2:
+            r += 2;
+            [[fallthrough]];
+        default:
+            r += 4;
+    }
+    return r;
+}
+
+// --- controls: attributes the issue reports as already working -----
+int likely_label(int x) {
+    int r = 0;
+    switch (x) {
+        [[likely]] case 1: r += 1; [[fallthrough]];
+        case 2: r += 2; break;
+    }
+    return r;
+}
+
+int likely_branch(int x) {
+    if (x > 0) [[likely]] { return 1; }
+    return 2;
+}
+
+int maybe_unused_local() {
+    [[maybe_unused]] int u = 7;
+    return u;
+}
+
+int main() {
+    // 1/2 — case 1 falls into case 2 (3), case 2 alone stops at 2.
+    if (chain(1) != 3) return 1;
+    if (chain(2) != 2) return 2;
+    // 3 — the `default:` arm is still reachable, so the switch was not
+    //     flattened into a straight-line run of every case.
+    if (chain(9) != 100) return 3;
+    // 4/5 — same, with the attribute trailing a compound statement.
+    if (after_block(1) != 3) return 4;
+    if (after_block(2) != 2) return 5;
+    // 6/7/8 — two consecutive fall-throughs: 1+2+4, 2+4, 4.
+    if (two_hops(1) != 7) return 6;
+    if (two_hops(2) != 6) return 7;
+    if (two_hops(9) != 4) return 8;
+    // 9/10 — a `[[likely]]`-annotated case label around the same shape.
+    if (likely_label(1) != 3) return 9;
+    if (likely_label(2) != 2) return 10;
+    // 11/12/13 — controls that already lowered before the fix.
+    if (likely_branch(1) != 1) return 11;
+    if (likely_branch(-1) != 2) return 12;
+    if (maybe_unused_local() != 7) return 13;
+    return 0;
+}

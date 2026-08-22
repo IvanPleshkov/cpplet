@@ -189,6 +189,84 @@ bool spell_arg_via_hook(const Node& a, std::string& out,
 
 namespace {
 
+// Apply the integral conversion a cast in an NTTP argument performs
+// (#791). The canonical key must spell the value the interpreter would
+// compute, so `static_cast<char>(300)` has to narrow the same way the
+// runtime does. `bool` is the one target that is a truth test rather
+// than a truncation, so it gets its own flag.
+//
+// Returns false for any target that is not an integral / bool builtin:
+// a floating or class target is not a value this speller reduces, and
+// falling back to the "<expr>" placeholder is the safe answer there.
+// Widths come from the SAME table `sizeof` uses so key and runtime
+// value agree, exactly as the sizeof leg below does.
+struct NttpCastTarget {
+    int bytes = 0;
+    bool is_signed = true;
+    bool is_bool = false;
+};
+
+bool nttp_cast_target(const Node& t, NttpCastTarget& out) {
+    const Node* b = &t;
+    // `const int` / `volatile int` as a cast target: peel to the
+    // builtin, matching the QualifiedType leg of the spellers.
+    while (b->kind == NodeKind::QualifiedType && b->children.size() == 1
+           && b->children[0]) {
+        b = b->children[0].get();
+    }
+    if (b->kind != NodeKind::BuiltinType) return false;
+    switch (b->keyword_id) {
+        case KeywordId::Bool:
+        case KeywordId::Char:
+        case KeywordId::Char8T:
+        case KeywordId::Char16T:
+        case KeywordId::Char32T:
+        case KeywordId::WCharT:
+        case KeywordId::Short:
+        case KeywordId::Int:
+        case KeywordId::Long:
+            break;
+        default:
+            return false;   // float/double/void/anything unmodelled
+    }
+    const std::int64_t sz = semantics::sizeof_of_type_ast(*b);
+    if (sz <= 0 || sz > 8) return false;
+    out.bytes = static_cast<int>(sz);
+    out.is_bool = (b->keyword_id == KeywordId::Bool);
+    // `unsigned` is the only modifier that flips signedness; the
+    // char-family's implementation-defined signs follow the same
+    // convention the IR's lowering uses (plain `char` signed, the
+    // charN_t family unsigned).
+    if ((b->type_modifiers & kTypeModUnsigned) != 0) {
+        out.is_signed = false;
+    } else {
+        switch (b->keyword_id) {
+            case KeywordId::Bool:
+            case KeywordId::Char8T:
+            case KeywordId::Char16T:
+            case KeywordId::Char32T:
+                out.is_signed = false;
+                break;
+            default:
+                out.is_signed = true;
+                break;
+        }
+    }
+    return true;
+}
+
+std::int64_t nttp_narrow(std::int64_t v, const NttpCastTarget& t) {
+    if (t.is_bool) return v != 0 ? 1 : 0;
+    if (t.bytes >= 8) return v;
+    const unsigned bits = static_cast<unsigned>(t.bytes) * 8;
+    const std::uint64_t mask = (std::uint64_t{1} << bits) - 1;
+    std::uint64_t raw = static_cast<std::uint64_t>(v) & mask;
+    if (t.is_signed && (raw & (std::uint64_t{1} << (bits - 1))) != 0) {
+        raw |= ~mask;
+    }
+    return static_cast<std::int64_t>(raw);
+}
+
 // Fold a constant integer-valued NTTP expression (IntegerLit / BoolLit
 // leaves combined by the usual arithmetic / bitwise / logical / relational
 // operators) to its value. After substitution a dependent arithmetic NTTP
@@ -252,6 +330,31 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
             // is not a value an NTTP can hold.
             if (semantics::sizeof_of_type_ast(callee) < 0) return false;
             out = 0;
+            return true;
+        }
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast: {
+            // `(int)sizeof(T)` / `static_cast<int>(sizeof(T))` as an
+            // NTTP argument — the shape #791 is about, and the one the
+            // sizeof/alignof leg above misses because the cast wraps
+            // it. Both node kinds carry (Type, Expr); NamedCast also
+            // records WHICH cast in `keyword_id`, and only
+            // `static_cast` is a value-producing arithmetic conversion
+            // we may reduce (a const_cast/reinterpret_cast to an
+            // integer is not a constant expression anyway, and
+            // dynamic_cast never yields one).
+            if (n.children.size() != 2 || !n.children[0] || !n.children[1]) {
+                return false;
+            }
+            if (n.kind == NodeKind::NamedCast
+                && n.keyword_id != KeywordId::StaticCast) {
+                return false;
+            }
+            NttpCastTarget tgt;
+            if (!nttp_cast_target(*n.children[0], tgt)) return false;
+            std::int64_t v;
+            if (!eval_const_nttp(*n.children[1], v)) return false;
+            out = nttp_narrow(v, tgt);
             return true;
         }
         case NodeKind::UnaryOp: {
@@ -499,6 +602,8 @@ bool spell_impl(const Node& n, std::string& out,
         case NodeKind::ParenExpr:
         case NodeKind::SizeofType:
         case NodeKind::SizeofExpr:
+        case NodeKind::CastExpr:
+        case NodeKind::NamedCast:
         case NodeKind::CallExpr: {
             // A constant arithmetic NTTP arg (post-substitution `I - 1`
             // → `4 - 1`). Fold to its value so recursive instances get

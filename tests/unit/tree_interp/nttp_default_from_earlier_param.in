@@ -1,0 +1,77 @@
+// #791 — an NTTP whose default is computed from an EARLIER template
+// parameter (`template <class T, int N = (int)sizeof(T)>`) used to
+// lower to a Placeholder at the call site.
+//
+// The substitution itself was never the problem: instantiate.cpp does
+// append the default in place and substitute T into it, so the
+// instance body already returned `(int)sizeof(double)`. What failed
+// was the CANONICAL SPELLING of the resulting argument —
+// canonical_name.cpp's `eval_const_nttp` folded sizeof/alignof, the
+// arithmetic operators and a value-init functional cast, but not a
+// cast. So `(int)sizeof(double)` spelled as the `<expr>` placeholder,
+// the class instance registered as `S<double, <expr>>`, and the
+// qualified call never bound ("call target unresolved").
+//
+// The bug is therefore about the CAST, not about defaults: an
+// explicitly written `S<double, (int)sizeof(double)>` failed
+// identically, and a default with no cast (`int N = sizeof(T)`)
+// already worked. Both halves are pinned below.
+//
+// Assert-chain: each check returns its own number, 0 means all passed.
+
+template <class T, int N = (int)sizeof(T)>
+struct S {
+    static int v() { return N; }
+};
+
+template <class T, int N = static_cast<int>(sizeof(T))>
+struct SC {
+    static int v() { return N; }
+};
+
+// A chained TYPE default from an earlier param already worked (the
+// issue says so); pinned as the control that the fix left it alone.
+template <class T, class U = T>
+struct TD {
+    static int v() { return (int)sizeof(U); }
+};
+
+// An NTTP default computed from an earlier NON-TYPE parameter, with
+// the cast in the way.
+template <int A, int B = (int)(A * 3)>
+struct N2 {
+    static int v() { return B; }
+};
+
+// The cast folds through the target's width, so a narrowing cast must
+// spell the value the interpreter computes — otherwise the key and the
+// runtime answer disagree silently.
+template <int N>
+struct Raw {
+    static int v() { return N; }
+};
+
+int main() {
+    // 1 — the issue's repro.
+    if (S<double>::v() != 8) return 1;
+    // 2 — a SECOND instantiation must get its own key rather than
+    //     collapsing onto the first under a shared `<expr>`.
+    if (S<int>::v() != 4) return 2;
+    // 3 — an explicit argument still overrides the default.
+    if (S<double, 3>::v() != 3) return 3;
+    // 4 — same default through `static_cast` instead of the C-style cast.
+    if (SC<double>::v() != 8) return 4;
+    // 5 — type default from an earlier param (control; worked before).
+    if (TD<double>::v() != 8) return 5;
+    // 6 — NTTP default computed from an earlier NTTP.
+    if (N2<4>::v() != 12) return 6;
+    // 7 — the same cast written explicitly at the use site (the shape
+    //     that showed the bug is not about defaults at all).
+    if (Raw<(int)sizeof(double)>::v() != 8) return 7;
+    // 8 — a narrowing cast keeps the interpreter's value: 300 truncated
+    //     to a signed char is 44.
+    if (Raw<(char)300>::v() != 44) return 8;
+    // 9 — `(bool)` is a truth test, not a truncation.
+    if (Raw<(bool)7>::v() != 1) return 9;
+    return 0;
+}

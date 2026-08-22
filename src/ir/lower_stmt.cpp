@@ -55,6 +55,13 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
         // their own EmptyStmt handling (lower_for) and never reach
         // this dispatch.
         case NodeKind::EmptyStmt:    out = make_node(IrKind::Block, n); break;
+        // A stand-alone attribute statement (`[[fallthrough]];`,
+        // `[[maybe_unused]];`) carries no runtime effect — the empty
+        // Block no-op again (#792). The parser normally wraps it as
+        // ExprStmt(AttributeList) (see lower_expr_stmt); this arm
+        // covers the bare spelling, matching the two shapes
+        // validate_fallthrough already accepts.
+        case NodeKind::AttributeList: out = make_node(IrKind::Block, n); break;
         case NodeKind::NewExpr: {
             // CB-149 — `::new (buf) T(args);` at statement position
             // sometimes appears as a bare `NewExpr` child of the
@@ -2188,6 +2195,17 @@ IrNodePtr Lowerer::lower_expr_stmt(const Node& n) {
     if (n.children.size() == 1 && n.children[0]
         && n.children[0]->kind == NodeKind::ThrowExpr) {
         return lower_throw(*n.children[0]);
+    }
+    // A stand-alone attribute statement — `[[fallthrough]];` inside a
+    // switch is the one that matters — parses as
+    // ExprStmt(AttributeList) (expr_stmt.cpp). It has no runtime
+    // effect, so lower it to the IR's no-op instead of letting
+    // lower_expr hand back a Placeholder for the AttributeList (#792).
+    // #496's validate_fallthrough already rejects the misplaced ones,
+    // so anything reaching here is a well-placed no-op.
+    if (n.children.size() == 1 && n.children[0]
+        && n.children[0]->kind == NodeKind::AttributeList) {
+        return make_node(IrKind::Block, n);
     }
     // Full-expression temp destruction (#460 follow-up): class-typed
     // prvalues materialised inside a bare expression statement
