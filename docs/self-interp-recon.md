@@ -272,3 +272,28 @@ The compile-clean axis is done. Next axes, in dependency order:
    gates EVERYTHING, Node : NodePayload), #801/#797 (nullptr/pair
    ctor materialization), #802 (captured-callable receiver), #804
    (unordered_map iterator departure), #803.
+
+## Night run 2026-08-21/22 — status preserved through 23 commits
+
+Tree at 4a3b588b: **189/191 clean confirmed** on the final binary
+(only the two C-interop-gated TUs remain). The night landed 23
+commits: the whole-program merge unblocked (#798 TU-locality critical
+fix, #799 std ODR single-home, #800 order-independent merger), the
+execution-ladder blockers (#811 inherited members, #801/#823/#797
+conversion-to-class family, #802 callable receivers, #803 implicit
+this-capture, #804 conforming unordered_map iterator), and 14
+owner-reported bugs (#793 #816 #812 #815 #809 #813 #791 #792 #794
+#805 #806 #808 #814 #817 #818).
+
+One regression shipped and was caught ONLY by this sweep (suites
+green throughout): #803's correct this-capture rewrite routed
+pick_constructor(base, {}) into the member ladder where the empty {}
+tied the re-pick (189→187 for part of the night). Fixed in 4a3b588b
+(empty-list [over.ics.list]/4-vs-/6 arm). LESSON, now in the ops
+notes: run this sweep mid-night and at the end — the suites do not
+cover the compiler's own source shapes.
+
+Next axes unchanged: #830 (--program superlinear blow-up past ~6 TUs,
+now the top whole-program blocker), then the execution ladder
+(remaining: #826 structured bindings over class iterators, #825, #827,
+#828 PMF, #831-#834).
