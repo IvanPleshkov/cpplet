@@ -1,0 +1,106 @@
+// #816 — a NAMED rvalue-reference parameter is an LVALUE.
+//
+// [expr.prim.id.unqual]/2: naming a variable yields an lvalue, and a
+// `T&&` parameter is a variable. So inside `void mid(T&& u)` the
+// argument `u` in `take(u)` must select `take(const T&)`, never
+// `take(T&&)`. This is the whole reason `std::forward` exists: a
+// `T&&` parameter names an object that OUTLIVES the call, so passing
+// it on as an rvalue lets the callee steal from something the caller
+// still owns —
+//     template <class U> void store(U&& u) { vec.push_back(u); }
+// is a deliberate COPY and was silently moving.
+//
+// Root cause was the identity shortcut at the top of
+// `conversion_rank`: `u`'s inferred type SPELLS `T&&`, matching the
+// `take(T&&)` parameter exactly, so `types_equal` returned
+// kRankExact before the [dcl.init.ref]/5 reference-BINDING check
+// could charge the rvalue-ref-vs-lvalue penalty. The `const T&`
+// sibling only ever reaches kRankCvAdjust, so the wrong overload won
+// every time. Identical spelling is not a legal binding.
+//
+// Pre-fix this program returned 1.
+
+#include <utility>
+
+struct T {
+    int v;
+    T(int x) : v(x) {}
+};
+
+int take(const T&) { return 1; }
+int take(T&&) { return 2; }
+
+int itake(const int&) { return 1; }
+int itake(int&&) { return 2; }
+
+// The bug shapes: a named rvalue-ref parameter forwarded BARE.
+int named(T&& u) { return take(u); }
+int named_int(int&& u) { return itake(u); }
+template <class U> int nofwd(U&& u) { return take(u); }
+
+// The explicit spellings, which already worked and must keep working.
+int named_moved(T&& u) { return take(std::move(u)); }
+template <class U> int fwd(U&& u) { return take(std::forward<U>(u)); }
+
+// The issue's headline real-world shape: the same `(const E&)` /
+// `(E&&)` pair reached through a MEMBER call — `vec.push_back(u)`
+// inside a `store(U&& u)`, a deliberate copy. Member calls can also
+// be re-picked on the IR side (`repick_method_by_score`), so these
+// cases pin the answer at whichever picker ends up serving them.
+struct Box {
+    int tag;
+    Box() : tag(0) {}
+    void push(const T& x) { tag = 1; (void)x; }
+    void push(T&& x) { tag = 2; (void)x; }
+};
+
+template <class E>
+struct Vec {
+    int tag;
+    Vec() : tag(0) {}
+    void push_back(const E& x) { tag = 1; (void)x; }
+    void push_back(E&& x) { tag = 2; (void)x; }
+};
+
+int named_member(T&& u) { Box b; b.push(u); return b.tag; }
+template <class U> int store(U&& u) { Vec<T> v; v.push_back(u); return v.tag; }
+int member_moved(T&& u) { Box b; b.push(std::move(u)); return b.tag; }
+
+int main() {
+    // 1 — named `T&&` parameter, passed bare: LVALUE -> `const T&`.
+    if (named(T(2)) != 1) return 1;
+    if (named_int(5) != 1) return 2;
+
+    // 2 — the same through a forwarding reference with no forward.
+    if (nofwd(T(2)) != 1) return 3;
+
+    // 3 — asking for an rvalue explicitly still gets one.
+    if (named_moved(T(2)) != 2) return 4;
+
+    T lv(1);
+    if (fwd(lv) != 1) return 5;      // forward of an lvalue  -> const T&
+    if (fwd(T(2)) != 2) return 6;    // forward of an rvalue  -> T&&
+
+    // 4 — controls: the ordinary call-site categories are untouched.
+    if (take(T(3)) != 2) return 7;   // prvalue temporary     -> T&&
+    if (take(lv) != 1) return 8;     // plain local lvalue    -> const T&
+    if (take(std::move(lv)) != 2) return 9;   // xvalue        -> T&&
+
+    int i = 7;
+    if (itake(9) != 2) return 10;    // prvalue literal       -> int&&
+    if (itake(i) != 1) return 11;    // plain local lvalue    -> const int&
+
+    // 5 — the member-call shapes: `vec.push_back(u)` must COPY.
+    if (named_member(T(1)) != 1) return 12;
+    if (store(T(1)) != 1) return 13;
+    // …and still move when asked.
+    if (member_moved(T(1)) != 2) return 14;
+
+    Box mb;
+    mb.push(T(1));
+    if (mb.tag != 2) return 15;   // control: prvalue member arg -> E&&
+    mb.push(lv);
+    if (mb.tag != 1) return 16;   // control: lvalue member arg   -> const E&
+
+    return 0;
+}

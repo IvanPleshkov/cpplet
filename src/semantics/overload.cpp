@@ -1849,9 +1849,35 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
         && a.children.size() >= 2 && p.children.size() >= 2) {
         auto head_decl = [&](const Node& tid, const Scope* sc) -> const Declaration* {
             const Node& head = *tid.children[0];
-            if (head.kind == NodeKind::NameRef
-                || head.kind == NodeKind::QualifiedName) {
-                return resolve_class_decl(head, st, sc);
+            if (head.kind != NodeKind::NameRef
+                && head.kind != NodeKind::QualifiedName) return nullptr;
+            if (const Declaration* d = resolve_class_decl(head, st, sc)) {
+                return d;
+            }
+            // #794 — `resolve_class_decl` is a NAME lookup from `sc`,
+            // so a head whose spelling isn't visible unqualified at
+            // that scope resolves to nothing even when the resolver
+            // already pinned it. The canonical producer of such a head
+            // is `infer_type`'s braced-init-list case (deduce.cpp): it
+            // SYNTHESIZES `initializer_list<E>` with a bare NameRef
+            // head and pins it to `std::initializer_list` precisely so
+            // consumers don't have to see the name unqualified (#495).
+            // Without this fallback the pin was dropped here, the
+            // branch bailed, and `f({1,2,3})` against a
+            // `std::initializer_list<T>` parameter ranked Incompat —
+            // no instance, Placeholder at run time. Deduction itself
+            // had already succeeded; only this identity check failed.
+            // One-sided: fires only where the lookup found NOTHING, and
+            // the arg-list comparison below still has to agree, so a
+            // pin can never merge two different specialisations.
+            const Declaration* pinned = head.resolved_decl;
+            if (!pinned && head.kind == NodeKind::QualifiedName
+                && !head.children.empty() && head.children.back()) {
+                pinned = head.children.back()->resolved_decl;
+            }
+            if (pinned && (pinned->kind == DeclKind::Type
+                           || pinned->kind == DeclKind::TypeAlias)) {
+                return pinned;
             }
             return nullptr;
         };

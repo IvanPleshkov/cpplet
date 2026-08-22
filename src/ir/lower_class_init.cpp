@@ -1,6 +1,7 @@
 #include "ir/lower_internal.h"
 #include "ir/callable_select.h"
 #include "semantics/value_category.h"
+#include "semantics/instantiate.h"
 #include <cstdio>
 
 // Class-typed initialisation helpers.
@@ -50,11 +51,34 @@ TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
     // copy ctor scores above the move ctor; without it, cpplet moved
     // out of a const object — mutating through const and double-freeing
     // in ownership types.
+    //
+    // #793 — the same rule reached through `std::move`. `#648` only
+    // ever fired on a return type that spells its const where the
+    // walk looks (`const S&&` written out, or a `static_cast<const
+    // S&&>`); `std::move`'s instantiated return type is
+    // `remove_reference_t<const S&>&&`, whose const hides inside the
+    // alias argument. IR types carry NO cv-qualification at all, so
+    // `ir_type` cannot answer it either — the const is visible only
+    // on the AST, and only after the alias is reduced. Hand the
+    // classifier the reduction engine (`try_reduce_alias_template_id`,
+    // the same one the canonical-name hook uses) rather than letting
+    // it grow a private copy: [P8] keeps ONE classifier, and this
+    // keeps ONE alias reducer behind it. Driving that reducer from
+    // the IR phase is already established — `lower_type.cpp:2267`
+    // builds the same `alias_reduce_hook(st_)` for its spelling
+    // path (CB-212). It is read-only: it deep-copies its input,
+    // substitutes, and consults `select_specialization`; nothing is
+    // registered or materialised, so calling it here cannot perturb
+    // the instantiation state lowering is walking.
     if (ir_type
         && ir_type->kind == TypeKind::Reference
         && ir_type->pointee
         && !value_category::is_lvalue_expr_shape(arg_ast)
-        && value_category::is_const_qualified_expr_shape(arg_ast)) {
+        && value_category::is_const_qualified_expr_shape(
+               arg_ast,
+               [this](const Node& tid) -> NodePtr {
+                   return try_reduce_alias_template_id(tid, st_);
+               })) {
         return ir_type->pointee;
     }
     // #592 — the reverse direction. `pick_constructor`'s convention

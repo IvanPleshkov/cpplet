@@ -1,0 +1,48 @@
+// #794 companion — the `auto` probe. [dcl.type.auto.deduct]/4 makes
+// `auto x = {1, 2, 3};` deduce `x` as `std::initializer_list<int>`.
+// That half already worked before #794 (see auto_initializer_list.in
+// for its own history) — what did NOT work was handing the resulting
+// object to a function template that has to deduce T from it:
+// `elem_size(x)` was a Placeholder, exactly like the direct
+// `elem_size({1, 2, 3})` spelling, because both reach the same
+// `conversion_rank` TemplateId identity check.
+//
+// So this file pins the two spellings together: the deduced-auto
+// variable and the literal braced list must select the same instance
+// and produce the same answers.
+
+#include <initializer_list>
+
+template <class T>
+int elem_size(std::initializer_list<T>) { return (int)sizeof(T); }
+
+template <class T>
+T sum_all(std::initializer_list<T> xs) {
+    T s = T();
+    for (T x : xs) s = s + x;
+    return s;
+}
+
+int main() {
+    auto x = {1, 2, 3};
+    // 1 — [dcl.type.auto.deduct]: x is initializer_list<int>.
+    if (x.size() != 3) return 1;
+    // 2 — the object itself iterates.
+    int s = 0;
+    for (int v : x) s = s + v;
+    if (s != 6) return 2;
+    // 3 — passing it to a template deduces T = int (the #794 half).
+    if (elem_size(x) != 4) return 3;
+    // 4 — and the same call written as a literal braced list agrees.
+    if (elem_size({1, 2, 3}) != 4) return 4;
+    // 5 — values survive the deduced-parameter round trip.
+    if (sum_all(x) != 6) return 5;
+    // 6 — a const auto variable takes the same route (the deduced
+    //     type sits inside a QualifiedType const shell).
+    const auto y = {10, 20, 30};
+    if (sum_all(y) != 60) return 6;
+    // 7 — char list through auto, so T = char rather than int.
+    auto c = {'a', 'b'};
+    if (elem_size(c) != 1) return 7;
+    return 0;
+}

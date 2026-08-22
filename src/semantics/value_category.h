@@ -48,7 +48,35 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 
+#include <functional>
+
 namespace value_category {
+
+// #793 — optional alias-template reducer.
+//
+// The const half of the classifier reads cv-qualification straight
+// off a type NODE, which works only while the const is spelled
+// where the walk looks. It is not, for the single most important
+// case: `std::move`'s instantiated return type is
+//
+//     ReferenceType(&&) -> TemplateId remove_reference_t<
+//                              ReferenceType(&) -> QualifiedType const -> S >
+//
+// The const sits inside the alias's ARGUMENT, so the walk lands on
+// an opaque TemplateId and answers "not known to be const" — and
+// the IR ctor picker then moved out of a const object.
+//
+// Reducing that TemplateId needs the SymbolTable (the alias body,
+// the matching partial specialization, its member typedef), which a
+// header-only classifier cannot have. So the caller supplies the
+// engine instead of the classifier growing a private copy of it:
+// `Lowerer::ctor_pick_arg_type` passes
+// `try_reduce_alias_template_id` (instantiate.h), the same
+// reduction the canonical-name hook uses. Callers with no
+// SymbolTable pass nothing and get exactly the previous answers.
+//
+// Returning a null NodePtr means "cannot reduce" — never a guess.
+using AliasReducer = std::function<NodePtr(const Node&)>;
 
 // Return the return-type slot of a function declaration node, peeling a
 // `DeclModifierList` wrapper (`constexpr`/`static` etc. ride on the
@@ -87,7 +115,8 @@ inline bool is_lvalue_ref_type(const Node* t) {
 // `const S&&` sits on the REFERRED-TO type, which is exactly the
 // qualification [dcl.init.ref] compares against a reference parameter.
 // Nested QualifiedType wrappers (`const volatile S`) are walked.
-inline bool is_const_qualified_type(const Node* t) {
+inline bool is_const_qualified_type(const Node* t,
+                                    const AliasReducer& reduce) {
     if (t && t->kind == NodeKind::ReferenceType) {
         t = t->children.empty() ? nullptr : t->children[0].get();
     }
@@ -95,7 +124,22 @@ inline bool is_const_qualified_type(const Node* t) {
         if (t->keyword_id == KeywordId::Const) return true;
         t = t->children.empty() ? nullptr : t->children[0].get();
     }
+    // #793 — the referent may still be an unreduced alias-template
+    // TemplateId (`remove_reference_t<const S&>`). Ask the caller's
+    // reducer once; the engine commits only on a FULLY reduced
+    // shape, so the result is a concrete type node and one hop is
+    // enough — the recursive call therefore passes no reducer,
+    // which also makes non-termination impossible.
+    if (t && t->kind == NodeKind::TemplateId && reduce) {
+        if (NodePtr reduced = reduce(*t)) {
+            return is_const_qualified_type(reduced.get(), AliasReducer{});
+        }
+    }
     return false;
+}
+
+inline bool is_const_qualified_type(const Node* t) {
+    return is_const_qualified_type(t, AliasReducer{});
 }
 
 // True iff the expression `e` is known to have a `const`-qualified
@@ -108,16 +152,17 @@ inline bool is_const_qualified_type(const Node* t) {
 //
 // Same contract as `is_lvalue_expr_shape`: it answers true only for
 // shapes it can pin, and false ("not known to be const") otherwise.
-inline bool is_const_qualified_expr_shape(const Node& e) {
+inline bool is_const_qualified_expr_shape(const Node& e,
+                                          const AliasReducer& reduce) {
     switch (e.kind) {
         case NodeKind::ParenExpr:
             return !e.children.empty() && e.children[0]
-                && is_const_qualified_expr_shape(*e.children[0]);
+                && is_const_qualified_expr_shape(*e.children[0], reduce);
         case NodeKind::NamedCast:
         case NodeKind::CastExpr:
             // Both node kinds keep the target type in `children[0]`.
             return !e.children.empty()
-                && is_const_qualified_type(e.children[0].get());
+                && is_const_qualified_type(e.children[0].get(), reduce);
         case NodeKind::CallExpr: {
             // Read the const off the callee's declared return type,
             // the same pin `is_lvalue_expr_shape` uses for the
@@ -127,11 +172,16 @@ inline bool is_const_qualified_expr_shape(const Node& e) {
                 d = e.children[0]->resolved_decl;
             }
             if (!d || !d->ast_node) return false;
-            return is_const_qualified_type(func_return_slot(*d->ast_node));
+            return is_const_qualified_type(func_return_slot(*d->ast_node),
+                                           reduce);
         }
         default:
             return false;
     }
+}
+
+inline bool is_const_qualified_expr_shape(const Node& e) {
+    return is_const_qualified_expr_shape(e, AliasReducer{});
 }
 
 // True iff the expression `e` is an lvalue, judged syntactically.

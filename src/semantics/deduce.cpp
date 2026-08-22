@@ -4427,6 +4427,49 @@ bool deduce_template_args(const Node& template_decl,
         const Node& param_type = *pd.children[0];
         if (ignore_non_deduced_params && !mentions_deducible(param_type)) continue;
 
+        // [temp.deduct.call]/1 — a braced-init-list argument deduces
+        // against an `initializer_list<P>` parameter ELEMENT-WISE, and
+        // only when every element deduces the SAME type; if any two
+        // disagree, the parameter is a non-deduced context and the call
+        // is ill-formed. `infer_type` synthesizes `initializer_list<E>`
+        // from the FIRST element alone (its own comment says so), so
+        // without this agreement check `f({1, 2.0})` would silently
+        // deduce T = int and narrow the double at the call. Gated on
+        // the parameter actually mentioning a deducible name — a
+        // CONCRETE `initializer_list<double>` parameter takes ordinary
+        // list-initialization, where mixed element types are fine
+        // (tests/unit/tree_interp/initializer_list_element_converting_ctor.in).
+        // One-sided: only a pair of element types that is PROVABLY
+        // different after peeling cv / reference wrappers rejects; an
+        // element whose type can't be inferred at all leaves the old
+        // first-element behaviour untouched. #794.
+        if (mentions_deducible(param_type)
+            && call_args.children[i]->kind == NodeKind::InitList
+            && call_args.children[i]->children.size() > 1) {
+            auto peel_cv_ref = [](const Node* n) {
+                while (n && (n->kind == NodeKind::QualifiedType
+                             || n->kind == NodeKind::ReferenceType)
+                       && !n->children.empty() && n->children[0]) {
+                    n = n->children[0].get();
+                }
+                return n;
+            };
+            const Node& il = *call_args.children[i];
+            NodePtr first_elem_t;
+            for (const auto& elem : il.children) {
+                if (!elem) break;
+                NodePtr et = infer_type(*elem, st, scope);
+                if (!et) break;  // un-inferable: stay out of the way
+                if (!first_elem_t) {
+                    first_elem_t = std::move(et);
+                    continue;
+                }
+                const Node* lhs = peel_cv_ref(first_elem_t.get());
+                const Node* rhs = peel_cv_ref(et.get());
+                if (lhs && rhs && !types_equal(*lhs, *rhs)) return false;
+            }
+        }
+
         NodePtr inferred = infer_type(*call_args.children[i], st, scope);
         if (!inferred) return false;
         inferred = adjust_arg_for_param(

@@ -1,0 +1,81 @@
+// #794 — [temp.deduct.call]/1: a braced-init-list argument deduces a
+// template parameter against an `initializer_list<T>` parameter,
+// element-wise. `f({1, 2, 3})` against
+// `template<class T> f(std::initializer_list<T>)` must bind T = int.
+//
+// Pre-fix this lowered to Placeholder ("expression kind not yet
+// supported"). Deduction itself already worked — `infer_type`
+// synthesizes `initializer_list<E>` for an InitList and
+// `deduce_pattern` bound T from it. What failed was the IDENTITY
+// check one step later, in `conversion_rank`'s TemplateId-vs-
+// TemplateId branch: its `head_decl` resolved each head by NAME
+// lookup from the call scope, and the synthesized head is a BARE
+// `initializer_list` NameRef (pinned to std::initializer_list, but
+// not visible unqualified at global scope). The lookup missed, the
+// branch bailed, the candidate ranked Incompat, no instance was
+// created, and the call stayed a Placeholder. The tell: it worked
+// with a `using std::initializer_list;` in scope and failed without.
+// (That is also why tests/std/algorithm/min_max_initlist.in was
+// already green: inside std/algorithm the parameter is written
+// UNQUALIFIED, so the two spellings matched structurally.)
+//
+// The companion half of [temp.deduct.call]/1 — "all elements must
+// deduce the SAME type" — is enforced in deduce_template_args; the
+// mixed-element case `f({1, 2.0})` stays a deduction failure, not a
+// silent T = int with a narrowed double. It is not pinned here as a
+// behavioural expectation because cpplet has no deduction-failure
+// diagnostic: the observable would just be a Placeholder.
+
+#include <initializer_list>
+
+template <class T>
+T sum_all(std::initializer_list<T> xs) {
+    T s = T();
+    for (T x : xs) s = s + x;
+    return s;
+}
+
+// The deduced T is observable independently of the element values.
+template <class T>
+int elem_size(std::initializer_list<T>) { return (int)sizeof(T); }
+
+// A by-const-reference initializer_list parameter deduces the same way.
+template <class T>
+int count_by_ref(const std::initializer_list<T>& xs) {
+    return (int)xs.size();
+}
+
+using IntAlias = int;
+typedef int IntTypedef;
+
+int main() {
+    // 1 — the headline case: deduce T = int, then use the elements.
+    if (sum_all({1, 2, 3}) != 6) return 1;
+    // 2 — T is really int, not something that merely sums the same.
+    if (elem_size({1, 2, 3}) != 4) return 2;
+    // 3 — longer list, same deduction.
+    if (sum_all({1, 2, 3, 4, 5}) != 15) return 3;
+    // 4 — all elements agree on char, so T = char.
+    if (elem_size({'a', 'b', 'c'}) != 1) return 4;
+    // 5 — and the char list still sums through the deduced T.
+    if (sum_all({'a'}) != 'a') return 5;
+    // 6 — const-reference parameter form.
+    if (count_by_ref({1, 2, 3, 4}) != 4) return 6;
+    // 7 — single-element list.
+    if (sum_all({42}) != 42) return 7;
+
+    // 8/9 — the AGREEMENT half of [temp.deduct.call]/1 must not be
+    // over-eager. Deduction requires every element to have the SAME
+    // type, and these lists do — the elements merely SPELL it
+    // differently (through an alias / a typedef) or differ only in
+    // cv-qualification, neither of which is a type difference. The
+    // agreement check in deduce_template_args peels cv / reference
+    // wrappers before comparing precisely so these keep deducing.
+    IntAlias a = 1;
+    IntTypedef b = 2;
+    int c = 3;
+    if (sum_all({a, b, c}) != 6) return 8;
+    const int d = 4;
+    if (sum_all({c, d}) != 7) return 9;
+    return 0;
+}

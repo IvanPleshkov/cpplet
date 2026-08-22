@@ -1,0 +1,106 @@
+// #793 — `std::move` applied to a CONST object must select the COPY
+// constructor, not the move constructor.
+//
+// `std::move(a)` on a `const S` yields `const S&&`, and
+// [dcl.init.ref]/5 lets `S(S&&)` bind only a NON-const rvalue —
+// binding would drop const. The only viable candidate is
+// `S(const S&)`, a const lvalue reference, which binds any rvalue.
+// That silent degradation to a copy is exactly what protects
+//     for (const auto& x : v) sink.push_back(std::move(x));
+// from hollowing out `v`.
+//
+// #648 already pinned the rule for a return type that spells its
+// const where the classifier looks (`static_cast<const S&&>`, or a
+// function declared to return `const S&&` — see
+// const_rvalue_binds_copy_ctor.in). `std::move` does NOT: its
+// instantiated return type is `remove_reference_t<const S&>&&`, so
+// the const hides inside the ALIAS ARGUMENT and the type walk landed
+// on an opaque TemplateId. IR types carry no cv-qualification at all,
+// so nothing downstream could recover it either — the picker read
+// "Reference arg => xvalue => prefer the move ctor" and MOVED OUT OF
+// A CONST OBJECT.
+//
+// Pre-fix this program returned 1 (the const object was moved).
+
+#include <utility>
+
+int copies = 0;
+int moves = 0;
+
+struct S {
+    int v;
+    S(int x) : v(x) {}
+    S(const S& o) : v(o.v) { copies++; }
+    S(S&& o) : v(o.v) { moves++; }
+};
+
+struct A {
+    int v;
+    A() : v(0) {}
+    A(const A& o) : v(o.v) { copies++; }
+    A(A&& o) : v(o.v) { moves++; }
+    A& operator=(const A& o) { v = o.v; copies++; return *this; }
+    A& operator=(A&& o) { v = o.v; moves++; return *this; }
+};
+
+int main() {
+    // 1 — the issue's repro: const object + std::move -> COPY.
+    {
+        copies = 0; moves = 0;
+        const S a(1);
+        S b = std::move(a);
+        if (copies != 1) return 1;
+        if (moves != 0) return 2;
+        if (b.v != 1) return 3;
+    }
+
+    // 2 — control: a NON-const object + std::move -> MOVE.
+    {
+        copies = 0; moves = 0;
+        S c(2);
+        S d = std::move(c);
+        if (copies != 0) return 4;
+        if (moves != 1) return 5;
+        if (d.v != 2) return 6;
+    }
+
+    // 3 — the same split for ASSIGNMENT, which resolves through the
+    // ordinary operator overload set rather than the ctor picker.
+    {
+        copies = 0; moves = 0;
+        const A a;
+        A dst;
+        dst = std::move(a);
+        if (copies != 1) return 7;
+        if (moves != 0) return 8;
+    }
+    {
+        copies = 0; moves = 0;
+        A src;
+        A dst;
+        dst = std::move(src);
+        if (copies != 0) return 9;
+        if (moves != 1) return 10;
+    }
+
+    // 4 — controls that must NOT move: a plain lvalue still copies,
+    // and a plain prvalue temporary still moves.
+    {
+        copies = 0; moves = 0;
+        S lv(3);
+        S cp = lv;
+        if (copies != 1) return 11;
+        if (moves != 0) return 12;
+        if (cp.v != 3) return 13;
+    }
+    {
+        copies = 0; moves = 0;
+        S mv = S(4);
+        if (mv.v != 4) return 14;
+        // A prvalue initialiser may be elided outright; what must NEVER
+        // happen is a COPY.
+        if (copies != 0) return 15;
+    }
+
+    return 0;
+}

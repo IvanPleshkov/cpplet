@@ -1,0 +1,61 @@
+// #794 companion — the member-function-template face of braced-list
+// deduction. A member template's `initializer_list<T>` parameter goes
+// through the same `conversion_rank` identity check as a free
+// function's, so `a.add({1, 2, 3})` was a Placeholder for the same
+// reason `add({1, 2, 3})` was. Covers the instance member, a const
+// instance member, the static member, and the by-const-reference
+// parameter spelling.
+//
+// NOT covered here, deliberately: a member template of a CLASS
+// TEMPLATE (`template<class S> struct Scaler { template<class T>
+// S f(std::initializer_list<T>); }`). That shape is broken for an
+// UNRELATED and pre-existing reason — any member function template
+// with a deduced parameter inside a class template lowers to
+// "statement kind not yet supported: Placeholder", initializer_list
+// or not:
+//     template <class S> struct W { template <class T> S f(T x) { return (S)x; } };
+//     int main() { W<int> w; return w.f(2); }   // Placeholder today
+// Pinning it here would make this test assert someone else's bug.
+
+#include <initializer_list>
+
+struct Adder {
+    int base;
+
+    template <class T>
+    int add(std::initializer_list<T> xs) {
+        int s = base;
+        for (T x : xs) s = s + (int)x;
+        return s;
+    }
+
+    template <class T>
+    int add_const(std::initializer_list<T> xs) const {
+        int s = base;
+        for (T x : xs) s = s + (int)x;
+        return s;
+    }
+
+    template <class T>
+    int count_ref(const std::initializer_list<T>& xs) const {
+        return (int)xs.size();
+    }
+
+    template <class T>
+    static int width(std::initializer_list<T>) { return (int)sizeof(T); }
+};
+
+int main() {
+    Adder a{10};
+    // 1 — instance member template deduces T = int.
+    if (a.add({1, 2, 3}) != 16) return 1;
+    // 2 — same through a const member function.
+    if (a.add_const({1, 2, 3, 4}) != 20) return 2;
+    // 3 — by-const-reference parameter spelling.
+    if (a.count_ref({7, 8, 9}) != 3) return 3;
+    // 4 — static member template, deduced T observable via sizeof.
+    if (Adder::width({1, 2}) != 4) return 4;
+    // 5 — and with a char list the same static deduces T = char.
+    if (Adder::width({'a', 'b'}) != 1) return 5;
+    return 0;
+}

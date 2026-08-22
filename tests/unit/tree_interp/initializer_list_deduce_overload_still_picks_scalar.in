@@ -1,0 +1,46 @@
+// #794 companion — teaching `f({1, 2, 3})` to deduce its
+// `initializer_list<T>` parameter must not steal calls that a plain
+// scalar overload owns. `f(5)` is NOT a braced-init-list, so
+// [over.ics.list] never puts it in front of the initializer_list
+// candidate: the `int` overload keeps winning it.
+//
+// This is the one-sidedness canary for the fix in
+// `conversion_rank`'s TemplateId-vs-TemplateId `head_decl`: the
+// pinned-decl fallback only fires where the NAME lookup found
+// nothing, and the argument lists still have to agree, so it can
+// only make a previously-Incompat pair viable — never re-rank a pair
+// that already resolved.
+
+#include <initializer_list>
+
+template <class T>
+int f(std::initializer_list<T> xs) {
+    int n = 0;
+    for (T x : xs) n = n + (int)x;
+    return n;
+}
+
+int f(int v) { return 100 + v; }
+
+// Same shape, reversed declaration order — the scalar overload is
+// declared FIRST here, so a picker that fell through to
+// "first viable" would answer differently for the two families.
+int g(int v) { return 100 + v; }
+
+template <class T>
+int g(std::initializer_list<T> xs) {
+    int n = 0;
+    for (T x : xs) n = n + (int)x;
+    return n;
+}
+
+int main() {
+    // 1 — scalar arg goes to the scalar overload.
+    if (f(5) != 105) return 1;
+    // 2 — braced list goes to the deduced initializer_list overload.
+    if (f({1, 2, 3}) != 6) return 2;
+    // 3/4 — and neither answer depends on declaration order.
+    if (g(5) != 105) return 3;
+    if (g({1, 2, 3}) != 6) return 4;
+    return 0;
+}
