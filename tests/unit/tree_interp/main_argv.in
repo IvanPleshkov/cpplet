@@ -1,0 +1,32 @@
+// #843 — the guest entry point receives (argc, argv).
+//
+// Everything after a literal `--` on the cpplet command line is the
+// executed program's argument tail; argv[0] is the input path cpplet
+// was given. This test's `.args` supplies `-- alpha "beta gamma"`, so
+// the run sees argc == 3 and the C-conventional null at argv[argc].
+//
+// "beta gamma" is one .args LINE, i.e. one argv element: it pins that a
+// guest argument keeps its embedded space instead of being re-split.
+//
+// Assert chain — exit code N names the failing assert.
+#include <cstring>
+
+int main(int argc, char** argv) {
+    // 1 — argv[0] plus the two tail arguments.
+    if (argc != 3) return 1;
+    // 2 — argv[0] exists (it is the input path cpplet was given) …
+    if (argv[0] == nullptr) return 2;
+    // 3 — … and is a real, non-empty string.
+    if (argv[0][0] == '\0') return 3;
+    // 4 — first tail argument, marshalled as a NUL-terminated char block
+    //     that std::strcmp can walk against a string literal.
+    if (std::strcmp(argv[1], "alpha") != 0) return 4;
+    // 5 — second tail argument keeps its space; one .args line is one
+    //     argv element.
+    if (std::strcmp(argv[2], "beta gamma") != 0) return 5;
+    // 6 — its length confirms the NUL sits exactly where it should.
+    if (std::strlen(argv[2]) != 10) return 6;
+    // 7 — [basic.start.main]/2: argv[argc] is the null pointer.
+    if (argv[3] != nullptr) return 7;
+    return 0;
+}

@@ -67,14 +67,25 @@ if [[ ! -x "${PROBE}" ]]; then
 fi
 
 # Reads optional <name>.args (one token per line, # comments OK) into
-# the global `extra_args` array.
+# two global arrays, split at the first bare `--` line:
+#   extra_args — cpplet options; go BEFORE the input path, as always
+#   tail_args  — `--` and everything after it; goes AFTER the input path
+# The split exists because `--` is cpplet's guest-argument separator
+# (#843): everything past it is the executed program's argv, so it has
+# to sit at the very end of the command line, after `--execute <input>`.
+# A .args file with no `--` line fills `extra_args` alone and produces
+# exactly the command it always did.
 read_extra_args() {
     extra_args=()
+    tail_args=()
     local args_file="${1%.in}.args"
     [[ -f "${args_file}" ]] || return 0
+    local past_sep=0
     while IFS= read -r line; do
         [[ -z "${line}" || "${line}" == \#* ]] && continue
-        extra_args+=("${line}")
+        if [[ ${past_sep} -eq 0 && "${line}" == "--" ]]; then past_sep=1; fi
+        if [[ ${past_sep} -eq 1 ]]; then tail_args+=("${line}")
+        else extra_args+=("${line}"); fi
     done < "${args_file}"
 }
 
@@ -124,7 +135,7 @@ run_dump_for() {
     read_extra_args "${input}"
     run_with_timeout "${TIMEOUT}" \
         "${bin}" ${extra_args[@]+"${extra_args[@]}"} ${flag:+"${flag}"} \
-        "${input}" 2>&1
+        "${input}" ${tail_args[@]+"${tail_args[@]}"} 2>&1
 }
 
 check_dump() {
@@ -190,10 +201,12 @@ check_tree_interp() {
     if [[ "${kind}" == "build" ]]; then
         run_with_timeout "${TIMEOUT}" \
             "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} \
+            ${tail_args[@]+"${tail_args[@]}"} \
             > "${actual_file}" 2>&1
     else
         run_with_timeout "${TIMEOUT}" \
             "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} --execute "${input}" \
+            ${tail_args[@]+"${tail_args[@]}"} \
             > "${actual_file}" 2>&1
     fi
     local actual_exit=$?

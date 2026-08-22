@@ -1033,6 +1033,20 @@ public:
     virtual Value evaluate(const Function& fn,
                            const std::vector<Value>& args) = 0;
 
+    // NOTE (#843) — running `main(int argc, char** argv)` does NOT go
+    // through this method, and deliberately isn't part of this
+    // interface. A guest `char**` must point at storage the BACKEND
+    // owns (for the interpreter: `Value` cells in its own heap, one
+    // cell per `char`), and that storage does not exist until the
+    // backend has built its execution state — so the driver cannot
+    // hand `evaluate` a ready-made `std::vector<Value>` argv. Guest
+    // argv marshalling therefore lives on the concrete backend as
+    // `CpsInterpBackend::evaluate_main(fn, std::vector<std::string>)`,
+    // which takes HOST strings and does the cell-building inside.
+    // A future codegen backend needs the same entry point in its own
+    // storage model; promote it to a virtual here when there is a
+    // second implementation to share it with.
+
     // Standalone expression evaluation. Used by the constexpr engine
     // (static_assert, future NTTP arithmetic / `if constexpr`) to
     // materialise the value of an expression without wrapping it in

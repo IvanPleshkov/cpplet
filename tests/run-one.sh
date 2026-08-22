@@ -83,13 +83,23 @@ kind="$(basename "$(dirname "${input}")")"
 suite="$(basename "$(dirname "$(dirname "${input}")")")"   # unit | std
 
 # ---- build the cpplet command --------------------------------------------
-# Optional <name>.args: one token per line, # comments allowed.
+# Optional <name>.args: one token per line, # comments allowed. Split at
+# the first bare `--` line (mirrors run-unit.sh's read_extra_args):
+# `extra_args` are cpplet options and go before the input path;
+# `tail_args` is `--` plus everything after it and goes at the very end,
+# because `--` is cpplet's guest-argument separator (#843) — the tail is
+# the executed program's argv, not cpplet's. No `--` line ⇒ the command
+# is byte-for-byte what it always was.
 extra_args=()
+tail_args=()
 args_file="${input%.in}.args"
 if [[ -f "${args_file}" ]]; then
+    past_sep=0
     while IFS= read -r line; do
         [[ -z "${line}" || "${line}" == \#* ]] && continue
-        extra_args+=("${line}")
+        if [[ ${past_sep} -eq 0 && "${line}" == "--" ]]; then past_sep=1; fi
+        if [[ ${past_sep} -eq 1 ]]; then tail_args+=("${line}")
+        else extra_args+=("${line}"); fi
     done < "${args_file}"
 fi
 
@@ -135,6 +145,8 @@ elif [[ "${suite}" == "std" ]]; then
 else
     cmd+=(--execute "${input}")
 fi
+# The guest argument tail always sits last, after the input path.
+[[ ${#tail_args[@]} -gt 0 ]] && cmd+=("${tail_args[@]}")
 
 if [[ "${mode}" == "cmd" ]]; then
     printf '%q ' "${cmd[@]}"; echo

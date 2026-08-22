@@ -1,0 +1,4 @@
+# A guest tail with nothing to receive it: `int main()` ignores it and
+# the run must still exit 0 with no output.
+--
+ignored

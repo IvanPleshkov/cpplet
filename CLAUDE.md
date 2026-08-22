@@ -41,7 +41,9 @@ std suite nightly.
 `make compdb` regenerates compile_commands.json for clangd/LSP navigation
 (prefer LSP go-to-def over Grep in the >2000-line files when available).
 Test protocol: `<name>.in` + optional `.expected` + `.exit` (absent ≡ 0)
-+ `.args` (extra CLI args, one per line). The absent-`.expected` rule
++ `.args` (extra CLI args, one per line; tokens before a bare `--` line
+go before the input path, `--` and after go at the very end as the
+guest program's argv — #843). The absent-`.expected` rule
 differs by kind: behavioural tests (`tree_interp/`, std) treat it as
 "assert empty output", dump kinds FAIL (bless the golden to enable
 them — #294; a missing golden asserts nothing, so it is never a pass,
@@ -84,7 +86,15 @@ now a parser fatal instead of a silent partially-reduced AST — #316) ·
 `--diag-paths` (print real input paths in diagnostics instead of
 `<unknown>` — opt-in because ~50 goldens pin the `<unknown>` spelling;
 single-TU: whole-run default file, `--program`: per-TU stamp on the
-ProgramMerger ODR diagnostics — #481 slice, docs/build-system.md)
+ProgramMerger ODR diagnostics — #481 slice, docs/build-system.md) ·
+`-- <guest args>` (end of cpplet options; under `--execute` the rest
+becomes the guest program's `argv[1..]`, with `argv[0]` = the primary
+input path. `int main()` and `int main(int, char**)` both work; any
+other arity — including a third `envp` — is a hard error. Marshalling
+into guest char cells lives in `CpsInterpBackend::evaluate_main`, not
+in the driver, because the cells must live in the backend's own heap —
+#843. In a test's `.args` file a bare `--` line splits cpplet flags from the
+guest tail, which run-one.sh / run-unit.sh append after the input path.)
 
 Undocumented trace env vars: `CPPLET_PHASE_TIMING=1` (per-phase timing,
 compiler.cpp), `CPPLET_DBG_CHAIN=1` (resolve-chain debug: CB-200 per-round

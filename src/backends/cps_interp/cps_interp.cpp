@@ -4238,6 +4238,10 @@ public:
     Value main_result() const {
         return threads_.empty() ? Value{} : threads_[0]->result;
     }
+    // Process-level memory (heap / string pool / globals). Exposed so
+    // the entry-point argv marshalling (#843) can build guest cells in
+    // the storage this run owns BEFORE `spawn` pushes main's frame.
+    Shared& shared() { return *shared_; }
     bool thread_done_id(int tid) const {
         return tid >= 0 && tid < static_cast<int>(threads_.size())
                && threads_[tid]->done;
@@ -4265,14 +4269,102 @@ inline bool Machine::sched_thread_done(int tid) const {
     return sched_->thread_done_id(tid);
 }
 
-}  // namespace
+// --- #843: guest (argc, argv) marshalling ----------------------------------
+// Mint a pointer Value at the base of a freshly registered block. This is
+// `Machine::ptr_val` restricted to the case that always holds here: `base`
+// IS a block base, so provenance (#452) and the subobject anchor (#645) are
+// known outright and need no map lookup.
+Value block_ptr(TypePtr t, Value* base, std::size_t count) {
+    Value v;
+    v.type = t;
+    v.payload = base;
+    v.prov_base = base;
+    v.prov_count = count;
+    v.obj_root = base;
+    v.obj_off = 0;
+    return v;
+}
 
-void CpsInterpBackend::compile_module(const Module& m) { module_ = &m; }
+// Build `(argc, argv)` for an `int main(int, char**)` inside `sh`.
+//
+// Storage model: the interpreter gives every scalar its own `Value` cell,
+// so a guest `char*` is a pointer to a run of Int cells, one per byte —
+// exactly what `eval_string_const` builds for a string literal and what
+// `dispatch_fs_intrinsic`'s `read_str` walks. Reusing that encoding is what
+// lets `std::strcmp(argv[1], "alpha")` compare a marshalled argument with a
+// literal at all.
+//
+// Two levels of block, both registered in `block_extent` so pointers into
+// them are bounds-checked:
+//   * one `len + 1` char block per argument (the NUL is part of the object,
+//     so walking to the terminator stays in bounds), and
+//   * one `argc + 1` pointer block, whose final element is the null pointer
+//     [basic.start.main]/2 requires at `argv[argc]`.
+// They go in the string pool rather than the `new`/`delete` heap: same
+// program-long lifetime and stable base addresses (`unique_ptr<vector<Value>>`
+// never moves its buffer), but no chance of a guest `delete` recycling them.
+std::vector<Value> build_guest_argv(Shared& sh, const Function& fn,
+                                    const std::vector<std::string>& args) {
+    const TypePtr argc_t = fn.params[0] ? fn.params[0]->type : nullptr;
+    const TypePtr argv_t = fn.params[1] ? fn.params[1]->type : nullptr;
+    const TypePtr charp_t =
+        (argv_t && argv_t->kind == TypeKind::Pointer) ? argv_t->pointee : nullptr;
+    const TypePtr char_t =
+        (charp_t && charp_t->kind == TypeKind::Pointer) ? charp_t->pointee
+                                                        : nullptr;
+    if (!argc_t || argc_t->kind != TypeKind::Int || !char_t)
+        throw std::runtime_error(
+            "main's second parameter must be `char**` to receive program "
+            "arguments");
 
-Value CpsInterpBackend::evaluate(const Function& fn,
-                                 const std::vector<Value>& args) {
-    Scheduler sched(module_, symbols_, runtime_host_);
-    const int main_tid = sched.spawn(fn, args);   // main thread = tid 0
+    std::vector<Value> ptrs;
+    ptrs.reserve(args.size() + 1);
+    for (const std::string& s : args) {
+        auto cells = std::make_unique<std::vector<Value>>();
+        cells->reserve(s.size() + 1);
+        for (char ch : s) {
+            Value c;
+            c.type = char_t;
+            // Same widening as `eval_string_const`: the byte, zero-extended.
+            c.payload =
+                static_cast<std::int64_t>(static_cast<std::uint8_t>(ch));
+            cells->push_back(std::move(c));
+        }
+        Value term;
+        term.type = char_t;
+        term.payload = std::int64_t{0};
+        cells->push_back(std::move(term));
+        Value* base = cells->data();
+        const std::size_t extent = s.size() + 1;
+        sh.block_extent[base] = extent;
+        sh.string_pool.push_back(std::move(cells));
+        ptrs.push_back(block_ptr(charp_t, base, extent));
+    }
+    // argv[argc] == nullptr.
+    Value sentinel;
+    sentinel.type = charp_t;
+    sentinel.payload = static_cast<Value*>(nullptr);
+    ptrs.push_back(std::move(sentinel));
+
+    auto table = std::make_unique<std::vector<Value>>(std::move(ptrs));
+    Value* table_base = table->data();
+    const std::size_t table_extent = args.size() + 1;
+    sh.block_extent[table_base] = table_extent;
+    sh.string_pool.push_back(std::move(table));
+
+    std::vector<Value> out;
+    out.reserve(2);
+    Value argc;
+    argc.type = argc_t;
+    argc.payload = static_cast<std::int64_t>(args.size());
+    out.push_back(std::move(argc));
+    out.push_back(block_ptr(argv_t, table_base, table_extent));
+    return out;
+}
+
+// The shared tail of `evaluate` / `evaluate_main`: main is already
+// spawned as tid 0 on `sched`; run the program and latch its result.
+Value run_spawned_program(Scheduler& sched, int main_tid) {
     // [basic.start.dynamic] (#483) — `spawn` only pushes main's entry
     // activation, it does not run it, so this still happens before the
     // first statement of main.
@@ -4286,6 +4378,32 @@ Value CpsInterpBackend::evaluate(const Function& fn,
     // territory — no destruction).
     sched.run_static_local_dtors_on(main_tid);
     return result;
+}
+
+}  // namespace
+
+void CpsInterpBackend::compile_module(const Module& m) { module_ = &m; }
+
+Value CpsInterpBackend::evaluate(const Function& fn,
+                                 const std::vector<Value>& args) {
+    Scheduler sched(module_, symbols_, runtime_host_);
+    const int main_tid = sched.spawn(fn, args);   // main thread = tid 0
+    return run_spawned_program(sched, main_tid);
+}
+
+// #843 — same run, but `main`'s two parameters are bound to a guest argv
+// built inside this Scheduler's memory first. Header has the contract.
+Value CpsInterpBackend::evaluate_main(const Function& fn,
+                                      const std::vector<std::string>& args) {
+    if (fn.params.size() != 2)
+        throw std::runtime_error(
+            "cps-interp: evaluate_main needs an `int main(int, char**)` entry");
+    Scheduler sched(module_, symbols_, runtime_host_);
+    // Must precede `spawn`: the pointers below have to name cells that
+    // already exist when main's frame binds its parameters.
+    std::vector<Value> argv = build_guest_argv(sched.shared(), fn, args);
+    const int main_tid = sched.spawn(fn, argv);   // main thread = tid 0
+    return run_spawned_program(sched, main_tid);
 }
 
 Value CpsInterpBackend::evaluate_expr(const IrNode& expr) {

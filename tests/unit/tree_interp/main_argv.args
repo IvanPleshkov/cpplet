@@ -1,0 +1,8 @@
+-I
+std
+# Everything from the bare `--` on is the GUEST program's argv tail; the
+# runner appends it after `--execute <input>`. "beta gamma" is one line,
+# hence one argv element with an embedded space.
+--
+alpha
+beta gamma

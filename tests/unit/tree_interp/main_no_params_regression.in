@@ -1,0 +1,7 @@
+// #843 regression — a zero-parameter `int main()` still runs with an
+// argument tail present on the command line. The tail is simply
+// unobservable to a main that declares no parameters; it must NOT turn
+// into a diagnostic, a nonzero exit, or a half-bound frame.
+int main() {
+    return 0;
+}

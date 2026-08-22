@@ -131,6 +131,18 @@ public:
     // stop point.
     void set_dump_after(std::string pass) { dump_after_pass_ = std::move(pass); }
 
+    // #843 — the guest program's argument tail: everything after a
+    // literal `--` on the cpplet command line. Under `--execute` an
+    // entry point declared `int main(int argc, char** argv)` receives
+    // argv[0] = this compilation's primary input path (the single-TU
+    // input, or the first TU under `--program`) followed by this list;
+    // `int main()` ignores it, and so does every dump mode. The
+    // marshalling into guest cells happens in the backend — see
+    // `CpsInterpBackend::evaluate_main`.
+    void set_guest_args(std::vector<std::string> a) {
+        guest_args_ = std::move(a);
+    }
+
 private:
     // The named stop points of the ONE canonical pipeline (`run_pipeline`).
     // Ordered by how far through the pipeline each mode runs — comparisons
@@ -167,4 +179,5 @@ private:
     CppStandard cpp_standard_ = CppStandard::Cpp26;
     ContractsSemantic contracts_semantic_ = ContractsSemantic::Enforce;
     std::string dump_after_pass_;
+    std::vector<std::string> guest_args_;
 };

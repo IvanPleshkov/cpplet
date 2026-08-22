@@ -1194,11 +1194,47 @@ int Compiler::run_pipeline(Stage stop) {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
+    // #843 — entry-point arity. [basic.start.main]/2 gives exactly two
+    // portable forms, and the interpreter binds a missing parameter to
+    // `default_value(type)`, so any other arity would have run with a
+    // silently half-bound frame (argc = 0, argv = null). Reject it here
+    // instead — including the `envp` third parameter, which is NOT
+    // supported: the environment is the `std::getenv` surface's job
+    // (std/cstdlib today, host-backed by #842), not a fourth thing to
+    // marshal into the entry frame.
+    const std::size_t entry_arity = module->entry->params.size();
+    if (entry_arity != 0 && entry_arity != 2) {
+        std::string msg =
+            "main() declares " + std::to_string(entry_arity)
+            + " parameter" + (entry_arity == 1 ? "" : "s")
+            + "; only `int main()` and `int main(int argc, char** argv)`"
+              " are supported";
+        if (entry_arity >= 3)
+            msg += " (the third `envp` parameter is not implemented — read"
+                   " the environment through std::getenv instead)";
+        diagnostics_.tool_error(msg);
+        diagnostics_.emit_to(std::cerr);
+        return 1;
+    }
     try {
         // ONE interpreter — `cps_interp` handles both compile-time constexpr
         // and runtime `--execute`. Phase 4 lowering only supports int-returning
         // mains; the returned value is the process exit code (clamped 0-255).
-        ir::Value result = backend.evaluate(*module->entry, {});
+        ir::Value result;
+        if (entry_arity == 0) {
+            result = backend.evaluate(*module->entry, {});
+        } else {
+            // argv[0] is this compilation's primary input path — the
+            // single-TU input, or the first TU under `--program` — and
+            // argv[1..] the CLI tail after `--`. Marshalling into guest
+            // cells is the backend's job (it owns the heap the pointers
+            // must point into); see `evaluate_main`.
+            std::vector<std::string> guest_argv;
+            guest_argv.reserve(guest_args_.size() + 1);
+            guest_argv.push_back(input_path_);
+            for (const std::string& a : guest_args_) guest_argv.push_back(a);
+            result = backend.evaluate_main(*module->entry, guest_argv);
+        }
         if (auto* i = std::get_if<std::int64_t>(&result.payload)) {
             diagnostics_.emit_to(std::cerr);
             return static_cast<int>(*i) & 0xff;

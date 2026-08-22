@@ -31,6 +31,28 @@ public:
     void compile_module(const Module& m) override;
     Value evaluate(const Function& fn,
                    const std::vector<Value>& args) override;
+
+    // #843 — run the program's entry point with a guest `(argc, argv)`.
+    // `args` is the HOST-side argument vector, already including
+    // argv[0]; the marshalling into guest memory happens here because
+    // the cells `argv` points at must live in this backend's own heap,
+    // which does not exist until execution state is set up (see the
+    // note on `Backend::evaluate` in ir.h). Each string becomes a
+    // NUL-terminated block of one `Value` cell per `char` — the same
+    // encoding string literals get, so `strcmp`, `strlen` and friends
+    // walk it unchanged — and `argv` itself an `args.size() + 1` block
+    // of pointers whose last element is the null terminator C requires.
+    // Both blocks carry #452 provenance registered at their true cell
+    // count, so `argv[argc]` and each string's NUL read in bounds and a
+    // clearly out-of-range index is attributed to the right block.
+    //
+    // `fn` must declare exactly two parameters, shaped `(int, char**)`;
+    // anything else throws. The zero-parameter `int main()` form does
+    // not come here at all — the driver calls `evaluate(fn, {})`.
+    // Blocks live in the run's string pool and stay valid for the whole
+    // execution (the guest may write through `argv`, as C++ allows).
+    Value evaluate_main(const Function& fn,
+                        const std::vector<std::string>& args);
     Value evaluate_expr(const IrNode& expr) override;
     std::optional<std::string>
     evaluate_to_string(const IrNode& expr) override;

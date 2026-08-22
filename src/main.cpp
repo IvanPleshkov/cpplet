@@ -47,6 +47,9 @@ int run_compiler(int argc, char** argv) {
     ContractsSemantic contracts_semantic = ContractsSemantic::Enforce;
     std::string dump_after;
     std::vector<std::filesystem::path> include_paths;
+    // #843 — the guest program's argument tail: everything after a literal
+    // `--`. Becomes argv[1..] of the executed entry point.
+    std::vector<std::string> guest_args;
 
     // `cpplet build [dir]` (manifest v0, docs/build-system.md): read
     // <dir>/project.cpplet and feed its expanded TU list to the ordinary
@@ -60,6 +63,16 @@ int run_compiler(int argc, char** argv) {
 
     for (int i = build_mode ? 2 : 1; i < argc; ++i) {
         std::string_view arg = argv[i];
+        if (arg == "--") {
+            // #843 — the ONE separator: everything past it belongs to the
+            // GUEST program, not to cpplet. Option parsing stops here
+            // because a guest tail may legitimately contain tokens that
+            // look like cpplet flags (`cpplet --execute self.cpp -- -I std
+            // prog.cpp`). Under --execute the tail lands in the entry
+            // point's argv[1..]; every other mode ignores it.
+            for (++i; i < argc; ++i) guest_args.emplace_back(argv[i]);
+            break;
+        }
         if (arg == "-o" && i + 1 < argc) {
             output = argv[++i];
         } else if (arg == "-I" && i + 1 < argc) {
@@ -215,7 +228,7 @@ int run_compiler(int argc, char** argv) {
 
     if (inputs.empty()) {
         std::fputs(
-            "usage: cpplet [MODE] [options] <input.cpp>...\n"
+            "usage: cpplet [MODE] [options] <input.cpp>... [-- <guest args>]\n"
             "       cpplet build [dir] [--plan] [options]\n"
             "\n"
             "modes (pick one; default runs the incomplete phases-4-7 stub):\n"
@@ -249,7 +262,9 @@ int run_compiler(int argc, char** argv) {
             "  --max-instantiation-depth=N   template instantiation depth cap (default 1024)\n"
             "  --max-overload-hops=N         auto/overload fixpoint backstop (default 32)\n"
             "  --max-resolve-rounds=N        residual instantiation fixpoint backstop (default 8)\n"
-            "  --dump-after=<pass>           dump the AST after the named pipeline pass and stop\n",
+            "  --dump-after=<pass>           dump the AST after the named pipeline pass and stop\n"
+            "  -- <guest args>               end of cpplet options; the rest is the executed\n"
+            "                                program's argv[1..] (argv[0] = the input path)\n",
             stderr);
         return 2;
     }
@@ -291,6 +306,7 @@ int run_compiler(int argc, char** argv) {
         compiler.set_contracts_semantic(contracts_semantic);
         compiler.set_diag_paths(diag_paths);
         compiler.set_dump_after(dump_after);
+        compiler.set_guest_args(guest_args);
         int rc;
         if (dump_pp_tokens) rc = compiler.dump_pp_tokens();
         else if (dump_preprocessed_tokens) rc = compiler.dump_preprocessed_tokens();
