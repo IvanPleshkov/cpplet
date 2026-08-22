@@ -5,7 +5,7 @@
 
 // Abstract host bridge for runtime (interpreted) programs. All
 // `__cpplet_*` intrinsics that need to reach OUT of the interpreter
-// — stdio, filesystem, environment — go through this interface.
+// — stdio, filesystem, clock, environment — go through this interface.
 //
 // Why a single class and not several:
 //   * the intrinsics are few and stable; one virtual table keeps the
@@ -37,6 +37,19 @@ public:
     virtual void write_stderr(const char* data, std::int64_t len) = 0;
     // Read a single byte from stdin. Returns -1 on EOF.
     virtual int read_stdin_byte() = 0;
+
+    // -----------------------------------------------------------------
+    // Clock.
+    // -----------------------------------------------------------------
+    // Current wall-clock time as Unix seconds (seconds since
+    // 1970-01-01T00:00:00Z), i.e. the value C's `time(nullptr)`
+    // yields on a POSIX host. This is the ONLY clock capability the
+    // host exposes: everything else `<ctime>` offers (civil-date
+    // decomposition, formatting) is pure integer math and lives
+    // guest-side in `std/ctime`. A local-timezone offset would need a
+    // second capability and is deliberately out of scope — `std/ctime`
+    // treats local time as UTC (#841).
+    virtual std::int64_t time_now() = 0;
 
     // -----------------------------------------------------------------
     // Filesystem — status / inspection.

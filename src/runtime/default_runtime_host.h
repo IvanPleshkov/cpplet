@@ -14,6 +14,8 @@ public:
     void write_stderr(const char* data, std::int64_t len) override;
     int  read_stdin_byte() override;
 
+    std::int64_t time_now() override;
+
     bool         fs_exists(std::string_view path) override;
     int          fs_file_type(std::string_view path) override;
     std::int64_t fs_file_size(std::string_view path) override;

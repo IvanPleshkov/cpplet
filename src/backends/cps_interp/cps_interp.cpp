@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -1323,6 +1324,20 @@ private:
                 ? shared_->runtime_host->read_stdin_byte()
                 : std::fgetc(stdin);
             out.payload = static_cast<std::int64_t>(byte);
+            return true;
+        }
+        if (nm == "__cpplet_time_now") {
+            // signature: long long __cpplet_time_now().
+            // Wall-clock seconds since the Unix epoch; backs
+            // `std::time` in std/ctime (#841). Like the stdio arms
+            // above, fall back to the host clock directly when no
+            // RuntimeHost is installed, so constexpr eval and
+            // unit-test paths still get a real answer instead of a
+            // Placeholder.
+            out = Value{};
+            out.payload = shared_->runtime_host
+                ? static_cast<std::int64_t>(shared_->runtime_host->time_now())
+                : static_cast<std::int64_t>(std::time(nullptr));
             return true;
         }
         // Filesystem intrinsics — all bail when no host installed

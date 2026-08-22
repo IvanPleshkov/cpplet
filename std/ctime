@@ -1,8 +1,26 @@
 #pragma once
 
 // https://en.cppreference.com/w/cpp/header/ctime
+//
+// cpplet slice (#841): wall-clock time is the ONE thing this header
+// cannot compute for itself, so it is the ONE capability the host
+// exposes — `__cpplet_time_now()` → `RuntimeHost::time_now()`
+// (src/runtime/runtime_host.h). Everything else below is pure guest
+// integer math: the civil-date split is Howard Hinnant's
+// `days_from_civil` / `civil_from_days` pair.
+//
+// Deliberately NOT implemented yet, and left as `throw 0;` stubs so
+// callers keep seeing the right signatures: `clock`, `difftime`,
+// `mktime`, `timespec_get`, `asctime`, `ctime`.
 
 #include "cstddef"
+
+// --- runtime intrinsic ----------------------------------------------
+// Current wall-clock time as seconds since the Unix epoch. The
+// cps_interp backend intercepts this name and forwards to the host
+// (falling back to the host clock directly when no `RuntimeHost` is
+// installed, e.g. under constexpr evaluation).
+extern "C" long long __cpplet_time_now();
 
 namespace std {
 
@@ -30,29 +48,243 @@ struct timespec {
     long tv_nsec;
 };
 
+namespace __time_detail {
+
+// The single `tm` object `gmtime` / `localtime` hand back. The
+// standard explicitly allows one shared static per [ctime.syn], and a
+// later call clobbering an earlier result is the documented behaviour
+// (that is exactly why `localtime_r` exists).
+inline tm shared_tm{};
+
+// Howard Hinnant's `days_from_civil`: days since 1970-01-01 for a
+// proleptic-Gregorian y/m/d (m in [1,12], d in [1,31]). Exact for the
+// whole `long long` range, no floating point, no lookup tables.
+inline long long days_from_civil(long long y, long long m, long long d) {
+    y -= (m <= 2 ? 1 : 0);
+    const long long era = (y >= 0 ? y : y - 399) / 400;
+    const long long yoe = y - era * 400;                       // [0, 399]
+    const long long doy =
+        (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;        // [0, 365]
+    const long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+// Decompose Unix seconds into a UTC `tm`. The inverse of the above
+// (`civil_from_days`) plus the time-of-day split.
+inline void fill_utc(tm* out, time_t t) {
+    // Floor-divide into whole days + seconds-of-day, so pre-epoch
+    // timestamps land on the right day instead of truncating toward
+    // zero into the following one.
+    long long days = static_cast<long long>(t) / 86400;
+    long long sod = static_cast<long long>(t) % 86400;
+    if (sod < 0) {
+        sod += 86400;
+        days -= 1;
+    }
+
+    out->tm_hour = static_cast<int>(sod / 3600);
+    out->tm_min = static_cast<int>((sod / 60) % 60);
+    out->tm_sec = static_cast<int>(sod % 60);
+
+    // civil_from_days
+    const long long z = days + 719468;
+    const long long era = (z >= 0 ? z : z - 146096) / 146097;
+    const long long doe = z - era * 146097;                    // [0, 146096]
+    const long long yoe =
+        (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;  // [0, 399]
+    const long long doy =
+        doe - (365 * yoe + yoe / 4 - yoe / 100);               // [0, 365]
+    const long long mp = (5 * doy + 2) / 153;                  // [0, 11]
+    const long long d = doy - (153 * mp + 2) / 5 + 1;          // [1, 31]
+    const long long m = mp + (mp < 10 ? 3 : -9);               // [1, 12]
+    const long long y = yoe + era * 400 + (m <= 2 ? 1 : 0);
+
+    out->tm_year = static_cast<int>(y - 1900);
+    out->tm_mon = static_cast<int>(m - 1);
+    out->tm_mday = static_cast<int>(d);
+    // 1970-01-01 was a Thursday, i.e. 4 with Sunday == 0.
+    out->tm_wday = static_cast<int>(days >= -4 ? (days + 4) % 7
+                                               : (days + 5) % 7 + 6);
+    out->tm_yday = static_cast<int>(days - days_from_civil(y, 1, 1));
+    // No timezone capability, hence never a DST offset — see the
+    // `localtime` note below.
+    out->tm_isdst = 0;
+}
+
+// Month abbreviations of the "C" locale, the only locale cpplet has.
+// `mon` is a `tm_mon` value, i.e. 0-based.
+inline const char* month_abbrev(int mon) {
+    switch (mon) {
+        case 0: return "Jan";
+        case 1: return "Feb";
+        case 2: return "Mar";
+        case 3: return "Apr";
+        case 4: return "May";
+        case 5: return "Jun";
+        case 6: return "Jul";
+        case 7: return "Aug";
+        case 8: return "Sep";
+        case 9: return "Oct";
+        case 10: return "Nov";
+        case 11: return "Dec";
+        default: break;
+    }
+    // A `tm` that never came out of gmtime/localtime. Loud, because a
+    // silent "???" would show up as a corrupt date much later.
+    throw 0;
+}
+
+// Append one char, tracking the write position. Positions at or past
+// `count` are counted but not stored, so the caller detects overflow
+// by comparing the final `pos` against `count`.
+inline void put_char(char* str, size_t count, size_t& pos, char c) {
+    if (pos < count) str[pos] = c;
+    pos += 1;
+}
+
+// Append `value` (non-negative) in decimal, padded with `pad` to at
+// least `width` characters. `width == 0` means "no padding".
+inline void put_num(char* str, size_t count, size_t& pos,
+                    int value, int width, char pad) {
+    char digits[24];
+    int n = 0;
+    if (value < 0) value = 0;
+    if (value == 0) {
+        digits[0] = '0';
+        n = 1;
+    }
+    while (value > 0) {
+        digits[n] = static_cast<char>('0' + (value % 10));
+        n += 1;
+        value /= 10;
+    }
+    for (int i = n; i < width; i += 1) put_char(str, count, pos, pad);
+    for (int i = n - 1; i >= 0; i -= 1) put_char(str, count, pos, digits[i]);
+}
+
+}  // namespace __time_detail
+
 // https://en.cppreference.com/w/cpp/chrono/c/clock
-clock_t clock() { throw 0; }
+inline clock_t clock() { throw 0; }
 // https://en.cppreference.com/w/cpp/chrono/c/time
-time_t time(time_t* arg) { throw 0; }
+inline time_t time(time_t* arg) {
+    const time_t now = static_cast<time_t>(__cpplet_time_now());
+    if (arg != nullptr) *arg = now;
+    return now;
+}
 // https://en.cppreference.com/w/cpp/chrono/c/difftime
-double difftime(time_t end, time_t beginning) { throw 0; }
+inline double difftime(time_t end, time_t beginning) { throw 0; }
 // https://en.cppreference.com/w/cpp/chrono/c/mktime
-time_t mktime(tm* time_ptr) { throw 0; }
+inline time_t mktime(tm* time_ptr) { throw 0; }
 // https://en.cppreference.com/w/cpp/chrono/c/timespec_get
-int timespec_get(timespec* ts, int base) { throw 0; }
+inline int timespec_get(timespec* ts, int base) { throw 0; }
 
 // https://en.cppreference.com/w/cpp/chrono/c/asctime
-char* asctime(const tm* time_ptr) { throw 0; }
+inline char* asctime(const tm* time_ptr) { throw 0; }
 // https://en.cppreference.com/w/cpp/chrono/c/ctime
-char* ctime(const time_t* time_ptr) { throw 0; }
+inline char* ctime(const time_t* time_ptr) { throw 0; }
 // https://en.cppreference.com/w/cpp/chrono/c/gmtime
-tm* gmtime(const time_t* time_ptr) { throw 0; }
+inline tm* gmtime(const time_t* time_ptr) {
+    if (time_ptr == nullptr) return nullptr;
+    __time_detail::fill_utc(&__time_detail::shared_tm, *time_ptr);
+    return &__time_detail::shared_tm;
+}
 // https://en.cppreference.com/w/cpp/chrono/c/localtime
-tm* localtime(const time_t* time_ptr) { throw 0; }
+//
+// cpplet v1: local time IS UTC. Mapping a Unix timestamp to a civil
+// local time needs the host's timezone database (or at minimum its
+// current UTC offset), which would be a second host capability;
+// #841 scopes that out explicitly. Everything downstream therefore
+// sees a zero offset and `tm_isdst == 0`.
+inline tm* localtime(const time_t* time_ptr) { return gmtime(time_ptr); }
 // https://en.cppreference.com/w/cpp/chrono/c/strftime
-size_t strftime(char* str, size_t count, const char* format, const tm* time_ptr) { throw 0; }
+//
+// Supported conversion specifiers: %b %d %e %H %M %m %S %Y %%.
+// Anything else throws — see the `default:` arm.
+inline size_t strftime(char* str, size_t count, const char* format,
+                       const tm* time_ptr) {
+    if (str == nullptr || format == nullptr || time_ptr == nullptr) return 0;
+    size_t pos = 0;
+    size_t i = 0;
+    while (format[i] != '\0') {
+        const char c = format[i];
+        if (c != '%') {
+            __time_detail::put_char(str, count, pos, c);
+            i += 1;
+            continue;
+        }
+        const char spec = format[i + 1];
+        // A trailing lone '%' is undefined behaviour in C; drop it.
+        if (spec == '\0') break;
+        i += 2;
+        switch (spec) {
+            case '%':
+                __time_detail::put_char(str, count, pos, '%');
+                break;
+            case 'b': {
+                const char* name =
+                    __time_detail::month_abbrev(time_ptr->tm_mon);
+                __time_detail::put_char(str, count, pos, name[0]);
+                __time_detail::put_char(str, count, pos, name[1]);
+                __time_detail::put_char(str, count, pos, name[2]);
+                break;
+            }
+            // %e is the space-padded day of the month, %d the
+            // zero-padded one.
+            case 'e':
+                __time_detail::put_num(str, count, pos,
+                                       time_ptr->tm_mday, 2, ' ');
+                break;
+            case 'd':
+                __time_detail::put_num(str, count, pos,
+                                       time_ptr->tm_mday, 2, '0');
+                break;
+            case 'm':
+                __time_detail::put_num(str, count, pos,
+                                       time_ptr->tm_mon + 1, 2, '0');
+                break;
+            case 'Y':
+                __time_detail::put_num(str, count, pos,
+                                       time_ptr->tm_year + 1900, 0, '0');
+                break;
+            case 'H':
+                __time_detail::put_num(str, count, pos,
+                                       time_ptr->tm_hour, 2, '0');
+                break;
+            case 'M':
+                __time_detail::put_num(str, count, pos,
+                                       time_ptr->tm_min, 2, '0');
+                break;
+            case 'S':
+                __time_detail::put_num(str, count, pos,
+                                       time_ptr->tm_sec, 2, '0');
+                break;
+            default:
+                // Unsupported specifier. Throwing beats emitting
+                // silently-wrong text: house posture is that silence
+                // is not validity (#841).
+                throw 0;
+        }
+    }
+    // C says the result must fit INCLUDING the terminating null;
+    // otherwise the buffer contents are unspecified and the return
+    // value is 0.
+    if (pos >= count) return 0;
+    str[pos] = '\0';
+    return pos;
+}
 
 }  // namespace std
+
+// POSIX `localtime_r` — reentrant `localtime`, writing through the
+// caller's `tm` instead of the shared static. Lives in the global
+// namespace (that is where <time.h> puts it under _POSIX_C_SOURCE),
+// and, like `std::localtime`, treats local time as UTC.
+inline std::tm* localtime_r(const std::time_t* time_ptr, std::tm* result) {
+    if (time_ptr == nullptr || result == nullptr) return nullptr;
+    std::__time_detail::fill_utc(result, *time_ptr);
+    return result;
+}
 
 #define CLOCKS_PER_SEC 1000000
 #define TIME_UTC 1

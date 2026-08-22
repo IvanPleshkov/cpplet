@@ -1,0 +1,131 @@
+// #841 — <ctime> subset: the `__cpplet_time_now` host capability plus
+// the pure-guest civil-date math (Howard Hinnant civil_from_days) and
+// the `strftime` specifier subset that backs __DATE__ / __TIME__.
+//
+// Assert-chain: the exit code is the number of the assert that failed.
+// Local time IS UTC in this cut (see std/ctime), so localtime_r and
+// gmtime must agree exactly.
+#include <cstring>
+#include <ctime>
+
+int main() {
+    // --- the one host capability ------------------------------------
+    // 1: time(nullptr) must return a plausible present-day timestamp
+    //    (1700000000 = 2023-11-14, comfortably in the past).
+    std::time_t now = std::time(nullptr);
+    if (!(now > 1700000000LL)) return 1;
+
+    // 2: the time_t* out-param form writes through and returns the
+    //    same value.
+    std::time_t out = 0;
+    std::time_t ret = std::time(&out);
+    if (out != ret) return 2;
+    // 3: and that value is a wall clock, i.e. not before the first read.
+    if (!(out >= now)) return 3;
+
+    // --- civil-from-days on a FIXED timestamp -----------------------
+    // 1700000000 == 2023-11-14T22:13:20Z, a Tuesday, day 318 of 2023.
+    const std::time_t fixed = 1700000000LL;
+    std::tm t{};
+    // 4: localtime_r returns its own out-param.
+    if (localtime_r(&fixed, &t) != &t) return 4;
+    if (t.tm_year != 123) return 5;   // 2023 - 1900
+    if (t.tm_mon != 10) return 6;     // November, 0-based
+    if (t.tm_mday != 14) return 7;
+    if (t.tm_hour != 22) return 8;
+    if (t.tm_min != 13) return 9;
+    if (t.tm_sec != 20) return 10;
+    if (t.tm_wday != 2) return 11;    // Tuesday, Sunday == 0
+    if (t.tm_yday != 317) return 12;  // 0-based day of year
+    if (t.tm_isdst != 0) return 13;   // no timezone capability
+
+    // 14: gmtime agrees with localtime_r field for field (UTC == local).
+    std::tm* g = std::gmtime(&fixed);
+    if (g == nullptr) return 14;
+    if (g->tm_year != t.tm_year || g->tm_mon != t.tm_mon
+        || g->tm_mday != t.tm_mday || g->tm_hour != t.tm_hour
+        || g->tm_min != t.tm_min || g->tm_sec != t.tm_sec
+        || g->tm_wday != t.tm_wday || g->tm_yday != t.tm_yday) return 15;
+    // 16: localtime is the same mapping.
+    std::tm* l = std::localtime(&fixed);
+    if (l == nullptr || l->tm_mday != 14 || l->tm_hour != 22) return 16;
+
+    // --- strftime: exactly the two formats the preprocessor uses ----
+    char date_buf[16];
+    char time_buf[16];
+    // 17: "%b %e %Y" — month abbrev + space-padded day + year.
+    std::size_t dn = std::strftime(date_buf, sizeof(date_buf),
+                                   "%b %e %Y", &t);
+    if (dn != 11) return 17;
+    if (std::strcmp(date_buf, "Nov 14 2023") != 0) return 18;
+    // 19: "%H:%M:%S" — all three zero-padded.
+    std::size_t tn = std::strftime(time_buf, sizeof(time_buf),
+                                   "%H:%M:%S", &t);
+    if (tn != 8) return 19;
+    if (std::strcmp(time_buf, "22:13:20") != 0) return 20;
+
+    // --- padding: a single-digit day and a single-digit hour --------
+    // 1699142400 == 2023-11-05T00:00:00Z, a Sunday, day 309 of 2023.
+    const std::time_t low = 1699142400LL;
+    std::tm t2{};
+    localtime_r(&low, &t2);
+    if (t2.tm_mday != 5) return 21;
+    if (t2.tm_wday != 0) return 22;   // Sunday
+    if (t2.tm_yday != 308) return 23;
+    char buf2[16];
+    // 24: %e pads a single-digit day with a SPACE ("Nov  5 2023").
+    if (std::strftime(buf2, sizeof(buf2), "%b %e %Y", &t2) != 11) return 24;
+    if (std::strcmp(buf2, "Nov  5 2023") != 0) return 25;
+    // 26: %d pads the same day with a ZERO, %m the month.
+    if (std::strftime(buf2, sizeof(buf2), "%d/%m", &t2) != 5) return 26;
+    if (std::strcmp(buf2, "05/11") != 0) return 27;
+    // 28: %H:%M:%S at midnight is all zeros.
+    if (std::strftime(buf2, sizeof(buf2), "%H:%M:%S", &t2) != 8) return 28;
+    if (std::strcmp(buf2, "00:00:00") != 0) return 29;
+
+    // --- %% and literal passthrough ---------------------------------
+    // 30: "%%" emits one '%'; non-specifier bytes pass through.
+    char buf3[16];
+    if (std::strftime(buf3, sizeof(buf3), "a%%b", &t2) != 3) return 30;
+    if (std::strcmp(buf3, "a%b") != 0) return 31;
+
+    // --- buffer that is one byte too small --------------------------
+    // 32: 11 chars + NUL needs 12; a cap of 11 must return 0.
+    char small[11];
+    if (std::strftime(small, 11, "%b %e %Y", &t) != 0) return 32;
+    // 33: 12 is exactly enough.
+    char exact[12];
+    if (std::strftime(exact, 12, "%b %e %Y", &t) != 11) return 33;
+    if (std::strcmp(exact, "Nov 14 2023") != 0) return 34;
+
+    // --- pre-epoch timestamps floor-divide correctly ----------------
+    // 35: -1 == 1969-12-31T23:59:59Z (a Wednesday), NOT 1970-01-01.
+    const std::time_t before = -1LL;
+    std::tm t3{};
+    localtime_r(&before, &t3);
+    if (t3.tm_year != 69) return 35;
+    if (t3.tm_mon != 11 || t3.tm_mday != 31) return 36;
+    if (t3.tm_hour != 23 || t3.tm_min != 59 || t3.tm_sec != 59) return 37;
+    if (t3.tm_wday != 3) return 38;   // Wednesday
+    if (t3.tm_yday != 364) return 39; // 1969 was not a leap year
+
+    // 40: the epoch itself — 1970-01-01T00:00:00Z, a Thursday.
+    const std::time_t zero = 0LL;
+    std::tm t4{};
+    localtime_r(&zero, &t4);
+    if (t4.tm_year != 70 || t4.tm_mon != 0 || t4.tm_mday != 1) return 40;
+    if (t4.tm_wday != 4 || t4.tm_yday != 0) return 41;
+
+    // 42: a leap day — 1709164800 == 2024-02-29T00:00:00Z.
+    const std::time_t leap = 1709164800LL;
+    std::tm t5{};
+    localtime_r(&leap, &t5);
+    if (t5.tm_year != 124 || t5.tm_mon != 1 || t5.tm_mday != 29) return 42;
+    if (t5.tm_yday != 59) return 43;  // Jan 31 + Feb 29 → 0-based 59
+
+    // 44: null arguments are rejected rather than dereferenced.
+    if (localtime_r(nullptr, &t) != nullptr) return 44;
+    if (std::gmtime(nullptr) != nullptr) return 45;
+
+    return 0;
+}

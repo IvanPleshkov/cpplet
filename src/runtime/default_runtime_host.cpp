@@ -72,6 +72,18 @@ int DefaultRuntimeHost::read_stdin_byte() {
     return std::fgetc(stdin);
 }
 
+std::int64_t DefaultRuntimeHost::time_now() {
+    // `system_clock`'s epoch is Unix time in every implementation we
+    // target (C++20 mandates it; C++17 leaves it unspecified but no
+    // shipping standard library disagrees), so truncating
+    // `time_since_epoch()` to seconds gives exactly what C's
+    // `time(nullptr)` returns.
+    using namespace std::chrono;
+    return static_cast<std::int64_t>(
+        duration_cast<seconds>(system_clock::now().time_since_epoch())
+            .count());
+}
+
 bool DefaultRuntimeHost::fs_exists(std::string_view path) {
     std::error_code ec;
     return fs::exists(to_path(path), ec);
