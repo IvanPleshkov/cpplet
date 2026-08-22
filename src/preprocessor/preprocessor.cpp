@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
+#include <iostream>
 #include <filesystem>
 #include <system_error>
 #include <utility>
@@ -261,17 +262,18 @@ bool Preprocessor::try_header_cache_splice(
             const auto it = macros_.find(name);
             if ((it != macros_.end()) != answer.has_value()) {
                 if (debug_mismatch)
-                    std::fprintf(stderr, "[hc-miss] %s: macro '%s' definedness %d -> %d\n",
-                                 resolved_path.c_str(), name.c_str(),
-                                 (int)answer.has_value(), (int)(it != macros_.end()));
+                    std::cerr << "[hc-miss] " << resolved_path << ": macro '"
+                              << name << "' definedness "
+                              << (int)answer.has_value() << " -> "
+                              << (int)(it != macros_.end()) << "\n";
                 match = false;
                 break;
             }
             if (answer.has_value()
                 && !macro_definitions_equal(*answer, it->second)) {
                 if (debug_mismatch)
-                    std::fprintf(stderr, "[hc-miss] %s: macro '%s' definition differs\n",
-                                 resolved_path.c_str(), name.c_str());
+                    std::cerr << "[hc-miss] " << resolved_path << ": macro '"
+                              << name << "' definition differs\n";
                 match = false;
                 break;
             }
@@ -280,9 +282,11 @@ bool Preprocessor::try_header_cache_splice(
             for (const auto& [path, answer] : entry.pragma_queries) {
                 if ((pragma_once_paths_.count(path) != 0) != answer) {
                     if (debug_mismatch)
-                        std::fprintf(stderr, "[hc-miss] %s: pragma '%s' %d -> %d\n",
-                                     resolved_path.c_str(), path.c_str(),
-                                     (int)answer, (int)(pragma_once_paths_.count(path) != 0));
+                        std::cerr << "[hc-miss] " << resolved_path
+                                  << ": pragma '" << path << "' "
+                                  << (int)answer << " -> "
+                                  << (int)(pragma_once_paths_.count(path) != 0)
+                                  << "\n";
                     match = false;
                     break;
                 }
@@ -369,10 +373,12 @@ void Preprocessor::end_record_frame(const std::vector<PreprocessedToken>& out) {
         && (frame.poisoned
             || diagnostics_.count() != frame.entry_diag_count
             || conditional_stack_.size() != frame.entry_cond_depth)) {
-        std::fprintf(stderr, "[hc-drop] %s poisoned=%d diag=%d cond=%d\n",
-                     frame.path.c_str(), (int)frame.poisoned,
-                     (int)(diagnostics_.count() != frame.entry_diag_count),
-                     (int)(conditional_stack_.size() != frame.entry_cond_depth));
+        std::cerr << "[hc-drop] " << frame.path
+                  << " poisoned=" << (int)frame.poisoned << " diag="
+                  << (int)(diagnostics_.count() != frame.entry_diag_count)
+                  << " cond="
+                  << (int)(conditional_stack_.size() != frame.entry_cond_depth)
+                  << "\n";
     }
     if (frame.poisoned) return;
     // Any diagnostic emitted inside the span (lexer errors, #warning,
