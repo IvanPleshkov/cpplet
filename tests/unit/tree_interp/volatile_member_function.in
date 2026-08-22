@@ -1,0 +1,130 @@
+// #852 — a `volatile`-qualified member function:
+//
+//     struct S { int v = 1; int get() volatile { return v; } };
+//     volatile S s;  s.get();          // interp Placeholder
+//
+// This looked like an IR gap ("method not found") but the tree was
+// already broken two phases earlier: the three member-declarator
+// rules (rules/func_def.cpp, func_decl.cpp, conversion_op_decl.cpp)
+// each hand-rolled a single `const` test for the cv-qualifier that
+// may follow the parameter list, so a trailing `volatile` stopped the
+// match cold. The rule declined, nothing else claimed the shape, and
+// the whole member survived as loose ClassBody siblings — the method
+// was never collected into `ir::Class`, and the call reached the
+// interpreter as a `Placeholder`. Unfolded tokens raise no
+// diagnostic, so this was an accepts-then-traps hole.
+//
+// Fix: one shared `absorb_cv_qualifier_seq` (parser/rule_helpers.h)
+// consuming the full [dcl.fct]/7 cv-qualifier-seq — `const` and/or
+// `volatile`, either order, at most one of each — used by all three
+// rules plus `absorb_member_fn_suffix` (#795), which already had this
+// loop as a fourth private copy. `volatile` is absorbed and DROPPED
+// as a semantic: nothing downstream models volatile, and a volatile
+// member function otherwise behaves like the unqualified one. Only
+// the `const` verdict reaches `keyword_id`, so const semantics are
+// unchanged.
+//
+// Consequence, and the second half of the fix (checks 12-14): once
+// `volatile` folds but means nothing, a class declaring the
+// `f()` / `f() volatile` PAIR has two INDISTINGUISHABLE overloads.
+// [atomics.types.operations] requires that pair of every
+// `std::atomic` member and std/atomic spells it ~48 times, so
+// enabling the fold alone made every `atomic` call ambiguous
+// ("ambiguous member 'store' …") and `a = p` dispatch to the DELETED
+// `operator=(const atomic&) volatile`. `flatten_class_methods`
+// (src/ir/lower_collect.cpp) therefore prunes a volatile member that
+// has a plain twin out of `cls->methods` before any picker sees it —
+// one prune, since every member-call and operator-target resolver in
+// the IR layer walks that list. A volatile member with NO twin (this
+// test's checks 1-11) is untouched.
+//
+// Assert chain: exit code names the failing check, 0 = all pass.
+
+struct S {
+    int v = 1;
+    // 1 — the #852 repro.
+    int get() volatile { return v; }
+    // 2/3 — both orders of the full cv-qualifier-seq.
+    int cv() const volatile { return v + 1; }
+    int vc() volatile const { return v + 2; }
+    // 4 — cv-seq followed by an exception specification.
+    int nx() volatile noexcept { return v + 3; }
+    // 5 — cv-seq followed by a ref-qualifier.
+    int rq() volatile & { return v + 4; }
+    // 6 — DECLARATION only (the func-decl rule), defined out of line.
+    int decl_only() volatile;
+    // 7 — conversion operator (the conversion-op-decl rule).
+    operator int() volatile { return v + 6; }
+    // 8/9 — controls: the unqualified and const spellings must keep
+    //       working, and `const` must still be reported as const.
+    int plain() { return v + 7; }
+    int c() const { return v + 8; }
+};
+
+int S::decl_only() volatile { return v + 5; }
+
+// 10 — a volatile member function of a class TEMPLATE instance: the
+//      same rules fold the member inside the instantiated body.
+template <class T>
+struct Box {
+    T t = 2;
+    T twice() volatile { return t + t; }
+};
+
+// 12-14 — the std/atomic shape: every member declared as a
+// plain/volatile PAIR. The volatile halves must be pruned, so each
+// call resolves to the plain body rather than reporting "ambiguous
+// member" — including the `= delete`d assignment pair, where picking
+// the volatile half instead trapped with "function 'operator=' has
+// no body".
+struct Pair {
+    int v = 0;
+    Pair() = default;
+    Pair(const Pair&) = delete;
+    Pair& operator=(const Pair&) = delete;
+    Pair& operator=(const Pair&) volatile = delete;
+
+    int read() const { return v + 1; }
+    int read() const volatile { return v + 2; }
+    void put(int x) { v = x; }
+    void put(int x) volatile { v = x + 100; }
+    int operator=(int x) { v = x; return x; }
+    int operator=(int x) volatile { v = x + 100; return x + 100; }
+};
+
+int main() {
+    volatile S s;
+    S p;
+
+    if (s.get() != 1) return 1;
+    if (s.cv() != 2) return 2;
+    if (s.vc() != 3) return 3;
+    if (s.nx() != 4) return 4;
+    if (s.rq() != 5) return 5;
+    if (s.decl_only() != 6) return 6;
+    if (static_cast<int>(s) != 7) return 7;
+    if (p.plain() != 8) return 8;
+    if (p.c() != 9) return 9;
+
+    volatile Box<int> b;
+    if (b.twice() != 4) return 10;
+
+    // 11 — a volatile member called on a NON-volatile object.
+    S q;
+    if (q.get() != 1) return 11;
+
+    // 12 — const/const-volatile pair: the plain half wins.
+    Pair pr;
+    if (pr.read() != 1) return 12;
+
+    // 13 — non-const pair with an argument.
+    pr.put(7);
+    if (pr.v != 7) return 13;
+
+    // 14 — the operator pair, incl. the deleted copy-assignment
+    //      sitting in the same overload set.
+    if ((pr = 9) != 9) return 14;
+    if (pr.v != 9) return 15;
+
+    return 0;
+}

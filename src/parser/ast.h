@@ -819,6 +819,24 @@ struct NodePayload {
     // keyword. cpplet doesn't enforce final-ness for inheritance
     // yet — the flag is consumed by the `__is_final(T)` intrinsic.
     bool is_final = false;
+    // #852 — set on `FuncDecl` / `FuncDef` / `ConversionOpDecl` when
+    // the member's cv-qualifier-seq ([dcl.fct]/7) spelled `volatile`.
+    // The CONST half of that sequence lands in `keyword_id` instead,
+    // so `const volatile` sets both; the two are independent and
+    // neither implies the other.
+    //
+    // cpplet models no volatile semantics — `absorb_cv_qualifier_seq`
+    // absorbs the keyword and drops it, so a volatile member behaves
+    // exactly like its unqualified twin. This flag exists only so
+    // member lookup can tell the two APART when a class declares the
+    // `f()` / `f() volatile` PAIR that [atomics.types.operations]
+    // mandates: without it the twins are indistinguishable overloads
+    // and every call to one is ambiguous. `flatten_class_methods`
+    // (ir/lower_collect.cpp) reads it to prune the volatile half from
+    // the class's lookup set whenever a plain twin is present — in
+    // the collector, not a picker, so every member-call and
+    // operator-target resolver sees the same pruned set.
+    bool is_volatile_method = false;
     // Set on `FuncDecl` when the source spelled `= 0` (pure virtual
     // member). Used by the `__is_abstract(T)` intrinsic to identify
     // classes that contain at least one pure-virtual member.

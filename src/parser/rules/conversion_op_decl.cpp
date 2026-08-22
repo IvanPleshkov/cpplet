@@ -136,12 +136,12 @@ public:
             ? after_op
             : index_alive_offset(p, after_op, 1);
         if (after_pg == static_cast<std::size_t>(-1)) return {};
+        // cv-qualifier-seq (`const` / `volatile`, either order) — #852.
         bool is_const = false;
-        if (is_kw(p.children[after_pg].get(), KeywordId::Const)) {
-            is_const = true;
-            after_pg = index_alive_offset(p, after_pg, 1);
-            if (after_pg == static_cast<std::size_t>(-1)) return {};
-        }
+        bool is_volatile = false;
+        after_pg = absorb_cv_qualifier_seq(p, after_pg, &is_const,
+                                           &is_volatile);
+        if (after_pg == static_cast<std::size_t>(-1)) return {};
         // Optional `noexcept` / `throw(...)` exception spec.
         bool spec_noexcept = false;
         after_pg = absorb_exception_spec(p, after_pg, &spec_noexcept);
@@ -209,6 +209,7 @@ public:
             : NodeKind::FuncDecl;
         auto rep = fresh(out_kind, *op, *term);
         if (is_const) rep->keyword_id = KeywordId::Const;
+        rep->is_volatile_method = is_volatile;
         rep->is_noexcept = spec_noexcept;
         rep->children.push_back(std::move(ret));
         if (folded) {

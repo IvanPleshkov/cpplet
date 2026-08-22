@@ -1,4 +1,11 @@
 // `const` / `volatile` / ref-qualified member functions.
+//
+// #852: the `volatile` and `const volatile` declarations used to
+// survive as unfolded tokens (this golden pinned that) — the
+// member-declarator rules tested for a bare `const` only. They now
+// fold like every other spelling; `volatile` is absorbed and dropped,
+// so `get_cv() const volatile` reports as `(FuncDecl const …)`.
+// Runtime behaviour: tests/unit/tree_interp/volatile_member_function.
 
 struct S {
     int get_const() const;

@@ -311,21 +311,11 @@ std::size_t absorb_member_fn_suffix(const Node& p, std::size_t idx,
         return static_cast<std::size_t>(-1);
     };
     // cv-qualifier-seq: `const` and/or `volatile`, either order, at
-    // most one of each ([dcl.fct]/7).
-    bool seen_const = false;
-    bool seen_volatile = false;
-    while (idx != static_cast<std::size_t>(-1) && idx < p.children.size()) {
-        const Node* tok = p.children[idx].get();
-        if (!seen_const && is_kw(tok, KeywordId::Const)) {
-            seen_const = true;
-        } else if (!seen_volatile && is_kw(tok, KeywordId::Volatile)) {
-            seen_volatile = true;
-        } else {
-            break;
-        }
-        idx = index_alive_offset(p, idx, 1);
-    }
-    if (seen_const && out_is_const) *out_is_const = true;
+    // most one of each ([dcl.fct]/7). Shared with the three member-
+    // declarator rules since #852 — `absorb_cv_qualifier_seq` also
+    // records the const verdict before reporting the walked-off-the-
+    // end -1, which is what this site needs.
+    idx = absorb_cv_qualifier_seq(p, idx, out_is_const);
     if (idx == static_cast<std::size_t>(-1)) return hit_end();
     // ref-qualifier `&` / `&&`, between cv-seq and exception-spec.
     if (is_punct(p.children[idx].get(), PunctuatorId::Amp)

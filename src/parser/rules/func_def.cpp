@@ -50,12 +50,11 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     };
     std::size_t after_pg = index_alive_offset(p, i, 3);
     if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    // cv-qualifier-seq (`const` / `volatile`, either order) — #852.
     bool is_const = false;
-    if (is_kw(p.children[after_pg].get(), KeywordId::Const)) {
-        is_const = true;
-        after_pg = advance(after_pg);
-        if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
-    }
+    bool is_volatile = false;
+    after_pg = absorb_cv_qualifier_seq(p, after_pg, &is_const, &is_volatile);
+    if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     // Ref-qualifier `&` or `&&` between the cv-qualifier and the
     // exception-spec ([dcl.fct]/1). Recorded on the FuncDef's
     // `punct_id` (Amp = lvalue-ref-qualified, LogicalAnd = rvalue-
@@ -126,6 +125,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
 
     auto rep = fresh(NodeKind::FuncDef, *t, *b);
     if (is_const) rep->keyword_id = KeywordId::Const;
+    rep->is_volatile_method = is_volatile;
     rep->punct_id = ref_qualifier;
     rep->is_noexcept = spec_noexcept;
     rep->is_final = fn_is_final;

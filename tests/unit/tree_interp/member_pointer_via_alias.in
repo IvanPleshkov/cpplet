@@ -1,0 +1,115 @@
+// #851 — a pointer-to-member whose type is spelled through a
+// `using` alias / `typedef`:
+//
+//     using PMF = int (S::*)();
+//     PMF choose() { return &S::bump; }
+//     PMF f = choose();  (s.*f)();      // interp Placeholder
+//
+// Every `.*` / `->*` consumer in the lowerer funnels through
+// `Lowerer::member_pointer_type_of` (src/ir/lower_operators.cpp) to
+// decide whether the right operand IS a member pointer. That helper
+// asks `infer_type` for the operand's type and then peeled only cv /
+// reference wrappers — but `infer_type` reports the declaration's
+// type slot VERBATIM, so an alias-spelled declaration bottoms out at
+// the bare `NameRef PMF` and the `MemberPointerType` underneath
+// stayed invisible. The helper reported "not a member pointer", the
+// data-member path (`lower_member_ptr_access`) and the call path
+// (`lower_call_expr`'s `(o.*pf)(args)` leg) both declined, and their
+// callers emitted a `Placeholder`. The DIRECT declarator spelling
+// `int (S::*f)()` was unaffected — which is what made the gap look
+// like a return-statement bug rather than a naming one.
+//
+// Fix: the peel loop now alternates cv/reference hops with type-alias
+// hops (bounded, like canonical_name.cpp's `peel_alias_target`).
+// Because both flavours of member pointer share the one helper, the
+// member-DATA spelling (`using PMD = int S::*`) is covered too.
+//
+// Assert chain: exit code names the failing check, 0 = all pass.
+
+struct S {
+    int v = 5;
+    int bump() { return ++v; }
+    int get() const { return v; }
+    int add(int a) { return v + a; }
+};
+
+using PMF = int (S::*)();
+using PMFC = int (S::*)() const;
+using PMFA = int (S::*)(int);
+typedef int (S::*TPMF)();
+using PMF2 = PMF;
+using PMD = int S::*;
+typedef int S::*TPMD;
+
+PMF choose() { return &S::bump; }
+PMD choose_data() { return &S::v; }
+
+int call_it(S& s, PMF f) { return (s.*f)(); }
+
+int main() {
+    S s;
+    S* p = &s;
+
+    // 1 — the #851 repro: alias-typed PMF returned from a function.
+    PMF f = choose();
+    if ((s.*f)() != 6) return 1;
+
+    // 2 — alias-typed PMF, no round trip through a return. The issue
+    //     blamed the return path; this pins that the alias alone is
+    //     enough to reproduce.
+    PMF g = &S::bump;
+    if ((s.*g)() != 7) return 2;
+
+    // 3 — `typedef` spelling of the same alias.
+    TPMF t = &S::bump;
+    if ((s.*t)() != 8) return 3;
+
+    // 4 — alias of an alias: the chase must not stop after one hop.
+    PMF2 f2 = &S::bump;
+    if ((s.*f2)() != 9) return 4;
+
+    // 5 — `->*` through an alias-typed PMF.
+    if ((p->*g)() != 10) return 5;
+
+    // 6 — cv-qualified member function through an alias (#795's
+    //     declarator suffix, now behind an alias name).
+    PMFC c = &S::get;
+    if ((s.*c)() != 10) return 6;
+
+    // 7 — alias-typed PMF with a non-empty parameter list.
+    PMFA a = &S::add;
+    if ((s.*a)(3) != 13) return 7;
+
+    // 8 — alias-typed PMF as a function PARAMETER (#835's shape,
+    //     spelled through the alias).
+    if (call_it(s, &S::bump) != 11) return 8;
+
+    // 9 — alias-typed member-DATA pointer: the other consumer of the
+    //     shared helper.
+    PMD dp = &S::v;
+    if (s.*dp != 11) return 9;
+
+    // 10 — `typedef` spelling of the data-member pointer.
+    TPMD td = &S::v;
+    if (s.*td != 11) return 10;
+
+    // 11 — member-DATA pointer returned from a function.
+    PMD dr = choose_data();
+    if (s.*dr != 11) return 11;
+
+    // 12 — an alias-typed `.*` on a data member is still an lvalue,
+    //      so writes through it land.
+    s.*dp = 20;
+    if (s.v != 20) return 12;
+
+    // 13 — cv-qualified alias-typed VARIABLE: the peel has to
+    //      alternate (QualifiedType over NameRef over the alias).
+    const PMF cf = &S::bump;
+    if ((s.*cf)() != 21) return 13;
+
+    // 14 — control: the direct declarator spelling must keep working.
+    int (S::*d)() = &S::bump;
+    if ((s.*d)() != 22) return 14;
+
+    return 0;
+}

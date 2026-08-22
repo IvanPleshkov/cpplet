@@ -629,6 +629,56 @@ inline NodePtr take_requires_clause(Node& parent,
     return rc;
 }
 
+// [dcl.fct]/7 — the cv-qualifier-seq that may follow a non-static
+// member function's parameter list: `const` and/or `volatile`, in
+// either order, at most one of each. Returns the index of the first
+// live sibling past the sequence, or -1 when the scan walks off the
+// end of the child list (which an EMPTY sequence never does — `idx`
+// comes back untouched, so a caller that already validated `idx` need
+// not re-check for a shape with no cv-qualifier at all).
+//
+// `volatile` is ABSORBED AND DROPPED as a SEMANTIC — the same
+// treatment `absorb_member_fn_suffix` (rules/func_pointer.cpp, #795)
+// already gives it on the pointer-to-member side. Nothing downstream
+// models volatile, and a volatile member function otherwise behaves
+// exactly like the unqualified one. `out_is_volatile` still reports
+// it, for the one thing that DOES need to tell them apart: a class
+// declaring the `f()` / `f() volatile` pair would otherwise have two
+// indistinguishable overloads (see `Node::is_volatile_method`).
+//
+// #852: before this helper each member-declarator rule (func-def,
+// func-decl, conversion-op-decl) hand-rolled a single `const` test,
+// so `int get() volatile { … }` never folded into a FuncDef. The
+// whole member survived as loose ClassBody siblings, the method was
+// never collected, and the call trapped on an IR
+// `Placeholder "method not found"` two phases later — an accepts-
+// then-traps hole, since unfolded tokens raise no diagnostic.
+inline std::size_t absorb_cv_qualifier_seq(const Node& parent,
+                                            std::size_t idx,
+                                            bool* out_is_const = nullptr,
+                                            bool* out_is_volatile = nullptr) {
+    bool seen_const = false;
+    bool seen_volatile = false;
+    while (idx != static_cast<std::size_t>(-1)
+           && idx < parent.children.size()) {
+        const Node* tok = parent.children[idx].get();
+        if (!seen_const && is_kw(tok, KeywordId::Const)) {
+            seen_const = true;
+        } else if (!seen_volatile && is_kw(tok, KeywordId::Volatile)) {
+            seen_volatile = true;
+        } else {
+            break;
+        }
+        idx = index_alive_offset(parent, idx, 1);
+    }
+    // Recorded BEFORE any -1 return: a suffix that ENDS the child
+    // list still has a verdict to report (#835's parameter-position
+    // case, see `absorb_member_fn_suffix`).
+    if (seen_const && out_is_const) *out_is_const = true;
+    if (seen_volatile && out_is_volatile) *out_is_volatile = true;
+    return idx;
+}
+
 inline std::size_t absorb_exception_spec(const Node& parent,
                                           std::size_t idx,
                                           bool* out_is_noexcept = nullptr) {

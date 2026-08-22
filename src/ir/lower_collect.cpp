@@ -477,6 +477,68 @@ void Lowerer::flatten_class_fields(const Node& /*root*/) {
 }
 
 void Lowerer::flatten_class_methods() {
+    // #852 — drop a `volatile`-qualified member that has a plain
+    // twin, BEFORE anything selects among them.
+    //
+    // The parser absorbs a member's `volatile` cv-qualifier and drops
+    // it (nothing in cpplet models volatile; see
+    // `absorb_cv_qualifier_seq`, parser/rule_helpers.h), recording
+    // only `Node::is_volatile_method`. So `f() volatile` reaches the
+    // IR indistinguishable from an `f()` declared alongside it: same
+    // name, same const-ness, same arity, same body behaviour. A class
+    // that declares the PAIR — which [atomics.types.operations]
+    // requires of every `std::atomic` member, and std/atomic duly
+    // spells ~48 times — would make every call to it ambiguous
+    // ("ambiguous member 'store' …"), or dispatch to whichever half
+    // sorted first (`a = p` picking the DELETED
+    // `operator=(const atomic&) volatile` over `operator=(T*)`).
+    //
+    // Pruning here rather than in a picker is deliberate: every
+    // member-call and operator-target resolver in the IR layer walks
+    // `cls->methods` (callable_select's `find_method`,
+    // bind_callsites' six candidate scans), so one prune covers them
+    // all and no two of them can drift.
+    //
+    // The twin test is name + const-ness + parameter count, NOT
+    // parameter types. That is deliberately loose, and it is never
+    // WORSE than the status quo it restores: before #852 taught the
+    // member-declarator rules to fold `volatile` at all, such a
+    // member failed to parse and so was not a candidate anywhere.
+    // A volatile member with no plain twin — #852's own shape — is
+    // untouched and stays callable.
+    //
+    // Idempotent (a pruned duplicate is simply not there the second
+    // time), which the on-demand re-run from
+    // `try_instantiate_ctor_template` needs. The `ir::Function` keeps
+    // its slot in `module_->functions`; only its membership in the
+    // class's lookup set goes away.
+    for (const auto& cls : module_->classes) {
+        if (!cls) continue;
+        auto has_plain_twin = [&](const Function* v) {
+            for (const Function* o : cls->methods) {
+                if (!o || o == v) continue;
+                if (o->owning_class != cls.get()) continue;
+                if (o->ast_back && o->ast_back->is_volatile_method) continue;
+                if (o->name != v->name) continue;
+                if (o->is_const_method != v->is_const_method) continue;
+                if (o->params.size() != v->params.size()) continue;
+                return true;
+            }
+            return false;
+        };
+        std::vector<Function*> kept;
+        kept.reserve(cls->methods.size());
+        for (Function* m : cls->methods) {
+            if (m && m->owning_class == cls.get()
+                && m->ast_back && m->ast_back->is_volatile_method
+                && has_plain_twin(m)) {
+                continue;
+            }
+            kept.push_back(m);
+        }
+        if (kept.size() != cls->methods.size()) cls->methods = std::move(kept);
+    }
+
     // For each class, prepend inherited methods (in base declaration
     // order). Own methods were already appended by collect_functions
     // during Phase B — we insert at the front so the order remains
