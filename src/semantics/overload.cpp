@@ -301,6 +301,64 @@ bool spell_tid_canonical(const Node& n, std::string& out,
                 || !spell_tid_canonical(*n.children[0], out)) return false;
             out += '&';
             return true;
+        case NodeKind::FunctionType: {
+            // `R(Args...)` — the key a class template partial
+            // specialization on a FUNCTION TYPE is filed under
+            // (`function<int(int)>`). Byte-identical to
+            // `canonical::spell_impl`'s FunctionType leg
+            // (canonical_name.cpp) so the scope-walk key and the
+            // registry key agree. Without it every `Cls<R(Args...)>`
+            // TemplateId hit the `default: return false` below, which
+            // silently disabled each caller that reaches an instance
+            // through this spelling — most visibly
+            // `resolve_templateid_instance`, so a member-template ctor
+            // of a partial specialization was never seeded into the
+            // registry (#856).
+            if (n.children.empty() || !n.children[0]) return false;
+            if (!spell_tid_canonical(*n.children[0], out)) return false;
+            out += '(';
+            if (n.children.size() >= 2 && n.children[1]
+                && n.children[1]->kind == NodeKind::ParamList) {
+                const Node& params = *n.children[1];
+                bool first = true;
+                for (const auto& pc : params.children) {
+                    if (!pc) continue;
+                    if (pc->kind != NodeKind::ParamDecl) continue;
+                    if (pc->children.empty() || !pc->children[0]) continue;
+                    if (!first) out += ", ";
+                    first = false;
+                    if (!spell_tid_canonical(*pc->children[0], out)) return false;
+                }
+            }
+            out += ')';
+            return true;
+        }
+        case NodeKind::MemberPointerType: {
+            // `R (C::*)(Args)` / `T C::*` — children = (pointee, class
+            // qualifier). Mirrors the engine's #828 leg exactly, so a
+            // deduced member-pointer template arg (`__fn_holder<R,
+            // int(C::*)(int), Args...>`) walks to the same instance the
+            // registry filed. #856.
+            if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
+                return false;
+            }
+            if (!spell_tid_canonical(*n.children[0], out)) return false;
+            if (!spell_tid_canonical(*n.children[1], out)) return false;
+            out += "::*";
+            return true;
+        }
+        case NodeKind::ArrayType: {
+            // `T[]` / `T[N]` — engine leg CB-130; same reasoning as
+            // the two above (partial specs like `unique_ptr<T[], D>`).
+            if (n.children.empty() || !n.children[0]) return false;
+            if (!spell_tid_canonical(*n.children[0], out)) return false;
+            out += '[';
+            if (n.children.size() >= 2 && n.children[1]) {
+                if (!spell_tid_canonical(*n.children[1], out)) return false;
+            }
+            out += ']';
+            return true;
+        }
         case NodeKind::QualifiedType: {
             // `const T` / `volatile T` — must match the engine's
             // spelling so instance keys line up. CB-72.
@@ -838,14 +896,50 @@ const Declaration* resolve_templateid_instance(const Node& tid) {
         primary = tmpl_name.children.back()->resolved_decl;
     }
     if (!primary || !primary->owning_scope) return nullptr;
-    std::string canonical;
-    if (!spell_tid_canonical(tid, canonical)) return nullptr;
-    if (const auto* bucket = primary->owning_scope->find_direct(canonical)) {
-        for (Declaration* inst : *bucket) {
-            if (inst && inst->introduced_scope
-                && inst->kind == DeclKind::Type) {
-                return inst;
+    auto find_instance = [&](const std::string& key) -> const Declaration* {
+        if (const auto* bucket = primary->owning_scope->find_direct(key)) {
+            for (Declaration* inst : *bucket) {
+                if (inst && inst->introduced_scope
+                    && inst->kind == DeclKind::Type) {
+                    return inst;
+                }
             }
+        }
+        return nullptr;
+    };
+    std::string canonical;
+    if (spell_tid_canonical(tid, canonical)) {
+        if (const Declaration* inst = find_instance(canonical)) return inst;
+    }
+    // #856 — a QUALIFIED template-id (`std::function<int(int)>`) spells
+    // its namespace path into the key, but the instantiator files the
+    // instance in the primary's OWN owning scope under the bare
+    // canonical name (`function<int(int)>`). The scope searched above
+    // already IS the qualification, so retry with the path dropped.
+    // Without this every `ns::Cls<Args>` spelled with an explicit
+    // namespace missed its instance here.
+    //
+    // Built as a synthetic BARE TemplateId and re-spelled, exactly like
+    // the #535 retry in `resolve_qname_member` and the #805 one in
+    // `try_member_operator` — never by hand-assembling the
+    // `<` / `", "` / `>` key format, which would be a fourth copy of it
+    // to drift. The synthetic leaf also carries no `resolved_decl`, so
+    // `spell_tid_canonical`'s #657 owner-class prefix cannot re-qualify
+    // the name we are deliberately stripping.
+    if (tmpl_name.kind == NodeKind::QualifiedName
+        && !tmpl_name.children.empty() && tmpl_name.children.back()) {
+        Node bare;
+        bare.kind = NodeKind::TemplateId;
+        auto leaf = std::make_unique<Node>();
+        leaf->kind = NodeKind::NameRef;
+        leaf->text = tmpl_name.children.back()->text;
+        bare.children.push_back(std::move(leaf));
+        if (tid.children.size() >= 2 && tid.children[1]) {
+            bare.children.push_back(deep_copy(*tid.children[1]));
+        }
+        std::string bare_canon;
+        if (spell_tid_canonical(bare, bare_canon)) {
+            return find_instance(bare_canon);
         }
     }
     return nullptr;
@@ -5871,6 +5965,15 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
 
     // Gather the ctor-call argument nodes from the init shape.
     std::vector<const Node*> args;
+    // #856 — COPY-initialization (`C<...> v = expr;`) parks the
+    // initializer as a bare expression in the VarDecl's third slot, not
+    // in a ParenGroup/ParenExpr/InitList. It selects a converting
+    // constructor exactly like the direct-init forms below, so it has
+    // to seed the registry too; `std::function<int(int)> f = dbl;` is
+    // the shape that made this visible. Guarded further down: a
+    // same-class initializer is copy/move construction, never a
+    // converting ctor template, and must NOT seed a bogus instance.
+    bool copy_init = false;
     if (init_n->kind == NodeKind::ParenGroup
         && !init_n->children.empty()
         && init_n->children[0]
@@ -5883,6 +5986,9 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
         for (const auto& c : init_n->children) {
             if (c) args.push_back(c.get());
         }
+    } else if (var_decl.kind == NodeKind::VarDecl) {
+        copy_init = true;
+        args.push_back(init_n);
     } else {
         return;
     }
@@ -5905,6 +6011,32 @@ void maybe_instantiate_template_ctor(SymbolTable& st,
         || cls_decl->ast_node->kind != NodeKind::ClassDecl) {
         return;
     }
+    // #856 — copy-init from the SAME class type is copy/move
+    // construction; the converting ctor template is not a viable
+    // candidate, and seeding `C<T>::C<C<T>>` would materialise a body
+    // the program never calls (for `std::function` that is a whole
+    // `__fn_holder<R, function<R(Args...)>, Args...>` class). Peel
+    // cv/reference off the initializer's inferred type and bail when it
+    // names this very instance.
+    if (copy_init) {
+        if (NodePtr arg_ty = infer_type(*init_n, st, scope, &registry)) {
+            const Node* bare = arg_ty.get();
+            while (bare
+                   && (bare->kind == NodeKind::ReferenceType
+                       || bare->kind == NodeKind::QualifiedType)
+                   && !bare->children.empty() && bare->children[0]) {
+                bare = bare->children[0].get();
+            }
+            if (bare) {
+                const Declaration* arg_cls =
+                    bare->kind == NodeKind::TemplateId
+                        ? resolve_templateid_instance(*bare)
+                        : resolve_class_decl(*bare, st, scope);
+                if (arg_cls == cls_decl) return;
+            }
+        }
+    }
+
     const Node* class_body = nullptr;
     for (const auto& c : cls_decl->ast_node->children) {
         if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }

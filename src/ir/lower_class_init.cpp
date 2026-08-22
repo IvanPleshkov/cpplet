@@ -1337,6 +1337,10 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
         // without a compiler bug.
         constexpr int kMaxLateInstanceRounds = 8;
         std::size_t walked_upto = pre_inst_entries;
+        // #856 — remember where the registry stood before the loop, so
+        // the CB-190 FuncDef-collection gate below can tell whether the
+        // loop actually minted anything (see the comment there).
+        const std::size_t pre_drain_entries = reg_.entries().size();
         bool converged = false;
         for (int round = 0; round < kMaxLateInstanceRounds; ++round) {
             drain_pending_instances(st_, reg_, diag_);
@@ -1367,6 +1371,8 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
                   " half-resolved instance");
             return nullptr;
         }
+        const bool late_resolved =
+            reg_.entries().size() != pre_drain_entries;
         std::vector<const Node*> new_class_trees;
         // Snapshot the pre-collection class set so we can detect
         // closures synthesized into FuncDef/CtorDef instances below.
@@ -1417,8 +1423,17 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
         // can't find the new Function in `fn_ast_to_ir_` and falls
         // back to the previously-created primary-typed instance.
         // Gated by `has_synth_closure` for the same reason as the
-        // resolve_overloads call above.
-        if (has_synth_closure) {
+        // resolve_overloads call above — plus `late_resolved` (#856):
+        // #855's drain/resolve fixpoint PINS the call sites inside the
+        // instances it mints, but nothing collects the FuncDef
+        // instances those pins point AT. A body that calls through a
+        // value (`f(args...)`) does not care — the lowerer resolves
+        // callable-object calls itself — but a body that DELEGATES to
+        // another template (`__fn_invoker<R, F>::call(f, args...)`, the
+        // shape [func.invoke]'s member-pointer arm needs) has no
+        // `ir::Function` to point at and lowers to
+        // `Placeholder "call target unresolved"`.
+        if (has_synth_closure || late_resolved) {
             for (const auto& entry : reg_.entries()) {
                 if (!entry || entry->pruned || !entry->tree) continue;
                 const NodeKind ek = entry->tree->kind;

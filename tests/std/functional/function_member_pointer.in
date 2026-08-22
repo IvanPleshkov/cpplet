@@ -1,0 +1,92 @@
+// std::function holding a POINTER TO MEMBER FUNCTION —
+// [func.require]/1.1's INVOKE arm, reachable since #856 (a class
+// template member delegating to another template used to lower to
+// `Placeholder "call target unresolved"` for every instance the
+// lowerer materialised, so `__fn_holder::invoke` could not delegate
+// to the dispatcher at all).
+
+#include <functional>
+
+struct C {
+    int v;
+    int get() { return v; }
+    int add(int x) { return v + x; }
+    int sum3(int a, int b) { return v + a + b; }
+    void bump(int& x) { x += v; }
+};
+
+int dbl(int x) { return x * 2; }
+
+int main() {
+    C c;
+    c.v = 5;
+
+    // 1. Nullary member function through a reference receiver.
+    std::function<int(C&)> g = &C::get;
+    if (!g) return 1;
+    if (g(c) != 5) return 2;
+
+    // 3. One extra argument.
+    std::function<int(C&, int)> a = &C::add;
+    if (a(c, 3) != 8) return 3;
+
+    // 4. Two extra arguments.
+    std::function<int(C&, int, int)> s = &C::sum3;
+    if (s(c, 1, 2) != 8) return 4;
+
+    // 5. Direct-init spelling takes the same route.
+    std::function<int(C&, int)> a2(&C::add);
+    if (a2(c, 10) != 15) return 5;
+
+    // 6. Copying clones the member-pointer payload.
+    std::function<int(C&, int)> a3 = a;
+    if (a3(c, 4) != 9) return 6;
+    if (a(c, 4) != 9) return 7;
+
+    // 8. The member pointer is re-read on every call — mutating the
+    // receiver between construction and call is visible.
+    std::function<int(C&)> r = &C::get;
+    c.v = 11;
+    if (r(c) != 11) return 8;
+
+    // 9. The receiver's own state is what the call reads.
+    C other;
+    other.v = 100;
+    if (g(other) != 100) return 9;
+
+    // 10. A BY-VALUE receiver in the signature works too: the arm binds
+    // its `T&` to `invoke`'s own by-value parameter.
+    std::function<int(C)> byval = &C::get;
+    if (byval(c) != 11) return 10;
+
+    // 11. Free-function and closure targets still work alongside.
+    std::function<int(int)> f = dbl;
+    if (f(21) != 42) return 11;
+    std::function<int(int)> lam = [](int x) { return x + 1; };
+    if (lam(41) != 42) return 12;
+
+    // 13. swap() exchanges a member-pointer payload with a closure one.
+    std::function<int(C&)> p = &C::get;
+    std::function<int(C&)> q = [](C& x) { return x.v * 2; };
+    p.swap(q);
+    if (p(c) != 22) return 13;
+    if (q(c) != 11) return 14;
+
+    // 15. A BY-REFERENCE parameter in the signature must forward the
+    // caller's object, not a copy of it — the dispatcher takes its
+    // trailing pack by reference for exactly this. Both the closure
+    // arm and the member-pointer arm have to mutate through it.
+    std::function<void(int&)> mut = [](int& x) { x = 42; };
+    int m = 0;
+    mut(m);
+    if (m != 42) return 15;
+
+    C bumper;
+    bumper.v = 5;
+    std::function<void(C&, int&)> bump = &C::bump;
+    int n = 1;
+    bump(bumper, n);
+    if (n != 6) return 16;
+
+    return 0;
+}

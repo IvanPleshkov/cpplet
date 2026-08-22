@@ -3486,7 +3486,8 @@ bool deduce_pattern(const Node& pattern,
         || pattern.kind == NodeKind::ReferenceType
         || pattern.kind == NodeKind::QualifiedType
         || pattern.kind == NodeKind::ArrayType
-        || pattern.kind == NodeKind::FunctionType;
+        || pattern.kind == NodeKind::FunctionType
+        || pattern.kind == NodeKind::MemberPointerType;
     const Node& arg = (strict_partial_spec || !pattern_is_structural)
                           ? arg_in
                           : *unwrap_alias(&arg_in);
@@ -3587,6 +3588,35 @@ bool deduce_pattern(const Node& pattern,
                                    type_param_names, mapping, owned_storage);
         }
         return false;
+    }
+
+    // `M C::*` — pointer-to-member pattern ([temp.deduct.type]/8's
+    // `T T::*` / `T Class::*` forms). Children are (pointee, class
+    // qualifier); deduce each against the argument's matching slot.
+    // The pointee is a `FunctionType` for a member-FUNCTION pointer,
+    // so the recursion must suppress function-to-pointer decay —
+    // `M` in `M C::*` binds to `int(int)`, never to `int(*)(int)`.
+    // Without this leg the whole shape was undeducible, which is why
+    // [func.invoke]'s member arms could not be written as a function
+    // template at all (#856).
+    if (pattern.kind == NodeKind::MemberPointerType) {
+        if (pattern.children.size() < 2
+            || !pattern.children[0] || !pattern.children[1]) return false;
+        if (arg.kind != NodeKind::MemberPointerType) return false;
+        if (arg.children.size() < 2
+            || !arg.children[0] || !arg.children[1]) return false;
+        if (!deduce_pattern(*pattern.children[0], *arg.children[0],
+                             type_param_names, mapping, owned_storage,
+                             /*arg_is_lvalue=*/false, strict_partial_spec,
+                             /*under_reference=*/true, pack_mapping)) {
+            return false;
+        }
+        // The class qualifier is a plain type name — no decay to
+        // suppress, so it takes the default `under_reference`.
+        return deduce_pattern(*pattern.children[1], *arg.children[1],
+                               type_param_names, mapping, owned_storage,
+                               /*arg_is_lvalue=*/false, strict_partial_spec,
+                               /*under_reference=*/false, pack_mapping);
     }
 
     // `T[N]` — array pattern. Standard reference-binding rule for

@@ -19,26 +19,13 @@ namespace std {
 // (function pointer, lambda, generic callable) a direct
 // `f(args...)` collapses to the right call.
 //
-// BLOCKED on #807 — the member-pointer arms of [func.invoke] cannot be
-// written here yet. Spelling them needs a `(o.*pm)(rest...)` dispatch
-// selected on a DEDUCED member-pointer type, and three compiler gaps
-// stand in the way (each verified 2026-08-22, standalone, no std/):
-//   1. a cv-qualified member-function-pointer declarator does not
-//      declare its name at all — `int (S::*pm)() const = &S::get;`
-//      reports "use of undeclared identifier 'pm'". The non-const
-//      spelling `int (S::*pm)() = &S::get;` works.
-//   2. a member-function-pointer named through a using-ALIAS
-//      (`using PM = int (S::*)(); PM pm = &S::get;`) lowers to
-//      `Placeholder`, and as a class field its IR type prints `?`.
-//   3. a member-function-pointer supplied as a TEMPLATE ARGUMENT
-//      (`Box<int (S::*)()>`, i.e. exactly `__fn_holder`'s deduced `F`)
-//      lowers to `Placeholder` too.
-// Gap 3 alone makes `std::function<R(Args...)> f = &C::m;` unreachable
-// no matter what this header does, so per the std house rule the arms
-// stay unwritten rather than half-implemented. Revisit when #807's
-// compiler half closes; the other three INVOKE targets (function
-// pointer, lambda, callable object) all work today and are pinned by
-// tests/unit/tree_interp/std_function_lambda_and_functor.in.
+// `std::invoke` itself still takes the collapsed `f(args...)` route:
+// its return type is `invoke_result_t<F, Args...>`, which has no
+// member-pointer legs yet, so routing it through `__fn_invoker` (the
+// [func.invoke] dispatcher further down, added with #856) would only
+// move the gap. `std::function` DOES go through the dispatcher and
+// therefore accepts `&C::m`. Extending `invoke`/`invoke_r`/`mem_fn`
+// is #780's slice.
 template<class F, class... Args>
 constexpr invoke_result_t<F, Args...> invoke(F&& f, Args&&... args)
     noexcept(is_nothrow_invocable_v<F, Args...>) {
@@ -195,16 +182,68 @@ public:
     virtual R invoke(Args... args) = 0;
     virtual __fn_base* clone() const = 0;
 };
+// [func.require]/1 — the INVOKE dispatch. Selection is done by a
+// class-template PARTIAL SPECIALIZATION on the member-pointer shape
+// rather than by an overloaded function template: the two function
+// arms (`(t.*pm)(a...)` and `f(a...)`) are mutually viable for a
+// member-pointer callable and cpplet's partial ordering calls that
+// ambiguous, while the partial specialization is a deterministic
+// match (#856). `R` is explicit because `function<R(Args...)>` fixes
+// the return type; the arm converts to it on return.
+//
+// Every trailing argument is taken BY REFERENCE (`A&... a`), not by
+// value. `__fn_holder::invoke` declares its parameters as `Args...` —
+// exactly the signature the user wrote — so for
+// `function<void(int&)>` the parameter IS the caller's `int&`, and a
+// by-value pack here would copy the referent and silently discard
+// every mutation the target performs through it. Binding `A&` to
+// `invoke`'s own parameter lvalue forwards the identity through.
+//
+// Primary: [func.require]/1.7 — function pointer, closure, callable
+// object.
+template<class R, class F>
+struct __fn_invoker {
+    template<class... A> static R call(F& f, A&... a) { return f(a...); }
+};
+// [func.require]/1.1 — pointer to member FUNCTION, called on the
+// first argument. `M` binds to the member's own type, i.e. the
+// FUNCTION type `Ret(Params...)`.
+//
+// NOT covered yet: the pointer-to-DATA-member arm ([func.require]/1.4,
+// `t.*pm` with no call). The specialization below matches BOTH member
+// shapes — `M` binds to `int` just as happily as to `int(int)` — so
+// the data-member case reaches this `(t.*pm)(a...)` and lowers to
+// `Placeholder`. Splitting them needs a second, more specialized
+// partial specialization (`Ret (C::*)(P...)` beside `M C::*`), and
+// cpplet's partial-spec ordering does not rank two member-pointer
+// patterns against each other: the pair itself lowers to `Placeholder`
+// (verified standalone 2026-08-22, no std/). Left unwritten rather
+// than half-written, per the std house rule; `function<int(C&)> f =
+// &C::data;` therefore still does not compile.
+//
+// Everything BELOW that fork already works, so the compiler gap is the
+// only thing left: `&C::data` deduces, copy-initialises a class
+// through a converting ctor, and dereferences correctly — pinned by
+// tests/unit/tree_interp/deduce_member_pointer_pattern.in.
+template<class R, class M, class C>
+struct __fn_invoker<R, M C::*> {
+    template<class T, class... A>
+    static R call(M C::*& pm, T& t, A&... a) { return (t.*pm)(a...); }
+};
 template<class R, class F, class... Args>
 class __fn_holder : public __fn_base<R, Args...> {
 public:
     F f;
     __fn_holder(F fn) : f(fn) {}
-    // `f(args...)` covers three of the four INVOKE targets (function
-    // pointer, closure, callable object). A member pointer needs the
-    // `(args0.*f)(rest...)` arm — BLOCKED on #807, see the note above
-    // `invoke` at the top of this header.
-    R invoke(Args... args) override { return f(args...); }
+    // Every INVOKE target goes through `__fn_invoker`: the
+    // member-pointer arm needs `(args0.*f)(rest...)`, which cannot be
+    // spelled here without splitting the pack. #856 unblocked the
+    // delegation itself — a class-template member calling out to
+    // another template used to lower to `Placeholder "call target
+    // unresolved"` for every instance the LOWERER materialised.
+    R invoke(Args... args) override {
+        return __fn_invoker<R, F>::call(f, args...);
+    }
     __fn_base<R, Args...>* clone() const override { return new __fn_holder<R, F, Args...>(f); }
 };
 

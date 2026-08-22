@@ -1,0 +1,63 @@
+// #856 — a class-template member that DELEGATES to another template
+// (instead of calling through a value) used to lower to
+// `Placeholder "call target unresolved"` whenever the holder instance
+// was materialised late. Three independent gaps stacked up, and this
+// is the smallest shape that hits all of them:
+//   * the type-erasing wrapper is a PARTIAL SPECIALIZATION on a
+//     FUNCTION type (`Wrap<R(Args...)>`) — `spell_tid_canonical` had
+//     no FunctionType leg, so its instance was unfindable;
+//   * it is named QUALIFIED (`nn::Wrap<int(int)>`) — the spelled key
+//     carried the namespace path while the instance is filed bare;
+//   * it is COPY-initialised (`= dbl`) — the member-template ctor
+//     seeding hook only looked at the direct-init shapes;
+//   * `w2 = lambda` materialises its holder during LOWERING, after
+//     every semantic pass has run.
+// Expected: 0. Any regression shows up as a Placeholder trap.
+
+int dbl(int x) { return x * 2; }
+
+namespace nn {
+
+template<class R, class F, class... A>
+R disp(F& f, A... a) { return f(a...); }
+
+template<class R, class... Args>
+class Base {
+public:
+    virtual ~Base() {}
+    virtual R invoke(Args... args) = 0;
+};
+
+template<class R, class F, class... Args>
+class Holder : public Base<R, Args...> {
+public:
+    F f;
+    Holder(F fn) : f(fn) {}
+    R invoke(Args... args) override { return disp<R>(f, args...); }
+};
+
+template<class> class Wrap;
+template<class R, class... Args>
+class Wrap<R(Args...)> {
+public:
+    Wrap() : p_(nullptr) {}
+    template<class F> Wrap(F g) : p_(new Holder<R, F, Args...>(g)) {}
+    R operator()(Args... args) const { return p_->invoke(args...); }
+private:
+    Base<R, Args...>* p_;
+};
+
+}
+
+int main() {
+    nn::Wrap<int(int)> w = dbl;
+    if (w(21) != 42) return 1;
+
+    nn::Wrap<int(int)> w2 = [](int x) { return x - 5; };
+    if (w2(20) != 15) return 2;
+
+    nn::Wrap<int(int, int)> w3 = [](int a, int b) { return a + b; };
+    if (w3(3, 4) != 7) return 3;
+
+    return 0;
+}

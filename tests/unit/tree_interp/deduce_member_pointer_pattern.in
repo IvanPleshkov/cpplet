@@ -1,0 +1,64 @@
+// #856 — `M C::*` as a template PARAMETER pattern. `deduce_pattern`
+// had no MemberPointerType leg, so the whole shape was undeducible:
+// the call below stayed unpinned and lowered to
+// `Placeholder "call target unresolved"`. `M` binds to the member's
+// own type — the FUNCTION type `int(int)` for a member function, so
+// the recursion must NOT apply function-to-pointer decay.
+//
+// Also pins the two copy-init spellings of a member-pointer
+// initializer for a class with a converting constructor.
+
+struct C {
+    int v;
+    int m(int x) { return v + x; }
+};
+
+template<class R, class M, class K, class... A>
+R call_on(M K::* pm, C& t, A... a) { return (t.*pm)(a...); }
+
+struct Box {
+    int (C::*pm)(int);
+    Box(int (C::*p)(int)) : pm(p) {}
+    int run(C& c, int x) { return (c.*pm)(x); }
+};
+
+// A pointer to a DATA member takes the same routes. std/functional
+// cannot use it yet (the two member-pointer partial specializations it
+// would need do not rank against each other), but nothing below that
+// fork is missing — this pins that, so the next attempt knows the gap
+// is only the partial-spec ordering.
+struct DataBox {
+    int C::* pd;
+    DataBox(int C::* p) : pd(p) {}
+    int run(C& c) { return c.*pd; }
+};
+
+template<class M, class K> M read_via(M K::* pd, C& t) { return t.*pd; }
+
+int main() {
+    C c;
+    c.v = 40;
+
+    int (C::*pm)(int) = &C::m;
+    if (call_on<int>(pm, c, 2) != 42) return 1;
+
+    // Copy-init of a class from `&C::m` (address-of a qualified name).
+    Box b = &C::m;
+    if (b.run(c, 2) != 42) return 2;
+
+    // Direct-init spelling, same target.
+    Box b2(&C::m);
+    if (b2.run(c, 1) != 41) return 3;
+
+    // Same three routes for a pointer to a DATA member: deduction of
+    // `M K::*` where `M` is a plain type, and copy-init from
+    // `&C::v` (a field's Declaration is DeclKind::Variable, which the
+    // #856 address-of copy-init branch accepts).
+    if (read_via(&C::v, c) != 40) return 4;
+    DataBox d = &C::v;
+    if (d.run(c) != 40) return 5;
+    DataBox d2(&C::v);
+    if (d2.run(c) != 40) return 6;
+
+    return 0;
+}

@@ -3336,6 +3336,57 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             }
         }
     }
+    // #856 — copy-init `T t = &X;` where the initializer is an
+    // ADDRESS-OF a named entity: `&C::m` (pointer to member function,
+    // the `std::function<R(C&, Args...)> f = &C::m;` shape) or
+    // `&freefn`. Sibling of CB-183.a one branch up — that one only
+    // matches a BARE name, so the `&`-prefixed spelling fell through
+    // to the bare-init path and the raw member-pointer landed in the
+    // class slot ("FieldAccess parent is not a struct value" on the
+    // first member read). The equivalent `T t(&C::m);` direct-init
+    // already worked, which is what makes this a copy-init-only hole.
+    // One-sided the same way as its siblings: the operand must be a
+    // name pinned to a function or a variable/field (never an
+    // arbitrary expression), the result is a POINTER so it can never
+    // be a same-class value the CB-126 path owns, and the branch
+    // falls through untouched when no ctor of `T` accepts it.
+    if (v_ptr->type
+        && v_ptr->type->kind == TypeKind::Struct
+        && v_ptr->type->class_def
+        && n.children.size() >= 3
+        && n.children[2]
+        && n.children[2]->kind == NodeKind::UnaryOp
+        && n.children[2]->punct_id == PunctuatorId::Amp
+        && n.children[2]->children.size() == 1
+        && n.children[2]->children[0]) {
+        const Node& operand = *n.children[2]->children[0];
+        const Declaration* target = nullptr;
+        if (operand.kind == NodeKind::NameRef
+            || operand.kind == NodeKind::QualifiedName) {
+            target = operand.resolved_decl;
+            if (!target && operand.kind == NodeKind::QualifiedName
+                && !operand.children.empty()
+                && operand.children.back()) {
+                target = operand.children.back()->resolved_decl;
+            }
+        }
+        if (target
+            && (target->kind == DeclKind::Function
+                || target->kind == DeclKind::Variable)) {
+            Node args_holder;
+            args_holder.kind = NodeKind::ArgList;
+            args_holder.start_loc = n.start_loc;
+            args_holder.end_loc = n.end_loc;
+            args_holder.children.push_back(deep_copy(*n.children[2]));
+            if (auto block = build_class_ctor_call_block(n, v_ptr,
+                                                          args_holder)) {
+                if (!block_locals_.empty()) {
+                    block_locals_.back().push_back(v_ptr);
+                }
+                return block;
+            }
+        }
+    }
     // CB-183.d — copy-init `T t = lambda;` where the lambda is a
     // closure-class temporary. Route through the ctor picker so a
     // converting templated ctor like `function<R(Args...)>(F)`
