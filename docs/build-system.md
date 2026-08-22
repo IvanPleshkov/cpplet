@@ -403,6 +403,71 @@ Three separate layers, with three separate answers:
 Later C support is a C MODE of the same front end (`-x c`), not a
 separate product. Stage-1 packages are pure cpplet sources.
 
+### C-interop design session, 2026-08-22 — resolved by deferral
+
+The design session that the #603 revert demanded was held; its outcome
+is a SEQUENCING decision, not a mechanism:
+
+**All semantic C-interop is decided in ONE packaged session AFTER the
+C-as-asm backend exists** — varargs model, `FILE*` identity, `errno`,
+the byte-heap question, and the `-x c` front-end mode together, never
+per-function (that is the mistake #603's revert named). Rationale: the
+transpiler's C runtime turns every one of those designs from a paper
+exercise into checkable code (its printf is a wrapper over libc
+`vsnprintf`; its file layer maps handles onto libc `FILE*` one-to-one),
+so deciding earlier means designing for a hypothetical consumer.
+Until that session the C-hold stands, with one guardrail: no new
+ad-hoc C surface in std/ in the meantime.
+
+Recorded CANDIDATES for that session (arguments prepared, decisions
+deliberately not taken):
+
+- **Varargs = tagged slice as a first-class IR value.** Since binary
+  FFI is excluded, both sides of every variadic call are ours — cpplet
+  is free to define its varargs ABI as a `(count, tagged values)`
+  slice, `va_list` = slice-cursor value, `va_arg` tag mismatch = loud
+  trap instead of UB. IR-expressible (satisfies the stage-1 rule
+  below), makes `vfprintf` and real cstdio layering possible, and the
+  C emitter lowers it to `struct { int n; cpplet_val* v; }` trivially.
+  The rejected alternatives: re-landing the frame-local `__cpplet_va_*`
+  intrinsics as-is (dynamic scoping tied to the interpreter frame
+  model, no `va_list` object, work does not carry to backend 2), and
+  a native ABI va_list (needs bytes + calling convention + ABI, all
+  three deliberately absent).
+- **`FILE` = opaque guest wrapper over the SAME RuntimeHost file
+  handle that backs `basic_filebuf`** (`fs_file_*`, runtime_host.h:114
+  openmode bitmask): one capability layer, two thin unbuffered
+  facades, so C/C++ output ordering is correct by construction,
+  `setvbuf` a documented no-op, and the C emitter's runtime maps the
+  handle onto libc `FILE*` as an identity. Rejected: guest `FILE` over
+  fstream (C semantics inheriting C++ buffering/exceptions; every
+  emitted-C `fopen` would drag the iostream hierarchy).
+- The reverted #603 printf engine (guest-side %-formatter, byte-exact
+  with g++) is preserved on the local branch `archive/603-printf-engine`
+  (commit edbaead); its numeric core is reusable for #659 / std::format
+  regardless of the varargs outcome.
+
+**Ring 0 — the one point exception to the C-hold (owner-approved):**
+the narrow host surface self-interpretation actually needs. #841 —
+`__cpplet_time_now` + a guest `<ctime>` subset (unblocks
+`__DATE__`/`__TIME__` in preprocessor.cpp, the last genuinely C-gated
+TU); #842 — read-only `__cpplet_env_get` (guest setenv stays a local
+overlay; a host may serve an empty environment); #843 — argv delivery
+to guest `main` (compiler.cpp calls the entry with an empty arg list
+today; convention: everything after `--`). Not C-interop but found by
+the same recon: #840 (block-scope `namespace fs = ...;` never folds —
+the real reason disk_file_system.cpp was misfiled as a C blocker).
+
+Recon facts the packaged session should not re-derive: src/ uses zero
+raw POSIX, zero malloc/free, zero exit(); its whole C surface is
+env-gated `fprintf(stderr)` traces, 13 `CPPLET_*` getenv reads, two
+snprintf specifiers (`%02x`, `%g`), memcpy punning, and the one time
+block. Guest memory is Value cells, not bytes — the byte-heap question
+(std/cstring:301) gates malloc-family and general C punning, and
+nothing in ring 0 or ring 1 needs it. `std::print`/`println` are
+already real (variadic templates, no C varargs) — the C++26-native
+formatted-output path works today.
+
 ## Backend contract & ABI
 
 The Tree IR plus the intrinsics surface form the named contract a

@@ -358,3 +358,30 @@ host FS surface; design doc is a hard prerequisite, owner-deferred)
 and interpretation speed (~100-1000x: one small-TU compile ≈ minutes
 to an hour under the interpreter — fine for a milestone test, not a
 suite).
+
+## C-interop design session 2026-08-22 — the C wall collapsed
+
+The design session was held (full record: docs/build-system.md, "C
+dependencies"). Outcome for THIS document: the "C-interop wall" above
+is no longer a wall.
+
+- disk_file_system.cpp was misfiled: its `fs` failure is a parser bug
+  (block-scope `namespace fs = std::filesystem;` never folds — #840),
+  and the host FS surface it needs ALREADY exists (`__cpplet_fs_*` +
+  RuntimeHost back std/filesystem and std/fstream). The compiler CAN
+  read its input under the interpreter once #840 lands.
+- preprocessor.cpp needs exactly one new capability: wall-clock time
+  for `__DATE__`/`__TIME__` — #841 (`__cpplet_time_now` + guest
+  `<ctime>` subset).
+- Two more ring-0 items for a usable self-interpreted compiler:
+  #842 (read-only `__cpplet_env_get` — otherwise the guest compiler
+  sees no `CPPLET_*` vars) and #843 (argv never reaches guest `main`
+  under --execute — compiler.cpp:1201 passes an empty arg list; the
+  self-interpreted compiler currently cannot be given `-I std` or an
+  input path at all).
+
+Everything else C (printf/varargs, FILE*, byte heap, `-x c`) is
+deferred by owner decision to one packaged session after the C-as-asm
+backend — none of it is on the self-interpretation critical path.
+Remaining walls: the Placeholder count and interpretation speed.
+Ring 0 = #840 + #841 + #843 (hard) and #842 (quality-of-life).
