@@ -1,0 +1,47 @@
+// #804 acceptance shape — this is `src/semantics/instantiate.cpp:1428`
+// reduced to a standalone program:
+//
+//     for (auto& kv : inner)
+//         child_surrounding_storage.insert(kv.first);
+//
+// i.e. a range-for over an `unordered_map` whose KEY feeds an
+// `unordered_set<string_view>::insert`. Under the pre-#804 iterator
+// `kv.first` named no field ("member is not a data field") and the
+// range-for walked the node array by pointer arithmetic, so cpplet
+// could not interpret its own instantiate.cpp.
+
+#include <unordered_map>
+#include <unordered_set>
+#include <string_view>
+
+int main() {
+    std::unordered_map<std::string_view, int> inner;
+    inner["alpha"] = 1;
+    inner["beta"] = 2;
+    inner["gamma"] = 3;
+    if (inner.size() != 3) return 1;
+
+    std::unordered_set<std::string_view> child_surrounding_storage;
+    for (auto& kv : inner) {
+        child_surrounding_storage.insert(kv.first);
+    }
+    if (child_surrounding_storage.size() != 3) return 2;
+    if (!child_surrounding_storage.contains("alpha")) return 3;
+    if (!child_surrounding_storage.contains("beta")) return 4;
+    if (!child_surrounding_storage.contains("gamma")) return 5;
+    if (child_surrounding_storage.contains("delta")) return 6;
+
+    // The mapped half survives the same walk (7-8).
+    int total = 0;
+    for (auto& kv : inner) {
+        total += kv.second;
+    }
+    if (total != 6) return 7;
+
+    // find()/end() in the shape instantiate.cpp:2211 uses.
+    std::unordered_map<std::string_view, int>::iterator it = inner.find("beta");
+    if (it == inner.end()) return 8;
+    if (it->second != 2) return 9;
+
+    return 0;
+}

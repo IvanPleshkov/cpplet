@@ -2,11 +2,10 @@
 // Iteration order is insertion order (cpplet impl uses a global
 // doubly-linked chain through the nodes).
 //
-// std-departures (vs spec):
-//   - `iterator` is `__umap_node<K,V>*` (raw pointer to node):
-//     `it->key` / `it->value` (NOT `it->first` / `it->second`)
-//     and advance is `it = it->tnext` (NOT `++it`); end is
-//     `nullptr` (NOT `m.end()` compared via op==/!=).
+// Iteration is conforming since #804: `it->first` / `it->second`,
+// `++it`, `it != m.end()`.
+//
+// std-departure (vs spec):
 //   - `emplace(K, V)` rather than `insert(K, V)` for 2-arg direct
 //     construction (picker disambiguation: see CB-105).
 
@@ -50,8 +49,8 @@ int main() {
     if (m.count(1000) != 0) return 16;
 
     // find
-    if (m.find(2) == nullptr) return 17;
-    if (m.find(1000) != nullptr) return 18;
+    if (m.find(2) == m.end()) return 17;
+    if (m.find(1000) != m.end()) return 18;
 
     // erase
     if (m.erase(99) != 1) return 19;
@@ -84,11 +83,11 @@ int main() {
     int val_sum = 0;
     int n = 0;
     std::unordered_map<int, int>::iterator it = m.begin();
-    while (it != nullptr) {
-        key_sum += it->key;
-        val_sum += it->value;
+    while (it != m.end()) {
+        key_sum += it->first;
+        val_sum += it->second;
         ++n;
-        it = it->tnext;
+        ++it;
     }
     if (n != 5) return 29;
     // keys present: 1, 2, 3, 7, 8 -> sum = 21

@@ -1,0 +1,1 @@
+#826 — structured binding as a range-for declarator lowers to Placeholder when the range's iterator is a class type (not unordered_map-specific: std::map/std::vector decompose fine)

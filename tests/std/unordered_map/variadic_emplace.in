@@ -13,14 +13,14 @@ int main() {
     // whether it inserted.
     std::pair<std::unordered_map<int, int>::iterator, bool> a = m.emplace(1, 10);
     if (!a.second) return 1;
-    if (a.first->value != 10) return 2;
+    if (a.first->second != 10) return 2;
 
     // 3: the single-argument value_type shape.
     std::pair<std::unordered_map<int, int>::iterator, bool> b
         = m.emplace(std::make_pair(2, 20));
     if (!b.second) return 3;
-    if (b.first->key != 2) return 4;
-    if (b.first->value != 20) return 5;
+    if (b.first->first != 2) return 4;
+    if (b.first->second != 20) return 5;
     if (m.size() != 2) return 6;
 
     // 7: an existing key is rejected by either shape, and the mapped

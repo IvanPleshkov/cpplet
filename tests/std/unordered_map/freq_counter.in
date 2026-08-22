@@ -23,11 +23,10 @@ int main() {
     if (counts[5] != 1) return 6;
 
     // Total count across all values = original word count
+    // (#804: plain range-for over the conforming iterator).
     int total = 0;
-    std::unordered_map<int, int>::iterator it = counts.begin();
-    while (it != nullptr) {
-        total += it->value;
-        it = it->tnext;
+    for (auto& kv : counts) {
+        total += kv.second;
     }
     if (total != n) return 7;
 
@@ -35,13 +34,13 @@ int main() {
     // insertion order, but the answer should be position-independent).
     int max_word = -1;
     int max_count = 0;
-    it = counts.begin();
-    while (it != nullptr) {
-        if (it->value > max_count) {
-            max_count = it->value;
-            max_word = it->key;
+    std::unordered_map<int, int>::iterator it = counts.begin();
+    while (it != counts.end()) {
+        if (it->second > max_count) {
+            max_count = it->second;
+            max_word = it->first;
         }
-        it = it->tnext;
+        ++it;
     }
     if (max_word != 1) return 8;
     if (max_count != 3) return 9;

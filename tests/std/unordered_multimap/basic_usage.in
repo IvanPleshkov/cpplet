@@ -1,11 +1,10 @@
 // `std::unordered_multimap<K, V>` — hash table that allows duplicate
 // keys. Sibling to unordered_map; same global-doubly-linked-chain
-// iterator (raw `__umap_node*`). emplace always inserts; erase(k)
+// iterator (`__umap_iterator`). emplace always inserts; erase(k)
 // removes all entries with that key.
 //
-// Std-departure (shared with unordered_map): `it->key` / `it->value`
-// instead of `it->first` / `it->second`; advance via
-// `it = it->tnext`.
+// Iteration is conforming since #804: `it->first` / `it->second`,
+// `++it`, `it != m.end()`.
 
 #include <unordered_map>
 
@@ -28,17 +27,17 @@ int main() {
 
     // find returns one occurrence
     std::unordered_multimap<int, int>::iterator it = m.find(1);
-    if (it == nullptr) return 8;
-    if (it->key != 1) return 9;
+    if (it == m.end()) return 8;
+    if (it->first != 1) return 9;
 
     // Iteration visits every entry (including dups)
     int total = 0;
     int sum_v = 0;
     std::unordered_multimap<int, int>::iterator it2 = m.begin();
-    while (it2 != nullptr) {
-        sum_v += it2->value;
+    while (it2 != m.end()) {
+        sum_v += it2->second;
         ++total;
-        it2 = it2->tnext;
+        ++it2;
     }
     if (total != 5) return 10;
     if (sum_v != 1160) return 11;  // 10+20+100+30+1000 = 1160

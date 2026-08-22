@@ -18,12 +18,12 @@
 // so the list overload is not a candidate at all.
 //
 // This is `child_surrounding_storage.insert(kv.first)` in
-// src/semantics/instantiate.cpp; `kv.first` is untyped there because
-// cpplet's std/unordered_map iterator is the bare node (`kv.key` /
-// `kv.value`), a documented std-departure. `nullptr` stands in for the
-// unlowerable argument here: it defeats the resolver the same way, and
-// unlike a typed argument it keeps both candidates at the same
-// structural score.
+// src/semantics/instantiate.cpp, which used to hand `insert` an untyped
+// argument because cpplet's std/unordered_map iterator was the bare node
+// (`kv.key` / `kv.value`) — a std-departure since removed (#804).
+// `nullptr` stands in for the unlowerable argument here: it defeats the
+// resolver the same way, and unlike a typed argument it keeps both
+// candidates at the same structural score.
 //
 // Which overload the call BINDS to is what this test pins. `ins(Key)`'s
 // body originally never read `k`: converting a `nullptr` argument to a

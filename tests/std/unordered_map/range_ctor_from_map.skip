@@ -1,0 +1,1 @@
+#827 — unordered_map's range CONSTRUCTOR silently builds an empty map from another unordered_map's iterators (the identical loop in insert(first,last) works)

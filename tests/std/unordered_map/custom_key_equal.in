@@ -28,8 +28,8 @@ int main() {
     if (m.at(23) != 30) return 4;
     if (!m.contains(43)) return 5;
     if (m.count(53) != 1) return 6;
-    if (m.find(63) == nullptr) return 7;
-    if (m.find(4) != nullptr) return 8;   // 4 != 3 under ModEq
+    if (m.find(63) == m.end()) return 7;
+    if (m.find(4) != m.end()) return 8;   // 4 != 3 under ModEq
 
     // 3. insert_or_assign hits the existing entry.
     m.insert_or_assign(73, 99);
@@ -57,7 +57,7 @@ int main() {
     mm.emplace(13, 130);
     if (mm.size() != 2) return 17;
     if (mm.count(23) != 2) return 18;
-    if (mm.find(23) == nullptr) return 19;
+    if (mm.find(23) == mm.end()) return 19;
     if (mm.erase(33) != 2) return 20;
     if (mm.size() != 0) return 21;
 

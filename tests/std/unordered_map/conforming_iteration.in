@@ -1,0 +1,132 @@
+// #804 — `unordered_map`/`unordered_multimap` iteration is conforming:
+// the iterator is a forward iterator (`__umap_iterator`) whose
+// dereference is `pair<const Key, T>&` over the node's own storage, so
+//   * `kv.first` / `it->first` reads the key,
+//   * `kv.second = v` / `it->second = v` WRITES THROUGH to the map,
+//   * `++it` advances and `it != m.end()` terminates,
+//   * a plain `for (auto& kv : m)` works.
+// Before the fix the iterator was the bare node (`kv.key` / `kv.value`,
+// advance via `it = it->tnext`, end == nullptr) and a range-for
+// silently walked the node array by pointer arithmetic.
+
+#include <unordered_map>
+#include <string>
+
+int main() {
+    std::unordered_map<int, int> m;
+    m.emplace(1, 10);
+    m.emplace(2, 20);
+    m.emplace(3, 30);
+
+    // 1-2: range-for reads both halves through first/second.
+    int ks = 0;
+    int vs = 0;
+    for (auto& kv : m) {
+        ks += kv.first;
+        vs += kv.second;
+    }
+    if (ks != 6) return 1;
+    if (vs != 60) return 2;
+
+    // 3-5: range-for WRITES THROUGH — the map, not a copy, changes.
+    for (auto& kv : m) {
+        kv.second = kv.second * 2;
+    }
+    if (m.at(1) != 20) return 3;
+    if (m.at(2) != 40) return 4;
+    if (m.at(3) != 60) return 5;
+
+    // 6-9: find() yields a dereferenceable iterator; ->second writes
+    // through too, and a miss compares equal to end().
+    std::unordered_map<int, int>::iterator it = m.find(2);
+    if (it == m.end()) return 6;
+    if (it->first != 2) return 7;
+    if (it->second != 40) return 8;
+    it->second = 99;
+    if (m.at(2) != 99) return 9;
+    if (m.find(1000) != m.end()) return 10;
+
+    // 11-12: explicit ++it walk over the whole table; `*it` is the
+    // pair itself.
+    int n = 0;
+    int sum = 0;
+    for (std::unordered_map<int, int>::iterator j = m.begin(); j != m.end(); ++j) {
+        ++n;
+        sum += (*j).second;
+    }
+    if (n != 3) return 11;
+    if (sum != 179) return 12;  // 20 + 99 + 60
+
+    // 13: post-increment advances by exactly one.
+    std::unordered_map<int, int>::iterator p = m.begin();
+    std::unordered_map<int, int>::iterator q = p++;
+    if (q != m.begin()) return 13;
+    if (p == q) return 14;
+
+    // 15: const_iterator over cbegin()/cend().
+    int cn = 0;
+    for (std::unordered_map<int, int>::const_iterator c = m.cbegin(); c != m.cend(); ++c) {
+        ++cn;
+    }
+    if (cn != 3) return 15;
+
+    // 16: begin() == end() on an empty map.
+    std::unordered_map<int, int> e;
+    if (e.begin() != e.end()) return 16;
+    int touched = 0;
+    for (auto& kv : e) { ++touched; }
+    if (touched != 0) return 17;
+
+    // 18-19: a class-typed key still iterates by first/second.
+    std::unordered_map<std::string, int> sm;
+    sm.emplace(std::string("ab"), 1);
+    sm.emplace(std::string("cde"), 2);
+    int len = 0;
+    int sv = 0;
+    for (auto& kv : sm) {
+        len += (int)kv.first.size();
+        sv += kv.second;
+    }
+    if (len != 5) return 18;
+    if (sv != 3) return 19;
+
+    // 20-21: unordered_multimap shares the iterator; duplicates are
+    // each visited once.
+    std::unordered_multimap<int, int> mm;
+    mm.emplace(1, 5);
+    mm.emplace(1, 6);
+    mm.emplace(2, 7);
+    int mn = 0;
+    int ms = 0;
+    for (auto& kv : mm) {
+        ++mn;
+        ms += kv.second;
+    }
+    if (mn != 3) return 20;
+    if (ms != 18) return 21;
+    if (mm.find(2)->second != 7) return 22;
+    if (mm.find(1000) != mm.end()) return 23;
+
+    // 24: multimap write-through as well.
+    for (auto& kv : mm) {
+        kv.second = 1;
+    }
+    int ms2 = 0;
+    for (auto& kv : mm) { ms2 += kv.second; }
+    if (ms2 != 3) return 24;
+
+    // 25-26: the typedef surface — `value_type` is `pair<const Key, T>`
+    // and `*it` really is a reference INTO the map, so a value_type*
+    // taken from it reads the live entry.
+    std::unordered_map<int, int> tm;
+    tm.emplace(4, 40);
+    std::unordered_map<int, int>::value_type* vp = &(*tm.begin());
+    if (vp->first != 4) return 25;
+    if (vp->second != 40) return 26;
+    vp->second = 41;
+    if (tm.at(4) != 41) return 27;
+    std::unordered_map<int, int>::allocator_type al = tm.get_allocator();
+    (void)al;
+
+    return 0;
+}

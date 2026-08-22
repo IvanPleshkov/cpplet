@@ -848,11 +848,12 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             // on the null arg type — and the tie surfaced as the bogus
             // "ambiguous member … non-virtual inheritance yields
             // multiple subobjects". That is instantiate.cpp's
-            // `child_surrounding_storage.insert(kv.first)`; `kv.first`
-            // is untyped there because cpplet's own std/unordered_map
-            // iterator is the bare node (`kv.key` / `kv.value`), a
-            // documented std-departure — but the picker must not turn
-            // an untyped argument into a bogus ambiguity either way.
+            // `child_surrounding_storage.insert(kv.first)`, which used
+            // to hand `insert` an untyped argument because cpplet's own
+            // std/unordered_map iterator was the bare node (`kv.key` /
+            // `kv.value`) — a std-departure since removed (#804) — but
+            // the picker must not turn an untyped argument into a bogus
+            // ambiguity either way.
             // One-sided like the rest of the family: only the param
             // kind a plain expression provably cannot initialise is
             // scored down.
