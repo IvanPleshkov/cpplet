@@ -2390,8 +2390,21 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     // init, not a value conversion, so it goes to the same shared
     // builder the `T(args)` NameRef spelling uses — the restamp /
     // Convert logic below would silently mis-model it.
+    //
+    // #825 — and it may be a `PointerType` node. Source can't spell
+    // `int*()` directly, but SUBSTITUTION produces exactly that: in
+    // `template<class T> struct Box { T v; void set() { v = T(); } };`
+    // the `T()` callee is a bare `NameRef T`, and instantiating
+    // `Box<int*>` rewrites it in place to `PointerType(BuiltinType
+    // int)`. Class/arithmetic `T` land on the NameRef / BuiltinType
+    // spellings above and were fine; a pointer `T` matched no callee
+    // shape at all and fell through to the "call callee shape not yet
+    // lowered" Placeholder at the end of this function, which the
+    // interpreter halts on. `std::unordered_map<K, V*>::operator[]`
+    // is the headline casualty (`nn->kv.second = T();`).
     if (callee.kind == NodeKind::BuiltinType
-        || callee.kind == NodeKind::DecltypeExpr) {
+        || callee.kind == NodeKind::DecltypeExpr
+        || callee.kind == NodeKind::PointerType) {
         TypePtr target_type = lower_type(callee);
         if (target_type
             && callee.kind == NodeKind::DecltypeExpr
@@ -2424,6 +2437,18 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 if (target_type->kind == TypeKind::Bool) {
                     auto z = make_node(IrKind::BoolConst, n);
                     z->bool_value = false;
+                    z->type = target_type;
+                    return z;
+                }
+                // #825 — a pointer destination value-initialises to
+                // the NULL POINTER, not to an integer 0 payload. The
+                // alias-routed twin of this branch (the CB-97 arm in
+                // the NameRef/QualifiedName/TemplateId leg above)
+                // already emits `NullPtrConst`; keep the two in step
+                // so `T()` behaves the same whichever spelling of the
+                // pointer type reaches here.
+                if (target_type->kind == TypeKind::Pointer) {
+                    auto z = make_node(IrKind::NullPtrConst, n);
                     z->type = target_type;
                     return z;
                 }

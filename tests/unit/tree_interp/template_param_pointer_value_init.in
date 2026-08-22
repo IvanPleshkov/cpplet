@@ -1,0 +1,84 @@
+// #825 — value-init `T()` inside a class template where the template
+// argument is a POINTER type. Substitution rewrites the `T` callee of
+// the CallExpr into a `PointerType` node, a callee shape the lowerer's
+// functional-cast branch did not recognise: the whole `T()` became a
+// `Placeholder "call callee shape not yet lowered"` and the interpreter
+// halted on it. Controls in the same file pin the two spellings that
+// always worked (class T -> default ctor, arithmetic T -> zero) so a
+// future rework of that branch can't trade one for the other.
+struct C {
+    int a;
+    C() : a(7) {}
+};
+
+template <class T>
+struct Box {
+    T v;
+    void set() { v = T(); }
+};
+
+template <class T>
+struct Cast {
+    T v;
+    void set(T x) { v = T(x); }
+};
+
+int g = 42;
+
+int main() {
+    // The bug: pointer T value-initialises to the null pointer.
+    Box<int*> b1;
+    b1.v = &g;
+    b1.set();
+    if (b1.v != nullptr) return 1;
+    if (b1.v) return 2;
+
+    // Control: class T still runs the default constructor.
+    Box<C> b2;
+    b2.v.a = 99;
+    b2.set();
+    if (b2.v.a != 7) return 3;
+
+    // Control: arithmetic T still zero-initialises.
+    Box<int> b3;
+    b3.v = 5;
+    b3.set();
+    if (b3.v != 0) return 4;
+    Box<double> b4;
+    b4.v = 1.5;
+    b4.set();
+    if (b4.v != 0.0) return 5;
+    Box<bool> b5;
+    b5.v = true;
+    b5.set();
+    if (b5.v) return 6;
+
+    // Pointer-to-class, cv-qualified pointee, pointer-to-pointer and
+    // `void*` all substitute to a `PointerType` callee too.
+    Box<C*> b6;
+    b6.set();
+    if (b6.v != nullptr) return 7;
+    Box<const int*> b7;
+    b7.set();
+    if (b7.v != nullptr) return 8;
+    Box<int**> b8;
+    b8.set();
+    if (b8.v != nullptr) return 9;
+    Box<void*> b9;
+    b9.set();
+    if (b9.v != nullptr) return 10;
+
+    // The one-argument functional cast `T(x)` shares the branch: for a
+    // pointer T it must hand back the operand unchanged.
+    Cast<int*> c1;
+    c1.set(&g);
+    if (c1.v != &g) return 11;
+    if (*c1.v != 42) return 12;
+
+    // ... and for arithmetic T it must still convert.
+    Cast<int> c2;
+    c2.set(3);
+    if (c2.v != 3) return 13;
+
+    return 0;
+}

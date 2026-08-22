@@ -1,0 +1,48 @@
+// `std::unordered_map<K, V*>` — a POINTER mapped type.
+//
+// #825: `operator[]` is the only member that value-initialises the
+// mapped type (`nn->kv.second = T();` in the miss path). With `T` a
+// pointer the substituted `T()` callee is a `PointerType` AST node,
+// a shape the IR lowerer's functional-cast branch did not recognise —
+// the expression became a `Placeholder` and the interpreter halted
+// with "expression kind not yet supported: Placeholder". `emplace` /
+// `at` on the same map were unaffected, which is what made the bug
+// look map-specific rather than lowering-specific.
+
+#include <unordered_map>
+
+int main() {
+    int a = 5;
+    int b = 6;
+
+    std::unordered_map<int, int*> m;
+
+    // 1: the value-initialised mapped value is the null pointer
+    if (m[1] != nullptr) return 1;
+    if (m.size() != 1) return 2;
+
+    // 3: store and read back through operator[]
+    m[1] = &a;
+    if (m[1] != &a) return 3;
+    if (*m[1] != 5) return 4;
+
+    // 5: a second key takes the same miss path
+    m[2] = &b;
+    if (*m[2] != 6) return 5;
+    if (m.size() != 2) return 6;
+
+    // 7: at() agrees with operator[]
+    if (m.at(1) != &a) return 7;
+
+    // 8: overwriting an existing mapped value
+    m[1] = &b;
+    if (*m[1] != 6) return 8;
+    if (m.size() != 2) return 9;
+
+    // 10: emplace (never value-initialises) still works alongside
+    m.emplace(3, &a);
+    if (m.at(3) != &a) return 10;
+    if (m.size() != 3) return 11;
+
+    return 0;
+}
