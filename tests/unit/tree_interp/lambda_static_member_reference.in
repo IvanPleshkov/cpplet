@@ -1,0 +1,285 @@
+// #857 shape 1: a STATIC member named from a lambda body.
+//
+// `lower_lambdas` hoists the closure class OUT of the class the
+// lambda was written in, so the copied `operator()` body's bare
+// `twice` / `N` resolved against namespace scope, found nothing, and
+// lowered to a Placeholder ("expression kind not yet supported:
+// Placeholder" at run time). The `[this]` rewrite in
+// bind_capture_types.cpp did not cover it: a static member needs no
+// object, so nothing about it triggers a this-capture — the shape
+// only ever worked by accident, when some OTHER name in the same
+// lambda dragged `__this` in and the static then rode along as
+// `this->__this->member`.
+//
+// The fix qualifies it instead: `Cls::member`, which is what a user
+// would have to write from the closure's new home and which works
+// with no capture at all AND in a constant-expression position (see
+// `array_bound` below — a member access is not a constant
+// expression, a qualified path is).
+//
+// Each numbered `return` marks the assert that failed.
+
+struct Base {
+    static int base_twice(int x) { return x * 2; }
+    static const int base_k = 41;
+};
+
+struct S : Base {
+    int own = 1;
+
+    static int twice(int x) { return x * 2; }
+    static const int N = 4;
+
+    // 1. No capture at all — there is no `__this` field to ride on.
+    int no_capture() {
+        auto g = [](int y) { return twice(y); };
+        return g(5);
+    }
+
+    // 2. `[=]` where the static is the ONLY name: the trigger
+    //    correctly refuses to capture `this` for it, which used to
+    //    leave the reference unpinned.
+    int by_value_static_only() {
+        auto g = [=]() { return twice(3); };
+        return g();
+    }
+
+    // 3. `[&]` — same, by reference.
+    int by_ref_static_only() {
+        auto g = [&]() { return twice(3); };
+        return g();
+    }
+
+    // 4. A static alongside an instance member: `own` does capture
+    //    `this`, and the static must NOT be dragged through it.
+    int mixed_with_instance() {
+        auto g = [=]() { return twice(3) + own; };
+        return g();
+    }
+
+    // 5. Explicit `[this]` plus a static.
+    int explicit_this() {
+        auto g = [this]() { return twice(4) + own; };
+        return g();
+    }
+
+    // 6. A static DATA member with no capture.
+    int static_data() {
+        auto g = []() { return N; };
+        return g();
+    }
+
+    // 7. An INHERITED static — the member probe walks bases (#829),
+    //    and qualifying with the DERIVED name still reaches it.
+    int inherited_static() {
+        auto g = []() { return base_twice(base_k); };
+        return g();
+    }
+
+    // 8. A lambda inside a STATIC member function: there is no `this`
+    //    in scope at all, so the old `__this` route could never have
+    //    worked here.
+    static int from_static_fn() {
+        auto g = []() { return twice(6); };
+        return g();
+    }
+
+    // 9. `static const` member as an ARRAY BOUND inside a `[this]`
+    //    lambda — #857 shape 2's lambda half. `this->__this->N` is
+    //    not a constant expression, so the extent stayed 0 and every
+    //    subscript trapped; `S::N` folds.
+    int array_bound() {
+        auto g = [this]() {
+            int a[N];
+            for (int i = 0; i < N; i = i + 1) a[i] = i + own;
+            return a[N - 1];
+        };
+        return g();
+    }
+
+    // 10. A LOCAL shadows the static's name: the capture is what the
+    //     name denotes, so no qualification may happen.
+    int local_shadows() {
+        int twice = 7;
+        auto g = [=]() { return twice + own; };
+        return g();
+    }
+
+    // 11. A PARAMETER shadows it, in a lambda that also captures
+    //     `this` for `own`.
+    int param_shadows() {
+        auto g = [=](int twice) { return twice + own; };
+        return g(9);
+    }
+};
+
+// 12. A class nested in another class: the closure escapes BOTH
+//     levels, so the qualified path has to name both.
+struct Outer {
+    struct Inner {
+        static int f() { return 5; }
+        static const int K = 3;
+        int m() {
+            auto g = []() { return f() + K; };
+            return g();
+        }
+    };
+};
+
+// 13. A designated initialiser inside the body. `children[0]` of a
+//     DesignatedInit is the DESIGNATOR — a member name of the type
+//     being initialised, not a reference to anything in scope. Both
+//     body rewrites used to walk into it, so `.x` became
+//     `this->__this->x` and `.y` (a static) `D::y`, and the
+//     initialiser stopped being one.
+struct Point { int x; int y; };
+
+struct D {
+    int x = 100;
+    static const int y = 200;
+    int run() {
+        auto g = [this]() {
+            Point p = { .x = 1, .y = 2 };
+            return p.x + p.y + x + y;
+        };
+        return g();
+    }
+};
+
+// A same-named GLOBAL: the escaped body used to resolve against
+// namespace scope, so this one was reachable from the closure and
+// the member was NOT. That failure mode is not even a Placeholder —
+// asserts 14/15 were a hard "too many arguments" error before the
+// fix, i.e. the call had silently bound to the wrong function.
+int pick(int x) { return x * 100; }
+
+namespace ns {
+
+struct N {
+    int own = 1;
+
+    static int pick(int x) { return x * 2; }
+    static int pick(int x, int y) { return x + y; }   // overload set
+
+    // 14. The member hides the global, and 15. the whole overload
+    //     set has to survive the qualification.
+    int hides_global() {
+        auto g = []() { return pick(4); };
+        return g();
+    }
+    int overload_set() {
+        auto g = []() { return pick(2, 3); };
+        return g();
+    }
+
+    // 16. Nested lambdas: the INNER one names the static too, and is
+    //     rewritten from its own copy rather than the outer's.
+    int nested() {
+        auto outer = [=]() {
+            auto inner = []() { return pick(5); };
+            return inner() + own;
+        };
+        return outer();
+    }
+
+    // 17. Address of a static member function.
+    int fn_ptr() {
+        auto g = []() { int (*p)(int) = &N::pick; return p(6); };
+        return g();
+    }
+
+    // 18. An init-capture shadows the static's name.
+    int init_capture_shadow() {
+        auto g = [pick = 9]() { return pick; };
+        return g();
+    }
+
+    // 19. Explicit qualification written by the user stays as-is.
+    int already_qualified() {
+        auto g = []() { return ns::N::pick(7); };
+        return g();
+    }
+};
+
+// 20. A MIXED static/non-static overload set is deliberately NOT
+//     qualified — it stays on the `__this` route, so the two
+//     rewrites still agree about the name.
+struct Mixed {
+    int bump(int x) { return x + 1; }
+    static int bump(int x, int y) { return x + y; }
+    int run() {
+        auto g = [this]() { return bump(1) + bump(2, 3); };
+        return g();
+    }
+};
+
+}  // namespace ns
+
+// 21-23. A class-scope ENUMERATOR escapes the closure exactly like a
+//        `static const` does, but it is not a Variable at all, so the
+//        shared value-kind member probe never reports it — it needs
+//        its own arm in the object-free test. Covered as a plain
+//        value, as an ARRAY BOUND (where the bare name folded to a
+//        zero extent and every subscript trapped), and inherited
+//        through a base.
+struct EnumBase { enum { INHERITED = 2 }; };
+
+struct E : EnumBase {
+    enum { N = 4 };            // unnamed enum
+    enum Named { M = 3 };      // named enum
+
+    int value() {
+        auto g = []() { return N + M; };
+        return g();
+    }
+    int bound() {
+        auto g = []() {
+            int a[N];
+            for (int i = 0; i < N; i = i + 1) a[i] = i;
+            return a[N - 1];
+        };
+        return g();
+    }
+    int inherited() {
+        auto g = []() { return INHERITED; };
+        return g();
+    }
+};
+
+int main() {
+    S s;
+    if (s.no_capture() != 10) return 1;
+    if (s.by_value_static_only() != 6) return 2;
+    if (s.by_ref_static_only() != 6) return 3;
+    if (s.mixed_with_instance() != 7) return 4;
+    if (s.explicit_this() != 9) return 5;
+    if (s.static_data() != 4) return 6;
+    if (s.inherited_static() != 82) return 7;
+    if (S::from_static_fn() != 12) return 8;
+    if (s.array_bound() != 4) return 9;
+    if (s.local_shadows() != 8) return 10;
+    if (s.param_shadows() != 10) return 11;
+
+    Outer::Inner i;
+    if (i.m() != 8) return 12;
+
+    D d;
+    if (d.run() != 303) return 13;
+
+    ns::N n;
+    if (n.hides_global() != 8) return 14;
+    if (n.overload_set() != 5) return 15;
+    if (n.nested() != 11) return 16;
+    if (n.fn_ptr() != 12) return 17;
+    if (n.init_capture_shadow() != 9) return 18;
+    if (n.already_qualified() != 14) return 19;
+
+    ns::Mixed m;
+    if (m.run() != 7) return 20;
+
+    E e;
+    if (e.value() != 7) return 21;
+    if (e.bound() != 3) return 22;
+    if (e.inherited() != 2) return 23;
+    return 0;
+}

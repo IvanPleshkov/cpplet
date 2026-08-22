@@ -7,6 +7,12 @@
 #include "semantics/scope.h"
 #include "semantics/symbol_table.h"
 
+#include <memory>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
 namespace {
 
 bool is_auto_builtin(const Node& n) {
@@ -97,6 +103,26 @@ Node* find_capture_field(Node& classbody, std::string_view name) {
     return nullptr;
 }
 
+// Every capture-field name the closure class already declares. Those
+// names belong to the closure — an outer local copied/referenced into
+// it, or an init-capture's own entity — and they SHADOW a same-named
+// member of the enclosing class ([expr.prim.lambda.capture]: the
+// capture is what the name denotes inside the body). Both body
+// rewrites below must therefore leave them alone; without this a
+// `[=]` lambda that captured a local `v` while also capturing `this`
+// rewrote the body's `v` into `this->__this->v` and silently read the
+// MEMBER instead of the captured local (#857).
+void collect_capture_field_names(
+        const Node& classbody,
+        std::unordered_set<std::string_view>& out) {
+    for (const auto& c : classbody.children) {
+        if (!c || c->kind != NodeKind::VarDecl) continue;
+        if (c->children.size() < 2 || !c->children[1]) continue;
+        const Node& nm = *c->children[1];
+        if (nm.kind == NodeKind::NameRef) out.insert(nm.text);
+    }
+}
+
 // Find the closure's `operator()` FuncDef inside the ClassBody. The
 // operator may be wrapped by a `TemplateDecl` (C++20 explicit-tparams
 // lambdas) and/or a `DeclModifierList` (`static` call-operator from
@@ -120,14 +146,13 @@ Node* find_operator_def(Node& classbody) {
     return nullptr;
 }
 
-// The Declaration for `name` as a member (data member or member
-// function) of the class scope `cls`, or null. Direct members first;
-// on a MISS the transitive bases are searched too, because an
-// inherited member is just as much a member of `cls` for
-// [expr.prim.lambda.capture] purposes (#829 — a `find_direct`-only
-// probe left `[this]`/`[=]`/`[&]` bodies referring to a base member
-// unrewritten, so the name escaped the closure and lowered to a
-// Placeholder).
+// Every Declaration `name` has as a member (data member or member
+// function) of the class scope `cls`. Direct members first; on a MISS
+// the transitive bases are searched too, because an inherited member
+// is just as much a member of `cls` for [expr.prim.lambda.capture]
+// purposes (#829 — a `find_direct`-only probe left `[this]`/`[=]`/
+// `[&]` bodies referring to a base member unrewritten, so the name
+// escaped the closure and lowered to a Placeholder).
 //
 // The fallback is STRICT: a direct bucket that exists but holds no
 // value-kind declaration (a nested type, say) still stops the walk —
@@ -135,28 +160,28 @@ Node* find_operator_def(Node& classbody) {
 // own-members-hide-inherited rule `collect_class_base_members`
 // documents and the qualified-lookup path in lookup.cpp obeys.
 //
-// Both users of this helper must keep agreeing on the verdict: the
-// `[this]` body rewrite below and the implicit-capture trigger share
-// it, and a name one accepted but the other left alone would produce
-// a `__this` field nothing ever reads (or a rewrite with no field to
-// read through). Ambiguity across two base paths is not our business
-// — routing the reference through `__this` preserves the shape a
-// later phase diagnoses.
-const Declaration* class_member_decl(const Scope* cls,
-                                       std::string_view name) {
-    if (!cls) return nullptr;
+// All THREE users of this probe must keep agreeing on the verdict —
+// the implicit-capture trigger, the `[this]` body rewrite, and the
+// static-member qualifier — because a name one accepted but another
+// left alone would produce a `__this` field nothing ever reads (or a
+// rewrite with no field to read through). Ambiguity across two base
+// paths is not our business — routing the reference through `__this`
+// preserves the shape a later phase diagnoses.
+void collect_member_decls(const Scope* cls, std::string_view name,
+                            std::vector<const Declaration*>& out) {
+    if (!cls) return;
     if (const auto* hit = cls->find_direct(name)) {
         for (const Declaration* d : *hit) {
             if (d->kind == DeclKind::Variable
                 || d->kind == DeclKind::Function) {
-                return d;
+                out.push_back(d);
             }
         }
-        return nullptr;
+        // A direct bucket stops the walk even when it holds no
+        // value-kind declaration — see the STRICT note above.
+        return;
     }
-    if (!cls->owning_decl || cls->owning_decl->bases.empty()) {
-        return nullptr;
-    }
+    if (!cls->owning_decl || cls->owning_decl->bases.empty()) return;
     std::vector<Declaration*> inherited;
     bool ambiguous = false;
     collect_class_base_members(cls->owning_decl, name, inherited,
@@ -164,10 +189,65 @@ const Declaration* class_member_decl(const Scope* cls,
     for (const Declaration* d : inherited) {
         if (d && (d->kind == DeclKind::Variable
                    || d->kind == DeclKind::Function)) {
-            return d;
+            out.push_back(d);
         }
     }
-    return nullptr;
+}
+
+const Declaration* class_member_decl(const Scope* cls,
+                                       std::string_view name) {
+    std::vector<const Declaration*> cands;
+    collect_member_decls(cls, name, cands);
+    return cands.empty() ? nullptr : cands.front();
+}
+
+// Does `cls` declare `name` as an ENUMERATOR — `struct S { enum { N =
+// 4 }; };` or a scoped/named enum's constant? An enumerator is
+// inherently object-free (it isn't even a Variable, so
+// `collect_member_decls` never reports it and `is_static_member` is
+// not set on it), yet it escapes the hoisted closure body exactly like
+// a `static const` does: the bare `N` finds nothing at namespace scope
+// and the array bound it feeds folds to a zero extent. Same direct-
+// then-bases shape as `collect_member_decls`, same STRICT stop on a
+// direct bucket.
+bool class_member_is_enumerator(const Scope* cls, std::string_view name) {
+    if (!cls) return false;
+    if (const auto* hit = cls->find_direct(name)) {
+        for (const Declaration* d : *hit) {
+            if (d->kind == DeclKind::Enumerator) return true;
+        }
+        return false;
+    }
+    if (!cls->owning_decl || cls->owning_decl->bases.empty()) return false;
+    std::vector<Declaration*> inherited;
+    bool ambiguous = false;
+    collect_class_base_members(cls->owning_decl, name, inherited,
+                               ambiguous);
+    for (const Declaration* d : inherited) {
+        if (d && d->kind == DeclKind::Enumerator) return true;
+    }
+    return false;
+}
+
+// True when `name` names member(s) of `cls` and EVERY declaration
+// behind it needs no object: a STATIC member, or an ENUMERATOR. Third
+// user of the shared probe (#857): such a member must be qualified
+// (`Cls::name`) rather than routed through `__this` — see
+// `StaticMemberQualifier`. The all-or-nothing rule keeps a mixed
+// static/non-static overload set on the OLD `__this` path, so the
+// three users can never disagree about a single name: either it is
+// wholly object-free (qualified here, then invisible to the two below
+// because they skip QualifiedName), or it is not (untouched here). An
+// enumerator is reported by NEITHER of the other two users, which is
+// consistent for the same reason: they see a QualifiedName by then.
+bool class_member_is_all_static(const Scope* cls, std::string_view name) {
+    std::vector<const Declaration*> cands;
+    collect_member_decls(cls, name, cands);
+    if (cands.empty()) return class_member_is_enumerator(cls, name);
+    for (const Declaration* d : cands) {
+        if (!d->is_static_member) return false;
+    }
+    return true;
 }
 
 // Rewrite the closure's `operator()` body to route outer-member
@@ -281,6 +361,16 @@ struct BodyRewriter {
         // QualifiedName: skip rewrites — explicit `OtherCls::member`
         // doesn't go through this-capture.
         if (node->kind == NodeKind::QualifiedName) return;
+        // DesignatedInit: `children[0]` is the DESIGNATOR — a member
+        // name of the type being initialised, not a reference to
+        // anything in scope. `P p = { .x = 1 };` inside a `[this]`
+        // lambda of a class that also has an `x` rewrote the
+        // designator into `this->__this->x` and the initialiser
+        // stopped being an initialiser at all.
+        if (node->kind == NodeKind::DesignatedInit) {
+            if (node->children.size() >= 2) rewrite(node->children[1]);
+            return;
+        }
         // MemberAccess: only rewrite the receiver (children[0]).
         // The NameRef at children[1] is the *field name* — a member-
         // name is never a stand-alone reference and must stay a bare
@@ -290,6 +380,120 @@ struct BodyRewriter {
             if (!node->children.empty()) {
                 rewrite(node->children[0]);
             }
+            return;
+        }
+        for (auto& c : node->children) rewrite(c);
+    }
+};
+
+// The class-name path a hoisted closure has to spell to reach a
+// STATIC member of the class the lambda was written in: `Inner` for a
+// plain class, `Outer::Inner` for a nested one. `lower_lambdas` parks
+// the closure at the front of the innermost enclosing NAMESPACE body,
+// so the namespace levels are spelled the same from where it landed
+// and only the CLASS levels it escaped need naming. Returns false for
+// any shape whose name isn't a plain NameRef (an anonymous class, a
+// specialization header) — the caller then leaves the body alone
+// rather than synthesizing a path it can't justify.
+bool build_class_path(const Scope* cls,
+                        std::vector<std::string_view>& out) {
+    std::vector<std::string_view> rev;
+    for (const Scope* s = cls; s && s->kind == ScopeKind::Class;
+         s = s->parent) {
+        if (!s->ast_node || s->ast_node->kind != NodeKind::ClassDecl
+            || s->ast_node->children.empty()
+            || !s->ast_node->children[0]) {
+            return false;
+        }
+        const Node& nm = *s->ast_node->children[0];
+        if (nm.kind != NodeKind::NameRef || nm.text.empty()) return false;
+        rev.push_back(nm.text);
+    }
+    if (rev.empty()) return false;
+    out.assign(rev.rbegin(), rev.rend());
+    return true;
+}
+
+// Rewrite bare references to STATIC members of the enclosing class
+// into explicit `Cls::name` paths inside the closure's `operator()`
+// body (#857).
+//
+// A static member needs no object, so — unlike the non-static case
+// `BodyRewriter` handles — nothing about it drags in a this-capture,
+// and nothing else pinned the name either: the closure class is
+// hoisted OUT of the class the lambda was written in, so the copied
+// body's `twice` / `N` resolved against namespace scope, found
+// nothing, and lowered to a Placeholder. Naming the class is what a
+// user would have to write from the closure's new home, and it is
+// what makes the reference work in EVERY context:
+//
+//   * with no capture at all (`[]`, `[&x]`) — where there is no
+//     `__this` field to route through in the first place;
+//   * in a constant-expression position (`int a[N]`) — a
+//     `this->__this->N` member access is not one, a `Cls::N` path is.
+//
+// Runs BEFORE `BodyRewriter` and leaves a QualifiedName behind, which
+// that rewriter skips, so the two never touch the same reference.
+// Idempotent for the same reason.
+struct StaticMemberQualifier {
+    const Scope* outer_class_scope;
+    const std::vector<std::string_view>* class_path;
+    // Same shadow set `BodyRewriter` uses: call-operator parameters,
+    // body locals, and the closure's own capture fields all denote
+    // something other than the member.
+    const std::unordered_set<std::string_view>* shadowed = nullptr;
+
+    bool is_outer_static(std::string_view name) const {
+        if (shadowed && shadowed->count(name)) return false;
+        return class_member_is_all_static(outer_class_scope, name);
+    }
+
+    NodePtr make_qualified(const Node& src) const {
+        auto qn = std::make_unique<Node>();
+        qn->kind = NodeKind::QualifiedName;
+        qn->start_loc = src.start_loc;
+        qn->end_loc = src.end_loc;
+        for (std::string_view comp : *class_path) {
+            auto part = std::make_unique<Node>();
+            part->kind = NodeKind::NameRef;
+            part->text = comp;
+            part->start_loc = src.start_loc;
+            part->end_loc = src.end_loc;
+            qn->children.push_back(std::move(part));
+        }
+        auto leaf = std::make_unique<Node>();
+        leaf->kind = NodeKind::NameRef;
+        leaf->text = src.text;
+        leaf->start_loc = src.start_loc;
+        leaf->end_loc = src.end_loc;
+        qn->children.push_back(std::move(leaf));
+        return qn;
+    }
+
+    void rewrite(NodePtr& node) const {
+        if (!node) return;
+        // Same boundaries as `BodyRewriter`: a nested lambda carries
+        // its own capture rules and is rewritten from its own copy, a
+        // class declared in the body is not ours, and an explicit
+        // qualified path is already spelled out.
+        if (node->kind == NodeKind::LambdaExpr) return;
+        if (node->kind == NodeKind::ClassDecl) return;
+        if (node->kind == NodeKind::QualifiedName) return;
+        if (node->kind == NodeKind::MemberAccess) {
+            // Receiver only — `children[1]` is the member-name slot,
+            // which must stay a bare NameRef for member lookup.
+            if (!node->children.empty()) rewrite(node->children[0]);
+            return;
+        }
+        if (node->kind == NodeKind::DesignatedInit) {
+            // Value only — `children[0]` is the designator, a member
+            // name of the initialised type (see `BodyRewriter`).
+            if (node->children.size() >= 2) rewrite(node->children[1]);
+            return;
+        }
+        if (node->kind == NodeKind::NameRef
+            && is_outer_static(node->text)) {
+            node = make_qualified(*node);
             return;
         }
         for (auto& c : node->children) rewrite(c);
@@ -774,24 +978,22 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
     // field exists.
     bool has_this_cap = false;
     bool star_this_cap = false;
-    const Scope* outer_class_scope = nullptr;
     for (const auto& cap_ptr : caps.children) {
         if (cap_ptr->keyword_id == KeywordId::This) {
             has_this_cap = true;
             star_this_cap = cap_ptr->is_pack;
-            // Null when this copy of the LambdaExpr lives inside the
-            // ENCLOSING closure's `operator()` (nested lambda): the
-            // only class above it there is that closure, whose members
-            // are the enclosing lambda's capture fields — not the
-            // members `__this` points at. Typing and rewriting from
-            // that copy would both be wrong, and the rewrite is not
-            // idempotent, so the sibling copy in user code (walked
-            // later — closures are hoisted ahead of the code they came
-            // from) is the one and only copy that performs them.
-            outer_class_scope = enclosing_user_class(enclosing);
             break;
         }
     }
+    // Null when this copy of the LambdaExpr lives inside the ENCLOSING
+    // closure's `operator()` (nested lambda): the only class above it
+    // there is that closure, whose members are the enclosing lambda's
+    // capture fields — not the members `__this` points at. Typing and
+    // rewriting from that copy would both be wrong, and the `[this]`
+    // rewrite is not idempotent, so the sibling copy in user code
+    // (walked later — closures are hoisted ahead of the code they came
+    // from) is the one and only copy that performs them.
+    const Scope* outer_class_scope = enclosing_user_class(enclosing);
 
     // Pair each capture with its field BY NAME. Position is not a
     // reliable key: `build_capture_field` emits no field for a capture
@@ -880,20 +1082,26 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
         }
     }
 
-    // `[this]`-capture: rewrite the operator() body so outer-class
-    // member references and `this` route through the `__this` field.
-    // The closure's `this` is a pointer to itself; outer-class members
-    // must be reached via `this->__this->member`. Without this pass,
-    // the body's `v` (where `v` is an enclosing-class member) doesn't
-    // resolve, and `this->v` looks up `v` on the closure (where it
-    // doesn't exist).
-    if (has_this_cap && outer_class_scope) {
+    // Body rewrites. Both route a reference to an outer-class member
+    // that the hoisted closure body can no longer resolve on its own,
+    // and both may only run from the copy that still sees the user
+    // class (`outer_class_scope`, see above):
+    //
+    //   STATIC member  → `Cls::member`            (always, #857)
+    //   member         → `this->__this->member`   (`[this]` capture)
+    //   this           → `this->__this`           (`[this]` capture)
+    //   this->member   → `this->__this->member`   (`[this]` capture)
+    //
+    // The static pass runs first and leaves QualifiedNames behind,
+    // which `BodyRewriter` skips — so no reference is touched twice.
+    if (outer_class_scope) {
         if (Node* op_def = find_operator_def(classbody)) {
             if (op_def->children.size() >= 4 && op_def->children.back()) {
-                // The call operator's own parameters and body locals
-                // shadow same-named outer members — collect them so
-                // the rewrite leaves those references (and the
-                // declarations themselves) alone.
+                // The call operator's own parameters and body locals,
+                // plus the closure's capture fields, shadow same-named
+                // outer members — collect them so the rewrites leave
+                // those references (and the declarations themselves)
+                // alone.
                 std::unordered_set<std::string_view> shadowed;
                 if (op_def->children[2]) {
                     collect_decl_names(*op_def->children[2], shadowed,
@@ -901,9 +1109,20 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
                 }
                 collect_decl_names(*op_def->children.back(), shadowed,
                                     /*descend_lambdas=*/false);
-                BodyRewriter rw{outer_class_scope, "__this", star_this_cap,
-                                 &shadowed};
-                rw.rewrite(op_def->children.back());
+                collect_capture_field_names(classbody, shadowed);
+
+                std::vector<std::string_view> class_path;
+                if (build_class_path(outer_class_scope, class_path)) {
+                    StaticMemberQualifier sq{outer_class_scope,
+                                              &class_path, &shadowed};
+                    sq.rewrite(op_def->children.back());
+                }
+
+                if (has_this_cap) {
+                    BodyRewriter rw{outer_class_scope, "__this",
+                                     star_this_cap, &shadowed};
+                    rw.rewrite(op_def->children.back());
+                }
             }
         }
     }

@@ -1,0 +1,87 @@
+// #857 shape 2: a `const` (not `constexpr`) integral variable used
+// as an ARRAY BOUND.
+//
+// `Lowerer::eval_int_constexpr` chased a NameRef / QualifiedName to
+// its initializer only when the Declaration carried `is_constexpr`,
+// and cpplet sets that flag from the KEYWORD alone. So `const int N
+// = 4;` — which [expr.const] makes just as usable in a constant
+// expression as a `constexpr` one — never reduced, the extent
+// silently fell back to 0 (lower_type.cpp's ArrayType case), and
+// every subscript trapped "Subscript index out of range" at run
+// time. The bug was reported through a lambda but has nothing to do
+// with lambdas: it reproduces at namespace, class and block scope
+// alike.
+//
+// Each numbered `return` marks the assert that failed.
+
+const int G = 4;
+// A const initialised FROM another const — the recursion has to
+// chase two hops.
+const int G2 = G + 2;
+constexpr int CE = 4;          // control: already worked
+enum { EN = 4 };               // control: already worked
+
+struct S {
+    static const int N = 4;
+    static constexpr int CN = 4;   // control
+
+    // 1. Unqualified, from inside a member function.
+    int unqualified() {
+        int a[N];
+        a[N - 1] = 7;
+        return a[3];
+    }
+
+    // 2. `sizeof` over the array proves the EXTENT, not just that
+    //    the last write landed somewhere.
+    int extent() { int a[N]; return static_cast<int>(sizeof(a)); }
+};
+
+int main() {
+    // 3. Namespace-scope const, from outside any class.
+    int a[G];
+    a[3] = 7;
+    if (a[3] != 7) return 3;
+    if (static_cast<int>(sizeof(a)) != 4 * static_cast<int>(sizeof(int))) {
+        return 4;
+    }
+
+    // 5. Chained const.
+    int b[G2];
+    b[5] = 1;
+    if (b[5] != 1) return 5;
+
+    // 6. Block-scope const.
+    const int L = 4;
+    int c[L];
+    c[3] = 9;
+    if (c[3] != 9) return 6;
+
+    // 7. Qualified class-scope `static const`.
+    int d[S::N];
+    d[3] = 2;
+    if (d[3] != 2) return 7;
+
+    S s;
+    if (s.unqualified() != 7) return 1;
+    if (s.extent() != 4 * static_cast<int>(sizeof(int))) return 2;
+
+    // 8-9. Controls that already worked and must keep working.
+    int e[CE];
+    e[3] = 3;
+    if (e[3] != 3) return 8;
+    int f[EN];
+    f[3] = 4;
+    if (f[3] != 4) return 9;
+    int h[S::CN];
+    h[3] = 5;
+    if (h[3] != 5) return 10;
+
+    // 11. A const bound used for a bit-field width, the other
+    //     consumer of the same evaluator.
+    struct Bits { unsigned v : G; };
+    Bits bits;
+    bits.v = 15;
+    if (bits.v != 15) return 11;
+    return 0;
+}

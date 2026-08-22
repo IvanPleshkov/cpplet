@@ -1524,6 +1524,37 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
     }
 }
 
+bool Lowerer::decl_usable_in_constant_expr(const Declaration& d) {
+    if (d.kind != DeclKind::Variable || !d.ast_node) return false;
+    if (d.is_constexpr) return true;
+    // A `const` variable is only reachable this way through a
+    // VarDecl that spells the type — a ParamDecl (`const int n`) has
+    // no initializer to chase and must never be treated as constant.
+    const Node& vd = *d.ast_node;
+    if (vd.kind != NodeKind::VarDecl) return false;
+    if (!decl_ast_type_is_const(vd)) return false;
+    // ... but NOT a `const volatile` one. [expr.const] disqualifies
+    // any glvalue read of a volatile object from a constant
+    // expression: the whole point of `volatile` is that the value may
+    // change behind the abstract machine's back, so the initializer
+    // is not a promise about what a later read yields. cv-qualifiers
+    // nest as `QualifiedType(const, QualifiedType(volatile, T))` in
+    // either written order, so scan the chain rather than the top
+    // node.
+    for (const Node* t = vd.children.empty() ? nullptr
+                                              : vd.children[0].get();
+         t && (t->kind == NodeKind::QualifiedType
+                || t->kind == NodeKind::ReferenceType
+                || t->kind == NodeKind::ArrayType);
+         t = t->children.empty() ? nullptr : t->children[0].get()) {
+        if (t->kind == NodeKind::QualifiedType
+            && t->keyword_id == KeywordId::Volatile) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Recursive AST constexpr evaluator for integral expressions.
 // Used by `fold_constexpr_init` to evaluate trait-style class
 // member initializers like `ratio<N, D>::num` whose substituted
@@ -1706,13 +1737,11 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
                 && expr.resolved_decl->kind == DeclKind::Enumerator) {
                 return expr.resolved_decl->enumerator_value;
             }
-            // Bound to a constexpr Variable (e.g. another class-
-            // scope static const, or a free constexpr global)?
-            // Recurse on its init.
+            // Bound to a Variable that is usable in a constant
+            // expression (a `constexpr` one, or a `const` one — see
+            // `decl_usable_in_constant_expr`)? Recurse on its init.
             if (expr.resolved_decl
-                && expr.resolved_decl->kind == DeclKind::Variable
-                && expr.resolved_decl->is_constexpr
-                && expr.resolved_decl->ast_node) {
+                && decl_usable_in_constant_expr(*expr.resolved_decl)) {
                 const Node& vd = *expr.resolved_decl->ast_node;
                 if (vd.kind == NodeKind::VarDecl
                     && vd.children.size() >= 3
@@ -1745,10 +1774,7 @@ std::optional<std::int64_t> Lowerer::eval_int_constexpr(
             if (d->kind == DeclKind::Enumerator) {
                 return d->enumerator_value;
             }
-            if (d->kind != DeclKind::Variable
-                || !d->is_constexpr || !d->ast_node) {
-                return std::nullopt;
-            }
+            if (!decl_usable_in_constant_expr(*d)) return std::nullopt;
             const Node& vd = *d->ast_node;
             if (vd.kind != NodeKind::VarDecl
                 || vd.children.size() < 3

@@ -209,7 +209,12 @@ Capture machinery is spread across these files:
   — fills `auto` capture-field types from the outer source; expands
   `[=]` / `[&]` default markers into explicit captures; rewrites the
   body of a `[this]` / `[*this]`-capturing lambda to route outer-
-  class member references through the synth `__this` field;
+  class member references through the synth `__this` field, and —
+  for a STATIC member, which needs no object and therefore never
+  gets a `__this` field to ride on — qualifies the reference as
+  `Cls::member` instead (#857; the two rewrites split the name space
+  between them, the static one running first and leaving a
+  QualifiedName the `__this` one skips);
   `sync_closure_init_resolutions` mirrors `resolved_decl` pins from
   the LambdaExpr's CaptureList init onto the closure-field's deep-
   copied init slot (needed for class-typed `std::move` inits).

@@ -1506,6 +1506,23 @@ private:
     // const-qualified for overload-resolution purposes.
     static bool decl_ast_type_is_const(const Node& decl_ast);
 
+    // Is `d` a Variable whose value `eval_int_constexpr` may chase
+    // through to its initializer — i.e. one that C++ lets appear in a
+    // constant expression? `constexpr`, or a `const` one: an
+    // in-class `static const int N = 4;` and a free `const int N = 4;`
+    // are as usable as an array bound / bit-field width / enumerator
+    // as `constexpr` is ([expr.const]), and cpplet only ever set
+    // `is_constexpr` from the KEYWORD, so both silently folded to a
+    // zero extent before #857. The initializer is what actually
+    // proves the constancy — the recursion returns nullopt whenever
+    // the init doesn't reduce to an integer (`const int n = *p;`, or a
+    // call whose argument is itself a run-time value) — so this only
+    // has to keep off the path what must NEVER be chased: a plainly
+    // mutable variable, a non-VarDecl, and a `volatile`-qualified one
+    // (a volatile read is disqualified from a constant expression by
+    // [expr.const] no matter how constant its initializer looks).
+    static bool decl_usable_in_constant_expr(const Declaration& d);
+
     // Pointee-const probe for an AST pointer expression: returns
     // true when the static type of the pointed-to object carries a
     // top-level `const`. Used by the `p->method()` shape to decide
