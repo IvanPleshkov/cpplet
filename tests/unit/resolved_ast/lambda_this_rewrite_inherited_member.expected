@@ -1,0 +1,60 @@
+(Root
+  (ClassDecl struct
+    (NameRef __lambda_0)
+    (ClassBody struct
+      (VarDecl
+        (PointerType
+          (NameRef Derived -> Derived@13:1))
+        (NameRef __this))
+      (FuncDef
+        (BuiltinType int)
+        (OperatorName operator())
+        (ParamList)
+        (Block
+          (ReturnStmt
+            (BinaryOp +
+              (MemberAccess ->
+                (MemberAccess ->
+                  (ThisExpr)
+                  (NameRef __this))
+                (NameRef v))
+              (MemberAccess ->
+                (MemberAccess ->
+                  (ThisExpr)
+                  (NameRef __this))
+                (NameRef own))))))))
+  (ClassDecl struct
+    (NameRef Base)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v))))
+  (ClassDecl struct
+    (NameRef Derived)
+    (BaseSpec
+      (NameRef Base -> Base@9:1))
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef own))
+      (FuncDef
+        (BuiltinType int)
+        (NameRef via_this)
+        (ParamList)
+        (Block
+          (VarDecl
+            (NameRef __lambda_0)
+            (NameRef f)
+            (LambdaExpr
+              (CaptureList
+                (Capture this))
+              (ParamList)
+              (Block
+                (ReturnStmt
+                  (BinaryOp +
+                    (NameRef v -> v@10:5)
+                    (NameRef own -> own@14:5))))))
+          (ReturnStmt
+            (CallExpr -> operator()@16:18
+              (NameRef f -> operator()@16:18)
+              (ArgList))))))))

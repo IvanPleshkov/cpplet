@@ -1,0 +1,19 @@
+// #829, the mechanism behind tree_interp/
+// lambda_this_capture_inherited_member: inside the closure's
+// `operator()` BOTH the inherited `v` and the own `own` must come out
+// as `this->__this-><name>` MemberAccess chains, each pinned to its
+// declaring class. Before the fix `class_member_decl` probed the
+// enclosing class with `find_direct` only, so `own` was rewritten and
+// `v` was left a bare unresolved `(NameRef v)` — which is what the
+// lowerer turned into a Placeholder.
+struct Base {
+    int v;
+};
+
+struct Derived : Base {
+    int own;
+    int via_this() {
+        auto f = [this]() { return v + own; };
+        return f();
+    }
+};

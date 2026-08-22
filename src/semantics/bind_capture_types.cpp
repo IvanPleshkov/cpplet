@@ -120,21 +120,50 @@ Node* find_operator_def(Node& classbody) {
     return nullptr;
 }
 
-// The Declaration for `name` declared DIRECTLY in the class scope
-// `cls` (data member or member function), or null. Base classes are
-// deliberately not consulted: the `[this]` body rewrite below is
-// one-sided in exactly this way, and the implicit-capture trigger
-// that shares this helper must agree with it — a name the trigger
-// accepted but the rewrite left alone would produce a `__this` field
-// nothing ever reads.
+// The Declaration for `name` as a member (data member or member
+// function) of the class scope `cls`, or null. Direct members first;
+// on a MISS the transitive bases are searched too, because an
+// inherited member is just as much a member of `cls` for
+// [expr.prim.lambda.capture] purposes (#829 — a `find_direct`-only
+// probe left `[this]`/`[=]`/`[&]` bodies referring to a base member
+// unrewritten, so the name escaped the closure and lowered to a
+// Placeholder).
+//
+// The fallback is STRICT: a direct bucket that exists but holds no
+// value-kind declaration (a nested type, say) still stops the walk —
+// a derived declaration hides the base one, which is the same
+// own-members-hide-inherited rule `collect_class_base_members`
+// documents and the qualified-lookup path in lookup.cpp obeys.
+//
+// Both users of this helper must keep agreeing on the verdict: the
+// `[this]` body rewrite below and the implicit-capture trigger share
+// it, and a name one accepted but the other left alone would produce
+// a `__this` field nothing ever reads (or a rewrite with no field to
+// read through). Ambiguity across two base paths is not our business
+// — routing the reference through `__this` preserves the shape a
+// later phase diagnoses.
 const Declaration* class_member_decl(const Scope* cls,
                                        std::string_view name) {
     if (!cls) return nullptr;
-    const auto* hit = cls->find_direct(name);
-    if (!hit) return nullptr;
-    for (const Declaration* d : *hit) {
-        if (d->kind == DeclKind::Variable
-            || d->kind == DeclKind::Function) {
+    if (const auto* hit = cls->find_direct(name)) {
+        for (const Declaration* d : *hit) {
+            if (d->kind == DeclKind::Variable
+                || d->kind == DeclKind::Function) {
+                return d;
+            }
+        }
+        return nullptr;
+    }
+    if (!cls->owning_decl || cls->owning_decl->bases.empty()) {
+        return nullptr;
+    }
+    std::vector<Declaration*> inherited;
+    bool ambiguous = false;
+    collect_class_base_members(cls->owning_decl, name, inherited,
+                               ambiguous);
+    for (const Declaration* d : inherited) {
+        if (d && (d->kind == DeclKind::Variable
+                   || d->kind == DeclKind::Function)) {
             return d;
         }
     }

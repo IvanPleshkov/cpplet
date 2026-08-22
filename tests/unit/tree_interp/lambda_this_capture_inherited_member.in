@@ -1,0 +1,117 @@
+// #829: a lambda in a member function that names an INHERITED member.
+// `bind_capture_types`' member probe (`class_member_decl`) used
+// `find_direct` on the enclosing class scope only, so a base-class
+// member was invisible to BOTH users of the probe: the `[=]`/`[&]`
+// implicit-capture trigger never synthesized `__this`, and the
+// `[this]` body rewrite left the name a bare NameRef. The name then
+// escaped the closure with no `resolved_decl` and lowered to a
+// Placeholder ("expression kind not yet supported: Placeholder" at
+// run time). Routing the probe through `collect_class_base_members`
+// (lookup.h, the transitive-base walk with the diamond guard) makes
+// the inherited case behave exactly like the direct one.
+//
+// A DERIVED member still hides a same-named base member (assert 9) —
+// the base walk is a strict fallback, only consulted when
+// `find_direct` missed outright.
+//
+// Not covered here, deliberately: a static member FUNCTION called
+// from a lambda is broken for a DIRECT member too (no this-capture is
+// wanted, and nothing else pins the call), so it is a separate bug,
+// not part of this one-sidedness.
+//
+// Each numbered `return` marks the assert that failed.
+
+struct Base {
+    int v = 7;
+    int w = 3;
+    static const int k = 41;
+    int trip(int x) const { return x * 3; }
+};
+
+// One extra hop, so the walk has to be transitive rather than
+// one-level.
+struct Mid : Base {
+    int m = 5;
+};
+
+struct Derived : Mid {
+    int own = 2;
+
+    // 1. Explicit `[this]` reading a grandparent's data member.
+    int explicit_this_cap() {
+        auto g = [this]() { return v + own; };
+        return g();
+    }
+
+    // 2. `[=]` — the implicit-capture trigger has to see `v` (from
+    //    Base) and `m` (from Mid) as members and synth `__this`.
+    int by_value() {
+        auto g = [=]() { return v + m; };
+        return g();
+    }
+
+    // 3. `[&]` captures `this` by POINTER too, so the write lands on
+    //    the original object.
+    int by_ref_write() {
+        auto g = [&]() { v = v + 1; };
+        g();
+        return v;
+    }
+
+    // 4. Implicit-this call of an INHERITED member function.
+    int call_inherited_member() {
+        auto g = [=]() { return trip(v); };
+        return g();
+    }
+
+    // 5. Explicit `this->m` where `m` is inherited: the bare-name scan
+    //    never sees `w`, so the ThisExpr triggers the capture and the
+    //    MemberAccess inner rewrite has to fire.
+    int explicit_arrow() {
+        auto g = [this]() { return this->w * 2; };
+        return g();
+    }
+
+    // 6. A lambda parameter shadows an inherited member name — the
+    //    parameter wins, and the other inherited member still routes
+    //    through the captured this.
+    int param_shadow() {
+        auto g = [=](int v) { return v + w; };
+        return g(1);
+    }
+
+    // 7. An inherited STATIC data member needs no object; it must not
+    //    be the thing that drags in the this-capture, but reading it
+    //    alongside an instance member still works.
+    int mixed_static() {
+        auto g = [=]() { return k + own; };
+        return g();
+    }
+};
+
+// 8. A derived member HIDES the base member of the same name.
+struct Shadow : Base {
+    int v = 100;
+    int read() {
+        auto g = [this]() { return v; };
+        return g();
+    }
+};
+
+int main() {
+    Derived a;
+    if (a.explicit_this_cap() != 9) return 1;
+    if (a.by_value() != 12) return 2;
+    if (a.by_ref_write() != 8) return 3;
+    if (a.v != 8) return 4;
+
+    Derived b;
+    if (b.call_inherited_member() != 21) return 5;
+    if (b.explicit_arrow() != 6) return 6;
+    if (b.param_shadow() != 4) return 7;
+    if (b.mixed_static() != 43) return 8;
+
+    Shadow s;
+    if (s.read() != 100) return 9;
+    return 0;
+}
