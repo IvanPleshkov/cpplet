@@ -479,3 +479,55 @@ check — decl/expr forms now disagree).
 
 Next wave heads: #854 (rc gate), the 706-strong "call target
 unresolved" cluster, #856, #855, #857-#860 tail.
+
+## Wave 4 (2026-08-22, 07de9ee0): whole-program rc=0 for the first time
+
+Seven issues closed in six code commits, every patch through the new
+two-stage review (independent Opus reviewer per patch; two patches
+went to v2 on review findings, one of them for a real silent
+regression the author's suites missed):
+3e4a1b59 (#858 nested fn-ptr declarators — one-firing derivation
+replay, fixpoint provably cannot fold these level-by-level),
+df596b30 (#855 instances born at lowering time now get the resolve
+pass they missed — drain→resolve bounded fixpoint; std/variant's
+stale #716 KNOWN-LIMIT re-attributed), 60da0199 (#857 statics and
+const-integral bounds from lambda bodies — StaticMemberQualifier +
+decl_usable_in_constant_expr), 6eb56e5f (#856 std::function = &C::m
+end-to-end — six stacked gaps incl. FunctionType/MemberPointerType/
+ArrayType legs in spell_tid_canonical; reviewer caught a by-value
+pack that silently broke function<void(int&)> mutation), eecd9afe
+(#859+#860 one select_il_ctor predicate for all four list-init
+sites; il_elems_convertible polarity re-cut on review to decline
+only PROVEN non-convertibility), 07de9ee0 (#854 partially-concrete
+instance keys rejected in materialize_one — the phantom
+insert<move_iterator<Iter>> that faked the deleted-ctor diagnostic;
+pure renamings deliberately kept, cb130 depends on them).
+
+Gates (all on 07de9ee0): unit 1673/0 skipped 1, harness self-test,
+fresh per-TU sweep **191/191 clean**, container on a clean clone —
+BUILD_OK + unit 1673/0 + **std 855/0 skipped 1**. Ladder:
+**rc=0, stderr EMPTY** for the first time — the whole-program
+--dump-tree-ir run over the 191-TU corpus no longer errors; 1992 →
+**1963** Placeholders (2000 pre-#854 on this base; #854's cut is a
+strict subset, 0 new).
+
+Triage of the "call target unresolved" cluster (706): 91% per-TU
+reproducible, NOT merge artifacts; 8 buckets → issues #861-#865
+(B1 fn-local alias as call scope in lambdas, 168 = two source lines
+in compiler.cpp amplified 84x by generic-lambda instantiation; B3
+allocator_traits member templates never instantiated, 108; B4
+pointer prvalue T() vs Args&&..., 28; B5 compound-index operator[]
+result type, 34; B6 nested empty {} in aggregate init, 10). Review
+follow-ups filed: #866-#872 (incl. #870 — any lambda inside a member
+function that is part of a template Placeholders, severity:high —
+and #872 — mem-init v{1,2,3} runs NO ctor). #854 follow-ups:
+#873 (bare-renaming keys audit), #874 (merged program never pins
+make_move_iterator's Iter — 2 real call sites, severity:high).
+
+Next wave heads: B1/#861 + B3/#862 (biggest Placeholder mass, 276
+combined), #870 (lambda-in-template-member, blocks std internals),
+#874, then #863-#865/#866-#869/#871-#873 tail. The remaining 1963
+Placeholders are now ALL silent-lowering gaps — no diagnostic, no
+rc gate — so the ladder metric (Placeholder count + per-bucket
+histogram) is the only honest progress signal from here to a real
+--execute attempt.
