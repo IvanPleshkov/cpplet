@@ -1,0 +1,128 @@
+// #835 — a pointer-to-member-FUNCTION type used as a FUNCTION PARAMETER:
+//
+//     int call(S& s, int (S::*f)()) { return (s.*f)(); }
+//
+// The `(Class::*Name)` declarator had DECL-scope rules only
+// (`member-func-pointer-decl` / `member-func-pointer-type`, both in
+// src/parser/rules/func_pointer.cpp), and the decl rule's parent filter
+// is Root / NamespaceBody / ClassBody / Block. Inside a parameter
+// ParenGroup nothing claimed the shape: the `int`, the
+// `ParenGroup{S, ::, UnaryOp(*, f)}` and the trailing `ParenGroup{}`
+// stayed raw siblings, `param-list` bailed on them, the ENCLOSING
+// function declaration therefore never formed, and every call of it
+// reported "use of undeclared identifier" two phases later.
+//
+// The UNNAMED spelling `int (S::*)()` always worked — with no name after
+// the `*` the declarator is the 3-child `[S, ::, *]` group that
+// `member-func-pointer-type` matches, and that rule has no parent-kind
+// filter — which is what made the gap look semantic rather than
+// syntactic (checks 3 and 12 below pin both halves).
+//
+// Fix: `member-func-pointer-param`, the twin of `func-pointer-param` for
+// the member spelling, emitting a ParamDecl instead of a VarDecl. It
+// reuses #795's `absorb_member_fn_suffix` for the
+// `cv-qualifier-seq ref-qualifier noexcept-specifier` tail, which in
+// PARAMETER position may END the parameter ParenGroup (checks 6-9) —
+// the shared scan reports that as -1, so the helper now also reports
+// `hit_end` and records the verdict before returning.
+//
+// Assert chain: exit code names the failing check, 0 = all pass.
+
+struct S {
+    int v = 5;
+    int bump() { return ++v; }
+    int get() const { return v; }
+    int getn() const noexcept { return v + 1; }
+    int amp() & { return v + 2; }
+    int add(int d) { v += d; return v; }
+    int two(int a, int b) { return a + b + v; }
+};
+
+// 1 — the #835 repro: PMF parameter in LAST position.
+int last_pos(S& s, int (S::*f)()) { return (s.*f)(); }
+
+// 2 — PMF parameter in FIRST position (terminator is `,`, not the end
+//     of the parameter group).
+int first_pos(int (S::*f)(), S& s) { return (s.*f)(); }
+
+// 3 — unnamed PMF parameter: the shape that already worked. Control.
+int unnamed(S& s, int (S::*)()) { return s.v; }
+
+// 4 — PMF parameter in the MIDDLE of three.
+int middle(S& s, int (S::*f)(int), int d) { return (s.*f)(d); }
+
+// 5 — PMF whose own function type takes parameters.
+int with_args(S& s, int (S::*f)(int, int)) { return (s.*f)(1, 2); }
+
+// 6 — trailing `const` ENDING the parameter ParenGroup.
+int cv_tail(const S& s, int (S::*f)() const) { return (s.*f)(); }
+
+// 7 — trailing `noexcept` ending the parameter ParenGroup.
+int nx_tail(S& s, int (S::*f)() noexcept) { return (s.*f)(); }
+
+// 8 — `const noexcept`: the whole suffix as the tail.
+int cv_nx_tail(const S& s, int (S::*f)() const noexcept) { return (s.*f)(); }
+
+// 9 — ref-qualifier suffix.
+int ref_tail(S& s, int (S::*f)() &) { return (s.*f)(); }
+
+// 10 — suffix followed by a further parameter (terminator is `,`).
+int cv_then_comma(const S& s, int (S::*f)() const, int bias) {
+    return (s.*f)() + bias;
+}
+
+// 11 — call through `->*` rather than `.*`.
+int via_arrow(S* s, int (S::*f)()) { return (s->*f)(); }
+
+// 12 — the class named by a nested-qualified id.
+struct Outer { struct Inner { int w = 7; int hit() { return ++w; } }; };
+int nested(Outer::Inner& i, int (Outer::Inner::*f)()) { return (i.*f)(); }
+
+// 13 — PMF parameter of a MEMBER function (ClassBody context).
+struct Holder {
+    int base = 100;
+    int via(S& s, int (S::*f)()) { return base + (s.*f)(); }
+};
+
+// 14 — PMF parameter inside a template (the PMF's class is concrete;
+//      the DEPENDENT spelling `int (T::*f)()` parses correctly too but
+//      is blocked at instantiation by the same gap that breaks the
+//      member-DATA spelling `int T::*m` — not this rule, see #835).
+template <class T>
+int in_template(T& t, int (S::*f)()) { return (t.*f)(); }
+
+// 15 — the decl-scope rules must keep working: this shape declares a
+//      VARIABLE, not a parameter, and the new rule must not claim it.
+int decl_control() {
+    S s;
+    int (S::*p)() = &S::bump;
+    return (s.*p)();
+}
+
+int main() {
+    S s;
+
+    s.v = 10; if (last_pos(s, &S::bump) != 11) return 1;
+    s.v = 10; if (first_pos(&S::bump, s) != 11) return 2;
+    s.v = 10; if (unnamed(s, &S::bump) != 10) return 3;
+    s.v = 10; if (middle(s, &S::add, 5) != 15) return 4;
+    s.v = 10; if (with_args(s, &S::two) != 13) return 5;
+    s.v = 10; if (cv_tail(s, &S::get) != 10) return 6;
+    s.v = 10; if (nx_tail(s, &S::bump) != 11) return 7;
+    s.v = 10; if (cv_nx_tail(s, &S::getn) != 11) return 8;
+    s.v = 10; if (ref_tail(s, &S::amp) != 12) return 9;
+    s.v = 10; if (cv_then_comma(s, &S::get, 3) != 13) return 10;
+    s.v = 10; if (via_arrow(&s, &S::bump) != 11) return 11;
+
+    Outer::Inner in;
+    in.w = 20; if (nested(in, &Outer::Inner::hit) != 21) return 12;
+
+    Holder h;
+    s.v = 10; if (h.via(s, &S::bump) != 111) return 13;
+
+    s.v = 10; if (in_template(s, &S::bump) != 11) return 14;
+
+    if (decl_control() != 6) return 15;
+
+    return 0;
+}

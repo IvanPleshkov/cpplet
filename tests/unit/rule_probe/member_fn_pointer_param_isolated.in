@@ -1,0 +1,30 @@
+// Per-rule probe (#322) for `member-func-pointer-param` (#835), the
+// rule that folds a pointer-to-member-FUNCTION parameter declarator
+// `Type (Class::*Name)(Params)` into a ParamDecl. With only this rule
+// enabled, every `[fire]` line below is attributable to it.
+//
+// What the goldens pin, in order of the four declarations:
+//
+//   named    — the #835 repro. One firing at the slot inside the
+//              parameter ParenGroup, `consumed=3` (base type +
+//              declarator group + parameter paren). The enclosing
+//              function does NOT fold, because `param-list`, `func-def`
+//              and friends are out of the set — the ParamDecl simply
+//              replaces three raw siblings in place.
+//   cv_tail  — the trailing `const` ENDS the parameter ParenGroup, so
+//              the suffix scan has no sibling past it to report;
+//              `consumed=4` proves the tail was absorbed rather than
+//              abandoned.
+//   nx_tail  — same for a bare `noexcept`.
+//   unnamed  — the spelling that never needed this rule: with no name
+//              after the `*` the declarator is a 3-child
+//              `[S, ::, *]` group `member-func-pointer-type` owns, so
+//              this rule must produce NO firing for it. That absence
+//              is the assertion.
+
+struct S { int v; int bump(); int get() const; };
+
+int named(S& s, int (S::*f)());
+int cv_tail(const S& s, int (S::*f)() const);
+int nx_tail(S& s, int (S::*f)() noexcept);
+int unnamed(S& s, int (S::*)());

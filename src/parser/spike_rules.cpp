@@ -320,6 +320,13 @@ RuleSet build_rules() {
     // shapes don't collide.
     rs.add(make_member_func_pointer_decl_rule());
     rs.add(make_member_func_pointer_type_rule());
+    // Parameter form of the same declarator — `void f(int (S::*g)(int))`.
+    // Fires inside a ParenGroup and produces a `ParamDecl`, exactly as
+    // `array-pointer-param` does for its family. Placed after the type
+    // rule so the UNNAMED spelling `int (S::*)(int)` keeps its existing
+    // owner (that declarator is a 3-child `[S, ::, *]` group this rule
+    // does not match anyway). #835.
+    rs.add(make_member_func_pointer_param_rule());
     // `Type (*Name)[N] [= Init];` and `Type (&Name)[N] [= Init];` —
     // pointer/reference to array. Same `(...)[...]` declarator family.
     rs.add(make_array_pointer_decl_rule());

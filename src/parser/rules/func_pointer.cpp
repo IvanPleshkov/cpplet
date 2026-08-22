@@ -291,9 +291,25 @@ public:
 //
 // Returns the index of the first sibling past the suffix, or -1 when
 // the scan walks off the end of the child list.
+//
+// #835: "walks off the end" is not an error in PARAMETER position — a
+// parameter's suffix legitimately ENDS the enclosing parameter
+// ParenGroup (`f(int (S::*g)() const)` has the `const` as its last
+// live child), and there is no sibling past it to name. `out_hit_end`
+// distinguishes that from "no suffix here": it is set only on a -1
+// return, and a -1 return can ONLY happen after at least one suffix
+// token was consumed, so every live child from `idx` on belongs to the
+// suffix and the caller can claim through the last one. Both cv and
+// noexcept verdicts are recorded BEFORE that return, which the
+// pre-#835 ordering dropped on exactly this path.
 std::size_t absorb_member_fn_suffix(const Node& p, std::size_t idx,
                                     bool* out_is_const,
-                                    bool* out_is_noexcept) {
+                                    bool* out_is_noexcept,
+                                    bool* out_hit_end = nullptr) {
+    const auto hit_end = [&]() {
+        if (out_hit_end) *out_hit_end = true;
+        return static_cast<std::size_t>(-1);
+    };
     // cv-qualifier-seq: `const` and/or `volatile`, either order, at
     // most one of each ([dcl.fct]/7).
     bool seen_const = false;
@@ -309,15 +325,27 @@ std::size_t absorb_member_fn_suffix(const Node& p, std::size_t idx,
         }
         idx = index_alive_offset(p, idx, 1);
     }
-    if (idx == static_cast<std::size_t>(-1)) return idx;
     if (seen_const && out_is_const) *out_is_const = true;
+    if (idx == static_cast<std::size_t>(-1)) return hit_end();
     // ref-qualifier `&` / `&&`, between cv-seq and exception-spec.
     if (is_punct(p.children[idx].get(), PunctuatorId::Amp)
         || is_punct(p.children[idx].get(), PunctuatorId::LogicalAnd)) {
         idx = index_alive_offset(p, idx, 1);
-        if (idx == static_cast<std::size_t>(-1)) return idx;
+        if (idx == static_cast<std::size_t>(-1)) return hit_end();
     }
-    return absorb_exception_spec(p, idx, out_is_noexcept);
+    // A BARE `noexcept` that ends the child list: `absorb_exception_spec`
+    // needs a sibling after the keyword to classify the spec, so it
+    // reports -1 without recording the verdict. Recognise the tail
+    // spelling here — the same special case `func-pointer-param`
+    // carries for `int (*fp)(int) noexcept`. #835.
+    if (is_kw(p.children[idx].get(), KeywordId::Noexcept)
+        && index_alive_offset(p, idx, 1) == static_cast<std::size_t>(-1)) {
+        if (out_is_noexcept) *out_is_noexcept = true;
+        return hit_end();
+    }
+    const std::size_t after = absorb_exception_spec(p, idx, out_is_noexcept);
+    if (after == static_cast<std::size_t>(-1)) return hit_end();
+    return after;
 }
 
 // `Type (Class::*)(Params)` — unnamed function-pointer-to-member
@@ -377,6 +405,70 @@ public:
     }
 };
 
+// The `(Class::*Name)` declarator slot of a pointer-to-member-FUNCTION.
+// Two shapes reach a rule, depending on whether `unary-prefix` has
+// already claimed the `* Name` run inside the paren-group:
+//
+//   raw 4-child:  [Class, ::, *, NameRef]
+//   post-unary:   [Class, ::, UnaryOp(*, NameRef)]
+//
+// Shared by `member-func-pointer-decl` and `member-func-pointer-param`
+// (#835) — the declarator is identical in both positions; only the
+// terminator and the node they emit differ.
+bool match_member_ptr_declarator(const Node& declarator, bool* out_unary) {
+    if (declarator.kind != NodeKind::ParenGroup) return false;
+    const Node* cls = nullptr;
+    const Node* sep = nullptr;
+    const Node* name_n = nullptr;
+    if (declarator.children.size() == 4) {
+        cls = declarator.children[0].get();
+        sep = declarator.children[1].get();
+        if (!is_punct(declarator.children[2].get(), PunctuatorId::Star)) {
+            return false;
+        }
+        name_n = declarator.children[3].get();
+        *out_unary = false;
+    } else if (declarator.children.size() == 3) {
+        cls = declarator.children[0].get();
+        sep = declarator.children[1].get();
+        const Node* uo = declarator.children[2].get();
+        if (!uo || uo->kind != NodeKind::UnaryOp
+            || uo->punct_id != PunctuatorId::Star
+            || uo->children.size() != 1) return false;
+        name_n = uo->children[0].get();
+        *out_unary = true;
+    } else {
+        return false;
+    }
+    if (!cls || !is_type_kind(cls->kind)) return false;
+    if (!is_punct(sep, PunctuatorId::ScopeResolution)) return false;
+    return name_n && name_n->kind == NodeKind::NameRef;
+}
+
+// Move the NameRef out of a declarator `match_member_ptr_declarator`
+// accepted; `unary_form` says which of the two shapes it is.
+NodePtr take_member_ptr_name(Node& declarator, bool unary_form) {
+    return unary_form
+        ? std::move(declarator.children[2]->children[0])
+        : std::move(declarator.children[3]);
+}
+
+// Build `MemberPointerType(FunctionType(R, Params), Class)` out of a
+// matched `Type (Class::*…)(Params)` window: `return_type` is the
+// declaration's base type, `declarator` the `(Class::*…)` group (its
+// child 0 is the class), `params_pg` the trailing parameter paren.
+NodePtr build_member_pointer_type(NodePtr return_type, Node& declarator,
+                                  Node& params_pg) {
+    auto fn_type = build_function_type(std::move(return_type), params_pg);
+    auto mpt = std::make_unique<Node>();
+    mpt->kind = NodeKind::MemberPointerType;
+    mpt->start_loc = fn_type->start_loc;
+    mpt->end_loc = fn_type->end_loc;
+    mpt->children.push_back(std::move(fn_type));
+    mpt->children.push_back(std::move(declarator.children[0]));
+    return mpt;
+}
+
 // `Type (Class::*Name)(Params) [= Init] ;` → VarDecl of
 // MemberPointerType(FunctionType(R, Params), Class). The inner
 // `(Class::*Name)` stays as a 4-child ParenGroup — paren-expr can't
@@ -393,36 +485,9 @@ public:
         const Node* t = peek(p, i);
         if (!t || !is_type_kind(t->kind)) return {};
         const Node* declarator = peek(p, i, 1);
-        if (!declarator || declarator->kind != NodeKind::ParenGroup) return {};
-        // Two shapes for `(Class::*Name)`:
-        //   raw 4-child:  [Class, ::, *, NameRef]
-        //   post-unary:   [Class, ::, UnaryOp(*, NameRef)]  — unary-prefix
-        //                 fired on `* NameRef` inside the paren-group.
-        const Node* cls = nullptr;
-        const Node* sep = nullptr;
-        const Node* name_n = nullptr;
+        if (!declarator) return {};
         bool unary_form = false;
-        if (declarator->children.size() == 4) {
-            cls = declarator->children[0].get();
-            sep = declarator->children[1].get();
-            const Node* star = declarator->children[2].get();
-            name_n = declarator->children[3].get();
-            if (!is_punct(star, PunctuatorId::Star)) return {};
-        } else if (declarator->children.size() == 3) {
-            cls = declarator->children[0].get();
-            sep = declarator->children[1].get();
-            const Node* uo = declarator->children[2].get();
-            if (!uo || uo->kind != NodeKind::UnaryOp
-                || uo->punct_id != PunctuatorId::Star
-                || uo->children.size() != 1) return {};
-            name_n = uo->children[0].get();
-            unary_form = true;
-        } else {
-            return {};
-        }
-        if (!cls || !is_type_kind(cls->kind)) return {};
-        if (!is_punct(sep, PunctuatorId::ScopeResolution)) return {};
-        if (!name_n || name_n->kind != NodeKind::NameRef) return {};
+        if (!match_member_ptr_declarator(*declarator, &unary_form)) return {};
         const Node* params_pg = peek(p, i, 2);
         if (!params_pg || params_pg->kind != NodeKind::ParenGroup) return {};
 
@@ -445,33 +510,120 @@ public:
         }
         if (!is_punct(p.children[k].get(), PunctuatorId::Semicolon)) return {};
 
-        auto fn_type = build_function_type(std::move(p.children[i]),
-                                             *p.children[index_alive_offset(p, i, 2)]);
-        fn_type->is_noexcept = spec_noexcept;
-        if (qual_const) fn_type->keyword_id = KeywordId::Const;
-        auto mpt = std::make_unique<Node>();
-        mpt->kind = NodeKind::MemberPointerType;
-        mpt->start_loc = fn_type->start_loc;
-        mpt->end_loc = fn_type->end_loc;
-        mpt->children.push_back(std::move(fn_type));
-        mpt->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+        Node& decl_slot = *p.children[index_alive_offset(p, i, 1)];
+        auto mpt = build_member_pointer_type(
+            std::move(p.children[i]), decl_slot,
+            *p.children[index_alive_offset(p, i, 2)]);
+        mpt->children[0]->is_noexcept = spec_noexcept;
+        if (qual_const) mpt->children[0]->keyword_id = KeywordId::Const;
 
         auto vd = fresh(NodeKind::VarDecl, *mpt, *p.children[k]);
         vd->children.push_back(std::move(mpt));
-        NodePtr name_owned;
-        if (unary_form) {
-            // [Class, ::, UnaryOp(*, NameRef)] — name is buried inside.
-            name_owned = std::move(
-                p.children[index_alive_offset(p, i, 1)]->children[2]->children[0]);
-        } else {
-            // [Class, ::, *, NameRef]
-            name_owned = std::move(p.children[index_alive_offset(p, i, 1)]->children[3]);
-        }
-        vd->children.push_back(std::move(name_owned));
+        vd->children.push_back(take_member_ptr_name(decl_slot, unary_form));
         if (init_idx != SIZE_MAX) {
             vd->children.push_back(std::move(p.children[init_idx]));
         }
         return {k + 1 - i, std::move(vd)};
+    }
+};
+
+// `Type (Class::*Name)(Params)` AS A FUNCTION PARAMETER — the same
+// declarator `member-func-pointer-decl` folds, but sitting inside the
+// enclosing function's parameter ParenGroup, so there is no `;` to
+// terminate on and the result is a `ParamDecl`, not a `VarDecl`. The
+// twin of `func-pointer-param` for the member spelling.
+//
+// #835: without this rule `int call(S& s, int (S::*f)())` left the
+// `int`, `ParenGroup{S, ::, UnaryOp(*, f)}` and `ParenGroup{}` siblings
+// raw inside the parameter group, `param-list` bailed, the enclosing
+// function declaration never formed, and every call of it reported
+// `use of undeclared identifier`. The UNNAMED spelling
+// (`int (S::*)()`) already worked: with no name after the `*` the
+// declarator is the 3-child `[Class, ::, *]` group that
+// `member-func-pointer-type` matches, and that rule has no
+// parent-kind filter.
+//
+// Terminator (after the optional `cv ref noexcept` suffix): `,` (next
+// parameter), `=` (default argument), or the end of the parameter
+// ParenGroup. As in `func-pointer-param` / `array-pointer-param`, a
+// default argument's payload is left in place for the surrounding
+// `param-list` to attach — and as of #835 `param-list` still cannot:
+// its pre-folded-ParamDecl slot path (param_list.cpp, the
+// `t->kind == NodeKind::ParamDecl` branch) accepts only `,` or
+// end-of-group after the slot, so `f(int (S::*g)() = &S::h)` does not
+// fold. That gap is this rule's *consumer*, not this rule, and it is
+// identical for the plain spelling `f(int (*p)(int) = h)` on stock
+// HEAD; filed separately rather than papered over here.
+class MemberFuncPointerParamRule : public Rule {
+public:
+    std::string_view name() const override { return "member-func-pointer-param"; }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ParenGroup; }
+    std::size_t lookforward() const override { return 4; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        // Explicit parent gate as well as the dispatcher filter — the
+        // same belt-and-braces `func-pointer-param` carries.
+        if (p.kind != NodeKind::ParenGroup) return {};
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        const Node* declarator = peek(p, i, 1);
+        if (!declarator) return {};
+        bool unary_form = false;
+        if (!match_member_ptr_declarator(*declarator, &unary_form)) return {};
+        const Node* params_pg = peek(p, i, 2);
+        // ParenGroup (raw params) or ParenExpr (a single type argument
+        // already lifted by paren-expr); `take_param_list_from` reads
+        // both.
+        if (!params_pg || (params_pg->kind != NodeKind::ParenGroup
+                            && params_pg->kind != NodeKind::ParenExpr)) return {};
+
+        // `cv ref-qualifier noexcept` between the parameter list and
+        // the terminator — `void f(int (S::*g)() const)`. Unlike every
+        // decl-scope caller, ours may run to the END of the child list,
+        // which `absorb_member_fn_suffix` reports via `hit_end`. #835.
+        const std::size_t params_at = index_alive_offset(p, i, 2);
+        std::size_t consumed = params_at + 1 - i;
+        bool qual_const = false;
+        bool spec_noexcept = false;
+        const std::size_t suffix_at = index_alive_offset(p, i, 3);
+        if (suffix_at != static_cast<std::size_t>(-1)
+            && !is_terminator(p.children[suffix_at].get())) {
+            bool hit_end = false;
+            const std::size_t after = absorb_member_fn_suffix(
+                p, suffix_at, &qual_const, &spec_noexcept, &hit_end);
+            if (hit_end) {
+                // The suffix is the tail of the parameter group: every
+                // remaining slot is ours.
+                consumed = p.children.size() - i;
+            } else if (after != suffix_at
+                       && after != static_cast<std::size_t>(-1)
+                       && is_terminator(p.children[after].get())) {
+                consumed = after - i;
+            } else {
+                // Neither a suffix nor a terminator follows the
+                // parameter list — this window is not a parameter.
+                return {};
+            }
+        }
+
+        Node& decl_slot = *p.children[index_alive_offset(p, i, 1)];
+        auto mpt = build_member_pointer_type(std::move(p.children[i]),
+                                             decl_slot, *p.children[params_at]);
+        mpt->children[0]->is_noexcept = spec_noexcept;
+        if (qual_const) mpt->children[0]->keyword_id = KeywordId::Const;
+
+        auto pd = fresh(NodeKind::ParamDecl, *mpt, *p.children[params_at]);
+        pd->children.push_back(std::move(mpt));
+        pd->children.push_back(take_member_ptr_name(decl_slot, unary_form));
+        return {consumed, std::move(pd)};
+    }
+
+private:
+    // What may follow one parameter inside the parameter ParenGroup.
+    static bool is_terminator(const Node* n) {
+        return is_punct(n, PunctuatorId::Comma)
+            || is_punct(n, PunctuatorId::Assign);
     }
 };
 
@@ -1030,6 +1182,9 @@ RulePtr make_member_func_pointer_decl_rule() {
 }
 RulePtr make_member_func_pointer_type_rule() {
     return std::make_unique<MemberFuncPointerTypeRule>();
+}
+RulePtr make_member_func_pointer_param_rule() {
+    return std::make_unique<MemberFuncPointerParamRule>();
 }
 RulePtr make_array_pointer_decl_rule() {
     return std::make_unique<ArrayPointerDeclRule>();
