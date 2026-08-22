@@ -1,0 +1,88 @@
+// #853 — `T{list}` in EXPRESSION position must route through the
+// `initializer_list` constructor, exactly as the declaration form
+// `T v{list}` already did. Before the fix the temporary fell through
+// to `pick_constructor` (which can't match an N-element list against
+// a 1-param ctor) and then to aggregate init, so the elements were
+// written RAW into the class's own fields and the IL ctor never ran.
+//
+// The parens spelling `T(a, b)` is NOT list-initialisation and the
+// empty list `T{}` value-initialises through the default ctor — both
+// must stay off the initializer_list path.
+
+#include <initializer_list>
+
+struct L {
+    int n;
+    int first;
+    L() : n(-7), first(-7) {}
+    L(std::initializer_list<int> il) {
+        n = static_cast<int>(il.size());
+        first = n ? *il.begin() : -1;
+    }
+};
+
+// A class with BOTH an IL ctor and an elementwise one:
+// [over.match.list]/1 makes the IL ctor win for the brace spelling,
+// while the parens spelling can only see the elementwise ctor.
+struct Both {
+    int tag;
+    int total;
+    Both(int a, int b) : tag(1), total(a + b) {}
+    Both(std::initializer_list<int> il) : tag(2), total(0) {
+        for (const int* p = il.begin(); p != il.end(); ++p) total += *p;
+    }
+};
+
+// No IL ctor at all — the plain functional-cast path must be
+// untouched.
+struct P {
+    int x;
+    int y;
+    P(int a, int b) : x(a), y(b) {}
+};
+
+L make() { return L{7, 8, 9}; }
+
+int take(L v) { return v.n * 100 + v.first; }
+
+int main() {
+    // Baseline: the declaration form already worked.
+    L d{1, 2, 3};
+    if (d.n != 3 || d.first != 1) return 1;
+
+    // The bug: a temporary expression.
+    L t = L{4, 5};
+    if (t.n != 2) return 2;
+    if (t.first != 4) return 3;
+
+    // Same temporary as a function argument.
+    if (take(L{6}) != 106) return 4;
+
+    // Same temporary as a return value.
+    L r = make();
+    if (r.n != 3 || r.first != 7) return 5;
+
+    // Direct member read off the prvalue.
+    if (L{5, 6, 7, 8}.n != 4) return 6;
+
+    // [over.match.list]/1 — braces prefer the IL ctor.
+    Both b1 = Both{10, 20};
+    if (b1.tag != 2) return 7;
+    if (b1.total != 30) return 8;
+
+    // Parens are not list-init: the elementwise ctor runs.
+    Both b2 = Both(10, 20);
+    if (b2.tag != 1) return 9;
+    if (b2.total != 30) return 10;
+
+    // [dcl.init.list]/3.4 — the empty list value-initialises through
+    // the default ctor, not through a zero-element IL.
+    L e = L{};
+    if (e.n != -7 || e.first != -7) return 11;
+
+    // A class without an IL ctor keeps the ordinary ctor path.
+    P p = P{3, 4};
+    if (p.x != 3 || p.y != 4) return 12;
+
+    return 0;
+}

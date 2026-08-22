@@ -425,8 +425,13 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // the slot, same shape as the implicit-copy branch above.
             if (ok && !ctor && args_holder
                 && args_holder->kind == NodeKind::InitList) {
+                // `allow_il_ctor=false` (#853): the value is COPIED
+                // into `*p` below, so an initializer_list-ctor temp
+                // would leave the placement slot aliasing storage the
+                // temp's dtor frees at the end of the full expression.
                 if (auto init_rv = to_rvalue(build_class_init_prvalue(
-                        n, *args_holder, pointee))) {
+                        n, *args_holder, pointee,
+                        /*allow_il_ctor=*/false))) {
                     auto deref = make_node(IrKind::UnaryOp, n);
                     deref->un_op = UnOp::Deref;
                     deref->type = pointee;
@@ -861,8 +866,13 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             // the implicit-copy marker: eval_new allocates the slot
             // and copies the built value in.
             if (!ctor && ok && args_n.kind == NodeKind::InitList) {
+                // `allow_il_ctor=false` (#853): `int_value = 5` copies
+                // the built VALUE into the freshly allocated slot, so
+                // an initializer_list-ctor temp would hand the heap
+                // object a buffer its own dtor frees moments later.
                 if (auto agg = to_rvalue(build_class_init_prvalue(
-                        n, args_n, pointee))) {
+                        n, args_n, pointee,
+                        /*allow_il_ctor=*/false))) {
                     out->int_value = 5;   // class-implicit-copy marker
                     out->class_ref = cls;
                     out->children.push_back(std::move(agg));
@@ -970,7 +980,8 @@ IrNodePtr Lowerer::lower_delete_expr(const Node& n) {
 // leaving the caller to continue with its own fallbacks.
 IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                                      const Node& args,
-                                     TypePtr cls_type) {
+                                     TypePtr cls_type,
+                                     bool allow_il_ctor) {
     if (!cls_type || !cls_type->class_def) return nullptr;
     // Try ctor-call path first. Designated-init
     // (`T{.field = val}`) stays in aggregate-init
@@ -993,6 +1004,86 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             if (!ir) { args_ok = false; break; }
             arg_types.push_back(ir->type);
             arg_irs.push_back(std::move(ir));
+        }
+        if (args_ok && allow_il_ctor && args.kind == NodeKind::InitList
+            && !args.children.empty() && current_fn_) {
+            // #853 — [over.match.list]/1: in the BRACE spelling
+            // `T{a, b, …}` a constructor taking a single
+            // `initializer_list<E>` outranks per-element matching.
+            // The declaration form `T v{a, b}` (lower_stmt.cpp's
+            // `lower_var_decl`) and the bare call-argument form
+            // `f({a, b})` (`lower_call_args` below) both probe for
+            // one; the TEMPORARY-expression form did NOT, so the list
+            // fell straight through to `pick_constructor` — which
+            // can't match an N-element list against a 1-param ctor —
+            // and then to aggregate init, writing the elements RAW
+            // into the class's own fields. `std::vector<int>{1,2,3}`
+            // as an expression therefore produced an EMPTY vector
+            // (its three private members happen to absorb the three
+            // ints), and `b.push_back(std::vector<int>{1,2,3})`
+            // pushed that empty vector.
+            //
+            // The parens spelling `T(a, b)` is not list-initialisation
+            // ([dcl.init]/16) and must stay out — hence the `InitList`
+            // gate — and so must the empty list `T{}`, which
+            // [dcl.init.list]/3.4 value-initialises through the
+            // default constructor.
+            Class* il_cls = nullptr;
+            Function* il_ctor =
+                pick_il_constructor(cls_type->class_def, il_cls);
+            // `pick_il_constructor` matches on the ctor's SHAPE alone
+            // and never asks whether the brace elements can BECOME an
+            // E. Where the declaration form runs, the alternative is an
+            // aggregate init that would be wrong anyway; here the
+            // alternative is a perfectly good non-IL ctor, so the
+            // element check is load-bearing: `std::string{"xyz"}` must
+            // reach `basic_string(const CharT*)`, not build an
+            // `initializer_list<char>` holding one `const char*`. This
+            // mirrors the standard's own two-phase rule — phase 1
+            // considers initializer-list ctors only, and drops them
+            // when an element doesn't convert.
+            if (il_ctor && !il_elems_convertible(args, arg_types, il_cls)) {
+                il_ctor = nullptr;
+            }
+            if (il_ctor) {
+                auto var = std::make_unique<Variable>();
+                std::string nm = "__tmp_";
+                nm.append(std::to_string(temp_counter_++));
+                var->name = st_.intern(nm);
+                var->type = cls_type;
+                var->start_loc = n.start_loc;
+                var->ast_back = &n;
+                var->is_temp = true;  // #630 — full-expression temp
+                Variable* tmp = var.get();
+                current_fn_->locals.push_back(std::move(var));
+                if (auto blk = build_il_ctor_call_block(
+                        n, tmp, args, il_ctor, il_cls)) {
+                    // Register for scope-exit destruction only once
+                    // the builder has committed, so a failed build
+                    // can't leave a never-constructed local behind
+                    // for the dtor pass to walk.
+                    if (!block_locals_.empty()) {
+                        block_locals_.back().push_back(tmp);
+                    }
+                    // The var-decl-shaped Block becomes an ExprBlock
+                    // whose trailing expression is the constructed
+                    // temp's lvalue — the exact shape lower_stmt.cpp's
+                    // `elide_prvalue_into` recognises, so
+                    // `T t = T{…};` still elides the copy instead of
+                    // running one ctor with two dtors. Same rewrite
+                    // the call-argument site performs.
+                    auto eb = make_node(IrKind::ExprBlock, n);
+                    eb->type = cls_type;
+                    for (auto& ch : blk->children) {
+                        eb->children.push_back(std::move(ch));
+                    }
+                    auto vr = make_node(IrKind::VarRef, n);
+                    vr->var_ref = tmp;
+                    vr->type = cls_type;
+                    eb->children.push_back(std::move(vr));
+                    return eb;
+                }
+            }
         }
         if (args_ok) {
             Function* ctor = pick_constructor(

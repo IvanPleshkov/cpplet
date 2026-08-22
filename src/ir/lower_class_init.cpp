@@ -537,6 +537,65 @@ Function* Lowerer::pick_il_constructor(Class* cls, Class*& out_il_cls) {
     return match;
 }
 
+// See declaration in lower_internal.h.
+bool Lowerer::il_elems_convertible(const Node& args,
+                                   const std::vector<TypePtr>& arg_types,
+                                   Class* il_cls) {
+    IlFields f;
+    if (!resolve_il_fields(il_cls, f)) return false;
+    TypePtr e = f.elem_type;
+    if (!e) return false;
+    auto arith = [](const TypePtr& t) {
+        return t && (t->kind == TypeKind::Int
+                     || t->kind == TypeKind::Float
+                     || t->kind == TypeKind::Bool);
+    };
+    std::size_t k = 0;
+    for (const auto& c : args.children) {
+        if (!c) continue;
+        const Node& elem = *c;
+        TypePtr a = k < arg_types.size() ? arg_types[k] : nullptr;
+        ++k;
+        // A nested brace element (`{{1, 2}, {3}}`) is list-initialised
+        // straight into the E slot by `emit_il_backing_elem`, so judge
+        // it by shape: `lower_expr` types it as the "multi-element
+        // brace-init" placeholder, i.e. `a` is useless here.
+        if (elem.kind == NodeKind::InitList) {
+            if (e->kind == TypeKind::Struct || e->kind == TypeKind::Array) {
+                continue;
+            }
+            // `{{1}}` into a scalar E is the degenerate single-element
+            // shape `lower_expr` already unwraps; anything wider is not
+            // something the backing-array emitter can place.
+            if (elem.children.size() == 1 && arith(e)) continue;
+            return false;
+        }
+        if (!a) return false;
+        if (a->kind == TypeKind::Reference && a->pointee) a = a->pointee;
+        if (a == e) continue;
+        if (arith(e) && arith(a)) continue;
+        if (e->kind == TypeKind::Pointer
+            && (a->kind == TypeKind::Pointer || a->kind == TypeKind::Array)) {
+            continue;
+        }
+        if (e->kind == TypeKind::Struct && e->class_def) {
+            if (a->kind == TypeKind::Struct) {
+                // A different class only reaches E through a converting
+                // ctor taking a class-typed argument, which
+                // `maybe_convert_arg_via_ctor` declines by default
+                // (`allow_class_arg`) — so it would be stored raw.
+                if (a->class_def == e->class_def) continue;
+                return false;
+            }
+            std::vector<TypePtr> one{a};
+            if (pick_constructor(e->class_def, one)) continue;
+            return false;
+        }
+        return false;
+    }
+    return true;
+}
+
 // Find an own-field by name in `cls`'s own field list, skipping
 // inherited base slots.
 bool Lowerer::find_own_field(Class* cls, std::string_view name,

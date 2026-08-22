@@ -536,8 +536,19 @@ private:
     // Shared by the functional-cast form (`f(P{2, 3})`) and by the
     // call-argument site's bare brace-init (`f({2, 3})`, #112).
     // Returns null when neither path fires.
+    //
+    // `allow_il_ctor` (#853) opts into the [over.match.list]/1 arm —
+    // a brace list routed through `T`'s `initializer_list<E>` ctor,
+    // built in a registered full-expression temp. `lower_new_expr`
+    // passes false: its two consumers copy the returned prvalue's
+    // VALUE into the allocated / placement slot (New mode 5, and the
+    // placement `*p = …` assign), so the heap object would alias a
+    // temp whose scope-exit dtor then frees the buffer. `new T{list}`
+    // therefore keeps its #118 aggregate behaviour until that copy
+    // becomes a real construction.
     IrNodePtr build_class_init_prvalue(const Node& n, const Node& args,
-                                        TypePtr cls_type);
+                                        TypePtr cls_type,
+                                        bool allow_il_ctor = true);
 
     // Walk every dtor body and append `Call(member_dtor, &this->field)`
     // for each class-typed field, in reverse declaration order. Runs
@@ -1045,6 +1056,24 @@ private:
     // default args — `vector(initializer_list<T>, Allocator =
     // Allocator())` fits the common case.
     Function* pick_il_constructor(Class* cls, Class*& out_il_cls);
+
+    // #853 — the element half of [over.match.list]/1 that
+    // `pick_il_constructor` deliberately skips: can every element of
+    // the brace list `args` actually BECOME the `initializer_list<E>`
+    // instance `il_cls`'s element type E? `arg_types` holds the
+    // already-probed IR type per element (parallel to
+    // `args.children`, entries may be null for shapes `lower_expr`
+    // can't type). Coarse and one-sided by design — arithmetic to
+    // arithmetic, pointer to pointer/array, exact class identity, a
+    // nested brace list into a class/array E, and a single-argument
+    // converting ctor (which `emit_il_backing_elem` is the one that
+    // actually runs). Everything else answers false, which sends the
+    // caller back to ordinary constructor selection: that is what
+    // keeps `std::string{"xyz"}` on `basic_string(const CharT*)`
+    // instead of an `initializer_list<char>` holding a pointer.
+    bool il_elems_convertible(const Node& args,
+                              const std::vector<TypePtr>& arg_types,
+                              Class* il_cls);
 
     // Find an own-field by name in `cls`'s own field list, skipping
     // inherited base slots.
@@ -1871,6 +1900,49 @@ private:
             addr->children.push_back(std::move(vr));
             blk->children.push_back(std::move(addr));
             return blk;
+        }
+        // #853 — the identical hazard one shape over. An `ExprBlock`
+        // that DECLARES a temp and yields it as its trailing `VarRef`
+        // is a materialised object already: the initializer_list-ctor
+        // builders (`build_il_ctor_call_block` wrapped for expression
+        // position, `build_il_call_arg_block`) and the converting-ctor
+        // route all produce it, and it is the same shape
+        // `elide_prvalue_into` (lower_stmt.cpp) recognises as a
+        // prvalue this lowering owns. `make_materialize` would mint a
+        // SECOND slot holding a bitwise copy of the first, so a callee
+        // that moves out of the copy — `vector::push_back(T&&)` — left
+        // the block's own temp still nominally owning the stolen
+        // buffer, and its scope-exit dtor then freed the memory the
+        // callee had just taken (visible as a
+        // `CPPLET_HEAP_POISON=1` trap on the first read of the stored
+        // element). Bind the existing slot: rewrite the trailing
+        // `VarRef tmp` to `&tmp`.
+        if (expr->kind == IrKind::ExprBlock && !expr->children.empty()) {
+            IrNodePtr& tail = expr->children.back();
+            if (tail && tail->kind == IrKind::VarRef && tail->var_ref) {
+                Variable* tmp = tail->var_ref;
+                // Only when THIS block owns the slot — otherwise the
+                // block is merely yielding somebody else's object and
+                // the materialised copy is the honest answer.
+                bool owned = false;
+                for (std::size_t k = 0; k + 1 < expr->children.size(); ++k) {
+                    const IrNodePtr& c = expr->children[k];
+                    if (c && c->kind == IrKind::VarDecl
+                        && c->var_ref == tmp) {
+                        owned = true;
+                        break;
+                    }
+                }
+                if (owned) {
+                    auto addr = make_node(IrKind::UnaryOp, src);
+                    addr->un_op = UnOp::AddrOf;
+                    addr->type = ref_type;
+                    addr->children.push_back(std::move(tail));
+                    tail = std::move(addr);
+                    expr->type = ref_type;
+                    return expr;
+                }
+            }
         }
         // Prvalue of an addressable type — materialise it.
         TypePtr underlying = ref_type ? ref_type->pointee : expr->type;

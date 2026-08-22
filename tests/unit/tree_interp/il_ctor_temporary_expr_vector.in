@@ -1,0 +1,53 @@
+// #853, real-world half — `b.push_back(std::vector<int>{1, 2, 3})`
+// pushed an EMPTY inner vector: the temporary itself was built by
+// aggregate init, which wrote the three ints straight into the
+// vector's own private members instead of running
+// `vector(initializer_list<T>)`. The copy that followed then
+// subscripted a null data pointer.
+//
+// `std::string{"xyz"}` guards the other direction: an IL ctor whose
+// element type the brace element cannot become must NOT capture the
+// call — `basic_string(initializer_list<char>)` is not viable for a
+// `const char*` element, so `basic_string(const CharT*)` has to win.
+
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> a = std::vector<int>{1, 2, 3};
+    if (a.size() != 3) return 1;
+    if (a[0] != 1 || a[1] != 2 || a[2] != 3) return 2;
+
+    std::vector<std::vector<int>> b;
+    b.push_back(std::vector<int>{4, 5});
+    if (b.size() != 1) return 3;
+    if (b[0].size() != 2) return 4;
+    if (b[0][0] != 4 || b[0][1] != 5) return 5;
+
+    // Parens spelling stays a count-ctor, not a one-element list.
+    std::vector<int> c = std::vector<int>(3);
+    if (c.size() != 3) return 6;
+
+    // Empty braces value-initialise through the default ctor.
+    std::vector<int> d = std::vector<int>{};
+    if (d.size() != 0) return 7;
+
+    // Element type mismatch: the IL ctor is not viable here.
+    std::string s = std::string{"xyz"};
+    if (s.size() != 3) return 8;
+    if (s[0] != 'x' || s[2] != 'z') return 9;
+
+    // ... but a list of chars IS.
+    std::string t = std::string{'a', 'b'};
+    if (t.size() != 2) return 10;
+    if (t[0] != 'a' || t[1] != 'b') return 11;
+
+    // Elements that reach E through a single-argument converting
+    // ctor are viable too — `emit_il_backing_elem` runs it (#801).
+    std::vector<std::string> v = std::vector<std::string>{"ab", "cde"};
+    if (v.size() != 2) return 12;
+    if (v[0].size() != 2 || v[1].size() != 3) return 13;
+    if (v[0][0] != 'a' || v[1][2] != 'e') return 14;
+
+    return 0;
+}

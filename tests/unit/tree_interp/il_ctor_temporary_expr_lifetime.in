@@ -1,0 +1,43 @@
+// #853 lifetime half. The initializer_list-ctor temporary an
+// EXPRESSION `T{list}` builds lives in a block-declared slot the
+// block itself yields (`ExprBlock{ …; VarRef __tmp }`). Binding that
+// to a reference parameter must reference the EXISTING slot, not
+// mint a second one through `make_materialize`: the second slot is
+// filled by a raw VALUE copy that never runs a constructor, so a
+// callee moving out of it leaves the first temp still nominally
+// owning the stolen resource and its scope-exit destructor frees it
+// underneath the callee. That is the same trap #451 fixed for a
+// `Construct` carrying a temp `var_ref`; `bind_ref` now covers the
+// ExprBlock shape too.
+//
+// Observable as an accounting mismatch: one constructor call, no
+// copies, exactly one destructor call. The materialised-copy shape
+// produced 1 ctor / 0 copies / 2 dtors.
+
+#include <initializer_list>
+
+int g_il = 0;
+int g_copy = 0;
+int g_dtor = 0;
+
+struct Tk {
+    int n;
+    Tk(std::initializer_list<int> il) : n(static_cast<int>(il.size())) {
+        ++g_il;
+    }
+    Tk(const Tk& o) : n(o.n) { ++g_copy; }
+    ~Tk() { ++g_dtor; }
+};
+
+int peek(const Tk& t) { return t.n; }
+
+int main() {
+    {
+        if (peek(Tk{1, 2, 3}) != 3) return 1;
+    }
+    if (g_il != 1) return 2;
+    if (g_copy != 0) return 3;
+    // Encodes the observed count so a failure names it: 10 + g_dtor.
+    if (g_dtor != 1) return 10 + g_dtor;
+    return 0;
+}
