@@ -276,6 +276,50 @@ public:
     }
 };
 
+// The declarator suffix a POINTER-TO-MEMBER-FUNCTION type may carry
+// after its parameter list — `cv-qualifier-seq_opt ref-qualifier_opt
+// noexcept-specifier_opt` ([dcl.fct]/1, [dcl.mptr]). Plain function
+// pointers can only carry the exception spec (`int (*)() const` is
+// ill-formed), which is why this leg lives with the two member rules
+// rather than in `absorb_exception_spec` itself.
+//
+// #795: without the cv leg, `int (S::*g)() const = &S::get;` never
+// reached its `=` / `;` terminator, member-func-pointer-decl declined,
+// and the ENTIRE declaration survived as unfolded tokens — the name
+// `g` was then undeclared at every use. The non-const spelling worked,
+// which is what made the gap look like a semantic bug.
+//
+// Returns the index of the first sibling past the suffix, or -1 when
+// the scan walks off the end of the child list.
+std::size_t absorb_member_fn_suffix(const Node& p, std::size_t idx,
+                                    bool* out_is_const,
+                                    bool* out_is_noexcept) {
+    // cv-qualifier-seq: `const` and/or `volatile`, either order, at
+    // most one of each ([dcl.fct]/7).
+    bool seen_const = false;
+    bool seen_volatile = false;
+    while (idx != static_cast<std::size_t>(-1) && idx < p.children.size()) {
+        const Node* tok = p.children[idx].get();
+        if (!seen_const && is_kw(tok, KeywordId::Const)) {
+            seen_const = true;
+        } else if (!seen_volatile && is_kw(tok, KeywordId::Volatile)) {
+            seen_volatile = true;
+        } else {
+            break;
+        }
+        idx = index_alive_offset(p, idx, 1);
+    }
+    if (idx == static_cast<std::size_t>(-1)) return idx;
+    if (seen_const && out_is_const) *out_is_const = true;
+    // ref-qualifier `&` / `&&`, between cv-seq and exception-spec.
+    if (is_punct(p.children[idx].get(), PunctuatorId::Amp)
+        || is_punct(p.children[idx].get(), PunctuatorId::LogicalAnd)) {
+        idx = index_alive_offset(p, idx, 1);
+        if (idx == static_cast<std::size_t>(-1)) return idx;
+    }
+    return absorb_exception_spec(p, idx, out_is_noexcept);
+}
+
 // `Type (Class::*)(Params)` — unnamed function-pointer-to-member
 // type, used in `using A = int (Cls::*)(int);` aliases and
 // trait-intrinsic arguments. Same shape as MemberFuncPointerDecl
@@ -307,16 +351,18 @@ public:
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
         std::size_t consumed = index_alive_offset(p, i, 2) + 1 - i;
-        // Optional trailing exception spec, same as the
-        // unnamed-fn-ptr type rule above.
+        // Optional trailing cv-/ref-qualifier and exception spec —
+        // `int (Cls::*)(int) const noexcept`. #795.
         std::size_t after_params = index_alive_offset(p, i, 3);
         if (after_params != static_cast<std::size_t>(-1)) {
             bool spec_noexcept = false;
-            std::size_t after_spec = absorb_exception_spec(p, after_params,
-                                                            &spec_noexcept);
+            bool qual_const = false;
+            std::size_t after_spec = absorb_member_fn_suffix(
+                p, after_params, &qual_const, &spec_noexcept);
             if (after_spec != static_cast<std::size_t>(-1)
                 && after_spec > after_params) {
                 fn_type->is_noexcept = spec_noexcept;
+                if (qual_const) fn_type->keyword_id = KeywordId::Const;
                 consumed = after_spec - i;
             }
         }
@@ -382,6 +428,13 @@ public:
 
         std::size_t k = index_alive_offset(p, i, 3);
         if (k == static_cast<std::size_t>(-1)) return {};
+        // `cv ref-qualifier noexcept` between the parameter list and
+        // the `= Init` / `;` terminator — the const in
+        // `int (S::*g)() const = &S::get;`. #795 / #828 gap 1.
+        bool qual_const = false;
+        bool spec_noexcept = false;
+        k = absorb_member_fn_suffix(p, k, &qual_const, &spec_noexcept);
+        if (k == static_cast<std::size_t>(-1)) return {};
         std::size_t init_idx = SIZE_MAX;
         if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
             const Node* init = peek(p, k, 1);
@@ -394,6 +447,8 @@ public:
 
         auto fn_type = build_function_type(std::move(p.children[i]),
                                              *p.children[index_alive_offset(p, i, 2)]);
+        fn_type->is_noexcept = spec_noexcept;
+        if (qual_const) fn_type->keyword_id = KeywordId::Const;
         auto mpt = std::make_unique<Node>();
         mpt->kind = NodeKind::MemberPointerType;
         mpt->start_loc = fn_type->start_loc;

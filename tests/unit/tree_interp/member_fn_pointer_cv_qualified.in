@@ -1,0 +1,76 @@
+// #795 (and #828 gap 1) — a pointer-to-member-FUNCTION declarator whose
+// function type carries a trailing cv-qualifier:
+//
+//     int (S::*g)() const = &S::get;
+//
+// `member-func-pointer-decl` (src/parser/rules/func_pointer.cpp) looked
+// for the `= Init` / `;` terminator immediately after the parameter
+// ParenGroup, so the `const` stopped the match cold. The rule declined,
+// nothing else claimed the shape, and the WHOLE declaration survived as
+// unfolded tokens — every later use of the name reported "use of
+// undeclared identifier". The non-const spelling and member-DATA
+// pointers were unaffected, which is what made it look semantic.
+//
+// The fix absorbs the full member declarator suffix
+// (`cv-qualifier-seq ref-qualifier noexcept-specifier`, [dcl.fct]/1)
+// in both the named-declarator and the unnamed-type rule.
+//
+// Assert chain: exit code names the failing check, 0 = all pass.
+
+struct S {
+    int v = 5;
+    int get() const { return v; }
+    int getn() const noexcept { return v + 1; }
+    int amp() const & { return v + 2; }
+    int add(int a, int b) const { return v + a + b; }
+    int bump() { return ++v; }
+};
+
+struct Holder {
+    int (S::*f)() const;
+};
+
+int main() {
+    const S cs;
+    S ms;
+
+    // 1 — #795 exact repro.
+    int (S::*g)() const = &S::get;
+    if ((cs.*g)() != 5) return 1;
+
+    // 2 — #828 gap 1 spelling (same shape, different name).
+    int (S::*pm)() const = &S::get;
+    if ((cs.*pm)() != 5) return 2;
+
+    // 3 — non-const control: must keep working.
+    int (S::*b)() = &S::bump;
+    if ((ms.*b)() != 6) return 3;
+
+    // 4 — cv-qualifier followed by an exception specification.
+    int (S::*n)() const noexcept = &S::getn;
+    if ((cs.*n)() != 6) return 4;
+
+    // 5 — cv-qualifier followed by a ref-qualifier.
+    int (S::*r)() const & = &S::amp;
+    if ((cs.*r)() != 7) return 5;
+
+    // 6 — cv-qualified declarator with a non-empty parameter list.
+    int (S::*a2)(int, int) const = &S::add;
+    if ((cs.*a2)(2, 3) != 10) return 6;
+
+    // 7 — declared bare, assigned later (no `= Init` on the declarator).
+    int (S::*late)() const;
+    late = &S::get;
+    if ((cs.*late)() != 5) return 7;
+
+    // 8 — same declarator as a class member (ClassBody, not Block).
+    Holder h;
+    h.f = &S::get;
+    if ((cs.*(h.f))() != 5) return 8;
+
+    // 9 — member-DATA pointer control (never went through this rule).
+    int S::*dp = &S::v;
+    if (cs.*dp != 5) return 9;
+
+    return 0;
+}
