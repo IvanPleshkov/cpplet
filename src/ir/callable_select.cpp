@@ -188,6 +188,38 @@ Function* pick_constructor_by_arity(Class* cls, std::size_t arg_count) {
     return match;
 }
 
+// #776 — does `cls`'s definition declare at least one CONSTRUCTOR
+// TEMPLATE? Such a ctor has no `Function` on the class until something
+// instantiates it, so the type-aware pickers (which scan `cls->methods`)
+// cannot see it. This is the cheap gate in front of the much more
+// expensive `try_instantiate_ctor_template` deduce-and-instantiate
+// attempt: the overwhelming majority of classes declare none.
+// A `TemplateDecl` may wrap the ctor directly or through the
+// `DeclModifierList` layer a `constexpr` / `explicit` ctor gets.
+bool class_declares_ctor_template(const Class* cls) {
+    if (!cls || !cls->ast_back) return false;
+    const Node* class_body = nullptr;
+    for (const auto& c : cls->ast_back->children) {
+        if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
+    }
+    if (!class_body) return false;
+    auto is_ctor = [](const Node& n) {
+        return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
+    };
+    for (const auto& member : class_body->children) {
+        if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        for (const auto& tc : member->children) {
+            if (!tc) continue;
+            if (is_ctor(*tc)) return true;
+            if (tc->kind != NodeKind::DeclModifierList) continue;
+            for (const auto& mc : tc->children) {
+                if (mc && is_ctor(*mc)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 // #544 — is a one-step user-defined conversion from `at` to class
 // `cls` available? Mirrors the shapes `Lowerer::convert_arg_via_ctor`
 // is willing to actually emit (scalar / pointer / array-decay source,

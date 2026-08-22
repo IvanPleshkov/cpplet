@@ -3,9 +3,9 @@
 // (std-departure: spec needs discriminated-union storage). Variadic
 // `variant<T...>` for >2 alternatives still stubbed.
 //
-// Note: variant assignment from a non-variant rvalue (`v = 3.14`)
-// still trips picker dispatch (partial CB-115). Construction +
-// get<>() + index() / value access work.
+// Note: assignment from a non-variant value (`v = 3.14`) used to trip
+// picker dispatch; it works since #776 and is pinned by
+// convert_assign.in next door.
 
 #include <variant>
 

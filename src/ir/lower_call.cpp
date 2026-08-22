@@ -1756,8 +1756,30 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     }
                     if (args.children.size() == 1
                         && args.children[0]) {
-                        IrNodePtr inner = to_rvalue(
-                            lower_expr(*args.children[0]));
+                        IrNodePtr inner =
+                            lower_expr(*args.children[0]);
+                        // #847 — a PERFECT-FORWARDING operand
+                        // (`T(static_cast<A&&>(a))`, which is exactly
+                        // std/variant's `emplace<T>` body) lowers to
+                        // `AddrOf(VarRef)` carrying a `Reference(T)`
+                        // type. `to_rvalue` only fires for structural
+                        // lvalue kinds, so that shape survived
+                        // untouched and the `inner->type = alias_t`
+                        // stamp below relabelled an ADDRESS as the
+                        // target scalar: `emplace<E1>(E1::c)` stored
+                        // the argument slot's address into the enum
+                        // field. Peel the AddrOf so the inner lvalue
+                        // reads normally — the same peel the argument
+                        // path already does for this shape.
+                        if (inner && inner->type
+                            && inner->type->kind == TypeKind::Reference
+                            && inner->kind == IrKind::UnaryOp
+                            && inner->un_op == UnOp::AddrOf
+                            && !inner->children.empty()
+                            && inner->children[0]) {
+                            inner = std::move(inner->children[0]);
+                        }
+                        inner = to_rvalue(std::move(inner));
                         if (!inner) {
                             return placeholder(n,
                                 "functional-cast operand didn't lower");
@@ -3507,6 +3529,43 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             return false;
     }
     Function* ctor = pick_constructor(class_t->class_def, {probe_t});
+    // #776 — a CONSTRUCTOR TEMPLATE (`template<class T> V(const T&)`,
+    // the shape std/variant's converting ctor uses) owns no concrete
+    // `Function` on the class until something instantiates it, so
+    // `pick_constructor` — which only scans `cls->methods` — found
+    // nothing and the argument reached the callee UNCONVERTED: a raw
+    // `int` in a `V` slot, i.e. "FieldAccess parent is not a struct
+    // value" at the callee's first member access (`v = 7` on a
+    // `std::variant<int, long>` converts through the converting ctor
+    // before the copy-assign binds). Same deduce-and-instantiate
+    // fallback `build_class_ctor_call_block` has carried for var-decl
+    // initialisers since CB-72; the guards below still vet whatever it
+    // hands back, so a deduced ctor whose parameter does not name the
+    // argument's type is rejected exactly like a concrete one.
+    //
+    // Both gates are about COST, not correctness: this runs at every
+    // argument position of every call, and a full deduce +
+    // instantiate attempt per miss made std-heavy programs ~50%
+    // slower. `class_declares_ctor_template` is an O(class-body) scan
+    // that skips the (overwhelmingly common) class with no ctor
+    // template at all; `ctor_tmpl_conv_misses_` remembers the
+    // (class, argument-type) pairs that already failed, since the same
+    // pair recurs at every call site in the program.
+    if (!ctor && class_t->class_def->ast_back
+        && callable_select::class_declares_ctor_template(
+               class_t->class_def)) {
+        const CtorTmplConvKey key{class_t->class_def, probe_t};
+        if (!ctor_tmpl_conv_misses_.count(key)) {
+            Node ctor_args;
+            ctor_args.kind = NodeKind::ArgList;
+            ctor_args.start_loc = src.start_loc;
+            ctor_args.end_loc = src.end_loc;
+            ctor_args.children.push_back(deep_copy(src));
+            ctor = try_instantiate_ctor_template(class_t->class_def,
+                                                 ctor_args, src);
+            if (!ctor) ctor_tmpl_conv_misses_.insert(key);
+        }
+    }
     if (!ctor || !callable_select::ctor_has_runtime_body(ctor)) return false;
     TypePtr ctor_param_t = ctor->params.size() > 1 && ctor->params[1]
                                ? ctor->params[1]->type

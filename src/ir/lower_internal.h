@@ -2509,6 +2509,31 @@ private:
     // names are diagnostic-only at this point.
     std::size_t temp_counter_ = 0;
 
+    // #776 — negative cache for `convert_arg_via_ctor`'s constructor-
+    // template fallback: (target class, argument type) pairs whose
+    // deduce-and-instantiate attempt already came back empty. The same
+    // pair recurs at every call site in the program and each retry
+    // costs a full deduction, so without this the fallback made
+    // std-heavy programs ~50% slower. Only MISSES are cached: a hit
+    // materialises a real ctor that `pick_constructor` finds by itself
+    // from then on. Types are interned, so pointer identity is the
+    // right key.
+    struct CtorTmplConvKey {
+        const Class* cls = nullptr;
+        const Type* arg = nullptr;
+        bool operator==(const CtorTmplConvKey& o) const {
+            return cls == o.cls && arg == o.arg;
+        }
+    };
+    struct CtorTmplConvKeyHash {
+        std::size_t operator()(const CtorTmplConvKey& k) const {
+            return std::hash<const void*>{}(k.cls)
+                 ^ (std::hash<const void*>{}(k.arg) << 1);
+        }
+    };
+    std::unordered_set<CtorTmplConvKey, CtorTmplConvKeyHash>
+        ctor_tmpl_conv_misses_;
+
     // Innermost-last stack of `break` targets, one entry per enclosing
     // breakable construct in the function being lowered. A LOOP pushes
     // an empty string_view (its `break` stays `IrKind::Break`, which

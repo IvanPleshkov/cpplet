@@ -3276,14 +3276,39 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // slot. Restricted to non-class sources so the CB-126 same-class
     // forwarding path (which uses copy/move semantics) keeps owning
     // `T s = other_T;` shapes.
-    if (v_ptr->type
-        && v_ptr->type->kind == TypeKind::Struct
-        && v_ptr->type->class_def
-        && n.children.size() >= 3
-        && n.children[2]
-        && n.children[2]->kind == NodeKind::NameRef
-        && n.children[2]->resolved_decl) {
-        const Declaration* src = n.children[2]->resolved_decl;
+    //
+    // #847 — the name may equally be QUALIFIED. A SCOPED ENUMERATOR
+    // can only be spelled that way (`Col::green`), so
+    // `std::variant<Col, long> v = Col::red;` never reached this
+    // reroute: the raw enum value landed in the variant's slot and the
+    // first member read trapped "FieldAccess parent is not a struct
+    // value". The pin for a qualified name may sit on the
+    // QualifiedName node or on its trailing segment.
+    const Node* init_name_ast =
+        (v_ptr->type
+         && v_ptr->type->kind == TypeKind::Struct
+         && v_ptr->type->class_def
+         && n.children.size() >= 3
+         && n.children[2]
+         && (n.children[2]->kind == NodeKind::NameRef
+             || n.children[2]->kind == NodeKind::QualifiedName))
+            ? n.children[2].get()
+            : nullptr;
+    const Declaration* init_name_decl = nullptr;
+    if (init_name_ast) {
+        init_name_decl = init_name_ast->resolved_decl;
+        if (!init_name_decl
+            && init_name_ast->kind == NodeKind::QualifiedName) {
+            for (std::size_t i = init_name_ast->children.size(); i > 0; --i) {
+                const Node* seg = init_name_ast->children[i - 1].get();
+                if (!seg) continue;
+                init_name_decl = seg->resolved_decl;
+                break;
+            }
+        }
+    }
+    if (init_name_decl) {
+        const Declaration* src = init_name_decl;
         const bool src_is_class_typed =
             (src->kind == DeclKind::Variable
              && src->ast_node

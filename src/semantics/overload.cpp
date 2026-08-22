@@ -2543,6 +2543,66 @@ struct PickResult {
     std::vector<NodePtr> mapping_storage;
 };
 
+// #847 — "does this explicit template argument unambiguously name a
+// TYPE?" Used below to keep a type argument out of a NON-TYPE
+// parameter slot (`get<E1>` must not bind `E1` to
+// `template<size_t I>`).
+//
+// Deliberately ONE-SIDED: a name we cannot classify (still dependent,
+// not yet resolved, an unresolved qualified path) answers false and
+// the candidate stays viable exactly as it did before. Only a pin we
+// can prove — a type-only syntactic shape, or a `resolved_decl` that
+// really is a class / enum / alias / type template-parameter —
+// rejects.
+bool decl_is_type_like(const Declaration* d) {
+    if (!d) return false;
+    if (d->kind == DeclKind::Type || d->kind == DeclKind::TypeAlias) {
+        return true;
+    }
+    // A template parameter is a type only when its own declaration is
+    // a `TemplateTypeParam`; `TemplateParam` covers NTTPs too, and an
+    // NTTP name IS a legal non-type argument.
+    return d->kind == DeclKind::TemplateParam && d->ast_node
+        && d->ast_node->kind == NodeKind::TemplateTypeParam;
+}
+
+bool explicit_arg_names_type(const Node& arg) {
+    switch (arg.kind) {
+        // Type-only syntax: nothing spelled this way is a value.
+        case NodeKind::BuiltinType:
+        case NodeKind::PointerType:
+        case NodeKind::MemberPointerType:
+        case NodeKind::ReferenceType:
+        case NodeKind::ArrayType:
+        case NodeKind::QualifiedType:
+        case NodeKind::FunctionType:
+        case NodeKind::DecltypeExpr:
+        case NodeKind::ConstrainedAutoType:
+            return true;
+        case NodeKind::NameRef:
+            return decl_is_type_like(arg.resolved_decl);
+        case NodeKind::QualifiedName: {
+            if (arg.resolved_decl) return decl_is_type_like(arg.resolved_decl);
+            // The pin often lands on the trailing segment instead of
+            // the QualifiedName node itself.
+            for (std::size_t i = arg.children.size(); i > 0; --i) {
+                const Node* seg = arg.children[i - 1].get();
+                if (seg) return decl_is_type_like(seg->resolved_decl);
+            }
+            return false;
+        }
+        case NodeKind::TemplateId: {
+            // A class / alias template specialisation is a type; a
+            // FUNCTION template-id (`&f<int>`) is a value, and its
+            // head pins to a Function declaration.
+            if (arg.children.empty() || !arg.children[0]) return false;
+            return decl_is_type_like(arg.children[0]->resolved_decl);
+        }
+        default:
+            return false;
+    }
+}
+
 // Rank a template candidate against an arg vector via deduce + synth
 // + standard rank ladder.
 //
@@ -2619,7 +2679,16 @@ int rank_template_candidate(const Declaration& cand,
                     return kRankIncompat;
                 }
             } else if (tp_is_value) {
-                if (arg.kind == NodeKind::BuiltinType) {
+                // #847 — the mirror rule. Rejecting only `BuiltinType`
+                // let every USER-DEFINED type name (a class, an enum,
+                // an alias, `S*`) bind to a `size_t` NTTP slot, so
+                // `std::get<E1>(v)` / `emplace<S1>()` crowned the
+                // BY-INDEX overload with `I = E1` and an EMPTY
+                // deduced pack — the instance's body then folded to
+                // Placeholders ("call target unresolved", or a
+                // `variant_alternative_t<E1, …>` that never resolves).
+                // Every non-scalar variant alternative died this way.
+                if (explicit_arg_names_type(arg)) {
                     return kRankIncompat;
                 }
             }

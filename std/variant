@@ -45,9 +45,13 @@ template<class... Types> class variant;
 // - Alternatives must be distinct, default-constructible, copyable
 //   types; the by-value converting ctor matches an alternative's type
 //   EXACTLY (no implicit-conversion ranking across alternatives).
-// - No converting `operator=(T&&)`: a forwarding/templated assign
-//   steals `variant = variant` from the copy-assign (CB-198 picker
-//   rank bug, see a09d620) — use emplace<T>() or construct fresh.
+// - No converting `operator=(T&&)` member: a forwarding/templated
+//   assign steals `variant = variant` from the copy-assign (CB-198
+//   picker rank bug, see a09d620). `v = alt_value` still works and
+//   switches the arm — the scalar/class operand converts to a
+//   `variant` temporary through the converting CTOR below and the
+//   copy-assign takes it from there ([over.match.copy]); #776 fixed
+//   the lowering that used to drop that conversion on the floor.
 // - rvalue-variant `get` overloads stay stubbed: returning through a
 //   static_cast-to-reference yields zero today (#347-family).
 namespace __variant_detail {
@@ -192,7 +196,9 @@ public:
         return *this;
     }
     // Converting `operator=(T&&)` deliberately absent (CB-198, see the
-    // subset note above). Use emplace<T>() to switch arms in place.
+    // subset note above) — `v = alt_value` routes through the
+    // converting ctor + this copy-assign instead (#776). emplace<T>()
+    // remains the in-place spelling.
 
     // https://en.cppreference.com/w/cpp/utility/variant/emplace
     template<class T, class... Args> T& emplace(Args&&... args) {

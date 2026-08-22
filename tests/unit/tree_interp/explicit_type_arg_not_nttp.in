@@ -1,0 +1,57 @@
+// #847 — an explicit template argument that NAMES A TYPE must not be
+// bound to a non-type template parameter. `rank_template_candidate`
+// rejected only `BuiltinType` args at an NTTP slot, so every
+// user-defined type name (class, enum, alias, pointer-to-class) stayed
+// viable for `template<size_t I>` and the by-INDEX overload won:
+// `gg<E1>(v)` instantiated `gg<I = E1>` with an EMPTY deduced pack, and
+// its body folded to Placeholders. This is the root behind
+// `std::get<T>` / `emplace<T>` on a non-scalar variant alternative.
+//
+// Exit code = which assert failed; 0 means all passed.
+
+using size_t_ = unsigned long;
+
+enum class E1 { a, b };
+enum E2 { ea, eb };
+struct S1 { int v; };
+using A1 = S1;
+
+template<class... Ts> struct V { };
+
+// The overload pair `std::get` has: by-index and by-type.
+template<size_t_ I, class... Ts> int gg(V<Ts...>&) { return 1; }
+template<class T, class... Ts>   int gg(V<Ts...>&) { return 2; }
+
+// A real NTTP argument must still reach the by-index overload.
+constexpr size_t_ kOne = 1;
+
+int main() {
+    V<E1, long> ve;
+    V<E2, long> vu;
+    V<S1, long> vs;
+    V<S1*, long> vp;
+    V<int, long> vi;
+
+    // 1: scoped enum names a type -> by-type overload.
+    if (gg<E1>(ve) != 2) return 1;
+    // 2: unscoped enum too.
+    if (gg<E2>(vu) != 2) return 2;
+    // 3: class type.
+    if (gg<S1>(vs) != 2) return 3;
+    // 4: alias to a class type.
+    if (gg<A1>(vs) != 2) return 4;
+    // 5: pointer to a class type.
+    if (gg<S1*>(vp) != 2) return 5;
+    // 6: builtin type (this one already worked — keep it pinned).
+    if (gg<int>(vi) != 2) return 6;
+    // 7: const-qualified class type.
+    if (gg<const S1>(vs) != 2) return 7;
+
+    // 8-10: a genuine non-type argument still picks the by-index
+    // overload — the rejection must stay one-sided.
+    if (gg<0>(vi) != 1) return 8;
+    if (gg<1>(vi) != 1) return 9;
+    if (gg<kOne>(vi) != 1) return 10;
+
+    return 0;
+}

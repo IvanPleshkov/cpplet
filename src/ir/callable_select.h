@@ -308,6 +308,12 @@ bool param_is_rvalue_ref(const Variable& pv);
 // default-arg window; two same-arity matches => nullptr.
 Function* pick_constructor_by_arity(Class* cls, std::size_t arg_count);
 
+// #776 — does the class DEFINITION declare a constructor template?
+// Purely an AST scan: such a ctor owns no `Function` on the class
+// until it is instantiated, so every `cls->methods` picker is blind to
+// it. Cheap gate in front of `try_instantiate_ctor_template`.
+bool class_declares_ctor_template(const Class* cls);
+
 // Site 3 — per-arg compatibility score against a ctor's user param
 // at `param_idx` (skipping the synth `this`). Higher = better;
 // -1 rejects. Scales documented at [P7].

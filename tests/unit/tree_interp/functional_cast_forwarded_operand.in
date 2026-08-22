@@ -1,0 +1,76 @@
+// #847 — a functional cast whose target is spelled as a NAME (an enum,
+// or an alias that chases to a builtin scalar) and whose single operand
+// is a PERFECT-FORWARDED reference: `T(static_cast<A&&>(a))`, which is
+// std::variant's `emplace<T>` body verbatim.
+//
+// That operand lowers to `AddrOf(VarRef)` carrying a `Reference(T)`
+// type, a shape `to_rvalue` does not treat as an lvalue, so the cast's
+// "stamp the target type on the operand" step relabelled an ADDRESS as
+// the target scalar and the store wrote a pointer into the enum slot.
+// The builtin-spelled form (`int(...)`) never had the bug, so this
+// pins both spellings side by side.
+//
+// Exit code = which assert failed; 0 means all passed.
+
+enum class E1 { a, b, c };
+using Alias = int;
+
+E1 g_e{};
+int g_i = 0;
+
+template<class T, class... A> void set_e(A&&... a) {
+    g_e = T(static_cast<A&&>(a)...);
+}
+template<class T, class... A> void set_i(A&&... a) {
+    g_i = T(static_cast<A&&>(a)...);
+}
+
+struct Box {
+    E1 e{};
+    template<class T, class... A> T& emplace_like(A&&... a) {
+        T& slot = e;
+        slot = T(static_cast<A&&>(a)...);
+        return slot;
+    }
+};
+
+int main() {
+    // 1: builtin target, forwarded operand (already worked).
+    set_i<int>(7);
+    if (g_i != 7) return 1;
+
+    // 2: ENUM target, forwarded operand — the bug.
+    set_e<E1>(E1::c);
+    if (g_e != E1::c) return 2;
+
+    // 3: alias-to-builtin target, forwarded operand.
+    g_i = 0;
+    set_i<Alias>(9);
+    if (g_i != 9) return 3;
+
+    // 4: forwarding an LVALUE (deduces `A = E1&`, so the operand is a
+    //    plain reference rather than an xvalue).
+    E1 src = E1::b;
+    set_e<E1>(src);
+    if (g_e != E1::b) return 4;
+
+    // 5: the same cast reached through a reference slot, `emplace`'s
+    //    exact shape.
+    Box bx;
+    bx.emplace_like<E1>(E1::c);
+    if (bx.e != E1::c) return 5;
+
+    // 6-7: the non-forwarded spellings must keep working.
+    E1 x = E1::c;
+    E1& r = x;
+    g_e = E1(r);
+    if (g_e != E1::c) return 6;
+    g_e = E1(static_cast<E1&>(x));
+    if (g_e != E1::c) return 7;
+
+    // 8: value-init through the same branch.
+    g_e = E1(E1::b);
+    if (g_e != E1::b) return 8;
+
+    return 0;
+}

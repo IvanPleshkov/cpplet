@@ -1,0 +1,90 @@
+// std::variant — NON-SCALAR alternatives (#847). The by-TYPE machinery
+// (`get<T>`, `holds_alternative<T>`, `emplace<T>`) only ever survived
+// builtin-scalar alternatives: an explicit template argument naming a
+// user-defined type was still accepted for the `template<size_t I>`
+// by-INDEX overloads, which then won and instantiated with an EMPTY
+// deduced pack, folding the body to Placeholders.
+//
+// Exit code = which assert failed; 0 means all passed.
+
+#include <variant>
+
+enum class E1 { a, b, c };
+enum E2 { ea, eb };
+struct S1 { int v; };
+
+int main() {
+    // 1-4: ENUM alternative — construct, get, holds, index.
+    std::variant<E1, long> p{E1::b};
+    if (!std::holds_alternative<E1>(p)) return 1;
+    if (std::holds_alternative<long>(p)) return 2;
+    if (std::get<E1>(p) != E1::b) return 3;
+    if (p.index() != 0) return 4;
+
+    // 5-8: switch the arm by converting assignment, then back.
+    p = 5L;
+    if (!std::holds_alternative<long>(p)) return 5;
+    if (std::get<long>(p) != 5L) return 6;
+    p = E1::c;
+    if (!std::holds_alternative<E1>(p)) return 7;
+    if (std::get<E1>(p) != E1::c) return 8;
+
+    // 9-10: emplace<T> on the enum arm.
+    p.emplace<E1>(E1::a);
+    if (!std::holds_alternative<E1>(p)) return 9;
+    if (std::get<E1>(p) != E1::a) return 10;
+
+    // 11-12: get<I> agrees with get<T> for the same arm.
+    if (std::get<0>(p) != E1::a) return 11;
+    if (p.index() != 0) return 12;
+
+    // 13-15: unscoped enum alternative behaves the same.
+    std::variant<E2, long> u{eb};
+    if (!std::holds_alternative<E2>(u)) return 13;
+    if (std::get<E2>(u) != eb) return 14;
+    u.emplace<E2>(ea);
+    if (std::get<E2>(u) != ea) return 15;
+
+    // 16-19: CLASS-by-value alternative — construct from a temporary,
+    //        read a field back through get<T>.
+    std::variant<long, S1> q{S1{7}};
+    if (!std::holds_alternative<S1>(q)) return 16;
+    if (std::holds_alternative<long>(q)) return 17;
+    if (std::get<S1>(q).v != 7) return 18;
+    if (q.index() != 1) return 19;
+
+    // 20-21: copying the variant preserves arm and field.
+    std::variant<long, S1> r(q);
+    if (!std::holds_alternative<S1>(r)) return 20;
+    if (std::get<S1>(r).v != 7) return 21;
+
+    // 22-25: switch off the class arm and back onto it.
+    q = 3L;
+    if (!std::holds_alternative<long>(q)) return 22;
+    if (std::get<long>(q) != 3L) return 23;
+    q.emplace<S1>(S1{9});
+    if (!std::holds_alternative<S1>(q)) return 24;
+    if (std::get<S1>(q).v != 9) return 25;
+
+    // 26: the copy taken before the switch is untouched.
+    if (std::get<S1>(r).v != 7) return 26;
+
+    // 27-30: enum AND class in one variant.
+    std::variant<E1, S1> m{E1::c};
+    if (!std::holds_alternative<E1>(m)) return 27;
+    if (std::get<E1>(m) != E1::c) return 28;
+    m.emplace<S1>(S1{4});
+    if (!std::holds_alternative<S1>(m)) return 29;
+    if (std::get<S1>(m).v != 4) return 30;
+
+    // 31: get_if<T> over a class alternative.
+    S1* sp = std::get_if<S1>(&m);
+    if (sp == nullptr) return 31;
+    if (sp->v != 4) return 32;
+    if (std::get_if<E1>(&m) != nullptr) return 33;
+
+    // 34: the resident layout never loses a value.
+    if (m.valueless_by_exception()) return 34;
+
+    return 0;
+}

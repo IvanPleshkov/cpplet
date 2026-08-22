@@ -1,0 +1,61 @@
+// #776 — an implicit user-defined conversion whose converting ctor is a
+// CONSTRUCTOR TEMPLATE. `pick_constructor` only scans the class's
+// already-materialised methods, so the template ctor was invisible and
+// the raw argument reached the callee unconverted ("FieldAccess parent
+// is not a struct value" at the callee's first member access).
+// `convert_arg_via_ctor` now falls back to the same deduce-and-
+// instantiate path var-decl initialisers have used since CB-72.
+//
+// Exit code = which assert failed; 0 means all passed.
+
+struct W {
+    int x;
+    W() : x(0) {}
+    template<class T> W(const T& v) : x(int(v) + 1) {}
+    W& operator=(const W& o) { x = o.x; return *this; }
+};
+
+int take_ref(const W& w) { return w.x; }
+int take_val(W w) { return w.x; }
+
+// The same shape one level up: a class template whose converting ctor
+// is itself a member template (this is std::variant's arrangement).
+template<class A, class B>
+struct P {
+    A a;
+    B b;
+    P() : a(A()), b(B()) {}
+    template<class T> P(const T& v) : a(A(v)), b(B()) {}
+    P& operator=(const P& o) { a = o.a; b = o.b; return *this; }
+};
+
+int main() {
+    // 1: conversion at a `const W&` parameter.
+    if (take_ref(7) != 8) return 1;
+
+    // 2: conversion at a by-value `W` parameter.
+    if (take_val(41) != 42) return 2;
+
+    // 3: conversion on the RHS of a copy-assignment — the operand must
+    //    become a W temporary before `operator=(const W&)` binds it.
+    W w;
+    w = 5;
+    if (w.x != 6) return 3;
+
+    // 4: a second assignment reuses the same path.
+    w = 10;
+    if (w.x != 11) return 4;
+
+    // 5-6: class template with a member-template converting ctor.
+    P<int, long> p;
+    p = 3;
+    if (p.a != 3) return 5;
+    if (p.b != 0) return 6;
+
+    // 7: the conversion also fires for a non-int source type.
+    W wc;
+    wc = 'A';
+    if (wc.x != 66) return 7;
+
+    return 0;
+}
