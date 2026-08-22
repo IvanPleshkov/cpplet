@@ -333,3 +333,28 @@ Next axes: whole-program — with #830 gone, re-measure the real ladder
 (--program over 20-40 TUs through IR/execute) to find the next true
 blocker; execution ladder — #826 (structured bindings over class
 iterators), #827, #828 gaps 2-3, #831, #833, #834, #836.
+
+## Ladder measurement 2026-08-22 (post-#830) — first full-program numbers
+
+189 TUs (all src/ minus the two C-interop-gated ones), one process,
+`--program -I std -I src`, machine idle:
+
+| rung | verdict | time | note |
+|---|---|---|---|
+| PRE (merge+scopes+validators), --dump-symbols | clean, 0 errors | 2m17s | 7.3MB dump |
+| resolve/instantiate, --dump-resolved-ast | clean | ~4min | cross-TU name resolution visible in dump |
+| IR lowering, --dump-tree-ir | completes, **3116 Placeholders** | 21m37s | 72MB IR; 1 diagnostic (deleted unique_ptr ctor — triage) |
+
+Placeholder histogram (top): call target unresolved 1157 · member is
+not a data field 646 · member-call on non-class 345 · method not found
+266 · ambiguous/unresolved name 222 · unsupported statement kind 142 ·
+member-access on non-class 128 · subscript no-type 57 · qualified-name
+51 · rest <35 each (incl. #826's structured-binding 11).
+
+The distance to self-interpretation is now a NUMBER (3116 → 0 on hot
+paths) plus two known walls: C-interop (disk_file_system/localtime_r —
+the compiler cannot READ ITS INPUT under the interpreter without a
+host FS surface; design doc is a hard prerequisite, owner-deferred)
+and interpretation speed (~100-1000x: one small-TU compile ≈ minutes
+to an hour under the interpreter — fine for a milestone test, not a
+suite).
