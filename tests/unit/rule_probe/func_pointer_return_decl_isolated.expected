@@ -1,0 +1,59 @@
+[fire] func-call parent=ParenGroup pos=1 consumed=2 -> CallExpr
+[fire] unary-prefix parent=ParenGroup pos=0 consumed=2 -> UnaryOp
+[fire] param-list parent=ParenGroup pos=0 consumed=2 -> ParamList
+[fire] unary-prefix parent=ParenGroup pos=0 consumed=2 -> UnaryOp
+[fire] func-call parent=ParenGroup pos=3 consumed=2 -> CallExpr
+[fire] unary-prefix parent=ParenGroup pos=2 consumed=2 -> UnaryOp
+[fire] unary-prefix parent=ParenGroup pos=0 consumed=2 -> UnaryOp
+[fire] paren-expr parent=Root pos=5 consumed=1 -> ParenExpr
+[fire] paren-expr parent=Root pos=18 consumed=1 -> ParenExpr
+[fire] func-pointer-return-decl parent=Root pos=4 consumed=4 -> FuncDecl
+[fire] func-pointer-return-decl parent=Root pos=8 consumed=4 -> FuncDecl
+[fire] func-pointer-return-decl parent=Root pos=12 consumed=5 -> FuncDecl
+(Root
+  (ClassDecl struct
+    (NameRef S)
+    (ClassBody struct
+      (VarDecl
+        (BuiltinType int)
+        (NameRef v))
+      (FuncDecl const
+        (BuiltinType int)
+        (NameRef get)
+        (ParamList))))
+  (FuncDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)))))
+    (NameRef pick)
+    (ParamList))
+  (FuncDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)))))
+    (NameRef choose)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef n))))
+  (FuncDecl
+    (MemberPointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList))
+      (NameRef S))
+    (NameRef take)
+    (ParamList))
+  (BuiltinType int)
+  (ParenExpr
+    (UnaryOp *
+      (NameRef plain)))
+  (ParenGroup
+    (BuiltinType int))
+  (TokenPunct ;))

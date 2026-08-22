@@ -35,6 +35,8 @@ The numbering matches the test file (under `tests/unit/parser/`).
 | ✅ | `int Foo::*` data-member pointer | covered by member-pointer-type rule |
 | ✅ | `void (Foo::*p)(int)` function-member pointer | member-func-pointer-decl rule (new this session) |
 | ✅ | `int (*p)(int)`, `int(*)(int)` | function-pointer types |
+| ✅ | `int (*pick())(int)`, `int (S::*B())()` (function whose RETURN type is a function pointer / PMF) | func-pointer-return-decl rule (#850) |
+| ❌ | `int (*(*f())())(int)` (fn returning ptr-to-fn returning fn-ptr) | the doubly-nested spelling; no rule recurses into a declarator that is itself a return-position fn-ptr declarator |
 
 ## B. Parser ambiguities ([ambig_*.in](../tests/unit/parser/))
 

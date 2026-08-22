@@ -1,0 +1,145 @@
+// #850 — a function whose RETURN type is a function pointer / pointer-
+// to-member-function:
+//
+//     int (*pick())(int) { return inc; }
+//     int (S::*take())() { return &S::get; }
+//
+// This is the RETURN-position sibling of the `func-pointer-decl` /
+// `member-func-pointer-decl` family in src/parser/rules/func_pointer.cpp.
+// The declarator is written inside-out — the declared name carries its
+// OWN parameter list inside the `(*…)` slot, and the trailing `(…)`
+// completes the type of the function POINTED TO — so the group holds a
+// function declarator, `UnaryOp(*, CallExpr(pick, ArgList))`, where every
+// existing rule of the family demands a bare NameRef. Nothing matched,
+// so the whole declaration survived as a raw `Type ParenExpr ParenGroup
+// ;` sibling run and the name it declares was undeclared at every use.
+//
+// Fix: `func-pointer-return-decl`, emitting the ordinary FuncDecl /
+// FuncDef child layout (type, name, ParamList, [body]) with the
+// PointerType(FunctionType(…)) / MemberPointerType(FunctionType(…), Cls)
+// as its return type, so nothing downstream learns the declarator was
+// spelled inside-out.
+//
+// Two spellings of the same source reach the rule, and which one arrives
+// is `func-call`'s decision, not the programmer's: it folds `pick ( … )`
+// into a CallExpr whenever every element reads as an expression (an
+// empty list, or an all-bare-name list), and declines once a parameter
+// shows a declarator, leaving the paren as a sibling ParenGroup. Checks
+// 1/2 and 5/6 cover both.
+//
+// Assert chain: exit code names the failing check, 0 = all pass.
+
+struct S {
+    int v;
+    int get() const { return v; }
+    int bump() { return ++v; }
+};
+
+int inc(int x) { return x + 1; }
+int dbl(int x) { return x * 2; }
+int add(int a, int b) { return a + b; }
+int from_s(S s) { return s.v; }
+
+// 1 — the #850 repro: no parameters, so the declarator arrives as
+//     ParenExpr{UnaryOp(*, CallExpr(pick, ArgList))}.
+int (*pick())(int) { return inc; }
+
+// 2 — parameters of its own: `func-call` declines, and the declarator
+//     arrives split as ParenGroup{UnaryOp(*, choose), ParenGroup{…}}.
+int (*choose(int which))(int) { return which ? dbl : inc; }
+
+// 3 — a multi-parameter own list, and a wider pointed-to signature.
+int (*combine(int a, int b))(int, int) { return a < b ? add : add; }
+
+// 4 — `noexcept` after the trailing paren describes the POINTED-TO
+//     function type, not the one being declared.
+int (*nothrow())(int) noexcept { return inc; }
+
+// 5 — an all-unnamed own parameter list of bare names still reads as an
+//     expression list, so this arrives as a CallExpr whose ArgList holds
+//     a TYPE (#519's shape one rung further in).
+int (*by_type(S))(int) { return inc; }
+
+// 6 — the same for the trailing paren: `(S)` is the pointed-to
+//     function's parameter, not an argument.
+int (*wide())(S) { return from_s; }
+
+// 7 — declaration first, definition later. Both spellings must produce
+//     the same signature or the definition would not match the
+//     declaration.
+int (*declared_first())(int);
+int (*declared_first())(int) { return dbl; }
+
+// 8 — member spelling: the declarator group gains a `Cls ::` prefix and
+//     the return type becomes a MemberPointerType.
+int (S::*take())() { return &S::bump; }
+
+// 9 — member spelling with a cv-qualified pointed-to type and its own
+//     parameter.
+int (S::*take_const(int which))() const { return which ? &S::get : &S::get; }
+
+// 10 — namespace scope.
+namespace N {
+    int (*in_namespace())(int) { return inc; }
+}
+
+// 11 — class-body scope: a member function returning a function
+//      pointer.
+struct Holder {
+    int bias;
+    int (*chooser())(int) { return dbl; }
+};
+
+// 12 — the decl-scope rules must keep working: this declares a
+//      VARIABLE, and the new rule must not claim it.
+int decl_control() {
+    int (*fp)(int) = inc;
+    return fp(10);
+}
+
+// 13 — and a call chain with the same three-slot silhouette must still
+//      read as a call: `func-call` outranks the new rule.
+int call_control(int x) {
+    int (*fp)(int) = inc;
+    return (*&fp)(x);
+}
+
+int main() {
+    if (pick()(41) != 42) return 1;
+
+    int (*p)(int) = pick();
+    if (p(1) != 2) return 2;
+
+    if (choose(0)(5) != 6) return 3;
+    if (choose(1)(5) != 10) return 4;
+
+    if (combine(1, 2)(3, 4) != 7) return 5;
+
+    if (nothrow()(7) != 8) return 6;
+
+    S s;
+    s.v = 3;
+    if (by_type(s)(9) != 10) return 7;
+    if (wide()(s) != 3) return 8;
+
+    if (declared_first()(6) != 12) return 9;
+
+    s.v = 10;
+    int (S::*m)() = take();
+    if ((s.*m)() != 11) return 10;
+
+    s.v = 20;
+    int (S::*c)() const = take_const(1);
+    if ((s.*c)() != 20) return 11;
+
+    if (N::in_namespace()(3) != 4) return 12;
+
+    Holder h;
+    h.bias = 0;
+    if (h.chooser()(6) != 12) return 13;
+
+    if (decl_control() != 11) return 14;
+    if (call_control(4) != 5) return 15;
+
+    return 0;
+}

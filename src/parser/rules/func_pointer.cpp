@@ -455,9 +455,13 @@ NodePtr take_member_ptr_name(Node& declarator, bool unary_form) {
 
 // Build `MemberPointerType(FunctionType(R, Params), Class)` out of a
 // matched `Type (Class::*…)(Params)` window: `return_type` is the
-// declaration's base type, `declarator` the `(Class::*…)` group (its
-// child 0 is the class), `params_pg` the trailing parameter paren.
-NodePtr build_member_pointer_type(NodePtr return_type, Node& declarator,
+// declaration's base type, `class_type` the class slot the caller
+// matched inside the `(Class::*…)` group, `params_pg` the trailing
+// parameter paren. The class arrives as a moved-in NodePtr rather than
+// being dug out of `declarator.children[0]` so callers that locate it
+// by an ALIVE-offset walk (`func-pointer-return-decl`) share the
+// builder with the two that know it sits at raw index 0.
+NodePtr build_member_pointer_type(NodePtr return_type, NodePtr class_type,
                                   Node& params_pg) {
     auto fn_type = build_function_type(std::move(return_type), params_pg);
     auto mpt = std::make_unique<Node>();
@@ -465,7 +469,7 @@ NodePtr build_member_pointer_type(NodePtr return_type, Node& declarator,
     mpt->start_loc = fn_type->start_loc;
     mpt->end_loc = fn_type->end_loc;
     mpt->children.push_back(std::move(fn_type));
-    mpt->children.push_back(std::move(declarator.children[0]));
+    mpt->children.push_back(std::move(class_type));
     return mpt;
 }
 
@@ -512,7 +516,7 @@ public:
 
         Node& decl_slot = *p.children[index_alive_offset(p, i, 1)];
         auto mpt = build_member_pointer_type(
-            std::move(p.children[i]), decl_slot,
+            std::move(p.children[i]), std::move(decl_slot.children[0]),
             *p.children[index_alive_offset(p, i, 2)]);
         mpt->children[0]->is_noexcept = spec_noexcept;
         if (qual_const) mpt->children[0]->keyword_id = KeywordId::Const;
@@ -609,7 +613,8 @@ public:
 
         Node& decl_slot = *p.children[index_alive_offset(p, i, 1)];
         auto mpt = build_member_pointer_type(std::move(p.children[i]),
-                                             decl_slot, *p.children[params_at]);
+                                             std::move(decl_slot.children[0]),
+                                             *p.children[params_at]);
         mpt->children[0]->is_noexcept = spec_noexcept;
         if (qual_const) mpt->children[0]->keyword_id = KeywordId::Const;
 
@@ -624,6 +629,202 @@ private:
     static bool is_terminator(const Node* n) {
         return is_punct(n, PunctuatorId::Comma)
             || is_punct(n, PunctuatorId::Assign);
+    }
+};
+
+// The RETURN-position sibling of the two declarator families above: a
+// FUNCTION whose return type is a function pointer / pointer-to-member-
+// function — `int (*pick())(int) { … }`, `int (S::*B())() const;` (#850).
+//
+// The declarator group differs from `func-pointer-decl` /
+// `member-func-pointer-decl` in exactly one place: the name inside the
+// `(*…)` slot carries its OWN parameter list, so what sits there is a
+// function declarator, not a bare NameRef. Four spellings arrive:
+//
+//   plain,  empty : ParenExpr {UnaryOp(*, CallExpr(Name, ArgList))}
+//   plain,  split : ParenGroup{UnaryOp(*, Name), ParenGroup{params}}
+//   member, empty : ParenGroup{Cls, ::, UnaryOp(*, CallExpr(Name, ArgList))}
+//   member, split : ParenGroup{Cls, ::, UnaryOp(*, Name), ParenGroup{params}}
+//
+// Which one arrives is `func-call`'s decision, not a source distinction:
+// it folds `pick ( … )` into a CallExpr whenever every element of the
+// paren reads as an expression (an empty list, or an all-bare-name list
+// like `w(MyC)`), and declines the moment a parameter shows a declarator
+// (`b(int n)`), leaving the paren as a sibling ParenGroup. Both readings
+// name the same parameters, so both are decoded here.
+//
+// `out->name` / `out->cls` / `out->args` are slots (NodePtr*) rather
+// than raw nodes because the caller moves those children out; moving
+// out of a slot never resizes the owning child list, so every other
+// slot pointer stays valid.
+struct RetFnPtrDeclarator {
+    NodePtr* name = nullptr;    // the declarator's NameRef
+    NodePtr* cls = nullptr;     // member spelling: the class type
+    NodePtr* args = nullptr;    // CallExpr spelling: the ArgList
+    Node* params_pg = nullptr;  // split spelling: the parameter ParenGroup
+};
+
+bool match_ret_fn_ptr_declarator(Node& d, RetFnPtrDeclarator* out) {
+    if (d.kind != NodeKind::ParenExpr && d.kind != NodeKind::ParenGroup) {
+        return false;
+    }
+    std::vector<NodePtr*> kids;
+    for (auto& c : d.children) if (c) kids.push_back(&c);
+    std::size_t at = 0;
+    // Optional `Cls ::` prefix — the pointer-to-member spelling. Only
+    // the member forms reach three children, so this cannot mis-fire on
+    // the plain split form (whose child 0 is the UnaryOp).
+    if (kids.size() >= 3
+        && is_type_kind((*kids[0])->kind)
+        && is_punct(kids[1]->get(), PunctuatorId::ScopeResolution)) {
+        out->cls = kids[0];
+        at = 2;
+    }
+    if (kids.size() <= at) return false;
+    Node& unary = **kids[at];
+    if (unary.kind != NodeKind::UnaryOp
+        || unary.punct_id != PunctuatorId::Star
+        || unary.children.size() != 1) return false;
+    Node& inner = *unary.children[0];
+    if (inner.kind == NodeKind::CallExpr) {
+        if (kids.size() != at + 1) return false;
+        if (inner.children.size() != 2) return false;
+        if (inner.children[0]->kind != NodeKind::NameRef) return false;
+        if (inner.children[1]->kind != NodeKind::ArgList) return false;
+        // An argument that is NOT type-shaped means the paren really is
+        // a call. Decline instead of folding on: `take_param_list_from`
+        // drops such an ArgList and would hand back a ZERO-parameter
+        // list, silently losing the arity (the #519 hazard, one rung
+        // further in).
+        for (const auto& a : inner.children[1]->children) {
+            if (a && !is_type_kind(a->kind)) return false;
+        }
+        out->name = &inner.children[0];
+        out->args = &inner.children[1];
+        return true;
+    }
+    if (inner.kind == NodeKind::NameRef) {
+        if (kids.size() != at + 2) return false;
+        const Node* pg = kids[at + 1]->get();
+        if (!pg || pg->kind != NodeKind::ParenGroup) return false;
+        out->name = &unary.children[0];
+        out->params_pg = kids[at + 1]->get();
+        return true;
+    }
+    return false;
+}
+
+// The parameter list of the declared function ITSELF. One helper reads
+// both spellings: the split form hands `take_param_list_from` its
+// ParenGroup directly, the CallExpr form presents the ArgList in the
+// ParenGroup shape that helper expects (its ArgList leg, #519, then
+// rebuilds the ParamDecls).
+NodePtr take_ret_declarator_params(const RetFnPtrDeclarator& d) {
+    if (d.params_pg) return take_param_list_from(*d.params_pg);
+    Node wrapper;
+    wrapper.kind = NodeKind::ParenGroup;
+    wrapper.start_loc = (*d.args)->start_loc;
+    wrapper.end_loc = (*d.args)->end_loc;
+    wrapper.children.push_back(std::move(*d.args));
+    return take_param_list_from(wrapper);
+}
+
+// Does the trailing `(…)` complete the RETURNED function pointer's
+// type? `is_func_param_paren` covers every shape but one: an
+// all-unnamed list whose first element is a bare name folds to an
+// ArgList rather than a ParamList (#519 again — `int (*a())(MyC, int)`),
+// and that helper deliberately rejects an ArgList child. Accept it here
+// on the same terms `take_param_list_from` does, i.e. only when every
+// element is type-shaped.
+bool is_return_params_paren(const Node* pg) {
+    if (is_func_param_paren(pg)) return true;
+    if (!pg || pg->kind != NodeKind::ParenGroup) return false;
+    if (pg->children.size() != 1 || !pg->children[0]) return false;
+    const Node& only = *pg->children[0];
+    if (only.kind != NodeKind::ArgList || only.children.empty()) return false;
+    for (const auto& a : only.children) {
+        if (!a || !is_type_kind(a->kind)) return false;
+    }
+    return true;
+}
+
+// `Type (*Name(Params))(RetParams) ;|{…}` → FuncDecl / FuncDef whose
+// return type is `PointerType(FunctionType(Type, RetParams))`, and the
+// member spelling `Type (Cls::*Name(Params))(RetParams) [cv] ;|{…}`
+// whose return type is
+// `MemberPointerType(FunctionType(Type, RetParams), Cls)`.
+//
+// Nothing downstream learns the declarator was written inside-out: the
+// emitted node is the ordinary FuncDecl / FuncDef child layout
+// (type, name, ParamList, [body]) every other declaration rule builds.
+class FuncPointerReturnDeclRule : public Rule {
+public:
+    std::string_view name() const override {
+        return "func-pointer-return-decl";
+    }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override {
+        return k == NodeKind::ParenExpr || k == NodeKind::ParenGroup;
+    }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody || k == NodeKind::Block; }
+    std::size_t lookforward() const override { return 8; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        const std::size_t decl_at = index_alive_offset(p, i, 1);
+        if (decl_at == static_cast<std::size_t>(-1)) return {};
+        RetFnPtrDeclarator declr;
+        if (!match_ret_fn_ptr_declarator(*p.children[decl_at], &declr)) {
+            return {};
+        }
+        const std::size_t params_at = index_alive_offset(p, i, 2);
+        if (params_at == static_cast<std::size_t>(-1)) return {};
+        // The parameter-paren gate is what separates this declarator
+        // from a call chain: inside a Block, `handler(*get())(x);`
+        // presents the same three slots. `func-call` outranks us and
+        // claims that shape first, but the gate keeps the rule honest
+        // independently of priority.
+        if (!is_return_params_paren(p.children[params_at].get())) return {};
+
+        // The suffix belongs to the POINTED-TO function type, not to
+        // the function being declared: `int (*p())(int) noexcept` makes
+        // the returned pointer's target noexcept. Only the member
+        // spelling may carry a cv-/ref-qualifier ([dcl.fct]/7 —
+        // `int (*)() const` is ill-formed), so the plain leg absorbs
+        // the exception spec alone.
+        std::size_t k = index_alive_offset(p, i, 3);
+        if (k == static_cast<std::size_t>(-1)) return {};
+        bool spec_noexcept = false;
+        bool qual_const = false;
+        k = declr.cls
+            ? absorb_member_fn_suffix(p, k, &qual_const, &spec_noexcept)
+            : absorb_exception_spec(p, k, &spec_noexcept);
+        if (k == static_cast<std::size_t>(-1)) return {};
+        const Node* term = p.children[k].get();
+        const bool is_def = term
+            && (term->kind == NodeKind::Block
+                 || term->kind == NodeKind::TryStmt);
+        if (!is_def && !is_punct(term, PunctuatorId::Semicolon)) return {};
+
+        auto params = take_ret_declarator_params(declr);
+        auto name = std::move(*declr.name);
+        auto ret = declr.cls
+            ? build_member_pointer_type(std::move(p.children[i]),
+                                        std::move(*declr.cls),
+                                        *p.children[params_at])
+            : wrap_in_pointer(build_function_type(std::move(p.children[i]),
+                                                  *p.children[params_at]));
+        // Child 0 is the FunctionType under either wrapper.
+        ret->children[0]->is_noexcept = spec_noexcept;
+        if (qual_const) ret->children[0]->keyword_id = KeywordId::Const;
+
+        auto rep = fresh(is_def ? NodeKind::FuncDef : NodeKind::FuncDecl,
+                         *ret, *p.children[k]);
+        rep->children.push_back(std::move(ret));
+        rep->children.push_back(std::move(name));
+        rep->children.push_back(std::move(params));
+        if (is_def) rep->children.push_back(std::move(p.children[k]));
+        return {k + 1 - i, std::move(rep)};
     }
 };
 
@@ -1185,6 +1386,9 @@ RulePtr make_member_func_pointer_type_rule() {
 }
 RulePtr make_member_func_pointer_param_rule() {
     return std::make_unique<MemberFuncPointerParamRule>();
+}
+RulePtr make_func_pointer_return_decl_rule() {
+    return std::make_unique<FuncPointerReturnDeclRule>();
 }
 RulePtr make_array_pointer_decl_rule() {
     return std::make_unique<ArrayPointerDeclRule>();

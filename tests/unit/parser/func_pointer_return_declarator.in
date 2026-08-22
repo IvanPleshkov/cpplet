@@ -1,0 +1,53 @@
+// #850 — a function whose RETURN type is a function pointer / pointer-
+// to-member-function. The declarator is written inside-out: the name and
+// its own parameter list sit inside the `(*…)` slot, and the trailing
+// `(…)` completes the POINTED-TO function's type.
+//
+// Every declaration below must fold to a FuncDecl / FuncDef whose child
+// 0 is a PointerType(FunctionType(…)) / MemberPointerType(FunctionType
+// (…), Cls) and whose child 2 is the declared function's OWN ParamList.
+// Before the fix all of them survived as raw `Type ParenExpr ParenGroup
+// ;` sibling runs and every name they declare went missing.
+
+struct S {
+    int v;
+    int get() const;
+};
+
+// Plain spelling, no parameters — `func-call` folds `pick ( )` into a
+// CallExpr, so the declarator arrives as
+// `ParenExpr{UnaryOp(*, CallExpr(pick, ArgList))}`.
+int (*pick())(int);
+
+// …with parameters of its own: a declarator inside the paren makes
+// `func-call` decline, so the declarator arrives split as
+// `ParenGroup{UnaryOp(*, choose), ParenGroup{ParamList}}`.
+int (*choose(int n, char tag))(int);
+
+// An all-unnamed parameter list of bare names still reads as an
+// expression list, so this one comes back as a CallExpr with a
+// type-shaped ArgList (#519's shape, one rung further in).
+int (*by_type(S))(int);
+
+// The trailing `(…)` may itself be an ArgList for the same reason.
+int (*wide())(S, int);
+
+// `noexcept` after the trailing paren belongs to the POINTED-TO
+// function type, not to the function being declared.
+int (*nothrow())(int) noexcept;
+
+// Definition form — the terminator is a Block instead of a `;`.
+int (*define())(int) { return 0; }
+
+// Member spelling: the declarator group gains a leading `Cls ::`, and
+// the return type becomes a MemberPointerType.
+int (S::*member())() const;
+int (S::*member_args(int n))() const;
+
+namespace N {
+    int (*in_namespace())(int);
+}
+
+struct Holder {
+    int (*in_class())(int);
+};

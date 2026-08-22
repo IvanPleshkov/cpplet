@@ -327,6 +327,16 @@ RuleSet build_rules() {
     // owner (that declarator is a 3-child `[S, ::, *]` group this rule
     // does not match anyway). #835.
     rs.add(make_member_func_pointer_param_rule());
+    // RETURN-position form of the same declarator family —
+    // `int (*pick())(int) { … }`, `int (S::*B())() const;`. The window
+    // is `Type <declarator-group> <params> ;|{…}`, the same three slots
+    // the four rules above start from, but the group holds a FUNCTION
+    // declarator (`(*Name(…))`) rather than a bare name, so none of
+    // them matches it and the whole declaration used to survive as raw
+    // tokens. Placed after them for that reason: the shapes are
+    // disjoint, and keeping the simpler declarators' owners first
+    // means this rule only ever sees what they declined. #850.
+    rs.add(make_func_pointer_return_decl_rule());
     // `Type (*Name)[N] [= Init];` and `Type (&Name)[N] [= Init];` —
     // pointer/reference to array. Same `(...)[...]` declarator family.
     rs.add(make_array_pointer_decl_rule());
