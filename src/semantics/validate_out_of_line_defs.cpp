@@ -186,10 +186,62 @@ struct Checker {
         complain(dd, "~" + std::string(cls->name), *cls);
     }
 
+    // `struct R::Ctx { … };` — the out-of-line definition of a nested
+    // class ([class.nest]/3). The name slot is a QualifiedName whose
+    // last component must already be declared as a member TYPE of the
+    // owner; the definition COMPLETES that member, it may not
+    // introduce one. `register_struct_decl` refuses to register a
+    // qualified head with no prior declaration for exactly that
+    // reason, so a miss here means the body was never consumed and the
+    // nested type stays incomplete — which used to be silent, and cost
+    // 26 Placeholders in src/parser/driver.cpp alone (#844).
+    //
+    // One-sided like its siblings: an unresolvable qualifier, a
+    // TemplateId component, a class template owner and a forward
+    // declaration all leave `owner_class` null and this pass mute.
+    void check_nested_class_def(const Node& cd, Scope* outer) const {
+        const Node* name = child_at(cd, 0);
+        if (!name || name->kind != NodeKind::QualifiedName
+            || name->children.size() < 2) {
+            return;
+        }
+        // Only a DEFINITION is judged. The parser never folds
+        // `struct R::Ctx;` into a ClassDecl (it is not a declaration),
+        // but check the body anyway so the pass stays honest about the
+        // shape it claims to cover.
+        bool has_body = false;
+        for (const auto& c : cd.children) {
+            if (c && c->kind == NodeKind::ClassBody) { has_body = true; break; }
+        }
+        if (!has_body) return;
+        const Node* member = name->children.back().get();
+        if (!member || member->kind != NodeKind::NameRef
+            || member->text.empty()) {
+            return;
+        }
+        std::vector<std::string_view> path;
+        for (std::size_t i = 0; i + 1 < name->children.size(); ++i) {
+            const Node* c = name->children[i].get();
+            if (!c || !name_path(*c, path)) return;
+        }
+        const Declaration* cls = owner_class(st, path, outer);
+        if (!cls) return;
+        const auto* found = cls->introduced_scope->find_direct(member->text);
+        if (found) {
+            for (const Declaration* d : *found) {
+                if (d && d->kind == DeclKind::Type) return;
+            }
+        }
+        complain(cd, member->text, *cls);
+    }
+
     void walk(Node& n, Scope* outer) const {
         switch (n.kind) {
             case NodeKind::FuncDef:
                 check_func_def(n, outer);
+                break;
+            case NodeKind::ClassDecl:
+                check_nested_class_def(n, outer);
                 break;
             case NodeKind::CtorDef:
                 check_ctor_def(n, outer);

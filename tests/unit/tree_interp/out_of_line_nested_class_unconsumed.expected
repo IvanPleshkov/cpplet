@@ -1,0 +1,2 @@
+<unknown>:18:1: error: out-of-line definition of 'R::Ctx' does not name a member of 'R'
+<unknown>:32:1: error: out-of-line definition of 'S::Missing' does not name a member of 'S'

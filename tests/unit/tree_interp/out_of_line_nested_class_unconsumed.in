@@ -1,0 +1,40 @@
+// #844 — the nested-class arm of the #562 validator. An out-of-line
+// class definition whose qualifier names a real class but whose last
+// component is NOT a member type of it consumes nothing: the body is
+// dead, the name it appears to define never exists, and every use of
+// it downstream would lower to a Placeholder. `struct R::Ctx { … };`
+// is only ever the COMPLETION of a `struct Ctx;` declared inside `R`
+// ([class.nest]/3) — it may not introduce a new member — so
+// `validate_out_of_line_defs` rejects it before lowering, exactly as
+// it already rejects `void C::foo() { … }` for a `C` with no `foo`.
+//
+// g++ -std=c++20 rejects both of these too ("no members matching
+// 'R::Ctx' in 'struct R'").
+
+struct R {
+    int x;
+};
+
+struct R::Ctx {
+    int y;
+};
+
+struct S {
+    struct Declared;
+};
+
+// Consumed — S really does declare `Declared`. No diagnostic.
+struct S::Declared {
+    int z;
+};
+
+// Not consumed — `S` has no `Missing`.
+class S::Missing {
+    int w;
+};
+
+int main() {
+    S::Declared d;
+    d.z = 1;
+    return d.z == 1 ? 0 : 1;
+}

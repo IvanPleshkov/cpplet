@@ -61,8 +61,23 @@ void Lowerer::collect_classes(const Node& n) {
             return;
         case NodeKind::ClassDecl: {
             if (n.children.empty()) return;
-            const Node& name_n = *n.children[0];
-            if (name_n.kind != NodeKind::NameRef) return;
+            const Node* name_p = n.children[0].get();
+            // Out-of-line definition of a forward-declared nested class
+            // (`struct R::Ctx { … };`) — the name slot is a
+            // QualifiedName. scope_builder re-points the nested
+            // Declaration's `ast_node` at THIS node, and lower_type
+            // reaches the ir::Class through `class_ast_to_ir_[ast_node]`,
+            // so the body has to be collected under this key or the
+            // type resolves to null and every use lowers to a
+            // Placeholder (#844). The ir::Class carries the bare last
+            // component, matching what an in-class nested definition
+            // produces.
+            if (name_p && name_p->kind == NodeKind::QualifiedName) {
+                name_p = name_p->children.empty()
+                           ? nullptr : name_p->children.back().get();
+            }
+            if (!name_p || name_p->kind != NodeKind::NameRef) return;
+            const Node& name_n = *name_p;
             auto cls = std::make_unique<Class>();
             cls->name = name_n.text;
             cls->start_loc = n.start_loc;

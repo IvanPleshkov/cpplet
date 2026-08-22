@@ -129,17 +129,33 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
         body_idx = index_alive_offset(p, body_idx, 1);
     }
     if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
+    // A `QualifiedName` head is the out-of-line definition of a
+    // forward-declared NESTED class — `struct R::Ctx { … };` for a
+    // `struct Ctx;` inside `R` ([class.nest]/3), or the same idiom
+    // through a namespace (`struct ns::C { … };`). The qualified-name
+    // rule (registered far earlier, spike_rules.cpp) has already
+    // folded `R :: Ctx` by the time this rule runs, so without this
+    // arm the whole declaration fell out of the fixpoint unfolded:
+    // `QualifiedName`, `ClassBody`, `;` as three loose Root siblings,
+    // the nested type stayed incomplete, and every member access
+    // through it lowered to a Placeholder (#844).
+    bool qualified_head = false;
     const Node* maybe_name = p.children[body_idx].get();
     if (maybe_name && (maybe_name->kind == NodeKind::NameRef
-                        || maybe_name->kind == NodeKind::TemplateId)) {
+                        || maybe_name->kind == NodeKind::TemplateId
+                        || maybe_name->kind == NodeKind::QualifiedName)) {
+        qualified_head = maybe_name->kind == NodeKind::QualifiedName;
         name_idx = body_idx;
         body_idx = index_alive_offset(p, body_idx, 1);
         if (body_idx == static_cast<std::size_t>(-1)) return std::nullopt;
     }
 
     // Forward declaration `class Foo;` — name followed directly by `;`,
-    // no body.
-    if (name_idx != SIZE_MAX) {
+    // no body. Never taken for a qualified head: `struct R::Ctx;` is not
+    // a declaration ([dcl.type.elab]/1 — an elaborated-type-specifier
+    // with a nested-name-specifier cannot introduce a name), so leaving
+    // it unfolded keeps this rule one-sided about the shape it accepts.
+    if (name_idx != SIZE_MAX && !qualified_head) {
         const Node* maybe_semi = p.children[body_idx].get();
         if (is_punct(maybe_semi, PunctuatorId::Semicolon)) {
             auto rep = fresh(NodeKind::ClassDecl, *k, *maybe_semi);

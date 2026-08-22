@@ -1,0 +1,84 @@
+// #844 — out-of-line definition of a forward-declared NESTED class
+// (`struct R::Ctx { … };` for a `struct Ctx;` inside `R`,
+// [class.nest]/3). The whole declaration used to fall out of the
+// parser fixpoint unfolded — the skeleton pass's elaborated-type-spec
+// rule ate the `struct` before `R :: Ctx` had folded into a
+// QualifiedName — so the nested type stayed INCOMPLETE and every
+// member access through it lowered to a Placeholder, in main just as
+// much as in a member function. Exit code N = failing case.
+struct R {
+    struct A;
+    struct B;
+    int f(A& a);
+};
+// The out-of-line body completes R::A: members visible, layout known.
+struct R::A { int x; int y; int sum() const { return x + y; } };
+// A second nested class defined out-of-line, using the first by value.
+struct R::B { R::A a; int z; };
+int R::f(A& a) { return a.sum(); }
+
+// By-value member field of an unrelated struct — needs the completed
+// layout, not just a name.
+struct Holder { R::A a; int t; };
+
+// Namespace-qualified spelling of the same idiom.
+namespace ns { struct C; }
+struct ns::C { int v; };
+
+// Nested-in-nested: the qualifier is itself two components deep.
+struct Outer { struct Inner { struct Deeper; int q; }; };
+struct Outer::Inner::Deeper { int d; };
+
+// `class` head, `struct` out-of-line body — the class-key need not
+// match ([dcl.type.elab]/3 only requires class-key agreement for
+// union), and the member is public by explicit access-spec.
+class K { public: struct Kc; };
+struct K::Kc { int k; };
+
+// Out-of-line nested definition WITH a base-specifier.
+struct Base { int b; };
+struct W { struct D; };
+struct W::D : Base { int w; };
+
+// Nested union, and a nested class with a constructor + const method
+// returned by value from an out-of-line member function.
+struct U { union Un; };
+union U::Un { int a; };
+struct M {
+    struct Ctx;
+    Ctx make();
+};
+struct M::Ctx {
+    int x;
+    Ctx() : x(11) {}
+    int get() const { return x; }
+};
+M::Ctx M::make() { return Ctx(); }
+
+int main() {
+    R r;
+    R::A a; a.x = 2; a.y = 3;
+    if (a.x + a.y != 5) return 1;        // member access from main
+    if (a.sum() != 5) return 2;          // method of the completed type
+    if (r.f(a) != 5) return 3;           // through an out-of-line member fn
+    R::B b; b.a.x = 7; b.a.y = 1; b.z = 9;
+    if (b.a.sum() != 8) return 4;        // nested-by-value field
+    if (b.z != 9) return 5;
+    if (sizeof(R::A) != 2 * sizeof(int)) return 6;   // layout is real
+    if (sizeof(R::B) != 3 * sizeof(int)) return 7;
+    Holder h; h.a.x = 4; h.a.y = 6; h.t = 1;
+    if (h.a.sum() != 10) return 8;       // field of an unrelated struct
+    if (h.t != 1) return 9;              // …and it did not overlap
+    ns::C c; c.v = 12;
+    if (c.v != 12) return 10;            // namespace-qualified owner
+    Outer::Inner::Deeper d; d.d = 13;
+    if (d.d != 13) return 11;            // two-component qualifier
+    K::Kc kc; kc.k = 14;
+    if (kc.k != 14) return 12;           // class owner, struct body
+    W::D wd; wd.b = 4; wd.w = 5;
+    if (wd.b + wd.w != 9) return 13;     // base subobject + own field
+    U::Un u; u.a = 15;
+    if (u.a != 15) return 14;            // nested union
+    if (M().make().get() != 11) return 15;   // ctor + const method
+    return 0;
+}

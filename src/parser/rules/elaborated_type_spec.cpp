@@ -48,7 +48,7 @@ public:
             || k == NodeKind::ClassBody
             || k == NodeKind::ParamList;
     }
-    std::size_t lookforward() const override { return 3; }
+    std::size_t lookforward() const override { return 8; }
     RuleResult apply(Node& p, std::size_t i) const override {
         const Node* kw = peek(p, i);
         if (!kw || kw->kind != NodeKind::TokenKw) return {};
@@ -59,7 +59,31 @@ public:
         if (!name) return {};
         if (name->kind != NodeKind::NameRef
             && name->kind != NodeKind::QualifiedName) return {};
-        const Node* after = peek(p, i, 2);
+        // Walk forward over a still-raw `:: Name` chain before asking
+        // what follows the name. In the SKELETON pass the qualified-
+        // name rule has not run yet, so `struct R :: Ctx { … };` sits
+        // here as five raw siblings and `after` was the `::` — none of
+        // the refusals below matched, this rule ate `struct R`, and the
+        // class definition was decapitated: the leftover
+        // `QualifiedName ClassBody ;` never folded and the nested class
+        // stayed incomplete for the whole TU (#844). The refusal has to
+        // look past the WHOLE nested-name-specifier; the consumed range
+        // stays `struct` + the first name either way, so a genuine
+        // elaborated-type-specifier (`struct ns::Tag* p;`) still
+        // collapses and qualified-name folds the rest as before.
+        std::size_t after_off = 2;
+        const Node* after = peek(p, i, static_cast<long>(after_off));
+        while (is_punct(after, PunctuatorId::ScopeResolution)) {
+            const Node* nxt = peek(p, i, static_cast<long>(after_off) + 1);
+            if (!nxt || (nxt->kind != NodeKind::NameRef
+                         && nxt->kind != NodeKind::TokenId
+                         && nxt->kind != NodeKind::TemplateId
+                         && nxt->kind != NodeKind::QualifiedName)) {
+                break;
+            }
+            after_off += 2;
+            after = peek(p, i, static_cast<long>(after_off));
+        }
         // Refuse to fire on shapes that class-decl owns:
         //  * `struct Foo { ... };` — ClassBody follows.
         //  * `struct Foo;` — forward declaration.

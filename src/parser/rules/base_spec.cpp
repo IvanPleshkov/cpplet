@@ -35,11 +35,14 @@ public:
         if (head_kw->keyword_id != KeywordId::Class
             && head_kw->keyword_id != KeywordId::Struct) return {};
         // Head name is usually `NameRef Foo`; for class-template
-        // specialisations the head is a `TemplateId(Foo, args)` —
-        // accept both shapes.
+        // specialisations the head is a `TemplateId(Foo, args)`, and
+        // for the out-of-line definition of a forward-declared nested
+        // class with a base (`struct W::D : Base { … };`, #844) it is a
+        // `QualifiedName` — accept all three shapes.
         if (!head_name) return {};
         if (head_name->kind != NodeKind::NameRef
-            && head_name->kind != NodeKind::TemplateId) return {};
+            && head_name->kind != NodeKind::TemplateId
+            && head_name->kind != NodeKind::QualifiedName) return {};
 
         // Walk forward parsing comma-separated `[virtual]? [access]? base-name`
         // entries (either ordering of virtual/access is accepted per C++).

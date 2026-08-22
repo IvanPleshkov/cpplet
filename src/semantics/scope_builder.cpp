@@ -470,7 +470,36 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
         visit_children(st, *sd.children.front(), parent);
         return;
     }
-    const std::string_view nm = name_of(*sd.children[0], st);
+    // Out-of-line definition of a forward-declared NESTED class:
+    // `struct R::Ctx { … };` completes the `struct Ctx;` declared
+    // inside `R` ([class.nest]/3), and `struct ns::C { … };` does the
+    // same through a namespace. The declaration belongs in the OWNER's
+    // scope, not in the scope the definition is written at, so
+    // re-target `parent` and take the LAST component as the name — the
+    // forward → body upgrade below (which already coalesces
+    // `struct X;` with a later `struct X { … };`) then does the rest,
+    // including re-pointing the existing Declaration's `ast_node` at
+    // this body. Same treatment `register_func_def` gives
+    // `int C::get() { … }`. Before #844 `name_of` on a QualifiedName
+    // came back empty, this function bailed, and the body was dropped
+    // whole: `R::Ctx` stayed incomplete for the rest of the TU and
+    // every member access through it lowered to a Placeholder.
+    const Node* name_slot = sd.children[0].get();
+    const bool qualified_head = name_slot->kind == NodeKind::QualifiedName;
+    if (qualified_head) {
+        const Node* last = name_slot->children.empty()
+                             ? nullptr : name_slot->children.back().get();
+        if (!last || last->kind != NodeKind::NameRef) return;
+        // A `TemplateId` qualifier (`Tmpl<T>::Ctx`) resolves to no
+        // single scope — `out_of_line_owner_scope` returns null and we
+        // leave the shape alone, exactly as the function-definition
+        // path does.
+        Scope* owner = out_of_line_owner_scope(st, *name_slot, parent);
+        if (!owner) return;
+        parent = owner;
+        name_slot = last;
+    }
+    const std::string_view nm = name_of(*name_slot, st);
     if (nm.empty()) return;
 
     // Detect redeclaration: forward decl `struct X;` followed by body
@@ -504,6 +533,15 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             break;
         }
     }
+    // A qualified head only ever COMPLETES a member that the owner
+    // already declares — it may never introduce one. `struct R::Ctx
+    // { … };` with no `struct Ctx;` inside `R` is ill-formed
+    // ([class.nest]/3, and [namespace.memdef]/2 for the namespace
+    // spelling), and registering it here would hide the mistake AND
+    // make `validate_out_of_line_defs`'s sibling check (#562/#844)
+    // structurally unable to see it — the name it looks for would be
+    // the one this call had just created.
+    if (qualified_head && !existing) return;
     Declaration* decl;
     Scope* class_scope;
     if (existing) {

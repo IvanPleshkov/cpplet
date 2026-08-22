@@ -1,0 +1,23 @@
+// #844 across TUs. TU 1 (aux_oln_nested_impl.cpp) carries the
+// out-of-line definition of `R::Ctx`, which the shared header only
+// forward-declares; this TU sees `R::Ctx` as an incomplete type and
+// only ever handles it by reference, as [class.nest] intends. Two
+// halves are pinned: the definition still binds inside TU 1 after the
+// merge (it did not before — the whole declaration fell out of the
+// parser fixpoint and every member access lowered to a Placeholder),
+// and merging the header's `struct R` from two TUs does not smuggle
+// TU 1's completed `Ctx` into a diagnostic here.
+#include "aux_oln_nested_shared.h"
+
+// Legal with an incomplete nested type: a reference, and a member
+// function declared to take one.
+int use_by_ref(R& r, R::Ctx& c) { return r.f(c); }
+
+int main() {
+    if (tu1_via_ctx(21) != 121) return 1;   // TU 1 owns the members
+    if (tu1_via_ctx(0) != 100) return 2;    // …and R::seed too
+    R r;
+    r.seed = 5;
+    if (r.seed != 5) return 3;              // R itself stays usable here
+    return 0;
+}
