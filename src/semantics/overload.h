@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,32 @@ bool resolve_overloads(SymbolTable& st,
                        InstanceRegistry& registry,
                        Diagnostics& diagnostics,
                        Node& root);
+
+// #855 — the same walk, restricted to instance trees appended to
+// `registry` at or after index `first_entry` (plus everything the walk
+// itself appends, so nested chains drain transitively). No TU root is
+// visited and no pre-existing instance is re-walked.
+//
+// Why it exists: `resolve_overloads` above is what pins
+// `resolved_decl` on the call sites INSIDE a materialised instance
+// body, and `run_pipeline` only reaches instances that already existed
+// when its resolve fixpoint ran. Instances born LATER — the IR layer's
+// `try_instantiate_ctor_template` + `drain_pending_instances` pair —
+// never saw it, so every call in their bodies arrived at the lowerer
+// unpinned and `resolve_call_target_free`'s bare-name fallback
+// re-resolved it by UNQUALIFIED lookup from the enclosing scope. For
+// a recursive static walker (`tget<U, Head, Tail...>::at` calling
+// `tget<U, Tail...>::at`) that fallback finds the enclosing class's
+// own `at` and the walker self-recurses (#855). Calling this right
+// after the drain gives those instances the one completion step the
+// phase-time path already gave their siblings.
+//
+// Return value has the same "something happened" meaning as
+// `resolve_overloads`.
+bool resolve_overloads_in_new_instances(SymbolTable& st,
+                                        InstanceRegistry& registry,
+                                        Diagnostics& diagnostics,
+                                        std::size_t first_entry);
 
 // SFINAE-style constructibility probe: `bool` answer to "is the
 // expression `T(declval<Args>()...)` well-formed?". Used by the

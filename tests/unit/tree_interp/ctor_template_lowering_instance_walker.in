@@ -1,0 +1,55 @@
+// #855 — a ctor TEMPLATE that only the lowerer instantiates
+// (`try_instantiate_ctor_template`, reached because `v = 7L` has no
+// converting `operator=` and must go through the converting ctor)
+// creates its instance AFTER run_pipeline's resolve fixpoint has run.
+// Nothing then pinned `resolved_decl` on the call sites inside that
+// instance — or inside the further instances the drain materialises
+// for it — so the lowerer's bare-name fallback re-resolved each
+// callee by UNQUALIFIED lookup from the enclosing scope. For the
+// recursive static walker below that finds `tget<U, Head, Tail...>`'s
+// OWN `at` instead of `tget<U, Tail...>::at`, and the walk self-
+// recurses past the end of the storage chain
+// ("cps-interp: FieldAccess index out of range", rc=1).
+//
+// The std/variant shape this abstracts is covered by
+// tests/std/variant/assign_without_read.in. Load-bearing here: NOTHING
+// else in the TU may name `tget<long, int, long>` — one phase-time use
+// creates the healthy instance and hides the bug.
+template <class... Ts> struct storage;
+template <> struct storage<> {};
+template <class Head, class... Tail>
+struct storage<Head, Tail...> {
+    Head head_{};
+    storage<Tail...> tail_{};
+};
+
+template <class U, class... Ts> struct tget;
+template <class U, class... Tail>
+struct tget<U, U, Tail...> {
+    static U& at(storage<U, Tail...>& s) { return s.head_; }
+};
+template <class U, class Head, class... Tail>
+struct tget<U, Head, Tail...> {
+    static U& at(storage<Head, Tail...>& s) {
+        return tget<U, Tail...>::at(s.tail_);
+    }
+};
+
+template <class... Types>
+struct V {
+    storage<Types...> st;
+    V() {}
+    template <class T> V(const T& v) {
+        T& slot = tget<T, Types...>::at(st);
+        slot = v;
+    }
+    V& operator=(const V& o) { st = o.st; return *this; }
+};
+
+int main() {
+    V<int, long> v;
+    v = 7L;
+    // The long slot is the SECOND link of the chain; a walker that
+    // stopped one hop early would leave this 0.
+    return static_cast<int>(v.st.tail_.head_);
+}

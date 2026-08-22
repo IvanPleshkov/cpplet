@@ -1,0 +1,80 @@
+// std::variant — CONVERTING ASSIGNMENT IN A TU THAT NEVER READS THE
+// VARIANT (#855). `v = 7L` has no converting `operator=` in cpplet's
+// header (deliberate, CB-198): the scalar converts to a `variant`
+// temporary through the templated converting CTOR, which the LOWERER
+// instantiates on demand (`try_instantiate_ctor_template`). An
+// instance born at lowering time used to skip the resolve pass that
+// pins the call sites inside its body — the pass `run_pipeline` runs
+// over every instance that already exists — so the recursive walker
+// `__variant_detail::tget<U, Head, Tail...>::at` re-resolved its own
+// `tget<U, Tail...>::at` call by UNQUALIFIED lookup, found ITSELF,
+// and self-recursed until the storage chain ran out:
+// "cps-interp: FieldAccess index out of range", rc=1.
+//
+// The bug hid the moment the TU contained ANY `std::get` /
+// `holds_alternative` over the same variant type, because that
+// instantiated the walker during the semantic phase instead. So this
+// test deliberately reads NOTHING through those two. Do not "improve"
+// it by switching the asserts to `std::get` — that would silently stop
+// testing #855. The `get`-based coverage lives in convert_assign.in.
+//
+// TWO LAYERS of assert, on purpose:
+//   PRIMARY   — `index()`, the public surface. It walks `afind`, a
+//               chain unrelated to the `tget` one the bug lives in, so
+//               it is both a legitimate observation and immune to any
+//               rename of variant's internals. Assert 1 is the whole
+//               point of the test in one line: after `v = 7L` the
+//               active alternative must be 1.
+//   SECONDARY — the header's exposed `__store_` slots, which pin the
+//               VALUE as well as the arm. These couple to internal
+//               names; if a later refactor renames `__store_` /
+//               `head_` / `tail_`, delete or re-spell those lines —
+//               the primary asserts above still carry the regression.
+//
+// Exit code = which assert failed; 0 means all passed.
+
+#include <variant>
+
+struct Pt { int x; };
+
+int main() {
+    // 1 (PRIMARY): the exact shape of #855 — assign, then observe the
+    // arm through the public surface only. Pre-fix this line was never
+    // reached: the assignment itself died in the walker.
+    std::variant<int, long> v;
+    v = 7L;
+    if (v.index() != 1) return 1;
+
+    // 2: the default state is still reachable and still alternative 0.
+    std::variant<int, long> v0;
+    if (v0.index() != 0) return 2;
+
+    // 3: back to the first alternative.
+    v = 9;
+    if (v.index() != 0) return 3;
+
+    // 4 (PRIMARY) / 5 (SECONDARY): the assigned value really landed in
+    // the long slot, not just the arm marker.
+    v = 11L;
+    if (v.index() != 1) return 4;
+    if (v.__store_.tail_.head_ != 11L) return 5;
+
+    // 6 (PRIMARY) / 7 (SECONDARY): a three-alternative pack, so the
+    // walker recurses twice before reaching the slot.
+    std::variant<int, long, Pt> w;
+    w = 5L;
+    if (w.index() != 1) return 6;
+    if (w.__store_.tail_.head_ != 5L) return 7;
+
+    // 9 (PRIMARY) / 10 (SECONDARY): switching to the class alternative
+    // at the pack's tail.
+    w = Pt{8};
+    if (w.index() != 2) return 9;
+    if (w.__store_.tail_.tail_.head_.x != 8) return 10;
+
+    // 11: and back off it.
+    w = 3;
+    if (w.index() != 0) return 11;
+
+    return 0;
+}

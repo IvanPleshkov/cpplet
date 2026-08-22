@@ -1253,6 +1253,12 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
                                    pack_mapping, owned_storage)) {
             return nullptr;
         }
+        // #855 — everything appended to the registry from here on is
+        // an instance born AFTER run_pipeline's resolve fixpoint, so
+        // nothing has pinned the call sites in its body yet. Remember
+        // where the tail starts; the drain below is followed by the
+        // resolve pass those instances missed.
+        const std::size_t pre_inst_entries = reg_.entries().size();
         Declaration* inst_decl = outer_inst
             ? instantiate_on_demand(member, mapping, pack_mapping,
                                      outer_inst, st_, reg_, diag_)
@@ -1295,7 +1301,72 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
             resolve_overloads(st_, reg_, diag_,
                               const_cast<Node&>(*inst_decl->ast_node));
         }
-        drain_pending_instances(st_, reg_, diag_);
+        // #855 — DRAIN and RESOLVE to a fixpoint, not once each.
+        //
+        // The completion step the phase-time path gives every instance
+        // and this one used to skip: `run_pipeline`'s resolve fixpoint
+        // walks the whole registry, so an instance created BEFORE it
+        // has `resolved_decl` pinned on the call sites in its body;
+        // the ctor instance above and everything the drain
+        // materialises for it were created after, and arrive at the
+        // lowerer unpinned. `resolve_call_target_free` then falls back
+        // to UNQUALIFIED lookup of the callee's leaf name from the
+        // enclosing scope, which for a recursive static walker
+        // (`tget<U, Head, Tail...>::at` calling `tget<U, Tail...>::at`
+        // in std/variant) finds the enclosing class's OWN `at` and
+        // self-recurses until the storage chain runs out
+        // ("FieldAccess index out of range").
+        //
+        // The two halves feed each other, so ONE of each is not
+        // enough: the drain materialises instances the resolve pass
+        // must then walk, and the resolve pass' picker can itself
+        // instantiate — and THOSE were never drained, so their own
+        // nested TemplateIds stayed unmaterialised. Alternate until a
+        // resolve round adds nothing. The resolve half is restricted
+        // to the registry TAIL each round so no pre-existing,
+        // already-correct pin is re-derived — the same caution the
+        // `has_synth_closure` gate above encodes.
+        //
+        // Bounded like run_pipeline's two resolve fixpoints (#446):
+        // real input settles in one round (the very first resolve adds
+        // nothing), so exhausting the cap means the loop is not
+        // converging, and per #446 that is a HARD ERROR rather than a
+        // silent hand-off of a half-resolved tree to the lowerer. The
+        // cap mirrors `--max-resolve-rounds`' default of 8; it is a
+        // constant rather than a flag because nothing can reach it
+        // without a compiler bug.
+        constexpr int kMaxLateInstanceRounds = 8;
+        std::size_t walked_upto = pre_inst_entries;
+        bool converged = false;
+        for (int round = 0; round < kMaxLateInstanceRounds; ++round) {
+            drain_pending_instances(st_, reg_, diag_);
+            const std::size_t before_resolve = reg_.entries().size();
+            resolve_overloads_in_new_instances(st_, reg_, diag_,
+                                                walked_upto);
+            const std::size_t after_resolve = reg_.entries().size();
+            // The walk's own index loop ran to the registry's end, so
+            // everything below `after_resolve` is resolved; the next
+            // round only has to look past it.
+            walked_upto = after_resolve;
+            if (after_resolve == before_resolve) {
+                converged = true;
+                break;
+            }
+        }
+        if (!converged) {
+            DiagnosticLocation eloc;
+            eloc.line =
+                static_cast<std::uint32_t>(loc_src.start_loc.line);
+            eloc.column =
+                static_cast<std::uint32_t>(loc_src.start_loc.column);
+            diag_.error(eloc,
+                "late template instantiation did not converge after "
+                + std::to_string(kMaxLateInstanceRounds)
+                + " drain/resolve rounds while instantiating a"
+                  " constructor template; refusing to lower a"
+                  " half-resolved instance");
+            return nullptr;
+        }
         std::vector<const Node*> new_class_trees;
         // Snapshot the pre-collection class set so we can detect
         // closures synthesized into FuncDef/CtorDef instances below.

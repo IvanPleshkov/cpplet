@@ -6704,6 +6704,23 @@ bool can_assign_type(const Node& target_type,
 // it before each pass and after walk gives a transition count.
 namespace { extern thread_local int resolve_overloads_change_count; }
 
+// The per-entry half of the registry walk, shared by the two callers
+// below (#855). Every materialised instance body is resolved in ITS
+// OWN scope — `st.scope_for(tree)`, root only as a fallback — because
+// a name inside an instance must see the instance's template params,
+// not the TU root. One copy so the whole-registry pass and the
+// tail-only pass can never drift apart.
+static void resolve_one_instance_tree(SymbolTable& st,
+                                      InstanceRegistry& registry,
+                                      Diagnostics& diagnostics,
+                                      Instance* entry) {
+    if (!entry || entry->pruned || !entry->tree) return;
+    Node* tree = entry->tree.get();
+    Scope* tree_scope = st.scope_for(tree);
+    walk(st, registry, diagnostics, *tree,
+          tree_scope ? tree_scope : &st.root());
+}
+
 bool resolve_overloads(SymbolTable& st,
                        InstanceRegistry& registry,
                        Diagnostics& diagnostics,
@@ -6719,14 +6736,12 @@ bool resolve_overloads(SymbolTable& st,
     // template bodies (e.g. `describe(x)` inside an instantiated
     // `run<T>`) get their callee resolved. The picker may itself
     // create new instances during this walk; we iterate by index so
-    // newly-appended entries get visited too.
-    const auto& entries = registry.entries();
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        const auto& entry = entries[i];
-        if (entry->pruned || !entry->tree) continue;
-        Scope* tree_scope = st.scope_for(entry->tree.get());
-        walk(st, registry, diagnostics, *entry->tree,
-              tree_scope ? tree_scope : &st.root());
+    // newly-appended entries get visited too. Re-read `entries()` each
+    // step and hold only the raw `Instance*` — an append can reallocate
+    // the vector out from under a reference into it.
+    for (std::size_t i = 0; i < registry.entries().size(); ++i) {
+        resolve_one_instance_tree(st, registry, diagnostics,
+                                   registry.entries()[i].get());
     }
     const std::size_t created = registry.entries().size() - pre_instances;
     if (std::getenv("CPPLET_DBG_CHAIN")) {
@@ -6748,6 +6763,38 @@ bool resolve_overloads(SymbolTable& st,
     // to the first same-arity overload — a wrong-answer bug, not a
     // missing-symbol one. See #330 and
     // tests/unit/tree_interp/chain_instance_only_progress.in.
+    return resolve_overloads_change_count > 0 || created > 0;
+}
+
+// #855 — `resolve_overloads` restricted to the registry tail. Same
+// walk, same per-entry scope selection; it just skips the TU root and
+// every entry the caller already had. Header carries the rationale.
+bool resolve_overloads_in_new_instances(SymbolTable& st,
+                                        InstanceRegistry& registry,
+                                        Diagnostics& diagnostics,
+                                        std::size_t first_entry) {
+    resolve_overloads_change_count = 0;
+    // Same reason as `resolve_overloads` (#638): the dedup memo must
+    // not survive across passes — instantiation between rounds changes
+    // the candidate buckets.
+    g_drop_fwd_cache.clear();
+    const std::size_t pre_instances = registry.entries().size();
+    // Same index loop as `resolve_overloads`' registry pass, same
+    // per-entry helper — only the starting index differs. Growing on
+    // purpose: the walk may append further instances and those need
+    // visiting too (the nested-walker chain
+    // `tget<U, Head, Tail...>` → `tget<U, Tail...>` is exactly this).
+    for (std::size_t i = first_entry; i < registry.entries().size(); ++i) {
+        resolve_one_instance_tree(st, registry, diagnostics,
+                                   registry.entries()[i].get());
+    }
+    const std::size_t created = registry.entries().size() - pre_instances;
+    if (std::getenv("CPPLET_DBG_CHAIN")) {
+        std::fprintf(stderr, "[DBG-CHAIN] resolve_overloads_in_new_instances"
+                             " from=%d pins=%d inst_created=%d\n",
+                     (int)first_entry, resolve_overloads_change_count,
+                     (int)created);
+    }
     return resolve_overloads_change_count > 0 || created > 0;
 }
 

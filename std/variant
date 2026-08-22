@@ -126,6 +126,16 @@ struct aslot<Head, Tail...> {
 // no struct is involved here at all. The result travels through an
 // out-parameter; every visitor arm must yield the same
 // default-constructible result type.
+// STALE-RISK (#855, 2026-08-22): "the constructor's tget instance
+// self-recurses" names a mechanism that has since been fixed in the
+// compiler — a ctor-template instance created at LOWERING time used to
+// skip the resolve pass that pins its body's call sites, so every call
+// in it re-resolved by unqualified lookup. That was the whole of the
+// converting ctor's old KNOWN LIMIT (see it, below, for the measured
+// before/after). Whether the free-function shape here is STILL
+// required has not been re-measured — do not restructure vrun/vcrun on
+// the strength of this note alone, but do re-test it before treating
+// the constraint as real.
 template<class V, class R>
 constexpr void vrun(V& vis, storage<>& s, size_t, R& out) {}
 template<class V, class R, class Head, class... Tail>
@@ -172,12 +182,24 @@ public:
         __active_ = __variant_detail::aslot<Types...>::run(__store_, o.index());
     }
     // By-value converting ctor: T must BE one of Types (exact match) —
-    // see the subset note above. KNOWN LIMIT: in a TU that declares
-    // any operator() (a functor — even unused — or any lambda), the
-    // walker call below self-recurses (constructor templates only;
-    // the same walk inside emplace<T> stays sound, and delegating to
-    // emplace from here never resolves). In such TUs construct with
-    // the default ctor and switch arms via emplace<T>(). #716.
+    // see the subset note above.
+    //
+    // The KNOWN LIMIT that used to sit here — "in a TU that declares
+    // any operator() (a functor, even unused, or any lambda) the
+    // walker call below self-recurses; construct with the default ctor
+    // and switch arms via emplace<T>()" — was MISATTRIBUTED to #716 and
+    // is gone as of #855 (2026-08-22). Measured, both directions:
+    // an `operator()` in the TU never mattered. What did was whether
+    // this ctor instance was created at LOWERING time, which happens
+    // exactly when `v = alt_value` reaches it through the converting
+    // route and the TU reads the variant through no `get` /
+    // `holds_alternative` (either of those creates the walker during
+    // the semantic phase, and the ctor then binds to that instance).
+    // A lowering-time instance skipped the resolve pass that pins its
+    // body's call sites, so the `tget` call below re-resolved by
+    // UNQUALIFIED lookup and self-recursed. Fixed in the compiler
+    // (lower_class_init.cpp drains AND resolves to a fixpoint), not
+    // worked around here — no ctor/emplace restriction remains.
     template<class T> constexpr variant(const T& v) : __active_(nullptr) {
         T& slot = __variant_detail::tget<T, Types...>::at(__store_);
         slot = v;
