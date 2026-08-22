@@ -1344,8 +1344,41 @@ int conversion_rank(const Node& arg_type, const Node& param_type,
                      const Scope* param_scope,
                      bool allow_udc,
                      bool arg_is_lvalue) {
-    if (types_equal(arg_type, param_type)) return kRankExact;
-    if (same_pinned_type(arg_type, param_type)) return kRankExact;
+    // #816 — the identity shortcut must not outrank the reference
+    // BINDING rule. A named rvalue-reference parameter has DECLARED
+    // type `T&&` but is an LVALUE ([expr.prim.id.unqual]/2: "the
+    // expression is an lvalue if the entity is ... a variable"), so
+    // inside `void mid(T&& u)` the argument `u` in `take(u)` infers
+    // as `T&&` and `types_equal` handed the `take(T&&)` candidate
+    // kRankExact — beating its `take(const T&)` sibling, which only
+    // ever reaches kRankCvAdjust. [dcl.init.ref]/5 says the opposite:
+    // an rvalue reference binds only to an rvalue, so the const-lvalue
+    // overload is the one that must win. That mis-rank is precisely
+    // why `template<class U> void store(U&& u){ vec.push_back(u); }`
+    // — a deliberate COPY — silently moved, hollowing out an object
+    // the caller still owns.
+    //
+    // Identical SPELLING is not a legal binding; skip the two identity
+    // returns for this pair and let the `p.kind == ReferenceType`
+    // branch below charge `kSubRefBindInvalid`. Deliberately narrow:
+    // `arg_is_lvalue` defaults to false and only the two ranking
+    // entry points (`rank_args_vec`, `rank_template_candidate`)
+    // ever compute it, and the arg's inferred type equals an `&&`
+    // param spelling essentially only for a named rvalue-ref
+    // variable — an xvalue argument (`std::move(x)`,
+    // `static_cast<T&&>(x)`, a prvalue call) classifies as non-lvalue
+    // and keeps its kRankExact. The lvalue-vs-`T&&` pairs that
+    // already fell through to the branch below (a plain `int x`
+    // against `T&&`) were being charged the same penalty before this
+    // guard existed, so their ranks are unchanged.
+    const bool rvalue_ref_param_vs_lvalue_arg =
+        arg_is_lvalue
+        && param_type.kind == NodeKind::ReferenceType
+        && param_type.punct_id == PunctuatorId::LogicalAnd;
+    if (!rvalue_ref_param_vs_lvalue_arg) {
+        if (types_equal(arg_type, param_type)) return kRankExact;
+        if (same_pinned_type(arg_type, param_type)) return kRankExact;
+    }
     if (const Node* ra = reduce_structural_alias(arg_type)) {
         return conversion_rank(*ra, param_type, st, scope, param_scope,
                                 allow_udc, arg_is_lvalue);
