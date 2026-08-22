@@ -1828,6 +1828,224 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     }
 }
 
+// A `UsingDirective` the in-order walk could not apply because its
+// target was not registered yet, plus the scope it was written in
+// (#848). See `apply_using_directive` / `build_scopes` for why the
+// retry exists.
+struct PendingUsing {
+    const Node* node = nullptr;
+    Scope* scope = nullptr;
+};
+
+// Collector for the above, non-null only while `build_scopes` is
+// walking. `register_declaration`'s standalone `visit` entry (the
+// slice-4 instantiator) leaves it null and therefore keeps the old
+// drop-on-miss behaviour — it re-registers one already-scoped subtree
+// and has no whole-tree pass to retry from. Append-only during the
+// walk and read only after it finishes, so unlike the #387 lookup
+// scratch there is no iterator to invalidate mid-traversal.
+std::vector<PendingUsing>* g_pending_using = nullptr;
+
+// Apply one `UsingDirective` node to `current`.
+//
+// Returns false ONLY for the retryable failure "the target name is
+// not registered yet"; every other outcome (malformed shape, nothing
+// to do, ambiguous target, successfully applied) returns true and
+// ends the node's life. `build_scopes` re-drives the false ones once
+// the whole tree has been walked.
+//
+// Why a retry is needed at all (#848): scope building is a single
+// in-order walk, so a directive naming a namespace that the walk has
+// not reached yet used to be dropped silently. Source order normally
+// makes that unreachable — C++ requires the namespace to be declared
+// first — but `lower_lambdas` runs BEFORE `build_scopes` and hoists
+// every closure class to the FRONT of its enclosing namespace (or
+// Root). A `using namespace N;` inside a lambda body therefore ends
+// up textually ahead of `namespace N`, was dropped, and the calls it
+// was supposed to make visible lowered to a Placeholder that trapped
+// at run time. The hoist itself is deliberate (the closure type must
+// dominate the `VarDecl` that names it), so the fix belongs here: on
+// a miss, park the node and try again when every declaration is in.
+bool apply_using_directive(SymbolTable& st, const Node& node,
+                           Scope* current) {
+    // The parser emits a single UsingDirective node for both
+    // `using namespace X;` (keyword_id == Namespace) and the
+    // using-*declaration* `using X::name;`. Both resolve their
+    // target via ordinary lookup of the qualified path; they
+    // differ only in what they do with the result.
+    if (node.children.empty() || !node.children[0]) return true;
+    std::vector<std::string_view> path;
+    const Node& tgt = *node.children[0];
+    if (tgt.kind == NodeKind::NameRef) {
+        path.push_back(tgt.text);
+    } else if (tgt.kind == NodeKind::QualifiedName) {
+        for (const auto& c : tgt.children) {
+            if (!c) return true;
+            if (c->kind == NodeKind::NameRef) {
+                path.push_back(c->text);
+                continue;
+            }
+            // `using A<int>::f;` — a class-template
+            // specialization as the qualifier. No instance of
+            // `A<int>` exists yet at scope-build time, so walk
+            // the PRIMARY template's scope instead: the member
+            // set a using-declaration names is the template's,
+            // and every specialization repeats it. Dropping the
+            // node instead (the pre-existing `return`) left the
+            // derived class's own same-name member hiding the
+            // whole inherited overload set, so `b.f(5)`
+            // silently called a zero-parameter `B::f()`.
+            if (c->kind == NodeKind::TemplateId
+                && !c->children.empty() && c->children[0]
+                && c->children[0]->kind == NodeKind::NameRef) {
+                path.push_back(c->children[0]->text);
+                continue;
+            }
+            return true;
+        }
+    } else {
+        return true;
+    }
+    if (path.empty()) return true;
+    const std::string_view local_name = path.back();
+    LookupRequest req;
+    req.path = path;
+    req.from_scope = current;
+    req.kind = LookupKind::Ordinary;
+    LookupResult res = lookup(st, req);
+    // Not found = "not walked yet" as far as this pass can tell, so
+    // it is the one retryable verdict. An AMBIGUOUS target is a real
+    // answer and registering more declarations can only keep it
+    // ambiguous — give up on it exactly as before.
+    if (!res.found_any()) return false;
+    if (res.is_ambiguous) return true;
+
+    if (node.keyword_id == KeywordId::Enum) {
+        // using-enum-declaration `using enum E;`
+        // ([enum.udecl], #384) — introduce every enumerator of
+        // `E` into the current scope under its own name. The
+        // parser reuses the UsingDirective shape with
+        // `keyword_id == Enum`; without this branch the node
+        // fell through to the using-*declaration* code below,
+        // which merely re-registered the enum TYPE under its
+        // own name and left the enumerators unreachable.
+        //
+        // Both flavours are covered by walking the EnumDecl's
+        // `Enumerator` children and re-registering the
+        // Declaration the EnumDecl case already made: for
+        // `enum class E` those live in `introduced_scope`,
+        // for a plain `enum E` in the enum's own owning scope.
+        for (const Declaration* d : res.candidates) {
+            if (d->kind != DeclKind::Type || !d->ast_node) continue;
+            if (d->ast_node->kind != NodeKind::EnumDecl) continue;
+            Scope* src = d->introduced_scope ? d->introduced_scope
+                                             : d->owning_scope;
+            if (!src) continue;
+            for (const auto& c : d->ast_node->children) {
+                if (!c || c->kind != NodeKind::Enumerator) continue;
+                if (c->children.empty()) continue;
+                const std::string_view en = name_of(*c->children[0], st);
+                if (en.empty()) continue;
+                auto it = src->by_name.find(en);
+                if (it == src->by_name.end()) continue;
+                auto& dst = current->by_name[en];
+                for (Declaration* e : it->second) {
+                    if (e->kind != DeclKind::Enumerator) continue;
+                    if (e->ast_node != c.get()) continue;
+                    bool dup = false;
+                    for (Declaration* q : dst) {
+                        if (q == e) { dup = true; break; }
+                    }
+                    if (!dup) dst.push_back(e);
+                }
+            }
+            return true;
+        }
+        // The name resolved to something that is not (yet) an
+        // EnumDecl — the enum's own registration may still be
+        // ahead of us in the walk.
+        return false;
+    }
+    if (node.keyword_id == KeywordId::Namespace
+        && !node.text.empty()) {
+        // Namespace alias `namespace al = a::b;` (#383/#317)
+        // — the parser reuses the UsingDirective shape with
+        // the alias name stamped in `text` (a plain
+        // `using namespace X;` leaves it empty). Register
+        // `al` as a Namespace Declaration whose
+        // introduced_scope IS the target's scope, so
+        // qualified lookup through `al::` walks the aliased
+        // namespace; nothing is merged into unqualified
+        // lookup (the old fallthrough behaved like a
+        // using-directive and leaked the target's names —
+        // std/ranges relied on that leak, see the explicit
+        // `using namespace views;` there).
+        for (const Declaration* d : res.candidates) {
+            if (d->kind == DeclKind::Namespace
+                && d->introduced_scope) {
+                Declaration* alias = st.make_declaration(
+                    node.text, DeclKind::Namespace, current, &node);
+                alias->location = node.start_loc;
+                alias->introduced_scope = d->introduced_scope;
+                // #798: a namespace alias is a declaration of
+                // the TU that wrote it, never a program-wide
+                // one. Merged into one scope tree, TU 3's
+                // `namespace fs = std::filesystem;` otherwise
+                // makes `fs::path` resolve in TU 7 too — which
+                // silently DELETES TU 7's genuine "undeclared
+                // identifier 'fs'" diagnostic.
+                if (current
+                    && (current->kind == ScopeKind::Global
+                        || current->kind == ScopeKind::Namespace)) {
+                    alias->tu_local_index = node.tu_index;
+                }
+                return true;
+            }
+        }
+        // No namespace candidate carries a body scope yet.
+        return false;
+    }
+    if (node.keyword_id == KeywordId::Namespace) {
+        // `using namespace X;` — union X's direct names into
+        // unqualified lookup via `using_directives`.
+        for (const Declaration* d : res.candidates) {
+            if (d->kind == DeclKind::Namespace
+                && d->introduced_scope) {
+                // Dedup — re-opening `using namespace std;` in
+                // the same scope shouldn't accumulate copies.
+                bool dup = false;
+                for (Scope* s : current->using_directives) {
+                    if (s == d->introduced_scope) { dup = true; break; }
+                }
+                if (!dup) {
+                    current->using_directives.push_back(
+                        d->introduced_scope);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // using-declaration `using X::name;` ([namespace.udecl]):
+    // introduce `name` into the current scope as a synonym for
+    // the target's declaration(s), so a later unqualified
+    // reference resolves to the same entity / overload set. We
+    // re-register the existing Declaration pointers under the
+    // local name (they remain owned by the symbol table; the
+    // const_cast only drops the read-only view the lookup
+    // returns). `using enum E;` is a separate flavour and is
+    // handled by the `keyword_id == Enum` branch above.
+    auto& slot = current->by_name[local_name];
+    for (const Declaration* d : res.candidates) {
+        Declaration* dd = const_cast<Declaration*>(d);
+        bool dup = false;
+        for (Declaration* e : slot) { if (e == dd) { dup = true; break; } }
+        if (!dup) slot.push_back(dd);
+    }
+    return true;
+}
+
 void visit(SymbolTable& st, const Node& node, Scope* current) {
     switch (node.kind) {
         case NodeKind::FuncDef:
@@ -2158,170 +2376,13 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             return;
         }
         case NodeKind::UsingDirective: {
-            // The parser emits a single UsingDirective node for both
-            // `using namespace X;` (keyword_id == Namespace) and the
-            // using-*declaration* `using X::name;`. Both resolve their
-            // target via ordinary lookup of the qualified path; they
-            // differ only in what they do with the result.
-            if (node.children.empty() || !node.children[0]) return;
-            std::vector<std::string_view> path;
-            const Node& tgt = *node.children[0];
-            if (tgt.kind == NodeKind::NameRef) {
-                path.push_back(tgt.text);
-            } else if (tgt.kind == NodeKind::QualifiedName) {
-                for (const auto& c : tgt.children) {
-                    if (!c) return;
-                    if (c->kind == NodeKind::NameRef) {
-                        path.push_back(c->text);
-                        continue;
-                    }
-                    // `using A<int>::f;` — a class-template
-                    // specialization as the qualifier. No instance of
-                    // `A<int>` exists yet at scope-build time, so walk
-                    // the PRIMARY template's scope instead: the member
-                    // set a using-declaration names is the template's,
-                    // and every specialization repeats it. Dropping the
-                    // node instead (the pre-existing `return`) left the
-                    // derived class's own same-name member hiding the
-                    // whole inherited overload set, so `b.f(5)`
-                    // silently called a zero-parameter `B::f()`.
-                    if (c->kind == NodeKind::TemplateId
-                        && !c->children.empty() && c->children[0]
-                        && c->children[0]->kind == NodeKind::NameRef) {
-                        path.push_back(c->children[0]->text);
-                        continue;
-                    }
-                    return;
-                }
-            } else {
-                return;
-            }
-            const std::string_view local_name = path.back();
-            LookupRequest req;
-            req.path = path;
-            req.from_scope = current;
-            req.kind = LookupKind::Ordinary;
-            LookupResult res = lookup(st, req);
-            if (!res.found_any() || res.is_ambiguous) return;
-
-            if (node.keyword_id == KeywordId::Enum) {
-                // using-enum-declaration `using enum E;`
-                // ([enum.udecl], #384) — introduce every enumerator of
-                // `E` into the current scope under its own name. The
-                // parser reuses the UsingDirective shape with
-                // `keyword_id == Enum`; without this branch the node
-                // fell through to the using-*declaration* code below,
-                // which merely re-registered the enum TYPE under its
-                // own name and left the enumerators unreachable.
-                //
-                // Both flavours are covered by walking the EnumDecl's
-                // `Enumerator` children and re-registering the
-                // Declaration the EnumDecl case already made: for
-                // `enum class E` those live in `introduced_scope`,
-                // for a plain `enum E` in the enum's own owning scope.
-                for (const Declaration* d : res.candidates) {
-                    if (d->kind != DeclKind::Type || !d->ast_node) continue;
-                    if (d->ast_node->kind != NodeKind::EnumDecl) continue;
-                    Scope* src = d->introduced_scope ? d->introduced_scope
-                                                     : d->owning_scope;
-                    if (!src) continue;
-                    for (const auto& c : d->ast_node->children) {
-                        if (!c || c->kind != NodeKind::Enumerator) continue;
-                        if (c->children.empty()) continue;
-                        const std::string_view en = name_of(*c->children[0], st);
-                        if (en.empty()) continue;
-                        auto it = src->by_name.find(en);
-                        if (it == src->by_name.end()) continue;
-                        auto& dst = current->by_name[en];
-                        for (Declaration* e : it->second) {
-                            if (e->kind != DeclKind::Enumerator) continue;
-                            if (e->ast_node != c.get()) continue;
-                            bool dup = false;
-                            for (Declaration* q : dst) {
-                                if (q == e) { dup = true; break; }
-                            }
-                            if (!dup) dst.push_back(e);
-                        }
-                    }
-                    break;
-                }
-                return;
-            }
-            if (node.keyword_id == KeywordId::Namespace
-                && !node.text.empty()) {
-                // Namespace alias `namespace al = a::b;` (#383/#317)
-                // — the parser reuses the UsingDirective shape with
-                // the alias name stamped in `text` (a plain
-                // `using namespace X;` leaves it empty). Register
-                // `al` as a Namespace Declaration whose
-                // introduced_scope IS the target's scope, so
-                // qualified lookup through `al::` walks the aliased
-                // namespace; nothing is merged into unqualified
-                // lookup (the old fallthrough behaved like a
-                // using-directive and leaked the target's names —
-                // std/ranges relied on that leak, see the explicit
-                // `using namespace views;` there).
-                for (const Declaration* d : res.candidates) {
-                    if (d->kind == DeclKind::Namespace
-                        && d->introduced_scope) {
-                        Declaration* alias = st.make_declaration(
-                            node.text, DeclKind::Namespace, current, &node);
-                        alias->location = node.start_loc;
-                        alias->introduced_scope = d->introduced_scope;
-                        // #798: a namespace alias is a declaration of
-                        // the TU that wrote it, never a program-wide
-                        // one. Merged into one scope tree, TU 3's
-                        // `namespace fs = std::filesystem;` otherwise
-                        // makes `fs::path` resolve in TU 7 too — which
-                        // silently DELETES TU 7's genuine "undeclared
-                        // identifier 'fs'" diagnostic.
-                        if (current
-                            && (current->kind == ScopeKind::Global
-                                || current->kind == ScopeKind::Namespace)) {
-                            alias->tu_local_index = node.tu_index;
-                        }
-                        break;
-                    }
-                }
-                return;
-            }
-            if (node.keyword_id == KeywordId::Namespace) {
-                // `using namespace X;` — union X's direct names into
-                // unqualified lookup via `using_directives`.
-                for (const Declaration* d : res.candidates) {
-                    if (d->kind == DeclKind::Namespace
-                        && d->introduced_scope) {
-                        // Dedup — re-opening `using namespace std;` in
-                        // the same scope shouldn't accumulate copies.
-                        bool dup = false;
-                        for (Scope* s : current->using_directives) {
-                            if (s == d->introduced_scope) { dup = true; break; }
-                        }
-                        if (!dup) {
-                            current->using_directives.push_back(
-                                d->introduced_scope);
-                        }
-                        break;
-                    }
-                }
-                return;
-            }
-
-            // using-declaration `using X::name;` ([namespace.udecl]):
-            // introduce `name` into the current scope as a synonym for
-            // the target's declaration(s), so a later unqualified
-            // reference resolves to the same entity / overload set. We
-            // re-register the existing Declaration pointers under the
-            // local name (they remain owned by the symbol table; the
-            // const_cast only drops the read-only view the lookup
-            // returns). `using enum E;` is a separate flavour and is
-            // handled by the `keyword_id == Enum` branch above.
-            auto& slot = current->by_name[local_name];
-            for (const Declaration* d : res.candidates) {
-                Declaration* dd = const_cast<Declaration*>(d);
-                bool dup = false;
-                for (Declaration* e : slot) { if (e == dd) { dup = true; break; } }
-                if (!dup) slot.push_back(dd);
+            // Body lives in `apply_using_directive` so the whole-tree
+            // retry below can re-drive it. A false verdict means the
+            // target is not registered YET — park the node instead of
+            // dropping it (#848).
+            if (!apply_using_directive(st, node, current)
+                && g_pending_using) {
+                g_pending_using->push_back(PendingUsing{&node, current});
             }
             return;
         }
@@ -2644,7 +2705,35 @@ void inject_compiler_builtins(SymbolTable& st) {
 void build_scopes(SymbolTable& st, const Node& root) {
     inject_compiler_builtins(st);
     st.bind_node_scope(&root, &st.root());
+    std::vector<PendingUsing> pending;
+    g_pending_using = &pending;
     visit_children(st, root, &st.root());
+    g_pending_using = nullptr;
+    // #848 — second chance for the using-directives / namespace
+    // aliases whose target had not been walked yet. Every declaration
+    // in the tree is registered by now, so a directive that was ahead
+    // of its namespace in the (lambda-hoisted) node order resolves
+    // here. Directives that DID apply in-order are untouched, so both
+    // the set and the relative order of `using_directives` entries is
+    // unchanged for every program that already worked.
+    //
+    // A fixpoint rather than one sweep because a directive's own path
+    // can be reachable only through another one that is also pending
+    // (`using namespace a;` then `using namespace b;` naming `a::b`).
+    // Bounded by the initial count and stopped as soon as a round
+    // applies nothing, so a genuinely undeclared target costs one
+    // extra lookup and is then dropped exactly as before.
+    for (std::size_t rounds = pending.size();
+         rounds > 0 && !pending.empty(); --rounds) {
+        std::vector<PendingUsing> still;
+        for (const PendingUsing& p : pending) {
+            if (!apply_using_directive(st, *p.node, p.scope)) {
+                still.push_back(p);
+            }
+        }
+        if (still.size() == pending.size()) break;   // no progress
+        pending.swap(still);
+    }
 }
 
 void register_declaration(SymbolTable& st, const Node& decl, Scope* parent) {

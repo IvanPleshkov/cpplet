@@ -1,0 +1,136 @@
+// issue #848 — a using-directive (or a block-scope namespace alias,
+// #840) inside a LAMBDA body was silently dropped by scope_builder.
+//
+// Root cause is NOT lambda-specific: scope building is one in-order
+// walk, and its UsingDirective arm resolved the target with an
+// immediate lookup, dropping the node on a miss. Source order makes
+// that unreachable in ordinary code — C++ requires the namespace to
+// be declared first — but `lower_lambdas` runs BEFORE `build_scopes`
+// and hoists every closure class to the FRONT of its enclosing
+// namespace (or Root). A directive inside a lambda body therefore
+// sits textually ahead of the namespace it names, missed, and was
+// dropped. scope_builder now parks such a node and retries it once
+// the whole tree is walked.
+//
+// Two distinct pre-fix symptoms, both covered below: with no
+// same-named entity in scope the unresolved call reached the IR as a
+// Placeholder and TRAPPED (`expression kind not yet supported`);
+// with a global `f` in scope the unqualified name silently bound to
+// ::f and the program returned the WRONG ANSWER with no diagnostic.
+// The global `f` here keeps the second, quieter shape in the test.
+namespace outer {
+namespace inner {
+int f() { return 42; }
+int g = 7;
+struct S { int v; S() : v(9) {} };
+enum class E { A = 3, B = 5 };
+}  // namespace inner
+}  // namespace outer
+
+namespace other { int f() { return 2; } }
+
+// Same unqualified spelling at global scope: without the directive
+// applied, every `f()` inside a lambda below binds HERE instead.
+int f() { return 3; }
+
+// 1. The issue's repro: a plain `using namespace` in a lambda body.
+int plain_directive() {
+    auto l = []() { using namespace outer::inner; return f(); };
+    return l();
+}
+
+// 2. The #840 shape — a block-scope namespace alias in a lambda body.
+//    (namespace_alias_block_scope.in excludes lambdas and points here.)
+int alias_in_lambda() {
+    auto l = []() { namespace ns = outer::inner; return ns::f() + ns::g; };
+    return l();
+}
+
+// 3. The directive sits in a NESTED block inside the lambda, so it
+//    applies to that block's scope, not the lambda body's.
+int nested_block_in_lambda() {
+    auto l = []() {
+        int acc = 0;
+        {
+            using namespace outer::inner;
+            acc += f();
+        }
+        return acc;
+    };
+    return l();
+}
+
+// 4. Lambda inside a lambda: both closures are hoisted, so both
+//    bodies' directives have to survive the retry.
+int lambda_in_lambda() {
+    auto outer_l = []() {
+        using namespace outer::inner;
+        auto inner_l = []() { namespace ns = outer::inner; return ns::g; };
+        return f() + inner_l();
+    };
+    return outer_l();
+}
+
+// 5. A directive next to real captures — the closure gains capture
+//    fields, and the by-reference capture must still read the outer
+//    local while the directive supplies `f`.
+int directive_with_captures() {
+    int base = 100;
+    auto l = [&]() { using namespace outer::inner; return base + f(); };
+    return l();
+}
+
+// 6. using-DECLARATION (`using X::n;`), not a directive — the parser
+//    spells it with the same UsingDirective node, so it took the same
+//    drop and gets the same retry.
+int using_declaration_in_lambda() {
+    auto l = []() { using outer::inner::g; return g; };
+    return l();
+}
+
+// 7. A TYPE reached through the directive, not just a function.
+int type_through_directive() {
+    auto l = []() { using namespace outer::inner; S s; return s.v; };
+    return l();
+}
+
+// 8. `using enum E;` — the third flavour sharing the node kind.
+int using_enum_in_lambda() {
+    auto l = []() {
+        using enum outer::inner::E;
+        return (int)A + (int)B;
+    };
+    return l();
+}
+
+// 9. No leak in the other direction: the directive is confined to the
+//    lambda body, so the enclosing function's unqualified `f()` must
+//    still bind ::f (3), not other::f (2).
+int no_leak_out_of_lambda() {
+    auto l = []() { using namespace other; return f(); };
+    return l() * 10 + f();
+}
+
+// 10. A lambda written INSIDE a namespace parks its closure at the
+//     front of that namespace's body rather than Root — the other
+//     hoist target, and the one #729 introduced.
+namespace host {
+int in_namespace() {
+    auto l = []() { using namespace outer::inner; return f() + g; };
+    return l();
+}
+}  // namespace host
+
+int main() {
+    if (plain_directive() != 42) return 1;
+    if (alias_in_lambda() != 49) return 2;
+    if (nested_block_in_lambda() != 42) return 3;
+    if (lambda_in_lambda() != 49) return 4;
+    if (directive_with_captures() != 142) return 5;
+    if (using_declaration_in_lambda() != 7) return 6;
+    if (type_through_directive() != 9) return 7;
+    if (using_enum_in_lambda() != 8) return 8;
+    if (no_leak_out_of_lambda() != 23) return 9;
+    if (host::in_namespace() != 49) return 10;
+    return 0;
+}

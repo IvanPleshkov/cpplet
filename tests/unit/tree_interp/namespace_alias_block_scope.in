@@ -76,11 +76,13 @@ int alias_chain_and_late_decl() {
 
 // 6. Every other flavour of Block is a Block too: a template function
 //    body, an if/for substatement block, and a try block.
-//    (NOT covered: a LAMBDA body — a UsingDirective node inside a
-//    lambda lowers to a Placeholder and traps in the interpreter.
-//    That hole is PRE-EXISTING and unrelated to the alias: plain
-//    `using namespace X;` inside a lambda fails identically with no
-//    alias anywhere in the program.)
+//    (A LAMBDA body is covered by lambda_using_directive.in instead.
+//    It used to be the one excluded Block kind: scope_builder dropped
+//    any UsingDirective whose target was not walked yet, and
+//    lower_lambdas hoists closure classes ahead of the namespaces
+//    they name. Fixed under #848 — a pre-existing hole unrelated to
+//    the alias, since plain `using namespace X;` inside a lambda
+//    failed identically with no alias anywhere in the program.)
 template <typename T>
 int in_template() {
     namespace ns = outer::inner;
