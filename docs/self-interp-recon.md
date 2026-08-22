@@ -426,3 +426,56 @@ and #757 (stream manipulators). std::variant is the single biggest
 enemy of self-interpretation: three distinct roots hit the
 interpreter's Value::payload and the lexer's TokenPayload — the two
 hottest types in the compiler.
+
+## 2026-08-22 wave 3 — feature burn-down; #854 root-located to a PHANTOM INSTANCE
+
+Six Opus agents + one personal fix, same day as waves 1-2. Commits
+9bac2c7b (#846 residual leg — variant converting assignment from a
+POINTER alternative: the #776 exact-type rule now compares through the
+one Reference layer `template<class T> variant(const T&)` deduction
+wraps; the original #846 self-referential-member root turned out
+already fixed by the wave-2 series), b939e8fb (#826 structured
+bindings over class iterators — unordered_map range-for decomposition
+un-skipped), 19f08eaa (#829 lambda capture of inherited members),
+58d3d9e2 (#850 functions RETURNING function pointers / PMF — new
+parser rule), 4791ec03 (#828 PMF family: alias peel, MemberPointerType
+legs in BOTH canonical spellers, [expr.unary.op]/4 &C::m deduction,
+F&-carried PMF calls; also closed #851's real root), 5f416b0c (#853
+T{list} expression → initializer_list ctor + a bind_ref
+double-ownership carve-out caught by HEAP_POISON), 3028048f (#852
+volatile member functions fold; volatile-twin prune for the
+std/atomic pair; also #851's regression test).
+
+Gates: unit 1661/0, sweep 191/191, container BUILD_OK + unit 1661/0 +
+**std 853/0 skipped 1** (one skip un-skipped and passing). Ladder:
+1999 → **1992** Placeholders — the modest delta is expected: wave 3
+targeted std-usability and language-feature tail (variant pointers,
+atomic, PMF, structured bindings), not the compiler's own hot shapes
+(structured-binding placeholders in the corpus did drop 16 → 5).
+
+**#854 fully diagnosed, still open (rc still 1).** The attribution in
+the issue was wrong: `<unknown>:539:9` is std/vector:539 (`T tmp = x;`
+in the COUNT insert overload, T = unique_ptr<Node>), not
+lower_bodies.cpp:539. The real root is a merge-only PHANTOM instance
+`ChildList::ChildList::insert<move_iterator<Iter>>` — the member
+template instantiated with an UN-substituted `Iter` (the #268
+dependent-spelling family at instance-request level; per-TU the same
+call sites correctly produce `insert<move_iterator<NodePtr*>>`). The
+phantom's body mis-binds `data_.insert(pos, first, last)` to the
+count overload, and that call edge is what makes the #493 deferred
+deleted-ctor diagnostic 'reachable'. Does NOT reproduce at 2 TUs —
+needs full-corpus merge pressure. Fix point: a dependent-arg gate in
+`materialize_one` (instantiate.cpp:3023) — design notes and caveats
+on the issue. This stays the top blocker for whole-program rc=0.
+
+New issues from agent findings: #855 (lowering-time ctor-template
+instantiation yields a broken tget walker — write-only variant use),
+#856 (__fn_holder::invoke cannot delegate to ANY helper template —
+the NEW std::function blocker now that #828 is closed), #857 (statics
+from lambda bodies, two shapes), #858 (doubly-nested fn-ptr
+declarator, family-wide), #859 (new T{list} on the aggregate path),
+#860 (decl-form string{"abc"} takes the IL ctor without an element
+check — decl/expr forms now disagree).
+
+Next wave heads: #854 (rc gate), the 706-strong "call target
+unresolved" cluster, #856, #855, #857-#860 tail.
