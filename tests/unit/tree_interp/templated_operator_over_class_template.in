@@ -1,0 +1,91 @@
+// #806 — a free `operator<<` declared as a FUNCTION TEMPLATE over a
+// class-template specialisation (`template<class C> Out& operator<<(
+// Out&, const Str<C>&)`) — the form every real stream insertion for a
+// class template uses.
+//
+// The reported symptom was a `Placeholder` abort, but the templated
+// operator was never the broken part: what did not parse was
+// `Str<C>{p + 1}` — a braced-init of a class-template specialisation
+// spelled with the ENCLOSING template's own parameter, sitting in
+// expression position. `template-id-typed` had no trailing signal for
+// a `{`, so binary-op folded `Str < C` as a comparison and the whole
+// `return` statement stayed unfolded.
+//
+// Each assert returns its own number so the exit code names it.
+struct Out { int n = 0; };
+
+template <class C> struct Str { int k; };
+
+// The templated free operator itself.
+template <class C>
+Out& operator<<(Out& o, const Str<C>& s) { o.n += s.k; return o; }
+
+// The `Str<C>{...}` shapes, all inside a class template so `C` is the
+// enclosing template's own parameter.
+template <class C> struct Holder {
+    // 1 — brace-init straight into a `return`.
+    Str<C> sub(int p) const { return Str<C>{p + 1}; }
+    // 2 — brace-init through a named local (`=` introducer).
+    Str<C> viaLocal(int p) const { Str<C> r = Str<C>{p + 2}; return r; }
+    // 3 — brace-init as a call argument (`(` / `,` introducers).
+    static int twice(Str<C> a, Str<C> b) { return a.k + b.k; }
+    int pair(int p) const { return twice(Str<C>{p}, Str<C>{p + 1}); }
+    // 4 — empty brace-init.
+    Str<C> zero() const { return Str<C>{}; }
+};
+
+// 5 — the RECURSIVE shape: a brace-init nested inside another
+// brace-init, both spelled with the enclosing template's parameter.
+// The inner one sits at position 0 of a brace group that is still a
+// raw Block when the parser decides, which is a separate arm of the
+// same signal.
+template <class T> struct Box { T v; };
+template <class T> struct Nester {
+    Box<Box<T>> nest(T x) const { return Box<Box<T>>{Box<T>{x}}; }
+    Box<T> two(T a, T b) const { return Box<T>{a + b}; }
+};
+
+int main() {
+    Out o;
+    Holder<char> h;
+
+    // 1 — the whole reported shape: templated operator<< applied to a
+    // temporary produced by a class-template member.
+    o << h.sub(4);
+    if (o.n != 5) return 1;
+
+    // 2 — binding the operand to a named variable first.
+    Str<char> s = h.sub(9);
+    o << s;
+    if (o.n != 15) return 2;
+
+    // 3 — chained insertions, both operands templated.
+    Out o2;
+    o2 << h.sub(0) << h.sub(1) << h.sub(2);
+    if (o2.n != 6) return 3;
+
+    // 4 — a SECOND instantiation of the operator template must deduce
+    // its own `C` (nothing here is shared with `Str<char>`).
+    Holder<int> hi;
+    Out o3;
+    o3 << hi.sub(7);
+    if (o3.n != 8) return 4;
+
+    // 5..7 — the other brace-init spellings inside the class template.
+    if (h.viaLocal(4).k != 6) return 5;
+    if (h.pair(3) != 7) return 6;
+    if (h.zero().k != 0) return 7;
+
+    // 8 — a brace-init temporary handed straight to the operator.
+    Out o4;
+    o4 << Str<char>{12};
+    if (o4.n != 12) return 8;
+
+    // 9..10 — the recursive brace-init, and a `>>`-closed template-id
+    // in front of one.
+    Nester<int> nn;
+    if (nn.nest(6).v.v != 6) return 9;
+    if (nn.two(2, 3).v != 5) return 10;
+
+    return 0;
+}

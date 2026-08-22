@@ -1,0 +1,94 @@
+// #805 — a member `operator[]` whose PARAMETER TYPE is the class
+// template's own parameter (`template<class K> struct Map { T&
+// operator[](K); }` — exactly `std::map::operator[]`) made the
+// ENCLOSING overloaded-operator call vanish: `o << m[1]` silently
+// became a built-in `<<` on a struct and did nothing.
+//
+// Cause: `try_member_operator` searched the PRIMARY template's class
+// scope, where the parameter is still the dependent `K`, so nothing
+// ranked and the subscript was never pinned; the outer `<<` then could
+// not type its operand. The member-CALL path already re-rooted its
+// search at the materialised instance (CB-106) — the operator path now
+// does the same on its otherwise-failing branch.
+//
+// Each assert returns its own number so the exit code names it.
+struct Out { int n = 0; };
+Out& operator<<(Out& o, int v) { o.n += v; return o; }
+
+template <class K> struct Map {
+    int val = 7;
+    int& operator[](K k) { return val; }
+    int& at(K k) { return val; }          // the control that always worked
+};
+
+// Same shape behind a namespace qualifier — the receiver's canonical
+// spelling then carries the `nn::` prefix while the instance is keyed
+// on the bare name, which is the std::map case.
+namespace nn {
+template <class K> struct QMap {
+    int val = 3;
+    int& operator[](K k) { return val; }
+};
+}
+
+// A const/non-const `operator[]` PAIR, the shape every container has —
+// the instance-scope retry must still pick by the receiver's constness.
+template <class K> struct DualMap {
+    int val = 5;
+    int& operator[](K k) { return val; }
+    const int& operator[](K k) const { return val; }
+};
+
+int main() {
+    Out o;
+    Map<int> m;
+
+    // 1 — the reported shape: subscript through a template-param-typed
+    // parameter, sitting in an overloaded-operator operand.
+    o << m[1];
+    if (o.n != 7) return 1;
+
+    // 2 — the same subscript OUTSIDE an operator operand still works.
+    if (m[1] != 7) return 2;
+
+    // 3 — the named-member control (`at`) is unchanged.
+    Out o2;
+    o2 << m.at(1);
+    if (o2.n != 7) return 3;
+
+    // 4 — writing through the subscript, then reading it back through
+    // the operator.
+    m[1] = 11;
+    Out o3;
+    o3 << m[2];
+    if (o3.n != 11) return 4;
+
+    // 5 — chained: two subscript operands in one operator chain.
+    Out o4;
+    o4 << m[0] << m[0];
+    if (o4.n != 22) return 5;
+
+    // 6 — a different instantiation deduces its own K.
+    Map<char> mc;
+    Out o5;
+    o5 << mc['a'];
+    if (o5.n != 7) return 6;
+
+    // 7 — namespace-qualified receiver.
+    nn::QMap<int> q;
+    Out o6;
+    o6 << q[1];
+    if (o6.n != 3) return 7;
+
+    // 8..9 — const / non-const overload pair, both receivers.
+    DualMap<int> d;
+    const DualMap<int>& cd = d;
+    Out o7;
+    o7 << d[1];
+    if (o7.n != 5) return 8;
+    Out o8;
+    o8 << cd[1];
+    if (o8.n != 5) return 9;
+
+    return 0;
+}

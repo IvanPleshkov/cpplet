@@ -5222,6 +5222,9 @@ const Declaration* try_member_operator(SymbolTable& st,
     // a fallback member-lookup root here, and as the outer instance
     // `materialise_pick_with_outer` binds the winner into below.
     const Declaration* tid_inst = nullptr;
+    // #805 — the same instance, found through the registry instead of
+    // the owning scope. See the note at its assignment below.
+    const Declaration* registry_inst = nullptr;
     if (probe->kind == NodeKind::TemplateId
         && !probe->children.empty()
         && probe->children[0]
@@ -5235,6 +5238,41 @@ const Declaration* try_member_operator(SymbolTable& st,
                         tid_inst = inst;
                         break;
                     }
+                }
+            }
+            // #805 — the scope-bucket probe above misses whenever the
+            // receiver is spelled QUALIFIED (`std::map<int,int>`): the
+            // canonical spelling then carries the `std::` prefix while
+            // the registry entry is keyed on the bare template name.
+            // Ask the registry directly, with the same bare-name retry
+            // `resolve_member_call` uses for its CB-106 instance-scope
+            // swap. Kept in a SEPARATE variable so every pre-existing
+            // `tid_inst` consumer (the CB-107 empty-member_fns rescue,
+            // the outer binding for `materialise_pick_with_outer`) sees
+            // exactly what it saw before; only the #805 retry below
+            // reads it, and only that retry may promote it.
+            if (!tid_inst && registry) {
+                const Instance* inst = registry->find(canon);
+                if (!inst
+                    && probe->children[0]->kind == NodeKind::QualifiedName
+                    && !probe->children[0]->children.empty()
+                    && probe->children[0]->children.back()) {
+                    Node bare;
+                    bare.kind = NodeKind::TemplateId;
+                    auto leaf = std::make_unique<Node>();
+                    leaf->kind = NodeKind::NameRef;
+                    leaf->text = probe->children[0]->children.back()->text;
+                    bare.children.push_back(std::move(leaf));
+                    if (probe->children.size() >= 2 && probe->children[1]) {
+                        bare.children.push_back(deep_copy(*probe->children[1]));
+                    }
+                    std::string bare_canon;
+                    if (spell_tid_canonical(bare, bare_canon)) {
+                        inst = registry->find(bare_canon);
+                    }
+                }
+                if (inst && inst->decl && inst->decl->introduced_scope) {
+                    registry_inst = inst->decl;
                 }
             }
         }
@@ -5298,6 +5336,51 @@ const Declaration* try_member_operator(SymbolTable& st,
             !matched.empty() ? matched : fallback;
         if (!narrowed.empty() && narrowed.size() < member_fns.size()) {
             pick = pick_best(narrowed, explicit_args, st, scope);
+        }
+    }
+    // #805 — the walk above starts at the PRIMARY template, so a member
+    // operator whose parameter type is the class template's own parameter
+    // (`template<class K> struct Map { T& operator[](K); }` — exactly
+    // `std::map::operator[]`) is scored with that parameter still
+    // dependent: `conversion_rank(int, K)` is incompatible, `pick_best`
+    // returns nothing, and the subscript never gets pinned. The enclosing
+    // expression then can't type its operand either, so an outer
+    // `o << m[k]` degrades to the BUILT-IN `<<` and silently vanishes.
+    // `resolve_member_call` already handles this by re-rooting the member
+    // search at the materialised instance (CB-106), whose members carry
+    // substituted (`int`) parameter types. Do the same here, but ONLY on
+    // the path where the primary produced no candidate at all: a set the
+    // picker could rank stays ranked by it, so no settled pick moves.
+    const Declaration* retry_root = tid_inst ? tid_inst : registry_inst;
+    if (!pick.concrete && !pick.template_decl
+        && retry_root && retry_root != class_d) {
+        std::vector<const Declaration*> from_inst;
+        collect_member_fns(retry_root, from_inst);
+        if (!from_inst.empty()) {
+            PickResult inst_pick =
+                pick_best(from_inst, explicit_args, st, scope);
+            if (!inst_pick.concrete && !inst_pick.template_decl
+                && from_inst.size() > 1) {
+                // Same const/non-const tie-break as above — the
+                // instance carries the `operator[]` PAIR too.
+                std::vector<const Declaration*> matched, fallback;
+                for (const Declaration* d : from_inst) {
+                    if (d->is_const_method == lhs_is_const) matched.push_back(d);
+                    else if (d->is_const_method && !lhs_is_const)
+                        fallback.push_back(d);
+                }
+                const std::vector<const Declaration*>& narrowed =
+                    !matched.empty() ? matched : fallback;
+                if (!narrowed.empty() && narrowed.size() < from_inst.size()) {
+                    inst_pick = pick_best(narrowed, explicit_args, st, scope);
+                }
+            }
+            if (inst_pick.concrete || inst_pick.template_decl) {
+                pick = std::move(inst_pick);
+                // The winner came out of the instance, so the outer
+                // binding below has to name that instance too.
+                tid_inst = retry_root;
+            }
         }
     }
     if (pick.concrete) return pick.concrete;

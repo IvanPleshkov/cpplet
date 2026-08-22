@@ -1,0 +1,36 @@
+// #805 (std shape) — `std::cout << m[key]` for `std::map`.
+//
+// `std::map::operator[]` is declared `T& operator[](Key k)` (std/map),
+// i.e. its parameter type IS the class template's own parameter, which
+// is the exact trigger: the subscript never got pinned, the enclosing
+// `<<` degraded to the BUILT-IN shift, and with a real `std::cout` on
+// the left the fallback was not silent but fatal —
+// `unsupported pointer binary op` from interp_ops (#756).
+//
+// This test asserts the PRINTED OUTPUT, so a silent regression back to
+// the built-in `<<` (which prints nothing) fails it too.
+#include <iostream>
+#include <map>
+
+int main() {
+    std::map<int, int> m;
+    m[1] = 10;
+    m[2] = 20;
+
+    // The reported shape.
+    std::cout << m[1] << "\n";
+    std::cout << m[2] << "\n";
+
+    // Chained in one statement.
+    std::cout << m[1] << " " << m[2] << "\n";
+
+    // The named-intermediate control, which already worked.
+    int v = m[1];
+    std::cout << v << "\n";
+
+    // Writing through the subscript, then printing.
+    m[1] = m[1] + m[2];
+    std::cout << m[1] << "\n";
+
+    return 0;
+}

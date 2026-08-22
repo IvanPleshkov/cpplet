@@ -35,6 +35,103 @@ bool expr_only_leading_context(const Node& p, std::size_t i) {
         || is_kw(before, KeywordId::CoYield);
 }
 
+// #806 — `Tmpl<Args>{ init… }` in expression position.
+//
+// The trailing-signal table further down has no entry for a `{`, so
+// `return Str<C>{p + 1};` inside a class-template member (the shape
+// every `T<C>` temporary uses, and the one `std::basic_string`'s
+// stream operators are written against) had NO signal at all: the
+// `{…}` had already been folded into a `Block` by the block rule,
+// binary-op then claimed the `<` as a comparison, the `>` was left
+// loose, and the whole return statement never folded — it reached the
+// lowerer as a run of Placeholders.
+//
+// A `>` immediately followed by a braced-init-list has no comparison
+// reading: a braced-init-list is not an expression ([expr.rel] takes
+// operands, and `a > {1}` is ill-formed), so the template-id reading
+// is forced. Kept deliberately one-sided all the same — both halves
+// must hold:
+//   * the Block must LOOK like a braced-init-list (only
+//     comma-separated expression-shaped entries, nested Blocks for
+//     recursive brace-init, or designated initialisers). A compound
+//     statement or a class body carries a `;` or a statement-kind
+//     child and is rejected, which keeps class-head shapes
+//     (`template<> struct S<int> { int a; };`) and base-clauses on
+//     their existing paths;
+//   * the slot must sit in EXPRESSION position — right after an
+//     expression introducer, or first in a paren / bracket / arg /
+//     init group.
+bool brace_init_trailing_context(const Node& p, std::size_t i,
+                                 const Node* after) {
+    if (!after || after->kind != NodeKind::Block) return false;
+    for (const auto& c : after->children) {
+        if (!c) continue;
+        if (is_punct(c.get(), PunctuatorId::Comma)) continue;
+        // A nested Block is a recursive brace-init element; the
+        // DesignatedInit form covers `.x = v` aggregate entries.
+        if (c->kind == NodeKind::Block
+            || c->kind == NodeKind::DesignatedInit) continue;
+        if (!is_expr_kind(c->kind)) return false;
+    }
+    if (i == 0) {
+        // `Block` covers the RECURSIVE case: in
+        // `Box<Box<T>>{Box<T>{x}}` the outer brace group is still a raw
+        // `Block` when the inner `Box<T>` is considered (it only
+        // becomes an `InitList` once brace-construct-expr folds the
+        // outer), and the inner sits at position 0 inside it. A
+        // statement-position `Tmpl<A>{…}` reaches this arm too; that is
+        // an expression statement, and no declaration can be spelled
+        // `Name < … > {` at the head of a block.
+        return p.kind == NodeKind::ParenGroup
+            || p.kind == NodeKind::ParenExpr
+            || p.kind == NodeKind::ArgList
+            || p.kind == NodeKind::BracketGroup
+            || p.kind == NodeKind::InitList
+            || p.kind == NodeKind::Block;
+    }
+    const Node* before = peek(p, i, -1);
+    if (!before) return false;
+    if (is_kw(before, KeywordId::Return)
+        || is_kw(before, KeywordId::Case)
+        || is_kw(before, KeywordId::CoReturn)
+        || is_kw(before, KeywordId::CoYield)
+        || is_kw(before, KeywordId::Throw)
+        || is_kw(before, KeywordId::CoAwait)) {
+        return true;
+    }
+    if (before->kind != NodeKind::TokenPunct) return false;
+    switch (before->punct_id) {
+        // Expression introducers. `<`, `>`, `>>`, `<=`, `>=` and `<=>`
+        // are all left OUT: they are the tokens angle_disambig counts
+        // towards an angle span (tables A and B), so accepting one here
+        // would let this signal fire on a half-folded OUTER
+        // template-arg list.
+        case PunctuatorId::Assign:
+        case PunctuatorId::LeftParen:
+        case PunctuatorId::Comma:
+        case PunctuatorId::Semicolon:
+        case PunctuatorId::Plus:
+        case PunctuatorId::Minus:
+        case PunctuatorId::Star:
+        case PunctuatorId::Slash:
+        case PunctuatorId::Percent:
+        case PunctuatorId::Amp:
+        case PunctuatorId::Pipe:
+        case PunctuatorId::Caret:
+        case PunctuatorId::LeftShift:
+        case PunctuatorId::LogicalAnd:
+        case PunctuatorId::LogicalOr:
+        case PunctuatorId::LogicalNot:
+        case PunctuatorId::Tilde:
+        case PunctuatorId::Equal:
+        case PunctuatorId::NotEqual:
+        case PunctuatorId::Question:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // How far left the constraint-expression walk below looks before
 // giving up. A requires-clause that long does not occur in practice;
 // the cap only keeps the walk off the front of a large ClassBody.
@@ -446,6 +543,13 @@ public:
                     default:
                         break;
                 }
+            }
+            // #806 — `Tmpl<Args>{init}`. Unlike every other signal in
+            // this block it is NOT vetoed by `expr_only`: expression
+            // position is exactly where it applies.
+            if (!unambig_trailing
+                && brace_init_trailing_context(p, i, after)) {
+                unambig_trailing = true;
             }
         }
 
