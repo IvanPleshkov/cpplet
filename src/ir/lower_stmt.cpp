@@ -3705,6 +3705,25 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     if (!src_type) {
         return placeholder(n, "structured-binding: init has no type");
     }
+    // #826 — peel the Reference wrapper off the initialiser's IR
+    // type before classifying it. A reference-RETURNING expression
+    // (`*it` through a class iterator's `T& operator*()`, `f()`
+    // returning `T&`, `m[k]` through `T& operator[]`) lowers to a
+    // Call whose `type` is the callee's declared `Reference(T)`
+    // (lower_operators.cpp's class-operator arm sets
+    // `call->type = target->return_type`), so the raw type is
+    // `Reference(Struct)`, not `Struct`, and the decomposition used
+    // to bail out to a Placeholder — the whole `for (auto& [k, v] :
+    // c)` shape over any container with a class iterator. Only the
+    // classification and `__sb`'s declared type need the peel: the
+    // reference-typed value itself is exactly what `bind_ref` wants
+    // (its "reference-valued rvalue carries a Value* already" arm,
+    // lower_internal.h) and what `to_rvalue` reads through
+    // (`is_ref_call`). Loop, since a peel can in principle expose
+    // another Reference layer.
+    while (src_type->kind == TypeKind::Reference && src_type->pointee) {
+        src_type = src_type->pointee;
+    }
     // Resolve the source's class (for aggregate decomposition)
     // or its element type (for array decomposition).
     Class* src_class = nullptr;

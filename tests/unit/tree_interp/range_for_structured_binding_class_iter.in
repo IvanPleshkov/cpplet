@@ -1,0 +1,105 @@
+// #826 — a structured binding whose SOURCE is reached through a
+// user-defined `operator*` (i.e. the range's iterator is a class
+// type, not a raw pointer).
+//
+// `lower_structured_binding_decl` classified the initialiser by its
+// raw IR type. A class operator lowers to a `Call` whose type is the
+// callee's DECLARED return type, so `*it` for `P& operator*()` came
+// out as `Reference(Struct P)`, not `Struct P` — the decomposition
+// fell off the end of its Struct/Array ladder and emitted
+//   Placeholder "structured-binding: source isn't a class aggregate
+//                or built-in array"
+// which the interpreter refuses ("statement kind not yet supported").
+// Built-in arrays and raw-pointer iterators were unaffected, which is
+// why std::map / std::vector worked and std::unordered_map (#804)
+// did not.
+
+struct P { int first; int second; };
+struct Nd { P kv; Nd* next; };
+
+class It {
+public:
+    Nd* _n;
+    P& operator*() const { return _n->kv; }
+    It& operator++() { _n = _n->next; return *this; }
+    bool operator!=(const It& o) const { return _n != o._n; }
+};
+
+// A second iterator whose `operator*` returns `const P&` — the
+// const-ref binding form travels the same peel.
+class CIt {
+public:
+    const Nd* _n;
+    const P& operator*() const { return _n->kv; }
+    CIt& operator++() { _n = _n->next; return *this; }
+    bool operator!=(const CIt& o) const { return _n != o._n; }
+};
+
+class M {
+public:
+    Nd* _head;
+    It begin() { It i; i._n = _head; return i; }
+    It end() { It i; i._n = nullptr; return i; }
+};
+
+class CM {
+public:
+    Nd* _head;
+    CIt begin() { CIt i; i._n = _head; return i; }
+    CIt end() { CIt i; i._n = nullptr; return i; }
+};
+
+int main() {
+    Nd b; b.kv.first = 2; b.kv.second = 20; b.next = nullptr;
+    Nd a; a.kv.first = 1; a.kv.second = 10; a.next = &b;
+    M m; m._head = &a;
+
+    // 1-2 — both halves readable through the binding.
+    int ks = 0;
+    int vs = 0;
+    for (auto& [k, v] : m) { ks += k; vs += v; }
+    if (ks != 3) return 1;
+    if (vs != 30) return 2;
+
+    // 3-4 — an `auto&` binding writes through to the real element.
+    for (auto& [k, v] : m) { v = v + 1; }
+    if (a.kv.second != 11) return 3;
+    if (b.kv.second != 21) return 4;
+
+    // 5 — a by-VALUE binding copies; writes must NOT flow back.
+    for (auto [k, v] : m) { v = 999; }
+    if (a.kv.second != 11) return 5;
+
+    // 6 — `const auto&` over an iterator whose `operator*` already
+    //     returns a const reference.
+    CM cm; cm._head = &a;
+    int cs = 0;
+    for (const auto& [k, v] : cm) { cs += k + v; }
+    if (cs != 35) return 6;   // (1 + 11) + (2 + 21)
+
+    // 7-8 — the same peel outside any range-for: a standalone
+    //       structured binding on a class-iterator dereference.
+    It it = m.begin();
+    auto& [k0, v0] = *it;
+    if (k0 != 1) return 7;
+    v0 = 100;
+    if (a.kv.second != 100) return 8;
+
+    // 9 — nested binding loops over the class iterator.
+    int ns = 0;
+    for (auto& [k1, v1] : m)
+        for (auto& [k2, v2] : m)
+            ns += k1 + k2;
+    if (ns != 12) return 9;   // (1+1)+(1+2)+(2+1)+(2+2)
+
+    // 10 — the built-in-array path is untouched (regression guard:
+    //      the peel must not disturb the Array leg).
+    P arr[2];
+    arr[0].first = 5; arr[0].second = 6;
+    arr[1].first = 7; arr[1].second = 8;
+    int as = 0;
+    for (auto& [x, y] : arr) { as += x + y; }
+    if (as != 26) return 10;
+
+    return 0;
+}

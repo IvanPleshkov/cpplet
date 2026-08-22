@@ -1,13 +1,14 @@
 // #804 follow-up — `for (auto& [k, v] : m)` over the conforming
-// unordered_map iterator. PARKED on #826: a structured binding used as
-// the range-for declarator lowers to
+// unordered_map iterator. Was parked on #826 (fixed): a structured
+// binding whose source is reached through a user-defined `operator*`
+// lowered to
 //   Placeholder "structured-binding: source isn't a class aggregate or
 //                built-in array"
-// whenever the range's iterator is a CLASS type (the element is reached
-// through a user-defined `operator*`). The identical decomposition works
-// over `std::map` and `std::vector` (raw-pointer iterators) and a plain
-// `auto& [a, b] = pair;` works, so nothing here is unordered_map's fault
-// — un-skip this file when #826 closes.
+// because the decomposition classified the initialiser by its raw IR
+// type and a class operator's `Call` carries the callee's DECLARED
+// `Reference(T)` return type. `std::map` / `std::vector` (raw-pointer
+// iterators) were never affected, so nothing here was
+// unordered_map's fault.
 
 #include <unordered_map>
 
