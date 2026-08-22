@@ -372,8 +372,24 @@ void dump_function(std::ostream& out, const Function& f, int indent) {
     indent_to(out, indent);
     out << "(Function ";
     // Print as `Class::method` when this is a method.
+    //
+    // #854 — unless the name already carries that prefix. A member
+    // function TEMPLATE of a NON-template class registers its
+    // instance under the class-qualified canonical
+    // (`Sink::take<Wrap<int*>>`, instantiate.cpp's member-template
+    // canonicalisation; the member-of-class-TEMPLATE path avoids it
+    // by registering the bare canonical instead), so prepending here
+    // printed `Sink::Sink::take<…>` — a spelling that reads like a
+    // nested class and sent #854's first investigation to the wrong
+    // module. Display only: the registry key, the class's `Methods`
+    // list and every call site all use the single-prefixed name.
     if (f.owning_class) {
-        out << f.owning_class->name << "::";
+        const std::string_view cn = f.owning_class->name;
+        const bool already_qualified =
+            !cn.empty() && f.name.size() > cn.size() + 2
+            && f.name.compare(0, cn.size(), cn) == 0
+            && f.name.compare(cn.size(), 2, "::") == 0;
+        if (!already_qualified) out << cn << "::";
     }
     out << f.name;
     if (f.is_constexpr) out << " constexpr";

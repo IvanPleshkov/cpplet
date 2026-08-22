@@ -3015,6 +3015,74 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
     }
 }
 
+// #854 — an instance KEY must not be PARTIALLY concrete. A
+// SubstitutionMap whose VALUE mixes concrete structure with an
+// unbound template parameter is a malformed mapping in exactly the
+// sense `materialize_one` already contracts ("nullptr on
+// mapping-malformed"): the canonical name it spells bakes an unbound
+// parameter into the registry key, so the instance can never be found
+// by any use site and is never superseded by the substituted twin.
+//
+// The shape that motivated the gate (whole-program, 191 TUs):
+// `make_move_iterator(v.begin())`'s PRIMARY return type
+// `move_iterator<Iter>` reached the picker before `Iter` was pinned,
+// and the deduced binding `It -> move_iterator<Iter>` materialised
+// `ChildList::insert<move_iterator<Iter>>`. That phantom's body
+// re-resolved `data_.insert(pos, first, last)` against the WRONG
+// `vector::insert` overload (the count one — `first` as `size_type
+// n`, `&last` as `const T& x`), which made `vector<unique_ptr<Node>>`'s
+// deleted copy-ctor reachable from main and fired a false
+// "call to deleted constructor" through the #493 deferral machinery.
+// Beyond the diagnostic the phantom is a miscompile risk: a call
+// dispatched to it passes a pointer where a count is expected.
+//
+// SCOPE 1 — the mapping (the KEY) only. instantiate.cpp deliberately
+// keeps instances whose BODIES still carry the primary's dependent
+// spelling (see the class-scope-alias note above); this gate never
+// looks at a body. `args_are_concrete` re-derives dependency from
+// the live `resolved_decl` pin plus the leaf `is_dependent` flag
+// (which `substitute` clears on every leaf it replaces), so a fully
+// substituted argument passes even when the stale subtree flag says
+// otherwise.
+//
+// SCOPE 2 — PARTIALLY concrete args only. A value that is nothing
+// but ONE unbound parameter name (`U -> T`, deducing a member
+// template's parameter from the enclosing template's) is a pure
+// RENAMING: the resulting body is the primary's, with one name
+// swapped for another equally-unbound one, so nothing in it can
+// mis-resolve that wouldn't already mis-resolve in the primary. std
+// leans on those today — `unique_ptr<T[]>`'s `~unique_ptr` binds
+// `del_(ptr_)` to `default_delete::operator()<T>`, and no concrete
+// twin is ever built for it (tests/unit/tree_interp/
+// cb130_unique_ptr_array_form.in). The harmful shape is the MIXED
+// one — `move_iterator<Iter>`, `T*`, `Wrap<T*>` — where a partly
+// concrete spelling is concrete ENOUGH to drive overload resolution
+// inside the substituted body and pick a candidate the real type
+// never would. Rejecting mixed args and keeping bare renamings is
+// the narrowest cut that kills the #854 phantom.
+bool is_bare_dependent_name(const Node& arg) {
+    if (arg.kind != NodeKind::NameRef) return false;
+    return arg.is_dependent
+        || (arg.resolved_decl
+            && arg.resolved_decl->kind == DeclKind::TemplateParam);
+}
+
+bool mapping_binds_dependent_arg(const SubstitutionMap& mapping,
+                                 const SubstitutionPackMap& pack_mapping) {
+    auto bad = [](const Node& v) {
+        return !args_are_concrete(v) && !is_bare_dependent_name(v);
+    };
+    for (const auto& kv : mapping) {
+        if (kv.second && bad(*kv.second)) return true;
+    }
+    for (const auto& kv : pack_mapping) {
+        for (const Node* elem : kv.second) {
+            if (elem && bad(*elem)) return true;
+        }
+    }
+    return false;
+}
+
 // Single-instance materialisation: substitute, register, alias. Does
 // NOT scan the new instance body for nested instantiations — that's
 // the caller's job. Returns the materialised Instance (which the
@@ -3036,6 +3104,22 @@ Instance* materialize_one(const Node& template_decl,
         return nullptr;
     }
     if (template_decl.children.size() < 2) return nullptr;
+    // #854 — mapping-malformed: a still-dependent argument in the KEY.
+    // Rejected before the registry is consulted so no phantom entry is
+    // ever created, aliased, or offered to a later cache hit.
+    if (mapping_binds_dependent_arg(mapping, pack_mapping)) {
+        if (std::getenv("CPPLET_DBG_CHAIN")) {
+            std::string key;
+            if (!spell_canonical(template_decl, mapping, st, pack_mapping,
+                                  key)) {
+                key = "<unspellable>";
+            }
+            std::fprintf(stderr,
+                          "[DBG-CHAIN] materialize_one reject dependent-key %s\n",
+                          key.c_str());
+        }
+        return nullptr;
+    }
 
     // CB-83 (perf): cache hits in the registry are the dominant
     // pattern in heavy-template tests (chrono / ratio — a single

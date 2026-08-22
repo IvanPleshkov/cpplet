@@ -1,0 +1,157 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (ClassDecl struct
+      (NameRef Wrap)
+      (ClassBody struct
+        (VarDecl
+          (NameRef T dependent)
+          (NameRef v)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef Iter dependent)))
+    (FuncDef
+      (TemplateId
+        (NameRef Wrap -> Wrap@20:1)
+        (TemplateArgList
+          (NameRef Iter dependent)))
+      (NameRef make_wrap)
+      (ParamList
+        (ParamDecl
+          (NameRef Iter dependent)
+          (NameRef i)))
+      (Block
+        (ReturnStmt
+          (CallExpr
+            (TemplateId
+              (NameRef Wrap -> Wrap@20:1)
+              (TemplateArgList
+                (NameRef Iter dependent)))
+            (InitList
+              (NameRef i -> i@25:22)))))))
+  (ClassDecl struct
+    (NameRef Sink)
+    (ClassBody struct
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef It dependent)))
+        (FuncDef
+          (BuiltinType int)
+          (NameRef take)
+          (ParamList
+            (ParamDecl
+              (NameRef It dependent)))
+          (Block
+            (ReturnStmt
+              (IntegerLit 1)))))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T dependent)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef use)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (NameRef T dependent))
+          (NameRef p)))
+      (Block
+        (VarDecl
+          (NameRef Sink -> Sink@27:1)
+          (NameRef s))
+        (ReturnStmt
+          (CallExpr
+            (MemberAccess .
+              (NameRef s -> s@34:5)
+              (NameRef take))
+            (ArgList
+              (CallExpr -> make_wrap@25:1
+                (NameRef make_wrap -> make_wrap@25:1)
+                (ArgList
+                  (NameRef p -> p@33:9)))))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (VarDecl
+        (BuiltinType int)
+        (NameRef x)
+        (IntegerLit 3))
+      (ReturnStmt
+        (BinaryOp -
+          (CallExpr -> use@33:1
+            (NameRef use -> use@33:1)
+            (ArgList
+              (UnaryOp &
+                (NameRef x -> x@39:5))))
+          (IntegerLit 1))))))
+
+== Instance: use<int> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef use<int>)
+  (ParamList
+    (ParamDecl
+      (PointerType
+        (BuiltinType int))
+      (NameRef p)))
+  (Block
+    (VarDecl
+      (NameRef Sink -> Sink@27:1)
+      (NameRef s))
+    (ReturnStmt
+      (CallExpr -> take@29:5
+        (MemberAccess .
+          (NameRef s -> s@34:5)
+          (NameRef take -> take@29:5))
+        (ArgList
+          (CallExpr -> make_wrap@25:1
+            (NameRef make_wrap -> make_wrap@25:1)
+            (ArgList
+              (NameRef p -> p@33:9))))))))
+
+== Instance: make_wrap<int*> ==
+(FuncDef
+  (TemplateId
+    (NameRef Wrap -> Wrap@20:1)
+    (TemplateArgList
+      (PointerType
+        (BuiltinType int))))
+  (NameRef make_wrap<int*>)
+  (ParamList
+    (ParamDecl
+      (PointerType
+        (BuiltinType int))
+      (NameRef i)))
+  (Block
+    (ReturnStmt
+      (CallExpr
+        (TemplateId
+          (NameRef Wrap -> Wrap@20:1)
+          (TemplateArgList
+            (PointerType
+              (BuiltinType int))))
+        (InitList
+          (NameRef i -> i@25:22))))))
+
+== Instance: Sink::take<Wrap<int*>> ==
+(FuncDef
+  (BuiltinType int)
+  (NameRef Sink::take<Wrap<int*>>)
+  (ParamList
+    (ParamDecl
+      (TemplateId
+        (NameRef Wrap -> Wrap@20:1)
+        (TemplateArgList
+          (PointerType
+            (BuiltinType int))))))
+  (Block
+    (ReturnStmt
+      (IntegerLit 1))))
+

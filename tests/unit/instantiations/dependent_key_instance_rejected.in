@@ -1,0 +1,41 @@
+// #854: an instance KEY must not be PARTIALLY concrete. Resolving the
+// body of the PRIMARY `use<T>` reaches `s.take(make_wrap(p))` while
+// `T` is still unbound, so the picker deduces `Iter -> T*` and
+// `It -> Wrap<T*>` and used to materialise the phantom pair
+// `make_wrap<T*>` + `Sink::take<Wrap<T*>>`: registry entries no use
+// site can ever find, whose bodies re-resolve their own calls against
+// a spelling that is concrete ENOUGH to pick the wrong overload. That
+// is the whole-program shape of #854 — `insert<move_iterator<Iter>>`
+// bound `data_.insert(pos, first, last)` to vector's COUNT overload
+// and made a deleted copy-ctor look reachable from main.
+//
+// The golden pins the gate in `materialize_one`: only the concrete
+// instances `use<int>`, `make_wrap<int*>` and `Sink::take<Wrap<int*>>`
+// survive — no `<T*>`-keyed twin. Two deliberate non-goals: dependent
+// spellings INSIDE an instance body are untouched (the gate reads the
+// mapping only), and a key that is nothing but ONE unbound parameter
+// name (`U -> T`, a pure renaming) is still allowed — std leans on
+// those (see tree_interp/cb130_unique_ptr_array_form.in).
+template <class T>
+struct Wrap {
+    T v;
+};
+
+template <class Iter>
+Wrap<Iter> make_wrap(Iter i) { return Wrap<Iter>{i}; }
+
+struct Sink {
+    template <class It>
+    int take(It) { return 1; }
+};
+
+template <class T>
+int use(T* p) {
+    Sink s;
+    return s.take(make_wrap(p));
+}
+
+int main() {
+    int x = 3;
+    return use(&x) - 1;
+}
