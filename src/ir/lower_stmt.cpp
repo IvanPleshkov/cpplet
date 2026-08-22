@@ -2770,11 +2770,25 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // per-element matching. Build the IL value (backing
             // array + struct holding {begin_, size_}) and emit a
             // single-arg ctor call.
+            //
+            // #860 — through the SHARED predicate. This site used
+            // to call `pick_il_constructor` bare, i.e. it matched
+            // the ctor's shape and never asked whether the brace
+            // elements can become an E, so `std::string a{"abc"}`
+            // built an `initializer_list<char>` holding one
+            // `const char*` (size 1, garbage contents) while the
+            // expression spelling `std::string{"abc"}` — checked
+            // since #853 — correctly reached
+            // `basic_string(const CharT*)`. The two spellings of
+            // one initialisation disagreed; now both ask
+            // `select_il_ctor`, which also probes the elements for
+            // this site (nothing here has lowered them yet).
             {
                 Class* il_cls = nullptr;
                 if (Function* ctor =
-                        pick_il_constructor(v_ptr->type->class_def,
-                                              il_cls)) {
+                        select_il_ctor(v_ptr->type->class_def,
+                                       *n.children[2],
+                                       /*arg_types=*/nullptr, il_cls)) {
                     if (auto block = build_il_ctor_call_block(
                             n, v_ptr, *n.children[2], ctor, il_cls)) {
                         if (!block_locals_.empty()) {

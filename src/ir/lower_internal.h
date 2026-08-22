@@ -540,12 +540,15 @@ private:
     // `allow_il_ctor` (#853) opts into the [over.match.list]/1 arm —
     // a brace list routed through `T`'s `initializer_list<E>` ctor,
     // built in a registered full-expression temp. `lower_new_expr`
-    // passes false: its two consumers copy the returned prvalue's
-    // VALUE into the allocated / placement slot (New mode 5, and the
-    // placement `*p = …` assign), so the heap object would alias a
-    // temp whose scope-exit dtor then frees the buffer. `new T{list}`
-    // therefore keeps its #118 aggregate behaviour until that copy
-    // becomes a real construction.
+    // still passes false at both of its sites: by the time either
+    // reaches this builder the IL ctor has already been offered a
+    // real construction (`build_il_new_block`, #859) and declined or
+    // failed, and what is left is the #118 aggregate route — which
+    // copies the returned prvalue's VALUE into the allocated /
+    // placement slot (New mode 5, and the placement `*p = …`
+    // assign), so an IL-ctor temp landing here would hand the heap
+    // object a buffer its own scope-exit dtor frees at the end of the
+    // full expression.
     IrNodePtr build_class_init_prvalue(const Node& n, const Node& args,
                                         TypePtr cls_type,
                                         bool allow_il_ctor = true);
@@ -1055,6 +1058,9 @@ private:
     // param IL ctors are allowed if the trailing params have
     // default args — `vector(initializer_list<T>, Allocator =
     // Allocator())` fits the common case.
+    // HALF of the rule: shape only. Call `select_il_ctor` instead —
+    // pairing this with a hand-picked subset of the remaining checks
+    // is exactly what made the four list-init sites disagree (#860).
     Function* pick_il_constructor(Class* cls, Class*& out_il_cls);
 
     // #853 — the element half of [over.match.list]/1 that
@@ -1063,17 +1069,60 @@ private:
     // instance `il_cls`'s element type E? `arg_types` holds the
     // already-probed IR type per element (parallel to
     // `args.children`, entries may be null for shapes `lower_expr`
-    // can't type). Coarse and one-sided by design — arithmetic to
-    // arithmetic, pointer to pointer/array, exact class identity, a
-    // nested brace list into a class/array E, and a single-argument
-    // converting ctor (which `emit_il_backing_elem` is the one that
-    // actually runs). Everything else answers false, which sends the
-    // caller back to ordinary constructor selection: that is what
-    // keeps `std::string{"xyz"}` on `basic_string(const CharT*)`
-    // instead of an `initializer_list<char>` holding a pointer.
+    // can't type).
+    //
+    // ONE-SIDED, AND THE SIDE IS LOAD-BEARING: it answers false only
+    // for the shapes this lowering PROVABLY stores raw — a pointer /
+    // array / class element into an ARITHMETIC E — and admits
+    // everything else, including every element whose type it cannot
+    // judge. False sends the caller back to ordinary constructor
+    // selection, which is right for `std::string{"xyz"}` (it must
+    // reach `basic_string(const CharT*)`, not an
+    // `initializer_list<char>` over a pointer) and WRONG for anything
+    // that really wanted the IL ctor: the fallback there is
+    // aggregate-initialising the class's own private members. So a
+    // class-typed E admits any element — the converting ctor may be a
+    // template (`function<int()>` from a closure) or class→class,
+    // and `pick_constructor` sees neither. Tighten this only with a
+    // proof and a std re-run.
+    // The other HALF of the rule — reached through `select_il_ctor`,
+    // never called on its own.
     bool il_elems_convertible(const Node& args,
                               const std::vector<TypePtr>& arg_types,
                               Class* il_cls);
+
+    // #859/#860 — THE "does the initializer_list ctor win?" predicate.
+    // Every spelling of list-initialisation must answer this question
+    // the same way, so all four sites route through here instead of
+    // pairing `pick_il_constructor` with a locally-remembered subset of
+    // the rules: the declaration form `T v{…}` (lower_stmt.cpp's
+    // `lower_var_decl`), the expression form `T{…}`
+    // (`build_class_init_prvalue`), the new-expression `new T{…}` /
+    // `::new (p) T{…}` (`lower_new_expr`, both sites) and the bare
+    // call-argument form `f({…})` (`lower_call_args`). Before #860 the
+    // declaration and call-argument sites called `pick_il_constructor`
+    // alone, so `std::string a{"abc"}` built an
+    // `initializer_list<char>` holding one `const char*` while
+    // `std::string{"abc"}` — checked — reached
+    // `basic_string(const CharT*)`: the same initialisation, two
+    // answers.
+    //
+    // Answers null (= run ordinary constructor selection) unless all
+    // of: the spelling is a non-empty BRACE list ([dcl.init]/16 —
+    // `T(a, b)` is not list-initialisation; [dcl.init.list]/3.4 —
+    // `T{}` value-initialises through the default ctor); `cls` has
+    // exactly one initializer_list ctor (`pick_il_constructor`); and
+    // every element can become E (`il_elems_convertible`, the
+    // [over.match.list]/1 phase-1 element check). `current_fn_` is
+    // required because every builder downstream parks its backing
+    // array and IL object in the enclosing function's locals.
+    //
+    // `arg_types` is the caller's already-lowered per-element IR type
+    // vector (parallel to the non-null `args.children`) when it has
+    // one; pass null and the predicate probes the elements itself.
+    Function* select_il_ctor(Class* cls, const Node& args,
+                             const std::vector<TypePtr>* arg_types,
+                             Class*& out_il_cls);
 
     // Find an own-field by name in `cls`'s own field list, skipping
     // inherited base slots.
@@ -1201,6 +1250,28 @@ private:
     IrNodePtr build_il_call_arg_block(const Node& init_list, TypePtr il_type);
 
     IrNodePtr build_il_ctor_call_block(const Node& var_decl_ast, Variable* v_ptr, const Node& init_list, Function* ctor, Class* il_cls);
+
+    // #859 — the new-expression form of the same construction.
+    // `new_node` is a `New` whose type / `class_ref` (and, for the
+    // placement mode, whose `children[0]` placement pointer) the
+    // caller has already set; `mode` is the `int_value` tag to stamp
+    // on it (3 = class-with-ctor, 4 = placement — see the mode table
+    // in docs/maps/lowerer.md). Builds the backing array + IL object
+    // in the enclosing function, hands the IL object to `il_ctor` as
+    // the `New`'s bound argument and returns
+    // `ExprBlock(<il setup>…, New)`. Emitting a real mode-3/4
+    // CONSTRUCTION is what separates this from the #118 aggregate
+    // route the two sites used to take: that one built a prvalue and
+    // copied its VALUE into the allocated slot (mode 5), so an
+    // initializer_list-ctor temp would have handed the heap object a
+    // buffer its own scope-exit dtor frees at the end of the full
+    // expression. Consumes `new_node` only on success — every
+    // fallible step runs before the node is touched, so a caller can
+    // keep using it after a null return.
+    IrNodePtr build_il_new_block(const Node& n, IrNodePtr& new_node,
+                                 const Node& init_list, Function* il_ctor,
+                                 Class* il_cls, std::int64_t mode);
+
 
     // Member-template ctor instantiation fallback. Walks the class
     // body for `template<class U…> Cls(…params…)` ctors, deduces the
@@ -1657,7 +1728,15 @@ private:
                               TypePtr ref_type, const Node& src);
 
     // Append the ctor's trailing default arguments to a hand-built
-    // ctor `Call` that supplied only `supplied` of them.
+    // ctor `Call` / `New` that supplied only `supplied` of them
+    // (`supplied` counts USER params, so the IL-ctor builders pass 1
+    // after pushing the `initializer_list` argument, and the
+    // new-expression sites pass their `arg_irs.size()`). The AST
+    // ParamList sits at a different child index per declarator shape
+    // — CtorDef/CtorDecl at 1, FuncDef/FuncDecl at 2 (an out-of-line
+    // `Cls::Cls(…)` definition lands on the latter) — which is the
+    // only difference the ten call sites ever had; #860 folded the
+    // IL-ctor builders' private copy of this walk back in here.
     void append_ctor_default_args(IrNode& call, const Function& ctor,
                                   std::size_t supplied);
 

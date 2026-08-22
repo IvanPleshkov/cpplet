@@ -1,0 +1,141 @@
+// #859 — `new T{list}` must take T's `initializer_list<E>` ctor.
+//
+// The new-expression was the one list-initialisation spelling that
+// stayed on the #118 aggregate path: the brace list built an
+// aggregate prvalue whose VALUE was then copied into the allocated
+// slot (New mode 5), so `new std::vector<int>{1, 2, 3}` wrote the
+// three ints straight into the vector's own private members and
+// produced an EMPTY vector. #853 could not simply flip the
+// expression-position fix on here — a mode-5 copy of an
+// initializer_list-ctor temp hands the heap object a buffer the
+// temp's own scope-exit dtor frees at the end of the full
+// expression — so the fix emits a real mode-3 (heap) / mode-4
+// (placement) CONSTRUCTION with the initializer_list object as the
+// bound ctor argument instead.
+//
+// Exit code = the numbered assert that failed; 0 = every position
+// agrees with the declaration and expression spellings.
+
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+int ctor_calls = 0;
+int dtor_calls = 0;
+
+struct Sum {
+    int total;
+    int count;
+    Sum(std::initializer_list<int> il) : total(0), count(0) {
+        ctor_calls = ctor_calls + 1;
+        for (const int* p = il.begin(); p != il.end(); ++p) {
+            total = total + *p;
+            count = count + 1;
+        }
+    }
+    Sum(int a, int b) : total(a * 100 + b), count(-1) {
+        ctor_calls = ctor_calls + 1;
+    }
+    ~Sum() { dtor_calls = dtor_calls + 1; }
+};
+
+char storage[128];
+
+int main() {
+    // 1 — the issue's own repro.
+    std::vector<int>* v = new std::vector<int>{1, 2, 3};
+    if (v->size() != 3) return 1;
+    if ((*v)[0] != 1 || (*v)[1] != 2 || (*v)[2] != 3) return 2;
+    delete v;
+
+    // 2 — a user class: the IL ctor runs exactly once, and it beats
+    //     the 2-arg per-element ctor that also matches `{4, 5}`
+    //     ([over.match.list]/1 phase 1 wins outright).
+    ctor_calls = 0;
+    dtor_calls = 0;
+    Sum* s = new Sum{4, 5};
+    if (ctor_calls != 1) return 3;
+    if (s->count != 2) return 4;
+    if (s->total != 9) return 5;
+    if (dtor_calls != 0) return 6;   // nothing temporary was destroyed
+    delete s;
+    if (dtor_calls != 1) return 7;
+
+    // 3 — the PARENS spelling is not list-initialisation
+    //     ([dcl.init]/16), so it still reaches `Sum(int, int)`.
+    Sum* p = new Sum(4, 5);
+    if (p->count != -1) return 8;
+    if (p->total != 405) return 9;
+    delete p;
+
+    // 4 — placement new takes the same route (New mode 4).
+    ctor_calls = 0;
+    dtor_calls = 0;
+    Sum* q = ::new ((void*)storage) Sum{6, 7, 8};
+    if (ctor_calls != 1) return 10;
+    if (q->count != 3) return 11;
+    if (q->total != 21) return 12;
+
+    // 5 — an element that cannot BECOME E keeps the ordinary ctor:
+    //     `const char*` is not a `char`, so `basic_string(const
+    //     CharT*)` has to win over `basic_string(initializer_list<
+    //     char>)`, exactly as in the other two spellings.
+    std::string* t = new std::string{"abc"};
+    if (t->size() != 3) return 13;
+    if ((*t)[0] != 'a' || (*t)[2] != 'c') return 14;
+    delete t;
+
+    // 6 — ... but a list of chars IS viable.
+    std::string* u = new std::string{'x', 'y'};
+    if (u->size() != 2) return 15;
+    if ((*u)[0] != 'x' || (*u)[1] != 'y') return 16;
+    delete u;
+
+    // 7 — the empty list value-initialises through the default ctor
+    //     ([dcl.init.list]/3.4), and the parens count-ctor keeps its
+    //     own meaning.
+    std::vector<int>* e = new std::vector<int>{};
+    if (e->size() != 0) return 17;
+    delete e;
+    std::vector<int>* c = new std::vector<int>(3);
+    if (c->size() != 3) return 18;
+    delete c;
+
+    // 8 — elements that reach E through a single-argument converting
+    //     ctor are viable (`emit_il_backing_elem` runs it).
+    std::vector<std::string>* w =
+        new std::vector<std::string>{"ab", "cde"};
+    if (w->size() != 2) return 19;
+    if ((*w)[0].size() != 2 || (*w)[1].size() != 3) return 20;
+    if ((*w)[1][2] != 'e') return 21;
+    delete w;
+
+    // 9 — the residual the #859 work uncovered next door: NEITHER
+    //     new-expression ctor-arg loop filled the picked ctor's
+    //     TRAILING defaulted params, so `basic_string(const CharT*,
+    //     const Allocator& = Allocator())`'s allocator slot stayed
+    //     unbound and the run died on "use of uninitialised
+    //     reference". The PARENS spelling never went near the IL
+    //     ctor, so it was broken on its own.
+    std::string* pn = new std::string("abc");
+    if (pn->size() != 3) return 22;
+    if ((*pn)[0] != 'a' || (*pn)[2] != 'c') return 23;
+    delete pn;
+    std::string* pp = ::new ((void*)storage) std::string("de");
+    if (pp->size() != 2) return 24;
+    if ((*pp)[1] != 'e') return 25;
+
+    // 10 — the heap object owns its OWN buffer, and keeps owning it
+    //     after the full expression that built it has ended. Under
+    //     the old mode-5 shape the allocated slot would have aliased
+    //     an initializer_list-ctor temp's storage, which that temp's
+    //     scope-exit dtor frees right here (a CPPLET_HEAP_POISON=1
+    //     trap; without poison, silently recycled memory).
+    std::vector<int>* z = new std::vector<int>{9, 8, 7, 6};
+    z->push_back(5);
+    if (z->size() != 5) return 26;
+    if ((*z)[0] != 9 || (*z)[3] != 6 || (*z)[4] != 5) return 27;
+    delete z;
+
+    return 0;
+}

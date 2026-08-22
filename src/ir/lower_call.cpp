@@ -356,6 +356,44 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             }
             Function* ctor = ok
                 ? pick_constructor(cls, arg_types) : nullptr;
+            // #859 — [over.match.list]/1 also governs the placement
+            // spelling `::new (p) T{a, b, …}`, and it outranks the
+            // per-element `pick_constructor` result above, so the
+            // probe goes ahead of every fallback below. Emitting a
+            // real mode-4 construction with the IL object as the
+            // bound argument is what makes this safe: the aggregate
+            // route those fallbacks take copies a prvalue's VALUE
+            // into `*p`, which for an IL-ctor temp would leave the
+            // placement slot aliasing a buffer the temp's own dtor
+            // frees at the end of the full expression (#853).
+            if (ok && args_holder) {
+                Class* il_cls = nullptr;
+                if (Function* il_ctor = select_il_ctor(cls, *args_holder,
+                                                       &arg_types, il_cls)) {
+                    auto nn = make_node(IrKind::New, n);
+                    nn->type = ptr_t;
+                    nn->class_ref = cls;
+                    // The placement pointer must still be evaluated
+                    // exactly once and BEFORE the brace elements
+                    // ([expr.new]/(4.3)), so its `Materialize` runs
+                    // as the block's first statement and the `New`
+                    // reads the temp back (#439's `place_again`).
+                    nn->children.push_back(place_again());
+                    if (auto eb = build_il_new_block(n, nn, *args_holder,
+                                                     il_ctor, il_cls,
+                                                     /*mode=*/4)) {
+                        auto pre = make_node(IrKind::ExprStmt, place_n);
+                        pre->children.push_back(std::move(place_ir));
+                        eb->children.insert(eb->children.begin(),
+                                            std::move(pre));
+                        return eb;
+                    }
+                    // Declined to build — `nn` is dropped whole and
+                    // `place_ir` was never moved from (the `New` took
+                    // a `place_again()` read, not the `Materialize`),
+                    // so every fallback below still sees the original.
+                }
+            }
             // CB-136 / CB-137 implicit-default + implicit-copy
             // fallback: `struct X { int v; };` has no user-declared
             // ctors, so `pick_constructor` returns null for both
@@ -508,6 +546,14 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                             to_rvalue(std::move(arg_irs[i])));
                     }
                 }
+                // #859 residual — the ctor's TRAILING defaulted
+                // params were never materialised here, so
+                // `::new (p) std::string("abc")` left
+                // `basic_string(const CharT*, const Allocator& =
+                // Allocator())`'s second slot unbound ("use of
+                // uninitialised reference" on the first read).
+                // Same fill the IL-ctor builders run.
+                append_ctor_default_args(*out, *ctor, arg_irs.size());
                 return out;
             }
             return placeholder(n, "placement-new: no matching ctor");
@@ -815,6 +861,32 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 ctor = try_instantiate_ctor_template(
                     cls, *args_holder, n);
             }
+            // #859 — [over.match.list]/1 for the heap spelling
+            // `new T{a, b, …}`. It outranks the per-element ctor
+            // picked just above (that is what makes
+            // `new std::vector<int>{1, 2, 3}` three elements rather
+            // than `vector(size_type)` on the first one), and it has
+            // to be a real mode-3 CONSTRUCTION: the #118 aggregate
+            // fallback further down copies a prvalue's VALUE into
+            // the freshly allocated slot (mode 5), so an IL-ctor
+            // temp routed through it would hand the heap object a
+            // buffer its own scope-exit dtor frees moments later
+            // (#853). Before this, `new std::vector<int>{1, 2, 3}`
+            // aggregate-initialised the vector's three private
+            // members from the elements and produced an EMPTY vector.
+            if (ok) {
+                Class* il_cls = nullptr;
+                if (Function* il_ctor = select_il_ctor(cls, *args_holder,
+                                                       &arg_types, il_cls)) {
+                    if (auto eb = build_il_new_block(n, out, *args_holder,
+                                                     il_ctor, il_cls,
+                                                     /*mode=*/3)) {
+                        return eb;
+                    }
+                    // Declined to build — `out` is untouched and the
+                    // fallbacks below still own it.
+                }
+            }
             // CB-190 — implicit-copy fallback: `new C(closure)`
             // where `C` is a closure class (no user-declared ctor)
             // and the single arg is of type `C`. Emit
@@ -921,6 +993,15 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                             to_rvalue(std::move(arg_irs[i])));
                     }
                 }
+                // #859 residual, twin of the placement site above:
+                // without the trailing default fill
+                // `new std::string("abc")` /
+                // `new std::string{"abc"}` (which lands here once
+                // the IL ctor has been declined) left
+                // `basic_string(const CharT*, const Allocator& =
+                // Allocator())`'s allocator slot unbound and the run
+                // died on "use of uninitialised reference".
+                append_ctor_default_args(*out, *ctor, arg_irs.size());
             }
         }
     }
@@ -1005,14 +1086,13 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             arg_types.push_back(ir->type);
             arg_irs.push_back(std::move(ir));
         }
-        if (args_ok && allow_il_ctor && args.kind == NodeKind::InitList
-            && !args.children.empty() && current_fn_) {
+        if (args_ok && allow_il_ctor) {
             // #853 — [over.match.list]/1: in the BRACE spelling
             // `T{a, b, …}` a constructor taking a single
             // `initializer_list<E>` outranks per-element matching.
             // The declaration form `T v{a, b}` (lower_stmt.cpp's
             // `lower_var_decl`) and the bare call-argument form
-            // `f({a, b})` (`lower_call_args` below) both probe for
+            // `f({a, b})` (`lower_call_args` below) both probed for
             // one; the TEMPORARY-expression form did NOT, so the list
             // fell straight through to `pick_constructor` — which
             // can't match an N-element list against a 1-param ctor —
@@ -1021,30 +1101,12 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             // as an expression therefore produced an EMPTY vector
             // (its three private members happen to absorb the three
             // ints), and `b.push_back(std::vector<int>{1,2,3})`
-            // pushed that empty vector.
-            //
-            // The parens spelling `T(a, b)` is not list-initialisation
-            // ([dcl.init]/16) and must stay out — hence the `InitList`
-            // gate — and so must the empty list `T{}`, which
-            // [dcl.init.list]/3.4 value-initialises through the
-            // default constructor.
+            // pushed that empty vector. All four spellings now ask
+            // `select_il_ctor` (#860), which owns the spelling gate,
+            // the ctor shape match and the element-viability check.
             Class* il_cls = nullptr;
-            Function* il_ctor =
-                pick_il_constructor(cls_type->class_def, il_cls);
-            // `pick_il_constructor` matches on the ctor's SHAPE alone
-            // and never asks whether the brace elements can BECOME an
-            // E. Where the declaration form runs, the alternative is an
-            // aggregate init that would be wrong anyway; here the
-            // alternative is a perfectly good non-IL ctor, so the
-            // element check is load-bearing: `std::string{"xyz"}` must
-            // reach `basic_string(const CharT*)`, not build an
-            // `initializer_list<char>` holding one `const char*`. This
-            // mirrors the standard's own two-phase rule — phase 1
-            // considers initializer-list ctors only, and drops them
-            // when an element doesn't convert.
-            if (il_ctor && !il_elems_convertible(args, arg_types, il_cls)) {
-                il_ctor = nullptr;
-            }
+            Function* il_ctor = select_il_ctor(cls_type->class_def, args,
+                                               &arg_types, il_cls);
             if (il_ctor) {
                 auto var = std::make_unique<Variable>();
                 std::string nm = "__tmp_";
@@ -3929,13 +3991,20 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                 // ctor / aggregate builder. Skipping this would
                 // let a `vector<int>` parameter aggregate-init
                 // its private members from `{1, 2, 3}` — a silent
-                // miscompile, not a placeholder.
+                // miscompile, not a placeholder. #860: through the
+                // shared predicate, so `f({"abc"})` against a
+                // `std::string` parameter reaches
+                // `basic_string(const CharT*)` like every other
+                // spelling of the same initialisation instead of
+                // building an `initializer_list<char>` over a
+                // pointer. `select_il_ctor` probes the elements
+                // itself here — this site has no lowered arg list.
                 Class* il_cls = nullptr;
                 Function* il_ctor =
                     copy_init_single
                         ? nullptr
-                        : pick_il_constructor(param_t->class_def,
-                                               il_cls);
+                        : select_il_ctor(param_t->class_def, *a,
+                                         /*arg_types=*/nullptr, il_cls);
                 if (il_ctor && current_fn_) {
                     auto var = std::make_unique<Variable>();
                     std::string nm = "__tmp_";

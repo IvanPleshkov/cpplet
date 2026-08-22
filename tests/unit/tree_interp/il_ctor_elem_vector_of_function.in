@@ -1,0 +1,35 @@
+// #860 review, counter-example 2 — a closure-typed element reaching a
+// class E (`std::function<int()>`) through E's ctor TEMPLATE. This is
+// the shape that proves `il_elems_convertible` must not probe
+// `pick_constructor` and decline on a miss: no non-template ctor of
+// `function<int()>` takes a closure type, so a probing check answers
+// "not viable" and drops the whole list off the initializer_list
+// route.
+//
+// SKIPPED, not failing-by-design: `std::vector<std::function<int()>>`
+// does not lower at all on this build, independently of any
+// list-initialisation. See the .skip file — the same trap fires on
+// `std::vector<std::function<int()>> v; v.push_back(f);` with no brace
+// list anywhere, and on the pre-#859 binary identically.
+//
+// Un-skip when the blocking issue closes: the assertions below are
+// the real acceptance criteria for the element check's polarity.
+
+#include <functional>
+#include <vector>
+
+int main() {
+    auto lam = []() { return 7; };
+
+    // The isolated halves both work today; only the combination does
+    // not, which is why this test's failure is not about #860.
+    std::function<int()> f = lam;
+    if (f() != 7) return 1;
+
+    std::vector<std::function<int()>> v{lam, lam};
+    if (v.size() != 2) return 2;
+    if (v[0]() != 7) return 3;
+    if (v[1]() != 7) return 4;
+
+    return 0;
+}

@@ -1,0 +1,110 @@
+// #860 review — `il_elems_convertible` is ONE-SIDED, and the side
+// matters. It gates a route (the initializer_list ctor) whose only
+// alternative is aggregate-initialising the class's OWN private
+// members, so a false "not viable" is far more destructive than a
+// false "viable": the first silently rewrites what the program
+// constructs, the second at worst stores an element raw.
+//
+// The first cut of the #860 fix had the polarity backwards for a
+// CLASS element type E: it asked `pick_constructor` for a one-argument
+// converting ctor and DECLINED when it found none. `pick_constructor`
+// cannot see a class→class converting ctor (`W(const A&)`, declined by
+// `maybe_convert_arg_via_ctor`'s `allow_class_arg`) and cannot see a
+// ctor TEMPLATE at all (`function<int()>` from a closure type), so
+// perfectly ordinary `Box b{A(1), A(2)}` left the IL route entirely
+// and aggregate-initialised `Box`'s two ints from two `A` objects.
+//
+// The check now declines only what this lowering PROVABLY stores raw
+// — a pointer / array / class element into an ARITHMETIC E, i.e. the
+// `std::string{"abc"}` shape #860 was filed on — and admits the rest.
+//
+// Exit code = the numbered assert that failed.
+
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+struct A {
+    int v;
+    A(int x) : v(x) {}
+};
+
+struct W {
+    int w;
+    W(const A& a) : w(a.v * 10) {}
+};
+
+// Class E reached from a CLASS element through a converting ctor.
+struct Box {
+    int count;
+    Box(std::initializer_list<W> il) : count(0) {
+        for (const W* p = il.begin(); p != il.end(); ++p) count = count + 1;
+    }
+    Box(int, int) : count(-1) {}
+};
+
+struct V {
+    int w;
+    V(int x) : w(x * 10) {}
+};
+
+// Class E reached from a BUILT-IN element through a converting ctor —
+// the same admission, on the path where the conversion also runs.
+struct Crate {
+    int total;
+    int count;
+    Crate(std::initializer_list<V> il) : total(0), count(0) {
+        for (const V* p = il.begin(); p != il.end(); ++p) {
+            total = total + p->w;
+            count = count + 1;
+        }
+    }
+};
+
+int main() {
+    // 1 — the shape the first cut broke: two class-typed elements, a
+    //     class E, and a 2-argument non-IL ctor sitting right there to
+    //     be picked by mistake. [over.match.list]/1 says the IL ctor
+    //     wins; `count == 2` (not -1, not a trap) is that verdict.
+    //     NOTE: the ELEMENT VALUES are a separate, pre-existing gap —
+    //     a class→class converting ctor is not run by
+    //     `emit_il_backing_elem` (#801 family), on this build and on
+    //     the pre-#859 one alike — so this asserts the SELECTION, the
+    //     thing #860 governs, and leaves the value to that issue.
+    Box b{A(1), A(2)};
+    if (b.count != 2) return 1;
+
+    // 2 — the parens spelling still means the other ctor.
+    Box p(1, 2);
+    if (p.count != -1) return 2;
+
+    // 3 — built-in elements through a converting ctor: admitted AND
+    //     converted, so the values are pinned here.
+    Crate c{1, 2, 3};
+    if (c.count != 3) return 3;
+    if (c.total != 60) return 4;
+
+    // 4 — class E from a same-class element stays admitted.
+    std::vector<int> inner{7, 8};
+    std::vector<std::vector<int>> outer{inner, inner};
+    if (outer.size() != 2) return 5;
+    if (outer[0].size() != 2 || outer[1][1] != 8) return 6;
+
+    // 5 — ... and the PROVEN decline still declines, in both
+    //     spellings: a `const char*` cannot become a `char`.
+    std::string s{"abc"};
+    if (s.size() != 3) return 7;
+    std::string t = std::string{"abcd"};
+    if (t.size() != 4) return 8;
+
+    // 6 — a class element into an ARITHMETIC E is the same proof from
+    //     the other side, and it is what keeps `vector<int> v{other}`
+    //     on the copy constructor instead of building a 1-element
+    //     vector out of a vector.
+    std::vector<int> src{4, 5, 6};
+    std::vector<int> copy{src};
+    if (copy.size() != 3) return 9;
+    if (copy[0] != 4 || copy[2] != 6) return 10;
+
+    return 0;
+}

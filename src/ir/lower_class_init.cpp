@@ -570,30 +570,103 @@ bool Lowerer::il_elems_convertible(const Node& args,
             if (elem.children.size() == 1 && arith(e)) continue;
             return false;
         }
-        if (!a) return false;
+        // No usable type for this element — `lower_expr` could not
+        // type it, or the caller had nothing lowered. UNKNOWN IS NOT
+        // A REJECTION: answering false here would move the whole
+        // initialisation off the IL route on no evidence at all.
+        if (!a) continue;
         if (a->kind == TypeKind::Reference && a->pointee) a = a->pointee;
         if (a == e) continue;
-        if (arith(e) && arith(a)) continue;
-        if (e->kind == TypeKind::Pointer
+        // The one family this lowering PROVABLY cannot place: a
+        // pointer or array element into an arithmetic E. There is no
+        // conversion for it anywhere in the element emitter —
+        // `emit_il_backing_elem`'s helper goes builtin→class, never
+        // pointer→arithmetic — so the element would be stored raw.
+        // This is the #860 shape and the #853 guard in one line:
+        // `std::string{"abc"}` must reach `basic_string(const
+        // CharT*)` rather than build an `initializer_list<char>`
+        // holding one `const char*`.
+        if (arith(e)
             && (a->kind == TypeKind::Pointer || a->kind == TypeKind::Array)) {
-            continue;
-        }
-        if (e->kind == TypeKind::Struct && e->class_def) {
-            if (a->kind == TypeKind::Struct) {
-                // A different class only reaches E through a converting
-                // ctor taking a class-typed argument, which
-                // `maybe_convert_arg_via_ctor` declines by default
-                // (`allow_class_arg`) — so it would be stored raw.
-                if (a->class_def == e->class_def) continue;
-                return false;
-            }
-            std::vector<TypePtr> one{a};
-            if (pick_constructor(e->class_def, one)) continue;
             return false;
         }
-        return false;
+        // A CLASS element into an arithmetic E is the same story from
+        // the other side: reaching `char` from a class needs a
+        // conversion FUNCTION, which the element emitter does not
+        // run. (This is what keeps `vector<int> v{other_vector}` on
+        // the copy constructor.)
+        if (arith(e) && a->kind == TypeKind::Struct) return false;
+        // Everything else is ADMITTED, deliberately one-sided in the
+        // direction that keeps list-initialisation on the IL route:
+        //   * class E from any element — the converting ctor may be a
+        //     TEMPLATE (`function<int()>` from a closure type) or a
+        //     class→class converting ctor, and `pick_constructor`
+        //     sees neither, so probing it here and rejecting on a
+        //     miss would silently drop real initializer_list ctors
+        //     (`Box b{A(1), A(2)}`, `vector<function<int()>> v{f, g}`);
+        //   * pointer E from a non-pointer element (a literal `0`);
+        //   * anything whose viability this coarse check cannot judge.
+        // Being wrong in this direction costs a raw store on the IL
+        // route; being wrong in the other costs the IL ctor itself,
+        // i.e. aggregate-initialising a class's private members —
+        // strictly worse, and the regression #859/#860's first cut
+        // introduced.
+        continue;
     }
     return true;
+}
+
+// See declaration in lower_internal.h — the ONE predicate all four
+// list-initialisation spellings ask.
+Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
+                                  const std::vector<TypePtr>* arg_types,
+                                  Class*& out_il_cls) {
+    out_il_cls = nullptr;
+    if (!cls) return nullptr;
+    // [dcl.init]/16 — only the BRACE spelling is list-initialisation,
+    // so `T(a, b)`'s `ArgList` never reaches phase 1; and
+    // [dcl.init.list]/3.4 value-initialises the empty list `T{}`
+    // through the default constructor.
+    if (args.kind != NodeKind::InitList || args.children.empty()) {
+        return nullptr;
+    }
+    // Every downstream builder parks its backing array and IL object
+    // in the enclosing function's locals.
+    if (!current_fn_) return nullptr;
+    Class* il_cls = nullptr;
+    Function* il_ctor = pick_il_constructor(cls, il_cls);
+    if (!il_ctor || !il_cls) return nullptr;
+    std::vector<TypePtr> probed;
+    if (!arg_types) {
+        // The caller has no lowered elements (the declaration and
+        // call-argument sites hand the brace list straight to a
+        // builder). Probe them here — the IR is thrown away either
+        // way, so run the probe under its OWN `block_locals_` frame
+        // and drop that frame: a class temp `lower_expr` materialised
+        // on the way would otherwise be registered for scope-exit
+        // destruction while no surviving IR ever constructs it (the
+        // same "register only once the builder commits" rule the
+        // #853 sites follow, one level up).
+        block_locals_.emplace_back();
+        for (const auto& c : args.children) {
+            if (!c) continue;
+            // A nested brace element is judged by SHAPE in
+            // `il_elems_convertible` (`lower_expr` has no target type
+            // for it and would only mint a placeholder), so don't
+            // spend a lowering on it.
+            if (c->kind == NodeKind::InitList) {
+                probed.push_back(nullptr);
+                continue;
+            }
+            IrNodePtr ir = lower_expr(*c);
+            probed.push_back(ir ? ir->type : nullptr);
+        }
+        block_locals_.pop_back();
+        arg_types = &probed;
+    }
+    if (!il_elems_convertible(args, *arg_types, il_cls)) return nullptr;
+    out_il_cls = il_cls;
+    return il_ctor;
 }
 
 // Find an own-field by name in `cls`'s own field list, skipping
@@ -1125,72 +1198,53 @@ IrNodePtr Lowerer::build_il_ctor_call_block(const Node& var_decl_ast,
         call->type = ctor->return_type;
         call->children.push_back(std::move(this_addr));
         call->children.push_back(to_rvalue(std::move(il_vr)));
-        // Trailing default args: the ctor's params after `this`
-        // and `il` may have default initializers (`vector(IL<T>,
-        // const Allocator& a = Allocator())`). pick_il_constructor
-        // accepted the candidate on shape alone — we need to
-        // materialise each default here, otherwise the callee
-        // body reads from an unbound param slot. Mirrors the
-        // general-call default-fill path further down in this
-        // file.
-        if (ctor->ast_back
-            && ctor->ast_back->children.size() >= 2) {
-            // ParamList slot differs by node shape:
-            //   FuncDef/FuncDecl: children = (Type, Name, ParamList, …)
-            //   CtorDef/CtorDecl: children = (Name, ParamList, …)
-            std::size_t pl_idx = SIZE_MAX;
-            if (ctor->ast_back->kind == NodeKind::FuncDef
-                || ctor->ast_back->kind == NodeKind::FuncDecl) {
-                pl_idx = 2;
-            } else if (ctor->ast_back->kind == NodeKind::CtorDef
-                       || ctor->ast_back->kind == NodeKind::CtorDecl) {
-                pl_idx = 1;
-            }
-            const Node* pl_p = (pl_idx < ctor->ast_back->children.size())
-                                  ? ctor->ast_back->children[pl_idx].get()
-                                  : nullptr;
-            if (pl_p && pl_p->kind == NodeKind::ParamList) {
-                const Node& pl = *pl_p;
-                std::vector<const Node*> param_decls;
-                for (const auto& c : pl.children) {
-                    if (c && c->kind == NodeKind::ParamDecl) {
-                        param_decls.push_back(c.get());
-                    }
-                }
-                // The implicit `this` slot lives at
-                // `ctor->params[0]`; user-visible params start
-                // at index 1 in the IR but index 0 in the AST
-                // ParamList. We've supplied the IL arg (AST idx
-                // 0) above; fill from AST idx 1 onward.
-                for (std::size_t k = 1; k < param_decls.size(); ++k) {
-                    const Node* pd = param_decls[k];
-                    if (!pd || pd->children.size() < 3 || !pd->children[2]) break;
-                    const Node& init_ast = *pd->children[2];
-                    const std::size_t pidx = k + 1;  // +1 for `this`
-                    TypePtr ref_type = nullptr;
-                    if (pidx < ctor->params.size()) {
-                        const Variable* p = ctor->params[pidx].get();
-                        if (p && p->type
-                            && p->type->kind == TypeKind::Reference) {
-                            ref_type = p->type;
-                        }
-                    }
-                    auto lowered = lower_expr(init_ast);
-                    if (!lowered) break;
-                    if (ref_type) {
-                        call->children.push_back(
-                            bind_ref(std::move(lowered), ref_type, init_ast));
-                    } else {
-                        call->children.push_back(to_rvalue(std::move(lowered)));
-                    }
-                }
-            }
-        }
+        append_ctor_default_args(*call, *ctor, 1);
         auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
         stmt->children.push_back(std::move(call));
         block->children.push_back(std::move(stmt));
     }
     return block;
+}
+
+// See declaration in lower_internal.h.
+IrNodePtr Lowerer::build_il_new_block(const Node& n, IrNodePtr& new_node,
+                                      const Node& init_list,
+                                      Function* il_ctor, Class* il_cls,
+                                      std::int64_t mode) {
+    if (!new_node || new_node->kind != IrKind::New) return nullptr;
+    if (!il_ctor || !il_cls || !current_fn_) return nullptr;
+    TypePtr ptr_t = new_node->type;
+    if (!ptr_t) return nullptr;
+    TypePtr il_type = module_->types.struct_of(il_cls);
+    if (!il_type) return nullptr;
+    // `build_il_call_arg_block` is the shape we want minus the New:
+    // `ExprBlock(<backing array>, VarDecl il, <field fills>, VarRef il)`.
+    // Peel the trailing lvalue off and the block becomes the setup
+    // prologue; the lvalue becomes the ctor's argument.
+    IrNodePtr setup = build_il_call_arg_block(init_list, il_type);
+    if (!setup || setup->children.size() < 2) return nullptr;
+    if (!setup->children.back()
+        || setup->children.back()->kind != IrKind::VarRef) {
+        return nullptr;
+    }
+    IrNodePtr il_lvalue = std::move(setup->children.back());
+    setup->children.pop_back();
+    // Past this point nothing can fail, so `new_node` is safe to
+    // consume.
+    new_node->int_value = mode;
+    new_node->callee = il_ctor;
+    // `pick_il_constructor` only ever accepts a BY-VALUE
+    // `initializer_list<E>` param (it requires `TypeKind::Struct`),
+    // so `to_rvalue` is always the right binding here — same as
+    // `build_il_ctor_call_block`'s Call.
+    new_node->children.push_back(to_rvalue(std::move(il_lvalue)));
+    append_ctor_default_args(*new_node, *il_ctor, 1);
+    // #689 — a class-scope `operator new` still owns the storage.
+    // A no-op for the placement mode, which allocates nothing.
+    IrNodePtr tail = apply_class_operator_new(std::move(new_node), n);
+    setup->type = ptr_t;
+    setup->children.push_back(std::move(tail));
+    return setup;
 }
 
 // Member-template ctor instantiation fallback. Walks the class
@@ -1888,11 +1942,26 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
                                       : 0;
     if (supplied >= user_params) return;
     if (!ctor.ast_back) return;
-    if (ctor.ast_back->kind != NodeKind::CtorDef
-        && ctor.ast_back->kind != NodeKind::CtorDecl) return;
-    if (ctor.ast_back->children.size() < 2
-        || !ctor.ast_back->children[1]) return;
-    const Node& pl = *ctor.ast_back->children[1];
+    // The ParamList's child index is the ONE thing that differs
+    // between declarator shapes (#860 merge):
+    //   CtorDef / CtorDecl: children = (Name, ParamList, …)
+    //   FuncDef / FuncDecl: children = (Type, Name, ParamList, …)
+    // The second shape reaches here through an out-of-line
+    // `Cls::Cls(…)` definition; the IL-ctor builders' own copy of
+    // this walk always accepted it, so the merged helper does too.
+    std::size_t pl_idx = SIZE_MAX;
+    if (ctor.ast_back->kind == NodeKind::CtorDef
+        || ctor.ast_back->kind == NodeKind::CtorDecl) {
+        pl_idx = 1;
+    } else if (ctor.ast_back->kind == NodeKind::FuncDef
+               || ctor.ast_back->kind == NodeKind::FuncDecl) {
+        pl_idx = 2;
+    } else {
+        return;
+    }
+    if (ctor.ast_back->children.size() <= pl_idx
+        || !ctor.ast_back->children[pl_idx]) return;
+    const Node& pl = *ctor.ast_back->children[pl_idx];
     if (pl.kind != NodeKind::ParamList) return;
     std::vector<const Node*> param_decls;
     for (const auto& c : pl.children) {

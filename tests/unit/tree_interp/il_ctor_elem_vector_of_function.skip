@@ -1,0 +1,10 @@
+#862 — allocator_traits<allocator<X>>'s static member templates are never
+instantiated for X = std::function<int()>, so every construct/destroy site in
+std/vector lowers to `Placeholder "call target unresolved"` and the run aborts
+with "expression kind not yet supported: Placeholder".
+
+Independent of #859/#860 and of list-initialisation: the identical abort comes
+from `std::vector<std::function<int()>> v; v.push_back(f);` with no brace list
+in the program, and the pre-#859 binary aborts the same way (verified
+2026-08-22, both binaries, same message). `std::function<int()> f = lam; f();`
+on its own works, and so does `std::vector<int>` — it is the combination.

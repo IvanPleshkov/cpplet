@@ -1,0 +1,91 @@
+// #860 — every spelling of list-initialisation must answer
+// "does the initializer_list ctor win?" the same way.
+//
+// #853 gave the EXPRESSION form `T{list}` the [over.match.list]/1
+// phase-1 element check (`il_elems_convertible`), but the
+// DECLARATION form kept calling `pick_il_constructor` bare — it
+// matched the ctor's shape and never asked whether the elements can
+// become an E. So `std::string a{"abc"}` built an
+// `initializer_list<char>` holding one `const char*` (wrong size,
+// garbage contents) while `std::string{"abc"}` reached
+// `basic_string(const CharT*)`: one initialisation, two answers.
+// The bare call-argument form `f({"abc"})` had the same gap. All
+// four sites now share one predicate (`select_il_ctor`).
+//
+// Exit code = the numbered assert that failed.
+
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+std::size_t by_value(std::string s) { return s.size(); }
+std::size_t by_ref(const std::string& s) { return s.size(); }
+std::size_t vec_by_value(std::vector<int> v) { return v.size(); }
+
+struct Tag {
+    int which;
+    Tag(std::initializer_list<int>) : which(1) {}
+    Tag(const char*) : which(2) {}
+};
+
+int main() {
+    // 1 — the issue's own repro: the IL ctor is NOT viable for a
+    //     `const char*` element, so the (const CharT*) ctor wins.
+    std::string a{"abc"};
+    if (a.size() != 3) return 1;
+    if (a[0] != 'a' || a[1] != 'b' || a[2] != 'c') return 2;
+
+    // 2 — and the other two spellings agree with it.
+    std::string b = std::string{"abc"};
+    if (b.size() != 3) return 3;
+    std::string* c = new std::string{"abc"};
+    if (c->size() != 3) return 4;
+    delete c;
+
+    // 3 — the call-argument spelling `f({"abc"})`, by value and by
+    //     reference (the fourth site that used to skip the check).
+    if (by_value({"abcd"}) != 4) return 5;
+    if (by_ref({"abcde"}) != 5) return 6;
+
+    // 4 — a list of chars IS viable, in the declaration form too.
+    std::string d{'p', 'q', 'r'};
+    if (d.size() != 3) return 7;
+    if (d[0] != 'p' || d[2] != 'r') return 8;
+
+    // 5 — two elements that are not a viable list at all: the
+    //     (const CharT*, size_type) ctor takes over.
+    std::string e{"abcdef", 2};
+    if (e.size() != 2) return 9;
+    if (e[0] != 'a' || e[1] != 'b') return 10;
+
+    // 6 — the genuine IL case is untouched in all four positions.
+    std::vector<int> f{1, 2, 3};
+    if (f.size() != 3) return 11;
+    if (f[0] != 1 || f[2] != 3) return 12;
+    std::vector<int> g = std::vector<int>{1, 2, 3};
+    if (g.size() != 3) return 13;
+    std::vector<int>* h = new std::vector<int>{1, 2, 3};
+    if (h->size() != 3) return 14;
+    delete h;
+    if (vec_by_value({1, 2, 3, 4}) != 4) return 15;
+
+    // 7 — elements reaching E through a converting ctor stay viable
+    //     in the declaration form (#801's `emit_il_backing_elem`).
+    std::vector<std::string> i{"ab", "cde"};
+    if (i.size() != 2) return 16;
+    if (i[0].size() != 2 || i[1].size() != 3) return 17;
+    if (i[1][2] != 'e') return 18;
+
+    // 8 — a user class with both a `const char*` ctor and an IL
+    //     ctor picks the same one in every spelling.
+    Tag j{"z"};
+    if (j.which != 2) return 19;
+    Tag k = Tag{"z"};
+    if (k.which != 2) return 20;
+    Tag l{1, 2};
+    if (l.which != 1) return 21;
+    Tag m = Tag{1, 2};
+    if (m.which != 1) return 22;
+
+    return 0;
+}
