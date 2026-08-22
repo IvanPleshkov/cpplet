@@ -2446,6 +2446,33 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             visit_children(st, node, current);
             return;
         }
+        case NodeKind::WhileStmt:
+        case NodeKind::SwitchStmt: {
+            // Same contract as the IfStmt case above, for the other two
+            // headers that can declare a name: the condition
+            // declaration `while (T b = e)` / `switch (T w = e)`
+            // ([stmt.while]/2, [stmt.switch]/2) and switch's C++17
+            // init-statement `switch (T w = e; w)`. `while-stmt` /
+            // `switch-stmt` park either form in slot 0, so a STATEMENT
+            // there is a header declaration and an EXPRESSION is a
+            // plain condition — only the former needs a scope.
+            //
+            // Without this the header's VarDecl is walked straight into
+            // the enclosing block, so two sibling headers reusing one
+            // name collide and the second use resolves to the first
+            // declaration — the #715 shape, which the switch
+            // init-statement form had too (#820).
+            if (!node.children.empty() && node.children[0]
+                && rules::is_stmt_kind(node.children[0]->kind)) {
+                Scope* hdr_scope = st.make_scope(ScopeKind::Block, current,
+                                                 &node);
+                st.bind_node_scope(&node, hdr_scope);
+                visit_children(st, node, hdr_scope);
+                return;
+            }
+            visit_children(st, node, current);
+            return;
+        }
         case NodeKind::ForStmt: {
             // Children = (init, cond, iter, body) per
             // [`src/parser/rules/for_stmt.cpp`]. Per [stmt.for]/1 the

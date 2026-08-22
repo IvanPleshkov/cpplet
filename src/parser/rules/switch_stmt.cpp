@@ -28,7 +28,21 @@ public:
             && is_expr_kind(cond->children[1]->kind));
         const bool plain_form = (cond->kind == NodeKind::ParenExpr
             && cond->children.size() == 1);
-        if (!init_form && !plain_form) return {};
+        // Condition-with-declaration: `switch (T name = expr) { … }`
+        // ([stmt.switch]/2). The inner `T name = expr` carries no `;`,
+        // so param-list claims it as a single-param ParamList — the
+        // exact shape if-stmt already recognises. Without this branch
+        // the whole statement never folded: `switch`, the ParenGroup
+        // and the body stayed raw siblings, and `name` was declared in
+        // no scope at all (#820).
+        const bool decl_form = (cond->kind == NodeKind::ParenGroup
+            && cond->children.size() == 1
+            && cond->children[0]
+            && cond->children[0]->kind == NodeKind::ParamList
+            && cond->children[0]->children.size() == 1
+            && cond->children[0]->children[0]
+            && cond->children[0]->children[0]->kind == NodeKind::ParamDecl);
+        if (!init_form && !plain_form && !decl_form) return {};
 
         // Optional `[[…]]` attribute between the condition and the
         // body (C++20 attributed-statement). Absorbed silently.
@@ -44,6 +58,17 @@ public:
         if (init_form) {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[1]));
+        } else if (decl_form) {
+            // Rebuild VarDecl(Type, Name, [Init]) from the ParamDecl
+            // and stand it in the condition slot — the same synthetic
+            // VarDecl if-stmt builds, so scope-building and lowering
+            // see one shape for all three header forms.
+            auto& pd = *cond->children[0]->children[0];
+            auto vd = fresh(NodeKind::VarDecl, pd, pd);
+            for (auto& c : pd.children) {
+                vd->children.push_back(std::move(c));
+            }
+            rep->children.push_back(std::move(vd));
         } else {
             rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
         }

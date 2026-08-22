@@ -513,7 +513,13 @@ public:
                 // cases where `t` is a parameter or an outer-scope
                 // name (reference-type had neither guard — see the
                 // twin site there).
-                if (left_punct_pins_expression_operand(prev)) return {};
+                //
+                // #819 — except for the ONE colon that is not a
+                // ternary separator: the one closing a `case` /
+                // `default` label, after which a declaration is
+                // exactly what is expected.
+                if (left_punct_pins_expression_operand(prev)
+                    && !left_colon_closes_switch_label(p, i)) return {};
                 // Pending C-style cast left of `Name * Name` — the
                 // ParenGroup carries a pure-builtin type spec
                 // (`(double) q * y`), so the `*` is multiplication

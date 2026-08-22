@@ -694,6 +694,83 @@ IrNodePtr Lowerer::lower_if(const Node& n) {
 
 IrNodePtr Lowerer::lower_while(const Node& n) {
     if (n.children.size() < 2) return placeholder(n, "while missing parts");
+    // #820 — condition-declaration form `while (T b = e) body`.
+    // `while-stmt` parks a synthetic VarDecl in the condition slot
+    // (the same node `if-stmt` builds); `is_stmt_kind` there means the
+    // declaration IS the condition. [stmt.while]/2 gives it two
+    // properties the plain form does not have: `b` is in scope for the
+    // whole controlled statement, and the declaration is re-executed —
+    // constructed and destroyed — on EVERY iteration.
+    //
+    // The IR has no loop-with-declaration form, so emit the standard's
+    // own equivalence as an always-true loop:
+    //
+    //     while (true) {
+    //         T b = e;
+    //         if (!bool(b)) break;
+    //         body
+    //     }                     // cleanup: dtor(b)
+    //
+    // Every exit path out of the wrapper Block — falling off the end,
+    // the synthesized `break`, a `break` or `continue` written in the
+    // body — unwinds through the Block's `FScope`, which runs its
+    // `cleanup`, so `b`'s dtor fires exactly once per iteration. A
+    // `continue` then re-enters the wrapper from the top and rebuilds
+    // `b`, which is precisely the standard's `goto` back to the label.
+    if (n.children[0] && rules::is_stmt_kind(n.children[0]->kind)) {
+        const Node& decl_ast = *n.children[0];
+        block_locals_.emplace_back();
+        IrNodePtr decl_ir = lower_stmt(decl_ast);
+        Variable* decl_var = nullptr;
+        if (current_fn_) {
+            for (std::size_t k = current_fn_->locals.size(); k > 0; --k) {
+                Variable* v = current_fn_->locals[k - 1].get();
+                if (v && v->ast_back == &decl_ast) { decl_var = v; break; }
+            }
+        }
+        if (!decl_var) {
+            block_locals_.pop_back();
+            return placeholder(n, "while condition declaration did not lower");
+        }
+        auto vr = make_node(IrKind::VarRef, decl_ast);
+        vr->var_ref = decl_var;
+        vr->type = decl_var->type;
+        // Convert on the LVALUE, before `to_rvalue` — `operator bool`
+        // needs the object's address, and an `LValueToRValue` over a
+        // class value would copy the just-declared variable.
+        IrNodePtr test = to_rvalue(contextual_to_bool(std::move(vr), decl_ast));
+        auto neg = make_node(IrKind::UnaryOp, decl_ast);
+        neg->un_op = UnOp::LogicalNot;
+        neg->type = module_->types.bool_t();
+        neg->children.push_back(std::move(test));
+        auto guard = make_node(IrKind::If, decl_ast);
+        guard->children.push_back(std::move(neg));
+        guard->children.push_back(make_node(IrKind::Break, decl_ast));
+
+        break_ctx_.emplace_back();
+        IrNodePtr body = lower_stmt(*n.children[1]);
+        break_ctx_.pop_back();
+
+        auto wrap = make_node(IrKind::Block, n);
+        if (decl_ir) wrap->children.push_back(std::move(decl_ir));
+        wrap->children.push_back(std::move(guard));
+        if (body) wrap->children.push_back(std::move(body));
+        auto& frame = block_locals_.back();
+        for (auto it = frame.rbegin(); it != frame.rend(); ++it) {
+            if (auto dtor = emit_local_dtor_call(*it, n)) {
+                wrap->cleanup.push_back(std::move(dtor));
+            }
+        }
+        block_locals_.pop_back();
+
+        auto loop = make_node(IrKind::While, n);
+        auto always = make_node(IrKind::BoolConst, n);
+        always->bool_value = true;
+        always->type = module_->types.bool_t();
+        loop->children.push_back(std::move(always));
+        loop->children.push_back(std::move(wrap));
+        return loop;
+    }
     auto out = make_node(IrKind::While, n);
     // Same contextual conversion as `lower_if` — `while (opt)` on a
     // class with `operator bool()` must call it, else the interp's
@@ -880,10 +957,24 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
     }
     const Node* init_ast =
         (n.children.size() >= 3) ? n.children[0].get() : nullptr;
-    if (cond_ast->kind == NodeKind::ExprStmt && !cond_ast->children.empty()
-        && cond_ast->children[0]) {
+    // #820 — condition-declaration form `switch (T w = e) { … }`.
+    // `switch-stmt` parks a synthetic VarDecl in the condition slot
+    // (the same node `if-stmt` builds), and [stmt.switch]/2 makes the
+    // declared variable itself the subject. Distinguishing it from a
+    // plain expression is the same `is_stmt_kind` test `lower_if`
+    // uses; the C++17 init form is already excluded because it fills
+    // three slots, not two.
+    const Node* cond_decl_ast = nullptr;
+    if (!init_ast && rules::is_stmt_kind(cond_ast->kind)) {
+        cond_decl_ast = cond_ast;
+        cond_ast = nullptr;
+    }
+    if (cond_ast && cond_ast->kind == NodeKind::ExprStmt
+        && !cond_ast->children.empty() && cond_ast->children[0]) {
         cond_ast = cond_ast->children[0].get();
     }
+    // Diagnostic/source anchor for the subject temp, whichever form.
+    const Node& subj_src_ast = cond_decl_ast ? *cond_decl_ast : *cond_ast;
 
     const int k = ++switch_counter_;
     const std::string sfx = "_" + std::to_string(k);
@@ -908,6 +999,10 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
     block_locals_.emplace_back();
 
     if (init_ast) out->children.push_back(lower_stmt(*init_ast));
+    // The condition-declaration is a local of the switch's own scope,
+    // exactly like an init-statement's: emit it here so the frame
+    // pushed above owns its dtor.
+    if (cond_decl_ast) out->children.push_back(lower_stmt(*cond_decl_ast));
 
     // Subject expression — evaluated ONCE into a temp, then compared
     // against each case constant. Re-lowering it per case would
@@ -915,18 +1010,43 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
     Variable* subj_var = nullptr;
     TypePtr subj_t;
     {
+        IrNodePtr subj;
+        if (cond_decl_ast) {
+            // Re-find the variable `lower_var_decl` just created: it
+            // stamps the IR Variable with the VarDecl it came from,
+            // the same handle `lower_if`'s condition-declaration arm
+            // uses. `block_locals_` is not the place to look — it only
+            // collects locals that need a scope-exit dtor.
+            Variable* decl_var = nullptr;
+            if (current_fn_) {
+                for (std::size_t k = current_fn_->locals.size(); k > 0; --k) {
+                    Variable* v = current_fn_->locals[k - 1].get();
+                    if (v && v->ast_back == cond_decl_ast) { decl_var = v; break; }
+                }
+            }
+            if (!decl_var) {
+                block_locals_.pop_back();
+                return placeholder(n, "switch condition declaration did not lower");
+            }
+            auto vr = make_node(IrKind::VarRef, subj_src_ast);
+            vr->var_ref = decl_var;
+            vr->type = decl_var->type;
+            subj = std::move(vr);
+        } else {
+            subj = lower_expr(*cond_ast);
+        }
         // The contextual conversion runs on the LVALUE, before
         // `to_rvalue`: the conversion operator needs the subject's
         // address, and an `LValueToRValue` over a class value is not
         // addressable. A non-class subject passes straight through, so
         // the two-step is the same as the old single `to_rvalue`.
-        IrNodePtr subj = contextual_to_integral(lower_expr(*cond_ast), *cond_ast);
+        subj = contextual_to_integral(std::move(subj), subj_src_ast);
         subj = to_rvalue(std::move(subj));
         subj_t = subj ? subj->type : nullptr;
         if (subj && subj_t) {
-            IrNodePtr mat = make_materialize(std::move(subj), subj_t, *cond_ast);
+            IrNodePtr mat = make_materialize(std::move(subj), subj_t, subj_src_ast);
             if (mat && mat->kind == IrKind::Materialize) subj_var = mat->var_ref;
-            auto stmt = make_node(IrKind::ExprStmt, *cond_ast);
+            auto stmt = make_node(IrKind::ExprStmt, subj_src_ast);
             stmt->children.push_back(std::move(mat));
             out->children.push_back(std::move(stmt));
         }

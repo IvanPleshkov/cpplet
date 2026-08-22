@@ -1,0 +1,136 @@
+// #820 — the condition-declaration forms `while (T b = e)` and
+// `switch (T w = e)` ([stmt.while]/2, [stmt.switch]/2).
+//
+// `if (T a = e)` already worked; the other two headers did not fold at
+// ALL. `while-stmt` / `switch-stmt` only accepted a `ParenExpr`
+// condition (plus switch's C++17 `init; cond` form), while a
+// declaration inside the parens has no `;` and so is claimed by
+// `param-list` as `ParenGroup(ParamList(ParamDecl))` — the shape
+// `if-stmt` rebuilds into a synthetic VarDecl. Without that branch the
+// keyword, the ParenGroup and the body stayed raw siblings, and the
+// declared name reached no scope at all: `--dump-symbols` showed it
+// nowhere and every use was "undeclared identifier".
+//
+// Three layers had to line up, so all three are asserted behaviourally:
+//   - parser:        the statement folds, with the VarDecl in slot 0;
+//   - scope_builder: the header gets its OWN scope, so sibling headers
+//                    reusing a name don't collide (the #715 shape);
+//   - lowering:      `while` re-runs the declaration EVERY iteration.
+
+int g_ctor = 0;
+int g_dtor = 0;
+
+struct Counted {
+    int v;
+    Counted(int x) : v(x) { g_ctor = g_ctor + 1; }
+    ~Counted() { g_dtor = g_dtor + 1; }
+    explicit operator bool() const { return v != 0; }
+};
+
+// A class subject for switch. Non-explicit on purpose: `explicit
+// operator int` on a switch subject fails on the plain `switch (k)`
+// form too, so it is not this test's business.
+struct Code { int c; operator int() const { return c; } };
+
+// 1 — `while` runs more than once and re-evaluates the declaration:
+//     the loop only terminates because `b` is rebuilt from the updated
+//     `n` each round.
+int w_sum(int n) {
+    int t = 0;
+    while (int b = n) { t = t + b; n = n - 1; }
+    return t;
+}
+
+// 2 — `continue` re-runs the declaration; `break` leaves the loop.
+int w_flow(int n) {
+    int sum = 0;
+    while (int b = n) {
+        n = n - 1;
+        if (b == 3) continue;
+        if (b == 1) break;
+        sum = sum + b;
+    }
+    return sum;
+}
+
+// 3 — a class condition-declaration is constructed AND destroyed once
+//     per round, including the final falsy one.
+int w_lifetime(int n) {
+    int sum = 0;
+    while (Counted c = Counted(n)) { sum = sum + c.v; n = n - 1; }
+    return sum;
+}
+
+// 4 — `switch` on a condition-declaration; the name is usable in the body.
+int s_pick(int e) {
+    switch (int w = e) {
+        case 3: return w * 100;
+        case 4: return w * 10;
+        default: return w;
+    }
+}
+
+// 5 — `switch` condition-declaration with a `break` out of the body.
+int s_break(int x) {
+    int r = 0;
+    switch (int w = x) { case 5: r = w * 2; break; default: r = -w; }
+    return r;
+}
+
+// 6 — class subject via a condition-declaration.
+int s_class(int x) {
+    switch (Code k = Code{x}) { case 1: return 11; case 2: return 22; default: return 99; }
+}
+
+// 7 — sibling headers in ONE block reusing the same name. Before the
+//     scope fix both declarations landed in the enclosing block scope
+//     and collided.
+int siblings(int e) {
+    int t = 0;
+    while (int b = e) { t = t + b; e = e - 1; }
+    switch (int b = 2) { case 2: t = t + b * 1000; break; default: break; }
+    if (int b = 7) { t = t + b * 100000; }
+    return t;
+}
+
+// 8 — the plain forms must keep working unchanged.
+int plain(int n) {
+    int t = 0;
+    while (n) { t = t + n; n = n - 1; }
+    switch (t) { case 6: t = t + 1; break; default: t = -1; }
+    return t;
+}
+
+int main() {
+    if (w_sum(3) != 6) return 1;
+    if (w_sum(0) != 0) return 2;
+
+    // b = 4 (sum 4), 3 (continue), 2 (sum 6), 1 (break) => 6.
+    if (w_flow(4) != 6) return 3;
+
+    g_ctor = 0; g_dtor = 0;
+    if (w_lifetime(4) != 10) return 4;
+    if (g_ctor != 5) return 5;          // one per round, incl. the falsy one
+    if (g_dtor != g_ctor) return 6;     // and every one destroyed
+
+    g_ctor = 0; g_dtor = 0;
+    if (w_lifetime(0) != 0) return 7;   // body never runs
+    if (g_ctor != 1) return 8;
+    if (g_dtor != 1) return 9;
+
+    if (s_pick(3) != 300) return 10;
+    if (s_pick(4) != 40) return 11;
+    if (s_pick(7) != 7) return 12;
+
+    if (s_break(5) != 10) return 13;
+    if (s_break(3) != -3) return 14;
+
+    if (s_class(1) != 11) return 15;
+    if (s_class(2) != 22) return 16;
+    if (s_class(7) != 99) return 17;
+
+    if (siblings(3) != 702006) return 18;
+
+    if (plain(3) != 7) return 19;
+    return 0;
+}

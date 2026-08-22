@@ -16,8 +16,26 @@ public:
         const Node* k = peek(p, i);
         const Node* cond = peek(p, i, 1);
         if (!is_kw(k, KeywordId::While)) return {};
-        if (!cond || cond->kind != NodeKind::ParenExpr) return {};
-        if (cond->children.size() != 1) return {};
+        if (!cond) return {};
+        // Condition-with-declaration: `while (T name = expr) body`
+        // ([stmt.while]/2). No `;` inside the parens, so param-list
+        // claims the declaration as a single-param ParamList — the
+        // same shape if-stmt folds. Without this branch the statement
+        // never folded at all: `while`, the ParenGroup and the body
+        // stayed raw siblings and `name` reached no scope (#820).
+        // `while` has no C++17 init-statement form, so this is the
+        // only extra header shape.
+        const bool decl_form = (cond->kind == NodeKind::ParenGroup
+            && cond->children.size() == 1
+            && cond->children[0]
+            && cond->children[0]->kind == NodeKind::ParamList
+            && cond->children[0]->children.size() == 1
+            && cond->children[0]->children[0]
+            && cond->children[0]->children[0]->kind == NodeKind::ParamDecl);
+        if (!decl_form) {
+            if (cond->kind != NodeKind::ParenExpr) return {};
+            if (cond->children.size() != 1) return {};
+        }
 
         // Optional `[[likely]]` / `[[unlikely]]` attribute between the
         // condition and the body (C++20 attributed-statement). Absorbed
@@ -31,7 +49,19 @@ public:
         if (!body || !is_stmt_kind(body->kind)) return {};
 
         auto rep = fresh(NodeKind::WhileStmt, *k, *body);
-        rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+        if (decl_form) {
+            // Rebuild VarDecl(Type, Name, [Init]) from the ParamDecl,
+            // the same synthetic node if-stmt/switch-stmt build, so
+            // the condition slot has one shape for both header forms.
+            auto& pd = *cond->children[0]->children[0];
+            auto vd = fresh(NodeKind::VarDecl, pd, pd);
+            for (auto& c : pd.children) {
+                vd->children.push_back(std::move(c));
+            }
+            rep->children.push_back(std::move(vd));
+        } else {
+            rep->children.push_back(std::move(p.children[index_alive_offset(p, i, 1)]->children[0]));
+        }
         rep->children.push_back(std::move(p.children[body_idx]));
         return {body_idx + 1 - i, std::move(rep)};
     }

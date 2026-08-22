@@ -1,0 +1,64 @@
+// #819 — a pointer/reference declaration written DIRECTLY after a
+// `case` / `default` label must fold as a declaration.
+//
+// `pointer-type` / `reference-type` are skeleton-only rules, so they run
+// before `case-label` / `default-label` fold the label away: all they see
+// left of the type slot is a raw `:`. #763's
+// `left_punct_pins_expression_operand` reads that colon as a TERNARY
+// separator and declines, and a skeleton-only rule is never retried — so
+// `default: const N2* p = &n;` came out as a stray `QualifiedType(const
+// N2)` followed by `ExprStmt(*p = &n)`, an assignment through an
+// undeclared name. The same declaration ONE STATEMENT later was fine,
+// which is what pinned the label colon as the trigger.
+//
+// Asserted behaviourally: the mis-fold produced a tree that still ran,
+// so only the VALUES distinguish the two readings.
+
+struct N2 { int v; };
+
+// 1 — `const T*` right after `default:`.
+int t1(int x) { N2 n; n.v = 7; switch (x) { default: const N2* p = &n; return p->v; } }
+
+// 2 — plain `T*` right after `case`.
+int t2(int x) { N2 n; n.v = 5; switch (x) { case 0: N2* p = &n; return p->v; default: return 0; } }
+
+// 3 — `const T&` right after `default:` (the reference-type twin site).
+int t3(int x) { N2 n; n.v = 9; switch (x) { default: const N2& r = n; return r.v; } }
+
+// 4 — a builtin pointee: `int*` breaks on the same guard.
+int t4(int x) { int y = 3; switch (x) { default: int* q = &y; return *q; } }
+
+// 5 — the guard this must NOT weaken: after a real ternary `:` the slot
+//     is still an expression operand, so `b * 2` stays a multiplication
+//     and does not fold as a declarator.
+int t5(int c, int a, int b) { int y = c ? a : b * 2; return y; }
+
+// 6 — a `case` whose colon follows a parenthesised constant expression,
+//     so the scan back to the introducer crosses a folded group.
+int t6(int x) { int y = 4; switch (x) { case (1 + 1): int* q = &y; return *q; default: return 0; } }
+
+// 7 — label-adjacent declaration followed by ordinary uses in the body.
+int t7(int x) {
+    N2 n; n.v = 6;
+    switch (x) {
+        case 1: {
+            const N2* p = &n;
+            int acc = p->v;
+            acc += p->v;
+            return acc;
+        }
+        default: return 0;
+    }
+}
+
+int main() {
+    if (t1(0) != 7) return 1;
+    if (t2(0) != 5) return 2;
+    if (t3(0) != 9) return 3;
+    if (t4(0) != 3) return 4;
+    if (t5(0, 100, 6) != 12) return 5;
+    if (t5(1, 100, 6) != 100) return 6;
+    if (t6(2) != 4) return 7;
+    if (t7(1) != 12) return 8;
+    return 0;
+}

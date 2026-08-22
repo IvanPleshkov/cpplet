@@ -317,7 +317,12 @@ public:
                 // `b`'s VarDecl outright, making every later use of
                 // `b` an undeclared name. pointer-type carries the
                 // `?` / `:` half of this already.
-                if (left_punct_pins_expression_operand(prev)) return {};
+                //
+                // #819 — same exception as the twin site: the colon
+                // closing a `case` / `default` label ends a statement,
+                // so `default: T& r = n;` really is a declaration.
+                if (left_punct_pins_expression_operand(prev)
+                    && !left_colon_closes_switch_label(p, i)) return {};
             }
         }
 

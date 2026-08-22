@@ -972,6 +972,62 @@ inline bool left_punct_pins_expression_operand(const Node* prev) {
     }
 }
 
+// #819 — the exception to the `:` arm above: the colon that TERMINATES
+// a `case` / `default` label. A label ends a statement, so the slot
+// after it opens a fresh one and may perfectly well start with a
+// declarator's type — `switch (x) { default: T* p = &n; … }` is a
+// declaration, not a stray type followed by `*p = &n`.
+//
+// The two colons cannot be told apart from the punctuator alone, and
+// the callers are `pointer-type` / `reference-type`, which are
+// SKELETON-ONLY rules (spike_rules.cpp registers them via
+// `skeleton_only()`, priority 133/134). They therefore run long before
+// `case-label` / `default-label` (main fixpoint, 391/392) fold the
+// label away: the raw `:` is the only thing they ever see, and a
+// declined fold is never retried. That is why `default: T* p = &n;`
+// mis-parsed while the SAME declaration one statement later was fine.
+//
+// `i` is the type slot; the scan starts at its left neighbour, which
+// the caller has already established is a `:`, and walks left over
+// live siblings looking for the label's introducer. It stops at
+// anything that proves this is not a label: a `?` (a ternary's colon
+// always has its `?` as a live sibling at this level — the pre-fold
+// sweep has already collapsed every bracketing pair into a group
+// node), another `:`, a `;`, or a folded statement. Bounded, and
+// one-sided by construction: it can only ever let a declarator rule
+// fire that would otherwise have declined.
+inline bool left_colon_closes_switch_label(const Node& p, std::size_t i) {
+    std::size_t scanned = 0;
+    for (std::size_t j = i; j-- > 0; ) {
+        const Node* c = p.children[j].get();
+        if (!c) continue;  // tombstone
+        if (++scanned > 32) return false;
+        if (scanned == 1) {  // the `:` itself
+            if (!is_punct(c, PunctuatorId::Colon)) return false;
+            continue;
+        }
+        if (c->kind == NodeKind::TokenKw) {
+            // `case` / `default` introduce a label; any other keyword
+            // may legitimately sit inside a case's constant expression
+            // (`case sizeof(int):`), so keep walking.
+            if (c->keyword_id == KeywordId::Case
+                || c->keyword_id == KeywordId::Default) return true;
+            continue;
+        }
+        if (c->kind == NodeKind::TokenPunct) {
+            switch (c->punct_id) {
+                case PunctuatorId::Question:
+                case PunctuatorId::Colon:
+                case PunctuatorId::Semicolon: return false;
+                default: break;
+            }
+            continue;
+        }
+        if (is_stmt_kind(c->kind)) return false;
+    }
+    return false;
+}
+
 // #813 — PROOF that a `(` group is a call's ARGUMENT list and not a
 // function PARAMETER list.
 //
