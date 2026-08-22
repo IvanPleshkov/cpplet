@@ -1,0 +1,73 @@
+// #858 — DOUBLY-nested function-pointer declarators. Two `(*…)` groups
+// nest, so the slot where every rule of the #850 family demands a bare
+// NameRef holds another declarator group instead:
+//
+//     int (*(*f())())(int);    // f: fn() -> ptr fn() -> ptr fn(int)->int
+//     int (*(*h)())(int);      // h:       ptr fn() -> ptr fn(int)->int
+//
+// Each declaration below must fold to a FuncDecl / FuncDef / VarDecl
+// whose type is the `PointerType(FunctionType(PointerType(FunctionType
+// (…))))` chain, innermost parameter list LAST. Before the fix every one
+// of them survived as a raw `Type ParenExpr|ParenGroup ParenGroup ;`
+// sibling run.
+//
+// Which spelling of a level arrives is `func-call`'s decision, not the
+// programmer's: it folds `name ( … )` into a CallExpr when every element
+// reads as an expression (an empty list, or all bare names) and declines
+// once a parameter shows a declarator, leaving the paren as a sibling
+// ParenGroup. Both readings are covered below, at both levels.
+
+// Empty parameter lists at both levels — both fold to CallExprs.
+int (*(*f())())(int);
+
+// The variable spelling of the same type.
+int (*(*h)())(int);
+
+// …with an initializer.
+int (*(*h_init)())(int) = 0;
+
+// Named parameters at both levels make `func-call` decline twice, so
+// both groups arrive split: the outer one keeps a RAW `*` punctuator
+// (its operand is a group, so `unary-prefix` could not fold it either).
+int (*(*with_params(char c))(double d))(int, int);
+
+// Only the middle level carries parameters.
+int (*(*mid_params())(double))(int);
+
+// Only the declared function carries parameters.
+int (*(*own_params(int n))())(int);
+
+// Definition form — the terminator is a Block instead of a `;`.
+int (*(*define())())(int) { return 0; }
+
+// `noexcept` after the trailing paren belongs to the innermost
+// POINTED-TO function type, not to the function being declared.
+int (*(*nothrow())())(int) noexcept;
+
+// Three levels deep.
+int (*(*(*deep())())())(int);
+int (*(*(*deep_var)())())(int);
+
+namespace N {
+    int (*(*in_namespace())())(int);
+}
+
+struct Holder {
+    int (*(*in_class())())(int);
+    int (*(*slot)())(int);
+};
+
+// Falls out of the same decoder: `typedef-decl` consumes the VarDecl
+// the rule emits, so the nested type gets an alias for free.
+typedef int (*(*Alias)())(int);
+
+// …and so does a redundantly parenthesised SINGLE-level declarator: the
+// extra grouping paren is what puts it over the nesting gate, and
+// replaying the steps yields the same type it would have had without it.
+int ((*redundant))(int);
+
+// Controls: the SINGLE-level shapes stay with their existing owners —
+// `func-pointer-return-decl` for the function, `func-pointer-decl` for
+// the variable — and must be unchanged by the nesting rule.
+int (*single())(int);
+int (*single_var)(int);

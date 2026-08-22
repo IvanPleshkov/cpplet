@@ -337,6 +337,16 @@ RuleSet build_rules() {
     // disjoint, and keeping the simpler declarators' owners first
     // means this rule only ever sees what they declined. #850.
     rs.add(make_func_pointer_return_decl_rule());
+    // The DOUBLY-nested member of the same family —
+    // `int (*(*f())())(int);`, `int (*(*h)())(int) = 0;`. Same window
+    // again, but the declarator group holds ANOTHER declarator group
+    // where the five rules above all demand a bare name, so each of
+    // them declines and the declaration used to survive as raw tokens
+    // (the fixpoint cannot fold the inner level first — it has no base
+    // type until the outer level supplies one). It fires only on nested
+    // groups, which all the single-level rules decline, which is why it
+    // can sit last in the family without changing what they claim. #858.
+    rs.add(make_nested_func_pointer_decl_rule());
     // `Type (*Name)[N] [= Init];` and `Type (&Name)[N] [= Init];` —
     // pointer/reference to array. Same `(...)[...]` declarator family.
     rs.add(make_array_pointer_decl_rule());

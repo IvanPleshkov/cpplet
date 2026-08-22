@@ -79,7 +79,7 @@ post-parse rescue pass `semantics::parser_rescue`
   and rationale in the priority list) and drops it, because the
   skeleton composer covers that shape completely. Leaf-conversion
   rules are dropped automatically via `is_leaf_conversion()`.
-* 131 factories are declared in `rules/all.h`, 127 are registered.
+* 132 factories are declared in `rules/all.h`, 128 are registered.
   The gap is deliberate: `paren-group`, `bracket-group` and `block`
   were replaced by the pre-fold sweep, and
   `func-type-template-arg-composer` is instantiated only by the

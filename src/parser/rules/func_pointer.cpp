@@ -818,6 +818,274 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------
+// #858 — DOUBLY-NESTED function-pointer declarators.
+//
+// Every rule above decodes ONE level of `(*…)` indirection: the slot
+// inside the declarator group must bottom out in a bare NameRef (plus,
+// for `func-pointer-return-decl`, that name's own parameter list). A
+// declarator whose inner slot is ITSELF a `(*…)` group — a function
+// returning a pointer to a function returning a pointer to a function —
+// matches none of them:
+//
+//   int (*(*f())())(int);       // f: fn() -> ptr fn() -> ptr fn(int)->int
+//   int (*(*h)())(int) = 0;     // h:      ptr fn() -> ptr fn(int)->int
+//
+// The rule fixpoint cannot rescue this by folding the inner level
+// first and the outer level on a later pass: the inner group carries no
+// type of its own — the declaration's base type sits OUTSIDE the
+// outermost group and every level's meaning is derived from it — so
+// there is no partially-folded tree to hand the next pass. The whole
+// declarator has to be decoded in one firing, which is what this rule
+// does.
+//
+// It is a separate rule rather than a recursion bolted into the ones
+// above because of how its gate is drawn: it fires only when the
+// declarator contains a NESTED grouping paren (`groups >= 2`), which is
+// a shape all the single-level rules decline. Their paths — and every
+// golden pinned on them — therefore stay untouched.
+
+// One derivation step of a C declarator, recorded OUTERMOST-first:
+// either "pointer to what follows" (a `*`) or "function(params)
+// returning what follows" (a `(…)` suffix). Replaying the list over the
+// declaration's base type reconstructs the declared type, which is
+// exactly [dcl.meaning]'s inside-out reading run forwards.
+struct DeclStep {
+    bool pointer = false;
+    NodePtr* params = nullptr;  // !pointer: the ParenGroup / ArgList slot
+};
+
+// A decoded declarator: the steps, the terminal name's slot, and how
+// many grouping parens the walk descended through (the nesting gate).
+struct NestedDecl {
+    std::vector<DeclStep> steps;
+    NodePtr* name = nullptr;
+    int groups = 0;
+};
+
+bool decode_declarator(NodePtr& slot, NestedDecl* out, int depth);
+
+// Decode the child SEQUENCE inside one grouping paren. In source terms
+// it spells `*`… core `(…)`…, but two earlier rules have usually
+// rearranged it:
+//
+//   * `unary-prefix` folds the prefix `*` onto whatever followed it,
+//     producing `UnaryOp(*, core)`. That reading is BACKWARDS for a
+//     declarator whose core carries a `(…)` suffix — `* f (int)` means
+//     `*(f(int))`, the suffix binding tighter — so the star is flattened
+//     back out to a prefix here and re-applied in the correct order.
+//   * `func-call` folds `core (…)` into a CallExpr when the paren reads
+//     as an argument list; `decode_declarator` unpacks that spelling.
+//
+// A `*` that neither rule touched (its operand was a declarator group,
+// not an expression) survives as a raw TokenPunct — the leading-star
+// loop below.
+bool decode_group_seq(Node& g, NestedDecl* out, int depth) {
+    std::vector<NodePtr*> kids;
+    for (auto& c : g.children) if (c) kids.push_back(&c);
+    if (kids.empty()) return false;
+    std::size_t lo = 0;
+    const std::size_t hi = kids.size();
+    std::size_t stars = 0;
+    while (lo < hi && is_punct(kids[lo]->get(), PunctuatorId::Star)) {
+        ++stars;
+        ++lo;
+    }
+    if (lo >= hi) return false;
+    NodePtr* core_slot = kids[lo];
+    while (*core_slot
+           && (*core_slot)->kind == NodeKind::UnaryOp
+           && (*core_slot)->punct_id == PunctuatorId::Star
+           && (*core_slot)->children.size() == 1
+           && (*core_slot)->children[0]) {
+        ++stars;
+        core_slot = &(*core_slot)->children[0];
+    }
+    // Everything to the core's right is a parameter list of this level.
+    for (std::size_t j = lo + 1; j < hi; ++j) {
+        if (!is_return_params_paren(kids[j]->get())) return false;
+    }
+    for (std::size_t s = 0; s < stars; ++s) {
+        out->steps.push_back(DeclStep{true, nullptr});
+    }
+    // Rightmost suffix is the outermost one (`D (a) (b)` is
+    // `(D(a))(b)`), so walk them back to front.
+    for (std::size_t j = hi; j-- > lo + 1;) {
+        out->steps.push_back(DeclStep{false, kids[j]});
+    }
+    return decode_declarator(*core_slot, out, depth);
+}
+
+// `slot` holds a declarator whose type is whatever the steps recorded so
+// far derive from the base type. Descend until the terminal NameRef.
+bool decode_declarator(NodePtr& slot, NestedDecl* out, int depth) {
+    // The declarator nesting is bounded by the parser's own depth cap;
+    // this is a belt-and-braces stop so a malformed tree cannot recurse
+    // without end.
+    if (depth > 16 || !slot) return false;
+    Node& n = *slot;
+    if (n.kind == NodeKind::NameRef) {
+        out->name = &slot;
+        return true;
+    }
+    if (n.kind == NodeKind::CallExpr) {
+        if (n.children.size() != 2 || !n.children[0] || !n.children[1]) {
+            return false;
+        }
+        if (n.children[1]->kind != NodeKind::ArgList) return false;
+        // A non-type argument means the paren really is a call, not a
+        // parameter list — declining keeps `take_param_list_from` from
+        // dropping it and silently reporting zero parameters (#519).
+        for (const auto& a : n.children[1]->children) {
+            if (a && !is_type_kind(a->kind)) return false;
+        }
+        out->steps.push_back(DeclStep{false, &n.children[1]});
+        return decode_declarator(n.children[0], out, depth + 1);
+    }
+    if (n.kind == NodeKind::ParenExpr || n.kind == NodeKind::ParenGroup) {
+        ++out->groups;
+        return decode_group_seq(n, out, depth + 1);
+    }
+    // Arrays (`SubscriptExpr` / trailing `BracketGroup`) and the
+    // pointer-to-member spelling (`Cls :: *`) are deliberately not
+    // decoded here — the single-level rules own those shapes, and a
+    // nested spelling of them has no test coverage to justify the reach.
+    return false;
+}
+
+// The parameter list a step recorded, from either spelling: a `(…)`
+// ParenGroup (`take_param_list_from` reads it directly) or the ArgList
+// `func-call` folded an empty / all-type list into, which that helper
+// wants presented in the ParenGroup shape (its #519 leg).
+NodePtr take_step_params(NodePtr& slot) {
+    if (slot->kind != NodeKind::ArgList) return take_param_list_from(*slot);
+    Node wrapper;
+    wrapper.kind = NodeKind::ParenGroup;
+    wrapper.start_loc = slot->start_loc;
+    wrapper.end_loc = slot->end_loc;
+    wrapper.children.push_back(std::move(slot));
+    return take_param_list_from(wrapper);
+}
+
+NodePtr wrap_in_function(NodePtr ret, NodePtr param_list) {
+    auto fnt = std::make_unique<Node>();
+    fnt->kind = NodeKind::FunctionType;
+    fnt->start_loc = ret->start_loc;
+    fnt->end_loc = param_list->end_loc;
+    fnt->children.push_back(std::move(ret));
+    fnt->children.push_back(std::move(param_list));
+    return fnt;
+}
+
+// `Type <nested declarator group> (Params) [= Init] ;|{…}` — the
+// doubly-(or-more)-nested member of the family. Emits the ordinary
+// VarDecl / FuncDecl / FuncDef layout every other declaration rule
+// builds; nothing downstream learns the declarator was written
+// inside-out.
+class NestedFuncPointerDeclRule : public Rule {
+public:
+    std::string_view name() const override {
+        return "nested-func-pointer-decl";
+    }
+    bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
+    bool accepts_second_kind(NodeKind k) const override {
+        return k == NodeKind::ParenExpr || k == NodeKind::ParenGroup;
+    }
+    bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::Root || k == NodeKind::NamespaceBody || k == NodeKind::ClassBody || k == NodeKind::Block; }
+    std::size_t lookforward() const override { return 8; }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        const Node* t = peek(p, i);
+        if (!t || !is_type_kind(t->kind)) return {};
+        const std::size_t decl_at = index_alive_offset(p, i, 1);
+        if (decl_at == static_cast<std::size_t>(-1)) return {};
+        const std::size_t params_at = index_alive_offset(p, i, 2);
+        if (params_at == static_cast<std::size_t>(-1)) return {};
+        // Same gate `func-pointer-return-decl` carries: the trailing
+        // paren must read as a parameter list, or the three slots are a
+        // call chain (`handler(*get())(x);`) rather than a declarator.
+        if (!is_return_params_paren(p.children[params_at].get())) return {};
+
+        NestedDecl d;
+        if (!decode_declarator(p.children[decl_at], &d, 0)) return {};
+        // Fire only on nested groups — at least one grouping paren
+        // INSIDE the declarator group — which every single-level rule
+        // of the family declines.
+        if (d.groups < 2 || !d.name || d.steps.empty()) return {};
+
+        // The exception spec belongs to the innermost pointed-to
+        // function type — the one whose parameters are the trailing
+        // paren ([dcl.fct]/13).
+        std::size_t k = index_alive_offset(p, i, 3);
+        if (k == static_cast<std::size_t>(-1)) return {};
+        bool spec_noexcept = false;
+        k = absorb_exception_spec(p, k, &spec_noexcept);
+        if (k == static_cast<std::size_t>(-1)) return {};
+        std::size_t init_idx = SIZE_MAX;
+        if (is_punct(p.children[k].get(), PunctuatorId::Assign)) {
+            const Node* init = peek(p, k, 1);
+            if (!init || !is_expr_kind(init->kind)) return {};
+            init_idx = index_alive_offset(p, k, 1);
+            k = index_alive_offset(p, k, 2);
+            if (k == static_cast<std::size_t>(-1)) return {};
+        }
+        const Node* term = p.children[k].get();
+        const bool is_def = term
+            && (term->kind == NodeKind::Block
+                 || term->kind == NodeKind::TryStmt);
+        if (!is_def && !is_punct(term, PunctuatorId::Semicolon)) return {};
+
+        // The declared entity is a FUNCTION exactly when the innermost
+        // step is a parameter list — that list is the function's own,
+        // and everything outside it is its return type. Otherwise the
+        // name is a variable and the whole replay is its type.
+        const bool declares_fn = !d.steps.back().pointer;
+        if (is_def && !declares_fn) return {};
+        // `= 0` / `= delete` on the function spelling and a body on the
+        // variable spelling are both out of this rule's remit.
+        if (init_idx != SIZE_MAX && declares_fn) return {};
+
+        auto acc = build_function_type(std::move(p.children[i]),
+                                       *p.children[params_at]);
+        acc->is_noexcept = spec_noexcept;
+        const std::size_t replay = d.steps.size() - (declares_fn ? 1 : 0);
+        for (std::size_t s = 0; s < replay; ++s) {
+            acc = d.steps[s].pointer
+                ? wrap_in_pointer(std::move(acc))
+                : wrap_in_function(std::move(acc),
+                                   take_step_params(*d.steps[s].params));
+        }
+        auto name = std::move(*d.name);
+
+        if (declares_fn) {
+            auto own_params = take_step_params(*d.steps.back().params);
+            auto rep = fresh(is_def ? NodeKind::FuncDef : NodeKind::FuncDecl,
+                             *acc, *p.children[k]);
+            rep->children.push_back(std::move(acc));
+            rep->children.push_back(std::move(name));
+            rep->children.push_back(std::move(own_params));
+            if (is_def) rep->children.push_back(std::move(p.children[k]));
+            // Field-by-field rather than the brace form the older rules
+            // in this file use: `RuleResult` has four members and the
+            // two-element brace leaves `trailing` / `trailing_extra`
+            // implicit, which -Wmissing-field-initializers flags.
+            RuleResult r;
+            r.consumed = k + 1 - i;
+            r.replacement = std::move(rep);
+            return r;
+        }
+        auto vd = fresh(NodeKind::VarDecl, *acc, *p.children[k]);
+        vd->children.push_back(std::move(acc));
+        vd->children.push_back(std::move(name));
+        if (init_idx != SIZE_MAX) {
+            vd->children.push_back(std::move(p.children[init_idx]));
+        }
+        RuleResult r;
+        r.consumed = k + 1 - i;
+        r.replacement = std::move(vd);
+        return r;
+    }
+};
+
 // `Type (*Name)[N1][N2]... [= Init];` → pointer-to-array.
 // `Type (&Name)[N1][N2]... [= Init];` → reference-to-array.
 // The inner `(*name)` / `(&name)` has already become
@@ -1379,6 +1647,9 @@ RulePtr make_member_func_pointer_param_rule() {
 }
 RulePtr make_func_pointer_return_decl_rule() {
     return std::make_unique<FuncPointerReturnDeclRule>();
+}
+RulePtr make_nested_func_pointer_decl_rule() {
+    return std::make_unique<NestedFuncPointerDeclRule>();
 }
 RulePtr make_array_pointer_decl_rule() {
     return std::make_unique<ArrayPointerDeclRule>();

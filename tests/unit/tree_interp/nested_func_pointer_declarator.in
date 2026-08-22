@@ -1,0 +1,131 @@
+// #858 — DOUBLY-nested function-pointer declarators: a function (or
+// variable) whose type nests two `(*…)` declarator groups.
+//
+//     int (*(*f())())(int);     // f: fn() -> ptr fn() -> ptr fn(int)->int
+//     int (*(*h)())(int) = 0;   // h:       ptr fn() -> ptr fn(int)->int
+//
+// #850's `func-pointer-return-decl` decodes ONE level: the slot inside
+// the `(*…)` group must bottom out in a bare NameRef (plus that name's
+// own parameter list). When the slot holds ANOTHER declarator group
+// every rule of the family declines, and the rule fixpoint cannot fold
+// the inner level first and the outer level later — the inner group has
+// no type of its own until the outer level hands it one, so there is no
+// partially-folded tree to pass on. The whole declarator therefore used
+// to survive as a raw `Type ParenExpr ParenGroup ;` sibling run and
+// every name it declares went missing.
+//
+// Fix: `nested-func-pointer-decl` (src/parser/rules/func_pointer.cpp)
+// replays the declarator's derivation steps outermost-first over the
+// declaration's base type in ONE firing, emitting the ordinary
+// FuncDecl / FuncDef / VarDecl layout.
+//
+// Assert chain: exit code names the failing check, 0 = all pass.
+
+int inc(int x) { return x + 1; }
+int dbl(int x) { return x * 2; }
+int add(int a, int b) { return a + b; }
+
+// Single-level controls — these stay owned by `func-pointer-decl` /
+// `func-pointer-return-decl`; the new rule must not claim them.
+int (*pick())(int) { return inc; }
+int (*mid(double d))(int) { if (d > 0.0) return inc; return dbl; }
+int (*wide())(int, int) { return add; }
+
+// 1 — the issue's declaration spelling. Neither level has parameters,
+//     so `func-call` folds both into CallExprs and the declarator
+//     arrives as ParenExpr{UnaryOp(*, CallExpr(ParenExpr{…}, ArgList))}.
+int (*(*outer())())(int) { return pick; }
+
+// 2 — the declared function carries its OWN parameter list and the
+//     middle level carries one too, so `func-call` declines at both
+//     levels and the groups arrive split.
+int (*(*chooser(char c))(double))(int) { return mid; }
+
+// 3 — declaration first, definition later: both spellings must produce
+//     the same signature or the definition would not match.
+int (*(*later())())(int);
+int (*(*later())())(int) { return pick; }
+
+// 4 — three levels deep; the decoder is a loop, not a special case.
+int (*(*(*deep())())())(int) { return outer; }
+
+// 5 — namespace scope.
+namespace N {
+    int (*(*in_namespace())())(int) { return pick; }
+}
+
+// 6 — class body, both spellings: a member FUNCTION returning the
+//     nested pointer type, and a member VARIABLE of it.
+struct Holder {
+    int (*(*chooser())())(int) { return pick; }
+    int (*(*slot)())(int);
+};
+
+// 7 — `noexcept` after the trailing paren describes the innermost
+//     POINTED-TO function type, not the one being declared. The whole
+//     chain has to be noexcept-qualified for this to be well-formed:
+//     the returned pointer's target is `int (*)(int) noexcept`, and a
+//     non-noexcept function pointer does not convert into that slot.
+int inc_nx(int x) noexcept { return x + 1; }
+int (*pick_nx())(int) noexcept { return inc_nx; }
+int (*(*nothrow())())(int) noexcept { return pick_nx; }
+
+// 8 — the variable spelling at namespace scope, with an initializer.
+int (*(*global_slot)())(int) = outer();
+
+// 9 — `typedef` falls out of the same rule: `typedef-decl` consumes the
+//     VarDecl it emits, so the nested type gets an alias for free.
+typedef int (*(*Alias)())(int);
+
+int main() {
+    // 1 — call all the way through the returned pointers.
+    if (outer()()(41) != 42) return 1;
+
+    // 2 — the variable spelling holds the same type.
+    int (*(*h)())(int) = outer();
+    if (h()(5) != 6) return 2;
+
+    // 3 — a middle level with its own parameter.
+    if (chooser('x')(1.0)(7) != 8) return 3;
+    if (chooser('x')(-1.0)(7) != 14) return 4;
+
+    int (*(*h2)(double))(int) = chooser('y');
+    if (h2(1.0)(3) != 4) return 5;
+    if (h2(-1.0)(3) != 6) return 6;
+
+    // 4 — declared-then-defined.
+    if (later()()(9) != 10) return 7;
+
+    // 5 — three levels.
+    if (deep()()()(1) != 2) return 8;
+
+    // 6 — namespace scope.
+    if (N::in_namespace()()(1) != 2) return 9;
+
+    // 7 — class body.
+    Holder hold;
+    if (hold.chooser()()(2) != 3) return 10;
+    hold.slot = pick;
+    if (hold.slot()(2) != 3) return 11;
+
+    // 8 — noexcept spelling.
+    if (nothrow()()(5) != 6) return 12;
+
+    // 9 — namespace-scope variable with an initializer.
+    if (global_slot()(6) != 7) return 13;
+
+    // 10 — the single-level controls still work.
+    if (pick()(1) != 2) return 14;
+    if (mid(1.0)(1) != 2) return 15;
+    if (wide()(2, 3) != 5) return 16;
+
+    // 11 — and a plain function-pointer variable is still a variable.
+    int (*fp)(int) = dbl;
+    if (fp(4) != 8) return 17;
+
+    // 12 — the typedef names the same type.
+    Alias aliased = outer();
+    if (aliased()(8) != 9) return 18;
+
+    return 0;
+}

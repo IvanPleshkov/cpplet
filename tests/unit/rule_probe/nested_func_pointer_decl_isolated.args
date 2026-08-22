@@ -1,0 +1,1 @@
+--rule=paren-expr,func-call,unary-prefix,param-list,func-pointer-decl,func-pointer-return-decl,nested-func-pointer-decl

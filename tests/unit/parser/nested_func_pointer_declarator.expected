@@ -1,0 +1,218 @@
+(Root
+  (FuncDecl
+    (PointerType
+      (FunctionType
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (ParamList)))
+    (NameRef f)
+    (ParamList))
+  (VarDecl
+    (PointerType
+      (FunctionType
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (ParamList)))
+    (NameRef h))
+  (VarDecl
+    (PointerType
+      (FunctionType
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (ParamList)))
+    (NameRef h_init)
+    (IntegerLit 0))
+  (FuncDecl
+    (PointerType
+      (FunctionType
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int))
+              (ParamDecl
+                (BuiltinType int)))))
+        (ParamList
+          (ParamDecl
+            (BuiltinType double)
+            (NameRef d)))))
+    (NameRef with_params)
+    (ParamList
+      (ParamDecl
+        (BuiltinType char)
+        (NameRef c))))
+  (FuncDecl
+    (PointerType
+      (FunctionType
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (ParamList
+          (ParamDecl
+            (BuiltinType double)))))
+    (NameRef mid_params)
+    (ParamList))
+  (FuncDecl
+    (PointerType
+      (FunctionType
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (ParamList)))
+    (NameRef own_params)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef n))))
+  (FuncDef
+    (PointerType
+      (FunctionType
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (ParamList)))
+    (NameRef define)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (IntegerLit 0))))
+  (FuncDecl
+    (PointerType
+      (FunctionType
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (ParamList)))
+    (NameRef nothrow)
+    (ParamList))
+  (FuncDecl
+    (PointerType
+      (FunctionType
+        (PointerType
+          (FunctionType
+            (PointerType
+              (FunctionType
+                (BuiltinType int)
+                (ParamList
+                  (ParamDecl
+                    (BuiltinType int)))))
+            (ParamList)))
+        (ParamList)))
+    (NameRef deep)
+    (ParamList))
+  (VarDecl
+    (PointerType
+      (FunctionType
+        (PointerType
+          (FunctionType
+            (PointerType
+              (FunctionType
+                (BuiltinType int)
+                (ParamList
+                  (ParamDecl
+                    (BuiltinType int)))))
+            (ParamList)))
+        (ParamList)))
+    (NameRef deep_var))
+  (NamespaceDecl
+    (NameRef N)
+    (NamespaceBody
+      (FuncDecl
+        (PointerType
+          (FunctionType
+            (PointerType
+              (FunctionType
+                (BuiltinType int)
+                (ParamList
+                  (ParamDecl
+                    (BuiltinType int)))))
+            (ParamList)))
+        (NameRef in_namespace)
+        (ParamList))))
+  (ClassDecl struct
+    (NameRef Holder)
+    (ClassBody struct
+      (FuncDecl
+        (PointerType
+          (FunctionType
+            (PointerType
+              (FunctionType
+                (BuiltinType int)
+                (ParamList
+                  (ParamDecl
+                    (BuiltinType int)))))
+            (ParamList)))
+        (NameRef in_class)
+        (ParamList))
+      (VarDecl
+        (PointerType
+          (FunctionType
+            (PointerType
+              (FunctionType
+                (BuiltinType int)
+                (ParamList
+                  (ParamDecl
+                    (BuiltinType int)))))
+            (ParamList)))
+        (NameRef slot))))
+  (TypedefDecl
+    (PointerType
+      (FunctionType
+        (PointerType
+          (FunctionType
+            (BuiltinType int)
+            (ParamList
+              (ParamDecl
+                (BuiltinType int)))))
+        (ParamList)))
+    (NameRef Alias))
+  (VarDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)))))
+    (NameRef redundant))
+  (FuncDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)))))
+    (NameRef single)
+    (ParamList))
+  (VarDecl
+    (PointerType
+      (FunctionType
+        (BuiltinType int)
+        (ParamList
+          (ParamDecl
+            (BuiltinType int)))))
+    (NameRef single_var)))

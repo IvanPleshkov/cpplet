@@ -36,7 +36,12 @@ The numbering matches the test file (under `tests/unit/parser/`).
 | ✅ | `void (Foo::*p)(int)` function-member pointer | member-func-pointer-decl rule (new this session) |
 | ✅ | `int (*p)(int)`, `int(*)(int)` | function-pointer types |
 | ✅ | `int (*pick())(int)`, `int (S::*B())()` (function whose RETURN type is a function pointer / PMF) | func-pointer-return-decl rule (#850) |
-| ❌ | `int (*(*f())())(int)` (fn returning ptr-to-fn returning fn-ptr) | the doubly-nested spelling; no rule recurses into a declarator that is itself a return-position fn-ptr declarator |
+| ✅ | `int (*(*f())())(int)`, `int (*(*h)())(int)` (doubly-nested fn-ptr declarators, decl and variable spellings) | nested-func-pointer-decl rule (#858); replays the declarator's derivation steps outermost-first in one firing, so any nesting depth folds |
+| ✅ | `typedef int (*(*T)())(int);`, `int ((*p))(int);` | fall out of the same rule — typedef-decl / var-decl consume the VarDecl it emits |
+| ❌ | `using U = int (*(*)())(int);` (UNNAMED doubly-nested fn-ptr type, also its cast spelling) | `func-pointer-type` decodes one level and `nested-func-pointer-decl` needs a terminal NameRef, so the type-position spelling of #858 is still unfolded |
+| ❌ | Nested fn-ptr declarator as a PARAMETER — `void g(int (*(*p)())(int))` | `nested-func-pointer-decl` is decl-scope only (Root / NamespaceBody / ClassBody / Block) and has no parameter-position sibling, so `param-list` bails and the ENCLOSING function's declaration does not form either |
+| ❌ | Nested fn-ptr declarator with an array dimension (`int (*(*arr[2])())(int)`) or in the pointer-to-MEMBER spelling (`int (Cls::*(*f())())()`) | the decoder walks `*` and `(…)` steps only; a `SubscriptExpr` / `BracketGroup` core and a `Cls ::` prefix make it decline, and no single-level rule matches the nested shape either — verified unfolded |
+| ❌ | Multi-declarator list containing a nested declarator — `int (*(*a)())(int), x;` | `func-pointer-decl` / `array-pointer-decl` split such a list themselves (#567: `comma_separates_declarators` + `emit_multi_decl_tail`); `nested-func-pointer-decl` requires a `;` / `= init ;` / body terminator and declines on the `,`, so the whole declaration — including the trailing `x` — stays unfolded |
 
 ## B. Parser ambiguities ([ambig_*.in](../tests/unit/parser/))
 
