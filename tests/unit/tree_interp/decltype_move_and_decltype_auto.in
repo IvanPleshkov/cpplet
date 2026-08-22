@@ -1,0 +1,88 @@
+// #818 — two `decltype` shapes that reported the wrong type.
+//
+// (1) `decltype(std::move(a))` must be `int&&`. `decltype` of a call
+//     is the callee's RETURN type ([dcl.type.decltype]/1), and
+//     `std::move`'s instantiated return type is
+//         ReferenceType(&&) -> remove_reference_t<int&>
+//     — an alias-template id that the WRITTEN spelling of the same
+//     type never keeps (the template-argument path reduces it long
+//     before a trait sees it). So `__is_same` compared an alias
+//     against `int` and answered a silent `false`, while
+//     `__is_rvalue_reference` — which only reads the top wrapper —
+//     answered `true`. The fold now reduces alias ids in the type it
+//     infers for a `decltype` operand.
+//
+// (2) `decltype(auto) d = ci;` must reproduce `ci`'s DECLARED type,
+//     `const int`. An unparenthesized id-expression names an entity,
+//     so no reference is added ([dcl.type.decltype]/1). The var-decl
+//     leg of `resolve_auto` skipped that rule and wrapped every lvalue
+//     initializer, so `d` came out `const int&`. The reference was not
+//     cosmetic: `decltype(auto) e = mi; e = 9;` WROTE THROUGH to `mi`.
+//
+// Pre-fix: exit 1 (the `int&&` assert) — and, with that one removed,
+// exit 7 / exit 10 for the `decltype(auto)` half.
+//
+// The trait results are read through named `bool`s on purpose: `!`
+// applied DIRECTLY to a `T::value` qualified name lowers to a
+// Placeholder statement today, which is a separate defect and would
+// mask this one.
+
+#include <type_traits>
+#include <utility>
+
+int by_ref(int& x) { return 1; }
+int by_ref(int&& x) { return 2; }
+
+int main() {
+    int a = 1;
+
+    // 1 — the issue's repro.
+    bool move_is_rref = std::is_same<decltype(std::move(a)), int&&>::value;
+    if (!move_is_rref) return 1;
+    // ... and it is none of the neighbouring answers.
+    bool move_is_value = std::is_same<decltype(std::move(a)), int>::value;
+    if (move_is_value) return 2;
+    bool move_is_lref = std::is_same<decltype(std::move(a)), int&>::value;
+    if (move_is_lref) return 3;
+    bool move_rref_trait =
+        std::is_rvalue_reference<decltype(std::move(a))>::value;
+    if (!move_rref_trait) return 4;
+
+    // 2 — controls: the non-alias shapes were already right and must
+    //     stay right.
+    bool plain_name = std::is_same<decltype(a), int>::value;
+    if (!plain_name) return 5;
+    bool paren_name = std::is_same<decltype((a)), int&>::value;
+    if (!paren_name) return 6;
+
+    // 3 — `decltype(auto)` reproduces the declared type exactly.
+    const int ci = 2;
+    decltype(auto) d = ci;
+    bool d_is_const_int = std::is_same<decltype(d), const int>::value;
+    if (!d_is_const_int) return 7;
+    bool d_is_int = std::is_same<decltype(d), int>::value;
+    if (d_is_int) return 8;
+    bool d_is_const_ref = std::is_same<decltype(d), const int&>::value;
+    if (d_is_const_ref) return 9;
+
+    // 4 — the same rule proved by VALUES rather than by a trait: a
+    //     bare id-expression initializer yields a COPY, so writing to
+    //     the new name must not touch the old one; parentheses
+    //     suppress the entity rule and yield a real reference, so
+    //     writing through it must.
+    int mi = 5;
+    decltype(auto) e = mi;      // `int` — a copy
+    e = 9;
+    if (mi != 5) return 10;
+    decltype(auto) f = (mi);    // `int&` — an alias for mi
+    f = 8;
+    if (mi != 8) return 11;
+
+    // 5 — the deduced type also has to BEHAVE like an rvalue at a
+    //     call site, not merely spell that way.
+    int g = 3;
+    if (by_ref(g) != 1) return 12;
+    if (by_ref(std::move(g)) != 2) return 13;
+
+    return 0;
+}

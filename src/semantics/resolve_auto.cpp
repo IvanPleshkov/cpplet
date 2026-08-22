@@ -62,10 +62,14 @@ bool is_lvalue_expr(const Node& e) {
 // declared type — no reference wrap even though the expression is an
 // lvalue. Every other lvalue operand yields `T&`.
 //
-// Only the `decltype(auto)` RETURN-type leg goes through this; the
-// var-decl leg above keeps its older shape-based approximation (which
-// wraps a bare NameRef too) because a committed resolved-ast golden
-// pins that behaviour.
+// BOTH `decltype(auto)` legs go through this (#818). The var-decl leg
+// used to skip it and wrap a bare NameRef too, so
+// `decltype(auto) d = ci;` deduced `const int&` where the standard
+// says `const int` — and the reference was not a cosmetic difference:
+// `decltype(auto) e = mi; e = 9;` wrote through to `mi`, which is the
+// opposite of what the declaration means. Reproducing the
+// initializer's declared type EXACTLY is the entire difference from
+// plain `auto`, so the two legs must not disagree about it.
 bool decltype_names_an_entity(const Node& e) {
     return e.kind == NodeKind::NameRef
         || e.kind == NodeKind::QualifiedName
@@ -267,10 +271,22 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     //     inferred type in `ReferenceType` when init is an lvalue
     //     (and the inference didn't already produce a reference).
     if (is_decltype_auto(type)) {
-        if (is_lvalue_expr(init)
+        // [dcl.type.decltype]/1, same rule as the return-type leg
+        // (#628, #818): a bare id-expression / member access NAMES an
+        // entity, so the deduced type is that entity's declared type
+        // — `const int` for `decltype(auto) d = ci;`, not `const int&`.
+        // Only a non-naming lvalue (`(ci)`, `arr[0]`, `*p`) yields
+        // `T&`.
+        if (!decltype_names_an_entity(init)
+            && is_lvalue_expr(init)
             && inferred->kind != NodeKind::ReferenceType) {
             auto ref = std::make_unique<Node>();
             ref->kind = NodeKind::ReferenceType;
+            // The written `&` spelling, so consumers that read the
+            // punctuator back (`value_category::is_lvalue_ref_type`,
+            // `types_equal` against a written `T&`) cannot tell a
+            // synthesised reference from a declared one.
+            ref->punct_id = PunctuatorId::Amp;
             ref->start_loc = inferred->start_loc;
             ref->end_loc = inferred->end_loc;
             ref->children.push_back(std::move(inferred));
@@ -344,6 +360,9 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
             && inferred->kind != NodeKind::ReferenceType) {
             auto ref = std::make_unique<Node>();
             ref->kind = NodeKind::ReferenceType;
+            // Same reason as the var-decl leg (#818): spell the `&`
+            // so a synthesised reference reads back like a written one.
+            ref->punct_id = PunctuatorId::Amp;
             ref->start_loc = inferred->start_loc;
             ref->end_loc = inferred->end_loc;
             ref->children.push_back(std::move(inferred));

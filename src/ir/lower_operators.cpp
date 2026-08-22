@@ -1250,6 +1250,46 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
             return call;
         }
     }
+    // Unary `+` ([expr.unary.op]/7). It is the IDENTITY on an
+    // arithmetic / unscoped-enum / pointer operand: the result is the
+    // operand's VALUE after the lvalue-to-rvalue conversion and the
+    // integer promotions. There is no IR operator to emit, so none is
+    // added — the promoted operand IS the expression.
+    //
+    // Reached only after the class-operator path above declined, so a
+    // user-defined unary `operator+` still wins. A class-typed operand
+    // with no such operator is ill-formed C++; it keeps falling through
+    // to the Placeholder below rather than silently answering "itself".
+    //
+    // Missing entirely before #817: every `+x` — including the one the
+    // empty `__VA_OPT__` branch leaves behind in
+    // `return COUNT() + 0 + 7;` — lowered to a Placeholder and the
+    // interpreter refused the program.
+    if (n.kind == NodeKind::UnaryOp && n.punct_id == PunctuatorId::Plus) {
+        IrNodePtr operand = to_rvalue(get_operand());
+        if (operand && operand->type
+            && operand->type->kind != TypeKind::Struct) {
+            // [conv.prom]: bool and any integer narrower than `int`
+            // promote to `int`, so `+c` on a `char` is an `int`
+            // expression. Wider ints, floats and pointers keep their
+            // own type.
+            const Type& t = *operand->type;
+            const bool sub_int =
+                t.kind == TypeKind::Bool
+                || (t.kind == TypeKind::Int && t.int_.bits
+                     && t.int_.bits < 32);
+            if (sub_int) {
+                auto cv = make_node(IrKind::Convert, n);
+                cv->type = module_->types.int_t(32, true);
+                cv->children.push_back(std::move(operand));
+                return cv;
+            }
+            return operand;
+        }
+        // No type to reason about (or a class operand with no
+        // `operator+`): drop the lowered operand and fall through to
+        // the Placeholder rather than guessing.
+    }
     UnOp op;
     if (!map_un_op(n.punct_id, n.kind == NodeKind::PostfixUnaryOp, op)) {
         return placeholder(n, "unary-op operator not yet lowered");

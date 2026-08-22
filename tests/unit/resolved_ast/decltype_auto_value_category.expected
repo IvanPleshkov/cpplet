@@ -28,8 +28,7 @@
         (NameRef S -> S@8:1)
         (NameRef s))
       (VarDecl
-        (ReferenceType
-          (BuiltinType int))
+        (BuiltinType int)
         (NameRef a)
         (NameRef x -> x@11:5))
       (VarDecl
@@ -55,8 +54,7 @@
           (NameRef arr -> arr@13:5)
           (IntegerLit 0)))
       (VarDecl
-        (ReferenceType
-          (BuiltinType int))
+        (BuiltinType int)
         (NameRef g)
         (MemberAccess .
           (NameRef s -> s@14:5)

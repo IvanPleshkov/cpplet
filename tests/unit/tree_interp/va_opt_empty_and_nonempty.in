@@ -1,0 +1,83 @@
+// #817 — `__VA_OPT__` with an EMPTY variadic argument must expand to
+// NOTHING, and the tokens it leaves behind must still compile.
+//
+// The reported symptom was `#define COUNT(...) __VA_OPT__(1)` with
+// `COUNT()` dying on "expression kind not yet supported: Placeholder".
+// The preprocessor was never at fault: it already erased the group and
+// handed the parser `return + 0 + 7;`. What no phase handled was the
+// UNARY `+` that erasure exposes — `map_un_op` (lower_internal.h) knew
+// `-`, `!`, `~`, `&`, `*`, `++`, `--` and nothing else, so every `+x`
+// in the language lowered to a Placeholder. This test therefore pins
+// BOTH halves: the erasure, and the unary `+` that makes the erased
+// form legal C++ ([expr.unary.op]/7).
+//
+// Pre-fix: exit 1 with the Placeholder message on the first assert.
+
+#define COUNT(...) __VA_OPT__(1)
+#define LOG(fmt, ...) sink(fmt __VA_OPT__(,) __VA_ARGS__)
+// `__VA_OPT__` content that is itself a macro call — the nearest legal
+// thing to a nested `__VA_OPT__` ([cpp.replace]/9 forbids a literal
+// one inside another's content).
+#define TAG(...) __VA_OPT__(COUNT(__VA_ARGS__))
+
+int sink(int a) { return a; }
+int sink(int a, int b) { return a * 10 + b; }
+int sink(int a, int b, int c) { return a * 100 + b * 10 + c; }
+
+enum E { E0 = 3 };
+// A user-defined unary `operator+` must still win: the identity fold
+// is reached only after the class-operator path has declined.
+struct Q { int v; Q operator+() const { Q r; r.v = v + 100; return r; } };
+
+int main() {
+    // 1 — the issue's exact shape: the empty group vanishes and the
+    //     leftover leading `+` is a unary plus.
+    if (COUNT() + 0 + 7 != 7) return 1;
+
+    // 2 — the non-empty branch still expands to its content.
+    if (COUNT(a) + 0 + 6 != 7) return 2;
+
+    // 3 — the shape the feature exists for: a trailing comma that is
+    //     present only when there are variadic arguments.
+    if (LOG(1) != 1) return 3;
+    if (LOG(1, 2) != 12) return 4;
+    if (LOG(1, 2, 3) != 123) return 5;
+
+    // 4 — `__VA_OPT__` whose content expands another macro, in both
+    //     branches.
+    if (TAG() + 0 + 4 != 4) return 6;
+    if (TAG(x) + 0 + 3 != 4) return 7;
+
+    // 5 — unary `+` on its own, since erasure is what surfaces it.
+    int a = -3;
+    char c = 5;
+    if (+4 != 4) return 8;
+    if (+a != -3) return 9;
+    if (+c != 5) return 10;
+    if (+a + +c != 2) return 11;
+    // [conv.prom]: `+c` promotes to `int`, so the sum does not wrap
+    // through `char`.
+    char big = 100;
+    if (+big + +big + +big != 300) return 12;
+    if (-(+a) != 3) return 13;
+
+    // 6 — the operand kinds unary `+` also accepts: an unscoped enum,
+    //     `bool`, a floating-point value and a pointer
+    //     ([expr.unary.op]/7).
+    int arr[3] = {1, 2, 3};
+    int* p = arr;
+    if (*(+p) != 1) return 14;
+    if (+E0 != 3) return 15;
+    if (+true != 1) return 16;
+    double dv = 2.5;
+    if (+dv != 2.5) return 17;
+
+    // 7 — a class with its own unary `operator+` still routes through
+    //     overload resolution, not through the identity fold.
+    Q q;
+    q.v = 1;
+    Q qr = +q;
+    if (qr.v != 101) return 18;
+
+    return 0;
+}

@@ -1,9 +1,9 @@
-// `decltype(auto)` preserves value category per
-// [dcl.spec.auto.deduct]/5.2: lvalue init → T&, prvalue init → T.
-// We approximate at the AST level via a conservative shape-based
-// lvalue classification — NameRefs / FieldAccess-shaped MemberAccess /
-// subscript / paren / `*p` / prefix `++/--` are lvalues; literals and
-// arithmetic results are prvalues.
+// `decltype(auto)` reproduces the initializer's type per
+// [dcl.type.decltype]/1 + [dcl.spec.auto.deduct]/5.2: an
+// UNPARENTHESIZED id-expression or member access names an entity and
+// yields that entity's DECLARED type (no reference); any other lvalue
+// yields T&; a prvalue yields T. #818 — the entity rule used to be
+// applied only to the return-type leg, so `a` and `g` came out `int&`.
 
 struct S { int v; };
 
@@ -13,12 +13,12 @@ int main() {
     int arr[3];
     S s;
 
-    decltype(auto) a = x;       // int&  (lvalue NameRef)
-    decltype(auto) b = rx;      // int&  (already a reference)
+    decltype(auto) a = x;       // int   (names an entity)
+    decltype(auto) b = rx;      // int&  (rx's declared type IS int&)
     decltype(auto) c = 42;      // int   (literal is prvalue)
     decltype(auto) d = x + 1;   // int   (BinaryOp is prvalue)
-    decltype(auto) e = arr[0];  // int&  (subscript is lvalue)
-    decltype(auto) g = s.v;     // int&  (member access is lvalue)
-    decltype(auto) h = (x);     // int&  (paren preserves)
+    decltype(auto) e = arr[0];  // int&  (subscript names no entity)
+    decltype(auto) g = s.v;     // int   (member access names an entity)
+    decltype(auto) h = (x);     // int&  (parens suppress the entity rule)
     return 0;
 }

@@ -191,6 +191,32 @@ const Declaration* resolve_type_name(const Node& name,
     return res.candidates.front();
 }
 
+// #818 — reduce every alias-template id inside a TYPE tree in place.
+//
+// A type the fold INFERS (from a call's return slot, a variable's
+// declared type, …) can still spell an alias template that the
+// template-argument path would already have reduced had the same type
+// been WRITTEN: `std::move`'s instantiated return type is
+// `ReferenceType(&&) -> remove_reference_t<int&>`, never `int&&`.
+// Traits then compared an alias id against a reduced spelling and
+// answered a silent `false`.
+//
+// Children first, so a nested alias argument
+// (`remove_reference_t<remove_cv_t<T>>`) is reduced before its parent
+// is asked. `try_reduce_alias_template_id` commits only on a FULLY
+// reduced shape and returns null otherwise, so anything it cannot
+// resolve is left byte-identical — this never guesses.
+void reduce_alias_ids_in_type(NodePtr& slot, SymbolTable& st, int depth) {
+    if (!slot || depth > 8) return;
+    for (auto& c : slot->children) {
+        reduce_alias_ids_in_type(c, st, depth + 1);
+    }
+    if (slot->kind != NodeKind::TemplateId) return;
+    if (NodePtr reduced = try_reduce_alias_template_id(*slot, st)) {
+        slot = std::move(reduced);
+    }
+}
+
 // The declared return type of the function a callee name refers to,
 // or null when the name doesn't unambiguously name one.
 //
@@ -2448,6 +2474,24 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             // at all and got baked into the caller's AST, so every
             // later pass kept answering from the placeholder.
             if (contains_placeholder(ty.get())) return nullptr;
+            // #818 — an INFERRED type can still carry an unreduced
+            // alias-template id, and a WRITTEN one never does: the
+            // template-argument path reduces `remove_reference_t<int&>`
+            // to `int` long before a trait sees it. `std::move`'s
+            // instantiated return type is exactly that shape —
+            //     ReferenceType(&&) -> remove_reference_t<int&>
+            // — so `__is_same(decltype(std::move(a)), int&&)` compared
+            // an alias id against `int` and answered a silent `false`
+            // while `__is_rvalue_reference` (which only reads the top
+            // wrapper) answered `true`. Reduce the alias ids here, with
+            // the same engine the canonical-name hook uses, so both
+            // sides of every trait speak the reduced spelling.
+            //
+            // Bottom-up (children first) so a nested alias argument is
+            // reduced before its parent is asked; `try_reduce_alias_
+            // template_id` returns null unless it reduces FULLY, so a
+            // shape it cannot resolve is left exactly as it was.
+            reduce_alias_ids_in_type(ty, st, 0);
             if (was_paren_form) {
                 // Only when the inner is an lvalue do we promote to
                 // `T&`; prvalues pass through unchanged. The private
