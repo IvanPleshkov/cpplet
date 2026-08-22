@@ -1,0 +1,97 @@
+// #814 — a conversion operator whose target is a POINTER TO CONST.
+// `operator const char*()` used to yield null while the otherwise
+// identical `operator char*()` worked: the run
+// `[operator, QualifiedType(const char), *, (), const]` never folded
+// into a declaration at all, so the class had no conversion function
+// and the initialisation silently read the struct's payload as a
+// pointer. Every assert below reads real characters/ints THROUGH the
+// conversion, so a null (or a wrong object) fails rather than passes.
+//
+// Exit code = the numbered assert that failed; 0 = all pass.
+
+struct CStr {
+    const char* s;
+    operator const char*() const { return s; }
+};
+
+struct Mutable {
+    char* s;
+    operator char*() const { return s; }     // control: the form that worked
+};
+
+struct Ints {
+    const int* p;
+    operator const int*() const { return p; }
+};
+
+struct Both {
+    char buf[4];
+    operator char*() { return buf; }               // non-const object
+    operator const char*() const { return buf; }   // const object
+};
+
+struct Wide {
+    const unsigned long* p;
+    operator const unsigned long*() const { return p; }
+};
+
+int main() {
+    // 1 — implicit conversion, the exact shape from the issue.
+    CStr a{"hi"};
+    const char* p = a;
+    if (p[0] != 104) return 1;                     // 'h'
+    if (p[1] != 105) return 2;                     // 'i'
+    if (p[2] != 0) return 3;
+
+    // 4 — static_cast spelling of the same conversion.
+    if (static_cast<const char*>(a)[0] != 104) return 4;
+
+    // 5 — C-style cast spelling.
+    if (((const char*)a)[1] != 105) return 5;
+
+    // 6 — through a const object / const reference.
+    const CStr& ca = a;
+    const char* q = ca;
+    if (q[0] != 104) return 6;
+
+    // 7 — the non-const `operator char*()` control still works.
+    char buf[3];
+    buf[0] = 120;                                  // 'x'
+    buf[1] = 0;
+    Mutable m{buf};
+    char* mp = m;
+    if (mp[0] != 120) return 7;
+    if (static_cast<char*>(m)[0] != 120) return 8;
+
+    // 9 — pointer-to-const of a non-char type.
+    int arr[2];
+    arr[0] = 7;
+    arr[1] = 9;
+    Ints iv{arr};
+    const int* ip = iv;
+    if (ip[0] != 7) return 9;
+    if (ip[1] != 9) return 10;
+    if (static_cast<const int*>(iv)[1] != 9) return 11;
+
+    // 12 — one class declaring BOTH overloads: the const-ness of the
+    // object picks the operator, and the two names must not collide.
+    Both b;
+    b.buf[0] = 121;                                // 'y'
+    b.buf[1] = 0;
+    char* nc = b;
+    if (nc[0] != 121) return 12;
+    const Both& cb = b;
+    const char* cc = cb;
+    if (cc[0] != 121) return 13;
+
+    // 14 — a cv-qualified target carrying type modifiers.
+    unsigned long ul[2];
+    ul[0] = 4294967296UL;                          // wider than 32 bits
+    ul[1] = 5;
+    Wide w{ul};
+    const unsigned long* wp = w;
+    if (wp[0] != 4294967296UL) return 14;
+    if (wp[1] != 5) return 15;
+
+    return 0;
+}

@@ -1077,3 +1077,27 @@ std::string_view punct_spelling(PunctuatorId id);
 // Returns null when the input is malformed (fewer than 2 children).
 // Callers must check kind: `n.kind == NodeKind::TemplateDecl`.
 const Node* template_wrapped_decl(const Node& template_decl);
+
+// #814 — is `op` (an `OperatorName`) a conversion operator whose target
+// type is cv-QUALIFIED (`operator const char*`, `operator volatile
+// int*`)? The flat `keyword_id` / `text` encoding the other conversion
+// spellings use cannot express a `QualifiedType` wrapper, so
+// `operator-name` carries the whole target type as the OperatorName's
+// ONE child instead. This is the ONLY spelling that gives an
+// OperatorName a child, which is exactly what makes it recognisable.
+const Node* conv_target_of_operator_name(const Node& op);
+
+// #814 — append the source spelling of a conversion operator's target
+// type to `out`: cv-qualifiers in declaration order, then the builtin
+// or user-defined base (`const char`, `volatile unsigned long`,
+// `const MyClass`). Pointer / reference wrappers are NOT spelled — the
+// pre-existing convention names `operator char*()` "operator char", and
+// this keeps the cv form beside it rather than inventing a second
+// scheme. Returns false for a shape it cannot spell, in which case
+// `out` is left unusable and the caller must give up.
+//
+// THE spelling of a cv-qualified conversion target — `scope_builder`
+// (symbol-table key) and `lower_collect` (IR dispatch handle) must both
+// call THIS, or the two keys drift apart and the callsite stops finding
+// the function. Never re-spell it locally.
+bool spell_conversion_target(const Node& target, std::string& out);

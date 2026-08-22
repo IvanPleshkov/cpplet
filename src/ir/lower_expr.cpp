@@ -261,13 +261,28 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             if (n.keyword_id == KeywordId::DynamicCast && target_type) {
                 const auto static_class_of = [](TypePtr t) -> Class* {
                     if (!t) return nullptr;
-                    if ((t->kind == TypeKind::Pointer
-                          || t->kind == TypeKind::Reference)
-                        && t->pointee
-                        && t->pointee->kind == TypeKind::Struct) {
-                        return t->pointee->class_def;
+                    // Peel the outer pointer / reference, then any
+                    // FURTHER reference layers. `&r` where `r` is a
+                    // `B&` lowers to a pointer whose pointee is
+                    // Reference(Struct B), not Struct B — so the
+                    // single-level peel this used to do returned null,
+                    // `src` came out non-polymorphic, and the whole
+                    // cast degraded to the static restamp below:
+                    // `dynamic_cast<E*>(&rb)` handed back a NON-null
+                    // `E*` aliasing a `D`, with no runtime check at
+                    // all. The pointer form's null-on-failure contract
+                    // only held when the operand was already a plain
+                    // pointer variable.
+                    if (t->kind == TypeKind::Pointer
+                        || t->kind == TypeKind::Reference) {
+                        t = t->pointee;
                     }
-                    if (t->kind == TypeKind::Struct) return t->class_def;
+                    while (t && t->kind == TypeKind::Reference) {
+                        t = t->pointee;
+                    }
+                    if (t && t->kind == TypeKind::Struct) {
+                        return t->class_def;
+                    }
                     return nullptr;
                 };
                 if (target_type->kind == TypeKind::Pointer) {
@@ -298,10 +313,8 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     && target_type->pointee
                     && target_type->pointee->kind == TypeKind::Struct) {
                     // Reference form: `dynamic_cast<D&>(b)` — failure
-                    // must throw std::bad_cast; until #568's throw
-                    // machinery is std-complete the interp aborts
-                    // loudly on the failure path instead (never a
-                    // silent wrong object).
+                    // throws std::bad_cast ([expr.dynamic.cast]/9),
+                    // which must UNWIND and be catchable, not abort.
                     IrNodePtr operand_lv = lower_expr(*n.children[1]);
                     if (!operand_lv) {
                         return placeholder(n, "cast: operand didn't lower");
@@ -315,6 +328,39 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                         dc->class_ref = target_type->pointee->class_def;
                         dc->int_value = 1;   // reference form
                         dc->children.push_back(std::move(ref));
+                        // #808 — the failure path, carried STRUCTURALLY
+                        // as a second child rather than as backend
+                        // magic (ir.h's EH contract: every exception
+                        // semantic must be representable in the IR, so
+                        // a future non-interpreter backend can see the
+                        // throw instead of reinventing it). The node is
+                        // a `Throw` whose `type` is `std::bad_cast`;
+                        // that class is empty with a trivial ctor, so
+                        // the thrown object is fully described by its
+                        // type and needs no constructor call. The
+                        // dynamic type a handler matches on is exactly
+                        // this `type`, which is why it must be minted
+                        // HERE — the interpreter holds the Module by
+                        // const reference and cannot intern a type.
+                        //
+                        // Absent <typeinfo> there is no bad_cast class
+                        // to throw; the child is then omitted and the
+                        // interpreter keeps its loud abort, which stays
+                        // strictly better than a silent wrong object.
+                        Class* bc_cls = nullptr;
+                        for (const auto& c : module_->classes) {
+                            if (c && c->name == "bad_cast") {
+                                bc_cls = c.get();
+                                break;
+                            }
+                        }
+                        if (bc_cls) {
+                            auto thr = make_node(IrKind::Throw, n);
+                            thr->type =
+                                module_->types.struct_of(bc_cls);
+                            thr->class_ref = bc_cls;
+                            dc->children.push_back(std::move(thr));
+                        }
                         return dc;
                     }
                     // Non-polymorphic: fall through to the generic
@@ -460,28 +506,23 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 inner_struct_t
                 && inner_struct_t->kind == TypeKind::Reference;
             if (inner_is_ref) inner_struct_t = inner_struct_t->pointee;
+            // #814 — POINTER targets belong here too. The gate used to
+            // list Int / Bool / Float only, so `static_cast<char*>(obj)`
+            // (and the C-style spelling) never found the class's
+            // `operator char*` and degraded to the no-op type-restamp
+            // below — stuffing the struct payload into a pointer slot,
+            // i.e. a silent null. `is_scalar_kind` already counts
+            // Pointer, and `find_scalar_conversion_op` /
+            // `same_scalar_type` already compare pointee kind and
+            // width, so delegating to the shared matcher both widens
+            // the gate and drops a hand-rolled duplicate of it.
             if (inner_struct_t
                 && inner_struct_t->kind == TypeKind::Struct
                 && inner_struct_t->class_def
-                && (target_type->kind == TypeKind::Int
-                     || target_type->kind == TypeKind::Bool
-                     || target_type->kind == TypeKind::Float)) {
+                && is_scalar_kind(target_type)) {
                 Class* cls = inner_struct_t->class_def;
-                Function* op_fn = nullptr;
-                for (Function* m : cls->methods) {
-                    if (!m || m->owning_class != cls) continue;
-                    if (m->name.size() < 9) continue;
-                    if (m->name.substr(0, 9) != "operator ") continue;
-                    if (m->name == "operator()"
-                        || m->name == "operator=") continue;
-                    if (!m->return_type) continue;
-                    if (m->return_type->kind != target_type->kind) continue;
-                    if (m->return_type->kind == TypeKind::Int
-                        && m->return_type->int_.bits
-                              != target_type->int_.bits) continue;
-                    op_fn = m;
-                    break;
-                }
+                Function* op_fn =
+                    find_scalar_conversion_op(cls, target_type);
                 if (op_fn) {
                     TypePtr this_t = module_->types.pointer_to(
                         module_->types.struct_of(cls));

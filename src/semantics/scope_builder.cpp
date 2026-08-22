@@ -19,6 +19,17 @@ namespace {
 std::string_view operator_name_text(const Node& n, SymbolTable& st) {
     if (n.keyword_id == KeywordId::New) return "operator new";
     if (n.keyword_id == KeywordId::Delete) return "operator delete";
+    // #814 — cv-qualified conversion target (`operator const char*`).
+    // The parser carries the whole target type as the OperatorName's
+    // one child; spell it through the SHARED speller so this key and
+    // `lower_collect`'s IR handle cannot drift. Keeping `const` in the
+    // key is also what stops it colliding with a sibling `operator
+    // char*` — a class may legitimately declare both.
+    if (const Node* cv = conv_target_of_operator_name(n)) {
+        std::string name = "operator ";
+        if (!spell_conversion_target(*cv, name)) return {};
+        return st.intern(name);
+    }
     // Conversion operators with builtin-type targets.
     if (n.keyword_id != KeywordId::Invalid
         && n.punct_id == PunctuatorId::Invalid) {

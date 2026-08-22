@@ -1,0 +1,111 @@
+// #808 — a FAILING `dynamic_cast<T&>` must throw a catchable
+// std::bad_cast ([expr.dynamic.cast]/9), not abort the interpreter.
+// The runtime check itself already worked (#624); the failure was
+// reported by killing the process, so neither `catch (std::bad_cast&)`
+// nor even `catch (...)` could see it.
+//
+// Exit code = the numbered assert that failed; 0 = all pass.
+
+#include <typeinfo>
+
+struct B { virtual ~B() {} virtual int id() { return 1; } };
+struct D : B { int id() override { return 2; } };
+struct E : B { int id() override { return 3; } };
+
+struct Tracer {
+    int* flag;
+    Tracer(int* f) : flag(f) {}
+    ~Tracer() { *flag = 1; }
+};
+
+int main() {
+    D d;
+    B& rb = d;
+
+    // 1 — the exact shape from the issue: caught as std::bad_cast.
+    int hit = 0;
+    try {
+        E& re = dynamic_cast<E&>(rb);
+        (void)re;
+        return 1;                       // must not reach: cast fails
+    } catch (const std::bad_cast&) {
+        hit = 1;
+    } catch (...) {
+        return 2;                       // wrong handler picked
+    }
+    if (hit != 1) return 3;
+
+    // 4 — `catch (...)` sees it too (it is a real exception now).
+    hit = 0;
+    try {
+        E& re = dynamic_cast<E&>(rb);
+        (void)re;
+        return 4;
+    } catch (...) {
+        hit = 1;
+    }
+    if (hit != 1) return 5;
+
+    // 6 — base-class matching: std::bad_cast IS-A std::exception.
+    hit = 0;
+    try {
+        E& re = dynamic_cast<E&>(rb);
+        (void)re;
+        return 6;
+    } catch (const std::exception&) {
+        hit = 1;
+    } catch (...) {
+        return 7;                       // base walk failed
+    }
+    if (hit != 1) return 8;
+
+    // 9 — the thrown object is a real, usable std::bad_cast.
+    try {
+        E& re = dynamic_cast<E&>(rb);
+        (void)re;
+        return 9;
+    } catch (const std::bad_cast& e) {
+        const char* w = e.what();
+        if (w == 0) return 10;
+        if (w[0] != 98) return 11;      // 'b' of "bad_cast"
+    }
+
+    // 12 — the throw UNWINDS: locals between the try and the throw
+    // are destroyed, which an abort could never do.
+    int destroyed = 0;
+    try {
+        Tracer t(&destroyed);
+        E& re = dynamic_cast<E&>(rb);
+        (void)re;
+        return 12;
+    } catch (const std::bad_cast&) {
+    }
+    if (destroyed != 1) return 13;
+
+    // 14 — control: the SUCCESS path of the reference form is
+    // untouched and still yields the right object.
+    D& rd = dynamic_cast<D&>(rb);
+    if (rd.id() != 2) return 14;
+    B& rb2 = dynamic_cast<B&>(rb);      // upcast to a base
+    if (rb2.id() != 2) return 15;       // still the dynamic D
+
+    // 16 — control: the POINTER form still returns null on failure
+    // rather than throwing.
+    E* pe = dynamic_cast<E*>(&rb);
+    if (pe != 0) return 16;
+    D* pd = dynamic_cast<D*>(&rb);
+    if (pd == 0) return 17;
+    if (pd->id() != 2) return 18;
+
+    // 19 — execution continues normally after a caught bad_cast.
+    int after = 0;
+    try {
+        E& re = dynamic_cast<E&>(rb);
+        (void)re;
+    } catch (const std::bad_cast&) {
+        after = 42;
+    }
+    if (after != 42) return 19;
+
+    return 0;
+}

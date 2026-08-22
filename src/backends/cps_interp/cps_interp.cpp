@@ -2310,9 +2310,39 @@ private:
                                       || is_public_base_of(tgt, dyn));
                     }
                     if (dn.int_value == 1 && !ok) {
-                        // Reference form has no null to return —
-                        // std::bad_cast once #568's throw machinery
-                        // is std-complete; loud abort until then.
+                        // #808 — the reference form has no null to
+                        // return: [expr.dynamic.cast]/9 requires a
+                        // THROWN std::bad_cast, which must unwind and
+                        // be catchable by `catch (std::bad_cast&)`,
+                        // `catch (std::exception&)` (the base walk in
+                        // `catch_matches`) and `catch (...)` alike.
+                        //
+                        // The lowerer attached the failure path as a
+                        // second child — a `Throw` whose `type` is the
+                        // interned Struct(std::bad_cast). Raise it the
+                        // way `__cpplet_rethrow_exception` does: seed
+                        // the unwind register with a real object of
+                        // that type, and the existing machinery
+                        // (unwind_one / FTry / catch_matches) handles
+                        // matching, binding and destructors unchanged.
+                        // `bad_cast` has no data members and a trivial
+                        // ctor, so `default_value` IS a complete,
+                        // correct object; its dynamic type — what
+                        // handler matching reads — is `Value::type`.
+                        const IrNode* thr = dn.children.size() >= 2
+                                                ? dn.children[1].get()
+                                                : nullptr;
+                        if (thr && thr->type) {
+                            uw_ = Unwind{Unwind::Throw,
+                                         default_value(thr->type),
+                                         {}, thr->type};
+                            unwinding_ = true;
+                            ++uncaught_count_;
+                            break;
+                        }
+                        // <typeinfo> absent: no bad_cast class exists
+                        // to throw. Abort loudly rather than hand back
+                        // a wrong object.
                         boom("dynamic_cast to reference failed "
                              "(std::bad_cast)");
                     }

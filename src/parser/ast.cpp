@@ -711,6 +711,69 @@ void print_ast(const Node& node, std::ostream& out) {
     out << '\n';
 }
 
+const Node* conv_target_of_operator_name(const Node& op) {
+    if (op.kind != NodeKind::OperatorName) return nullptr;
+    // Every OTHER conversion spelling flattens into these fields, so
+    // requiring them all empty is what keeps this from claiming an
+    // `operator+` / `operator new` / `operator""_kg` / `operator int`.
+    if (op.punct_id != PunctuatorId::Invalid) return nullptr;
+    if (op.keyword_id != KeywordId::Invalid) return nullptr;
+    if (!op.text.empty() || !op.ud_suffix.empty()) return nullptr;
+    if (op.children.size() != 1) return nullptr;
+    const Node* t = op.children[0].get();
+    if (!t || t->kind != NodeKind::QualifiedType) return nullptr;
+    return t;
+}
+
+bool spell_conversion_target(const Node& target, std::string& out) {
+    const Node* t = &target;
+    // cv-qualifiers, outermost first — `const volatile int` reaches
+    // here as QualifiedType(const, QualifiedType(volatile, int)).
+    while (t->kind == NodeKind::QualifiedType) {
+        if (t->keyword_id == KeywordId::Const) out += "const ";
+        else if (t->keyword_id == KeywordId::Volatile) out += "volatile ";
+        else return false;
+        if (t->children.size() != 1 || !t->children[0]) return false;
+        t = t->children[0].get();
+    }
+    if (t->kind == NodeKind::NameRef) {
+        if (t->text.empty()) return false;
+        out.append(t->text.data(), t->text.size());
+        return true;
+    }
+    if (t->kind != NodeKind::BuiltinType) return false;
+    // Same modifier order `scope_builder`'s builtin arm uses, so
+    // `operator const unsigned long*` and `operator unsigned long*`
+    // differ only by the leading `const `.
+    const std::uint8_t m = t->type_modifiers;
+    if (m & kTypeModUnsigned) out += "unsigned ";
+    else if (m & kTypeModSigned) out += "signed ";
+    if (m & kTypeModShort) out += "short ";
+    if (m & kTypeModLongLong) out += "long long ";
+    else if (m & kTypeModLong) out += "long ";
+    switch (t->keyword_id) {
+        case KeywordId::Int:      out += "int"; return true;
+        case KeywordId::Bool:     out += "bool"; return true;
+        case KeywordId::Char:     out += "char"; return true;
+        case KeywordId::Float:    out += "float"; return true;
+        case KeywordId::Double:   out += "double"; return true;
+        case KeywordId::Void:     out += "void"; return true;
+        case KeywordId::WCharT:   out += "wchar_t"; return true;
+        case KeywordId::Char8T:   out += "char8_t"; return true;
+        case KeywordId::Char16T:  out += "char16_t"; return true;
+        case KeywordId::Char32T:  out += "char32_t"; return true;
+        default: break;
+    }
+    // A bare `const unsigned*` / `const long*` spells its modifiers
+    // with no base keyword at all; trim the trailing space so the key
+    // is stable rather than rejecting a legitimate target.
+    if (m != 0) {
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+        return true;
+    }
+    return false;
+}
+
 const Node* template_wrapped_decl(const Node& template_decl) {
     if (template_decl.children.size() < 2) return nullptr;
     std::size_t idx = 1;

@@ -94,7 +94,11 @@ public:
             !op->text.empty()
             && op->punct_id == PunctuatorId::Invalid
             && op->keyword_id == KeywordId::Invalid;
-        if (!builtin_form && !user_form) return {};
+        //   - cv-qualified target → the whole type node rides as the
+        //     OperatorName's one child (#814), because a `QualifiedType`
+        //     wrapper cannot be flattened into keyword_id / text.
+        const Node* cv_target = conv_target_of_operator_name(*op);
+        if (!builtin_form && !user_form && !cv_target) return {};
         // CB-196 — pointer / reference target. The operator-name
         // rule absorbs only the bare type-name (BuiltinType /
         // NameRef), so `operator T*()`, `operator T&()`,
@@ -168,7 +172,14 @@ public:
         // Synthesise the implicit return-type: a `BuiltinType` for
         // builtin targets, or a `NameRef` for user-typed targets.
         NodePtr ret;
-        if (builtin_form) {
+        if (cv_target) {
+            // #814 — the cv-qualified target is already a complete type
+            // subtree. COPY rather than move: the OperatorName goes on
+            // to become the FuncDecl / FuncDef's name slot, and both
+            // `scope_builder` (symbol key) and `lower_collect` (IR
+            // handle) spell the name from that surviving child.
+            ret = deep_copy(*cv_target);
+        } else if (builtin_form) {
             ret = fresh(NodeKind::BuiltinType, *op, *op);
             ret->keyword_id = op->keyword_id;
             ret->type_modifiers = op->type_modifiers;

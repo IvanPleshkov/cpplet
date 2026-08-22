@@ -815,11 +815,20 @@ const Node* declarator_name_of(const Function& f) {
 // that carry their identity elsewhere — a literal operator
 // (`operator""_kg`) in `ud_suffix`, a conversion operator
 // (`operator bool`) in `keyword_id` / `text`.
+bool same_type_shape(const Node* a, const Node* b);
+
 bool same_operator_name(const Node& a, const Node& b) {
     if (a.kind != NodeKind::OperatorName
         || b.kind != NodeKind::OperatorName) return false;
     if (a.punct_id != b.punct_id) return false;
     if (a.punct_id != PunctuatorId::Invalid) return true;
+    // #814 — a cv-qualified conversion target lives in the child, and
+    // leaves every identity FIELD blank. Without this, `operator const
+    // char*` and `operator const int*` would compare equal and an
+    // out-of-line definition could bind to the wrong declaration.
+    const Node* ca = conv_target_of_operator_name(a);
+    const Node* cb = conv_target_of_operator_name(b);
+    if (ca || cb) return ca && cb && same_type_shape(ca, cb);
     return a.ud_suffix == b.ud_suffix
         && a.keyword_id == b.keyword_id
         && a.text == b.text;
@@ -1205,6 +1214,21 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                     buf += "\"\"";
                     buf.append(name_n.ud_suffix.data(),
                                 name_n.ud_suffix.size());
+                    break;
+                }
+                // #814 — cv-qualified conversion target (`operator
+                // const char*`). Its return type is a PointerType, so
+                // NONE of the spellings below fire, `ok` stays false
+                // and the `return` drops the whole conversion function
+                // from the IR — the same silent-disappearance trap
+                // #498 hit. Spell it from the OperatorName's child
+                // through the SHARED speller, which is exactly what
+                // `scope_builder` keys the symbol table on, so the IR
+                // handle and the source key agree by construction.
+                if (const Node* cv =
+                        conv_target_of_operator_name(name_n)) {
+                    buf += " ";
+                    if (!spell_conversion_target(*cv, buf)) return;
                     break;
                 }
                 // Conversion operator — `operator bool() const`,

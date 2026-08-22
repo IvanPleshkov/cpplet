@@ -171,6 +171,38 @@ public:
             // `operator MyClass()`. Stash the type's spelling in
             // `text`; downstream stages compose `operator <text>`.
             rep->text = arg->text;
+        } else if (arg->kind == NodeKind::QualifiedType) {
+            // #814 — cv-QUALIFIED conversion target: `operator const
+            // char*()`, `operator const MyClass&()`. The two branches
+            // above flatten a BARE target into `keyword_id` / `text`,
+            // and a `QualifiedType` wrapper has nowhere to go in that
+            // flat encoding — so the whole target type rides as the
+            // OperatorName's ONE child instead. This is the only
+            // spelling that gives an OperatorName a child, which is
+            // what `conv_target_of_operator_name` keys on; every other
+            // form stays a leaf, so no existing consumer changes.
+            //
+            // Without this branch the run `[operator, QualifiedType,
+            // *, (), const]` never folded at all: `conversion-op-decl`
+            // only accepts an OperatorName head, so the declaration
+            // stayed raw sibling tokens in the ClassBody, the class had
+            // no conversion function, and `const char* p = x;` lowered
+            // to a struct-payload read that yields null — a silent
+            // wrong value, not a diagnostic.
+            //
+            // The target must bottom out in a shape the other two
+            // branches would have accepted; anything else is not a
+            // conversion-operator name and must stay unfolded.
+            const Node* base = arg;
+            while (base->kind == NodeKind::QualifiedType) {
+                if (base->children.size() != 1 || !base->children[0]) {
+                    return {};
+                }
+                base = base->children[0].get();
+            }
+            if (base->kind != NodeKind::BuiltinType
+                && base->kind != NodeKind::NameRef) return {};
+            rep->children.push_back(deep_copy(*arg));
         } else if ((arg->kind == NodeKind::TokenStringLit
                      || arg->kind == NodeKind::StringLit)
                     && arg->text.empty()

@@ -306,9 +306,19 @@ enum class IrKind {
                      // TARGET class (null = `dynamic_cast<void*>`,
                      // which always succeeds to the most-derived
                      // object); `type` = result type. `int_value == 1`
-                     // marks the REFERENCE form: failure is
-                     // ill-formed-at-runtime (std::bad_cast) instead
-                     // of a null result. Runtime rule: null in → null
+                     // marks the REFERENCE form, which has no null to
+                     // return: failure THROWS std::bad_cast
+                     // ([expr.dynamic.cast]/9). That throw is carried
+                     // structurally as an optional SECOND child (#808)
+                     // — a `Throw` node whose `type` is the interned
+                     // Struct(std::bad_cast) and whose `class_ref` is
+                     // that class. `bad_cast` is empty with a trivial
+                     // ctor, so the type fully describes the thrown
+                     // object and no operand child is needed. The
+                     // child is ABSENT when <typeinfo> was not
+                     // included (no such class exists to throw); a
+                     // backend then has no catchable failure to raise
+                     // and must abort. Runtime rule: null in → null
                      // out; else read the pointee's DYNAMIC class
                      // (Value::type->class_def — the same identity
                      // virtual dispatch uses) and succeed iff the
