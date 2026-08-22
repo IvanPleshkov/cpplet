@@ -297,3 +297,39 @@ Next axes unchanged: #830 (--program superlinear blow-up past ~6 TUs,
 now the top whole-program blocker), then the execution ladder
 (remaining: #826 structured bindings over class iterators, #825, #827,
 #828 PMF, #831-#834).
+
+## Day wave 2026-08-22 — #830 was the dump, not the pipeline
+
+Four Opus agents + one Fable investigation; 5 commits
+(1ca188de..1f911ace), sweep 189/191 preserved, container unit 1630/0,
+std 849/0.
+
+**#830 closed (1f911ace), and the whole-program picture changed.** The
+"superlinear compile past ~6 TUs" was --dump-symbols OUTPUT: every
+namespace-reopening Declaration re-printed the whole unified scope
+(112MB for 1 TU, 9.7GB for 6). With the `reopen` marker the issue's
+40-TU killer case runs in 28s / 2.7MB, and the timed()-instrumented
+merger (observe 228ms / merge 360ms at 6 TUs) shows the merge itself
+is cheap. The pipeline was NEVER superlinear here — front-end ~4s/TU,
+phases ~12s at 6 TUs. Method note: two rounds of phase timing bounded
+the cost to an untimed segment, and a mid-run `sample` named
+print_scope/fwrite — the same evidence-first ladder as a miscompile,
+just with a profiler as the last rung.
+
+Wave fixes: #795+#828-gap1 (member-fn-pointer cv/ref/noexcept suffix,
+1ca188de), #819+#820 (label-adjacent declarators; switch/while
+condition-declarations across parser/scopes/IR, e7d32dca), #825
+(substituted PointerType callee for T(), unordered_map<K,V*> usable,
+51160dca), #832 closed as not-repro (it was #669, already fixed;
+bisect by the agent) with a live cast-chain bug fixed instead
+(471aee0c). Issue titles are hypotheses — twice more confirmed.
+
+New issues from wave side-findings: #835 (PMF as function parameter),
+#836 (int{5} brace functional cast), #837 (explicit operator int on
+switch subject), #838 (goto-label sibling of #819), #839 ((S)(T)x
+pass-ordering).
+
+Next axes: whole-program — with #830 gone, re-measure the real ladder
+(--program over 20-40 TUs through IR/execute) to find the next true
+blocker; execution ladder — #826 (structured bindings over class
+iterators), #827, #828 gaps 2-3, #831, #833, #834, #836.
