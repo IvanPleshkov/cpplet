@@ -1,0 +1,165 @@
+// #836 — the BRACE functional cast to a builtin type: `int{5}`,
+// `int{}` and the rest of the family.
+//
+// `brace-construct-expr` folds `Type{args}` into
+// `CallExpr(Type, InitList)` — an `InitList` args slot, deliberately
+// distinct from the `ArgList` the paren spelling `Type(args)` gets, so
+// lowering can tell brace-init from a functional cast. The IR
+// lowerer's builtin/pointer functional-cast leg accepted only
+// `ArgList`, so EVERY builtin brace cast fell through to the
+// `Placeholder "call callee shape not yet lowered"` at the end of
+// `lower_call_expr` and the interpreter halted on it. The paren
+// controls (`int(5)`, `int()`) and the alias-routed spelling
+// (`using P = int; P{5}`, CB-132) always worked, which is what made
+// the gap invisible for so long.
+//
+// The template legs matter most: after substitution `T{}` has a
+// `BuiltinType` / `PointerType` callee, so brace value-init was
+// broken for every `T` inside a template — the brace twin of the
+// #825 `T()` bug.
+//
+// Constexpr coverage is real: `evaluate_static_asserts`
+// (ir/constexpr_eval.cpp) runs the interpreter over the LOWERED
+// condition, so a `Placeholder` there aborted the static_assert too.
+static_assert(int{5} == 5, "int{5} in a constant expression");
+static_assert(int{} == 0, "int{} in a constant expression");
+static_assert(bool{} == false, "bool{} in a constant expression");
+static_assert(double{1.5} == 1.5, "double{1.5} in a constant expression");
+
+constexpr int cx() { return int{7} + int{}; }
+static_assert(cx() == 7, "brace cast inside a constexpr function");
+
+// Alias controls — these already worked and must keep working.
+using P = int;
+using DP = double;
+
+struct C {
+    int a;
+    C() : a(7) {}
+};
+
+template <class T>
+struct Box {
+    T v;
+    void set() { v = T{}; }
+};
+
+template <class T>
+struct Cast {
+    T v;
+    void set(T x) { v = T{x}; }
+};
+
+int take(int x) { return x; }
+
+int g = 42;
+
+int main() {
+    // 1: the headline shape — value-init through braces.
+    if (int{} != 0) return 1;
+    // 2: single-element brace cast.
+    if (int{5} != 5) return 2;
+
+    // 3: the rest of the integral family.
+    if (unsigned{7u} != 7u) return 3;
+    if (unsigned{} != 0u) return 4;
+    if (char{'a'} != 'a') return 5;
+    if (char{} != 0) return 6;
+    if (short{} != 0) return 7;
+    if (long{42L} != 42L) return 8;
+    if (long long{7LL} != 7LL) return 9;
+    if (unsigned long{3UL} != 3UL) return 10;
+    if (unsigned char{200} != 200) return 11;
+
+    // 12: bool — value-init goes through the BoolConst arm, not the
+    // IntConst fallthrough.
+    if (bool{}) return 12;
+    if (!bool{true}) return 13;
+
+    // 14: floating point — value-init goes through the FloatConst arm.
+    if (double{1.5} != 1.5) return 14;
+    if (double{} != 0.0) return 15;
+    if (float{2.5f} != 2.5f) return 16;
+    if (float{} != 0.0f) return 17;
+
+    // 18: cross-family conversions emit a `Convert`, not a restamp.
+    if (double{2} != 2.0) return 18;
+    if (int{'a'} != 97) return 19;
+
+    // 20: `auto x = int{5};` — the deduced-destination spelling.
+    auto x = int{5};
+    if (x != 5) return 20;
+
+    // 21: as a call argument, both forms.
+    if (take(int{9}) != 9) return 21;
+    if (take(int{}) != 0) return 22;
+
+    // 23: as a subexpression (binary operand, ternary arm, nested).
+    if (int{2} + int{3} != 5) return 23;
+    int a = 9;
+    if ((a > 0 ? int{1} : int{2}) != 1) return 24;
+    if (int{int{6}} != 6) return 25;
+
+    // 26: the `decltype(e){…}` destination spelling shares the leg.
+    if (decltype(a){7} != 7) return 26;
+    if (decltype(a){} != 0) return 27;
+
+    // 28: alias-routed controls (CB-132) — unchanged.
+    if (P{5} != 5) return 28;
+    if (P{} != 0) return 29;
+    if (DP{1.5} != 1.5) return 30;
+
+    // 31: inside a template — `T{}` after substitution. This is the
+    // brace twin of #825: for EVERY `T` the substituted callee is a
+    // `BuiltinType` / `PointerType` node with an `InitList` args slot.
+    Box<int> b1;
+    b1.v = 5;
+    b1.set();
+    if (b1.v != 0) return 31;
+    Box<double> b2;
+    b2.v = 1.5;
+    b2.set();
+    if (b2.v != 0.0) return 32;
+    Box<bool> b3;
+    b3.v = true;
+    b3.set();
+    if (b3.v) return 33;
+
+    // 34: pointer `T` value-inits to the NULL POINTER (the #825
+    // `TypeKind::Pointer` arm, reached through the brace spelling).
+    Box<int*> b4;
+    b4.v = &g;
+    b4.set();
+    if (b4.v != nullptr) return 34;
+    Box<C*> b5;
+    b5.v = nullptr;
+    b5.set();
+    if (b5.v != nullptr) return 35;
+
+    // 36: control — a class `T{}` still runs the default constructor
+    // (it routes through `build_class_init_prvalue`, a different leg).
+    Box<C> b6;
+    b6.v.a = 99;
+    b6.set();
+    if (b6.v.a != 7) return 36;
+
+    // 37: the one-argument form `T{x}` inside a template.
+    Cast<int> c1;
+    c1.set(3);
+    if (c1.v != 3) return 37;
+    Cast<double> c2;
+    c2.set(4);
+    if (c2.v != 4.0) return 38;
+    Cast<int*> c3;
+    c3.set(&g);
+    if (c3.v != &g) return 39;
+    if (*c3.v != 42) return 40;
+
+    // 41: paren controls — the spelling that always worked must not
+    // have been traded away.
+    if (int(5) != 5) return 41;
+    if (int() != 0) return 42;
+    if (double(1.5) != 1.5) return 43;
+
+    return 0;
+}

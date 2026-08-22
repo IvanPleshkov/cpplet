@@ -2421,10 +2421,30 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             return placeholder(n,
                 "decltype functional cast to a class type");
         }
+        // #836 — the BRACE spelling `int{5}` / `int{}` lands here with
+        // an `InitList` args slot (the `brace-construct-expr` parser
+        // rule builds `CallExpr(Type, InitList)` by design, so lowering
+        // can tell `T{…}` from `T(…)`), while this leg accepted only
+        // `ArgList`. Every builtin brace functional cast therefore fell
+        // through to the "call callee shape not yet lowered"
+        // Placeholder at the end of this function — including `T{}`
+        // after substitution, which is why brace value-init failed for
+        // EVERY `T` inside a template. The alias-routed twin above
+        // (CB-132, `std::byte{0x33}`) already accepts both spellings;
+        // this brings the direct-builtin / pointer leg in step.
+        //
+        // For a SCALAR destination the two spellings mean the same
+        // thing — [dcl.init.list]/3.9 makes `int{5}` direct-init from
+        // the single element, i.e. exactly `int(5)` — with one extra
+        // restriction the braces add: narrowing is ill-formed. That is
+        // a semantic check, and it stays where the other one lives
+        // (compiler.cpp's brace-narrowing `validate_*` pass), not here:
+        // by the time lowering runs, a rejected tree never reaches it.
         if (target_type
             && n.children.size() >= 2
             && n.children[1]
-            && n.children[1]->kind == NodeKind::ArgList) {
+            && (n.children[1]->kind == NodeKind::ArgList
+                || n.children[1]->kind == NodeKind::InitList)) {
             const Node& args = *n.children[1];
             if (args.children.empty()) {
                 // Value-init: zero of target type.
