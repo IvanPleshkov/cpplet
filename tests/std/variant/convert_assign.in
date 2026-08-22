@@ -68,5 +68,19 @@ int main() {
     if (!std::holds_alternative<long>(dst)) return 21;
     if (std::get<long>(dst) != 42L) return 22;
 
+    // 23-26: POINTER alternative (#846 residual). The converting ctor
+    // is `template<class T> variant(const T&)`, so T = Pt* gives the
+    // parameter Reference(Pointer(Pt)) — the arg-conversion exact-type
+    // rule must compare through that one reference layer or the raw
+    // pointer reaches operator=(const variant&) unconverted.
+    Pt pt{5};
+    std::variant<long, Pt*> pv = 1L;
+    pv = &pt;
+    if (!std::holds_alternative<Pt*>(pv)) return 23;
+    if (std::get<Pt*>(pv) != &pt) return 24;
+    if (std::get<Pt*>(pv)->x != 5) return 25;
+    pv = 9L;
+    if (!std::holds_alternative<long>(pv)) return 26;
+
     return 0;
 }

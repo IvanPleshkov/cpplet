@@ -1,0 +1,21 @@
+#include <variant>
+
+// #846: a variant with a self-pointer alternative declared as a member of the
+// same class (instantiated while V is incomplete) used to poison every
+// std::get / holds_alternative over that variant type, including independent
+// locals of the same type. Exactly the shape of the interpreter's Value::payload.
+struct V { std::variant<long, V*> p; };
+
+int main() {
+    V w;
+    w.p = 7L;
+    if (!std::holds_alternative<long>(w.p)) return 1;   // 1: long alt in the member
+    if (std::get<long>(w.p) != 7) return 2;             // 2: value round-trips
+    V* pw = &w;
+    w.p = pw;
+    if (!std::holds_alternative<V*>(w.p)) return 3;     // 3: self-pointer alt
+    if (std::get<V*>(w.p) != pw) return 4;              // 4: pointer round-trips
+    std::variant<long, V*> q{pw};
+    if (std::get<V*>(q) != pw) return 5;                // 5: independent local of same type
+    return 0;
+}

@@ -3593,9 +3593,17 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // parameters for it, so a class with no nullptr-compatible ctor
     // finds none here and keeps the old pass-through.
     const bool arg_is_null_constant = arg->kind == IrKind::NullPtrConst;
-    if (probe_t->kind == TypeKind::Pointer && ctor_param_t != probe_t
-        && !arg_is_null_constant) {
-        return false;
+    if (probe_t->kind == TypeKind::Pointer && !arg_is_null_constant) {
+        // The EXACT-type rule compares through one reference layer:
+        // std/variant's converting ctor is `template<class T>
+        // variant(const T&)`, so with T deduced to the argument's own
+        // pointer type the parameter lowers to Reference(Pointer(X)) —
+        // still "that exact pointer type", just bound by reference
+        // (cpplet's IR carries no const, so the pointee IS probe_t).
+        // A catch-all `C(void*)` stays rejected either way.
+        TypePtr pp = ctor_param_t;
+        if (pp && pp->kind == TypeKind::Reference) pp = pp->pointee;
+        if (pp != probe_t) return false;
     }
     // #516 — likewise for a class argument: only a ctor that actually
     // names the argument's class converts it. `pick_constructor` scores
