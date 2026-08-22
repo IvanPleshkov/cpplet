@@ -16,6 +16,9 @@ public:
 
     std::int64_t time_now() override;
 
+    std::int64_t env_get(std::string_view name,
+                         char* buf, std::int64_t cap) override;
+
     bool         fs_exists(std::string_view path) override;
     int          fs_file_type(std::string_view path) override;
     std::int64_t fs_file_size(std::string_view path) override;

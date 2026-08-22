@@ -52,6 +52,24 @@ public:
     virtual std::int64_t time_now() = 0;
 
     // -----------------------------------------------------------------
+    // Environment — READ-ONLY (#842).
+    // -----------------------------------------------------------------
+    // Look `name` up in the host environment. On success writes the
+    // value into `buf[..cap]` and returns its FULL length, so a caller
+    // seeing `result > cap` can re-allocate and retry — the same
+    // truncation convention as `fs_dir_next` / `fs_canonical`.
+    // Returns -1 when the variable is unset.
+    //
+    // There is deliberately NO setter: guest `setenv`/`putenv`/
+    // `unsetenv` write a private overlay table in std/cstdlib and never
+    // mutate the host process environment. A host is free to serve an
+    // empty environment (and the interpreter's no-host mode reports
+    // every name as unset) — the sandbox stance is preserved, reads
+    // are simply no longer forced to be blind.
+    virtual std::int64_t env_get(std::string_view name,
+                                 char* buf, std::int64_t cap) = 0;
+
+    // -----------------------------------------------------------------
     // Filesystem — status / inspection.
     // -----------------------------------------------------------------
     virtual bool fs_exists(std::string_view path) = 0;

@@ -1,0 +1,36 @@
+// #842 — `std::getenv` sees the READ-ONLY host environment through the
+// `__cpplet_env_get` intrinsic, with the private overlay table taking
+// priority over it.
+//
+// Assert-chain: the exit code is the number of the failed assert.
+#include <cstdlib>
+#include <cstring>
+
+int main() {
+    // 1/2: PATH is set (and non-empty) on any POSIX host, so it proves
+    // the host fallback actually reaches the process environment. Its
+    // value is typically longer than the 64-byte starting buffer, which
+    // also exercises the grow-and-retry-on-truncation path.
+    const char* path = std::getenv("PATH");
+    if (path == nullptr) return 1;
+    if (path[0] == '\0') return 2;
+
+    // 3: a name no host sets stays unset — the bridge reports "unset",
+    // it does not invent values.
+    if (std::getenv("CPPLET_SURELY_UNSET_VAR_12345") != nullptr) return 3;
+
+    // 4/5: the private overlay still works for a name the host lacks.
+    std::setenv("X_OVERLAY", "abc", 1);
+    const char* overlay = std::getenv("X_OVERLAY");
+    if (overlay == nullptr) return 4;
+    if (std::strcmp(overlay, "abc") != 0) return 5;
+
+    // 6/7: the overlay SHADOWS the host — getenv consults it first, and
+    // the host environment itself is never mutated.
+    std::setenv("PATH", "overlay-wins", 1);
+    const char* shadowed = std::getenv("PATH");
+    if (shadowed == nullptr) return 6;
+    if (std::strcmp(shadowed, "overlay-wins") != 0) return 7;
+
+    return 0;
+}

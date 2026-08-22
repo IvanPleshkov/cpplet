@@ -1340,6 +1340,41 @@ private:
                 : static_cast<std::int64_t>(std::time(nullptr));
             return true;
         }
+        if (nm == "__cpplet_env_get") {
+            // signature:
+            //   long long __cpplet_env_get(const char* name, long long len,
+            //                              char* buf, long long cap)
+            // READ-ONLY host environment lookup (#842). Returns the
+            // value's FULL length — `result > cap` means the guest saw a
+            // truncated prefix and should retry with a bigger buffer —
+            // or -1 when the name is unset.
+            //
+            // With NO RuntimeHost installed the environment is EMPTY by
+            // construction: we deliberately do NOT fall back to the
+            // process's own `std::getenv`, so a hermetic host (and the
+            // constexpr / pre-execute paths) keeps the sandbox stance.
+            out = Value{};
+            out.payload = std::int64_t{-1};
+            auto* env_host = shared_->runtime_host;
+            if (!env_host || args.size() < 4) return true;
+            const std::string key = read_str(args[0], args[1]);
+            std::int64_t cap = to_int(args[3]);
+            if (cap < 0) cap = 0;
+            std::string buf(static_cast<std::size_t>(cap), '\0');
+            const std::int64_t got =
+                env_host->env_get(key, buf.data(),
+                                  static_cast<std::int64_t>(buf.size()));
+            if (got < 0) return true;
+            buf.resize(static_cast<std::size_t>(
+                got < static_cast<std::int64_t>(buf.size())
+                    ? got : static_cast<std::int64_t>(buf.size())));
+            write_str(buf, args[2], args[3]);
+            // Report the host's FULL length, not the number of bytes
+            // that fit — otherwise a truncated read looks complete and
+            // the guest's retry loop never fires.
+            out.payload = got;
+            return true;
+        }
         // Filesystem intrinsics — all bail when no host installed
         // (constexpr / pre-execute paths shouldn't reach FS), surfacing
         // as Placeholder via the outer dispatch returning false.
@@ -1350,40 +1385,45 @@ private:
         return false;
     }
 
-    // Filesystem intrinsic dispatch. Helpers for argument decoding:
+    // Guest-string marshalling, shared by every intrinsic that takes or
+    // returns a string. Guest memory is a run of `Value` cells, one per
+    // byte, and strings cross the boundary as a (ptr, len) pair — never
+    // NUL-terminated.
     //   read_str  — (ptr, len) → std::string  for path-style args.
     //   write_str — write `s` into (ptr, cap), returning actual length.
+    std::string read_str(const Value& p, const Value& l) {
+        if (!std::holds_alternative<Value*>(p.payload)) return {};
+        Value* base = std::get<Value*>(p.payload);
+        std::int64_t n = to_int(l);
+        if (!base || n <= 0) return {};
+        std::string s;
+        s.reserve(static_cast<std::size_t>(n));
+        for (std::int64_t k = 0; k < n; ++k)
+            s.push_back(static_cast<char>(to_int(base[k]) & 0xFF));
+        return s;
+    }
+    std::int64_t write_str(const std::string& s,
+                           const Value& p, const Value& l) {
+        if (!std::holds_alternative<Value*>(p.payload))
+            return static_cast<std::int64_t>(s.size());
+        Value* base = std::get<Value*>(p.payload);
+        std::int64_t cap = to_int(l);
+        if (!base || cap <= 0)
+            return static_cast<std::int64_t>(s.size());
+        const std::int64_t to_copy =
+            static_cast<std::int64_t>(s.size()) < cap
+                ? static_cast<std::int64_t>(s.size()) : cap;
+        for (std::int64_t k = 0; k < to_copy; ++k) {
+            Value cell; cell.payload = static_cast<std::int64_t>(s[k]);
+            base[k] = cell;
+        }
+        return static_cast<std::int64_t>(s.size());
+    }
+
+    // Filesystem intrinsic dispatch.
     bool dispatch_fs_intrinsic(std::string_view nm,
                                const std::vector<Value>& args,
                                Value& out) {
-        auto read_str = [&](const Value& p, const Value& l) -> std::string {
-            if (!std::holds_alternative<Value*>(p.payload)) return {};
-            Value* base = std::get<Value*>(p.payload);
-            std::int64_t n = to_int(l);
-            if (!base || n <= 0) return {};
-            std::string s;
-            s.reserve(static_cast<std::size_t>(n));
-            for (std::int64_t k = 0; k < n; ++k)
-                s.push_back(static_cast<char>(to_int(base[k]) & 0xFF));
-            return s;
-        };
-        auto write_str = [&](const std::string& s,
-                              const Value& p, const Value& l) -> std::int64_t {
-            if (!std::holds_alternative<Value*>(p.payload))
-                return static_cast<std::int64_t>(s.size());
-            Value* base = std::get<Value*>(p.payload);
-            std::int64_t cap = to_int(l);
-            if (!base || cap <= 0)
-                return static_cast<std::int64_t>(s.size());
-            const std::int64_t to_copy =
-                static_cast<std::int64_t>(s.size()) < cap
-                    ? static_cast<std::int64_t>(s.size()) : cap;
-            for (std::int64_t k = 0; k < to_copy; ++k) {
-                Value cell; cell.payload = static_cast<std::int64_t>(s[k]);
-                base[k] = cell;
-            }
-            return static_cast<std::int64_t>(s.size());
-        };
         auto* host = shared_->runtime_host;
         out = Value{};
         if (nm == "__cpplet_fs_exists" && args.size() >= 2) {

@@ -5,6 +5,16 @@
 #include "cstddef"
 #include "cstring"
 
+// Bodyless compiler builtin — the cps_interp backend intercepts the
+// name and routes it to `RuntimeHost::env_get`
+// (src/runtime/runtime_host.h). Strings cross as (ptr, len) pairs, not
+// NUL-terminated. Returns the value's FULL length (`result > cap` means
+// the copy was truncated — grow the buffer and retry) or -1 when the
+// name is unset. READ-ONLY by design: there is no matching host setter,
+// so guest writes stay in the private overlay table below (#842).
+extern "C" long long __cpplet_env_get(const char* name, long long name_len,
+                                      char* buf, long long cap);
+
 namespace std {
 
 // https://en.cppreference.com/w/cpp/numeric/math/div
@@ -26,11 +36,15 @@ int atexit(void (*func)()) noexcept { throw 0; }
 int at_quick_exit(void (*func)()) noexcept { throw 0; }
 // getenv/setenv/putenv/unsetenv (the latter three are POSIX, not
 // standard C++, but glibc exposes them via <stdlib.h> and corpus C
-// code relies on them). There is no real OS environ in this
-// interpreter (guest code is sandboxed), so all four share one
-// private in-process name/value table instead — same observable
-// behaviour for guest code, just not inherited from/visible to a
-// real process environment.
+// code relies on them). Writes are sandboxed: setenv/putenv/unsetenv
+// only ever touch the private in-process name/value table below, and
+// the host process environment is never mutated.
+//
+// Reads are NOT blind any more (#842): `getenv` consults the private
+// overlay FIRST and falls back to the host environment through
+// `__cpplet_env_get`. So a guest sees the real CPPLET_* trace vars
+// under self-interpretation, while an overlay entry shadows the host
+// and `unsetenv` of a host name is still only overlay-local.
 namespace __env_detail {
 struct Entry {
     char* name = nullptr;
@@ -52,13 +66,52 @@ inline char* dup(const char* s) {
     strcpy(p, s);
     return p;
 }
+
+// Storage for host-environment lookups (#842). One buffer is enough:
+// C says the string `getenv` returns may be invalidated by the next
+// `getenv` call, and the overlay owns its own copies, so only the most
+// recent host hit has to stay alive. It is grown (never shrunk) to fit
+// the longest value seen, using the same `new char[]` discipline as
+// `dup` above.
+inline char* host_buf = nullptr;
+inline long long host_cap = 0;
+
+inline void host_reserve(long long need) {
+    if (host_cap >= need) return;
+    delete[] host_buf;
+    host_buf = new char[need];
+    host_cap = need;
+}
+
+// Returns a pointer into `host_buf`, or nullptr when the host reports
+// the name unset (which includes "no RuntimeHost installed" — a
+// hermetic host serves an empty environment).
+inline char* host_get(const char* name) {
+    long long nlen = (long long)strlen(name);
+    host_reserve(64);
+    // `host_cap - 1` leaves room for the NUL the C interface promises;
+    // the intrinsic itself writes no terminator.
+    long long got = __cpplet_env_get(name, nlen, host_buf, host_cap - 1);
+    if (got < 0) return nullptr;
+    if (got > host_cap - 1) {
+        // Truncated — the return value is the FULL length, so one
+        // resize is always enough.
+        host_reserve(got + 1);
+        got = __cpplet_env_get(name, nlen, host_buf, host_cap - 1);
+        if (got < 0) return nullptr;
+        if (got > host_cap - 1) return nullptr;
+    }
+    host_buf[got] = '\0';
+    return host_buf;
+}
 }  // namespace __env_detail
 
 // https://en.cppreference.com/w/cpp/utility/program/getenv
+// Overlay first (so a guest `setenv` shadows the host), host second.
 inline char* getenv(const char* name) {
     int idx = __env_detail::find(name);
-    if (idx < 0) return nullptr;
-    return __env_detail::table[idx].value;
+    if (idx >= 0) return __env_detail::table[idx].value;
+    return __env_detail::host_get(name);
 }
 // https://man7.org/linux/man-pages/man3/setenv.3.html (POSIX)
 inline int setenv(const char* name, const char* value, int overwrite) {
@@ -92,6 +145,9 @@ inline int putenv(char* str) {
     return rc;
 }
 // https://man7.org/linux/man-pages/man3/unsetenv.3.html (POSIX)
+// Overlay-only: dropping an overlay entry unshadows the host value, it
+// does not hide one. Masking a host name would need a tombstone entry
+// the read-only bridge deliberately does not model (#842).
 inline int unsetenv(const char* name) {
     int idx = __env_detail::find(name);
     if (idx >= 0) {

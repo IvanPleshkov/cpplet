@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -82,6 +83,20 @@ std::int64_t DefaultRuntimeHost::time_now() {
     return static_cast<std::int64_t>(
         duration_cast<seconds>(system_clock::now().time_since_epoch())
             .count());
+}
+
+// Read-only environment lookup (#842). `std::getenv` needs a
+// NUL-terminated key, but the intrinsic hands the name across as a
+// (ptr, len) pair, so materialise one. An embedded NUL can never match
+// a real environment key — report "unset" rather than silently looking
+// up a truncated name.
+std::int64_t DefaultRuntimeHost::env_get(std::string_view name,
+                                         char* buf, std::int64_t cap) {
+    if (name.empty() || name.find('\0') != std::string_view::npos) return -1;
+    const std::string key(name);
+    const char* value = std::getenv(key.c_str());
+    if (!value) return -1;
+    return copy_out(std::string(value), buf, cap);
 }
 
 bool DefaultRuntimeHost::fs_exists(std::string_view path) {
