@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <ostream>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 SymbolTable::SymbolTable() {
@@ -195,7 +196,18 @@ std::string_view SymbolTable::intern(std::string_view s) {
 
 namespace {
 
-void print_scope(std::ostream& out, const Scope& scope, int indent);
+// #830 — scopes reached from more than one Declaration print ONCE.
+// A namespace re-opened N times (and a class declared then defined)
+// yields N Declarations whose `introduced_scope` is the SAME unified
+// scope; printing the full scope under every one of them made the dump
+// size multiplicative down the nesting — ~30 `namespace std` re-openings
+// per std/ header set put a single-TU dump at 112MB and a 6-TU
+// `--program` dump at 9.7GB, which is where the "superlinear --program
+// blow-up" actually lived (the pipeline itself was ~24s). The first
+// Declaration to reach a scope prints its body; later ones print the
+// `reopen` marker instead.
+void print_scope(std::ostream& out, const Scope& scope, int indent,
+                 std::unordered_set<const Scope*>& printed);
 
 // Brief text rendering of a type node's leaf identifier for dump
 // purposes. NameRef → its text. QualifiedName / TemplateId → head's
@@ -211,7 +223,8 @@ std::string_view type_leaf_name(const Node* n) {
     return {};
 }
 
-void print_decl(std::ostream& out, const Declaration& d, int indent) {
+void print_decl(std::ostream& out, const Declaration& d, int indent,
+                std::unordered_set<const Scope*>& printed) {
     for (int i = 0; i < indent; ++i) out.put(' ');
     out << "(Decl " << decl_kind_name(d.kind) << ' ' << d.name;
     if (d.is_template) out << " template";
@@ -230,13 +243,18 @@ void print_decl(std::ostream& out, const Declaration& d, int indent) {
         }
     }
     if (d.introduced_scope) {
-        out << '\n';
-        print_scope(out, *d.introduced_scope, indent + 2);
+        if (printed.insert(d.introduced_scope).second) {
+            out << '\n';
+            print_scope(out, *d.introduced_scope, indent + 2, printed);
+        } else {
+            out << " reopen";
+        }
     }
     out << ')';
 }
 
-void print_scope(std::ostream& out, const Scope& scope, int indent) {
+void print_scope(std::ostream& out, const Scope& scope, int indent,
+                 std::unordered_set<const Scope*>& printed) {
     for (int i = 0; i < indent; ++i) out.put(' ');
     out << "(Scope " << scope_kind_name(scope.kind);
 
@@ -285,12 +303,12 @@ void print_scope(std::ostream& out, const Scope& scope, int indent) {
     for (const Declaration* d : direct_decls) {
         if (!first) out << '\n';
         first = false;
-        print_decl(out, *d, indent + 2);
+        print_decl(out, *d, indent + 2, printed);
     }
     for (const Scope* sub : anon_subs) {
         if (!first) out << '\n';
         first = false;
-        print_scope(out, *sub, indent + 2);
+        print_scope(out, *sub, indent + 2, printed);
     }
     out << ')';
 }
@@ -298,6 +316,8 @@ void print_scope(std::ostream& out, const Scope& scope, int indent) {
 }  // namespace
 
 void SymbolTable::dump(std::ostream& out) const {
-    print_scope(out, *root_, 0);
+    std::unordered_set<const Scope*> printed;
+    printed.insert(root_);
+    print_scope(out, *root_, 0, printed);
     out << '\n';
 }

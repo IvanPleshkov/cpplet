@@ -814,9 +814,12 @@ int Compiler::run_pipeline(Stage stop) {
         // off in scope_builder / lookup. Single-TU runs skip this
         // entirely and keep `tu_index == 0` everywhere, so every
         // TU-locality check there stands down by construction.
-        stamp_tu_index(*root, 1);
-        for (std::size_t i = 1; i < tus.size(); ++i)
-            stamp_tu_index(*tus[i]->root, static_cast<std::uint32_t>(i + 1));
+        timed("stamp_tu_index", [&] {
+            stamp_tu_index(*root, 1);
+            for (std::size_t i = 1; i < tus.size(); ++i)
+                stamp_tu_index(*tus[i]->root,
+                               static_cast<std::uint32_t>(i + 1));
+        });
         semantics::ProgramMerger merger(diagnostics_);
         // Three phases, in this order (#800): register EVERY TU's
         // entities, judge the whole picture at once — so the ODR verdict
@@ -824,12 +827,17 @@ int Compiler::run_pipeline(Stage stop) {
         // diagnostic — then drop the already-contributed definitions as
         // each later TU is appended. `*root` is TU 0's own tree here, so
         // observing it is observing TU 0.
-        merger.observe(*root, tu_paths.front());
-        for (std::size_t i = 1; i < tus.size(); ++i)
-            merger.observe(*tus[i]->root, tu_paths[i]);
-        merger.diagnose_conflicts();
-        for (std::size_t i = 1; i < tus.size(); ++i)
-            merger.merge_into(*root, *tus[i]->root);
+        timed("merger_observe", [&] {
+            merger.observe(*root, tu_paths.front());
+            for (std::size_t i = 1; i < tus.size(); ++i)
+                merger.observe(*tus[i]->root, tu_paths[i]);
+        });
+        timed("merger_diagnose_conflicts",
+              [&] { merger.diagnose_conflicts(); });
+        timed("merger_merge_into", [&] {
+            for (std::size_t i = 1; i < tus.size(); ++i)
+                merger.merge_into(*root, *tus[i]->root);
+        });
     }
 
     // ---- PRE: pre-scope desugars + scope build -------------------------------
