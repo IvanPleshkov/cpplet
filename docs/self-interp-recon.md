@@ -400,6 +400,21 @@ self.cpp -- -I std prog.cpp` delivers a real (argc, argv) (#843), the
 guest sees the host environment read-only (#842), and `__DATE__`/
 `__TIME__` work under the interpreter (#841).
 
+**Wave 2, same day (evening): 3116 → 1999 whole-program Placeholders
+(−36%).** Commits d19153b1 (#845 instance-key determinism — the
+~200-site vector<CLASS>::operator= cluster), 20578591 (#776/#847 —
+std::variant fully alive: converting assignment, enum/class
+alternatives, emplace; four compiler roots), 7a7fb3cf (#844
+out-of-line nested class), 8319ec12 (#848 using-directives before
+their namespace — 4 of 9 shapes were SILENTLY wrong), 73782a4e (#849
+param defaults on pre-folded ParamDecls). Gates: unit 1647/0, sweep
+191/191, container unit 1647/0 + std 851/0. The one remaining
+whole-program diagnostic is now root-located: lower_bodies.cpp:539
+`const auto& c : children` deduced BY VALUE in the merged program only
+(#854, #729-family) — it gates rc, so it is the top blocker for a
+clean whole-program run. Residual std repro of #845 → #853 (T{list}
+expression bypasses the initializer_list ctor).
+
 Placeholder triage of the same day (see issues): the 1157 unique
 sites cluster into few roots — #845 (defaulted-arg spelling
 fragmentation, ~200+ sites, 9-line no-std repro), #846
