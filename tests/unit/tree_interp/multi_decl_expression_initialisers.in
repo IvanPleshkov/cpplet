@@ -1,0 +1,121 @@
+// #809 — a binary expression in the FIRST of several declarators
+// dropped the WHOLE declaration: `int a = x + y, b = x - y;` left the
+// `int` stranded and produced `BinaryOp(= a …)` + `,` + `ExprStmt`, so
+// both `a` and `b` came out as undeclared identifiers.
+//
+// Mechanism: `multi-decl` needs the first initialiser folded into ONE
+// node before it can split the list, and the driver's dirty-window
+// "caring set" is derived from a rule's first THREE dispatch
+// positions. In `Type Name = Init , …` the initialiser sits at
+// position +3, so no window was ever pushed for multi-decl when
+// binary-op folded `x + y` — and binary-op, already past its own
+// higher-precedence defer, took the `=` as an assignment on the very
+// next step. The single-declarator form (`int a = x + y;`) never had
+// the bug: var-decl declares no third-position filter, so it is in the
+// caring set for every kind and got its re-scan.
+//
+// Every declarator position is exercised, plus the initialiser kinds
+// that reach multi-decl as multi-token runs.
+
+int twice(int v) { return v + v; }
+
+struct P { int u; int v; };
+
+int main() {
+    int x = 7, y = 3, k = 2;
+
+    // (1) expression in the FIRST declarator — the reported shape.
+    int a = x + y, b = x - y;
+    if (a != 10) return 1;
+    if (b != 4) return 2;
+
+    // (2) MIDDLE declarator.
+    int c = 1, d = x * y, e = 5;
+    if (c != 1) return 3;
+    if (d != 21) return 4;
+    if (e != 5) return 5;
+
+    // (3) LAST declarator (this half already worked; it pins the
+    //     split's second half against the first-slot fix).
+    int g = 6, h = x + k;
+    if (g != 6) return 6;
+    if (h != 9) return 7;
+
+    // (4) THREE declarators, every one an expression.
+    int i = x + y, j = x - y, m = x * k;
+    if (i != 10) return 8;
+    if (j != 4) return 9;
+    if (m != 14) return 10;
+
+    // (5) mixed initialiser kinds in the leading slot.
+    int n = twice(x), o = 1;             // call
+    if (n != 14) return 11;
+    if (o != 1) return 12;
+
+    // NOT asserted — `int p = x > y ? x : y, q = 2;` is a residual of
+    // the same family and still misparses. The split needs the leading
+    // initialiser folded to ONE node, and the ternary takes two extra
+    // rounds (binary-op defers on `?` per CB-28, then ternary-expr —
+    // priority 359 — runs after binary-op at 356). In that gap
+    // binary-op's linear scan walks past the deferred slot and folds
+    // the TRAILING `q = 2` into a `BinaryOp(=)`, which multi-decl
+    // rejects as a post-comma declarator. Every other initialiser kind
+    // below either folds in one round or (arith band) defers the
+    // trailing declarator too, so the window stays open. Fixing this
+    // needs a `BinaryOp(=)` arm alongside `is_folded_declarator`'s
+    // `*p` / `b[3]` silhouettes (#489) — a separate change.
+
+    int r = (x + y) * k, s = 3;          // parenthesised
+    if (r != 20) return 15;
+    if (s != 3) return 16;
+
+    int t = -x + y, u = 4;               // unary
+    if (t != -4) return 17;
+    if (u != 4) return 18;
+
+    long l1 = x + y, l2 = 9;             // non-int base type
+    if (l1 != 10) return 19;
+    if (l2 != 9) return 20;
+
+    double f1 = x / 2.0, f2 = 1.5;
+    if (f1 < 3.4) return 21;
+    if (f1 > 3.6) return 22;
+    if (f2 != 1.5) return 23;
+
+    // (6) member and subscript initialisers.
+    P pp;
+    pp.u = 5;
+    pp.v = 6;
+    int w1 = pp.u + pp.v, w2 = 8;
+    if (w1 != 11) return 24;
+    if (w2 != 8) return 25;
+
+    int arr[3];
+    arr[0] = 1;
+    arr[1] = 2;
+    arr[2] = 3;
+    int z1 = arr[1] + arr[2], z2 = 9;
+    if (z1 != 5) return 26;
+    if (z2 != 9) return 27;
+
+    // CONTROL — multi-declarator pointers still declare both names.
+    int* pa = &x, *pb = &y;
+    if (*pa != 7) return 28;
+    if (*pb != 3) return 29;
+    if (pa == pb) return 30;
+
+    // CONTROL — declarator layers do not leak across the comma:
+    // `q2` is a plain `int`, not an `int*` (#489).
+    int* pc = &x, q2 = 12;
+    if (*pc != 7) return 31;
+    if (q2 != 12) return 32;
+
+    // CONTROL — a comma EXPRESSION statement stays an expression; the
+    // fix must not turn assignments into declarations.
+    int cx = 0, cy = 0;
+    cx = x + y, cy = x - y;
+    if (cx != 10) return 33;
+    if (cy != 4) return 34;
+
+    return 0;
+}

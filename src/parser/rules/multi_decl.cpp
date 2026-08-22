@@ -153,7 +153,25 @@ public:
     std::string_view name() const override { return "multi-decl"; }
     bool accepts_first_kind(NodeKind k) const override { return is_type_kind(k); }
     bool accepts_second_kind(NodeKind k) const override { return k == NodeKind::NameRef; }
-    bool accepts_third_kind(NodeKind k) const override { return k == NodeKind::TokenPunct || k == NodeKind::InitList || k == NodeKind::ParenGroup || k == NodeKind::ParenExpr; }
+    // #809 — the third slot this rule really matches is `,` / `=` /
+    // an InitList / a direct-init paren. The Expr kinds below are NOT
+    // shapes `apply()` accepts; they are here to put this rule into the
+    // driver's dirty-window "caring set" for expression kinds.
+    //
+    // The driver derives that set from positions 0..2 only
+    // (`rule_accepts_anywhere_`, driver.cpp), but in the shape
+    // `Type Name = Init , …` the initialiser sits at position +3 —
+    // outside the window. So when `binary-op` folded the initialiser of
+    // the FIRST declarator (`int a = x + y, b = …;`), no dirty window
+    // was ever pushed for us, our forward-only scan cursor had already
+    // passed the declaration head, and binary-op — which reaches the
+    // `=` as soon as the higher-precedence operand collapses — claimed
+    // it as an assignment. The declaration then dissolved: `int` was
+    // stranded and every name it declared went missing. Widening a
+    // dispatcher filter is the only lever a rule has over that set, and
+    // it is the safe direction (extra `apply()` calls that decline;
+    // the driver only checks the opposite mistake).
+    bool accepts_third_kind(NodeKind k) const override { return k == NodeKind::TokenPunct || k == NodeKind::InitList || k == NodeKind::ParenGroup || k == NodeKind::ParenExpr || is_expr_kind(k); }
     bool accepts_third_punct_id(PunctuatorId pid) const override { return pid == PunctuatorId::Comma || pid == PunctuatorId::Assign; }
     bool accepts_parent_kind(NodeKind k) const override { return k == NodeKind::ClassBody || k == NodeKind::Block || k == NodeKind::ParenGroup || k == NodeKind::Root || k == NodeKind::NamespaceBody; }
     std::size_t lookforward() const override { return 6; }
@@ -381,10 +399,31 @@ public:
         // the race on the interior `T t, Rest...` and mis-splits the
         // param list, leaving the function unregistered.
         if (p.kind == NodeKind::ParenGroup) {
+            // #809 — `is_pack` on a ParenGroup is the prefold
+            // declarator silhouette (CB-104 operator head, CB-194
+            // `Type Name (`, #484 ctor head, #763 lambda): the group
+            // is PROVEN a parameter list, and a parameter list is
+            // never a multi-declarator. The heuristics below only
+            // exist because that proof is usually absent; when it is
+            // present, take it.
+            if (p.is_pack) return {};
             const Node* after_name = peek(p, comma_idx, 2);
             if (after_name
                 && (after_name->kind == NodeKind::NameRef
                     || is_punct(after_name, PunctuatorId::Ellipsis))) {
+                return {};
+            }
+            // #809 — the same smoking gun one fold later. A DEFAULT
+            // ARGUMENT (`, size_type pos = 0`) reaches us as
+            // `NameRef` + `BinaryOp(=)` once binary-op has claimed the
+            // `pos = 0`, so the two-NameRefs test above misses it and
+            // we would split `Type sv, size_type` off as a second
+            // declarator — dissolving the whole function. A genuine
+            // multi-declarator cannot look like this: its post-comma
+            // `b = 2` folds to ONE `BinaryOp`, which lands in
+            // `next_name` and is rejected above.
+            if (after_name && after_name->kind == NodeKind::BinaryOp
+                && after_name->punct_id == PunctuatorId::Assign) {
                 return {};
             }
             // CB-178 — broader param-list signal: any sibling in the

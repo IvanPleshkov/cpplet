@@ -1,0 +1,101 @@
+// #813 — an argument spelled `name * name` in a MULTI-argument call
+// folded as a pointer declaration and dropped the statement.
+//
+// `pointer-type` / `reference-type` resolved the [dcl.ambig.res]
+// `Name * Name` ambiguity inside a paren group from a comma: "a `,`
+// immediately left means a fresh parameter slot", and at the head slot
+// "some later `,` confirms a multi-param shape". A comma separates
+// call ARGUMENTS just as readily, so `f(a, x * y)` composed
+// `PointerType(x) y`. That is lossy, not late: `arg-list` then
+// declines, `param-list` claims the whole group, and the statement
+// dissolves — `f(a, x*y)` reached the interpreter as a Placeholder and
+// `f(x*y, a)` came out as a ParamList inside a stranded ParenGroup.
+//
+// The fix takes the #763 guard-(e) proof: a comma-separated slot
+// holding ONE value node (`a`, `1`, `p->q`) proves the whole group is
+// an argument list, because a parameter slot is `Type … Name` — two
+// nodes at minimum. Both twins share the predicate, as they share
+// `left_punct_pins_expression_operand`.
+
+struct T { int v; };
+
+int two(int p, int q) { return p * 1000 + q; }
+int three(int p, int q, int r) { return (p * 1000 + q) * 1000 + r; }
+
+int fn(int x) { return x + 1; }
+int cmp2(bool a, bool b) { return (a ? 10 : 0) + (b ? 1 : 0); }
+
+// CONTROLS — real pointer/reference parameter declarations. Each is a
+// shape whose param ParenGroup the fix must still compose.
+int p_after_builtin(int n, T * p) { return p->v + n; }
+int p_after_named(T q, T * p) { return p->v + q.v; }
+int p_first(T * p, int n) { return p->v + n; }
+int p_only(T * p) { return p->v; }
+int p_both(T * p, T * q) { return p->v * 10 + q->v; }
+int r_both(T & p, T & q) { return p.v * 10 + q.v; }
+int p_unnamed(T, T * p) { return p->v; }
+
+int main() {
+    int a = 2, x = 3, y = 5, u = 7, v = 11, w = 4;
+
+    // The reported shape: `name * name` after a comma.
+    if (two(a, x * y) != 2015) return 1;
+    // …and before one.
+    if (two(x * y, a) != 15002) return 2;
+    // Three arguments, product in every position.
+    if (three(a, x * y, u) != 2015007) return 3;
+    if (three(x * y, a, u) != 15002007) return 4;
+    if (three(a, u, x * y) != 2007015) return 5;
+    // `g(a, b*c, d)` — product boxed in by plain arguments.
+    if (three(a, u * v, w) != 2077004) return 6;
+
+    // The `&` twin (reference-type shares the guard).
+    if (two(a, x & y) != 2001) return 7;      // 3 & 5 == 1
+    if (two(x & y, a) != 1002) return 8;
+    if (three(a, x & y, u) != 2001007) return 9;
+
+    // Other operand shapes on the far side of the comma.
+    if (two(a + 1, x * y) != 3015) return 10;
+    if (two(fn(a), x * y) != 3015) return 11;
+    if (two(1, x * y) != 1015) return 12;
+    // Nested call whose own arguments hold a product.
+    if (two(a, two(x * y, a)) != 17002) return 13;
+
+    // CONTROLS — declarations. Values chosen so a mis-parse cannot
+    // coincidentally produce the right answer.
+    T t1;
+    t1.v = 6;
+    T t2;
+    t2.v = 9;
+    if (p_after_builtin(4, &t1) != 10) return 14;
+    if (p_after_named(t2, &t1) != 15) return 15;
+    if (p_first(&t1, 4) != 10) return 16;
+    if (p_only(&t1) != 6) return 17;
+    if (p_both(&t1, &t2) != 69) return 18;
+    if (r_both(t1, t2) != 69) return 19;
+    if (p_unnamed(t2, &t1) != 6) return 20;
+
+    // CONTROL — the comparison chain that pins guard (e) itself
+    // (tests/unit/tree_interp/call_comparison_args_vs_functype).
+    int m = 1, b = 4;
+    if (cmp2(m < a, fn(x) > b) != 10) return 21;    // 1<2 true, 4>4 false
+
+    // NOT asserted — `two(x * y, x * y)`, where EVERY slot is
+    // `Name * Name`, still composes as a parameter list (it did before
+    // this fix too). Nothing inside the group distinguishes it from
+    // `void h(T * p, U * q)`: the two token sequences are identical
+    // and the standard resolves them by LOOKUP, which the parser does
+    // not have. The proof this fix uses is a slot that is provably a
+    // VALUE, and here there is none. Same for `two(fn2(a, b), x * y)`
+    // — a multi-argument nested call. Both need a lookup-informed
+    // second pass, not a wider syntactic guess: guessing "declaration"
+    // is the expensive direction, and guessing "call" would break the
+    // real `void h(T * p, U * q)` shape.
+
+    // CONTROL — a genuine multiplication is still a multiplication
+    // outside any call.
+    int prod = x * y;
+    if (prod != 15) return 23;
+
+    return 0;
+}

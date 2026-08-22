@@ -972,6 +972,166 @@ inline bool left_punct_pins_expression_operand(const Node* prev) {
     }
 }
 
+// #813 — PROOF that a `(` group is a call's ARGUMENT list and not a
+// function PARAMETER list.
+//
+// `Name * Name` / `Name & Name` inside a paren group is
+// [dcl.ambig.res] in miniature, and the two readings are spelled
+// identically:
+//
+//     f(a, x * y)             // call: multiply two locals
+//     void h(U u, T * p);     // declaration: a pointer parameter
+//
+// `pointer-type` / `reference-type` used to take "a `,` sits
+// immediately left" (and, at the head slot, "some later `,` exists")
+// as proof of a fresh parameter slot. A comma separates call
+// arguments just as readily, and there the fold is LOSSY rather than
+// late: the composed `PointerType(x) y` pair makes `arg-list`
+// decline, `param-list` then claims the whole group, and the
+// enclosing statement dissolves — `f(a, x*y)` reached the interpreter
+// as a Placeholder and `f(x*y, a)` became a ParamList inside a
+// stranded ParenGroup.
+//
+// The proof is the one #763's guard (e) already established for the
+// strict function-type composer: a comma-separated SLOT that holds a
+// single node which is a value, not a declarator. A parameter list
+// slot is `Type [* & const …] Name` — two nodes at minimum — or a
+// bare unnamed type. So one lone `a` / `1` / `p->q` among the slots
+// says "these are arguments" about the WHOLE group, which is exactly
+// what the ambiguous slot next door needs to know.
+//
+// A lone NameRef / QualifiedName counts, per that same precedent: an
+// unnamed parameter spelled as a bare type name next to a NAMED
+// pointer parameter (`h(U, T* p)`) is far rarer than a variable
+// argument, and at declaration scope the prefold silhouette
+// (`is_pack`) has already settled the question before we get here.
+//
+// One-sided by construction — it only ever makes a declarator rule
+// DECLINE, and only for the bare-`NameRef`-typed shape. A builtin or
+// compound type at the head is not ambiguous with an expression and
+// never consults this.
+inline bool paren_group_shows_call_argument_proof(const Node& p) {
+    if (p.kind != NodeKind::ParenGroup) return false;
+    // The prefold declarator silhouettes (CB-104 operator head,
+    // CB-194 `Type Name (`, #484 ctor head, #763 lambda declarator)
+    // already proved a parameter list. Never contradict them.
+    if (p.is_pack) return false;
+    // A lone slot child that cannot stand in type position: any
+    // expression kind that is not also a type spelling. `TemplateId`
+    // is both, so it is not proof; `NameRef` / `QualifiedName` are
+    // too, but guard (e) settled that call reading already.
+    auto lone_child_is_value = [](const Node* c) {
+        if (!c) return false;
+        if (c->kind == NodeKind::NameRef
+            || c->kind == NodeKind::QualifiedName) return true;
+        return is_expr_kind(c->kind) && !is_type_kind(c->kind);
+    };
+    // The second proof, for the slots that are runs rather than single
+    // nodes (`f(a + 1, x * y)`): a punctuator no PARAMETER DECLARATOR
+    // can carry. Deliberately excludes everything a declarator or a
+    // template-argument list may legitimately spell — `*` `&` `&&`
+    // (declarator operators), `<` `>` `<<` `>>` `<=` `>=` (angle
+    // brackets in disguise), `::`, `...`, and `:` (a range-for
+    // header's `for (T& e : v)` is a ParenGroup too).
+    auto punct_is_expression_only = [](PunctuatorId id) {
+        switch (id) {
+            case PunctuatorId::Plus:
+            case PunctuatorId::Minus:
+            case PunctuatorId::Slash:
+            case PunctuatorId::Percent:
+            case PunctuatorId::Caret:
+            case PunctuatorId::Pipe:
+            case PunctuatorId::LogicalOr:
+            case PunctuatorId::LogicalNot:
+            case PunctuatorId::Tilde:
+            case PunctuatorId::PlusPlus:
+            case PunctuatorId::MinusMinus:
+            case PunctuatorId::Equal:
+            case PunctuatorId::NotEqual:
+            case PunctuatorId::Question:
+            case PunctuatorId::Dot:
+            case PunctuatorId::Arrow:
+                return true;
+            default:
+                return false;
+        }
+    };
+    // The third proof — guard (e) again, one level down: a slot
+    // spelled `Name ( … )` where the parens are themselves call-
+    // shaped (empty, or a single value child). `f(fn(a), x * y)`.
+    // The declaration reading of that slot is a function-TYPED
+    // parameter (`U f(V)`) or a redundantly parenthesised declarator
+    // (`U (v)`); #763 already ruled that a paren holding one bare name
+    // is call evidence, and at declaration scope `is_pack` has settled
+    // the question long before we get here.
+    auto paren_is_call_shaped = [&](const Node& g) {
+        const Node* sole = nullptr;
+        std::size_t n = 0;
+        for (std::size_t j = 0; j < g.children.size(); ++j) {
+            if (g.children.kind_at(j) >= 128) continue;  // tombstoned
+            const Node* c = g.children[j].get();
+            if (!c) continue;
+            ++n;
+            if (n > 1) return false;
+            sole = c;
+        }
+        return n == 0 || lone_child_is_value(sole);
+    };
+    // Walk the top-level comma-separated slots. A comma nested inside
+    // an unfolded `<…>` argument list splits a slot too early, which
+    // can only ever SPLIT one slot into several multi-child ones —
+    // never manufacture a lone one — so it cannot create a false
+    // proof.
+    const Node* first = nullptr;
+    const Node* only = nullptr;
+    std::size_t in_slot = 0;
+    // Everything after a top-level `=` in a slot is a DEFAULT
+    // ARGUMENT — an expression by definition, and no evidence at all
+    // about the declarator in front of it. `void h(T* p, int n = -1)`
+    // must not read its `-` as proof of a call.
+    bool past_assign = false;
+    bool expr_punct = false;
+    for (std::size_t k = 0; k <= p.children.size(); ++k) {
+        const bool end = (k == p.children.size());
+        const Node* c = nullptr;
+        if (!end) {
+            if (p.children.kind_at(k) >= 128) continue;  // tombstoned
+            c = p.children[k].get();
+            if (!c) continue;
+        }
+        if (end || (c->kind == NodeKind::TokenPunct
+                    && c->punct_id == PunctuatorId::Comma)) {
+            if (expr_punct) return true;
+            if (in_slot == 1 && lone_child_is_value(only)) return true;
+            if (in_slot == 2 && first
+                && (first->kind == NodeKind::NameRef
+                    || first->kind == NodeKind::QualifiedName)
+                && only && only->kind == NodeKind::ParenGroup
+                && paren_is_call_shaped(*only)) {
+                return true;
+            }
+            in_slot = 0;
+            first = nullptr;
+            only = nullptr;
+            past_assign = false;
+            expr_punct = false;
+            continue;
+        }
+        if (in_slot == 0) first = c;
+        ++in_slot;
+        only = c;
+        if (c->kind == NodeKind::TokenPunct) {
+            if (c->punct_id == PunctuatorId::Assign) {
+                past_assign = true;
+            } else if (!past_assign
+                       && punct_is_expression_only(c->punct_id)) {
+                expr_punct = true;
+            }
+        }
+    }
+    return false;
+}
+
 // Is this ParenGroup the function-shape (empty, or single ParamList
 // child)? Used by func-def / func-decl / ctor-* / dtor-* to
 // distinguish a declarator from an expression-statement call.

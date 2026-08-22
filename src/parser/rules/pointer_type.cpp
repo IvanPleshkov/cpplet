@@ -347,13 +347,30 @@ public:
             return {};
         }
 
+        // #813 — the `(a, x * y)` family. Inside a paren group a
+        // bare-NameRef type head is ambiguous with a multiplication;
+        // every arm below that resolves that ambiguity from a COMMA
+        // (left or right) is wrong when the commas separate call
+        // ARGUMENTS. See `paren_group_shows_call_argument_proof` for
+        // the proof and for why the wrong fold is lossy, not late.
+        const bool paren_arg_ambiguity =
+            p.kind == NodeKind::ParenGroup
+            && t->kind == NodeKind::NameRef
+            && paren_group_shows_call_argument_proof(p);
+
         const Node* term = peek(p, i, 3);
         bool right_ok = false;
         if (term && term->kind == NodeKind::TokenPunct) {
             switch (term->punct_id) {
+                // `Name * Name ,` — a declarator followed by the next
+                // declarator/parameter, OR the first argument of a
+                // multi-argument call (`f(x * y, a)`). #813.
+                case PunctuatorId::Comma:
+                    if (paren_arg_ambiguity) break;
+                    right_ok = true;
+                    break;
                 case PunctuatorId::Semicolon:
                 case PunctuatorId::Assign:
-                case PunctuatorId::Comma:
                 case PunctuatorId::RightParen:
                 // `:` after the name covers two cases:
                 //   - range-based for `for (T* x : range)`
@@ -422,7 +439,9 @@ public:
                         has_later_comma = true; break;
                     }
                 }
-                right_ok = has_later_comma;
+                // #813 — a later comma alone says nothing: it is just
+                // as likely the next call ARGUMENT (`f(a * fn(y), b)`).
+                right_ok = has_later_comma && !paren_arg_ambiguity;
             } else {
                 right_ok = true;
             }
@@ -442,8 +461,13 @@ public:
             // `IntArray* p` are legitimate.
             if (t->kind != NodeKind::NameRef) {
                 right_ok = true;
+            } else if (paren_arg_ambiguity) {
+                // #813 — neither comma below is evidence: this group
+                // shows no sign of declaring anything, so `x * y` after
+                // (or before) a comma is a call argument.
             } else if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Comma)) {
-                // After a comma the slot is unambiguously a fresh param.
+                // After a comma the slot is a fresh param — the group
+                // having already proven itself a parameter list.
                 right_ok = true;
             } else if (i == 0) {
                 // At the head: NameRef-type is ambiguous with `(a * b)`.

@@ -185,13 +185,26 @@ public:
             }
         }
 
+        // #813 — the `(a, x & y)` family; the pointer-type twin
+        // carries the full rationale. A comma on either side of the
+        // slot is not evidence of a parameter list on its own.
+        const bool paren_arg_ambiguity =
+            p.kind == NodeKind::ParenGroup
+            && t->kind == NodeKind::NameRef
+            && paren_group_shows_call_argument_proof(p);
+
         const Node* term = peek(p, i, 3);
         bool right_ok = false;
         if (term && term->kind == NodeKind::TokenPunct) {
             switch (term->punct_id) {
+                // `Name & Name ,` — next declarator/parameter, or the
+                // first argument of a multi-argument call. #813.
+                case PunctuatorId::Comma:
+                    if (paren_arg_ambiguity) break;
+                    right_ok = true;
+                    break;
                 case PunctuatorId::Semicolon:
                 case PunctuatorId::Assign:
-                case PunctuatorId::Comma:
                 case PunctuatorId::RightParen:
                 // `:` — range-based for declarator (`for (auto& x : v)`).
                 case PunctuatorId::Colon:
@@ -221,7 +234,9 @@ public:
                         has_later_comma = true; break;
                     }
                 }
-                right_ok = has_later_comma;
+                // #813 — a later comma is just as likely the next call
+                // ARGUMENT (`f(a & fn(y), b)`).
+                right_ok = has_later_comma && !paren_arg_ambiguity;
             } else {
                 right_ok = true;
             }
@@ -237,9 +252,14 @@ public:
             // are legitimate references.
             if (t->kind != NodeKind::NameRef) {
                 right_ok = true;
+            } else if (paren_arg_ambiguity) {
+                // #813 — the group shows no sign of declaring
+                // anything, so `x & y` next to a comma is a call
+                // argument, not a reference parameter.
             } else if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::Comma)) {
-                // After a comma we're definitely in a fresh param slot —
-                // `, IntArray & out)` is unambiguous.
+                // After a comma we're in a fresh param slot —
+                // `, IntArray & out)` — the group having already
+                // proven itself a parameter list.
                 right_ok = true;
             } else if (i == 0) {
                 // At the head of the ParenGroup the NameRef-type case is
