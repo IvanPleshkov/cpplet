@@ -1,0 +1,14 @@
+// #832 — a member function template with a DEDUCED parameter inside a
+// CLASS template. Two substitutions have to compose: S := int comes from
+// the class instance, then T := int is deduced at the call. While the
+// second one did not run, the member's body reached the lowerer with its
+// dependent nodes intact and died as "statement kind not yet supported:
+// Placeholder".
+//
+// This is the issue's verbatim repro; exit code 2 is the argument
+// travelling out through both substitutions. Wider coverage of the same
+// composition lives in member_template_deduced_in_class_template_arms.in,
+// the two neighbouring shapes in member_template_two_level_controls.in.
+
+template <class S> struct W { template <class T> S f(T x) { return (S)x; } };
+int main() { W<int> w; return w.f(2); }

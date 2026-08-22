@@ -1,0 +1,36 @@
+// #832 companion — the same two-level substitution (class parameter S
+// from the instance, member parameter T deduced at the call) across the
+// arms the verbatim repro in member_template_deduced_in_class_template.in
+// does not reach. Every arm here has T DIFFERENT from S, so a run that
+// silently reused one substitution for both would land on the wrong
+// numeric answer instead of merely failing to lower.
+
+template <class S> struct W {
+    template <class T> S f(T x) { return (S)x; }
+    template <class T> S g(T x) const { return (S)x; }
+    template <class T> static S s(T x) { return (S)x; }
+    template <class T> S h(T x);
+};
+
+template <class S> template <class T> S W<S>::h(T x) { return (S)x; }
+
+int main() {
+    W<int> wi;
+    // 1 — T deduced as double against S = int: the value truncates.
+    if (wi.f(2.5) != 2) return 1;
+    // 2 — same composition through a const member.
+    if (wi.g(3.9) != 3) return 2;
+    // 3 — the explicit-argument spelling reaches the same instance.
+    if (wi.f<int>(4) != 4) return 3;
+    // 4 — a second instance of the same class template: S = long,
+    //     T deduced as char.
+    W<long> wl;
+    if (wl.f('A') != 65L) return 4;
+    // 5 — and the first instance still deduces independently.
+    if (wi.f('A') != 65) return 5;
+    // 6 — out-of-line definition of the member template.
+    if (wi.h(7.75) != 7) return 6;
+    // 7 — static member template of the class template.
+    if (W<int>::s(9.5) != 9) return 7;
+    return 0;
+}

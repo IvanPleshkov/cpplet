@@ -143,6 +143,20 @@ private:
                     return false;
             }
         }
+        // A still-UNFOLDED ParenGroup is not a folded expression, so it
+        // is never a callee whose argument list this could be: the one
+        // shape that puts a bare ParenGroup immediately before
+        // `(Name) operand` is an enclosing C-style cast — `(int)(T)x`,
+        // `(int)(MyAlias)x` — plus the statement forms whose parens the
+        // owning keyword already claimed (`if (c) (T)x;`). Deferring
+        // here let paren-expr lift `(T)` into a ParenExpr, after which
+        // cast-builtin swallowed it as the OUTER cast's operand and the
+        // real operand was stranded as a separate statement
+        // (`(int)(T)x` → `CastExpr(int, ParenExpr(T))` + `ExprStmt(x)`,
+        // reaching the lowerer as a Placeholder). The cast operand in
+        // [expr.cast] is itself a cast-expression, so the inner cast has
+        // to fold first. #832 / #669 follow-on.
+        if (before->kind == NodeKind::ParenGroup) return true;
         // A preceding folded node (NameRef, BuiltinType, …) → the
         // ParenGroup is its argument list / not a cast position.
         return false;

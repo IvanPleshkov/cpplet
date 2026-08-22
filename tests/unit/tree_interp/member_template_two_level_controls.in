@@ -1,0 +1,33 @@
+// #832 controls — the two neighbouring shapes that must keep working
+// while the two-level composition is pinned next door: a DEDUCED member
+// template in a PLAIN (non-template) class, and a NON-template member of
+// a class template. Each drops one of the two substitutions, so a fix
+// that over-reaches in either direction shows up here first.
+
+struct Plain {
+    int base;
+    template <class T> int f(T x) { return base + (int)x; }
+    template <class T> int g(T x) const { return (int)x; }
+};
+
+template <class S> struct Tmpl {
+    S v;
+    S get() { return v; }
+    S twice(S x) { return x + x; }
+};
+
+int main() {
+    // 1 — member template of a plain class, T deduced as int.
+    Plain p;
+    p.base = 10;
+    if (p.f(2) != 12) return 1;
+    // 2 — same, const member, T deduced as double.
+    if (p.g(3.5) != 3) return 2;
+    // 3 — non-template member of a class template.
+    Tmpl<int> t;
+    t.v = 5;
+    if (t.get() != 5) return 3;
+    // 4 — non-template member whose parameter is the class parameter.
+    if (t.twice(4) != 8) return 4;
+    return 0;
+}

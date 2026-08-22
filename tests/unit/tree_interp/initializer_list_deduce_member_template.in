@@ -6,16 +6,18 @@
 // instance member, the static member, and the by-const-reference
 // parameter spelling.
 //
-// NOT covered here, deliberately: a member template of a CLASS
-// TEMPLATE (`template<class S> struct Scaler { template<class T>
-// S f(std::initializer_list<T>); }`). That shape is broken for an
-// UNRELATED and pre-existing reason — any member function template
-// with a deduced parameter inside a class template lowers to
-// "statement kind not yet supported: Placeholder", initializer_list
-// or not:
+// NOT covered here: a member template of a CLASS TEMPLATE
+// (`template<class S> struct Scaler { template<class T>
+// S f(std::initializer_list<T>); }`). This header used to say that
+// shape was broken for an unrelated reason and cited
 //     template <class S> struct W { template <class T> S f(T x) { return (S)x; } };
 //     int main() { W<int> w; return w.f(2); }   // Placeholder today
-// Pinning it here would make this test assert someone else's bug.
+// as proof (that snippet became #832). It is NOT broken and was
+// already fixed when this was written: the Placeholder came from the
+// `(S)x` cast, not from the two-level instantiation — #669, fixed in
+// 2e32dd62 (2026-08-14). The composition itself is pinned in
+// member_template_deduced_in_class_template{,_arms}.in and the cast
+// family in nested_c_style_cast_named_inner.in.
 
 #include <initializer_list>
 

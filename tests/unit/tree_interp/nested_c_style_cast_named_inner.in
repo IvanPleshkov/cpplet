@@ -1,0 +1,71 @@
+// #832 root cause — a C-style cast chain `(A)(B)operand` whose INNER
+// target B is spelled as a NAME (typedef, alias, template parameter,
+// class name) rather than a builtin keyword.
+//
+// Both cast rules gate the named form on `before_allows_cast`, and that
+// guard treated ANY non-token predecessor as "a folded callee, so this
+// ParenGroup is its argument list" — which is right for `f(a)` but wrong
+// for a still-UNFOLDED ParenGroup, the one thing that can only be an
+// enclosing cast's type. So the inner cast deferred, paren-expr lifted
+// `(B)` into a ParenExpr, and cast-builtin then swallowed THAT as the
+// outer cast's operand, stranding the real operand:
+//     (int)(MyInt)x  ->  CastExpr(int, ParenExpr(MyInt)) + ExprStmt(x)
+// which reached the lowerer as "statement kind not yet supported:
+// Placeholder". In an initializer the same strand ate the declaration
+// ("use of undeclared identifier 'r'"), so silence was never the only
+// failure mode.
+//
+// STILL BROKEN and deliberately not pinned here: the shape where BOTH
+// targets are bare names (`(S)(T)x`). paren-expr lifts the outer `(S)`
+// in the same rule-major pass that folds the inner cast, so
+// cast-named-primary-ambig never gets a second look at it. That needs a
+// pass-ordering fix, not a guard fix.
+
+typedef long MyInt;
+
+struct N { int v; };
+
+template <class T>
+int tconv(T x) { return (int)(T)x; }
+
+template <class T>
+int tdeep(T x) { return (int)(long)(T)x; }
+
+struct Plain {
+    template <class T> int conv(T x) { return (int)(T)x; }
+};
+
+template <class S>
+struct Wrapped {
+    template <class T> S conv(T x) { return (S)(int)x; }
+};
+
+int main() {
+    // 1 — the minimal shape: inner target is a typedef name.
+    double x = 4.5;
+    if ((int)(MyInt)x != 4) return 1;
+    // 2 — same in an initializer, where the strand used to eat `r`.
+    int r = (int)(MyInt)x;
+    if (r != 4) return 2;
+    // 3 — inner target is a template parameter, free function template.
+    if (tconv(5.5) != 5) return 3;
+    // 4 — three-deep chain, only the innermost target is a name.
+    if (tdeep(6.5) != 6) return 4;
+    // 5 — member template of a plain class.
+    Plain p;
+    if (p.conv(7.5) != 7) return 5;
+    // 6 — member template of a class template (the #832 report's shape).
+    Wrapped<int> w;
+    if (w.conv(8.5) != 8) return 6;
+    // 7 — inner target is a pointer-decorated class name, which goes
+    //     through cast-builtin's copy of the same guard.
+    N n;
+    n.v = 9;
+    N* q = &n;
+    void* vp = (void*)(N*)q;
+    if (((N*)vp)->v != 9) return 7;
+    // 8 — the guard must not swallow a real call through parens:
+    //     `(a)(b)` stays a call, not a cast.
+    if (tconv(1.5) != 1) return 8;
+    return 0;
+}

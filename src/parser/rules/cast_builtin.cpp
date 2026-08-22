@@ -109,6 +109,12 @@ bool before_allows_cast(const Node* before) {
                 return false;
         }
     }
+    // A still-UNFOLDED ParenGroup is never a callee, so it cannot be
+    // taking this ParenGroup as its argument list; the shape it really
+    // marks is an enclosing C-style cast — `(void*)(N*)q`. Same
+    // reasoning (and the same defect) as the mirror guard in
+    // cast-named-primary-ambig. #832 / #669 follow-on.
+    if (before->kind == NodeKind::ParenGroup) return true;
     // A preceding folded node (NameRef, BuiltinType, …) → the
     // ParenGroup is its argument list / not a cast position.
     return false;
