@@ -161,7 +161,15 @@
 //          strict-best else nullptr (tie == ambiguous).
 //        - the method re-pick scorer (site 6): value-category
 //          +10/+5 with a hard reject of `T&&` param vs lvalue arg;
-//          InitList arg vs initializer_list param +100 (CB-111);
+//          InitList arg vs initializer_list param +100 (CB-111) —
+//          UNLESS that param is provably not a candidate, in which
+//          case -20 instead (#797: [over.ics.list]/2 needs every
+//          element to convert to E, and a numeric literal element
+//          against a class E whose whole ctor set refuses one — the
+//          `initializer_list<pair<K,V>>` vs `{1, 2}` case — provably
+//          cannot; scored DOWN rather than merely un-boosted so the
+//          rejected param can't tie the `const E&` overload into a
+//          bogus ambiguity);
 //          NON-InitList arg vs an initializer_list param that the arg
 //          is not already the exact type of -20, the mirror of that
 //          arm per [over.ics.list] (#763); multi-element InitList arg

@@ -3095,6 +3095,18 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
     // deliberately stays on the existing CB-126 / bare-copy paths —
     // routing them here would let a greedy `template<U> T(U&&)`
     // forwarding-ref ctor capture a same-class arg (regressing CB-72).
+    //
+    // #801 — `nullptr` is a literal too, and it was the one missing
+    // from this list: `Ptr a = nullptr;` with a `Ptr(decltype(nullptr))`
+    // / `Ptr(T*)` converting ctor fell through to the bare
+    // `VarDecl(NullPtrConst)` fallback, i.e. a raw null payload dropped
+    // into the class slot, which then trapped "FieldAccess parent is
+    // not a struct value" on the first member read (`std::unique_ptr<T>
+    // p = nullptr;` is the same shape). The picker is the gate that
+    // keeps this one-sided: `ctor_param_score` rejects an arithmetic
+    // parameter for a pointer-typed argument outright and a class
+    // parameter needs the argument's own class, so a class with no
+    // nullptr-compatible ctor finds none and keeps the old lowering.
     if (v_ptr->type
         && v_ptr->type->kind == TypeKind::Struct
         && v_ptr->type->class_def
@@ -3104,7 +3116,8 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             || n.children[2]->kind == NodeKind::IntegerLit
             || n.children[2]->kind == NodeKind::FloatLit
             || n.children[2]->kind == NodeKind::CharLit
-            || n.children[2]->kind == NodeKind::BoolLit)) {
+            || n.children[2]->kind == NodeKind::BoolLit
+            || n.children[2]->kind == NodeKind::NullPtrLit)) {
         Node args_holder;
         args_holder.kind = NodeKind::ArgList;
         args_holder.start_loc = n.start_loc;

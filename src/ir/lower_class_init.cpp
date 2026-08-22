@@ -585,6 +585,21 @@ bool Lowerer::emit_il_backing_elem(IrNode& block, const Node& elem_ast,
     }
     auto rhs = to_rvalue(lower_aggregate_element(elem_ast, elem_type));
     if (!rhs) return false;
+    // #801 family — the element still has to BECOME an E. A nested
+    // brace element took the ctor path above, but a plain element that
+    // needs a converting constructor (`std::vector<std::string> v =
+    // {"ab", "cde"};` — `const char*` → `basic_string`) was stored RAW
+    // into the backing array's `E` slot, so every later read of that
+    // element trapped "FieldAccess parent is not a struct value". Same
+    // one-sided helper the argument (#516), return (#605), var-decl
+    // (#649) and assignment (#823) sites use: it declines a class-typed
+    // source, a body-less ctor, and any class whose ctor set has no
+    // viable single-argument match, leaving those on today's lowering.
+    if (elem_type && elem_type->kind == TypeKind::Struct
+        && elem_type->class_def) {
+        maybe_convert_arg_via_ctor(rhs, elem_type, elem_ast,
+                                   /*bind_reference=*/false);
+    }
     auto assign = make_node(IrKind::Assign, loc_ast);
     assign->type = elem_type;
     assign->children.push_back(std::move(subs));

@@ -1,0 +1,72 @@
+// #823 — converting ASSIGNMENT to a class that has no user-declared
+// `operator=`. `s = "int"` lowered to `(Assign (VarRef s) (StringConst
+// "int"))` — the raw `const char*` dropped into the class slot, the
+// converting constructor never ran, and the next member read trapped
+// "FieldAccess parent is not a struct value".
+//
+// The asymmetry that named the bug: adding an explicit `SV&
+// operator=(const SV&)` made the same program pass, because THAT path
+// is a `Call` and `lower_overloaded_bin_op` already runs
+// `maybe_convert_arg_via_ctor` on the argument (#266). The implicit
+// copy-assignment arm in `lower_binary_op` never consulted it. Both
+// halves are asserted below so the two paths can't drift apart again.
+
+struct SV {
+    const char* p;
+    unsigned long n;
+    SV() : p(nullptr), n(0) {}
+    SV(const char* s) : p(s), n(3) {}
+};
+
+// Same class, WITH a user-declared copy-assignment.
+struct SVUser {
+    const char* p;
+    unsigned long n;
+    SVUser() : p(nullptr), n(0) {}
+    SVUser(const char* s) : p(s), n(3) {}
+    SVUser& operator=(const SVUser& o) { p = o.p; n = o.n + 10; return *this; }
+};
+
+struct FromInt {
+    int v;
+    FromInt() : v(0) {}
+    FromInt(int x) : v(x + 1) {}
+};
+
+int main() {
+    // 1. the implicit copy-assign path — the reported defect.
+    SV s;
+    if (s.n != 0) return 1;
+    s = "int";
+    if (s.n != 3) return 2;
+    if (s.p == nullptr) return 3;
+
+    // 2. a same-class assignment stays a plain copy, no ctor.
+    SV t;
+    t = s;
+    if (t.n != 3) return 4;
+
+    // 3. the user-declared `operator=` path still converts AND still
+    //    runs the user body (the `+ 10` proves it was the operator,
+    //    not a raw store).
+    SVUser u;
+    u = "int";
+    if (u.n != 13) return 5;
+
+    // 4. a non-string converting ctor takes the same route.
+    FromInt f;
+    f = 5;
+    if (f.v != 6) return 6;
+
+    // 5. assignment through a reference to the class.
+    SV r0;
+    SV& r = r0;
+    r = "int";
+    if (r0.n != 3) return 7;
+
+    // 6. plain scalar assignment is untouched.
+    int i = 0;
+    i = 9;
+    if (i != 9) return 8;
+    return 0;
+}

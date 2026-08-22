@@ -608,6 +608,38 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 rhs_rv = std::move(z);
             }
         }
+        // #823 — converting assignment to a class that has NO
+        // user-declared `operator=`. With one, `target` above is the
+        // picked `operator=` and `lower_overloaded_bin_op` already
+        // runs `maybe_convert_arg_via_ctor` on the RHS (#266); without
+        // one there is no callee at all and the class gets the
+        // implicit copy-assignment, which this arm emits as a plain
+        // `Assign`. That dropped the RAW scalar into the class slot
+        // (`SV s; s = "int";` → `(Assign (VarRef s) (StringConst
+        // "int"))`), so the converting ctor never ran and the first
+        // member read trapped "FieldAccess parent is not a struct
+        // value" — the same defect #266 fixed one path over. Build the
+        // converted temporary first, then copy-assign it, exactly as
+        // `s = SV("int");` would. One-sided: `maybe_convert_arg_via_
+        // ctor` declines a class-typed RHS outright (no
+        // `allow_class_arg` here — same-class assignment IS the plain
+        // copy) and declines any target class whose ctor set has no
+        // viable single-argument match, so every shape that works
+        // today keeps its lowering.
+        if (rhs_rv && rhs_rv->type
+            && out->children[0] && out->children[0]->type) {
+            TypePtr lhs_class_t = out->children[0]->type;
+            while (lhs_class_t
+                   && lhs_class_t->kind == TypeKind::Reference
+                   && lhs_class_t->pointee) {
+                lhs_class_t = lhs_class_t->pointee;
+            }
+            if (lhs_class_t && lhs_class_t->kind == TypeKind::Struct
+                && lhs_class_t->class_def) {
+                maybe_convert_arg_via_ctor(rhs_rv, lhs_class_t, n,
+                                           /*bind_reference=*/false);
+            }
+        }
         // Bool ↔ Int integral promotion at the assign site
         // ([conv.prom]/6). CB-37: without the wrap, `int x; bool
         // b = true; x = b;` would shove the Bool payload into

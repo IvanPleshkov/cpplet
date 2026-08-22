@@ -1,0 +1,79 @@
+// #797 — `std::set<std::pair<A,B>>::insert({a, b})`.
+//
+// Not a conversion gap but the pick that precedes one: the
+// ambiguity-recovery re-pick's CB-111 bias gave ANY
+// `initializer_list<E>` parameter a decisive +100 whenever the
+// argument was a braced list, without ever asking whether the list
+// could initialize E. `set`'s overload set has `insert(const Key&)`
+// (45), `insert(Key&&)` (50) and `insert(initializer_list<Key>)`
+// (100), so the IL overload won, the IL builder laid out a
+// two-element `pair<int,int>[2]` backing array and stored the raw
+// `1` / `2` into the two `pair` slots — "FieldAccess parent is not a
+// struct value" on the first `.first`.
+//
+// [over.ics.list]/2 admits an `initializer_list<E>` parameter only
+// when every element converts to E, and `pair<int,int>`'s sole
+// one-argument constructors are its own copy/move pair — a numeric
+// literal cannot call any of them. The re-pick now scores that
+// parameter DOWN (-20, mirroring the #763 arm), `insert(Key&&)` wins
+// as it should, and the argument goes through the brace-init →
+// constructor path (#112) that `vector<pair<int,int>>::push_back({1,
+// 2})` — which has no IL overload to lose to — already used.
+//
+// Deliberately one-sided: only a NUMERIC literal element against a
+// class E whose whole ctor set provably refuses one is judged. A
+// StringLit element is never judged this way, so `{"a", "b"}` at an
+// `initializer_list<string>` parameter keeps its bias (the
+// `basic_string(const CharT*)` conversion is exactly what makes it
+// viable); the last block below pins that direction.
+
+#include <set>
+#include <utility>
+#include <vector>
+#include <string>
+
+int main() {
+    std::set<std::pair<int, int>> s;
+    s.insert({1, 2});
+    s.insert({3, 4});
+    s.insert({1, 2});          // duplicate — set keeps one
+    if (s.size() != 2) return 1;
+    if (s.count(std::pair<int, int>(1, 2)) != 1) return 2;
+    if (s.count(std::pair<int, int>(3, 4)) != 1) return 3;
+    if (s.count(std::pair<int, int>(9, 9)) != 0) return 4;
+
+    // The stored elements really are the pairs, not two raw ints.
+    std::set<std::pair<int, int>>::iterator it = s.begin();
+    if ((*it).first != 1) return 5;
+    if ((*it).second != 2) return 6;
+    ++it;
+    if ((*it).first != 3) return 7;
+    if ((*it).second != 4) return 8;
+
+    // The shape that always worked, as a control.
+    std::vector<std::pair<int, int>> v;
+    v.push_back({5, 6});
+    if (v.size() != 1) return 9;
+    if (v[0].first != 5) return 10;
+    if (v[0].second != 6) return 11;
+
+    // …and a genuine initializer_list argument still binds to the IL
+    // overload rather than being scored away.
+    std::set<int> n;
+    n.insert({7, 8, 9});
+    if (n.size() != 3) return 12;
+    if (n.count(8) != 1) return 13;
+
+    // The one-sidedness, pinned: a StringLit element at an
+    // `initializer_list<string>` parameter is NOT judged unviable —
+    // `basic_string(const CharT*)` is exactly the conversion that makes
+    // this list legitimate, so the IL overload must still win here and
+    // insert TWO strings, not one two-element thing.
+    std::set<std::string> ss;
+    ss.insert({"aa", "bb"});
+    if (ss.size() != 2) return 14;
+    if (ss.count("aa") != 1) return 15;
+    if (ss.count("bb") != 1) return 16;
+    if (ss.count("cc") != 0) return 17;
+    return 0;
+}

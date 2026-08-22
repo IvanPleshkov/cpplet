@@ -1,0 +1,34 @@
+// #801, std/ face — `std::unique_ptr<T> p = nullptr;`. Same defect as
+// `nullptr_converting_ctor.in` reduced to plain structs, but this is
+// the shape the issue was filed for and the one cpplet's own sources
+// use. `unique_ptr(nullptr_t)` never ran: the raw null landed in the
+// class slot and `p.get()` trapped "FieldAccess parent is not a struct
+// value" before it could read `ptr_`.
+//
+// The asserts read the CONSTRUCTED state (`operator bool`, `get()`),
+// not just "it compiled" — that null-ness is what the fix buys.
+
+#include <memory>
+
+int main() {
+    std::unique_ptr<int> p = nullptr;
+    if (p) return 1;
+    if (p.get() != nullptr) return 2;
+
+    // Assigning a real owner afterwards still works, and the null-
+    // initialised state didn't corrupt the object.
+    p = std::unique_ptr<int>(new int(41));
+    if (!p) return 3;
+    if (*p != 41) return 4;
+
+    // Back to null through the `nullptr_t` assignment operator.
+    p = nullptr;
+    if (p) return 5;
+    if (p.get() != nullptr) return 6;
+
+    // Copy-init of a second one, so the ctor is reached more than
+    // once in a run.
+    std::unique_ptr<int> q = nullptr;
+    if (q.get() != nullptr) return 7;
+    return 0;
+}

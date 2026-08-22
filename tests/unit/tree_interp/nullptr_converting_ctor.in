@@ -1,0 +1,72 @@
+// #801 — a `nullptr` argument at a CLASS-typed destination must run
+// that class's converting constructor. It used to be dropped in raw:
+// `Ptr a = nullptr;` lowered to `(VarDecl a (NullPtrConst null))` and
+// the call-arg form to `(Materialize (NullPtrConst null))`, so the
+// class slot held a bare null payload and the first member read
+// trapped "FieldAccess parent is not a struct value".
+//
+// Two lowering sites, one per shape:
+//   - copy-init of a local (`lower_var_decl`'s CB-146 literal branch,
+//     which listed every literal kind EXCEPT `NullPtrLit`);
+//   - the by-value / by-reference argument (`convert_arg_via_ctor`,
+//     whose "a pointer argument only feeds a ctor taking that EXACT
+//     pointer type" rule rejected the null constant — `nullptr` lowers
+//     to `Pointer(Void)` and `decltype(nullptr)` parameters don't lower
+//     at all, so nothing ever matched).
+//
+// Both stay one-sided: the constructor picker rejects an arithmetic
+// parameter for a pointer-typed argument and a class parameter for a
+// foreign class, so a class with no nullptr-compatible ctor keeps its
+// old lowering rather than gaining a wrong constructor call.
+
+struct Ptr {
+    int* p;
+    int tag;
+    Ptr() : p(nullptr), tag(1) {}
+    Ptr(decltype(nullptr)) : p(nullptr), tag(2) {}
+};
+
+// A converting ctor that takes a real POINTER, not `nullptr_t` —
+// `nullptr` converts to `int*` too ([conv.ptr]), and this is the
+// `unique_ptr(T*)` shape.
+struct Holder {
+    int* q;
+    int tag;
+    Holder() : q(nullptr), tag(1) {}
+    Holder(int* v) : q(v), tag(3) {}
+};
+
+int by_value(Ptr a) { return a.tag; }
+int by_const_ref(const Ptr& a) { return a.tag; }
+int holder_by_value(Holder h) { return h.tag; }
+
+int main() {
+    // 1. copy-init of a local.
+    Ptr a = nullptr;
+    if (a.tag != 2) return 1;
+    if (a.p != nullptr) return 2;
+
+    // 2. the default ctor still wins when no initializer is given.
+    Ptr d;
+    if (d.tag != 1) return 3;
+
+    // 3. by-value argument.
+    if (by_value(nullptr) != 2) return 4;
+
+    // 4. by-reference argument — the converted temporary has to
+    //    outlive the call, so it is registered as a block local.
+    if (by_const_ref(nullptr) != 2) return 5;
+
+    // 5. a plain pointer parameter takes the null constant as well.
+    //    (`Holder g = &v;` — copy-init from a non-literal pointer
+    //    expression — is a DIFFERENT, still-open gap in the same
+    //    family: `lower_var_decl`'s converting-ctor branch is
+    //    deliberately literal-only, so `&v` still lowers to a raw
+    //    `(VarDecl g (AddrOf …))`. Not asserted here.)
+    Holder h = nullptr;
+    if (h.tag != 3) return 6;
+    if (h.q != nullptr) return 7;
+    if (holder_by_value(nullptr) != 3) return 8;
+
+    return 0;
+}

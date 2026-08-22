@@ -14,24 +14,27 @@
 // This is `std::vector<std::unique_ptr<IrNode>>::push_back(nullptr)`
 // in src/ir/lower_expr.cpp, reduced to no std/ headers.
 //
-// The two bodies deliberately never read `x` — converting a `nullptr`
-// argument to a class parameter with a `nullptr_t` constructor still
-// materialises the raw null instead of running that constructor (a
-// separate, pre-existing lowering gap that also breaks
-// `Ptr a = nullptr;`). Which overload the call BINDS to is what this
-// test pins.
+// Which overload the call BINDS to is what this test pins. It
+// originally stopped there on purpose: converting the `nullptr`
+// argument to the class parameter still materialised the raw null
+// instead of running `Ptr(decltype(nullptr))`, so no body could safely
+// read `x`. That gap is #801, fixed since — the bodies now read the
+// converted parameter too, so a regression in EITHER half (the pick or
+// the conversion) fails here.
 
 struct Ptr {
     int* p;
-    Ptr() : p(nullptr) {}
-    Ptr(decltype(nullptr)) : p(nullptr) {}
+    int built;                 // 1 = default ctor, 2 = nullptr ctor
+    Ptr() : p(nullptr), built(1) {}
+    Ptr(decltype(nullptr)) : p(nullptr), built(2) {}
 };
 
 struct Box {
     int tag;
-    Box() : tag(0) {}
-    void push(const Ptr& x) { tag = 1; }
-    void push(Ptr&& x) { tag = 2; }
+    int seen;
+    Box() : tag(0), seen(0) {}
+    void push(const Ptr& x) { tag = 1; seen = x.built; }
+    void push(Ptr&& x) { tag = 2; seen = x.built; }
 };
 
 // Same tie inside a class template, the shape the corpus actually has
@@ -39,26 +42,31 @@ struct Box {
 template<class T>
 struct Vec {
     int tag;
-    Vec() : tag(0) {}
-    void push_back(const T& x) { tag = 1; }
-    void push_back(T&& x) { tag = 2; }
+    int seen;
+    Vec() : tag(0), seen(0) {}
+    void push_back(const T& x) { tag = 1; seen = x.built; }
+    void push_back(T&& x) { tag = 2; seen = x.built; }
 };
 
 int main() {
     Box b;
     b.push(nullptr);           // prvalue -> the T&& arm
     if (b.tag != 2) return 1;
+    if (b.seen != 2) return 5; // …carrying a real nullptr-ctor'd Ptr
 
     Ptr q;
     b.push(q);                 // lvalue -> the const T& arm
     if (b.tag != 1) return 2;
+    if (b.seen != 1) return 6;
 
     Vec<Ptr> v;
     v.push_back(nullptr);
     if (v.tag != 2) return 3;
+    if (v.seen != 2) return 7;
 
     Ptr r;
     v.push_back(r);
     if (v.tag != 1) return 4;
+    if (v.seen != 1) return 8;
     return 0;
 }

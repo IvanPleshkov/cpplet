@@ -3388,7 +3388,24 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // hands `await_suspend(coroutine_handle<>)` the raw frame pointer,
     // and turning that into a real handle here is a separate,
     // Tree-IR-golden-visible change.
-    if (probe_t->kind == TypeKind::Pointer && ctor_param_t != probe_t) {
+    //
+    // #801 — a NULL POINTER CONSTANT is the standing exception. The
+    // `nullptr` literal lowers to `NullPtrConst` typed `Pointer(Void)`
+    // (lower_expr.cpp's NullPtrLit arm synthesises that placeholder
+    // type; cpplet's IR has no `nullptr_t` kind), so the exactness
+    // rule above rejected every real target: `Ptr(decltype(nullptr))`
+    // has an UNLOWERABLE parameter type (`ctor_param_t == nullptr`)
+    // and `unique_ptr(T*)`-style ctors take a pointer that is not
+    // `void*`. Both are conversions [conv.ptr]/[conv.lval] actually
+    // allows from a null pointer constant, and what the rejection left
+    // behind was the raw null dropped into the class slot. Stays
+    // one-sided: the argument must literally BE the null constant, and
+    // `ctor_param_score` still rejects arithmetic and foreign-class
+    // parameters for it, so a class with no nullptr-compatible ctor
+    // finds none here and keeps the old pass-through.
+    const bool arg_is_null_constant = arg->kind == IrKind::NullPtrConst;
+    if (probe_t->kind == TypeKind::Pointer && ctor_param_t != probe_t
+        && !arg_is_null_constant) {
         return false;
     }
     // #516 — likewise for a class argument: only a ctor that actually

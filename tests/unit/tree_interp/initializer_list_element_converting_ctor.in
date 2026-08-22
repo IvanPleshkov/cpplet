@@ -1,0 +1,54 @@
+// #801 family, fourth face — an `initializer_list` ELEMENT that needs
+// a converting constructor.
+//
+// `emit_il_backing_elem` routes a nested braced element through the
+// element class's constructor, but a plain element fell through to a
+// raw `Assign(Subscript(__il_arr, k), <lowered element>)`. For a class
+// element type that stored the raw scalar / `const char*` into an `E`
+// slot, so `std::vector<std::string> v = {"ab", "cde"};` — one of the
+// most ordinary lines in C++ — trapped "FieldAccess parent is not a
+// struct value" the first time an element was read. Same shared helper
+// as the other faces (#516/#605/#649/#801/#823): it declines a
+// class-typed source, a body-less ctor and any class whose ctor set has
+// no viable single-argument match.
+
+#include <initializer_list>
+#include <vector>
+#include <string>
+
+struct S {
+    int v;
+    S() : v(0) {}
+    S(int x) : v(x + 1) {}
+};
+
+int sum_of(std::initializer_list<S> il) {
+    int t = 0;
+    for (const S* p = il.begin(); p != il.end(); ++p) t += p->v;
+    return t;
+}
+
+int main() {
+    // 1. IL var-decl — the backing array's elements are real `S`s.
+    std::initializer_list<S> il = {1, 2};
+    if (il.size() != 2) return 1;
+    if (il.begin()[0].v != 2) return 2;
+    if (il.begin()[1].v != 3) return 3;
+
+    // 2. the call-argument form of the same builder.
+    if (sum_of({4, 5}) != 11) return 4;
+
+    // 3. the std/ shape the defect was found through.
+    std::vector<std::string> v = {"ab", "cde"};
+    if (v.size() != 2) return 5;
+    if (v[0].size() != 2) return 6;
+    if (v[1].size() != 3) return 7;
+    if (v[0] != "ab") return 8;
+    if (v[1] != "cde") return 9;
+
+    // 4. a scalar element type is untouched.
+    std::vector<int> n = {1, 2, 3};
+    if (n.size() != 3) return 10;
+    if (n[2] != 3) return 11;
+    return 0;
+}

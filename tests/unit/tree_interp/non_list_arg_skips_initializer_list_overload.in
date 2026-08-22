@@ -25,11 +25,11 @@
 // unlike a typed argument it keeps both candidates at the same
 // structural score.
 //
-// `ins(Key)`'s body deliberately never reads `k` — converting a
-// `nullptr` argument to a class parameter with a `nullptr_t`
-// constructor still materialises the raw null instead of running that
-// constructor (a separate, pre-existing lowering gap). Which overload
-// the call BINDS to is what this test pins.
+// Which overload the call BINDS to is what this test pins. `ins(Key)`'s
+// body originally never read `k`: converting a `nullptr` argument to a
+// class parameter with a `nullptr_t` constructor still materialised the
+// raw null instead of running that constructor. That gap is #801, fixed
+// since, so the body now reads the converted parameter too.
 
 #include <initializer_list>
 
@@ -41,15 +41,17 @@ struct Key {
 
 struct Set {
     int tag;
-    Set() : tag(0) {}
-    void ins(Key k) { tag = 1; }
-    void ins(std::initializer_list<Key> il) { tag = 2; }
+    int seen;
+    Set() : tag(0), seen(0) {}
+    void ins(Key k) { tag = 1; seen = k.v; }
+    void ins(std::initializer_list<Key> il) { tag = 2; seen = 0; }
 };
 
 int main() {
     Set s;
     s.ins(nullptr);
     if (s.tag != 1) return 1;
+    if (s.seen != 9) return 3;   // #801 — the nullptr ctor really ran
 
     // The CB-111 direction must survive: a braced list still outranks
     // the by-value class param.

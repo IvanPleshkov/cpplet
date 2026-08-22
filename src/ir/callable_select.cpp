@@ -580,6 +580,91 @@ bool is_initializer_list_type(const Type* t) {
            && t->class_def->name.substr(0, 17) == "initializer_list<";
 }
 
+// #797 — the element type E of an `initializer_list<E>`, read off the
+// IL class's `begin_` field (`const E*`). Mirrors the lowering-side
+// owner of the same shape, `Lowerer::resolve_il_fields`; returns null
+// when the field isn't there (a foreign class that merely starts with
+// the name, or an IL whose fields didn't lower).
+static const Type* il_element_type(const Type* t) {
+    if (t && t->kind == TypeKind::Reference && t->pointee) t = t->pointee;
+    if (!t || t->kind != TypeKind::Struct || !t->class_def) return nullptr;
+    for (const Field& f : t->class_def->fields) {
+        if (f.name != "begin_") continue;
+        if (f.type && f.type->kind == TypeKind::Pointer) return f.type->pointee;
+        return nullptr;
+    }
+    return nullptr;
+}
+
+// #797 — could a single ARITHMETIC argument (`1`, `2.5`, `'c'`,
+// `true`) call any constructor of `cls`? Deliberately biased towards
+// "yes": a parameter whose type didn't lower counts as a match, so
+// only a class whose whole ctor set provably takes something else
+// answers false.
+static bool class_takes_single_arithmetic_arg(Class* cls) {
+    if (!cls) return false;
+    for (Function* m : cls->methods) {
+        if (!m || !m->is_constructor) continue;
+        if (m->owning_class != cls) continue;
+        const std::size_t user_params =
+            m->params.size() >= 1 ? m->params.size() - 1 : 0;
+        if (user_params < 1) continue;
+        if (user_params - 1 > ctor_trailing_defaults(*m)) continue;
+        const Variable* pv = m->params[1].get();
+        if (!pv) continue;
+        const Type* pt = pv->type;
+        if (pt && pt->kind == TypeKind::Reference) pt = pt->pointee;
+        // Unlowerable parameter — unknown shape, assume it matches.
+        if (!pt) return true;
+        if (pt->kind == TypeKind::Int || pt->kind == TypeKind::Float
+            || pt->kind == TypeKind::Bool) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// #797 — is an `initializer_list<E>` parameter PROVABLY not a
+// candidate for this braced list? [over.ics.list]/2 admits the
+// parameter only when every element of the list has a conversion
+// sequence to E, and the one case cpplet can settle without lowering
+// anything is a numeric literal element against a CLASS E that no
+// constructor of E can take. That is `set<pair<K,V>>::insert({1, 2})`:
+// `initializer_list<pair<K,V>>` is not viable at all (pair's only
+// one-argument ctors are its copy/move pair), yet the CB-111 bias
+// below crowned it anyway, and the IL builder then stored the raw
+// `1` / `2` into two `pair` slots.
+// One-sided by construction: a StringLit element is NOT judged here
+// (`const char*` → `basic_string` is exactly the conversion that makes
+// `{"a", "b"}` a legitimate `initializer_list<string>`), nor is any
+// element whose kind needs a type to reason about, nor a nested
+// braced element (which list-initializes E directly).
+// Known side effect on a shape that was ALREADY broken:
+// `map<K,V>::insert({k, v})` used to lose to the IL overload and trap
+// "FieldAccess parent is not a struct value"; it now loses to
+// `insert(node_type&&)` — the node-handle stub whose `&&` param wins
+// the value-category band — and stops at "multi-element brace-init not
+// yet supported" instead. Both are hard errors on the same broken
+// shape; see the "#797, NOT taken" note on the +40 arm below for what
+// it takes to make that one actually work.
+static bool il_param_provably_unviable(const Variable* pv,
+                                       const Node& list_ast) {
+    if (!pv) return false;
+    const Type* elem_t = il_element_type(pv->type);
+    if (!elem_t || elem_t->kind != TypeKind::Struct || !elem_t->class_def) {
+        return false;
+    }
+    if (class_takes_single_arithmetic_arg(elem_t->class_def)) return false;
+    for (const auto& e : list_ast.children) {
+        if (!e) continue;
+        if (e->kind == NodeKind::IntegerLit || e->kind == NodeKind::FloatLit
+            || e->kind == NodeKind::CharLit || e->kind == NodeKind::BoolLit) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Site 6's ambiguity-recovery re-pick, moved verbatim from
 // lower_call.cpp's inline block (the arity gate now reads
 // `arity_window`; behavior unchanged).
@@ -727,6 +812,18 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             // never fired.
             if (a->kind == NodeKind::InitList && pv
                 && is_initializer_list_type(pv->type)) {
+                // #797 — but only when the parameter is a candidate at
+                // all. The bias is decisive by design, so an IL
+                // parameter [over.ics.list] rules out has to be scored
+                // DOWN rather than merely left un-boosted: dropping it
+                // to the shared 0 would tie it against the `const E&`
+                // overload and the tie re-surfaces as the bogus
+                // "ambiguous member" verdict. Mirrors the -20 the #763
+                // arm just below hands the reverse mismatch.
+                if (il_param_provably_unviable(pv, *a)) {
+                    sum -= 20;
+                    continue;
+                }
                 sum += 100;
                 continue;
             }
@@ -791,6 +888,20 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                 }
                 if (pty && (pty->kind == TypeKind::Struct
                             || pty->kind == TypeKind::Array)) {
+                    // #797, NOT taken: narrowing this +40 to classes
+                    // that can actually receive N elements (a ctor whose
+                    // arity window covers N, or >= N members) makes
+                    // `map<K,V>::insert({k, v})` stop handing it to the
+                    // `insert(node_type&&)` node-handle stub and pick
+                    // the real `insert(const pair<K,V>&)`. It genuinely
+                    // fixes `map<int,int>` — but for a class-typed key
+                    // it then routes into an INDEPENDENT pre-existing
+                    // bug (`std::pair<std::string,int> p{"kk", 3};`
+                    // alone reads an indeterminate slot; no member call,
+                    // no picker involved), and one combination of the
+                    // two turns today's clean trap into a SIGSEGV. Left
+                    // out deliberately: it belongs with a fix for that
+                    // pair brace-init, not ahead of it.
                     sum += 40;
                 } else if (pty && (pty->kind == TypeKind::Pointer
                                    || pty->kind == TypeKind::Int
