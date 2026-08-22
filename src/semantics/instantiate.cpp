@@ -1196,6 +1196,62 @@ struct Request {
     const Node* outer_use_site = nullptr;
 };
 
+// #845 — make instance-registry keys independent of default-fill
+// TIMING. `build_mapping` fills a use-site TemplateId's own missing
+// defaults exactly once (CB-120), but a NESTED user-written TID inside
+// the outer's argument list (`V<V<int>>` with `V`'s trailing `U =
+// A<T>`) used to be filled only when the scan later processed the
+// inner's OWN request — AFTER the outer's canonical key had been
+// spelled from the still-unfilled shape. Every later respelling of the
+// outer type (substituted bodies, member-receiver lookups, CB-214's
+// outer_use_site probe) then produced a longer spelling, missed the
+// registry, and materialised a TWIN instance of the same class — the
+// `vector<vector<T>>::operator=` Placeholder cluster.
+//
+// Pre-filling the nested TIDs depth-first right before the outer's
+// build_mapping makes the FIRST spelling and every later one agree by
+// construction. The CB-120 marker guards keep this idempotent, and
+// default-DERIVED subtrees (mark_default_filled'd by the fill itself)
+// are skipped by build_mapping exactly as before, so this cannot
+// chain-fill — it only moves the fill each nested TID would receive
+// anyway ahead of the outer's key spelling.
+//
+// Resolution: by the `templates` name map (the same map
+// scan_for_requests resolves against), CROSS-CHECKED against the TID
+// head's `resolved_decl` when the resolver pinned one — a nested
+// template shadowed by an instance-local template must not be filled
+// against the identically-named global primary.
+void prefill_nested_arg_defaults(
+    const Node& n,
+    const std::unordered_map<std::string_view, const Node*>& templates,
+    SymbolTable& st) {
+    for (const auto& c : n.children) {
+        if (c) prefill_nested_arg_defaults(*c, templates, st);
+    }
+    if (n.kind != NodeKind::TemplateId) return;
+    if (n.children.empty() || !n.children[0]) return;
+    const Node* head = n.children[0].get();
+    if (head->kind == NodeKind::QualifiedName && !head->children.empty()) {
+        head = head->children.back().get();
+    }
+    if (!head || head->kind != NodeKind::NameRef) return;
+    auto it = templates.find(head->text);
+    if (it == templates.end() || !it->second) return;
+    if (head->resolved_decl && head->resolved_decl->ast_node) {
+        const Node* pinned = head->resolved_decl->ast_node;
+        if (pinned != it->second
+            && pinned != template_wrapped_decl(*it->second)) {
+            return;
+        }
+    }
+    SubstitutionMap fill_only;
+    SubstitutionPackMap fill_only_packs;
+    // Result deliberately ignored: a mismatching window returns false
+    // without mutating; a matching one appends the TID's own defaults
+    // under the CB-120 guards — the only effect we want here.
+    build_mapping(*it->second, n, fill_only, fill_only_packs, st);
+}
+
 void scan_for_requests(const Node& n,
                        const std::unordered_map<std::string_view, const Node*>& templates,
                        int depth,
@@ -4017,6 +4073,15 @@ int instantiate_all(SymbolTable& st,
         Request req = std::move(queue.front());
         queue.pop_front();
 
+        // #845 — nested arg TIDs get their defaults BEFORE the outer's
+        // key is first spelled (see prefill_nested_arg_defaults).
+        if (req.template_id && req.template_id->children.size() >= 2
+            && req.template_id->children[1]) {
+            for (const auto& arg : req.template_id->children[1]->children) {
+                if (arg) prefill_nested_arg_defaults(*arg, templates, st);
+            }
+        }
+
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
         if (!build_mapping(*req.template_decl, *req.template_id,
@@ -4168,6 +4233,13 @@ void drain_pending_instances(SymbolTable& st,
     while (!queue.empty()) {
         Request req = std::move(queue.front());
         queue.pop_front();
+        // #845 — same nested-arg default pre-fill as the main loop.
+        if (req.template_id && req.template_id->children.size() >= 2
+            && req.template_id->children[1]) {
+            for (const auto& arg : req.template_id->children[1]->children) {
+                if (arg) prefill_nested_arg_defaults(*arg, templates, st);
+            }
+        }
         SubstitutionMap mapping;
         SubstitutionPackMap pack_mapping;
         if (!build_mapping(*req.template_decl, *req.template_id,

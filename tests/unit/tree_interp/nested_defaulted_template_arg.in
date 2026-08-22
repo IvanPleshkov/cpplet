@@ -1,0 +1,54 @@
+// #845 — a template argument that is ITSELF a template instantiation
+// with a defaulted trailing parameter: V<V<int>> where V's U defaults
+// to A<T>. The instance-registry key used to depend on default-fill
+// TIMING: the outer key was spelled before the inner TID's defaults
+// were appended in place, every later respelling produced a longer
+// form, missed the registry, and materialised a TWIN instance — the
+// member access through a parameter of the class's own type then
+// lowered to a Placeholder ("expression kind not yet supported:
+// Placeholder" at run time). The std shape of the same bug:
+// vector<vector<int>> a, b; a = b;  (~200 unique Placeholder sites in
+// the 191-TU merged IR).
+//
+// The fix pre-fills nested user-written arg TIDs depth-first before
+// the outer's build_mapping (instantiate.cpp prefill_nested_arg_
+// defaults), so the first spelling and every later one agree.
+//
+// Assert chain: exit code names the failing check.
+template<class T> struct A {};
+template<class T, class U = A<T>> struct V {
+    T x;
+    int f(V o) { return o.x.probe(); }
+};
+template<> struct A<int> {};
+struct Probe {
+    int tag;
+    Probe() : tag(7) {}
+    int probe() { return tag; }
+};
+
+// The 9-line original shape, verbatim: member access through a
+// parameter of the enclosing class's own type, element = V<int>.
+template<class T2, class U2 = A<T2>> struct W {
+    T2 x;
+    void touch(W o) { o.x; }
+};
+
+int main() {
+    // 1 — the original repro shape must run (used to trap in the
+    //     interpreter before any value could be produced).
+    W<W<int>> raw;
+    raw.touch(raw);
+
+    // 2 — the same nesting with a real value flowing through the
+    //     parameter-typed member access.
+    V<Probe> inner;
+    if (inner.f(inner) != 7) return 2;
+
+    // 3 — two levels of nesting-with-defaults.
+    V<V<Probe>> outer;
+    outer.x = inner;
+    if (outer.x.f(inner) != 7) return 3;
+
+    return 0;
+}
