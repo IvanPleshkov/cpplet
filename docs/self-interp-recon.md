@@ -385,3 +385,29 @@ deferred by owner decision to one packaged session after the C-as-asm
 backend — none of it is on the self-interpretation critical path.
 Remaining walls: the Placeholder count and interpretation speed.
 Ring 0 = #840 + #841 + #843 (hard) and #842 (quality-of-life).
+
+## 2026-08-22 wave: 191/191 — the sweep ceiling is GONE
+
+Ring 0 landed the same day (commits 9ab05ad8 #840, 2f4ec44d #841,
+da79807d cerr-traces, 55f399c6 #842, f06b9ac4 #843, plus ladder fixes
+150fb48c #835 and 6a6af185 #836). Full sweep: **191/191 TUs clean
+through all four dump stages — first time ever**. Gates: local unit
+1638/0, harness self-test, container BUILD_OK + unit 1638/0 + std
+849/0 (+2 skips).
+
+The self-interpreted compiler can now also be INVOKED: `--execute
+self.cpp -- -I std prog.cpp` delivers a real (argc, argv) (#843), the
+guest sees the host environment read-only (#842), and `__DATE__`/
+`__TIME__` work under the interpreter (#841).
+
+Placeholder triage of the same day (see issues): the 1157 unique
+sites cluster into few roots — #845 (defaulted-arg spelling
+fragmentation, ~200+ sites, 9-line no-std repro), #846
+(self-referential variant member — the exact shape of Value::payload,
+~85 sites), #847 (enum/class variant alternatives — the exact shape
+of TokenPayload, ~40+), #844 (out-of-line nested class definition
+dropped, ~49), plus owner-filed #776 (variant converting assignment)
+and #757 (stream manipulators). std::variant is the single biggest
+enemy of self-interpretation: three distinct roots hit the
+interpreter's Value::payload and the lexer's TokenPayload — the two
+hottest types in the compiler.
