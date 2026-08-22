@@ -1,0 +1,58 @@
+// #828 gap 2 — a pointer to member named through a using-ALIAS or a
+// typedef must behave exactly like the written-out declarator.
+// Before the fix `member_pointer_type_of` peeled only reference/cv
+// wrappers, so the alias NameRef never reached its MemberPointerType
+// target and every `.*` / `->*` reading fell through to a Placeholder
+// ("call callee shape not yet lowered" for the member-FUNCTION arm).
+// Exit code = the first failing check.
+struct S {
+  int v = 5;
+  int get() { return 7; }
+  int add(int x) { return v + x; }
+};
+
+using PMF = int (S::*)();
+using PMF1 = int (S::*)(int);
+using PMD = int S::*;
+typedef int (S::*TPMF)();
+typedef int S::*TPMD;
+
+// The alias also has to work in PARAMETER position.
+int call_through(S& s, PMF pm) { return (s.*pm)(); }
+
+struct Holder { PMF pm; PMD pd; };
+
+int main() {
+  S s;
+  S* p = &s;
+
+  PMF pm = &S::get;
+  if ((s.*pm)() != 7) return 1;       // 1: alias, member function, `.*`
+  if ((p->*pm)() != 7) return 2;      // 2: same through `->*`
+
+  PMF1 pm1 = &S::add;
+  if ((s.*pm1)(3) != 8) return 3;     // 3: alias with a parameter
+
+  PMD pd = &S::v;
+  if (s.*pd != 5) return 4;           // 4: alias, DATA member, `.*`
+  s.*pd = 9;                          // 5: still an lvalue
+  if (s.v != 9) return 5;
+  if (p->*pd != 9) return 6;          // 6: data member through `->*`
+
+  TPMF tm = &S::get;
+  if ((s.*tm)() != 7) return 7;       // 7: classic typedef spelling
+  TPMD td = &S::v;
+  if (s.*td != 9) return 8;
+
+  if (call_through(s, pm) != 7) return 9;   // 9: alias as a parameter
+
+  // 10/11: an alias-typed FIELD — the shape whose IR type used to
+  // print `?`.
+  Holder h;
+  h.pm = &S::get;
+  h.pd = &S::v;
+  if ((s.*(h.pm))() != 7) return 10;
+  if (s.*(h.pd) != 9) return 11;
+
+  return 0;
+}

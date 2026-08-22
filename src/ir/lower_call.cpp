@@ -1309,6 +1309,26 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             if (cls && mpt->children[0]->kind == NodeKind::FunctionType) {
                 IrNodePtr fn_ir =
                     to_rvalue(lower_expr(*pm_callee->children[1]));
+                // #828 — a member pointer reached through a
+                // REFERENCE carries `Reference(Pointer(Function))`,
+                // and the indirect-call shape below wants the
+                // pointer itself. That is the spelling an invoker
+                // uses for its callable: `template<class F> R h(F& f,
+                // C& o) { return (o.*f)(); }` — the shape
+                // `std::function`'s holder needs. Read through the
+                // reference exactly as the ordinary
+                // function-pointer leg further down does (#620);
+                // without it the guard missed and the call lowered
+                // to a Placeholder.
+                if (fn_ir && fn_ir->type
+                    && fn_ir->type->kind == TypeKind::Reference
+                    && fn_ir->type->pointee
+                    && fn_ir->type->pointee->kind == TypeKind::Pointer
+                    && fn_ir->type->pointee->pointee
+                    && fn_ir->type->pointee->pointee->kind
+                           == TypeKind::Function) {
+                    fn_ir->type = fn_ir->type->pointee;
+                }
                 IrNodePtr this_ir;
                 if (pm_callee->punct_id == PunctuatorId::ArrowStar) {
                     this_ir = to_rvalue(lower_expr(*pm_callee->children[0]));

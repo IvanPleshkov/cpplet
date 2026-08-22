@@ -1,0 +1,62 @@
+// #828 — [expr.unary.op]/4: `&C::m` on a NON-STATIC member is a
+// POINTER TO MEMBER, so that is what `infer_type` must report for it.
+// `infer_type` used to answer `PointerType(<operand type>)` for every
+// `&expr`, so `auto p = &S::get;` deduced `int(*)()` and a deduced
+// `template<class F> f(F)` bound `F` to the same wrong type — exactly
+// the deduction `std::function`'s `__fn_holder<R, F, Args...>` does.
+// The later `(s.*p)()` then found no MemberPointerType and lowered to
+// a Placeholder.
+//
+// The gate matters as much as the leg: a STATIC member and a
+// namespace-scope name must keep yielding an ordinary pointer.
+// Exit code = the first failing check.
+namespace N { int f(int x) { return x + 1; } int g = 3; }
+
+struct S {
+  int v = 5;
+  static int sv;
+  int get() { return 7; }
+  int add(int x) { return v + x; }
+};
+int S::sv = 4;
+
+template <typename F> int call_fn(S& s, F pm) { return (s.*pm)(); }
+template <typename F> int call_fn1(S& s, F pm, int x) { return (s.*pm)(x); }
+template <typename F> int read_data(S& s, F pm) { return s.*pm; }
+
+int main() {
+  S s;
+
+  // 1/2: `auto` off a non-static member function / data member.
+  auto pf = &S::get;
+  if ((s.*pf)() != 7) return 1;
+  auto pd = &S::v;
+  if (s.*pd != 5) return 2;
+
+  // 3/4/5: deduced as a function-template argument, which is the
+  // shape `function<R(Args...)> f = &C::m;` runs through.
+  if (call_fn(s, &S::get) != 7) return 3;
+  if (call_fn1(s, &S::add, 3) != 8) return 4;
+  if (read_data(s, &S::v) != 5) return 5;
+
+  // 6: writing through the deduced pointer — still an lvalue.
+  s.*pd = 9;
+  if (s.v != 9) return 6;
+
+  // 7: a STATIC data member is NOT a pointer to member — `&S::sv` is
+  // an ordinary `int*` and dereferences as one.
+  auto psv = &S::sv;
+  if (*psv != 4) return 7;
+
+  // 8: a namespace-scope name keeps the ordinary-pointer reading too.
+  // (`auto pn = &N::f;` — the address of a namespace-scope FUNCTION
+  // spelled qualified — is a separate pre-existing gap: `infer_type`'s
+  // QualifiedName leg reads a type SLOT and a function has none, so
+  // the `auto` stays undeduced. Unrelated to the member-pointer
+  // reading and deliberately not widened here.)
+  auto pg = &N::g;
+  if (*pg != 3) return 8;
+  if (N::f(1) != 2) return 9;
+
+  return 0;
+}

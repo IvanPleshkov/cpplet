@@ -1,0 +1,60 @@
+// #828 gap 3 — a pointer-to-member type supplied as a TEMPLATE
+// ARGUMENT (`Box<int (S::*)()>`, i.e. exactly `__fn_holder`'s deduced
+// `F`). Neither `canonical::spell` nor `spell_instance_key` knew the
+// `MemberPointerType` shape, so the instance registered as
+// `Box<<expr>>`, the local's IR type came back `?`, and every member
+// read off it lowered to a Placeholder.
+// Exit code = the first failing check.
+struct S {
+  int v = 5;
+  int get() { return 7; }
+  int add(int x) { return v + x; }
+};
+
+template <typename F> struct Box {
+  F f;
+  Box() {}
+  Box(F x) : f(x) {}
+  // NOT exercised here: `F get() const { return f; }` — RETURNING a
+  // member pointer is #851 and still lowers to a Placeholder,
+  // independent of the template-argument gap this test pins.
+};
+
+// A member pointer deduced as a function-template argument.
+template <typename F> int call_with(S& s, F pm) { return (s.*pm)(); }
+
+int main() {
+  S s;
+
+  // 1/2: member-FUNCTION pointer as an explicit class-template arg,
+  // through the ctor and through a plain field write.
+  Box<int (S::*)()> bm(&S::get);
+  if ((s.*(bm.f))() != 7) return 1;
+  Box<int (S::*)()> bm2;
+  bm2.f = &S::get;
+  if ((s.*(bm2.f))() != 7) return 2;
+
+  // 3: a signature with a PARAMETER — the FunctionType leg of the
+  // spelling has to carry param types too, otherwise this instance
+  // shares a key with the nullary one above.
+  Box<int (S::*)(int)> bp(&S::add);
+  if ((s.*(bp.f))(3) != 8) return 3;
+
+  // 4: …and the nullary instance must still be intact afterwards —
+  // a key collision would have overwritten it.
+  if ((s.*(bm.f))() != 7) return 4;
+
+  // 5/6: pointer-to-DATA-member as a template argument. A third
+  // distinct key, and an lvalue on the way out.
+  Box<int S::*> bd(&S::v);
+  if (s.*(bd.f) != 5) return 5;
+  s.*(bd.f) = 9;
+  if (s.v != 9) return 6;
+
+  // 7: deduced (not explicitly written) as a function-template arg —
+  // [expr.unary.op]/4 has to make `&S::get` a POINTER TO MEMBER for
+  // `F` to bind to `int (S::*)()` rather than `int(*)()`.
+  if (call_with(s, &S::get) != 7) return 7;
+
+  return 0;
+}

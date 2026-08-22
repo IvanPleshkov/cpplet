@@ -123,6 +123,52 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
             }
             out += '&';
             return true;
+        // #828 gap 3 — function-type and pointer-to-member ARGUMENTS
+        // (`Box<int (S::*)()>`, `Holder<int(*)(int)>`). Same story as
+        // the #725 legs above: without them the speller bailed on the
+        // whole key, so `infer_type` answered null for every
+        // `b.member` on such a receiver and `(s.*b.f)()` degraded to a
+        // Placeholder. Spellings mirror `canonical::spell`
+        // (canonical_name.cpp) byte-for-byte — that is what the
+        // instantiator registers the instance under.
+        case NodeKind::FunctionType: {
+            if (n.children.empty() || !n.children[0]) return false;
+            if (!spell_instance_key(*n.children[0], style, out, in_head)) {
+                return false;
+            }
+            out += '(';
+            if (n.children.size() >= 2 && n.children[1]
+                && n.children[1]->kind == NodeKind::ParamList) {
+                const Node& params = *n.children[1];
+                bool first = true;
+                for (const auto& pc : params.children) {
+                    if (!pc) continue;
+                    if (pc->kind != NodeKind::ParamDecl) continue;
+                    if (pc->children.empty() || !pc->children[0]) continue;
+                    if (!first) out += ", ";
+                    first = false;
+                    if (!spell_instance_key(*pc->children[0], style, out,
+                                            in_head)) {
+                        return false;
+                    }
+                }
+            }
+            out += ')';
+            return true;
+        }
+        case NodeKind::MemberPointerType: {
+            if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
+                return false;
+            }
+            if (!spell_instance_key(*n.children[0], style, out, in_head)) {
+                return false;
+            }
+            if (!spell_instance_key(*n.children[1], style, out, in_head)) {
+                return false;
+            }
+            out += "::*";
+            return true;
+        }
         case NodeKind::QualifiedType:
             if (n.children.empty() || !n.children[0]) return false;
             switch (n.keyword_id) {
@@ -1238,6 +1284,80 @@ NodePtr substitute_member_ret(const Declaration& member,
     return std::move(sr.tree);
 }
 
+// A Declaration that names a FUNCTION has no type slot
+// (`type_slot_of` returns null), but its type is synthesisable:
+// `FunctionType(ret_type, params)`. Shared by `infer_type`'s NameRef
+// leg (`auto fp = freefunc;`) and its QualifiedName leg
+// (`&S::get` — #828). Returns null when `d` is not a function.
+NodePtr synth_function_type(const Declaration& d, const Node& expr) {
+    if (!d.ast_node
+        || (d.ast_node->kind != NodeKind::FuncDef
+            && d.ast_node->kind != NodeKind::FuncDecl)
+        || d.ast_node->children.size() < 3) {
+        return nullptr;
+    }
+    auto fnt = std::make_unique<Node>();
+    fnt->kind = NodeKind::FunctionType;
+    fnt->start_loc = expr.start_loc;
+    fnt->end_loc = expr.end_loc;
+    // Propagate the function's exception spec onto its FunctionType —
+    // needed for [conv.fctptr] ranking in the overload picker.
+    fnt->is_noexcept = d.ast_node->is_noexcept;
+    fnt->children.push_back(deep_copy(*d.ast_node->children[0]));
+    // Strip parameter names from the cloned ParamList: names are not
+    // part of the function's type and including them breaks
+    // structural type-identity comparisons in the overload picker.
+    NodePtr pl = deep_copy(*d.ast_node->children[2]);
+    for (auto& pd : pl->children) {
+        if (pd && pd->kind == NodeKind::ParamDecl) {
+            // ParamDecl shape: [Type, NameRef?, Init?]. Drop the
+            // NameRef child so only the type (plus any default-init)
+            // remains.
+            for (std::size_t k = pd->children.size(); k > 0; --k) {
+                if (pd->children[k - 1]
+                    && pd->children[k - 1]->kind == NodeKind::NameRef) {
+                    pd->children.erase(pd->children.begin() + (k - 1));
+                }
+            }
+        }
+    }
+    fnt->children.push_back(std::move(pl));
+    return fnt;
+}
+
+// #828 — [expr.unary.op]/4: `&C::m` on a NON-STATIC member yields a
+// POINTER TO MEMBER (`int (C::*)()` / `int C::*`), not the ordinary
+// pointer `&expr` produces everywhere else. Returns the owning class
+// Declaration when `operand` names such a member, null otherwise —
+// null keeps the caller on its historical PointerType leg, which is
+// the right answer for `&C::static_fn`, `&C::static_data` and every
+// namespace-qualified name.
+//
+// Gated on the QUALIFIED spelling because that is the only one the
+// grammar allows for a pointer-to-member ([expr.unary.op]/4: the
+// operand must be a qualified-id); a bare `&m` inside the class is
+// not one.
+const Declaration* addressed_member_decl(const Node& operand) {
+    if (operand.kind != NodeKind::QualifiedName) return nullptr;
+    // The pin lands on the QualifiedName itself or on its trailing
+    // segment, depending on which resolve pass got there first.
+    const Declaration* d = operand.resolved_decl;
+    if (!d && !operand.children.empty() && operand.children.back()) {
+        d = operand.children.back()->resolved_decl;
+    }
+    if (!d || d->is_static_member) return nullptr;
+    if (d->kind != DeclKind::Function && d->kind != DeclKind::Variable) {
+        return nullptr;
+    }
+    // A member of a NAMESPACE (`&N::f`) is an ordinary pointer; only
+    // a class member becomes a pointer to member.
+    const Scope* owner = d->owning_scope;
+    if (!owner || owner->kind != ScopeKind::Class || !owner->owning_decl) {
+        return nullptr;
+    }
+    return d;
+}
+
 }  // namespace
 
 NodePtr infer_type(const Node& expr,
@@ -1414,41 +1534,7 @@ NodePtr infer_type(const Node& expr,
                 // `auto fp = freefunc;` deduce `void(*)()` once the
                 // standard array/function decay applies in
                 // resolve_auto.
-                if (d->ast_node
-                    && (d->ast_node->kind == NodeKind::FuncDef
-                         || d->ast_node->kind == NodeKind::FuncDecl)
-                    && d->ast_node->children.size() >= 3) {
-                    auto fnt = std::make_unique<Node>();
-                    fnt->kind = NodeKind::FunctionType;
-                    fnt->start_loc = expr.start_loc;
-                    fnt->end_loc = expr.end_loc;
-                    // Propagate the function's exception spec onto
-                    // its FunctionType — needed for [conv.fctptr]
-                    // ranking in the overload picker.
-                    fnt->is_noexcept = d->ast_node->is_noexcept;
-                    fnt->children.push_back(
-                        deep_copy(*d->ast_node->children[0]));
-                    // Strip parameter names from the cloned ParamList:
-                    // names are not part of the function's type and
-                    // including them breaks structural type-identity
-                    // comparisons in the overload picker.
-                    NodePtr pl = deep_copy(*d->ast_node->children[2]);
-                    for (auto& pd : pl->children) {
-                        if (pd && pd->kind == NodeKind::ParamDecl) {
-                            // ParamDecl shape: [Type, NameRef?, Init?].
-                            // Drop the NameRef child so only the type
-                            // (plus any default-init) remains.
-                            for (std::size_t k = pd->children.size(); k > 0; --k) {
-                                if (pd->children[k - 1]
-                                    && pd->children[k - 1]->kind == NodeKind::NameRef) {
-                                    pd->children.erase(pd->children.begin() + (k - 1));
-                                }
-                            }
-                        }
-                    }
-                    fnt->children.push_back(std::move(pl));
-                    return fnt;
-                }
+                if (NodePtr fnt = synth_function_type(*d, expr)) return fnt;
             }
             return nullptr;
         }
@@ -1543,8 +1629,46 @@ NodePtr infer_type(const Node& expr,
             if (expr.kind == NodeKind::UnaryOp
                 && expr.punct_id == PunctuatorId::Amp
                 && expr.children.size() == 1) {
+                // #828 — [expr.unary.op]/4: when the operand is a
+                // qualified-id naming a NON-STATIC member, `&C::m` is
+                // a POINTER TO MEMBER, not an ordinary pointer.
+                // Without this leg `auto p = &S::get;` and every
+                // deduced `template<class F> f(F)` called with
+                // `&S::get` (exactly `std::function`'s
+                // `__fn_holder<R, F, Args...>`) came back typed
+                // `int(*)()`, so the later `(s.*p)()` reading found no
+                // MemberPointerType and lowered to a Placeholder.
+                const Declaration* member =
+                    addressed_member_decl(*expr.children[0]);
                 NodePtr inner_ty = infer_type(*expr.children[0], st, scope, registry);
+                if (!inner_ty && member) {
+                    // A member FUNCTION has no type slot, and the
+                    // QualifiedName leg only knows how to read one —
+                    // synthesise the FunctionType the same way the
+                    // NameRef leg does for a free function. Kept HERE
+                    // rather than in the QualifiedName leg so no other
+                    // caller's "infer_type answered null" contract
+                    // shifts underneath it.
+                    inner_ty = synth_function_type(*member, expr);
+                }
                 if (inner_ty) {
+                    if (member) {
+                        const Declaration* owner =
+                            member->owning_scope->owning_decl;
+                        auto cls = std::make_unique<Node>();
+                        cls->kind = NodeKind::NameRef;
+                        cls->text = owner->name;
+                        cls->resolved_decl = owner;
+                        cls->start_loc = expr.start_loc;
+                        cls->end_loc = expr.end_loc;
+                        auto mp = std::make_unique<Node>();
+                        mp->kind = NodeKind::MemberPointerType;
+                        mp->start_loc = expr.start_loc;
+                        mp->end_loc = expr.end_loc;
+                        mp->children.push_back(std::move(inner_ty));
+                        mp->children.push_back(std::move(cls));
+                        return mp;
+                    }
                     // `&x` yields a pointer to the operand's type
                     // (function pointer for free functions, ordinary
                     // pointer for any other Type). Without this branch

@@ -414,18 +414,69 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
     return call;
 }
 
+// #828 gap 2 — one alias hop for a type-name NameRef: `using PM =
+// int (S::*)();` / `typedef int (S::*PM)();`. Returns the alias's
+// target type node, or null when `name` isn't a type alias. The
+// NameRef reaching us is usually a COPY made by `infer_type` off the
+// variable's type slot, and a copy deliberately drops `resolved_decl`
+// (#472), so the pin is only a fast path and ordinary name lookup is
+// the one that actually fires. Returned node is owned by the AST,
+// which outlives lowering.
+static const Node* member_ptr_alias_target(const Node& name,
+                                           SymbolTable& st,
+                                           const Scope* scope) {
+    const Declaration* d = name.resolved_decl;
+    if (!d) {
+        LookupRequest req;
+        req.path = {name.text};
+        req.from_scope = const_cast<Scope*>(scope ? scope : &st.root());
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (!res.found_any() || res.is_ambiguous) return nullptr;
+        for (const Declaration* c : res.candidates) {
+            if (c) { d = c; break; }
+        }
+    }
+    if (!d || !d->ast_node) return nullptr;
+    const Node& decl = *d->ast_node;
+    // `using X = Y;` keeps the target in children[1] (after the
+    // name); `typedef Y X;` in children[0] — same split
+    // `unwrap_alias_step` (deduce.cpp) uses.
+    if (decl.kind == NodeKind::UsingAliasDecl && decl.children.size() >= 2) {
+        return decl.children[1].get();
+    }
+    if (decl.kind == NodeKind::TypedefDecl && !decl.children.empty()) {
+        return decl.children[0].get();
+    }
+    return nullptr;
+}
+
 // #611 — the type of a pointer-to-member expression, as an AST
 // `MemberPointerType` node. The returned `NodePtr` OWNS the inferred
-// tree; `out_mpt` borrows into it and is null when `expr` isn't a
-// pointer to member.
+// tree; `out_mpt` borrows into it — or, when the type was reached
+// through a `using` / `typedef` alias, into the alias declaration's
+// own subtree in the AST (which outlives lowering either way). Null
+// when `expr` isn't a pointer to member.
 NodePtr Lowerer::member_pointer_type_of(const Node& expr,
                                         const Node*& out_mpt) {
     out_mpt = nullptr;
     NodePtr owner = infer_type(expr, st_, current_scope_);
     const Node* cur = owner.get();
-    while (cur && (cur->kind == NodeKind::QualifiedType
-                   || cur->kind == NodeKind::ReferenceType)) {
-        cur = cur->children.empty() ? nullptr : cur->children[0].get();
+    // Peel reference / cv wrappers AND any alias chain: without the
+    // alias hop `PM pm = &S::get; (s.*pm)()` sees a bare NameRef and
+    // every `.*` / `->*` reading below falls through to a Placeholder
+    // (#828 gap 2). Bounded like every other alias chase in the tree.
+    for (int hop = 0; cur && hop < 8; ++hop) {
+        if (cur->kind == NodeKind::QualifiedType
+            || cur->kind == NodeKind::ReferenceType) {
+            cur = cur->children.empty() ? nullptr : cur->children[0].get();
+            continue;
+        }
+        if (cur->kind != NodeKind::NameRef) break;
+        const Node* target =
+            member_ptr_alias_target(*cur, st_, current_scope_);
+        if (!target || target == cur) break;
+        cur = target;
     }
     if (cur && cur->kind == NodeKind::MemberPointerType
         && cur->children.size() >= 2) {

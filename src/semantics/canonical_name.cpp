@@ -509,6 +509,23 @@ bool spell_impl(const Node& n, std::string& out,
             if (!spell_impl(*n.children[0], out, pre_arg)) return false;
             out += '&';
             return true;
+        case NodeKind::MemberPointerType: {
+            // `T C::*` — children = (pointee type, class qualifier);
+            // see ast.h. Spelled postfix like every other declarator
+            // wrapper above, so `Box<int (S::*)()>` keys as
+            // `Box<int()S::*>` instead of degrading to `Box<<expr>>`
+            // (#828 gap 3). Both flavours share the spelling: the
+            // pointee is a `FunctionType` for a member-function
+            // pointer and an ordinary type for a data-member one, and
+            // `spell_impl` already distinguishes those.
+            if (n.children.size() < 2 || !n.children[0] || !n.children[1]) {
+                return false;
+            }
+            if (!spell_impl(*n.children[0], out, pre_arg)) return false;
+            if (!spell_impl(*n.children[1], out, pre_arg)) return false;
+            out += "::*";
+            return true;
+        }
         case NodeKind::ArrayType: {
             // `T[]` (unbounded) or `T[N]` (sized). Required as a
             // canonical arg shape for partial specs like
