@@ -1,0 +1,119 @@
+// #849 — a default argument attached to a PRE-FOLDED ParamDecl slot.
+// Three declarator families produce a ParamDecl inside the parameter
+// ParenGroup before `param-list` runs (func-pointer-param,
+// member-func-pointer-param, array-pointer-param / array-ref-param);
+// `param-list` used to accept only `,` or end-of-group after such a
+// slot, so a `= default` tail made the whole list bail and the
+// enclosing function never folded.
+//
+// Every case is exercised BOTH with the default omitted (the default
+// must actually be substituted and called through) and with an
+// explicit argument.
+
+int h(int x) { return x + 1; }
+int h2(int x) { return x + 100; }
+
+typedef int (*FP)(int);
+FP pick(int a, int b) { return a < b ? h : h2; }
+
+// --- family 1: plain function-pointer parameter -------------------
+int f1(int (*p)(int) = h) { return p(5); }
+// default expression that is itself a call carrying a comma
+int f2(int (*p)(int) = pick(1, 2)) { return p(5); }
+// pre-folded defaulted slot followed by a plain defaulted slot
+int f3(int (*p)(int) = h, int n = 3) { return p(n); }
+// plain slot followed by a defaulted pre-folded slot
+int f4(int n, int (*p)(int) = h2) { return p(n); }
+// two pre-folded defaulted slots in a row
+int f5(int (*p)(int) = h, int (*q)(int) = h2) { return p(1) + q(1); }
+
+// --- family 2: pointer-to-member-function parameter ---------------
+struct S {
+    int v;
+    int m() { return v + 7; }
+    int m2() { return v + 200; }
+};
+int g1(S& s, int (S::*p)() = &S::m) { return (s.*p)(); }
+int g2(S& s, int (S::*p)() = &S::m, int k = 1) { return (s.*p)() + k; }
+
+// --- family 3: pointer-to-array parameter -------------------------
+int arr[3];
+int a1(int n, int (*a)[3] = &arr) { return (*a)[n]; }
+int a2(int n, int (&a)[3] = arr) { return a[n]; }
+// The SINGLE-parameter spelling of the same declarator never reaches
+// `param-list`: `builtin-functional-cast` + `subscript-expr` mis-fold
+// it and `func-param-rescue` decodes it back at declaration scope.
+// With a default, `binary-op` fuses declarator and default first, so
+// the rescue needed the same `= Init` tail handling (#849).
+int a3(int (*a)[3] = &arr) { return (*a)[0]; }
+int a4(int (&a)[3] = arr) { return a[1]; }
+
+// --- the same defaults in other declaration contexts ---------------
+// default on a DECLARATION, body supplied separately
+int fwd(int (*p)(int) = h);
+int fwd(int (*p)(int)) { return p(1); }
+
+struct C {
+    int mv;
+    int mm() { return mv + 3; }
+    int use(int (*p)(int) = h2) { return p(mv); }
+    int useq(int (C::*q)() = &C::mm) { return (this->*q)(); }
+};
+
+template <class T>
+int tf(T v, int (*p)(int) = h) { return p(v); }
+
+int main() {
+    // 1-2: family 1, default used vs. explicit argument
+    if (f1() != 6) return 1;
+    if (f1(h2) != 105) return 2;
+    // 3-4: default expression is a call with a comma inside parens
+    if (f2() != 6) return 3;
+    if (f2(h2) != 105) return 4;
+    // 5-7: pre-folded defaulted slot + trailing plain defaulted slot
+    if (f3() != 4) return 5;
+    if (f3(h2) != 103) return 6;
+    if (f3(h2, 7) != 107) return 7;
+    // 8-9: plain slot first, pre-folded defaulted slot second
+    if (f4(5) != 105) return 8;
+    if (f4(5, h) != 6) return 9;
+    // 10-11: two pre-folded defaulted slots
+    if (f5() != 103) return 10;
+    if (f5(h2, h) != 103) return 11;
+
+    S s;
+    s.v = 10;
+    // 12-13: family 2, default PMF used vs. explicit
+    if (g1(s) != 17) return 12;
+    if (g1(s, &S::m2) != 210) return 13;
+    // 14-15: PMF default followed by a plain defaulted slot
+    if (g2(s) != 18) return 14;
+    if (g2(s, &S::m2, 5) != 215) return 15;
+
+    arr[0] = 41;
+    arr[1] = 42;
+    arr[2] = 43;
+    // 16-17: family 3, pointer-to-array default
+    if (a1(1) != 42) return 16;
+    if (a1(2, &arr) != 43) return 17;
+    // 18-19: family 3, reference-to-array default
+    if (a2(0) != 41) return 18;
+    if (a2(2, arr) != 43) return 19;
+    // 20-23: family 3 as the SOLE parameter (func-param-rescue path)
+    if (a3() != 41) return 20;
+    if (a3(&arr) != 41) return 21;
+    if (a4() != 42) return 22;
+    if (a4(arr) != 42) return 23;
+    // 24: default carried by a declaration, body defined separately
+    if (fwd() != 2) return 24;
+    // 25-27: defaults on class members (fn-pointer and PMF)
+    C c;
+    c.mv = 4;
+    if (c.use() != 104) return 25;
+    if (c.use(h) != 5) return 26;
+    if (c.useq() != 7) return 27;
+    // 28-29: default on a function template's parameter
+    if (tf(9) != 10) return 28;
+    if (tf(9, h2) != 109) return 29;
+    return 0;
+}

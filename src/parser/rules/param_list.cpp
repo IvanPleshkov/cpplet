@@ -60,7 +60,9 @@ public:
         // `[Type, ParenExpr(*fp), ParenGroup(args)]` shape inside
         // the ParenGroup into a single `ParamDecl(PointerType(
         // FunctionType(...)), Name)`. The loop below carries the
-        // pre-folded ParamDecl through unmodified.
+        // pre-folded ParamDecl through unmodified, except that it
+        // attaches a trailing `= default-arg` — the pre-folding rules
+        // all stop at the `=` and leave that payload for us (#849).
         if (first->kind != NodeKind::AttributeList
             && first->kind != NodeKind::ThisExpr
             && first->kind != NodeKind::ParamDecl
@@ -120,10 +122,34 @@ public:
                 ParamSlot slot{j, kNoName, kNoInit, false, is_this,
                                kNoFuse, false};
                 ++j;
+                skip_tombs(j);
+                // #849 — a default argument may follow a pre-folded
+                // ParamDecl: `void f(int (*p)(int) = h)`. All three
+                // declarator families that pre-fold a slot
+                // (`func-pointer-param`, `member-func-pointer-param`,
+                // `array-pointer-param` / `array-ref-param`) stop AT
+                // the `=` and leave the payload here for us. Same
+                // shape test as the raw-declarator path below: the
+                // default must already be one folded Expr node — that
+                // is what bounds the expression (an unparenthesised
+                // comma can never be inside it, and `f(1, 2)` / `{1,
+                // 2}` have folded into a single CallExpr / InitList by
+                // then). If it hasn't folded yet, break: the trailing-
+                // alive-children check rejects the whole match and a
+                // later pass retries with a settled tree.
+                if (j < p.children.size()
+                    && is_punct(peek(p, j), PunctuatorId::Assign)) {
+                    const Node* e = peek(p, j, 1);
+                    if (!e || !is_expr_kind(e->kind)) break;
+                    slot.init = index_alive_offset(p, j, 1);
+                    j = slot.init + 1;
+                    skip_tombs(j);
+                }
                 slots.push_back(slot);
                 if (j >= p.children.size()) break;
                 if (!is_punct(peek(p, j), PunctuatorId::Comma)) break;
                 ++j;
+                skip_tombs(j);
                 continue;
             }
             // CB-194 — generic `binary-op` may have grabbed an
@@ -429,9 +455,30 @@ public:
         for (const ParamSlot& s : slots) {
             // Pre-folded ParamDecl (from `func-pointer-param`): pass
             // through unchanged — its children already match the
-            // `(Type, Name [, Init])` shape this loop would build.
+            // `(Type, Name [, Init])` shape this loop would build —
+            // except for a default argument, which the pre-folding
+            // rule deliberately left behind for us to attach (#849).
             if (p.children[s.type]->kind == NodeKind::ParamDecl) {
-                list->children.push_back(std::move(p.children[s.type]));
+                NodePtr pre = std::move(p.children[s.type]);
+                if (s.init != kNoInit) {
+                    // Same child shape the raw-declarator path below
+                    // builds: (Type, Name, Init). An unnamed pre-folded
+                    // declarator (`int (*)[3] = &arr`) gets the CB-163
+                    // empty-NameRef stub so the init still lands at
+                    // children[2] and `param_count_min` sees the
+                    // default. Downstream cannot tell the two paths
+                    // apart.
+                    if (pre->children.size() < 2) {
+                        auto stub = std::make_unique<Node>();
+                        stub->kind = NodeKind::NameRef;
+                        stub->start_loc = pre->start_loc;
+                        stub->end_loc = pre->end_loc;
+                        pre->children.push_back(std::move(stub));
+                    }
+                    pre->end_loc = p.children[s.init]->end_loc;
+                    pre->children.push_back(std::move(p.children[s.init]));
+                }
+                list->children.push_back(std::move(pre));
                 continue;
             }
             const Node& start_n = *p.children[s.type];

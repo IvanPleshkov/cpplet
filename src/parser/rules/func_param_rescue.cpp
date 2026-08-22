@@ -186,12 +186,36 @@ public:
         // `begin` / `end` / `size` from `<iterator>` never folds into
         // a FuncDef and the picker for `std::end(arr)` only sees the
         // generic `end(C&)` form (which chokes on `arr.end()`).
-        if (inner.kind == NodeKind::SubscriptExpr
+        //
+        // #849 — with a DEFAULT ARGUMENT the same declarator arrives one
+        // level deeper: `binary-op` fused it with the default into
+        // `BinaryOp(=, SubscriptExpr(...), Init)` before this rule ran,
+        // so the shape test below missed and the whole declaration
+        // stranded. Peel that wrapper, decode the declarator exactly as
+        // before, and hand the init through as the ParamDecl's third
+        // child — the same `(Type, Name, Init)` shape `param-list`
+        // produces for the multi-parameter spelling
+        // `void f(int (*a)[3] = &arr, int n)`. The peel is confined to
+        // this branch on purpose: the NameRef branches above share their
+        // silhouette with a parenthesised assignment `(x = y)`, which
+        // CB-240 deliberately leaves to `binary-op`.
+        const Node* decl_inner = &inner;
+        const Node* default_arg = nullptr;
+        if (inner.kind == NodeKind::BinaryOp
+            && inner.punct_id == PunctuatorId::Assign
             && inner.children.size() == 2
-            && inner.children[0]
-            && inner.children[0]->kind == NodeKind::CallExpr
-            && inner.children[0]->children.size() == 2) {
-            const Node& call = *inner.children[0];
+            && inner.children[0] && inner.children[1]
+            && inner.children[0]->kind == NodeKind::SubscriptExpr
+            && is_expr_kind(inner.children[1]->kind)) {
+            decl_inner = inner.children[0].get();
+            default_arg = inner.children[1].get();
+        }
+        if (decl_inner->kind == NodeKind::SubscriptExpr
+            && decl_inner->children.size() == 2
+            && decl_inner->children[0]
+            && decl_inner->children[0]->kind == NodeKind::CallExpr
+            && decl_inner->children[0]->children.size() == 2) {
+            const Node& call = *decl_inner->children[0];
             const Node& callee = *call.children[0];
             const Node& arglist = *call.children[1];
             if (is_type_kind(callee.kind)
@@ -205,7 +229,7 @@ public:
                 && arglist.children[0]->children[0]
                 && arglist.children[0]->children[0]->kind
                     == NodeKind::NameRef) {
-                const Node& size_n = *inner.children[1];
+                const Node& size_n = *decl_inner->children[1];
                 if (size_n.kind == NodeKind::NameRef
                     || size_n.kind == NodeKind::IntegerLit) {
                     const Node& name_n = *arglist.children[0]->children[0];
@@ -223,9 +247,15 @@ public:
                         wrap->punct_id = PunctuatorId::Amp;
                     }
                     wrap->children.push_back(std::move(arr));
-                    auto pd = fresh(NodeKind::ParamDecl, callee, name_n);
+                    auto pd = fresh(NodeKind::ParamDecl, callee,
+                                     default_arg ? *default_arg : name_n);
                     pd->children.push_back(std::move(wrap));
                     pd->children.push_back(deep_copy(name_n));
+                    // #849 — default argument as children[2], the shape
+                    // every other defaulted ParamDecl carries.
+                    if (default_arg) {
+                        pd->children.push_back(deep_copy(*default_arg));
+                    }
                     auto pl = fresh(NodeKind::ParamList, callee, name_n);
                     pl->children.push_back(std::move(pd));
                     auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
