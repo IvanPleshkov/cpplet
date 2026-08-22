@@ -1,0 +1,93 @@
+// #812 — a QUALIFIED call to a base-class member function,
+// `b.A::f(x)`. The qualifier redirects the method lookup to the named
+// base (so a derived overload that HIDES it does not win) and, per
+// [class.virtual]/15, suppresses dynamic dispatch. Before the fix
+// every one of these lowered to a Placeholder and trapped at run
+// time; the data-member form `b.A::x` already worked (#627).
+// Each assert returns its own number so the exit code names it.
+struct A {
+    int x;
+    int f(int) { return 6; }
+    virtual int v() { return 1; }
+    virtual ~A() {}
+};
+
+struct B : A {
+    int f(char*) { return 3; }   // hides A::f(int)
+    int v() override { return 2; }
+};
+
+// A derived class that hides nothing at all — the qualified call has
+// to work here too (the issue's second table row).
+struct C : A { };
+
+// Three levels, each overriding: a qualifier has to name exactly one
+// link of the chain, and `this->A::v()` from inside a member body is
+// the same suppression the unqualified-receiver form already had
+// (#639).
+struct M : A { int v() override { return 2; } };
+struct L : M {
+    int v() override { return 3; }
+    int base_v() { return this->A::v(); }
+    int mid_v()  { return M::v(); }
+};
+
+int main() {
+    B b;
+    B* p = &b;
+    B& r = b;
+    char c = 0;
+
+    // 1..3 — non-virtual, hidden base overload: object / pointer /
+    // reference receivers all reach A::f(int).
+    if (b.A::f(1) != 6) return 1;
+    if (p->A::f(1) != 6) return 2;
+    if (r.A::f(1) != 6) return 3;
+
+    // 4..6 — virtual and overridden: the qualification devirtualises,
+    // so A::v runs even though B::v overrides it.
+    if (b.A::v() != 1) return 4;
+    if (p->A::v() != 1) return 5;
+    if (r.A::v() != 1) return 6;
+
+    // 7 — through a BASE pointer, still devirtualised.
+    A* ap = &b;
+    if (ap->A::v() != 1) return 7;
+
+    // 8 — the unqualified virtual call still dispatches dynamically.
+    if (b.v() != 2) return 8;
+    if (ap->v() != 2) return 9;
+
+    // 10 — name hiding itself is unchanged: B::f(char*) still wins
+    // for the unqualified spelling.
+    if (b.f(&c) != 3) return 10;
+
+    // 11 — qualifying with the DERIVED class picks the derived one.
+    if (b.B::f(&c) != 3) return 11;
+
+    // 12..13 — nothing hidden: the qualified call is still legal.
+    C cc;
+    if (cc.A::f(1) != 6) return 12;
+    if (cc.A::v() != 1) return 13;
+
+    // 14 — the data-member form keeps working alongside it (#627).
+    b.x = 9;
+    if (b.A::x != 9) return 14;
+
+    // 15..19 — three levels deep: each qualifier names exactly one
+    // link of the chain, from outside and from inside a member body
+    // (the latter is the #639 implicit-receiver path, unchanged).
+    L l;
+    if (l.v() != 3) return 15;
+    if (l.A::v() != 1) return 16;
+    if (l.M::v() != 2) return 17;
+    if (l.base_v() != 1) return 18;
+    if (l.mid_v() != 2) return 19;
+
+    // 20..21 — through a BASE pointer to a two-level override.
+    A* lp = &l;
+    if (lp->v() != 3) return 20;
+    if (lp->A::v() != 1) return 21;
+
+    return 0;
+}

@@ -1827,6 +1827,18 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
             emit_ambiguous_member(n, *cls, leaf->text);
             return placeholder(n, "ambiguous member access");
         }
+        // Same #815 gap one spelling over: `d.B::n` where `n` is a
+        // STATIC of `B` has no field slot for `qualified_member_path`
+        // to find. Resolve it in the QUALIFIER's scope (and its
+        // bases) — the qualifier is exactly the class the name is
+        // looked up in ([basic.lookup.qual]).
+        if (Class* qual_cls = class_for_qualifier(*qualifier)) {
+            if (IrNodePtr sv = static_member_value_through_bases(
+                    qual_cls, leaf->text, n)) {
+                return sequence_discarded(std::move(obj_ir),
+                                          std::move(sv), n);
+            }
+        }
         return placeholder(n, "qualified member is not a data field");
     }
     if (find_field(cls, field_ast.text, path, ambiguous)) {
@@ -1847,55 +1859,97 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
     // `Cls::name` path emits; a constexpr Variable with a literal
     // init folds to the literal. Either way `sequence_discarded`
     // re-attaches the object expression in front (#522).
-    if (cls->ast_back) {
-        if (Scope* cls_scope = st_.scope_for(cls->ast_back)) {
-            if (const auto* hit = cls_scope->find_direct(field_ast.text)) {
-                for (const Declaration* sd : *hit) {
-                    if (!sd || sd->kind != DeclKind::Variable) continue;
-                    if (auto it = global_var_map_.find(sd);
-                        it != global_var_map_.end()) {
-                        auto out = make_node(IrKind::GlobalRef, n);
-                        out->global_ref = it->second;
-                        out->type = it->second->type;
-                        return sequence_discarded(std::move(obj_ir),
-                                                  std::move(out), n);
-                    }
-                    if (!sd->is_constexpr || !sd->ast_node) continue;
-                    const Node* vd = sd->ast_node;
-                    if (vd->kind != NodeKind::VarDecl
-                        || vd->children.size() < 3
-                        || !vd->children[2]) continue;
-                    const Node& init = *vd->children[2];
-                    if (init.kind == NodeKind::IntegerLit) {
-                        auto out = make_node(IrKind::IntConst, n);
-                        out->int_value = init.int_value;
-                        out->type = module_->types.int_t(32, true);
-                        return sequence_discarded(std::move(obj_ir),
-                                                  std::move(out), n);
-                    }
-                    if (init.kind == NodeKind::BoolLit) {
-                        auto out = make_node(IrKind::BoolConst, n);
-                        out->bool_value =
-                            (init.keyword_id == KeywordId::True);
-                        out->type = module_->types.bool_t();
-                        return sequence_discarded(std::move(obj_ir),
-                                                  std::move(out), n);
-                    }
-                    if (init.kind == NodeKind::FloatLit) {
-                        auto out = make_node(IrKind::FloatConst, n);
-                        out->float_value = init.float_value;
-                        out->type = module_->types.float_t(64);
-                        return sequence_discarded(std::move(obj_ir),
-                                                  std::move(out), n);
-                    }
-                }
-            }
-        }
+    //
+    // #815 — the declaration may live in a BASE class. Statics have
+    // no field slot, so the `find_field` walk above cannot see them,
+    // and this lookup used to consult the receiver's OWN scope only:
+    // every INHERITED static answered nothing and fell through to
+    // the Placeholder below. `this->n` is the shape the issue
+    // reports (a dependent base makes it the only legal spelling),
+    // but the miss was never template-specific — plain
+    // `struct D : B {}; d.n;` failed identically.
+    if (IrNodePtr sv = static_member_value_through_bases(
+            cls, field_ast.text, n)) {
+        return sequence_discarded(std::move(obj_ir), std::move(sv), n);
     }
     // Could be a bare method-reference like `obj.foo` outside a
     // call. We don't model first-class function references in IR
     // yet; defer.
     return placeholder(n, "member is not a data field");
+}
+
+// One class's own scope; see the header for the contract.
+IrNodePtr Lowerer::static_member_value_in_class(Class* cls,
+                                                std::string_view name,
+                                                const Node& src) {
+    if (!cls || !cls->ast_back) return nullptr;
+    Scope* cls_scope = st_.scope_for(cls->ast_back);
+    if (!cls_scope) return nullptr;
+    const auto* hit = cls_scope->find_direct(name);
+    if (!hit) return nullptr;
+    for (const Declaration* sd : *hit) {
+        if (!sd || sd->kind != DeclKind::Variable) continue;
+        if (auto it = global_var_map_.find(sd);
+            it != global_var_map_.end()) {
+            auto out = make_node(IrKind::GlobalRef, src);
+            out->global_ref = it->second;
+            out->type = it->second->type;
+            return out;
+        }
+        if (!sd->is_constexpr || !sd->ast_node) continue;
+        const Node* vd = sd->ast_node;
+        if (vd->kind != NodeKind::VarDecl
+            || vd->children.size() < 3
+            || !vd->children[2]) continue;
+        const Node& init = *vd->children[2];
+        if (init.kind == NodeKind::IntegerLit) {
+            auto out = make_node(IrKind::IntConst, src);
+            out->int_value = init.int_value;
+            out->type = module_->types.int_t(32, true);
+            return out;
+        }
+        if (init.kind == NodeKind::BoolLit) {
+            auto out = make_node(IrKind::BoolConst, src);
+            out->bool_value = (init.keyword_id == KeywordId::True);
+            out->type = module_->types.bool_t();
+            return out;
+        }
+        if (init.kind == NodeKind::FloatLit) {
+            auto out = make_node(IrKind::FloatConst, src);
+            out->float_value = init.float_value;
+            out->type = module_->types.float_t(64);
+            return out;
+        }
+    }
+    return nullptr;
+}
+
+// The class, then its transitive bases breadth-first (#815). Own
+// members hide inherited ones ([class.member.lookup]), which the
+// level-by-level order gives for free; `seen` is the diamond guard.
+IrNodePtr Lowerer::static_member_value_through_bases(Class* cls,
+                                                     std::string_view name,
+                                                     const Node& src) {
+    if (!cls) return nullptr;
+    std::vector<Class*> level{cls};
+    std::unordered_set<Class*> seen{cls};
+    while (!level.empty()) {
+        for (Class* c : level) {
+            if (IrNodePtr v = static_member_value_in_class(c, name, src)) {
+                return v;
+            }
+        }
+        std::vector<Class*> next;
+        for (Class* c : level) {
+            if (!c) continue;
+            for (Class* b : c->bases) {
+                if (!b || !seen.insert(b).second) continue;
+                next.push_back(b);
+            }
+        }
+        level = std::move(next);
+    }
+    return nullptr;
 }
 
 IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {

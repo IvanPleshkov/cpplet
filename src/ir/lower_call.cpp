@@ -2581,6 +2581,41 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // class-template-instance name (`~pair<int, int>`), not
         // the primary's bare name.
         const Node* method_ast_ptr = callee.children[1].get();
+        // #812 — `b.A::f(x)`: a QUALIFIED call to a base-class member
+        // function. The member slot is a `QualifiedName` naming the
+        // base the function is looked up in, exactly as it is for the
+        // DATA-member form `d.B1::x` that `lower_member_access` peels
+        // (#627) — but this path only ever accepted a bare NameRef,
+        // so every qualified CALL fell out at the "method not
+        // NameRef" Placeholder below, hidden base overload or not.
+        //
+        // Two consequences follow from the qualifier and both are
+        // handled below: the method is looked up in the QUALIFIER's
+        // class (so a derived overload that hides the base one does
+        // not win, [class.member.lookup]) and dynamic dispatch is
+        // suppressed ([class.virtual]: explicit qualification with
+        // `::` suppresses the virtual call mechanism — `b.A::v()` is
+        // *the* way to devirtualise). The receiver stays the
+        // most-derived pointer, per the #593 rule the
+        // inherited-method path already follows.
+        const Node* method_qualifier = nullptr;
+        const Node* qualified_method_ast = nullptr;
+        if (!is_dtor_call && method_ast_ptr
+            && method_ast_ptr->kind == NodeKind::QualifiedName
+            && method_ast_ptr->children.size() >= 2) {
+            const Node* q = method_ast_ptr->children[
+                method_ast_ptr->children.size() - 2].get();
+            const Node* lf = method_ast_ptr->children.back().get();
+            if (q && lf
+                && (lf->kind == NodeKind::NameRef
+                    || lf->kind == NodeKind::TemplateId)) {
+                method_qualifier = q;
+                qualified_method_ast = method_ast_ptr;
+                // Hand the leaf to the TemplateId descent below, so
+                // `b.A::f<int>()` keeps its member-template handling.
+                method_ast_ptr = lf;
+            }
+        }
         // Preserve the original TemplateId so the find_method
         // fallback can rebuild the mangled instance name
         // (`cast_ptr<int>`) when bare-name lookup misses an
@@ -2710,6 +2745,19 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             return placeholder(n, "member-call on non-class type");
         }
 
+        // #812 — the class the METHOD NAME is looked up in. Normally
+        // the receiver's class; for `b.A::f(x)` the qualifier's,
+        // which is what makes a base overload hidden by a derived
+        // one reachable without a `using`-declaration. Falls back to
+        // the receiver class when the qualifier names something we
+        // can't map to a Class (one-sided: no worse than before).
+        Class* lookup_cls = cls;
+        if (method_qualifier) {
+            if (Class* qc = class_for_qualifier(*method_qualifier)) {
+                lookup_cls = qc;
+            }
+        }
+
         // Receiver const-ness from the source-level AST — IR
         // types don't carry cv, so we ask the source. The dot
         // form (`x.method()`) inspects `obj_ast` directly; the
@@ -2753,6 +2801,29 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             method = cs_it->second;
         } else {
             method = resolve_member_call_target_pinned(method_ast);
+            // #812 — for `b.A::f(x)` the semantic resolver pins the
+            // target on the QualifiedName node, not on its leaf.
+            if (!method && qualified_method_ast) {
+                method = resolve_member_call_target_pinned(
+                    *qualified_method_ast);
+            }
+        }
+        // #812 — a pin is only usable here if it names a member of
+        // the QUALIFIER's class (or one of its bases). A pin left on
+        // the derived override would silently undo the qualification,
+        // which is the one thing `b.A::f(...)` is written to prevent;
+        // drop it and let the find_method below search `lookup_cls`.
+        if (method && method_qualifier && lookup_cls != cls) {
+            bool pin_ok = (method->owning_class == lookup_cls);
+            if (!pin_ok && method->owning_class) {
+                std::vector<std::size_t> probe;
+                bool probe_ambig = false;
+                pin_ok = path_to_subobject(lookup_cls,
+                                            method->owning_class,
+                                            probe, probe_ambig)
+                         && !probe_ambig;
+            }
+            if (!pin_ok) method = nullptr;
         }
         if (!method) {
             // Pass the call's user-arg count so the picker
@@ -2780,7 +2851,7 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 dtor_name_buf.append(method_ast.text);
                 lookup_name = dtor_name_buf;
             }
-            method = find_method(cls, lookup_name, ambiguous,
+            method = find_method(lookup_cls, lookup_name, ambiguous,
                                   recv_is_const, call_arg_count,
                                   recv_is_rvalue);
             // #601: `p->~T()` where T is bound to an ALIAS of the
@@ -2826,7 +2897,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             // base is rankable too, as long as the tie is not a
             // [P5b]/[P5c] subobject verdict — see `repick_candidates`.
             std::vector<Function*> hits =
-                callable_select::repick_candidates(cls, method_ast.text);
+                callable_select::repick_candidates(lookup_cls,
+                                                   method_ast.text);
             // Pre-lower each arg once so we can ask its IR type
             // for type-based discrimination (class vs pointer,
             // int vs pointer). The pre-lower is read-only — the
@@ -2856,7 +2928,8 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
             }
         }
         if (ambiguous) {
-            emit_ambiguous_member(n, *cls, method_ast.text, call_arg_count);
+            emit_ambiguous_member(n, *lookup_cls, method_ast.text,
+                                   call_arg_count);
             return placeholder(n, "ambiguous member call");
         }
         // CB-156 — member-template call site (`h.cast_ptr<T>()`).
@@ -2889,21 +2962,22 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 // ordinary class member templates whose instances
                 // get registered without the class prefix.
                 bool m_ambig = false;
-                Function* m2 = find_method(cls, mangled, m_ambig,
+                Function* m2 = find_method(lookup_cls, mangled, m_ambig,
                                             recv_is_const, -1);
-                if (!m2 && !cls->name.empty()) {
+                if (!m2 && !lookup_cls->name.empty()) {
                     // Member-template-of-class-template path
                     // registers with the prefixed form
                     // (`V<int>::eb<int, int>` /
                     // `holder::cast_ptr<int>`). Build that and
                     // retry.
                     std::string prefixed;
-                    prefixed.reserve(cls->name.size() + 2
+                    prefixed.reserve(lookup_cls->name.size() + 2
                                        + mangled.size());
-                    prefixed.append(cls->name.data(), cls->name.size());
+                    prefixed.append(lookup_cls->name.data(),
+                                     lookup_cls->name.size());
                     prefixed.append("::");
                     prefixed.append(mangled);
-                    m2 = find_method(cls, prefixed, m_ambig,
+                    m2 = find_method(lookup_cls, prefixed, m_ambig,
                                       recv_is_const, -1);
                 }
                 if (m2 && !m_ambig) method = m2;
@@ -3054,7 +3128,18 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
         // the vtable slot (computed against the static receiver
         // class) so single-inheritance dispatches O(1) instead of
         // walking the method list by name.
-        const IrKind call_kind = method->is_virtual
+        //
+        // #812 — UNLESS the member name is explicitly qualified.
+        // [class.virtual]: an explicitly qualified member name
+        // suppresses the virtual call mechanism, so `b.A::v()` runs
+        // the function qualified lookup found and not the override —
+        // the standard way to devirtualise. This is the same
+        // suppression
+        // the implicit-receiver form `A::v()` already applies inside
+        // a member body (#639); `this` still stays the most-derived
+        // pointer, so calls made *inside* `A::v` keep dispatching
+        // dynamically.
+        const IrKind call_kind = (method->is_virtual && !method_qualifier)
             ? IrKind::VirtualCall
             : IrKind::Call;
         auto out = make_node(call_kind, n);

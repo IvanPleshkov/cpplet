@@ -1453,6 +1453,21 @@ private:
     // layout `build_field_chain` walks.
     bool qualified_member_path(Class* recv_cls, const Node& qualifier, std::string_view name, std::vector<std::size_t>& out_path, bool& out_ambiguous);
 
+    // #815 — a STATIC data member reached through an instance
+    // (`d.n`, `this->n`). Statics own no field slot, so `find_field`
+    // cannot see them; these two resolve the name in class SCOPES
+    // instead and return the member's value (a GlobalRef for a static
+    // with storage, a folded literal for a constexpr one), or null.
+    //
+    // `..._in_class` searches one class's own scope only;
+    // `..._through_bases` layers the inherited half of
+    // [class.member.lookup] on top: the class first, then its
+    // transitive bases breadth-first, so an own member HIDES an
+    // inherited one. Diamond-guarded. One-sided — a miss just leaves
+    // the caller on its existing Placeholder path.
+    IrNodePtr static_member_value_in_class(Class* cls, std::string_view name, const Node& src);
+    IrNodePtr static_member_value_through_bases(Class* cls, std::string_view name, const Node& src);
+
     static bool is_vbase_slot(Class* cls, std::size_t slot_idx);
 
     // Does the source-level type carried by `decl_ast` (a ParamDecl /

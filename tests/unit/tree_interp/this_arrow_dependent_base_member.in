@@ -1,0 +1,97 @@
+// #815 — `this->member` naming a member of a DEPENDENT base
+// (`template <class T> struct Der : Base<T>`). [temp.dep]/3 makes the
+// unqualified spelling not find the name, so `this->` is the only
+// idiomatic way to reach inherited state from a template — it is what
+// every CRTP / policy-base mixin is written with.
+//
+// The miss was NOT template-specific: a STATIC data member has no
+// field slot, and the lowerer's static-through-instance fallback
+// consulted the receiver's OWN class scope only, so every INHERITED
+// static answered nothing and lowered to a Placeholder. Plain
+// `struct D : B {}; d.n;` failed identically. Non-static data
+// members and member functions of a dependent base already worked.
+// Each assert returns its own number so the exit code names it.
+template <class T>
+struct Base {
+    static constexpr int n = 3;
+    int m;
+    int mf() { return 5; }
+};
+
+template <class T>
+struct Der : Base<T> {
+    int get_this()  { return this->n; }          // the reported bug
+    int get_qual()  { return Base<T>::n; }       // the working control
+    int get_both()  { return this->n + Base<T>::n; }
+    int read()      { return this->m; }
+    void write(int x) { this->m = x; }
+    int call()      { return this->mf(); }
+};
+
+// Static member of a NON-dependent base, reached through an instance
+// — the same lookup gap, one template less.
+struct PlainBase { static constexpr int k = 7; };
+struct PlainDer : PlainBase { int get() { return this->k; } };
+
+// Two levels of bases plus a sibling that HIDES the inherited name:
+// an own member must still win over the inherited one.
+struct Mid : PlainBase { };
+struct Leaf : Mid { };
+struct Shadow : PlainBase { static constexpr int k = 8; };
+
+// A non-constexpr inherited static has real storage, so it must
+// resolve to the same GlobalVar the `Cls::name` spelling reaches —
+// writing through `this->` has to be visible through every other
+// spelling of the same object.
+struct StoreBase { static int s; };
+int StoreBase::s = 4;
+struct StoreDer : StoreBase {
+    int bump() { this->s = this->s + 1; return this->s; }
+};
+
+int main() {
+    // 1..4 — instantiation #1.
+    Der<char> dc;
+    if (dc.get_this() != 3) return 1;
+    if (dc.get_qual() != 3) return 2;
+    if (dc.get_both() != 6) return 3;
+    if (dc.call() != 5) return 4;
+
+    // 5..6 — read/write of a non-static member through `this->`.
+    dc.write(41);
+    if (dc.read() != 41) return 5;
+    if (dc.m != 41) return 6;
+
+    // 7..10 — instantiation #2 with a different T is independent.
+    Der<double> dd;
+    if (dd.get_this() != 3) return 7;
+    if (dd.get_both() != 6) return 8;
+    dd.write(12);
+    if (dd.read() != 12) return 9;
+    if (dc.read() != 41) return 10;
+
+    // 11..12 — non-template base + derived, `this->` and plain `.`.
+    PlainDer pd;
+    if (pd.get() != 7) return 11;
+    if (pd.k != 7) return 12;
+
+    // 13 — inherited through two levels.
+    Leaf lf;
+    if (lf.k != 7) return 13;
+
+    // 14 — an own member HIDES the inherited one.
+    Shadow sh;
+    if (sh.k != 8) return 14;
+
+    // 15 — the qualified spelling names the base's copy explicitly.
+    if (sh.PlainBase::k != 7) return 15;
+
+    // 16..18 — an inherited static with STORAGE: written through
+    // `this->`, read back through all three spellings.
+    StoreDer sd;
+    if (sd.bump() != 5) return 16;
+    if (StoreBase::s != 5) return 17;
+    if (sd.s != 5) return 18;
+
+    return 0;
+}
