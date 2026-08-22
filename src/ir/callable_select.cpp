@@ -863,6 +863,32 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
                         i < arg_types.size() ? arg_types[i] : nullptr)) {
                 sum -= 20;
             }
+            // The EMPTY list is the mirror image ([over.ics.list]/4
+            // vs /6): `{}` against a scalar is value-initialization —
+            // a standard conversion sequence — while `{}` against a
+            // class goes through the default constructor, a USER-
+            // DEFINED conversion, which ranks strictly worse. That is
+            // how `pick_constructor(base, /*args=*/{})` in cpplet's
+            // own lower_class_init.cpp must pick the (Class*, size_t)
+            // overload over (Class*, const vector<TypePtr>&) — found
+            // when #803's implicit this-capture correctly rewrote the
+            // call into the member-call ladder and the tie surfaced
+            // as the #530 misnomer (night regression, 2026-08-22).
+            // One-sided: a class param stays at 0 — `{}` CAN
+            // initialize it (default ctor), it just ranks below.
+            if (a->kind == NodeKind::InitList && a->children.empty()
+                && pv && pv->type) {
+                const Type* pty = pv->type;
+                if (pty->kind == TypeKind::Reference && pty->pointee) {
+                    pty = pty->pointee;
+                }
+                if (pty && (pty->kind == TypeKind::Int
+                            || pty->kind == TypeKind::Float
+                            || pty->kind == TypeKind::Bool
+                            || pty->kind == TypeKind::Pointer)) {
+                    sum += 40;
+                }
+            }
             // #763 — same blind spot as CB-111 above, one step wider.
             // A brace-init arg with TWO OR MORE elements pre-lowers to
             // lower_expr's "multi-element brace-init" placeholder, so

@@ -1,0 +1,43 @@
+// Night regression 2026-08-22: an EMPTY braced argument `{}` against
+// an overload pair (scalar) vs (const class&) must pick the scalar —
+// [over.ics.list]/4 value-initialization is a standard conversion,
+// while /6's default-ctor route is a user-defined one.
+//
+// The real shape is cpplet's own lower_class_init.cpp:
+// `pick_constructor(base, /*args=*/{})` against (Class*, size_t) /
+// (Class*, const vector<TypePtr>&) — clean until #803's implicit
+// this-capture (correctly) rewrote the call inside the emit_one
+// lambda into the member-call ladder, where the untyped `{}` tied
+// the re-pick at 55:55 and surfaced as the #530-misnomer "ambiguous
+// member". Caught only by the self-interp sweep, not the suites —
+// hence this test.
+
+struct Vec { int n; Vec() : n(-1) {} };
+
+struct L {
+    int tag = 0;
+    int pick(int* c, unsigned long count) { tag = 1; return (int)count; }
+    int pick(int* c, const Vec& v)        { tag = 2; return v.n; }
+    // The member-ladder path through a this-capturing lambda — the
+    // exact regression shape.
+    int drive() {
+        int x = 7;
+        auto emit_one = [&](int* c) { return pick(c, {}); };
+        return emit_one(&x);
+    }
+};
+
+int main() {
+    L l;
+    int r = l.drive();
+    if (l.tag != 1) return 1;      // scalar overload must win
+    if (r != 0) return 2;          // {} value-initializes to 0
+    // Direct (non-lambda) spelling stays correct too.
+    L l2;
+    int y = 3;
+    if (l2.pick(&y, {}) != 0 || l2.tag != 1) return 3;
+    // A REAL vector-ish arg still picks the class overload.
+    Vec v; v.n = 42;
+    if (l2.pick(&y, v) != 42 || l2.tag != 2) return 4;
+    return 0;
+}
