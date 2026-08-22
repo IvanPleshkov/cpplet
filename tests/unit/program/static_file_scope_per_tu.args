@@ -1,0 +1,3 @@
+# aux_static_file_scope.cpp is TU 1, this test's .in is TU 2 (#798).
+--program
+tests/unit/program/aux_static_file_scope.cpp

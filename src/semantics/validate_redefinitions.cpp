@@ -680,7 +680,24 @@ struct Checker {
     // all separate regions and appear as separate nodes here.
     void check_region(Node& region) {
         if (!region_parsed_cleanly(region)) return;
-        std::unordered_set<std::string_view> vars;
+        // #798: under `--program` the merged Root holds EVERY TU's
+        // top-level declarations as siblings, and "redefinition" is a
+        // per-TU rule — two TUs may each declare `static int helper()`
+        // or reopen their own unnamed namespace. Prefixing the key with
+        // the declaration's TU stamp keeps the check exactly as strict
+        // WITHIN one TU and silent across TUs. Cross-TU duplicates of
+        // externally-linked entities are not this pass's business: the
+        // ProgramMerger has already dropped or diagnosed them by the
+        // time we run. Single-TU runs stamp 0 everywhere, so the prefix
+        // is constant and the behaviour is byte-identical.
+        auto tu_key = [](std::string base, const Node& d) {
+            if (d.tu_index != 0) {
+                base += '\x01';
+                base += std::to_string(d.tu_index);
+            }
+            return base;
+        };
+        std::unordered_set<std::string> vars;
         std::unordered_set<std::string> funcs;
         for (auto& raw : region.children) {
             if (!raw) continue;
@@ -696,7 +713,8 @@ struct Checker {
                 // the same region is explicitly allowed, the earlier name
                 // just becomes unnameable.
                 if (name->text == "_") continue;
-                if (!vars.insert(name->text).second) {
+                if (!vars.insert(tu_key(std::string(name->text), d))
+                         .second) {
                     diag.error(loc_of(d), "redefinition of '"
                                               + std::string(name->text)
                                               + "'");
@@ -705,7 +723,7 @@ struct Checker {
                 std::string key;
                 if (!signature_key(d, key)) continue;
                 const Node* name = child_at(d, 1);
-                if (!funcs.insert(key).second) {
+                if (!funcs.insert(tu_key(std::move(key), d)).second) {
                     diag.error(loc_of(d), "redefinition of '"
                                               + std::string(name->text)
                                               + "'");

@@ -482,6 +482,13 @@ void register_struct_decl(SymbolTable& st, const Node& sd, Scope* parent) {
             if (cand->kind != DeclKind::Type) continue;
             if (!cand->ast_node) continue;
             if (cand->ast_node->kind != NodeKind::ClassDecl) continue;
+            // #798: never coalesce across TUs. Two TUs may each define
+            // `struct Checker` in their own unnamed namespace — merged,
+            // they are siblings in ONE scope, and coalescing them fused
+            // both member sets into one class scope AND re-pointed the
+            // Declaration at the later TU's body. That is how a call in
+            // TU 1 came to be checked against TU 2's member.
+            if (!decl_visible_in_tu(cand, sd.tu_index)) continue;
             existing = cand;
             break;
         }
@@ -683,6 +690,14 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
         if (!body_scope) {
             body_scope = st.make_scope(ScopeKind::Namespace, parent, &nd);
             body_scope->is_inline_namespace = true;
+            // #798: under `--program` the reuse slot above is shared by
+            // every TU that opened an unnamed namespace in this
+            // enclosing scope — the merged tree has exactly one of them.
+            // Keeping the single scope preserves the within-TU re-open
+            // semantics (#763) intact; TU separation is done per
+            // Declaration instead (`tu_local_index`, tagged in
+            // `make_declaration` off this flag) and enforced by lookup.
+            body_scope->is_unnamed_namespace = true;
             parent->has_inline_namespace_children = true;
             parent->anon_namespace_scope = body_scope;
         }
@@ -1137,6 +1152,9 @@ void register_deduction_guide(SymbolTable& st, const Node& dg, Scope* parent) {
     for (Declaration* d : *hits) {
         if (d->kind != DeclKind::Type) continue;
         if (!d->is_template) continue;
+        // #798: a guide belongs to the TU that wrote it; it must not
+        // attach to another TU's same-named unnamed-namespace template.
+        if (!decl_visible_in_tu(d, dg.tu_index)) continue;
         d->deduction_guides.push_back(&dg);
         return;
     }
@@ -1450,6 +1468,11 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
                 for (Declaration* cand : *hit) {
                     if (!cand->is_template) continue;
                     if (!cand->template_decl_node) continue;
+                    // #798: a specialization can only specialize a
+                    // primary its own TU can see.
+                    if (!decl_visible_in_tu(cand, spec_name->tu_index)) {
+                        continue;
+                    }
                     const Node& cand_td = *cand->template_decl_node;
                     if (cand_td.children.empty()) continue;
                     const Node& cand_params = *cand_td.children[0];
@@ -1608,8 +1631,18 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
     if (nm.empty()) return;
     Declaration* d = nullptr;
     if (const auto* hit = parent->find_direct(nm); hit && !hit->empty()) {
-        d = hit->back();
-    } else {
+        // #798: the last declaration of this name in `parent` may belong
+        // to a DIFFERENT TU's unnamed namespace — pinning the template
+        // flags on it would describe the wrong entity. Take the last one
+        // this TU can actually see.
+        for (auto it = hit->rbegin(); it != hit->rend(); ++it) {
+            if (decl_visible_in_tu(*it, inner_decl.tu_index)) {
+                d = *it;
+                break;
+            }
+        }
+    }
+    if (!d) {
         // Templated friend in a class body: the `DeclModifierList`
         // visit rerouted the inner Declaration out of `parent` (the
         // class scope) into the enclosing namespace AND pulled it
@@ -2023,6 +2056,24 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                             && d->kind == DeclKind::Variable) {
                             d->is_static_local = true;
                         }
+                        // #798: `static` at NAMESPACE scope means
+                        // internal linkage — the name belongs to this
+                        // TU alone. Under `--program` every TU's
+                        // namespace-scope declarations share one scope,
+                        // so without this tag two TUs' `static helper`
+                        // collide (a bogus `redefinition`, and calls
+                        // binding to the other TU's body). Block-scope
+                        // `static` is storage duration, not linkage —
+                        // it never reaches here (its scope is a
+                        // Function / Block).
+                        if (mod_static && !in_class && visit_target
+                            && (visit_target->kind == ScopeKind::Global
+                                || visit_target->kind
+                                       == ScopeKind::Namespace)
+                            && (d->kind == DeclKind::Function
+                                || d->kind == DeclKind::Variable)) {
+                            d->tu_local_index = inner.tu_index;
+                        }
                         if (mod_inline) d->is_inline = true;
                         if (mod_constexpr) d->is_constexpr = true;
                         if (mod_consteval) d->is_consteval = true;
@@ -2168,6 +2219,18 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                             node.text, DeclKind::Namespace, current, &node);
                         alias->location = node.start_loc;
                         alias->introduced_scope = d->introduced_scope;
+                        // #798: a namespace alias is a declaration of
+                        // the TU that wrote it, never a program-wide
+                        // one. Merged into one scope tree, TU 3's
+                        // `namespace fs = std::filesystem;` otherwise
+                        // makes `fs::path` resolve in TU 7 too — which
+                        // silently DELETES TU 7's genuine "undeclared
+                        // identifier 'fs'" diagnostic.
+                        if (current
+                            && (current->kind == ScopeKind::Global
+                                || current->kind == ScopeKind::Namespace)) {
+                            alias->tu_local_index = node.tu_index;
+                        }
                         break;
                     }
                 }

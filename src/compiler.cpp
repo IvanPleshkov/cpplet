@@ -806,6 +806,17 @@ int Compiler::run_pipeline(Stage stop) {
     // untouched.
     root = std::move(tus.front()->root);
     if (tus.size() > 1) {
+        // #798: stamp TU identity BEFORE the concatenation, while each
+        // tree is still separable. Once the children are one Root, the
+        // stamp is the only thing that still says "this declaration was
+        // written in TU 3" — which is what TU-local visibility (unnamed
+        // namespaces, file-scope `static`, namespace aliases) is keyed
+        // off in scope_builder / lookup. Single-TU runs skip this
+        // entirely and keep `tu_index == 0` everywhere, so every
+        // TU-locality check there stands down by construction.
+        stamp_tu_index(*root, 1);
+        for (std::size_t i = 1; i < tus.size(); ++i)
+            stamp_tu_index(*tus[i]->root, static_cast<std::uint32_t>(i + 1));
         semantics::ProgramMerger merger(diagnostics_);
         // Three phases, in this order (#800): register EVERY TU's
         // entities, judge the whole picture at once — so the ODR verdict

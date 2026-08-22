@@ -62,12 +62,31 @@ struct WalkScratch {
     std::vector<Declaration*> nodtor;   // direct hit minus dtor entries
 };
 
+// #798 — TU-local visibility (`decl_visible_in_tu`, declaration.h, holds
+// the contract): `--program` merges every TU's declarations into ONE
+// scope tree, so TU 3's unnamed-namespace `helper` shares a bucket with
+// TU 5's. Each is visible only to the TU that wrote it.
+bool visible_in_tu(const Declaration* d, std::uint32_t tu) {
+    return decl_visible_in_tu(d, tu);
+}
+
+// True when `bucket` holds at least one declaration `tu` may not see.
+bool has_foreign_tu_local(const std::vector<Declaration*>& bucket,
+                          std::uint32_t tu) {
+    if (tu == 0) return false;
+    for (const Declaration* d : bucket) {
+        if (!visible_in_tu(d, tu)) return true;
+    }
+    return false;
+}
+
 // Forward decl — `alias_target_scope` falls back to walk_chain when
 // the resolver didn't pin the alias body's class-template head.
 const std::vector<Declaration*>* walk_chain(const Scope* from,
                                              std::string_view name,
                                              bool& ambiguous_out,
-                                             WalkScratch& scratch);
+                                             WalkScratch& scratch,
+                                             std::uint32_t tu);
 
 // Like `spell_type_canonical` but additionally fills defaults for
 // nested TemplateId args, so the registered instance name (which
@@ -226,7 +245,10 @@ Scope* alias_target_scope(const Declaration* d) {
                 const Scope* cur_scope = nullptr;
                 WalkScratch scratch;
                 const auto* first = walk_chain(
-                    d->owning_scope, path[0], ambiguous_dummy, scratch);
+                    d->owning_scope, path[0], ambiguous_dummy, scratch,
+                    // #798: the alias body is spelled in the TU that
+                    // wrote the alias — that TU is the asking side.
+                    d->ast_node ? d->ast_node->tu_index : 0);
                 if (first) {
                     for (const Declaration* cand : *first) {
                         if (!cand) continue;
@@ -669,22 +691,30 @@ bool is_invisible_dtor_entry(const Declaration* d) {
 const std::vector<Declaration*>* walk_chain(const Scope* from,
                                             std::string_view name,
                                             bool& ambiguous_out,
-                                            WalkScratch& scratch) {
+                                            WalkScratch& scratch,
+                                            std::uint32_t tu) {
     for (const Scope* s = from; s != nullptr; s = s->parent) {
         const auto* direct = s->find_direct(name);
         // Strip invisible dtor entries from the direct hit; a bucket
         // holding ONLY the dtor must not stop the outward walk (the
         // injected-class-name / enclosing-scope declaration is what
         // the name means there).
+        // #798 strips another-TU's TU-local entries in the same pass,
+        // and for the same reason: a bucket left EMPTY by the strip must
+        // not stop the walk — TU 5 looking up `helper` must fall through
+        // TU 3's unnamed-namespace `helper` to whatever the name means
+        // further out, exactly as if TU 3's had never been declared.
         if (direct) {
             bool any_dtor = false;
             for (Declaration* d : *direct) {
                 if (is_invisible_dtor_entry(d)) { any_dtor = true; break; }
             }
-            if (any_dtor) {
+            const bool any_foreign = has_foreign_tu_local(*direct, tu);
+            if (any_dtor || any_foreign) {
                 scratch.nodtor.clear();
                 for (Declaration* d : *direct) {
-                    if (!is_invisible_dtor_entry(d)) {
+                    if (!is_invisible_dtor_entry(d)
+                        && visible_in_tu(d, tu)) {
                         scratch.nodtor.push_back(d);
                     }
                 }
@@ -774,11 +804,14 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             if (before == 0 && base_ambiguous) ambiguous_out = true;
         }
         // Same invisibility rule for the union path — a base class's
-        // dtor entry (collect_from_bases) must not surface either.
+        // dtor entry (collect_from_bases) must not surface either, and
+        // neither may another TU's TU-local name arriving through a
+        // using-directive (#798).
         scratch.uni.erase(
             std::remove_if(scratch.uni.begin(), scratch.uni.end(),
-                           [](Declaration* d) {
-                               return is_invisible_dtor_entry(d);
+                           [tu](Declaration* d) {
+                               return is_invisible_dtor_entry(d)
+                                      || !visible_in_tu(d, tu);
                            }),
             scratch.uni.end());
         if (!scratch.uni.empty()) return &scratch.uni;
@@ -872,13 +905,22 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
     LookupResult result;
     if (req.path.empty() || !req.from_scope) return result;
 
+    // #798 — which TU is asking. An explicit `req.tu` (set from the very
+    // node being resolved) wins; otherwise the starting scope answers,
+    // since scope_builder stamped every function / block / class scope
+    // with the TU whose text it was built from. Namespace and Global
+    // scopes carry 0 on purpose — under `--program` they are shared, so
+    // a lookup starting THERE has no TU context and filters nothing.
+    std::uint32_t tu = req.tu;
+    if (tu == 0) tu = req.from_scope->tu_index;
+
     // First component: scope chain. `scratch` must outlive every use of
     // `first` below — the multi-component loop iterates it while
     // `alias_target_scope` runs a nested walk_chain (#387).
     bool first_ambiguous = false;
     WalkScratch scratch;
     const auto* first = walk_chain(req.from_scope, req.path[0],
-                                    first_ambiguous, scratch);
+                                    first_ambiguous, scratch, tu);
     if (!first) return result;
     if (first_ambiguous) result.is_ambiguous = true;
 
@@ -942,6 +984,18 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
                     break;
                 }
             }
+        }
+        // #798: a qualified step must not reach another TU's TU-local
+        // member either — `ns::helper` where `helper` is TU 3's
+        // namespace-scope `static` is not a name TU 5 can spell. Same
+        // one-sided rule as the unqualified walk: an emptied hit falls
+        // through to the base / using-directive paths below.
+        std::vector<Declaration*> tu_hits;
+        if (hit && has_foreign_tu_local(*hit, tu)) {
+            for (Declaration* d : *hit) {
+                if (visible_in_tu(d, tu)) tu_hits.push_back(d);
+            }
+            hit = tu_hits.empty() ? nullptr : &tu_hits;
         }
         // Qualified lookup into a class searches the base-class
         // subobject lattice ([class.qual]/[class.member.lookup]):

@@ -723,6 +723,15 @@ std::uint64_t node_next_serial();
 // of an earlier one). Run once, right after the parse fixpoint.
 void stamp_tu_order(Node& root);
 
+// #798: stamp every node of one freshly parsed TU with that TU's 1-based
+// argv index, right before `--program` merges the TU roots into one. The
+// merged tree is a single Root, so this stamp is the ONLY surviving
+// record of which TU a declaration was written in — TU-local visibility
+// (unnamed namespaces, file-scope `static`, namespace aliases) is keyed
+// off it. Never called for a single-TU run: there every node keeps
+// `tu_index == 0` and every TU-locality check stands down.
+void stamp_tu_index(Node& root, std::uint32_t index);
+
 // #472: every field a Node copy must carry, split out of `Node` into its
 // own base so that copying the payload is `static_cast<NodePayload&>(dst)
 // = src` — complete for every field BY CONSTRUCTION. Adding a field here
@@ -752,6 +761,16 @@ struct NodePayload {
     // definition-context position, which is exactly what two-phase
     // lookup has to compare against.
     std::uint32_t tu_order = 0;
+    // #798: which translation unit this node was parsed from, 1-based in
+    // argv order, stamped by `stamp_tu_index` just before the `--program`
+    // merge concatenates the TU roots. ZERO means "single-TU run (or a
+    // node synthesised later)" — i.e. "no TU distinction exists", which
+    // is what every TU-locality consumer treats as "do not filter". It
+    // lives in the payload for the same reason `tu_order` does: an
+    // instantiated body is a COPY of the pattern, and the TU that WROTE
+    // the pattern is exactly the TU whose unnamed namespace / statics
+    // the copy may see.
+    std::uint32_t tu_index = 0;
     // Per-kind payload. Each kind uses only a subset; others are zero/empty.
     KeywordId keyword_id = KeywordId::Invalid;   // TokenKw, BuiltinType
     PunctuatorId punct_id = PunctuatorId::Invalid; // TokenPunct

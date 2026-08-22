@@ -1,0 +1,17 @@
+// --program TU-locality for file-scope `static` (#798). Both TUs
+// declare `static int helper(int, int)` and `static int seed`. Before
+// the fix this run died at the front end with two bogus
+// `redefinition of 'helper'` / `'seed'` diagnostics (exit 1, program
+// never ran); the assertions below then pin the other half — each TU
+// reads its own entity, not the one merged first.
+static int helper(int a, int b) { return a + b; }
+static int seed = 100;
+
+int tu1_static_result();
+
+int main() {
+    if (tu1_static_result() != 17) return 1;  // TU 1: 3 * 4 + 5
+    if (helper(3, 4) != 7) return 2;          // TU 2 keeps `a + b`
+    if (seed != 100) return 3;                // TU 2 keeps its own seed
+    return 0;
+}

@@ -1,0 +1,20 @@
+// --program TU-locality for namespace aliases (#798). Both TUs declare
+// an alias spelled `fs`, each naming its OWN namespace. Before the fix
+// both aliases landed in one merged scope and this TU's `fs::val()`
+// bound to TU 1's target (exit 2). The behaviour is asserted rather
+// than a diagnostic on purpose: the leak's other face — a TU that never
+// declared `fs` resolving `fs::` through another TU's alias — is a
+// SILENCE, and no validator provably pins it (they are one-sided).
+namespace tb {
+int val() { return 22; }
+}
+
+namespace fs = tb;
+
+int tu1_alias_result();
+
+int main() {
+    if (tu1_alias_result() != 11) return 1;  // TU 1's `fs` is `ta`
+    if (fs::val() != 22) return 2;           // TU 2's `fs` is `tb`
+    return 0;
+}

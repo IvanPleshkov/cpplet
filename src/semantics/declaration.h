@@ -44,6 +44,18 @@ struct Declaration {
     // function body, ...). null for declarations that don't open a scope.
     Scope* introduced_scope = nullptr;
 
+    // #798 — TU-locality under `--program`. Nonzero means "this name is
+    // visible ONLY to translation unit N" (N = `NodePayload::tu_index`):
+    // an unnamed-namespace member, a namespace-scope `static`, or a
+    // namespace alias. `--program` merges every TU's declarations into
+    // ONE scope tree, so without this tag TU 2's `helper` and TU 5's
+    // `helper` land in the same bucket and overload resolution picks
+    // whichever came first — a silent cross-TU miscompile. Lookup drops
+    // a tagged Declaration whenever the asking TU is a DIFFERENT nonzero
+    // TU; zero on either side means "no TU distinction known", and the
+    // filter stands down (single-TU runs never set it at all).
+    std::uint32_t tu_local_index = 0;
+
     // --- Module-aware placeholders. ---
     // Defaults give the legacy "non-module" behaviour; lookup ignores them
     // until step 8 wires module visibility into the dispatch.
@@ -249,6 +261,18 @@ struct Declaration {
 };
 
 const char* decl_kind_name(DeclKind kind);
+
+// #798 — may translation unit `tu` see `d`? False only when BOTH sides
+// name a TU and they differ: `tu == 0` is "the asker has no TU context"
+// (every single-TU run, and any caller that couldn't supply one) and
+// `d->tu_local_index == 0` is "not a TU-local declaration". Both are
+// deliberate stand-downs — this predicate may hide a name, so it must
+// never fire on a guess. Used by name lookup and by every scope_builder
+// site that coalesces a declaration with an existing same-named one.
+inline bool decl_visible_in_tu(const Declaration* d, std::uint32_t tu) {
+    return !d || tu == 0 || d->tu_local_index == 0
+           || d->tu_local_index == tu;
+}
 
 // The class-key a type Declaration was introduced with. `None` for
 // everything that is not a class-head definition: enums, aliases,

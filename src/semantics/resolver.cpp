@@ -105,6 +105,7 @@ bool try_resolve_cast_ambig(Node& amb, Scope* current,
     req.path = std::move(path);
     req.from_scope = current;
     req.kind = LookupKind::Ordinary;
+    req.tu = amb.tu_index;   // #798: the ambiguity is this TU's text
     LookupResult res = lookup(st, req);
 
     if (!res.found_any() || res.is_ambiguous) return true;  // shape matched
@@ -130,6 +131,7 @@ bool try_resolve_template_ambig(Node& amb, Scope* current,
     req.path = std::move(path);
     req.from_scope = current;
     req.kind = LookupKind::Ordinary;
+    req.tu = amb.tu_index;   // #798, as above
     LookupResult res = lookup(st, req);
 
     if (!res.found_any() || res.is_ambiguous) return true;
@@ -317,6 +319,10 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         req.path = {node.text};
         req.from_scope = here;
         req.kind = LookupKind::Ordinary;
+        // #798: this NameRef's own TU is the asking TU — more precise
+        // than the starting scope, which is 0 (shared) whenever the
+        // name is spelled directly at namespace scope.
+        req.tu = node.tu_index;
         LookupResult res = lookup(st, req);
         if (res.found_any() && !res.is_ambiguous) {
             // Dependent flag: every candidate must be dependent for
@@ -483,6 +489,7 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
         if (ok) {
             req.from_scope = here;
             req.kind = LookupKind::Ordinary;
+            req.tu = node.tu_index;   // #798, as above
             LookupResult res = lookup(st, req);
             const Declaration* picked = nullptr;
             if (res.found_any() && !res.is_ambiguous) {

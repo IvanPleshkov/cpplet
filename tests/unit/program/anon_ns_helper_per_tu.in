@@ -1,0 +1,17 @@
+// --program TU-locality, the silent-miscompile shape (#798). Two TUs,
+// one unnamed-namespace `helper(int, int)` each, same signature and
+// different bodies; each TU must call ITS OWN. Before the fix this
+// exited 2 — TU 2's own call ran TU 1's `a * b` — with no diagnostic of
+// any kind. Both values are asserted, so "no error" alone cannot pass
+// this test: the numbers have to be the per-TU ones.
+namespace {
+int helper(int a, int b) { return a + b; }
+}
+
+int tu1_helper_result();
+
+int main() {
+    if (tu1_helper_result() != 12) return 1;  // TU 1 keeps `a * b`
+    if (helper(3, 4) != 7) return 2;          // TU 2 keeps `a + b`
+    return 0;
+}

@@ -2,6 +2,7 @@
 
 #include "semantics/module_id.h"
 
+#include <cstdint>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -80,6 +81,20 @@ struct Scope {
     // the definition and lost the default arguments spelled on the
     // earlier declaration (#763).
     Scope* anon_namespace_scope = nullptr;
+    // #798 — true for the body scope of an unnamed namespace. Under
+    // `--program` ONE such scope holds the unnamed-namespace members of
+    // EVERY TU that opened one in this enclosing scope (the merge makes
+    // them siblings), so each Declaration registered here carries its
+    // own `tu_local_index` and lookup filters by it.
+    bool is_unnamed_namespace = false;
+    // #798 — the TU whose source text this scope's body was written in
+    // (`NodePayload::tu_index`), 0 when unknown or shared. Namespace /
+    // Global scopes deliberately keep 0: under `--program` they are
+    // shared by every TU, so a lookup starting there has no TU context
+    // and must not filter. Function / Block / Class scopes inherit the
+    // stamp of the node they were built from, which is what gives an
+    // ordinary lookup inside a function body its "asking TU".
+    std::uint32_t tu_index = 0;
     // Module attachment of this scope (typically inherited from parent).
     ModuleId module{};
 

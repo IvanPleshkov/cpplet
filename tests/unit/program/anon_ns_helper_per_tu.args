@@ -1,0 +1,4 @@
+# Extra args precede the .in file in argv, so aux_anon_ns_helper.cpp is
+# TU 1 and this test's .in is TU 2 (#798).
+--program
+tests/unit/program/aux_anon_ns_helper.cpp

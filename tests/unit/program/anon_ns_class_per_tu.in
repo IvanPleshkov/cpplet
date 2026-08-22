@@ -1,0 +1,27 @@
+// --program TU-locality for a class in an unnamed namespace (#798).
+// Both TUs define `struct Checker`; this one has a two-parameter `sole`
+// MEMBER, TU 1 has a three-parameter free `sole` next to its own
+// `Checker`. Before the fix the two classes were coalesced into a single
+// scope and TU 1's `sole(1, 2, 3)` was checked against this member —
+// exactly the three bogus `too many arguments to function 'sole'` errors
+// that `--program src/semantics/validate_pointer_init.cpp
+// src/semantics/validate_const_correctness.cpp` produced (exit 1, the
+// program never ran). Both halves are pinned: no diagnostic, and each
+// TU's call reaching its own entity.
+namespace {
+
+struct Checker {
+    int sole(int a, int b) { return a * b; }
+    int run() { return sole(4, 5); }
+};
+
+}  // namespace
+
+int tu1_check_result();
+
+int main() {
+    if (tu1_check_result() != 6) return 1;  // TU 1: free sole(1, 2, 3)
+    Checker c;
+    if (c.run() != 20) return 2;            // TU 2: member sole(4, 5)
+    return 0;
+}

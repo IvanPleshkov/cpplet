@@ -31,6 +31,19 @@ void stamp_tu_order(Node& root) {
     }
 }
 
+// #798: TU identity. Iterative for the same reason `stamp_tu_order` is.
+void stamp_tu_index(Node& root, std::uint32_t index) {
+    std::vector<Node*> stack{&root};
+    while (!stack.empty()) {
+        Node* n = stack.back();
+        stack.pop_back();
+        n->tu_index = index;
+        for (std::size_t i = n->children.size(); i-- > 0;) {
+            if (n->children[i]) stack.push_back(n->children[i].get());
+        }
+    }
+}
+
 std::uint8_t ChildList::kind_byte(const Node* n) {
     if (!n) return 0xFF;
     const auto k = static_cast<std::size_t>(n->kind);

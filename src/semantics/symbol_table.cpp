@@ -24,6 +24,17 @@ Scope* SymbolTable::make_scope(ScopeKind kind, Scope* parent, const Node* ast_no
         parent->children.push_back(raw);
         raw->module = parent->module;
     }
+    // #798: give the scope the TU stamp of the code inside it, so an
+    // ordinary lookup starting here knows which TU is asking. Namespace
+    // and Global scopes are SHARED by every TU under `--program` (a
+    // named namespace is re-opened by each TU into one body scope), so
+    // they stay 0 = "no TU context"; a synthesized node with no stamp
+    // inherits its parent's.
+    if (kind != ScopeKind::Namespace && kind != ScopeKind::Global) {
+        raw->tu_index = (ast_node && ast_node->tu_index != 0)
+                            ? ast_node->tu_index
+                            : (parent ? parent->tu_index : 0);
+    }
     scopes_.push_back(std::move(s));
     return raw;
 }
@@ -40,6 +51,13 @@ Declaration* SymbolTable::make_declaration(std::string_view name,
     d->creation_order = next_creation_order_++;
     if (owning_scope) {
         d->module = owning_scope->module;
+        // #798: every member of an unnamed namespace is TU-local by
+        // [namespace.unnamed]/1. One merged body scope holds every TU's
+        // members, so the tag has to ride the Declaration, not the
+        // scope. Zero (single-TU runs, synthesized nodes) = untagged.
+        if (owning_scope->is_unnamed_namespace && ast_node) {
+            d->tu_local_index = ast_node->tu_index;
+        }
     }
     Declaration* raw = d.get();
     if (owning_scope) {
@@ -82,6 +100,16 @@ Declaration* SymbolTable::make_specialization(std::string_view name,
     d->specialization_of = primary;
     d->creation_order = next_creation_order_++;
     if (owning_scope) d->module = owning_scope->module;
+    // #798: a specialization of a TU-local template is TU-local too.
+    // Specializations are reached through their primary's spec list
+    // rather than by name lookup, so this tag is what keeps a later
+    // consumer from crossing the boundary the primary already respects.
+    if (primary && primary->tu_local_index != 0) {
+        d->tu_local_index = primary->tu_local_index;
+    } else if (owning_scope && owning_scope->is_unnamed_namespace
+               && ast_node) {
+        d->tu_local_index = ast_node->tu_index;
+    }
     Declaration* raw = d.get();
     decls_.push_back(std::move(d));
     if (primary) {

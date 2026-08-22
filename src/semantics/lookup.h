@@ -26,6 +26,14 @@ struct LookupRequest {
     std::vector<std::string_view> path;   // 1 entry = unqualified
     Scope* from_scope = nullptr;
     LookupKind kind = LookupKind::Ordinary;
+    // #798 — which translation unit is asking (`NodePayload::tu_index`
+    // of the node being resolved), so that TU-local names (unnamed
+    // namespace members, file-scope `static`, namespace aliases) merged
+    // from OTHER TUs under `--program` stay invisible. Leave 0 and the
+    // starting scope answers instead (`Scope::tu_index`); 0 on both
+    // sides means "no TU distinction" and nothing is filtered, which is
+    // exactly what every single-TU run gets.
+    std::uint32_t tu = 0;
 };
 
 struct LookupResult {
