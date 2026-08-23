@@ -1,7 +1,7 @@
 // `std::filesystem` Phase 2: mutation operations end-to-end. Drives
 // the `__cpplet_fs_create_directory(ies)`, `__cpplet_fs_rename`,
 // `__cpplet_fs_remove(_all)` intrinsics + their `DefaultRuntimeHost`
-// implementations. Hermetic: uses a fixed `/tmp/cpplet_fs_test_phase2`
+// implementations. Hermetic: uses a fixed `test_output/cpplet_fs_test_phase2`
 // workspace and cleans it up on both entry (prior-run artefacts) and
 // exit. The cleanup-on-entry makes the test idempotent across reruns
 // of a single test (the harness already isolates tests from each
@@ -10,7 +10,7 @@
 #include <filesystem>
 
 int main() {
-    std::filesystem::path base("/tmp/cpplet_fs_test_phase2");
+    std::filesystem::path base("test_output/cpplet_fs_test_phase2");
 
     // ----- Prior-run cleanup ------------------------------------
     // remove_all is a no-op (returns 0) when the path doesn't exist,

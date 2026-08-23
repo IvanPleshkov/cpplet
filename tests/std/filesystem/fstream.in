@@ -10,7 +10,7 @@
 #include <filesystem>
 
 int main() {
-    std::filesystem::path p("/tmp/cpplet_fstream_phase4.txt");
+    std::filesystem::path p("test_output/cpplet_fstream_phase4.txt");
     std::filesystem::remove(p);
     if (std::filesystem::exists(p)) return 1;
 

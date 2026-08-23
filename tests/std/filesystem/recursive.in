@@ -38,7 +38,7 @@ static void touch(const path& p) {
 }
 
 int main() {
-    path base("/tmp/cpplet_fs_test_recursive");
+    path base("test_output/cpplet_fs_test_recursive");
     std::filesystem::remove_all(base);
 
     if (!std::filesystem::create_directories(base / path("a/sub"))) return 1;
@@ -105,7 +105,7 @@ int main() {
     // Empty-tree case: an empty directory gives an iterator equal
     // to end straight away.
     {
-        path empty_base("/tmp/cpplet_fs_test_recursive_empty");
+        path empty_base("test_output/cpplet_fs_test_recursive_empty");
         std::filesystem::remove_all(empty_base);
         if (!std::filesystem::create_directory(empty_base)) return 30;
         recursive_directory_iterator it3(empty_base);

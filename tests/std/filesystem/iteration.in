@@ -1,7 +1,7 @@
 // `std::filesystem` Phase 3: `directory_iterator` + `directory_entry`
 // end-to-end. Drives the `__cpplet_fs_dir_open / _next / _close`
 // intrinsics. Hermetic: builds a known tree under
-// `/tmp/cpplet_fs_test_phase3`, iterates it, asserts on counts and
+// `test_output/cpplet_fs_test_phase3`, iterates it, asserts on counts and
 // names, then tears it down.
 //
 // Notes for the reader on test-side workarounds (not Phase-3 specific):
@@ -15,7 +15,7 @@
 #include <filesystem>
 
 int main() {
-    std::filesystem::path base("/tmp/cpplet_fs_test_phase3");
+    std::filesystem::path base("test_output/cpplet_fs_test_phase3");
 
     // Build a known tree: base/{a, b, c}.
     std::filesystem::remove_all(base);
