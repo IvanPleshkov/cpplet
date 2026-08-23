@@ -1,0 +1,42 @@
+// issue #861, guard case — an alias whose TARGET is a class member type
+// must NOT be replayed inside the hoisted closure.
+//
+// `lower_lambdas` runs before `build_scopes`, so a copied alias
+// declaration is re-resolved from scratch at the closure's namespace
+// scope. `using Clock = Inner;` inside `A::go` means `A::Inner` (5);
+// re-resolved at Root it means the global `Inner` (77). Copying it
+// therefore does not fix the lambda, it makes it answer 77 with no
+// diagnostic — strictly worse than the Placeholder trap, because a wrong
+// answer is invisible and a trap is not.
+//
+// So the alias is left behind: a bare unqualified target is rejected
+// outright, which is what this test pins. It asserts the LOUD failure —
+// `expression kind not yet supported: Placeholder`, exit 1 — precisely
+// so that a future change which silently answers 77 FAILS here instead
+// of passing quietly.
+//
+// Aliases of a class member type inside a lambda are a real, separate
+// hole (the closure escapes the CLASS, not a block; the fix does not
+// transfer, since a class-scope target may name other members or the
+// class's template parameters). When that is fixed, this golden should
+// be re-blessed to a clean exit 0 — never deleted.
+
+struct Inner {
+    static int now() { return 77; }
+};
+
+struct A {
+    struct Inner {
+        static int now() { return 5; }
+    };
+    int go() {
+        using Clock = Inner;   // A::Inner, not ::Inner
+        auto f = [&] { return Clock::now(); };
+        return f();            // 5 if it ever works; NEVER 77
+    }
+};
+
+int main() {
+    A a;
+    return a.go();
+}

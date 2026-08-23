@@ -1,0 +1,39 @@
+// issue #861, guard case — an alias whose QUALIFIED HEAD could have come
+// from a block-scope `using namespace` must NOT be replayed inside the
+// hoisted closure. Sibling of lambda_alias_member_target_not_rebound.in
+// and lambda_alias_tparam_target_not_rebound.in; read the first for the
+// mechanism (the copy is re-resolved from scratch at namespace scope,
+// because lower_lambdas runs before build_scopes).
+//
+// Here `Inner` means `ns::Inner` (5) only because of the directive. The
+// guard is a list of NAMES, and a `using namespace` declares none — it
+// nominates a whole namespace — so nothing about the head looks wrong
+// and an earlier version copied the alias and answered 77, the GLOBAL
+// `Inner`. A qualified head is therefore refused wholesale once an
+// unenumerable scope is in play, rather than accepted for lack of
+// evidence against it.
+//
+// Pins the LOUD failure — Placeholder trap, exit 1 — so a future change
+// that silently answers 77 FAILS here. Re-bless to exit 0 if the head
+// case is ever genuinely supported; never delete.
+
+struct Inner {
+    struct Deep {
+        static int now() { return 77; }
+    };
+};
+
+namespace ns {
+struct Inner {
+    struct Deep {
+        static int now() { return 5; }
+    };
+};
+}  // namespace ns
+
+int main() {
+    using namespace ns;
+    using Clock = Inner::Deep;   // ns::Inner::Deep, not ::Inner::Deep
+    auto f = [&] { return Clock::now(); };
+    return f();                  // 5 if it ever works; NEVER 77
+}

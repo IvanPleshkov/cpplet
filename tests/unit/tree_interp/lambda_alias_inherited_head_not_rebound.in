@@ -1,0 +1,43 @@
+// issue #861, guard case — an alias whose QUALIFIED HEAD could have been
+// INHERITED from a base class must NOT be replayed inside the hoisted
+// closure. Sibling of lambda_alias_using_ns_head_not_rebound.in; same
+// defect, the other unenumerable scope.
+//
+// `Inner` inside `A::go` means `Base::Inner` (5) purely by inheritance.
+// A base contributes its members — and its own bases' members — without
+// declaring anything in `A`'s body, so a guard built from declared NAMES
+// cannot see them: the head looks innocent and an earlier version copied
+// the alias and answered 77, the global `Inner`. Presence of a base
+// clause now makes every qualified head unprovable, so the alias stays
+// behind.
+//
+// Pins the LOUD failure — Placeholder trap, exit 1 — so a future change
+// that silently answers 77 FAILS here. Re-bless to exit 0 if inherited
+// heads are ever genuinely supported; never delete.
+
+struct Inner {
+    struct Deep {
+        static int now() { return 77; }
+    };
+};
+
+struct Base {
+    struct Inner {
+        struct Deep {
+            static int now() { return 5; }
+        };
+    };
+};
+
+struct A : Base {
+    int go() {
+        using Clock = Inner::Deep;   // Base::Inner::Deep, not ::Inner::Deep
+        auto f = [&] { return Clock::now(); };
+        return f();                  // 5 if it ever works; NEVER 77
+    }
+};
+
+int main() {
+    A a;
+    return a.go();
+}

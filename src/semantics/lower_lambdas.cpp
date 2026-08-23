@@ -170,8 +170,343 @@ bool splice_closure_into_auto(Node& type, std::string_view class_name,
     return false;
 }
 
+// ---- the block-local names a hoisted closure leaves behind (#861) ---
+//
+// `lower_lambdas` parks the closure class at namespace (or Root) scope,
+// so the deep-copied `operator()` body no longer sits inside the block
+// that declared the enclosing function's locals. Captures rebuild the
+// *variables*; nothing rebuilt the *aliases*, so a block-local
+// `using Clock = ns::SC;` (or `typedef`, or `namespace fs = a::b;`)
+// named from the lambda body resolved to nothing and the call fell
+// through to `(Placeholder "call target unresolved")` at IR lowering.
+//
+// Re-declaring the alias at the head of the closure body restores what
+// the escaped block scope provided — but ONLY the alias NAME is safe to
+// move on its own. This pass runs at `run_pipeline` STEP 854, BEFORE
+// `build_scopes` and before every resolve round, so the copied
+// declaration is re-resolved FROM SCRATCH in the closure's namespace (or
+// Root) scope. Its TARGET therefore travels unresolved: any name in it
+// that meant a block local, a class member, a function parameter or a
+// template parameter silently rebinds to whatever that spelling means at
+// namespace scope — a correct program turning into a silently wrong one,
+// which is strictly worse than the Placeholder trap this pass exists to
+// remove. Everything below is the guard against that:
+//
+//   * only aliases declared BEFORE the lambda's position are eligible
+//     (`BlockFrame::upto`) — one declared after it is not in scope there,
+//     and replaying it in front of the lambda changes what the body sees;
+//   * an alias is copied only when its target is namespace-rooted: a
+//     QUALIFIED name whose head is not one of the names the closure
+//     escaped, a target with no names at all, or a bare name that is
+//     itself an escaped-block alias being copied along with it. A bare
+//     unqualified target (`using Clock = Inner;`, `using Clock = T;`) is
+//     REJECTED — that is exactly the shape whose meaning depends on the
+//     scope chain the closure just left;
+//   * every name the lambda itself declares — body locals, parameters
+//     and its own `[]<class T>` template parameters — suppresses the
+//     copy, because an injected alias sits in the body block and would
+//     SHADOW them.
+//
+// A local *class* or *enum* is never copied under any of these rules:
+// that would be a new entity, i.e. a second, distinct type.
+
+// The single name a block-scope alias declaration introduces, or an
+// empty view when `n` is not one of the three alias shapes.
+std::string_view alias_decl_name(const Node& n) {
+    switch (n.kind) {
+    case NodeKind::UsingAliasDecl:              // (NameRef, Type)
+        if (!n.children.empty()
+            && n.children[0]->kind == NodeKind::NameRef) {
+            return n.children[0]->text;
+        }
+        break;
+    case NodeKind::TypedefDecl:                 // (Type, NameRef)
+        if (n.children.size() >= 2
+            && n.children[1]->kind == NodeKind::NameRef) {
+            return n.children[1]->text;
+        }
+        break;
+    case NodeKind::UsingDirective:
+        // `namespace al = a::b;` folds to a UsingDirective carrying the
+        // alias name in `text` (#840). A plain `using namespace a;`
+        // leaves `text` empty and is deliberately NOT copied: it
+        // nominates a whole namespace instead of introducing one name,
+        // and replaying that inside the closure would change unqualified
+        // lookup wholesale. (A using-directive written INSIDE the lambda
+        // body travels with the body copy — that is #848's territory.)
+        if (n.keyword_id == KeywordId::Namespace && !n.text.empty()) {
+            return n.text;
+        }
+        break;
+    default:
+        break;
+    }
+    return {};
+}
+
+// The type slot of an alias declaration — the subtree whose names must
+// still resolve from the closure's scope for a copy to be worth making.
+const Node* alias_target(const Node& n) {
+    switch (n.kind) {
+    case NodeKind::UsingAliasDecl:
+        return n.children.size() >= 2 ? n.children[1].get() : nullptr;
+    case NodeKind::TypedefDecl:
+    case NodeKind::UsingDirective:
+        return n.children.empty() ? nullptr : n.children[0].get();
+    default:
+        return nullptr;
+    }
+}
+
+bool has_name(const std::vector<std::string_view>& v, std::string_view s) {
+    for (std::string_view e : v) {
+        if (e == s) return true;
+    }
+    return false;
+}
+
+void add_name(std::vector<std::string_view>& v, std::string_view s) {
+    if (!s.empty() && !has_name(v, s)) v.push_back(s);
+}
+
+// Every name `n`'s subtree mentions. NameRef is the only carrier that
+// matters here; collecting `Node::text` wholesale would sweep in string
+// literals and closure tags and make the reference filter useless.
+void collect_name_refs(const Node& n, std::vector<std::string_view>& out) {
+    if (n.kind == NodeKind::NameRef) add_name(out, n.text);
+    for (const auto& c : n.children) {
+        if (c) collect_name_refs(*c, out);
+    }
+}
+
+// The name `n` itself declares, or empty. Only the name SLOT is read —
+// a `Clock c;` VarDecl must contribute `c`, never `Clock`, or the very
+// alias the body needs would be mistaken for one it already declares.
+std::string_view declared_name(const Node& n) {
+    switch (n.kind) {
+    case NodeKind::UsingAliasDecl:
+    case NodeKind::TypedefDecl:
+    case NodeKind::UsingDirective:
+        return alias_decl_name(n);
+    case NodeKind::VarDecl:                     // (Type, NameRef[, Init])
+    case NodeKind::ParamDecl:
+        if (n.children.size() >= 2
+            && n.children[1]->kind == NodeKind::NameRef) {
+            return n.children[1]->text;
+        }
+        break;
+    case NodeKind::ClassDecl:                   // (NameRef, …)
+    case NodeKind::EnumDecl:
+        if (!n.children.empty()
+            && n.children[0]->kind == NodeKind::NameRef) {
+            return n.children[0]->text;
+        }
+        break;
+    case NodeKind::TemplateTypeParam:
+        // `typename T` puts its name in children[0] as a NameRef, but
+        // ast.h:249 documents it on Node::text and some shapes do carry
+        // it there — read BOTH, or an injected alias silently shadows a
+        // template parameter.
+        if (!n.children.empty()
+            && n.children[0]->kind == NodeKind::NameRef) {
+            return n.children[0]->text;
+        }
+        return n.text;
+    case NodeKind::TemplateNonTypeParam:        // (Type, NameRef[, dflt])
+    case NodeKind::TemplateTemplateParam:       // (ParamList, NameRef[, …])
+        if (n.children.size() >= 2
+            && n.children[1]->kind == NodeKind::NameRef) {
+            return n.children[1]->text;
+        }
+        return n.text;
+    default:
+        break;
+    }
+    return {};
+}
+
+void collect_declared_names(const Node& n,
+                             std::vector<std::string_view>& out) {
+    add_name(out, declared_name(n));
+    for (const auto& c : n.children) {
+        if (c) collect_declared_names(*c, out);
+    }
+}
+
+// One escaped block, framed at the position the walk had reached in it
+// when the lambda was found. Only `children[0 .. upto)` were declared
+// before the lambda and are therefore in scope at it.
+struct BlockFrame {
+    Node* blk = nullptr;
+    std::size_t upto = 0;
+};
+
+// Split an alias target into the names that decide whether it can be
+// re-resolved at namespace scope.
+//   heads — the leading component of a qualified name. Only this one is
+//           looked up in the enclosing scope chain; every later
+//           component is a member of the one before it and rides along.
+//   bare  — a name reached with no qualification at all. Its meaning IS
+//           the scope chain, so it must be an alias travelling too.
+struct TargetNames {
+    std::vector<std::string_view> heads;
+    std::vector<std::string_view> bare;
+};
+
+void scan_target(const Node& n, TargetNames& out) {
+    if (n.kind == NodeKind::QualifiedName && !n.children.empty()) {
+        if (n.children[0]->kind == NodeKind::NameRef) {
+            add_name(out.heads, n.children[0]->text);
+        } else {
+            scan_target(*n.children[0], out);
+        }
+        for (std::size_t i = 1; i < n.children.size(); ++i) {
+            const Node& c = *n.children[i];
+            // A plain member component needs no lookup of its own; a
+            // TemplateId's arguments still name types in the enclosing
+            // scope, so those are not skipped.
+            if (c.kind != NodeKind::NameRef) scan_target(c, out);
+        }
+        return;
+    }
+    if (n.kind == NodeKind::NameRef) {
+        add_name(out.bare, n.text);
+        return;
+    }
+    for (const auto& c : n.children) {
+        if (c) scan_target(*c, out);
+    }
+}
+
+// The alias declaration for `nm` among the escaped blocks, innermost
+// first (an inner block's alias shadows an outer one) and only among
+// statements positioned BEFORE the lambda.
+const Node* find_escaped_alias(const std::vector<BlockFrame>& frames,
+                                std::string_view nm) {
+    if (nm.empty()) return nullptr;
+    for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+        std::size_t n = it->upto;
+        if (n > it->blk->children.size()) n = it->blk->children.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& stmt = it->blk->children[i];
+            if (stmt && alias_decl_name(*stmt) == nm) return stmt.get();
+        }
+    }
+    return nullptr;
+}
+
+// Can `decl`'s target still mean the same thing once the closure is
+// re-parented to namespace scope? See the allow-list at the top of this
+// section. `visiting` breaks a cyclic (ill-formed) alias chain.
+bool alias_is_copyable(const std::vector<BlockFrame>& frames,
+                        const std::vector<std::string_view>& escaped,
+                        bool opaque_scope,
+                        const Node& decl,
+                        std::vector<std::string_view>& visiting) {
+    const Node* target = alias_target(decl);
+    if (!target) return false;
+    TargetNames tn;
+    scan_target(*target, tn);
+
+    // A qualified head keeps its meaning only when the escaped scopes
+    // provably cannot supply it. `escaped` is a list of NAMES, so it can
+    // only answer that when every escaped scope is enumerable — and two
+    // ordinary shapes are not: a block-scope `using namespace ns;`
+    // nominates a whole namespace, and a base class contributes its
+    // members (and its own bases') by inheritance. Neither declares a
+    // name `escaped` can hold, so `opaque_scope` records their presence
+    // and the head is refused wholesale rather than accepted on absence
+    // of evidence. If an escaped-block ALIAS supplies the head, that
+    // alias travels too and the head keeps its meaning.
+    for (std::string_view h : tn.heads) {
+        const Node* dep = find_escaped_alias(frames, h);
+        if (!dep) {
+            if (opaque_scope || has_name(escaped, h)) return false;
+            continue;
+        }
+        if (has_name(visiting, h)) return false;
+        visiting.push_back(h);
+        const bool ok = alias_is_copyable(frames, escaped, opaque_scope,
+                                           *dep, visiting);
+        visiting.pop_back();
+        if (!ok) return false;
+    }
+    // A bare name must BE such an alias — "not mentioned anywhere the
+    // closure escaped" is not enough for it, because an unqualified
+    // lookup consults every level of the chain that was left behind.
+    for (std::string_view b : tn.bare) {
+        const Node* dep = find_escaped_alias(frames, b);
+        if (!dep) return false;
+        if (has_name(visiting, b)) return false;
+        visiting.push_back(b);
+        const bool ok = alias_is_copyable(frames, escaped, opaque_scope,
+                                           *dep, visiting);
+        visiting.pop_back();
+        if (!ok) return false;
+    }
+    return true;
+}
+
+// Pick the alias declarations of the escaped blocks that the lambda body
+// still needs and that survive re-parenting. `escaped` holds the names
+// declared anywhere between the lambda and the closure's hoist target
+// (block locals, class members, function and template parameters), built
+// by `walk`.
+void collect_escaped_aliases(const std::vector<BlockFrame>& frames,
+                              const std::vector<std::string_view>& escaped,
+                              bool opaque_scope,
+                              const LambdaParts& parts,
+                              std::vector<NodePtr>& out) {
+    if (frames.empty() || !parts.body) return;
+
+    std::vector<std::string_view> wanted;
+    if (parts.param_list) collect_name_refs(*parts.param_list, wanted);
+    collect_name_refs(*parts.body, wanted);
+    if (wanted.empty()) return;
+
+    // Names the lambda declares ITSELF — body locals, parameters, and
+    // its own `[]<class T>` template parameters. An injected alias goes
+    // into the body block, so any of these it collides with would be
+    // SHADOWED: the lambda's `T` would silently start meaning the
+    // enclosing block's `T`. (Shadowing, not redefinition, is the
+    // failure mode that matters here — it is the silent one.)
+    std::vector<std::string_view> taken;
+    if (parts.tparams) collect_declared_names(*parts.tparams, taken);
+    if (parts.param_list) collect_declared_names(*parts.param_list, taken);
+    collect_declared_names(*parts.body, taken);
+
+    // Worklist: an alias target may name another escaped-block alias
+    // (`using A = ns::SC; using B = A;`), so taking one can want more.
+    for (std::size_t i = 0; i < wanted.size(); ++i) {
+        std::string_view nm = wanted[i];
+        if (has_name(taken, nm)) continue;
+        const Node* found = find_escaped_alias(frames, nm);
+        if (!found) continue;
+        std::vector<std::string_view> visiting;
+        visiting.push_back(nm);
+        if (!alias_is_copyable(frames, escaped, opaque_scope, *found,
+                                visiting)) {
+            continue;
+        }
+        taken.push_back(nm);
+        out.push_back(deep_copy(*found));
+        // Pull the chain in: a dependency that is itself an escaped
+        // alias is found on a later turn of this same loop, and has
+        // already been proven copyable by the recursion above.
+        if (const Node* target = alias_target(*found)) {
+            TargetNames tn;
+            scan_target(*target, tn);
+            for (std::string_view t : tn.heads) add_name(wanted, t);
+            for (std::string_view t : tn.bare) add_name(wanted, t);
+        }
+    }
+}
+
 NodePtr build_closure_class(Node& le, std::string_view class_name,
-                              SymbolTable& st) {
+                              SymbolTable& st,
+                              const std::vector<BlockFrame>& frames,
+                              const std::vector<std::string_view>& escaped,
+                              bool opaque_scope) {
     LambdaParts parts = inspect_lambda(le);
     if (!parts.param_list || !parts.body) return nullptr;
 
@@ -227,6 +562,20 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
         // the body's scope and is visible to every statement.
         op_body->children.insert(op_body->children.begin(),
                                   std::move(self_decl));
+    }
+    if (op_body->kind == NodeKind::Block) {
+        // Re-declare the escaped blocks' aliases at the head of the
+        // body, same slot and for the same reason as `self` above
+        // (#861). They go into the BODY, not the class body, so the
+        // closure's member list — which capture-field pairing and the
+        // IR field layout both read positionally — is untouched.
+        std::vector<NodePtr> aliases;
+        collect_escaped_aliases(frames, escaped, opaque_scope, parts,
+                                 aliases);
+        for (auto it = aliases.rbegin(); it != aliases.rend(); ++it) {
+            op_body->children.insert(op_body->children.begin(),
+                                      std::move(*it));
+        }
     }
     fd->children.push_back(std::move(op_body));
 
@@ -298,7 +647,31 @@ NodePtr build_closure_class(Node& le, std::string_view class_name,
     return cd;
 }
 
+// Add the names a scope-introducing child declares directly, without
+// descending into any body it may contain: a member function's locals
+// are not in scope for its siblings, and over-collecting here would
+// reject copies that are perfectly safe.
+void collect_shallow_names(const Node& n,
+                            std::vector<std::string_view>& out) {
+    for (const auto& c : n.children) {
+        if (!c) continue;
+        std::string_view nm = declared_name(*c);
+        if (!nm.empty()) {
+            add_name(out, nm);
+            continue;
+        }
+        // Wrappers (DeclModifierList, AccessSpec, TemplateDecl) and
+        // statements that declare in a slot of their own (`for (int i…)`)
+        // hide the declaration one level down.
+        for (const auto& g : c->children) {
+            if (g) add_name(out, declared_name(*g));
+        }
+    }
+}
+
 void walk(Node& n, SymbolTable& st, int& next_id, Node* current_ns,
+           std::vector<BlockFrame>& block_stack,
+           std::vector<std::string_view>& escaped, bool opaque_scope,
            std::vector<std::pair<Node*, NodePtr>>& synth_classes) {
     // Track the innermost enclosing NamespaceDecl: the closure class
     // is parked there rather than at Root, so the deep-copied body's
@@ -309,19 +682,96 @@ void walk(Node& n, SymbolTable& st, int& next_id, Node* current_ns,
     // failed to infer (#729's append signature: `msg.append(p, n)`
     // args never typed, callsite never pinned).
     Node* ns = (n.kind == NodeKind::NamespaceDecl) ? &n : current_ns;
+    // Track the enclosing Blocks for the same reason `ns` is tracked:
+    // the closure escapes them too, and the block-local *aliases* it
+    // leaves behind have to be re-declared inside the closure body or
+    // every reference to them dies at lookup (#861). Pushed here and
+    // popped below, so by the time a LambdaExpr is handled — after its
+    // own body Block has been walked and popped — the stack holds
+    // exactly the blocks ENCLOSING the lambda, outermost first.
+    const bool is_block = (n.kind == NodeKind::Block);
+    if (is_block) block_stack.push_back(BlockFrame{&n, 0});
+    // Everything declared between here and the hoist target is a name
+    // the closure ESCAPES, so an alias target that mentions one of them
+    // must not be replayed at namespace scope. Blocks contribute their
+    // own non-alias declarations (alias names are chainable and stay
+    // eligible); class bodies, parameter lists and template parameter
+    // lists contribute through the child that owns them, because those
+    // are SIBLINGS of the body they scope over and would already have
+    // been popped by the time the walk reaches it.
+    const std::size_t escaped_mark = escaped.size();
+    if (is_block || n.kind == NodeKind::ClassBody) {
+        for (const auto& c : n.children) {
+            if (!c) continue;
+            if (is_block && !alias_decl_name(*c).empty()) continue;
+            std::string_view nm = declared_name(*c);
+            if (!nm.empty()) {
+                add_name(escaped, nm);
+                continue;
+            }
+            for (const auto& g : c->children) {
+                if (g) add_name(escaped, declared_name(*g));
+            }
+        }
+    } else if (n.kind == NodeKind::FuncDef || n.kind == NodeKind::CtorDef
+                || n.kind == NodeKind::TemplateDecl
+                || n.kind == NodeKind::LambdaExpr) {
+        for (const auto& c : n.children) {
+            if (c && (c->kind == NodeKind::ParamList
+                       || c->kind == NodeKind::TemplateParamList)) {
+                collect_shallow_names(*c, escaped);
+            }
+        }
+    }
     // Process children first so nested LambdaExprs get their synth
     // class tag (`n.text`) BEFORE we deep-copy this node's body. The
     // outer lambda's `build_closure_class` deep-copies its body into
     // the closure's `operator()`; if the inner LambdaExpr inside that
     // body still had an empty text at copy-time, the deep-copy lands
     // un-tagged and `lower_expr(LambdaExpr)` later trips on it.
-    for (auto& c : n.children) {
-        if (c) walk(*c, st, next_id, ns, synth_classes);
+    // A scope whose contents `escaped` cannot enumerate makes every
+    // qualified head unprovable. Two shapes do that, and both are
+    // recorded rather than listed: a base class contributes its (and its
+    // own bases') members by inheritance, and a block-scope
+    // `using namespace ns;` nominates a whole namespace. `opaque` is a
+    // by-value copy, so it restores itself when this frame returns.
+    bool opaque = opaque_scope;
+    if (n.kind == NodeKind::ClassDecl) {
+        for (const auto& c : n.children) {
+            if (c && (c->kind == NodeKind::BaseSpec
+                       || c->kind == NodeKind::BaseSpecList)) {
+                opaque = true;
+                break;
+            }
+        }
     }
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        // Frame the block at the child about to be walked: a lambda
+        // found below sees only `children[0 .. i)` as declared before
+        // it. An alias declared LATER in the block is not in scope at
+        // the lambda and must never be replayed in front of it.
+        if (is_block) block_stack.back().upto = i;
+        if (n.children[i]) {
+            walk(*n.children[i], st, next_id, ns, block_stack, escaped,
+                 opaque, synth_classes);
+        }
+        // A using-directive or using-declaration only affects what
+        // FOLLOWS it, so it is recorded after its own child is walked —
+        // the same before-the-lambda rule `upto` enforces. A namespace
+        // ALIAS is excluded: it introduces exactly one name, which
+        // `find_escaped_alias` can already chase and copy.
+        if (n.children[i] && n.children[i]->kind == NodeKind::UsingDirective
+            && alias_decl_name(*n.children[i]).empty()) {
+            opaque = true;
+        }
+    }
+    escaped.resize(escaped_mark);
+    if (is_block) block_stack.pop_back();
     if (n.kind == NodeKind::LambdaExpr && n.text.empty()) {
         std::string raw = "__lambda_" + std::to_string(next_id++);
         std::string_view name = st.intern(raw);
-        if (NodePtr cd = build_closure_class(n, name, st)) {
+        if (NodePtr cd = build_closure_class(n, name, st, block_stack,
+                                              escaped, opaque)) {
             // Tag the LambdaExpr with the synth class name so
             // infer_type can recover it via `n.text`.
             n.text = name;
@@ -335,7 +785,10 @@ void walk(Node& n, SymbolTable& st, int& next_id, Node* current_ns,
 void lower_lambdas(SymbolTable& st, Node& root) {
     int next_id = 0;
     std::vector<std::pair<Node*, NodePtr>> synth_classes;
-    walk(root, st, next_id, /*current_ns=*/nullptr, synth_classes);
+    std::vector<BlockFrame> block_stack;
+    std::vector<std::string_view> escaped;
+    walk(root, st, next_id, /*current_ns=*/nullptr, block_stack, escaped,
+         /*opaque_scope=*/false, synth_classes);
     // Hoist each synth'd closure class to the front of its innermost
     // enclosing namespace (Root when there is none) so it dominates
     // every later use while keeping the namespace's names visible

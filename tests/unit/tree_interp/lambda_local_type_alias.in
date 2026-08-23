@@ -1,0 +1,243 @@
+// issue #861 — a function-LOCAL type alias used from inside a lambda
+// body resolved to nothing: `using Clock = ns::SC; [&]{ Clock::now(); }`
+// reached the IR as `(Placeholder "call target unresolved")` and
+// trapped at run time. 168 of the 706 whole-program Placeholders came
+// from this one shape (compiler.cpp's own `timed` lambda).
+//
+// Root cause is the same hoist #848 and #729 both circle: lower_lambdas
+// parks the closure class at namespace (or Root) scope, so the
+// deep-copied `operator()` body no longer sits inside the block that
+// declared the alias. Captures rebuild the enclosing block's
+// VARIABLES; nothing rebuilt its ALIASES. lower_lambdas now re-declares
+// the escaped blocks' alias declarations at the head of the closure
+// body — an alias is a second NAME for an entity that already exists,
+// so re-declaring it is identity-preserving. A local class or enum is
+// a new ENTITY and is deliberately NOT copied; an alias whose target
+// leans on one is left behind instead of copied half-resolved (case 12
+// pins that it is skipped rather than mis-resolved).
+
+namespace ns {
+struct SC {
+    static int now() { return 3; }
+    int v = 4;
+};
+struct Other {
+    static int now() { return 50; }
+};
+}  // namespace ns
+
+namespace deep {
+namespace inner {
+int f() { return 7; }
+}  // namespace inner
+}  // namespace deep
+
+// 1. The issue's repro: `using` alias as the SCOPE of a qualified call.
+int using_alias_in_lambda() {
+    using Clock = ns::SC;
+    auto f = [&] { return Clock::now(); };
+    return f();
+}
+
+// 2. `typedef` spelling of the same thing — it failed identically.
+int typedef_alias_in_lambda() {
+    typedef ns::SC Clock;
+    auto f = [&] { return Clock::now(); };
+    return f();
+}
+
+// 3. Block-scope NAMESPACE alias (#840's node shape, which stashes the
+//    alias name in Node::text) named from a lambda body — same escape,
+//    same fix. A plain `using namespace` is NOT replayed this way: it
+//    nominates a whole namespace instead of introducing one name, and
+//    inside the body it is #848's business.
+int namespace_alias_in_lambda() {
+    namespace al = deep::inner;
+    auto f = [&] { return al::f(); };
+    return f();
+}
+
+// 4. Control: the identical call OUTSIDE a lambda always worked.
+int alias_outside_lambda() {
+    using Clock = ns::SC;
+    return Clock::now();
+}
+
+// 5. Control: a NAMESPACE-scope alias inside a lambda always worked —
+//    the closure is parked in that same namespace, so it never
+//    escaped the alias's scope. (See NsClock below.)
+
+// 6. Control: the fully spelled-out name inside a lambda.
+int spelled_out_in_lambda() {
+    auto f = [&] { return ns::SC::now(); };
+    return f();
+}
+
+// 7. The alias names a TYPE, not just a scope.
+int alias_as_type() {
+    using T = ns::SC;
+    auto f = [&] { T t; return t.v; };
+    return f();
+}
+
+// 8. Alias CHAIN: the copied alias's own target is another block-local
+//    alias, so taking one has to pull the other in too.
+int alias_chain() {
+    using A = ns::SC;
+    using B = A;
+    auto f = [&] { return B::now(); };
+    return f();
+}
+
+// 9. Lambda in a lambda: the inner closure escaped two blocks.
+int lambda_in_lambda() {
+    using Clock = ns::SC;
+    auto outer = [&] {
+        auto inner = [&] { return Clock::now(); };
+        return inner() + Clock::now();
+    };
+    return outer();
+}
+
+// 10. An inner block's alias shadows an outer block's, and its target
+//     is the outer one — both must travel, inner spelling winning.
+int inner_block_alias() {
+    using Outer = ns::SC;
+    {
+        using Inner = Outer;
+        auto f = [&] { return Inner::now(); };
+        return f();
+    }
+}
+
+// 11. The body's OWN alias of the same name wins, and re-declaring the
+//     enclosing one at the head of that same block must not collide
+//     with it.
+int body_alias_shadows() {
+    using T = ns::SC;
+    auto f = [&] { using T = ns::Other; return T::now(); };
+    return f();
+}
+
+// 12. An alias of a block-LOCAL class is left alone: copying the alias
+//     without its target would only move the failure. Still
+//     unsupported (the local class itself does not escape), so this
+//     case only pins that the alias-of-a-local shape stays confined —
+//     it is exercised through the non-lambda path here.
+int alias_of_local_class() {
+    struct L {
+        static int v() { return 5; }
+    };
+    using LA = L;
+    return LA::v();
+}
+
+// 13. A lambda PARAMETER of the alias's name must not be shadowed by
+//     the re-declared alias: the body's own names always win.
+int param_named_like_alias() {
+    using Clock = ns::SC;
+    auto f = [&](int Clock) { return Clock + 1; };
+    return f(6);
+}
+
+// 14. Real captures alongside the alias — the alias goes into the
+//     BODY, never the class body, so the closure's field list (paired
+//     with the capture list positionally downstream) is untouched.
+int alias_with_captures() {
+    using Clock = ns::SC;
+    int a = 10;
+    int b = 20;
+    auto f = [a, &b, c = 5] { return Clock::now() + a + b + c; };
+    return f();
+}
+
+// 15. Generic lambda: one closure template, two instantiations — the
+//     amplification shape that turned one source bug into 168
+//     whole-program Placeholders.
+int generic_lambda_alias() {
+    using Clock = ns::SC;
+    auto timed = [&](auto k) { return Clock::now() + k; };
+    return timed(1) + timed(2);
+}
+
+// 16. Inside a function TEMPLATE, where the body is re-instantiated.
+template <class T>
+int in_template(T k) {
+    using Clock = ns::SC;
+    auto f = [&] { return Clock::now(); };
+    return f() + static_cast<int>(k);
+}
+
+// 17. Member function: `this` capture plus a block-local alias.
+struct H {
+    int m = 4;
+    int go() {
+        using Clock = ns::SC;
+        auto f = [this] { return Clock::now() + m; };
+        return f();
+    }
+};
+
+// Control 5's namespace-scope alias, plus a lambda that uses it.
+using NsClock = ns::SC;
+int namespace_scope_alias_in_lambda() {
+    auto f = [&] { return NsClock::now(); };
+    return f();
+}
+
+// 18. DECLARATION ORDER (v1 defect A1). An alias declared AFTER the
+//     lambda is not in scope at it, so replaying it in FRONT of the
+//     lambda changes what the body means. Well-formed C++ — the body
+//     sees the outer `::OrderClock` (7), never ns::SC (3). The v1 patch
+//     copied it anyway and answered 3, turning a correct program into a
+//     silently wrong one. `BlockFrame::upto` now bounds the scan at the
+//     lambda's position.
+struct OrderClock {
+    static int now() { return 7; }
+};
+int alias_declared_after_lambda() {
+    auto f = [&] { return OrderClock::now(); };
+    using OrderClock = ns::SC;
+    (void)sizeof(OrderClock);
+    return f();
+}
+
+// 19. THE LAMBDA'S OWN TEMPLATE PARAMETER (v1 defect A2). An injected
+//     alias lands in the body block, so a name it shares with the
+//     lambda's `[]<class T>` parameter SHADOWS that parameter — and
+//     shadowing is silent, unlike the redefinition v1's comment worried
+//     about. v1 answered 3 (ns::SC) instead of 42 (the deduced Q)
+//     because `parts.tparams` fed neither the wanted nor the taken set.
+struct Q {
+    static int now() { return 42; }
+};
+int lambda_template_param_not_shadowed() {
+    using T = ns::SC;
+    auto f = []<class T>(T*) { return T::now(); };
+    Q* q = nullptr;
+    return f(q);
+}
+
+int main() {
+    if (using_alias_in_lambda() != 3) return 1;
+    if (typedef_alias_in_lambda() != 3) return 2;
+    if (namespace_alias_in_lambda() != 7) return 3;
+    if (alias_outside_lambda() != 3) return 4;
+    if (namespace_scope_alias_in_lambda() != 3) return 5;
+    if (spelled_out_in_lambda() != 3) return 6;
+    if (alias_as_type() != 4) return 7;
+    if (alias_chain() != 3) return 8;
+    if (lambda_in_lambda() != 6) return 9;
+    if (inner_block_alias() != 3) return 10;
+    if (body_alias_shadows() != 50) return 11;
+    if (alias_of_local_class() != 5) return 12;
+    if (param_named_like_alias() != 7) return 13;
+    if (alias_with_captures() != 38) return 14;
+    if (generic_lambda_alias() != 9) return 15;
+    if (in_template(4) != 7) return 16;
+    H h;
+    if (h.go() != 7) return 17;
+    if (alias_declared_after_lambda() != 7) return 18;
+    if (lambda_template_param_not_shadowed() != 42) return 19;
+    return 0;
+}

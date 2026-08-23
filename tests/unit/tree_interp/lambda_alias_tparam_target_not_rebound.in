@@ -1,0 +1,36 @@
+// issue #861, guard case — an alias whose TARGET is an enclosing
+// function template's parameter must NOT be replayed inside the hoisted
+// closure. Sibling of lambda_alias_member_target_not_rebound.in; read
+// that file's header for the mechanism.
+//
+// `using Clock = T;` inside `g<ns::SC>` means the template argument (3).
+// Re-resolved at the closure's Root scope it means the global `struct T`
+// (99). The global is what makes the damage invisible: with it removed
+// both the copied and the uncopied form merely trap, so the wrong answer
+// only appears exactly when nothing would reveal it.
+//
+// Pins the LOUD failure — Placeholder trap, exit 1 — so that a future
+// change which silently answers 99 FAILS here. Re-bless to exit 0 when
+// the sibling hole (alias targets naming template parameters) is really
+// fixed; never delete.
+
+namespace ns {
+struct SC {
+    static int now() { return 3; }
+};
+}  // namespace ns
+
+struct T {
+    static int now() { return 99; }
+};
+
+template <class T>
+int g() {
+    using Clock = T;       // the template parameter, not ::T
+    auto f = [&] { return Clock::now(); };
+    return f();            // 3 if it ever works; NEVER 99
+}
+
+int main() {
+    return g<ns::SC>();
+}
