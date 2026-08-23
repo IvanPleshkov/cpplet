@@ -531,3 +531,85 @@ Placeholders are now ALL silent-lowering gaps — no diagnostic, no
 rc gate — so the ladder metric (Placeholder count + per-bucket
 histogram) is the only honest progress signal from here to a real
 --execute attempt.
+
+## Wave 5 (2026-08-23, de9ffb12): B1 closed — 1963 → 1714 Placeholders
+
+One issue closed in one code commit. The wave was deliberately
+single-threaded: wave 4's orchestrator ran four worktrees with four
+parallel `make -j8` and kernel-panicked the machine, so wave 5 ran
+**one fix agent, one worktree, `make -j4`, one heavy process at a
+time** throughout. A machine sleep also ate the first 33 minutes
+(a ladder run that produced 0 bytes); `caffeinate` held it off for
+the rest.
+
+de9ffb12 (#861 — a function-local type alias was invisible as the
+scope of a qualified call inside a lambda). `lower_lambdas` hoists a
+lambda's synthesised closure class out to the innermost enclosing
+NamespaceBody and deep-copies the body into `operator()`. The copy
+therefore escapes the block that declared the enclosing function's
+locals; captures rebuild that block's **variables**, but nothing
+rebuilt its **aliases**. Fix: re-declare the escaped blocks' alias
+declarations at the head of the closure's `operator()` body — the
+slot the P0847 `self` VarDecl injection already uses. The closure's
+MEMBER list is deliberately untouched: it is read positionally
+downstream (`sync_for_lambda`'s `field_idx`, `lower_expr`'s
+`Construct` capture slots), while nothing reads the body's statement
+list positionally.
+
+The subtlety that made this a three-round patch: `lower_lambdas` runs
+**before** `build_scopes`, so a copied alias is re-resolved in the
+closure's namespace scope. "An alias is just a second name for an
+existing entity" is therefore **false** as a safety argument — any
+name in the alias target that means something different at namespace
+scope silently rebinds. The independent reviewer built probes that
+turned a correct program into a silently wrong one (rc 7 → 3) and a
+loud trap into a wrong answer (trap → 77), none of which the author's
+headline Placeholder metric could detect **by construction**: a silent
+rebind removes a Placeholder exactly like a real fix does. Two review
+rounds and three patch versions later the guards are all
+reject-unless-provably-safe: `BlockFrame{blk, upto}` (only
+declarations positioned before the lambda are eligible), a
+namespace-rooted requirement on the alias target, `opaque_scope`
+(passed by value so it cannot leak to siblings; set by a block-scope
+`using namespace` or a base clause), the lambda's own template
+parameters in the shadow set, and a worklist so alias chains travel
+whole.
+
+Deliberate known miss: `using Clock = SC;` with a namespace-scope
+`SC` is now **declined** (Placeholder) rather than copied. A miss is
+acceptable; a silent rebind is not. Three of the five new tests pin
+shapes that must keep trapping **loudly** — they are the tripwires for
+exactly the rebinds review caught.
+
+Gates (all on de9ffb12): unit **1678/0 skipped 1** (1673 + 5 new
+tree_interp tests), harness self-test all invariants hold, per-TU
+sweep **191/191 clean**, container on a clean clone — BUILD_OK + unit
+1678/0 + **std 855/0 skipped 1**. Ladder: **rc=0, stderr
+still EMPTY**, 1963 → **1714** Placeholders (−249, against a predicted
+−168; the merge amplifies the shape more than the per-TU count
+suggested — `src/compiler.cpp` alone went 282 → 114 unresolved).
+
+Placeholder histogram after the wave (top buckets): 119+119 `method
+not found` @369:20/@353:20, 84 `ambiguous or unresolved name`
+@675:22, then a long tail of `call target unresolved` at ~26 and
+below. **The cluster's shape has changed**: "call target unresolved"
+is no longer the single dominant bucket, and the two `method not
+found` pairs (238 combined) are now the largest mass in the dump —
+they, not the B-buckets, are the head of the wave-6 queue.
+
+Filed: **#875** (a CLASS-scope member type alias inside a lambda in a
+member function — same closure hoist, but the #861 fix deliberately
+does not transfer: a class-scope target may name other members or the
+class's template parameters, so copying it out is not
+identity-preserving; #857's `StaticMemberQualifier` requalification is
+the closer precedent, and it would subsume the #861 known miss too).
+
+Next wave heads: the two `method not found` buckets (238, newly
+dominant), #862 (allocator_traits member templates, 108, still needs
+minimization), #863 (severity:critical, pointer prvalue `T()` vs
+`Args&&...`), #865 (size:s, nested empty `{}` in aggregate init),
+#870, #874, #875. Method note for wave 6: the Placeholder count alone
+is **not** a sufficient gate — it cannot see a silent rebind. Every
+patch that changes name resolution needs adversarial base-vs-patched
+probes on top of the suites, which is what caught all five defects
+in this wave.
