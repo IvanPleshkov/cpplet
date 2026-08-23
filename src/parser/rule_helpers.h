@@ -871,6 +871,52 @@ inline NodePtr fresh(NodeKind k, const Node& start, const Node& end) {
     return n;
 }
 
+// Reclassify ONE element of an already-decided braced-init list.
+//
+// The `block` rule wraps every `{ … }` as a `Block` before anything
+// knows what it is, so a nested brace element of a brace-init arrives
+// here as a raw `Block`. Both rules that BUILD an `InitList` —
+// `init-list` (the `= { … }` / `Type name { … }` declaration spelling)
+// and `brace-construct-expr` (the `Type{ … }` prvalue spelling) — must
+// convert those nested Blocks, and they must convert them the SAME way:
+// they are two spellings of one initialisation, and lowering has only
+// the `InitList` shape to work with (`lower_aggregate_element` keys the
+// nested-aggregate and value-init cases off `NodeKind::InitList`; a
+// surviving raw `Block` falls off every one of them and the whole
+// aggregate lands at `Placeholder "call target unresolved"`).
+//
+// Only call this once the caller has already committed to "this Block
+// IS a braced-init list" — the function itself applies no context
+// heuristic, it only refuses a Block whose children are not a
+// comma-separated run of expression-shaped nodes (or nested Blocks),
+// handing such a Block back untouched.
+//
+// #865: `brace-construct-expr` moved its Block's children over
+// verbatim, leaving nested Blocks for `init-list` to fold "on a
+// re-pass" — but once inside an `InitList` parent the commas are gone,
+// so `init-list`'s prev-sibling test can never fire again and the
+// re-pass never came. `U{1, {}, 3}` survived only because the middle
+// element's comma let `init-list` fold it BEFORE the prvalue rule ran;
+// a LEADING nested brace (`U{{}, 2, 3}`, `U{{1,2}, 3}`) had no such
+// comma to its left and stayed a `Block` forever, while the same list
+// in the declaration spelling (`U u{{1,2}, 3}`) worked.
+inline NodePtr fold_brace_init_element(NodePtr c) {
+    if (!c || c->kind != NodeKind::Block) return c;
+    for (const auto& cc : c->children) {
+        if (is_punct(cc.get(), PunctuatorId::Comma)) continue;
+        if (!cc || (!is_expr_kind(cc->kind)
+                    && cc->kind != NodeKind::Block)) {
+            return c;  // not a valid init shape — leave it alone
+        }
+    }
+    auto il = fresh(NodeKind::InitList, *c, *c);
+    for (auto& cc : c->children) {
+        if (is_punct(cc.get(), PunctuatorId::Comma)) continue;
+        il->children.push_back(fold_brace_init_element(std::move(cc)));
+    }
+    return il;
+}
+
 // Clones of the contiguous run of declaration-modifier keywords ending
 // immediately before index `i`, in SOURCE (outside-in) order.
 //

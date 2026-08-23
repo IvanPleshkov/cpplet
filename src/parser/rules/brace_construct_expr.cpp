@@ -257,7 +257,23 @@ public:
         auto init_list = fresh(NodeKind::InitList, *blk, *blk);
         for (auto& c : p.children[blk_idx]->children) {
             if (is_punct(c.get(), PunctuatorId::Comma)) continue;
-            init_list->children.push_back(std::move(c));
+            // #865 — reclassify nested raw `Block` elements HERE rather
+            // than leaving them for `init-list` "on a re-pass" (what
+            // the comment above used to promise). That re-pass cannot
+            // happen: `init-list` decides an element is an init-list
+            // slot from its PREVIOUS SIBLING, and the loop below drops
+            // the commas, so inside the finished `InitList` a nested
+            // Block has no `,` / `=` / `return` to its left any more.
+            // In practice `init-list` folded the nested Blocks that
+            // still had a comma to their left before this rule ran, so
+            // only a LEADING one stayed raw — `U{{}, 2, 3}` and
+            // `U{{1,2}, 3}` reached the lowerer with a `Block` element
+            // and Placeholdered, while `U{1, {}, 3}` / `U{3, {1,2}}`
+            // and the declaration spelling `U u{{1,2}, 3}` all worked.
+            // Shared with `init-list` so the two spellings of one
+            // braced-init cannot produce different trees.
+            init_list->children.push_back(
+                fold_brace_init_element(std::move(c)));
         }
 
         // Build the CallExpr wrapper.

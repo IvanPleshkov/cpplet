@@ -1,0 +1,150 @@
+// #865 — a nested EMPTY `{}` element inside an aggregate brace-init.
+//
+// Symptom: `U u = U{1, {}, 3};` lowered the WHOLE `T{...}` to
+// `Placeholder "call target unresolved"` and trapped, while
+// `U{1, 0, 3}` (explicit zero) ran. Swapping one literal element for
+// an empty brace flipped a working aggregate into a hard trap. Real
+// site: `uw_ = Unwind{Unwind::Throw, e.value, {}, e.type};` — ten
+// occurrences in src/backends/cps_interp.
+//
+// Root cause (src/ir/lower_class_init.cpp, both halves of one rule):
+// an empty `{}` element value-initialises its member
+// ([dcl.init.list]/3.5). The class and array targets already handled
+// it — an empty nested list recurses with nothing supplied, so the
+// member's NSDMI / the enclosing zero-fill stands — but a SCALAR
+// target fell through to `lower_expr`, whose `InitList` arm answers
+// NULL for the empty list. Null means "this element does not lower"
+// to every caller, so the whole aggregate bailed: the prvalue
+// spelling (`lower_aggregate_element` → `lower_class_construct`) to
+// `Placeholder "call target unresolved"`, the declaration spelling
+// (`emit_class_aggregate_assigns` →
+// `build_class_brace_init_block`) to `Placeholder "multi-element
+// brace-init not yet supported"`. Both now emit the same
+// `zero_init_const` the `new T()` / `n = {}` (CB-206) value-init
+// paths use, so no two spellings of value-init can drift.
+//
+// This test asserts the VALUE, not just that the trap is gone: an
+// empty `{}` must WRITE a value-initialised member, never leave
+// whatever was in the slot.
+
+struct Inner { int x; int y; };
+struct Nsdmi { int v = 7; };
+
+struct Scalars { int a; int b; int c; };
+struct Mixed   { int a; int* p; bool f; double d; };
+struct Nested  { int a; Inner i; int c; };
+struct WithNsdmi { int a; Nsdmi n; int c; };
+
+int by_value(Scalars s) { return s.a * 100 + s.b * 10 + s.c; }
+
+struct Holder {
+    Scalars s;
+    void set() { s = Scalars{4, {}, 6}; }   // the real site's shape
+};
+
+int main() {
+    // 1-3. The reported repro, and the middle member really is zero.
+    {
+        Scalars u = Scalars{1, {}, 3};
+        if (u.a != 1) return 1;
+        if (u.b != 0) return 2;
+        if (u.c != 3) return 3;
+    }
+    // 4-6. Position: empty `{}` FIRST.
+    {
+        Scalars u = Scalars{{}, 2, 3};
+        if (u.a != 0) return 4;
+        if (u.b != 2) return 5;
+        if (u.c != 3) return 6;
+    }
+    // 7-9. Position: empty `{}` LAST.
+    {
+        Scalars u = Scalars{1, 2, {}};
+        if (u.a != 1) return 7;
+        if (u.b != 2) return 8;
+        if (u.c != 0) return 9;
+    }
+    // 10-12. Two of them.
+    {
+        Scalars u = Scalars{1, {}, {}};
+        if (u.a != 1) return 10;
+        if (u.b != 0) return 11;
+        if (u.c != 0) return 12;
+    }
+    // 13-15. All of them — must agree with the whole-object `T{}`.
+    {
+        Scalars u = Scalars{{}, {}, {}};
+        Scalars v = Scalars{};
+        if (u.a != v.a) return 13;
+        if (u.b != v.b) return 14;
+        if (u.c != v.c) return 15;
+    }
+    // 16-19. Element types where value-init is observable and is NOT
+    // just "the int zero": a pointer must become null, a bool false,
+    // a double 0.0.
+    {
+        int anchor = 5;
+        Mixed m = Mixed{1, {}, {}, {}};
+        if (m.a != 1) return 16;
+        if (m.p != 0) return 17;
+        if (m.f) return 18;
+        if (m.d != 0.0) return 19;
+        if (anchor != 5) return 20;   // nothing scribbled past the object
+    }
+    // 21-24. A nested AGGREGATE member: `{}` must value-initialise
+    // ITS members recursively, not just the first slot.
+    {
+        Nested n = Nested{1, {}, 3};
+        if (n.a != 1) return 21;
+        if (n.i.x != 0) return 22;
+        if (n.i.y != 0) return 23;
+        if (n.c != 3) return 24;
+    }
+    // 25-27. A member class with an NSDMI: `{}` value-initialises it,
+    // which RUNS the NSDMI — the field is 7, not 0.
+    {
+        WithNsdmi w = WithNsdmi{1, {}, 3};
+        if (w.a != 1) return 25;
+        if (w.n.v != 7) return 26;
+        if (w.c != 3) return 27;
+    }
+    // 28-30. Context: the DECLARATION spelling `T v{...}` (no `= T`).
+    // This is a different lowering path (`build_class_brace_init_block`)
+    // and it must reach the same values.
+    {
+        Scalars u{1, {}, 3};
+        if (u.a != 1) return 28;
+        if (u.b != 0) return 29;
+        if (u.c != 3) return 30;
+    }
+    // 31-33. Context: assignment of a brace-init prvalue.
+    {
+        Scalars u = Scalars{9, 9, 9};
+        u = Scalars{1, {}, 3};
+        if (u.a != 1) return 31;
+        if (u.b != 0) return 32;
+        if (u.c != 3) return 33;
+    }
+    // 34. Context: a temporary passed as a function argument.
+    {
+        if (by_value(Scalars{1, {}, 3}) != 103) return 34;
+    }
+    // 35-37. Context: the real site's shape — assigning a brace-init
+    // prvalue to a MEMBER from inside a member function.
+    {
+        Holder h = Holder{Scalars{9, 9, 9}};
+        h.set();
+        if (h.s.a != 4) return 35;
+        if (h.s.b != 0) return 36;
+        if (h.s.c != 6) return 37;
+    }
+    // 38-40. The empty element must not disturb a member that a LATER
+    // element supplies — i.e. the slot mapping is unchanged.
+    {
+        Nested n = Nested{{}, {}, 42};
+        if (n.a != 0) return 38;
+        if (n.i.x != 0) return 39;
+        if (n.c != 42) return 40;
+    }
+    return 0;
+}

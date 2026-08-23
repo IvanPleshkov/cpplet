@@ -166,25 +166,14 @@ public:
         // Block raw and break lowering. Do the conversion in the same
         // firing instead. Cheap and only walks children whose parent
         // we've already determined is in init position.
-        auto recurse = [](auto& self, NodePtr&& c) -> NodePtr {
-            if (!c || c->kind != NodeKind::Block) return std::move(c);
-            for (const auto& cc : c->children) {
-                if (is_punct(cc.get(), PunctuatorId::Comma)) continue;
-                if (!cc || (!is_expr_kind(cc->kind)
-                            && cc->kind != NodeKind::Block)) {
-                    return std::move(c);  // not a valid init shape
-                }
-            }
-            auto il = fresh(NodeKind::InitList, *c, *c);
-            for (auto& cc : c->children) {
-                if (is_punct(cc.get(), PunctuatorId::Comma)) continue;
-                il->children.push_back(self(self, std::move(cc)));
-            }
-            return il;
-        };
+        // The walk itself lives in `fold_brace_init_element`
+        // (rule_helpers.h) so `brace-construct-expr` — the `Type{ … }`
+        // spelling of the same initialisation — folds nested elements
+        // identically instead of leaving them raw (#865).
         for (auto& c : p.children[i]->children) {
             if (is_punct(c.get(), PunctuatorId::Comma)) continue;
-            rep->children.push_back(recurse(recurse, std::move(c)));
+            rep->children.push_back(
+                fold_brace_init_element(std::move(c)));
         }
         return {1, std::move(rep)};
     }

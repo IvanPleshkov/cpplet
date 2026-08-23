@@ -179,6 +179,31 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
             }
             return arr;
         }
+        // #865 — an EMPTY `{}` element against a scalar / pointer
+        // member value-initialises it ([dcl.init.list]/3.5 →
+        // [dcl.init]/8.2 zero-init). The two branches above already
+        // carried the class and array targets (a nested aggregate's
+        // own members and an NSDMI both fall out of the empty
+        // `Construct` they build), but a SCALAR target fell through to
+        // `lower_expr`, whose `InitList` arm answers null for the
+        // empty list ("caller treats absent init as zero-init",
+        // lower_expr.cpp) — and every caller here reads null as "this
+        // element does not lower", so the WHOLE aggregate bailed and
+        // `build_class_init_prvalue` handed back a
+        // `Placeholder "call target unresolved"`. `U{1, {}, 3}`
+        // trapped while `U{1, 0, 3}` ran. Same zero constant the
+        // `new T()` / `new T{}` value-init paths use, so the two
+        // spellings of value-init cannot drift.
+        //
+        // Deliberately NOT extended to a class target that
+        // `class_needs_ctor_call` rejects above: that member needs a
+        // real constructor CALL, which this rvalue `Construct` shape
+        // has no place to put, and zero-filling it instead would
+        // silently skip a user default ctor's body. It keeps
+        // Placeholdering — a loud miss beats a wrong value.
+        if (val_ast.children.empty()) {
+            if (auto zero = zero_init_const(target, val_ast)) return zero;
+        }
     }
     return to_rvalue(lower_expr(val_ast));
 }
@@ -2633,6 +2658,28 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         if (field_type && field_type->kind == TypeKind::Reference) {
             value_ir = bind_ref(lower_expr(*value_ast), field_type,
                                 *value_ast);
+        } else if (value_ast->kind == NodeKind::InitList
+                   && value_ast->children.empty()) {
+            // #865, declaration half — an EMPTY `{}` element
+            // value-initialises a SCALAR member. The class and array
+            // field branches above already absorbed `{}` (an empty
+            // nested list recurses with nothing supplied, so the
+            // member's NSDMI / the enclosing VarDecl's zero-fill
+            // stands), but a scalar field fell through to `lower_expr`,
+            // whose `InitList` arm answers null for the empty list —
+            // and null here means "this element does not lower", so
+            // `emit_class_aggregate_assigns` failed, then
+            // `build_class_brace_init_block` returned null and
+            // `lower_var_decl` bottomed out at `lower_expr(InitList)`'s
+            // `Placeholder "multi-element brace-init not yet
+            // supported"`. `U u{1, {}, 3}` trapped while `U u{1, 0, 3}`
+            // ran. Shares `zero_init_const` with the prvalue half in
+            // `lower_aggregate_element` so `U u{1, {}, 3}` and
+            // `U u = U{1, {}, 3}` cannot answer differently. A field
+            // type with no zero constant of its own still yields null
+            // and keeps its Placeholder — a loud miss beats a wrong
+            // value.
+            value_ir = zero_init_const(field_type, *value_ast);
         } else {
             value_ir = to_rvalue(lower_expr(*value_ast));
         }

@@ -1,0 +1,79 @@
+// #865, parser half — a nested brace element at the FRONT of a
+// `Type{ … }` prvalue stayed a raw `Block` and killed the aggregate.
+//
+// `block` wraps every `{ … }` as a `Block` before anything knows what
+// it is, so a nested brace element of a brace-init starts life as a
+// `Block`. `brace-construct-expr` (the `Type{ … }` prvalue spelling)
+// moved its Block's children into the new `InitList` VERBATIM and left
+// nested Blocks for `init-list` to fold "on a re-pass". That re-pass
+// could never happen: `init-list` decides an element is an init-list
+// slot from its PREVIOUS SIBLING, and building the `InitList` drops
+// the commas — so inside the finished list a nested `Block` has no
+// `,` / `=` / `return` to its left any more.
+//
+// What masked it: `init-list` folds a nested brace that still has a
+// comma to its LEFT before the prvalue rule runs. So every nested
+// brace except a LEADING one was already an `InitList` by the time
+// `brace-construct-expr` fired, and only the first element stayed raw.
+// `U{3, {1,2}}` worked, `U{{1,2}, 3}` Placeholdered — and the same
+// list in the declaration spelling `U u{{1,2}, 3}` worked too, because
+// that spelling goes through `init-list`, which DOES fold its nested
+// Blocks. Three spellings of one initialisation, two answers.
+//
+// Both rules now fold nested elements through the shared
+// `fold_brace_init_element` (src/parser/rule_helpers.h), so the tree
+// no longer depends on which rule reached the list first.
+
+struct Inner { int x; int y; };
+struct Pair  { Inner a; Inner b; };
+struct Head  { Inner i; int c; };
+struct Deep  { Pair p; int c; };
+
+int take(Head h) { return h.i.x * 100 + h.i.y * 10 + h.c; }
+
+int main() {
+    // 1-3. Leading nested brace, prvalue spelling — the shape that
+    // Placeholdered.
+    {
+        Head h = Head{{1, 2}, 3};
+        if (h.i.x != 1) return 1;
+        if (h.i.y != 2) return 2;
+        if (h.c != 3) return 3;
+    }
+    // 4-6. The declaration spelling must agree with it.
+    {
+        Head h{{1, 2}, 3};
+        if (h.i.x != 1) return 4;
+        if (h.i.y != 2) return 5;
+        if (h.c != 3) return 6;
+    }
+    // 7-9. And so must the trailing-nested-brace spelling that always
+    // worked, read back through the same members.
+    {
+        Head h = Head{{}, 3};
+        if (h.i.x != 0) return 7;
+        if (h.i.y != 0) return 8;
+        if (h.c != 3) return 9;
+    }
+    // 10-13. Two nested braces, both leading positions.
+    {
+        Pair p = Pair{{1, 2}, {3, 4}};
+        if (p.a.x != 1) return 10;
+        if (p.a.y != 2) return 11;
+        if (p.b.x != 3) return 12;
+        if (p.b.y != 4) return 13;
+    }
+    // 14-17. Two levels deep, leading at every level.
+    {
+        Deep d = Deep{{{1, 2}, {3, 4}}, 5};
+        if (d.p.a.x != 1) return 14;
+        if (d.p.b.y != 4) return 15;
+        if (d.c != 5) return 16;
+        if (d.p.a.y != 2) return 17;
+    }
+    // 18. Leading nested brace inside a temporary used as an argument.
+    {
+        if (take(Head{{1, 2}, 3}) != 123) return 18;
+    }
+    return 0;
+}

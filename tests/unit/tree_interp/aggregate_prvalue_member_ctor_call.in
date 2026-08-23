@@ -1,0 +1,123 @@
+// #865, real-site half — a `T{…}` PRVALUE whose brace element must
+// reach a member through that member class's own CONSTRUCTOR.
+//
+// `lower_class_construct` builds a bare rvalue `Construct` whose
+// children are the member VALUES, so it has nowhere to put a
+// statement. The moment one member is a class that an element must
+// reach through a real ctor CALL (`class_needs_ctor_call`), it gave up
+// and the whole `T{…}` became `Placeholder "call target unresolved"`.
+//
+// The DECLARATION spelling had the answer all along:
+// `build_class_brace_init_block` default-initialises the object and
+// emits one statement per element, routing a ctor-needing member
+// through `emit_member_ctor_call`. So this ran:
+//     Outer o{1, {}, 3};        // and Outer o{1, {7}, 3};
+// and this trapped:
+//     Outer o = Outer{1, {}, 3};
+// One initialisation, two answers, decided purely by spelling.
+// `build_class_init_prvalue` now runs the same builder over a
+// materialised temp and yields the `ExprBlock`-of-its-own-temp shape
+// it already returns for the initializer_list ctor route.
+//
+// This is the shape the issue was actually filed from:
+// `uw_ = Unwind{Unwind::Throw, e.value, {}, e.type};` (ten sites in
+// src/backends/cps_interp), whose `{}` targets a `std::string_view`
+// member. `string_view` has a USER-DECLARED default constructor, so
+// the value-init zero constant that fixes a scalar `{}` element does
+// not apply to it — only running the constructor is correct, and the
+// test below asserts the ctor's OWN value (4 / 7), which a zero-fill
+// would get wrong while still running.
+
+struct Tagged {
+    int n;
+    Tagged() : n(4) {}          // user-provided: NOT an aggregate
+    Tagged(int q) : n(q) {}
+};
+
+struct Counted {
+    static int live;
+    int n;
+    Counted() : n(1) { live = live + 1; }
+    ~Counted() { live = live - 1; }
+};
+int Counted::live = 0;
+
+struct Outer  { int k; Tagged t; int z; };
+struct Owning { int k; Counted c; };
+
+int take(Outer o) { return o.k * 100 + o.t.n * 10 + o.z; }
+Outer make() { return Outer{1, {}, 3}; }
+
+int main() {
+    // 1-3. Empty `{}` on a ctor-needing member, prvalue spelling. The
+    // member must hold the DEFAULT CTOR's value (4), not a zero-fill.
+    {
+        Outer o = Outer{1, {}, 3};
+        if (o.k != 1) return 1;
+        if (o.t.n != 4) return 2;
+        if (o.z != 3) return 3;
+    }
+    // 4-6. The declaration spelling must agree element for element.
+    {
+        Outer o{1, {}, 3};
+        if (o.k != 1) return 4;
+        if (o.t.n != 4) return 5;
+        if (o.z != 3) return 6;
+    }
+    // 7-9. Non-empty nested brace on the same member — the one-arg
+    // ctor runs, so the field is 7 and not the default 4.
+    {
+        Outer o = Outer{1, {7}, 3};
+        if (o.k != 1) return 7;
+        if (o.t.n != 7) return 8;
+        if (o.z != 3) return 9;
+    }
+    // 10-12. …and its declaration spelling.
+    {
+        Outer o{1, {7}, 3};
+        if (o.k != 1) return 10;
+        if (o.t.n != 7) return 11;
+        if (o.z != 3) return 12;
+    }
+    // 13. Prvalue passed straight into a by-value parameter.
+    {
+        if (take(Outer{1, {}, 3}) != 143) return 13;
+    }
+    // 14-16. Prvalue returned from a function.
+    {
+        Outer o = make();
+        if (o.k != 1) return 14;
+        if (o.t.n != 4) return 15;
+        if (o.z != 3) return 16;
+    }
+    // 17-19. Assignment of the prvalue to an existing object — the
+    // real site's statement shape.
+    {
+        Outer o = Outer{9, {9}, 9};
+        o = Outer{1, {}, 3};
+        if (o.k != 1) return 17;
+        if (o.t.n != 4) return 18;
+        if (o.z != 3) return 19;
+    }
+    // 20-22. The materialised temp this route introduces must be
+    // constructed and destroyed exactly once — no leak, no double
+    // free. `live` is back to 0 after the scope, and the object we
+    // kept is still intact while it is alive.
+    {
+        if (Counted::live != 0) return 20;
+        {
+            Owning w = Owning{5, {}};
+            if (w.k != 5) return 21;
+            if (w.c.n != 1) return 22;
+        }
+        if (Counted::live != 0) return 23;
+    }
+    // (Refusals stay refusals: a list with MORE elements than the
+    // class has members, and a designator naming an unknown field,
+    // both still reach a Placeholder rather than being silently
+    // lowered. They are not asserted here because a Placeholder trap
+    // is a diagnostic-free abort, which this kind of test cannot
+    // distinguish from a crash — they are covered by the
+    // `.../validate_designated_inits` family instead.)
+    return 0;
+}

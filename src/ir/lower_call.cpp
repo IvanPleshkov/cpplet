@@ -1332,6 +1332,115 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
             args, cls_type->class_def, cls_type)) {
         return built;
     }
+    // #865, real-site half — `lower_class_construct` builds a bare
+    // rvalue `Construct` whose children are the member VALUES, so it
+    // has nowhere to put a STATEMENT. The moment one member is a class
+    // that a brace element must reach through a real constructor CALL
+    // (`class_needs_ctor_call` in `lower_aggregate_element`) it gives
+    // up, and the whole `T{…}` became
+    // `Placeholder "call target unresolved"`.
+    //
+    // The DECLARATION spelling of the identical initialisation has had
+    // the answer all along: `build_class_brace_init_block` default-
+    // initialises the object and then emits one statement per element,
+    // routing a ctor-needing member through `emit_member_ctor_call`.
+    // So `U u{1, {}, 3}` and `U u{1, {7}, 3}` ran while
+    // `U u = U{1, {}, 3}` and `U u = U{1, {7}, 3}` trapped — one
+    // initialisation, two answers, decided purely by spelling.
+    //
+    // Give the prvalue the same machinery over a materialised temp and
+    // hand it back as the `ExprBlock`-yielding-its-own-temp shape this
+    // function already returns for the initializer_list ctor route —
+    // the shape `elide_prvalue_into` recognises, so `T t = T{…};` still
+    // elides the copy, and the shape `bind_ref` binds in place rather
+    // than copying (#853).
+    //
+    // This runs ONLY after `lower_class_construct` has declined, i.e.
+    // strictly where the old code emitted a Placeholder and the program
+    // could not run at all — it cannot change a shape that lowers
+    // today. This is what makes the real reported site work:
+    // `uw_ = Unwind{Unwind::Throw, e.value, {}, e.type};`, whose `{}`
+    // targets a `std::string_view` member — a class with a
+    // user-declared default constructor, so the value-init constant
+    // added to `lower_aggregate_element` does not apply to it and only
+    // a real ctor call is correct.
+    if (current_fn_) {
+        auto var = std::make_unique<Variable>();
+        var->type = cls_type;
+        var->start_loc = n.start_loc;
+        var->ast_back = &n;
+        var->is_temp = true;  // #630 — full-expression temp
+        // NAME AND NUMBER THIS TEMP ONLY ON COMMIT, below. Hold the
+        // owning `unique_ptr` across the builder call and commit
+        // nothing until the builder has: `var.get()` is address-stable,
+        // so the raw `Variable*` the builder embeds in the IR stays
+        // valid whether or not we end up keeping it, and
+        // `Variable::name` is never read during lowering (it is written
+        // at the 17 temp-allocation sites and read only by
+        // src/ir/dump.cpp:194,241 and one cps_interp diagnostic), so
+        // naming afterwards is safe.
+        //
+        // Naming after the call is the ONE ordering that is both
+        // leak-free and unique, and both halves were learned the hard
+        // way:
+        //
+        //  * Committing the local BEFORE the call leaks. This route is
+        //    reached at EVERY `lower_class_construct` refusal — the
+        //    issue counts 706 such sites in the self-hosting corpus —
+        //    and most of those are refusals `build_class_brace_init_
+        //    block` declines too (over-long list, unknown designator,
+        //    an element that does not lower). An early push left one
+        //    dead frame slot behind on every one of them and the bumped
+        //    counter renumbered every later temp in the same function.
+        //    Runtime-inert (no `VarDecl` and no dtor is emitted for an
+        //    unreferenced local, so there is nothing to double-free)
+        //    but it moved the emitted IR of programs this patch does
+        //    not otherwise touch: it was the sole cause of all 47 std
+        //    `--dump-tree-ir` differences the first cut produced, each
+        //    a lone `(Local __tmp_N (Struct …))`.
+        //
+        //  * RESERVING the number before the call and advancing it
+        //    after — the obvious fix for the leak — collides instead.
+        //    The builder lowers this list's ELEMENTS, and an element
+        //    that is itself a `T{…}` prvalue takes this same fallback
+        //    and allocates its own temp during the call; reading a
+        //    counter that has not advanced hands the outer and the
+        //    inner temp the SAME name. `B b = B{ A{1, {}}, {} };` gave
+        //    two `(Local __tmp_2 …)` of different types in one function
+        //    and four textually ambiguous `(VarRef __tmp_2)`. Harmless
+        //    at runtime (the interpreter binds by `Variable*`, not by
+        //    name) but it corrupts `--dump-tree-ir`, which is step 2 of
+        //    the CLAUDE.md debugging protocol.
+        //
+        // Taking the number strictly on the success path is the only
+        // order with neither problem, and it restores the invariant the
+        // other 16 temp sites in src/ir hold: a `temp_counter_` value
+        // is consumed by exactly one surviving `Variable`.
+        Variable* tmp = var.get();
+        if (auto blk = build_class_brace_init_block(n, tmp, args)) {
+            std::string nm = "__tmp_";
+            nm.append(std::to_string(temp_counter_++));
+            var->name = st_.intern(nm);
+            current_fn_->locals.push_back(std::move(var));
+            // Register for scope-exit destruction only once the
+            // builder has committed, so a failed build can't leave a
+            // never-constructed local behind for the dtor pass to walk
+            // — same order as the initializer_list route above.
+            if (!block_locals_.empty()) {
+                block_locals_.back().push_back(tmp);
+            }
+            auto eb = make_node(IrKind::ExprBlock, n);
+            eb->type = cls_type;
+            for (auto& ch : blk->children) {
+                eb->children.push_back(std::move(ch));
+            }
+            auto vr = make_node(IrKind::VarRef, n);
+            vr->var_ref = tmp;
+            vr->type = cls_type;
+            eb->children.push_back(std::move(vr));
+            return eb;
+        }
+    }
     return nullptr;
 }
 

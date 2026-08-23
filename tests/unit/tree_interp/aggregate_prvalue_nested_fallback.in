@@ -1,0 +1,97 @@
+// #865 — a fallback-route prvalue nested INSIDE another fallback-route
+// prvalue.
+//
+// `build_class_init_prvalue`'s cause-(C) fallback materialises a temp
+// and hands the element list to `build_class_brace_init_block`. That
+// builder lowers the list's ELEMENTS — so an element that is itself a
+// `T{…}` prvalue needing the same fallback re-enters the route while
+// the outer call is still on the stack. This test pins that the
+// re-entrant case computes the right values at every level.
+//
+// The three sibling tests all exercise a SINGLE level of the fallback.
+// This shape is what caught a commit-ordering bug in the route's temp
+// allocation that a single level cannot reach: the temp was named from
+// `temp_counter_` before the builder call and the counter advanced
+// only after it, so the inner prvalue's temp read the same, un-advanced
+// number and two different `Variable`s in one function ended up sharing
+// a name. `B b = B{ A{1, {}}, {} };` produced two `(Local __tmp_2 …)`
+// of different types and four textually ambiguous `(VarRef __tmp_2)`.
+//
+// NOTE ON WHAT THIS TEST DOES AND DOES NOT PIN. The naming collision is
+// invisible from here on purpose: the interpreter binds locals by
+// `Variable*`, never by name, so the values below were CORRECT even
+// while the names collided. What this test pins is that the re-entrant
+// lowering works at all and computes correctly — real coverage the
+// single-level tests do not give. The uniqueness of `__tmp_N` itself is
+// deliberately NOT pinned by a golden: the only way to assert it with
+// the existing test kinds is a whole-dump `tree_ir` golden, which would
+// bake in absolute temp numbers that legitimately shift whenever
+// anything earlier in the function allocates a temp — so it would fail
+// for reasons unrelated to the invariant and get blessed away, taking
+// the invariant with it. The invariant is held instead by the
+// allocation site itself, which now matches the other 16 temp sites in
+// src/ir: a `temp_counter_` value is consumed by exactly one surviving
+// `Variable`.
+
+struct M {
+    int v;
+    M() : v(3) {}               // user-provided: forces the ctor-call route
+    M(int q) : v(q) {}
+};
+
+struct A { int a; M m; };
+struct B { A x; M m; };
+struct C { B y; int z; };
+
+int take(B b) { return b.x.a * 10 + b.m.v; }
+
+int main() {
+    // 1-3. Two levels: the inner `A{1, {}}` takes the fallback while
+    // the outer `B{…}` is mid-build.
+    {
+        B b = B{ A{1, {}}, {} };
+        if (b.x.a != 1) return 1;
+        if (b.x.m.v != 3) return 2;    // inner member's default ctor
+        if (b.m.v != 3) return 3;      // outer member's default ctor
+    }
+    // 4-7. Three levels deep.
+    {
+        C c = C{ B{ A{1, {}}, {} }, 9 };
+        if (c.y.x.a != 1) return 4;
+        if (c.y.x.m.v != 3) return 5;
+        if (c.y.m.v != 3) return 6;
+        if (c.z != 9) return 7;
+    }
+    // 8-10. Nested prvalues whose members take the one-arg ctor, so the
+    // levels carry DISTINCT values — a level that lost its own temp
+    // would show up as a repeated value here.
+    {
+        B b = B{ A{1, {7}}, {8} };
+        if (b.x.a != 1) return 8;
+        if (b.x.m.v != 7) return 9;
+        if (b.m.v != 8) return 10;
+    }
+    // 11-13. Mixed: inner takes the ctor route, outer's own member is
+    // value-initialised by an empty brace.
+    {
+        B b = B{ A{2, {5}}, {} };
+        if (b.x.a != 2) return 11;
+        if (b.x.m.v != 5) return 12;
+        if (b.m.v != 3) return 13;
+    }
+    // 14. A nested-prvalue chain passed straight into a by-value
+    // parameter — the temp must survive to the call.
+    {
+        if (take(B{ A{4, {} }, {6} }) != 46) return 14;
+    }
+    // 15-17. Two sibling nested prvalues in ONE full-expression: each
+    // needs its own slot, and neither may overwrite the other.
+    {
+        B b1 = B{ A{1, {1}}, {2} };
+        B b2 = B{ A{3, {4}}, {5} };
+        if (b1.x.m.v != 1) return 15;
+        if (b2.x.m.v != 4) return 16;
+        if (b1.m.v != 2 || b2.m.v != 5) return 17;
+    }
+    return 0;
+}
