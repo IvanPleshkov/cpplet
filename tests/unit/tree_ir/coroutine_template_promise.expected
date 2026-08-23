@@ -1305,7 +1305,8 @@
     (Param  ?)
     (Local __most_derived (Bool))
     (Body
-      (Block)))
+      (Block
+        (NsdmiInit coroutine_handle<void>.ptr_))))
   (Function coroutine_handle<void>::coroutine_handle<void>
     (Returns (Void))
     (Param this (Pointer (Struct coroutine_handle<void>)))

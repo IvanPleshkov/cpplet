@@ -1,0 +1,106 @@
+// #787 — [class.base.init]/9 and /13.4. A default member initializer
+// is used ONLY for a member the mem-initializer list omits, and it
+// runs at that member's DECLARATION-order position, after every base
+// subobject. Before the fix the NSDMIs were evaluated eagerly when the
+// object's storage was built: ahead of the base ctors, and a second
+// time on top of any mem-initializer naming the same member — so a
+// member with both was constructed twice and only the second copy was
+// the one destroyed. Every case below records the sequence of ctor
+// bodies as decimal digits, so a wrong ORDER and a wrong COUNT are
+// both a different number. Verified against clang 16 / g++ 13.
+int log_ = 0;
+
+struct M {
+    int id;
+    M(int i) : id(i) { log_ = log_ * 10 + i; }
+};
+
+struct B  { B()  { log_ = log_ * 10 + 7; } };
+struct B2 { B2() { log_ = log_ * 10 + 8; } };
+
+// 1. NSDMI alone.
+struct Plain    { M a{1};        Plain() {} };
+// 2. mem-init alone.
+struct MemOnly  { M a;           MemOnly() : a(1) {} };
+// 3. BOTH on the same member — the NSDMI is suppressed entirely.
+struct BothOne  { M a{1};        BothOne() : a(2) {} };
+// 4. NSDMI after a base ctor.
+struct WithBase : B { M a{1};    WithBase() {} };
+// 5. Two bases, then two members — bases in BaseSpec order, members in
+//    DECLARATION order however the mem-init list is written.
+struct TwoBases : B, B2 {
+    M a{1}; M b{2};
+    TwoBases() : b(4), a(3) {}
+};
+// 6. Mixed: `a` keeps its NSDMI, `b` takes the mem-initializer.
+struct Mixed : B { M a{1}; M b{2}; Mixed() : b(4) {} };
+// 7. Delegating ctor — the target initialises everything, exactly once.
+struct Deleg { M a{1}; Deleg(int) : a(5) {} Deleg() : Deleg(0) {} };
+// 8. No ctor at all: the storage build still applies the NSDMI.
+struct NoCtor { M a{1}; };
+// 9. A member class that carries its own NSDMI, inside a class with a
+//    ctor — one evaluation each, inner before outer.
+struct Inner { M m{6}; Inner() {} };
+struct Outer { Inner in; M o{9}; Outer() {} };
+// 10. Construction/destruction balance — the doubled construction was
+//     also a leak: only the second object was the one destroyed.
+int ctors_ = 0, dtors_ = 0;
+struct R { R() { ++ctors_; } R(int) { ++ctors_; } ~R() { ++dtors_; } };
+struct Counted     { R a{1};    Counted() : a(2) {} };
+struct CountedBase : R { R b{1}; CountedBase() {} };
+// 11. An ARRAY member is the one subobject no constructor prologue
+//     reaches — both emitters that would call an element's ctor bail
+//     on a non-Struct field type. Suppressing the elements' own
+//     initialisers there leaves nobody to apply them: the members come
+//     back zeroed and no element is constructed at all.
+struct Counted7 { R r{1}; M m{7}; Counted7() {} };
+struct ArrMember       { Counted7 arr[2]; ArrMember() {} };
+struct ArrMemberNoCtor { Counted7 arr[2]; };
+
+int main() {
+    log_ = 0; { Plain p;    }  if (log_ != 1)    return 1;
+    log_ = 0; { MemOnly m;  }  if (log_ != 1)    return 2;
+    log_ = 0; { BothOne b;  }  if (log_ != 2)    return 3;
+    log_ = 0; { WithBase w; }  if (log_ != 71)   return 4;
+    log_ = 0; { TwoBases t; }  if (log_ != 7834) return 5;
+    log_ = 0; { Mixed x;    }  if (log_ != 714)  return 6;
+    log_ = 0; { Deleg d;    }  if (log_ != 5)    return 7;
+    log_ = 0; { NoCtor n;   }  if (log_ != 1)    return 8;
+    log_ = 0; { Outer o;    }  if (log_ != 69)   return 9;
+
+    // The VALUE has to follow the same rule: a suppressed NSDMI must
+    // not leave its own value behind.
+    { BothOne b;  if (b.a.id != 2) return 10; }
+    { Mixed x;    if (x.a.id != 1 || x.b.id != 4) return 11; }
+    { Deleg d;    if (d.a.id != 5) return 12; }
+
+    // …and the counts have to balance: the doubled construction left
+    // one object alive with no destructor to match it, which is what
+    // makes this a resource leak and not just a stray side effect.
+    ctors_ = dtors_ = 0; { Counted c; }
+    if (ctors_ != 1 || dtors_ != 1) return 13;
+    ctors_ = dtors_ = 0; { CountedBase c; }
+    if (ctors_ != 2 || dtors_ != 2) return 14;
+
+    // An array MEMBER: every element is constructed and keeps its own
+    // default member initialisers, whether or not the enclosing class
+    // declares a constructor. (The matching element DESTRUCTION is a
+    // separate, pre-existing gap — an array member's elements are not
+    // destroyed at scope exit — so only the construction side is
+    // pinned here.)
+    ctors_ = 0; { ArrMember h;
+        if (h.arr[0].m.id != 7 || h.arr[1].m.id != 7) return 15; }
+    if (ctors_ != 2) return 16;
+    ctors_ = 0; { ArrMemberNoCtor h;
+        if (h.arr[0].m.id != 7 || h.arr[1].m.id != 7) return 17; }
+    if (ctors_ != 2) return 18;
+
+    // A brace list covering EVERY element leaves the tail loop with
+    // nothing to emit — the initialisers still belong to the element
+    // temporaries and must not also run over the array's storage.
+    ctors_ = dtors_ = 0; { Counted7 a[2] = { Counted7(), Counted7() };
+        if (a[1].m.id != 7) return 19; }
+    if (ctors_ != 2) return 20;
+
+    return 0;
+}

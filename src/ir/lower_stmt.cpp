@@ -2081,6 +2081,19 @@ bool Lowerer::array_element_needs_dtor_call(TypePtr arr_type) {
     return class_needs_dtor_call(elem->class_def);
 }
 
+// #787 — does this array's innermost element class apply its own
+// default member initialisers through its constructors? Same question
+// `Class::nsdmi_ctor_owned` answers for a scalar slot, asked through
+// however many array dimensions. An aggregate element type answers no
+// (it has no ctor to own anything), which is what keeps the brace-init
+// path's eager fill for `A a[2] = {{1}}`.
+bool Lowerer::array_elem_nsdmi_ctor_owned(TypePtr arr_type) {
+    TypePtr elem = arr_type;
+    while (elem && elem->kind == TypeKind::Array) elem = elem->array.elem;
+    return elem && elem->kind == TypeKind::Struct && elem->class_def
+        && elem->class_def->nsdmi_ctor_owned;
+}
+
 // Number of innermost elements an array type covers, i.e. the length
 // of the flat index space `emit_array_default_ctors` /
 // `emit_array_dtor_calls` walk in lockstep (#696).
@@ -3088,6 +3101,7 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         // 1. Default-init VarDecl — gives us the array's storage.
         auto vd = make_node(IrKind::VarDecl, n);
         vd->var_ref = v_ptr;
+        IrNode* vd_raw = vd.get();
         block->children.push_back(std::move(vd));
         // 2. Per-element Assigns: subscript[i] = init_list[i].
         //    Standard rule [dcl.init.aggr]/4: missing trailing
@@ -3132,8 +3146,26 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 init_list.children.size() < arr_len
                     ? init_list.children.size()
                     : arr_len;
-            emit_array_default_ctors(*block, *make_var_ref(),
-                                      v_ptr->type, covered, n);
+            const bool ctored = emit_array_default_ctors(
+                *block, *make_var_ref(), v_ptr->type, covered, n);
+            // #787 — the tail elements get a real ctor call, which
+            // applies their default member initialisers itself, and
+            // the leading ones are overwritten wholesale by the
+            // assigns above (a class with a constructor is not an
+            // aggregate, so a brace element for it is a complete
+            // object, never a member subset). Either way the storage
+            // build must not evaluate the initialisers here — and
+            // that holds when the list covers EVERY element too, so
+            // `emit_array_default_ctors` had nothing left to emit
+            // (`S a[3] = {S(), S(), S()}` applied the initializer
+            // three times in the temporaries and three more times
+            // here). The element class's own flag is the test: an
+            // aggregate element (`A a[2] = {{1}}`) never sets it, so
+            // its members keep the eager pass that fills the slots
+            // the brace list left out.
+            if (ctored || array_elem_nsdmi_ctor_owned(v_ptr->type)) {
+                vd_raw->ctor_init_storage = true;
+            }
             // This path returns early, so it also owns the scope-exit
             // registration the generic tail would otherwise do.
             if (array_element_needs_dtor_call(v_ptr->type)
@@ -3156,11 +3188,16 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
         auto block = make_node(IrKind::Block, n);
         auto vd = make_node(IrKind::VarDecl, n);
         vd->var_ref = v_ptr;
+        IrNode* vd_raw = vd.get();
         block->children.push_back(std::move(vd));
         auto base = make_node(IrKind::VarRef, n);
         base->var_ref = v_ptr;
         base->type = v_ptr->type;
         if (emit_array_default_ctors(*block, *base, v_ptr->type, 0, n)) {
+            // #787/#704 — every element gets a real ctor call below,
+            // so the storage build must not initialise the elements
+            // itself (the ctor prologue owns the NSDMIs).
+            vd_raw->ctor_init_storage = true;
             if (array_element_needs_dtor_call(v_ptr->type)
                 && !block_locals_.empty()) {
                 block_locals_.back().push_back(v_ptr);

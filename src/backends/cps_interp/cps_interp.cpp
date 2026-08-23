@@ -800,19 +800,44 @@ private:
     // this storage: sibling-reading initializers
     // (`Class::field_init_sibling`) are then re-evaluated by its
     // prologue, so the eager evaluation here must be skipped or the
-    // initializer's side effects run twice. Top level only — nested
-    // subobjects are not the ctor's direct field-assign targets.
+    // initializer's side effects run twice. That #704 skip stays top
+    // level only — the sibling re-emit reaches the ctor's own direct
+    // field-assign targets and nothing deeper. The #787 skip below is
+    // the one that recurses, because the ctor prologue that owns it
+    // also invokes every subobject's ctor.
+    // #787 — how much of a class's default member initialisers this
+    // storage build is allowed to evaluate.
+    //   Eager     — all of them (no constructor is coming).
+    //   CtorOwned — a constructor runs next: a class that marked
+    //               `nsdmi_ctor_owned` applies its own initialisers
+    //               itself (`IrKind::NsdmiInit`, at the standard's
+    //               position and suppressed by a mem-initializer), so
+    //               evaluating them here would run them twice and too
+    //               early. Propagates into base/member subobjects,
+    //               whose own ctors the prologue chain invokes; each
+    //               class's own flag decides again.
+    //   None      — build inert storage only: the caller overwrites
+    //               this value wholesale (the slot an `NsdmiInit` is
+    //               about to fill), so any initializer evaluated here
+    //               would be a pure duplicated side effect.
+    enum class NsdmiMode { Eager, CtorOwned, None };
+
     Value default_value(TypePtr t, bool ctor_follows = false) {
+        return default_value_m(t, ctor_follows ? NsdmiMode::CtorOwned
+                                               : NsdmiMode::Eager);
+    }
+
+    Value default_value_m(TypePtr t, NsdmiMode mode) {
         if (!t) return scalar_default(t);
         if (t->kind == TypeKind::Struct) {
             Value v; v.type = t;
-            v.payload = build_struct_fields(t->class_def, t, ctor_follows);
+            v.payload = build_struct_fields_m(t->class_def, t, mode);
             return v;
         }
         if (t->kind == TypeKind::Array) {
             ValueList elems; elems.reserve(t->array.size);
             for (std::uint32_t i = 0; i < t->array.size; ++i)
-                elems.push_back(default_value(t->array.elem));
+                elems.push_back(default_value_m(t->array.elem, mode));
             Value v; v.type = t; v.payload = std::move(elems); return v;
         }
         return scalar_default(t);
@@ -820,6 +845,13 @@ private:
 
     ValueList build_struct_fields(Class* c, TypePtr self_t = nullptr,
                                   bool ctor_follows = false) {
+        return build_struct_fields_m(c, self_t,
+                                     ctor_follows ? NsdmiMode::CtorOwned
+                                                  : NsdmiMode::Eager);
+    }
+
+    ValueList build_struct_fields_m(Class* c, TypePtr self_t,
+                                    NsdmiMode mode) {
         // #680 — the fields are built INSIDE a Value so a default
         // member initializer that names a sibling (`int b = a * 2;`)
         // has an object to read it from. Slots 0..i-1 are complete
@@ -838,13 +870,30 @@ private:
             // sibling-reading initializer in place (with the REAL
             // sibling values); the eager value is dead, and its side
             // effects must not fire a second time.
-            if (own && ctor_follows
+            if (own && mode == NsdmiMode::CtorOwned
                 && i < c->field_init_sibling.size()
                 && c->field_init_sibling[i]) {
                 fields.push_back(scalar_default(c->fields[i].type));
                 continue;
             }
-            if (own && i < c->field_init_ir.size() && c->field_init_ir[i]) {
+            // #787 — the constructor about to run owns every one of
+            // this class's own initialisers: it emits an `NsdmiInit`
+            // for each member the mem-initializer list leaves out, at
+            // that member's declaration-order position and after the
+            // base ctors. The slot gets inert storage here (mode
+            // `None` all the way down: the `NsdmiInit` replaces this
+            // value wholesale, so a nested initializer evaluated now
+            // would be a duplicated side effect).
+            const bool ctor_owned_slot =
+                own && mode == NsdmiMode::CtorOwned && c->nsdmi_ctor_owned
+                && i < c->field_init_ir.size() && c->field_init_ir[i];
+            if (ctor_owned_slot) {
+                fields.push_back(
+                    default_value_m(c->fields[i].type, NsdmiMode::None));
+                continue;
+            }
+            if (own && mode != NsdmiMode::None
+                && i < c->field_init_ir.size() && c->field_init_ir[i]) {
                 Machine sub(*this, Nested{});
                 Value fv = sub.eval_standalone(
                     *c->field_init_ir[i], c->field_init_this,
@@ -852,12 +901,32 @@ private:
                 if (c->fields[i].type) fv.type = c->fields[i].type;
                 fields.push_back(std::move(fv));
             } else if (own) {
-                fields.push_back(default_value(c->fields[i].type));
+                // #787 — an ARRAY member is the one subobject the
+                // prologue chain does NOT reach: both emitters that
+                // would call an element's ctor (`emit_implicit_field
+                // _default` and the kind-0 loop in
+                // `synthesize_implicit_constructors`) bail on a field
+                // whose type is not a Struct, so `S arr[2];` inside a
+                // class gets no per-element ctor call at all. Handing
+                // `CtorOwned` down would suppress the elements' own
+                // initialisers with nothing left to apply them —
+                // 0 ctors, 0 dtors, a zeroed member. The elements
+                // stay eager. (`None` still means "this whole slot is
+                // about to be overwritten", which is true whatever
+                // the field's type is.)
+                TypePtr ft = c->fields[i].type;
+                NsdmiMode sub = mode;
+                if (sub == NsdmiMode::CtorOwned && ft
+                    && ft->kind == TypeKind::Array) {
+                    sub = NsdmiMode::Eager;
+                }
+                fields.push_back(default_value_m(ft, sub));
             } else {
                 Class* base = (i < c->field_origin.size())
                                   ? c->field_origin[i] : nullptr;
                 Value sv; sv.type = c->fields[i].type;
-                sv.payload = build_struct_fields(base, c->fields[i].type);
+                sv.payload = build_struct_fields_m(base, c->fields[i].type,
+                                                   mode);
                 fields.push_back(std::move(sv));
             }
         }
@@ -3796,6 +3865,59 @@ private:
                 break;
             case IrKind::Catch:
                 break;   // dispatched from FTry during unwind
+            // #787 — apply ONE default member initializer to the
+            // object under construction. Reached from a constructor
+            // prologue at the member's declaration-order position,
+            // after the base ctors have run, and only for a member
+            // the mem-initializer list does not name. The initializer
+            // is evaluated exactly the way the storage build would
+            // have (nested Machine, `field_init_this` bound to the
+            // object) — the difference is WHEN, and that the storage
+            // build skipped it (`Class::nsdmi_ctor_owned`).
+            case IrKind::NsdmiInit: {
+                Class* c = n.class_ref;
+                const std::size_t fi = n.field_index;
+                if (!c || !n.var_ref) break;
+                // The flag is the whole contract: when it is clear the
+                // storage build already evaluated this initializer
+                // eagerly and applying it again would double its side
+                // effects. Synthesized ctor bodies are built before
+                // the flag is computed, so their nodes go in
+                // unconditionally and are inert here.
+                if (!c->nsdmi_ctor_owned) break;
+                if (fi >= c->field_init_ir.size() || !c->field_init_ir[fi]) {
+                    break;
+                }
+                Value* thisv = var_slot(n.var_ref);
+                auto* objp = thisv ? std::get_if<Value*>(&thisv->payload)
+                                   : nullptr;
+                if (!objp || !*objp) boom("NsdmiInit: null object");
+                Value& obj = **objp;
+                auto* slots = std::get_if<ValueList>(&obj.payload);
+                if (!slots || fi >= slots->size()) {
+                    boom("NsdmiInit: object is not a struct value");
+                }
+                Machine sub(*this, Nested{});
+                Value fv = sub.eval_standalone(
+                    *c->field_init_ir[fi], c->field_init_this,
+                    c->field_init_this ? &obj : nullptr);
+                if (fi < c->fields.size() && c->fields[fi].type) {
+                    fv.type = c->fields[fi].type;
+                }
+                // A union member's initializer initialises the shared
+                // storage, so it lands in the group's representative
+                // slot — the same remap `build_struct_fields` applies
+                // after its eager pass (#685).
+                std::size_t target = fi;
+                if (fi < c->field_union_rep.size()
+                    && c->field_union_rep[fi] >= 0) {
+                    const std::size_t rep =
+                        static_cast<std::size_t>(c->field_union_rep[fi]);
+                    if (rep < slots->size()) target = rep;
+                }
+                (*slots)[target] = std::move(fv);
+                break;
+            }
             case IrKind::ContractCheck: {
                 const int sem = module_ ? module_->contracts_semantic : 2;
                 if (sem == 0 || n.children.empty() || !n.children[0]) break;

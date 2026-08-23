@@ -2829,11 +2829,26 @@ void Lowerer::synthesize_implicit_constructors() {
             for (std::size_t i = 0; i < c->fields.size(); ++i) {
                 if (i < c->field_origin.size()
                     && c->field_origin[i] != c) continue;
+                // #787 — a member with a default member initializer
+                // takes it instead of a default ctor call ([class.
+                // base.init]/9.2), at this declaration-order position
+                // and after the base ctors above. The node is inert
+                // unless `nsdmi_ctor_owned` is set — this pass runs
+                // BEFORE that flag is computed, and a class whose
+                // storage build still evaluates the initializer
+                // eagerly must not get it applied twice.
+                if (kind == 0 && i < c->field_init_ast.size()
+                    && c->field_init_ast[i]) {
+                    auto ni = make_node(IrKind::NsdmiInit, *anchor);
+                    ni->class_ref = c;
+                    ni->field_index = static_cast<std::uint32_t>(i);
+                    ni->var_ref = this_v;
+                    body->children.push_back(std::move(ni));
+                    continue;
+                }
                 TypePtr ft = c->fields[i].type;
                 if (!ft || ft->kind != TypeKind::Struct
                     || !ft->class_def) continue;
-                if (kind == 0 && i < c->field_init_ast.size()
-                    && c->field_init_ast[i]) continue;
                 Function* fc = pick_effective(ft->class_def,
                                               probe_for(ft->class_def));
                 if (!fc) continue;
@@ -2907,11 +2922,15 @@ void Lowerer::synthesize_implicit_constructors() {
             fill_default->body = build_body(
                 0, fill_default->params[0].get(), nullptr,
                 fill_default->most_derived_local);
+            if (fill_default->body) {
+                fill_default->synth_default_ctor_body = true;   // #787
+            }
         } else if (!has_any_ctor) {
             Function* fn = new_ctor_fn(false, false);
             Variable* md = add_most_derived(fn);
             fn->body = build_body(0, fn->params[0].get(), nullptr, md);
             if (!fn->body) discard_last_fn();
+            else fn->synth_default_ctor_body = true;            // #787
         }
 
         // The body builder reads the source through the param's
@@ -3309,12 +3328,75 @@ void Lowerer::synthesize_implicit_constructors() {
                 };
                 raw->body = build_body(0, raw->params[0].get(), nullptr,
                                        md, base, &forward);
+                if (raw->body) raw->synth_default_ctor_body = true;  // #787
             }
         }
     };
 
     for (const auto& cls : module_->classes) {
         if (cls) ensure(cls.get());
+    }
+}
+
+// #787 — decide, per class, who applies the default member
+// initialisers: the constructor (correct — [class.base.init]/9 and
+// /13.4) or the backend's eager storage build (the pre-#787 shape,
+// which ran them before the base ctors and a second time on top of a
+// mem-initializer).
+//
+// The flag may only be set when EVERY constructor a run can reach
+// initialises them itself, because setting it is what makes the
+// storage build stop:
+//   - a user-written `CtorDef` — `build_ctor_mem_init_prologue` emits
+//     an `IrKind::NsdmiInit` for every own member the mem-initializer
+//     list omits;
+//   - the memberwise default body `synthesize_implicit_constructors`
+//     builds (including the `= default` fill and the inherited-ctor
+//     forwarders) — same nodes, emitted unconditionally there because
+//     this pass has not run yet;
+//   - a copy/move ctor — its body opens with a whole-object assign
+//     from the source, so no initializer is wanted at all.
+// Anything else (a declared-only ctor with no body is not reachable;
+// a class with NO constructor at all is created by the storage build
+// alone) leaves the flag clear and the old behaviour in place.
+//
+// Runs after ctor synthesis and before body lowering, so the
+// prologues in Phase C already see the final answer.
+void Lowerer::mark_nsdmi_ctor_owned() {
+    for (const auto& cp : module_->classes) {
+        Class* c = cp.get();
+        if (!c) continue;
+        // Unions keep the bitwise/eager model wholesale (the
+        // synthesis pass skips them too).
+        if (c->ast_back && c->ast_back->keyword_id == KeywordId::Union) {
+            continue;
+        }
+        bool any_own_init = false;
+        for (std::size_t i = 0; i < c->fields.size()
+                                && i < c->field_init_ast.size(); ++i) {
+            if (i < c->field_origin.size() && c->field_origin[i] != c) {
+                continue;
+            }
+            if (c->field_init_ast[i]) { any_own_init = true; break; }
+        }
+        if (!any_own_init) continue;
+        bool any_reachable = false;
+        bool all_apply = true;
+        for (Function* m : c->methods) {
+            if (!m || m->owning_class != c || !m->is_constructor) continue;
+            if (!callable_select::ctor_has_runtime_body(m)) continue;
+            any_reachable = true;
+            const bool user_def = m->ast_back
+                && m->ast_back->kind == NodeKind::CtorDef
+                && !m->ast_back->is_defaulted;
+            const bool copy_move = m->params.size() == 2 && m->params[1]
+                && ctor_param_is_selfref(*m->params[1], c);
+            if (!user_def && !copy_move && !m->synth_default_ctor_body) {
+                all_apply = false;
+                break;
+            }
+        }
+        c->nsdmi_ctor_owned = any_reachable && all_apply;
     }
 }
 

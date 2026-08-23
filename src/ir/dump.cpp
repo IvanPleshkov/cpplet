@@ -98,6 +98,7 @@ const char* ir_kind_name(IrKind k) {
         case IrKind::ExprStmt:       return "ExprStmt";
         case IrKind::VarDecl:        return "VarDecl";
         case IrKind::ContractCheck:  return "ContractCheck";
+        case IrKind::NsdmiInit:      return "NsdmiInit";
         case IrKind::Placeholder:    return "Placeholder";
     }
     return "?";
@@ -198,6 +199,10 @@ void dump_node(std::ostream& out, const IrNode& n, int indent) {
             if (n.global_ref) out << ' ' << n.global_ref->name;
             else              out << " ?";
             break;
+        case IrKind::NsdmiInit:
+            // Same `ClassName.fieldName` rendering as FieldAccess —
+            // the node names the member whose default member
+            // initializer the ctor prologue applies here (#787).
         case IrKind::FieldAccess:
             // Render as `FieldAccess ClassName.fieldName`. Falls back
             // to bare index if either side is missing.

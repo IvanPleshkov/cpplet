@@ -468,6 +468,22 @@ enum class IrKind {
     //   contract-violation handler with the carried metadata and
     //   terminates the current frame (v1 ships single-mode `enforce`).
     ContractCheck,
+    // #787 — apply ONE default member initializer (NSDMI) to the
+    // object under construction, at its [class.base.init]/13.4
+    // position inside a constructor's prologue. Payload:
+    //   `class_ref`   — the class owning the field,
+    //   `field_index` — the slot,
+    //   `var_ref`     — the ctor's `this` parameter (a Pointer-typed
+    //                   Variable whose value locates the object).
+    // No children: the initializer itself lives in
+    // `Class::field_init_ir[field_index]` and is evaluated by the
+    // backend with `Class::field_init_this` bound to the object, the
+    // same way the default-value path does. Emitted only for a field
+    // the mem-initializer list does NOT name ([class.base.init]/9),
+    // and only for a class whose `nsdmi_ctor_owned` is set — that
+    // flag is what tells a backend's storage build to stop applying
+    // the same initializer eagerly.
+    NsdmiInit,
 
     // ----- Fallback -----
     // Carries an AST back-pointer + reason. Lowering pass emits this
@@ -696,6 +712,22 @@ struct Class {
     // init]/13.4 lets an initializer read. Null when no initializer
     // of this class needed it.
     Variable* field_init_this = nullptr;
+    // #787 — TRUE when every constructor of this class that a run can
+    // reach initialises the class's own default member initializers
+    // itself: a user-written ctor through the `IrKind::NsdmiInit`
+    // nodes its prologue emits ([class.base.init]/13.4 position, and
+    // suppressed for any member the mem-initializer list names, /9),
+    // a synthesized default ctor through the same nodes in its
+    // memberwise body, a copy/move ctor through the whole-object
+    // assign it starts with. A backend's storage build must then NOT
+    // evaluate `field_init_ir` eagerly for this class when a ctor
+    // follows — that eager pass is what used to run the initializer
+    // ahead of the base ctors and a second time on top of a
+    // mem-initializer. False keeps the pre-#787 eager behaviour, and
+    // is deliberately the answer for every class that can be created
+    // without running one of those ctors (no ctor at all, an
+    // aggregate, a ctor whose body the lowerer never filled).
+    bool nsdmi_ctor_owned = false;
     // Parallel to `fields`. [class.union]/1: all members of a union
     // share ONE storage, so every member of the same union maps to a
     // single slot — the index of the first member of that union (its
@@ -867,6 +899,13 @@ struct Function {
     // skips when false. The IR backend (tree-interp) binds it at
     // frame setup from the Call's `ctor_subobject_call` flag.
     Variable* most_derived_local = nullptr;
+    // #787 — this ctor's body is the memberwise one
+    // `synthesize_implicit_constructors` builds for a default (kind 0)
+    // construction, so it carries the `IrKind::NsdmiInit` nodes that
+    // apply the class's own default member initialisers. Read by
+    // `mark_nsdmi_ctor_owned` when deciding whether EVERY reachable
+    // ctor of the class initialises them itself.
+    bool synth_default_ctor_body = false;
     // B5: non-throwing exception specification (`noexcept`,
     // `noexcept(true)`, legacy `throw()`). Threaded from
     // `Declaration::is_noexcept` by lowering. The interpreter's

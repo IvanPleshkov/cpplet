@@ -217,6 +217,11 @@ public:
                                             // (its implicit-move gate
                                             // reads user dtors) and
                                             // method flattening.
+        mark_nsdmi_ctor_owned();   // #787 — who owns the NSDMIs, the
+                                   // ctor prologue or the backend's
+                                   // eager storage build; must see the
+                                   // synthesized bodies above and be
+                                   // seen by body lowering below.
         synthesize_implicit_destructors();  // every class gets one;
                                             // must run AFTER user dtors
                                             // are collected and BEFORE
@@ -518,6 +523,13 @@ private:
     // implicit-move gate reads "class has a user dtor") and before
     // `flatten_class_methods`.
     void synthesize_implicit_constructors();
+
+    // #787 — set `Class::nsdmi_ctor_owned` where every reachable ctor
+    // applies the class's own default member initialisers itself.
+    // Must run AFTER `synthesize_implicit_constructors` (it inspects
+    // the bodies that pass builds) and BEFORE body lowering (the ctor
+    // prologues read the flag).
+    void mark_nsdmi_ctor_owned();
 
     // Lower the AST nodes captured at flatten time for each Field's
     // default member initializer (`int x = 5;` / `int z{42};`) into
@@ -941,6 +953,8 @@ private:
     // unrolling below — see the definition for why `find_dtor`
     // alone can't answer it (#629).
     bool array_element_needs_dtor_call(TypePtr arr_type);
+    // #787 — innermost element class has `nsdmi_ctor_owned` set.
+    bool array_elem_nsdmi_ctor_owned(TypePtr arr_type);
 
     // Append reverse-order per-element destruction for an
     // array-typed lvalue to `seq`; recurses through nested

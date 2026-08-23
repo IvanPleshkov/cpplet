@@ -858,6 +858,25 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             }
         }
         if (!mi) {
+            // #787 — [class.base.init]/9: the default member
+            // initializer is used exactly when the mem-initializer
+            // list omits this member, and /13.4 puts it HERE — after
+            // the base subobjects, at the member's declaration-order
+            // position. `Class::nsdmi_ctor_owned` is the contract
+            // with the backend's storage build: set, it stops
+            // evaluating `field_init_ir` eagerly (which ran the
+            // initializer before the base ctors, and a second time
+            // when a mem-initializer also named the member).
+            if (cls->nsdmi_ctor_owned
+                && fi < cls->field_init_ast.size()
+                && cls->field_init_ast[fi]) {
+                auto ni = make_node(IrKind::NsdmiInit, mem_init_list);
+                ni->class_ref = cls;
+                ni->field_index = static_cast<std::uint32_t>(fi);
+                ni->var_ref = this_param;
+                block->children.push_back(std::move(ni));
+                continue;
+            }
             if (!emit_sibling_reading_member_init(fi)) {
                 emit_implicit_field_default(fi);
             }
