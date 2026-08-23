@@ -788,3 +788,172 @@ necessary but **not sufficient**, and neither are the suites. Wave 5 caught
 five silent rebinds this way; wave 6 caught vacuous tests, a 47-diff temp
 leak and a duplicate-numbering hole the same way. Every patch got
 adversarial base-vs-patched probes, and every patch needed them.
+
+## Wave 7 (2026-08-23, 8d38c17c): four criticals, and every one of them was ALSO a silent wrong answer
+
+First wave orchestrated by the main session itself instead of a nested agent,
+which dissolves the wave-5/6 protocol defect (child notifications arriving at
+a relay rather than at the orchestrator). Three hours, four fix agents, four
+independent adversarial reviewers, one worktree each, `make -j3`.
+
+Selection rule was the owner's: take the issues left alone because they
+needed the expensive model. All four were `severity:critical` or `high` and
+none had ever been started. The result that matters more than the count:
+**every one of the four turned out to be a silent wrong-answer bug in
+addition to its filed symptom**, and in three of the four the issue's own
+root-cause attribution was wrong.
+
+**25f2f526 (#863 — a value-initialised pointer prvalue `T()`).** Filed as a
+deduction failure against a forwarding pack. The cause is one step earlier
+and much wider: `infer_type()`'s functional-cast leg recognised
+`CallExpr(Type, ArgList)` only by LEAF spellings of the callee. Source cannot
+spell `S*()`, but substitution can — `T()` with `T = S*` instantiates to
+`CallExpr(PointerType(NameRef S), ArgList)`. No leaf test matched, so the
+argument was left with **no type at all**, and every consumer went blind at
+once: deduction against `Args&&...` produced no binding (the reported
+symptom — `std::vector<T*> v(n)` trapping), and overload ranking silently
+picked the wrong candidate. Five of the eleven divergences the probes found
+were **silent wrong-overload picks on base** (`const S*` selecting `g(S*)`,
+an rvalue `T()` binding to `X&`). The fix peels `PointerType` /
+`MemberPointerType`, and `QualifiedType` only *under* a pointer, then asks the
+same leaf question of the leaf; the returned type stays the unpeeled callee,
+so pointee const cannot be lost. `ReferenceType` and a top-level
+`QualifiedType` are deliberately not peeled — the first must keep failing
+loudly, the second is [expr.type]/2's prvalue cv-strip and belongs at the
+lowering site (**#887**). Ladder 1467 -> 1441, all 26 in `call target
+unresolved`, matching the issue's predicted 28 sites. Review: **1611
+differential base-vs-patched runs** over the existing corpus (1082
+tree_interp, 319 dump-kind, 210 std) with zero diffs, plus 44 fresh probes on
+top of the author's 32.
+
+**a0974565 (#870 — a capturing lambda in a template member function).** The
+issue was wrong twice. Per-instance closure synthesis already works; what
+failed was **collection into IR** — the synthesized `ClassDecl` sits as a
+trailing child of the instance subtree, outside `ClassBody`, with its Scope
+parented in `st.root()`, and `collect_classes` / `collect_functions` recurse
+into `ClassBody` only. And the symptom was stale: a *captureless* lambda in a
+template member already worked on `72398e21`; the real trigger is "the lambda
+captures AND the enclosing member function is templated".
+
+Widening the traversal is 30 lines. The other 60 exist because that widening
+opened **two silent wrong answers**, and the author's probes missed both for
+one reason he named precisely: he had checked forms where a wrong binding
+does not resolve (a bare member name) and generalised their loudness to the
+family. (a) `[x, this]` where the capture name shadows a member and the body
+says `this->name` — the synthesized closure has no `__this` and its body
+never went through `BodyRewriter`, so `this` pointed at the closure and read
+the capture field: want 13, got 6. One token separates it from the loud form.
+(b) `this` **not last** in the capture list — the field loop drops the `This`
+entry, so the closure has one field fewer than the capture list while
+`Construct` fills slots **positionally**; everything shifts left, and the
+shape is loud only when the displaced pointer happens to land in pointer
+arithmetic. `[this,a,b]{ return b; }` returned 3 instead of 4.
+
+Declining per-instance synthesis in both cases returns the *pattern* closure,
+whose field list includes `__this` and is therefore aligned — so the second
+family became **correct**, not merely loud (verified on slot-shift-sensitive
+probes: differing field widths, base-7 weights, by-value snapshot vs by-ref
+alias). #870 stays **open**, narrowed to `this`-last + `this->member` in a
+class template and the family around it, all of which now fail loudly; a
+guard test pins that loudness, and the remaining root cause is diagnosed:
+the `LambdaExpr` body in an instance is never rewritten, because
+`BodyRewriter` only runs on the copy inside the pattern closure's
+`operator()`.
+
+**9a15983c (#765 — `decltype(auto)` forwarding return).** `decltype(auto)`
+did not model the **xvalue** category at all, and its lvalue test did not look
+inside a cast, so `return static_cast<T&&>(t)` deduced a by-value type while
+`lower_return` still lowered the operand as a reference binding — the caller
+read the bits of an address as the value. A cast is the one form whose
+category cannot be recovered from the deduced type afterwards, because
+`infer_type` deliberately strips the reference from a cast target (and sets
+it for a call, which is why that leg always worked). Wider than the title:
+`static_cast<T&>` was broken identically, and a plain `auto f() { return
+static_cast<int&>(g); }` handed an address out to bare `main`.
+
+The classification moved into one place shared by both legs; `lower_stmt.cpp`
+gained a narrow net matching the `AddrOf` **shape**, recursing into ternary
+arms (`bind_ref` builds three different reference shapes), excluding `Struct`
+and `Array`, and typing the result as the pointee so
+`promote_integral_if_needed` can still insert the `Convert` a narrowing
+return needs. Two wider spellings of that net were written and rejected, both
+caught by tests rather than by reasoning, and both are documented at the
+site: "any node of reference type" kills reference-typed `BinaryOp`
+(`std::plus`, 14 unit tests plus `typed_functor`), and "anything `to_rvalue`
+returned unchanged" dereferences `to_rvalue`'s own wrapper a second time.
+78 probes agree with clang++; the deduced form's Tree IR is now
+byte-identical to hand-written `int&&`. Residue filed as **#889** (a ternary
+under a spelled REFERENCE return goes through `bind_ref`, where the net does
+not participate).
+
+**8d38c17c (#787 — NSDMI before base ctors).** NSDMI was applied by object
+STORAGE construction rather than by the constructor: the interpreter eagerly
+evaluated `Class::field_init_ir[i]` in `build_struct_fields` / `default_value`
+before the constructor was entered, so it ran before the base ctors, knew
+nothing about any mem-initializer, and a member named in the list was
+constructed twice. The right to apply an NSDMI moves into the constructor
+prologue — new `IrKind::NsdmiInit`, after the base phases, in DECLARATION
+order, only for members absent from the mem-init-list — and the eager pass is
+switched off exactly for classes where EVERY reachable ctor applies it
+(`Class::nsdmi_ctor_owned` plus `mark_nsdmi_ctor_owned()`), with a
+three-valued suppression mode carried into subobjects. Classes materialised
+after the marking pass keep the old behaviour, a safe fallback rather than a
+wrong answer.
+
+Review caught two regressions, both the same silent class as the bug and both
+invisible to a green suite: an NSDMI on an **array member** was lost entirely
+(0 instead of 77, with **0 ctor / 0 dtor** instead of 2/2 — an array member is
+the one subobject the prologue chain does not reach, since both element-ctor
+emitters bail on `ft->kind != TypeKind::Struct`), and `S a[3] =
+{S(),S(),S()}` applied the NSDMI **twice**. Fixes: lower `CtorOwned` to
+`Eager` for array FIELDS only, and `ctored || array_elem_nsdmi_ctor_owned(…)`
+at the covering-list site. The aggregate boundary was re-verified by ctor
+COUNT, not only by value. Outlined limit filed as **#890**: an array member's
+elements are never destroyed and the member keeps its old init position — the
+`Eager` lowering exists only because per-element emission is missing.
+
+**Method: what actually found the defects.** Five blocking defects were found
+across the four patches. **Zero** were found by the test suites — every suite
+was green with all five present — and zero by the Placeholder count. All five
+came from adversarial base-vs-patched probes with the expected value computed
+by hand (against `clang++` where the semantics are standard). The most
+transferable formulation came from the #870 author after his second miss: for
+a **positionally filled** structure, the correct check compares the value of
+**each slot**, not whether the program trapped. Loudness that comes from a
+name failing to resolve, or from a displaced pointer landing in arithmetic,
+is an accident of the probe, not a property of the family.
+
+**A process defect worth recording.** One patch was generated as a diff
+against the moving `main` ref rather than against its own branch base. Applied
+to a main that had advanced, it silently **reverted the previous fix of the
+wave** — three source files and four test files deleted — and the unit suite
+stayed green at a plausible-looking count, because the reverted fix's own
+tests disappeared along with it. It was caught only because the landing script
+runs the *previous* patches' tests by name after every apply, and two of them
+reported "no test matching". Rule for future waves: generate the patch as
+`git diff $(git merge-base HEAD <branch>) <branch>`, and after every apply
+assert the expected test COUNT, not just "no failures".
+
+**Gates.** Ladder `rc=0`, stderr empty, **1467 -> 1441 Placeholders**; per-TU
+sweep **191/191 clean**; unit **1695 / 0 / 1** (+6 tests); harness self-test
+holds. The whole full-program std suite ran locally at 853/4/1 — the four
+failures are `tests/std/filesystem/{fstream,iteration,mutation,recursive}`,
+which write to `/tmp/cpplet_*.txt` at the root of `/tmp`, a path this session's
+sandbox denies; a binary built from the **pre-wave** commit `72398e21` returns
+byte-identical exit codes (10/1/10/1) on the same four, so it is an environment
+artifact, not a regression. The container gate was **NOT RUN** — 65 minutes does
+not fit a 3h window alongside four fix/review cycles.
+
+Worth stating plainly: the entire ladder delta is **#863's 26**. #870, #765 and
+#787 moved the Placeholder count by **zero**, and for two of them that is by
+construction — a fix that turns a wrong VALUE into the right one removes no
+unresolved node. Three of this wave's four patches are invisible to the
+project's headline metric, which is the sharpest form yet of the standing
+method note: the Placeholder count is an upper bound on remaining work, not a
+measure of correctness.
+
+Also unchanged and worth repeating: neither gate **executes** anything. Both
+stop at Tree IR. "cpplet compiles cpplet" today means the pipeline reaches
+Tree IR with rc=0 and 1441 unbuilt nodes — the produced program has never been
+run. The next real milestone is not a lower Placeholder count but a first
+`--execute` of cpplet on cpplet, however small the input.
