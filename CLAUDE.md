@@ -57,6 +57,17 @@ separately, never as passes. Those three rules are pinned by
 does.
 std tests are assert-chains (`if (!cond) return N;`) — exit code N tells you
 which assert failed; read the numbered comment in the .in file.
+**Exit 0 does NOT prove the program ran** (#901): a mutant cpplet whose
+interpreter never enters `main` still PASSes 845/1088 tree_interp tests
+and 123/123 sampled std tests, because "exit 0, no output" is also what
+"executed nothing" looks like. So for **new or substantially rewritten**
+behavioural tests: return **42** on success and number failing checks
+from **50** upward (`return 50;` for the first, 51 for the second …).
+Then 42 means "ran to the end and passed", 0 means "never ran", and 1
+stays reserved for a cpplet diagnostic or trap. Keep every code in
+2..123 — 124 is the runner's timeout sentinel and ≥128 reads as death
+by signal. The existing corpus is deliberately NOT being converted; the
+real fix is a harness redesign, tracked in #901.
 
 `tests/unit/rule_probe/` is the one kind whose binary is NOT cpplet: it
 runs `./rule-probe` (#322), which parses with a chosen subset of the
