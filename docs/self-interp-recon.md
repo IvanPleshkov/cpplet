@@ -589,13 +589,24 @@ still EMPTY**, 1963 → **1714** Placeholders (−249, against a predicted
 −168; the merge amplifies the shape more than the per-TU count
 suggested — `src/compiler.cpp` alone went 282 → 114 unresolved).
 
-Placeholder histogram after the wave (top buckets): 119+119 `method
-not found` @369:20/@353:20, 84 `ambiguous or unresolved name`
-@675:22, then a long tail of `call target unresolved` at ~26 and
-below. **The cluster's shape has changed**: "call target unresolved"
-is no longer the single dominant bucket, and the two `method not
-found` pairs (238 combined) are now the largest mass in the dump —
-they, not the B-buckets, are the head of the wave-6 queue.
+Placeholder histogram after the wave, **by message kind** (1714
+total): `call target unresolved` **520** (was 706 — this wave's −186
+is the whole of the B1 cut), `member-call on non-class type` 261,
+`method not found` 259, `ambiguous or unresolved name` 224,
+`unsupported statement kind` 144, `member-access on non-class type`
+130, then `subscript: base has no type` 42, `member is not a data
+field` 36, `compound-assign: child didn't lower` 32.
+
+Read that alongside the largest single SITES, which are a different
+cut of the same dump: 119 + 119 `method not found` @353:20/@369:20 and
+84 `ambiguous or unresolved name` @675:22, versus a `call target
+unresolved` tail whose biggest site is only 26. So "call target
+unresolved" remains the largest bucket by MASS, but it is now spread
+thin — its per-site amplification is gone, which is exactly what
+killing a 168-occurrence two-line source shape does. The concentrated
+mass now lives in the `method not found` and `ambiguous or unresolved
+name` sites: those three sites alone are 322 occurrences from three
+source lines, and they are the cheapest remaining targets.
 
 Filed: **#875** (a CLASS-scope member type alias inside a lambda in a
 member function — same closure hoist, but the #861 fix deliberately
@@ -604,8 +615,11 @@ class's template parameters, so copying it out is not
 identity-preserving; #857's `StaticMemberQualifier` requalification is
 the closer precedent, and it would subsume the #861 known miss too).
 
-Next wave heads: the two `method not found` buckets (238, newly
-dominant), #862 (allocator_traits member templates, 108, still needs
+Next wave heads: the two `method not found` sites @353:20/@369:20 and
+the `ambiguous or unresolved name` site @675:22 (322 occurrences from
+three source lines — the same "one source shape amplified by
+instantiation" profile that made #861 worth 168, and not yet filed as
+issues), #862 (allocator_traits member templates, 108, still needs
 minimization), #863 (severity:critical, pointer prvalue `T()` vs
 `Args&&...`), #865 (size:s, nested empty `{}` in aggregate init),
 #870, #874, #875. Method note for wave 6: the Placeholder count alone
