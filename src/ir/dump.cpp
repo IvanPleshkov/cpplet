@@ -126,7 +126,10 @@ void dump_type(std::ostream& out, const Type& t) {
             out << ')';
             return;
         case TypeKind::Reference:
-            out << "(Reference ";
+            // Two spellings, one kind: `RvalueReference` is the `T&&`
+            // form. Keeping `Reference` for `T&` means only genuinely
+            // rvalue-referenced goldens move.
+            out << (t.ref_is_rvalue ? "(RvalueReference " : "(Reference ");
             if (t.pointee) dump_type(out, *t.pointee);
             else           out << "?";
             out << ')';

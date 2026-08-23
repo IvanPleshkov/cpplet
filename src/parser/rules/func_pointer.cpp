@@ -1165,10 +1165,16 @@ public:
             }
             elem = std::move(wrap);
         }
-        // Wrap in PointerType or ReferenceType per inner op.
+        // Wrap in PointerType or ReferenceType per inner op. A
+        // ReferenceType MUST carry the `&` / `&&` spelling in
+        // `punct_id` — that is the AST-level discriminator the rest of
+        // the pipeline reads, and an unstamped node defaults to `&`.
         auto wrap = std::make_unique<Node>();
         wrap->kind = (inner.punct_id == PunctuatorId::Star)
             ? NodeKind::PointerType : NodeKind::ReferenceType;
+        if (wrap->kind == NodeKind::ReferenceType) {
+            wrap->punct_id = inner.punct_id;
+        }
         wrap->start_loc = elem->start_loc;
         wrap->end_loc = elem->end_loc;
         wrap->children.push_back(std::move(elem));
@@ -1265,9 +1271,14 @@ public:
             elem = std::move(wrap);
         }
         // Wrap in PointerType / ReferenceType per the inner declarator.
+        // The `&` / `&&` spelling must reach `punct_id`; see the twin
+        // site above.
         auto wrap = std::make_unique<Node>();
         wrap->kind = (inner.punct_id == PunctuatorId::Star)
             ? NodeKind::PointerType : NodeKind::ReferenceType;
+        if (wrap->kind == NodeKind::ReferenceType) {
+            wrap->punct_id = inner.punct_id;
+        }
         wrap->start_loc = elem->start_loc;
         wrap->end_loc = elem->end_loc;
         wrap->children.push_back(std::move(elem));

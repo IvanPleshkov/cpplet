@@ -1,0 +1,99 @@
+// The IR reference type carries the `T&` vs `T&&` FORM
+// (`Type::ref_is_rvalue`), so overload / constructor selection reads it
+// off the type instead of peeking back at the ParamDecl AST.  Before
+// this, `TypeKind::Reference` meant both forms at once and three
+// separate mechanisms re-derived the answer — the `is_rvalue_ref_param`
+// flag for synthesized special members, plus two independent AST peeks.
+//
+// Exit code = the first failing check.
+int copies = 0;
+int moves = 0;
+
+struct S {
+    int v = 0;
+    S() {}
+    S(const S& o) { copies++; v = o.v; }
+    S(S&& o) { moves++; v = o.v; }
+    S& operator=(const S& o) { copies += 10; v = o.v; return *this; }
+    S& operator=(S&& o) { moves += 10; v = o.v; return *this; }
+};
+
+// A class with NO user copy/move members: its special members are
+// SYNTHESIZED, which is exactly the case that needed the flag.
+struct Wrap { S s; int tag = 0; };
+
+// One level deeper: `Deep` INHERITS `Wrap`'s synthesized assignment, so
+// the receiver carries `operator=` in two subobjects and the call has to
+// be disambiguated by the parameter's reference form.  Checks 12-15.
+struct Deep : Wrap { };
+
+int pick(int& x) { return 1; }
+int pick(int&& x) { return 2; }
+
+int main() {
+    // 1-2: direct overload selection on the two reference forms.
+    int a = 5;
+    if (pick(a) != 1) return 1;
+    if (pick(7) != 2) return 2;
+
+    // 3-4: an xvalue picks the move ctor, a named object the copy ctor.
+    S x; x.v = 3;
+    S copied(x);
+    if (copies != 1 || moves != 0) return 3;
+    S moved(static_cast<S&&>(x));
+    if (copies != 1 || moves != 1) return 4;
+
+    // 5-6: same split for assignment.
+    S t;
+    t = copied;
+    if (copies != 11 || moves != 1) return 5;
+    t = static_cast<S&&>(moved);
+    if (copies != 11 || moves != 11) return 6;
+
+    // 7-8: the SYNTHESIZED copy/move members of `Wrap` must forward the
+    // right form to the member's own operators.  A synthesized param
+    // has no ParamDecl AST at all, so its form lives only in its type.
+    copies = 0; moves = 0;
+    Wrap w1; w1.s.v = 9; w1.tag = 1;
+    Wrap w2;
+    w2 = w1;
+    if (copies != 10 || moves != 0) return 7;
+    Wrap w3;
+    w3 = static_cast<Wrap&&>(w1);
+    if (copies != 10 || moves != 10) return 8;
+
+    // 9: values survived the whole sequence.
+    if (w2.s.v != 9 || w3.s.v != 9) return 9;
+
+    // 10-11: reference COLLAPSING — `T&&` with `T = U&` is `U&`, so a
+    // forwarding reference deduces an lvalue reference for an lvalue
+    // and binds the lvalue overload.
+    if (pick(static_cast<int&>(a)) != 1) return 10;
+    if (pick(static_cast<int&&>(a)) != 2) return 11;
+
+    // 12-15: the case that actually REGRESSES without this change.
+    // `Deep` inherits from a base whose copy/move assignment is
+    // synthesized, so the receiver has an `operator=` in two
+    // subobjects.  The re-pick scorer used to answer "is this
+    // parameter `T&&`?" by reading the ParamDecl AST ALONE, and a
+    // synthesized parameter has no ParamDecl AST — so the `T&&`
+    // candidate was never rejected for an lvalue argument, both
+    // subobject operators stayed viable, and the call died with
+    // "ambiguous member 'operator=' in 'Deep' — non-virtual
+    // inheritance yields multiple subobjects" (exit 1) instead of
+    // running.  Reading the form off the parameter's TYPE answers the
+    // same question for synthesized and parsed members alike.
+    copies = 0; moves = 0;
+    Deep d1; d1.s.v = 4; d1.tag = 1;
+    Deep d2;
+    d2 = d1;
+    if (copies != 10 || moves != 0) return 12;
+    d2 = static_cast<Deep&&>(d1);
+    if (copies != 10 || moves != 10) return 13;
+    copies = 0; moves = 0;
+    d2.operator=(d1);
+    if (copies != 10 || moves != 0) return 14;
+    if (d2.s.v != 4 || d2.tag != 1) return 15;
+
+    return 0;
+}

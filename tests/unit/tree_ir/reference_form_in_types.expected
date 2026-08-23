@@ -1,0 +1,108 @@
+(Module
+  (Class P
+    (Field a (Int 32 signed))
+    (Field b (Int 32 signed))
+    (Methods ~P))
+  (Function take_lref
+    (Returns (Int 32 signed))
+    (Param x (Reference (Int 32 signed)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef x))))))
+  (Function take_rref
+    (Returns (Int 32 signed))
+    (Param x (RvalueReference (Int 32 signed)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (VarRef x))))))
+  (Function give_lref
+    (Returns (Reference (Int 32 signed)))
+    (Param x (Reference (Int 32 signed)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (VarRef x))))))
+  (Function give_rref
+    (Returns (RvalueReference (Int 32 signed)))
+    (Param x (RvalueReference (Int 32 signed)))
+    (Body
+      (Block
+        (Return
+          (UnaryOp AddrOf
+            (VarRef x))))))
+  (Function mk
+    (Returns (Struct P))
+    (Body
+      (Block
+        (Return
+          (Construct P
+            (IntConst 1)
+            (IntConst 2))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local v (Int 32 signed))
+    (Local l (Reference (Int 32 signed)))
+    (Local r (RvalueReference (Int 32 signed)))
+    (Local __tmp_0 (Int 32 signed))
+    (Local d (RvalueReference (Struct P)))
+    (Local __tmp_1 (Struct P))
+    (Local __tmp_2 (Int 32 signed))
+    (Local __tmp_3 (Int 32 signed))
+    (Body
+      (Block
+        (VarDecl v
+          (IntConst 1))
+        (VarDecl l
+          (UnaryOp AddrOf
+            (VarRef v)))
+        (VarDecl r
+          (UnaryOp AddrOf
+            (Materialize
+              (IntConst 2))))
+        (VarDecl d
+          (UnaryOp AddrOf
+            (Materialize
+              (Call mk))))
+        (Return
+          (BinaryOp Add
+            (BinaryOp Add
+              (BinaryOp Add
+                (BinaryOp Add
+                  (BinaryOp Add
+                    (Call take_lref
+                      (UnaryOp AddrOf
+                        (VarRef l)))
+                    (Call take_rref
+                      (UnaryOp AddrOf
+                        (Materialize
+                          (IntConst 3)))))
+                  (LValueToRValue
+                    (Call give_lref
+                      (UnaryOp AddrOf
+                        (VarRef v)))))
+                (LValueToRValue
+                  (Call give_rref
+                    (UnaryOp AddrOf
+                      (Materialize
+                        (IntConst 4))))))
+              (LValueToRValue
+                (FieldAccess P.a
+                  (VarRef d))))
+            (LValueToRValue
+              (VarRef r))))
+        (Cleanup
+          (ExprStmt
+            (Call ~P
+              (UnaryOp AddrOf
+                (VarRef __tmp_1))))))))
+  (Function P::~P
+    (Returns (Void))
+    (Param this (Pointer (Struct P)))
+    (Body
+      (Block)))
+  (Entry main))

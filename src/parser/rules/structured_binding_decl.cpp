@@ -85,11 +85,21 @@ public:
             return {};
         }
 
-        // Optional ref qualifier: `&` (lvalue) or `&&` (rvalue).
+        // Optional ref qualifier: `&` (lvalue) or `&&` (rvalue). The
+        // WHICH is kept, not just the whether: the synthesised
+        // ReferenceType below stamps `punct_id` with it, which is the
+        // AST-level discriminator every downstream consumer reads
+        // (deduction's forwarding-ref case, `decltype`'s value
+        // category, and — since the IR type carries the bit — overload
+        // ranking). Collapsing both spellings into one bool is how
+        // `auto&& [a, b]` used to reach the rest of the pipeline
+        // spelled `auto& [a, b]`.
         bool has_ref = false;
+        PunctuatorId ref_punct = PunctuatorId::Amp;
         if (is_punct(peek(p, i, cur), PunctuatorId::Amp)
             || is_punct(peek(p, i, cur), PunctuatorId::LogicalAnd)) {
             has_ref = true;
+            ref_punct = peek(p, i, cur)->punct_id;
             ++cur;
         }
 
@@ -164,6 +174,7 @@ public:
         if (has_ref) {
             auto rt = std::make_unique<Node>();
             rt->kind = NodeKind::ReferenceType;
+            rt->punct_id = ref_punct;
             rt->start_loc = auto_node->start_loc;
             rt->end_loc = auto_node->end_loc;
             rt->children.push_back(std::move(type_node));

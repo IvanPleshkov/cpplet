@@ -94,23 +94,29 @@ void Lowerer::bind_callsites_in_body(const Node& root) {
 
 namespace {
 
-// Ref-kind of a method's first user-visible parameter, read off the
-// AST. The IR Type model has neither `const` nor a rvalue-vs-lvalue
-// reference distinction — `const T&` and `T&&` both lower to
-// `Reference(T)` — so this question can only be answered on the AST
-// side. Returns 2 for `T&&`, 1 for `T&`, 0 for a by-value param and
-// -1 when the method has no usable `ast_back`.
+// Ref-kind of a method's first user-visible parameter, read off the IR
+// TYPE. `T&` and `T&&` are distinct types now (`Type::ref_is_rvalue`),
+// so this no longer has to be answered on the AST side — the AST walk
+// below survives only for a parameter whose type failed to lower.
+// (`const` is still absent from the IR type model; nothing here needs
+// it, and it is a separate question from the reference form.)
+// Returns 2 for `T&&`, 1 for `T&`, 0 for a by-value param and -1 when
+// the method has neither a usable type nor `ast_back`.
 int first_param_ref_kind(const Function* m) {
     if (!m) return -1;
-    // #466/#470 — synthesized special members have no ParamDecl
-    // AST; their Reference-typed param carries the &&-ness in
-    // `is_rvalue_ref_param` instead.
-    if (m->params.size() >= 2 && m->params[1]
-        && m->params[1]->type
-        && m->params[1]->type->kind == TypeKind::Reference
-        && !m->params[1]->ast_back) {
-        return m->params[1]->is_rvalue_ref_param ? 2 : 1;
+    // The IR type answers this directly — including for SYNTHESIZED
+    // special members, which have no ParamDecl AST at all and used to
+    // need the `is_rvalue_ref_param` flag (#466/#470) to say whether
+    // they were the copy or the move form.
+    if (m->params.size() >= 2 && m->params[1] && m->params[1]->type) {
+        const TypePtr pt = m->params[1]->type;
+        if (pt->kind == TypeKind::Reference) {
+            return pt->ref_is_rvalue ? 2 : 1;
+        }
+        return 0;   // by-value parameter
     }
+    // Only a parameter whose type failed to lower falls through to
+    // reading the AST.
     if (!m->ast_back) return -1;
     const Node& fn_ast = *m->ast_back;
     if (fn_ast.children.size() < 3 || !fn_ast.children[2]) return -1;
@@ -450,9 +456,11 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                                           : TypePtr{};
                 if (rhs_t && rhs_t->kind == TypeKind::Reference)
                     rhs_t = rhs_t->pointee;
-                // Value category of the RHS — the signal that tells
-                // `const T&` and `T&&` apart once the IR types have
-                // collapsed them onto the same `Reference(T)` (#435).
+                // Value category of the RHS. The PARAMETER's form is
+                // now on its type, but an ARGUMENT's value category
+                // still is not carried by any IR node (#894), so it is
+                // classified from the AST shape here — that is what
+                // picks `const T&` over `T&&` for an lvalue operand.
                 const int rhs_vc =
                     rhs_value_category(*n.children[1], rhs_t_ast.get());
                 if (rhs_t) {

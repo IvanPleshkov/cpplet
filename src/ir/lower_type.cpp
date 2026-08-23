@@ -310,9 +310,18 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                 a.function_of(fn_t->return_type, std::move(params)));
         }
         case NodeKind::ReferenceType:
+            // THE translation site for the `&` / `&&` distinction: the
+            // parser records it in `punct_id` (`LogicalAnd` is the
+            // single token the lexer makes of the `&&` digraph) and
+            // this is where it becomes part of the IR type's identity.
+            // Every consumer that used to peek back at the ParamDecl
+            // AST now reads the type instead.
             return t.children.empty()
                 ? nullptr
-                : a.reference_to(lower_type(*t.children[0]));
+                : a.reference_to(lower_type(*t.children[0]),
+                                 t.punct_id == PunctuatorId::LogicalAnd
+                                     ? RefKind::RValue
+                                     : RefKind::LValue);
         case NodeKind::ArrayType: {
             if (t.children.size() < 2) return nullptr;
             TypePtr elem = lower_type(*t.children[0]);
@@ -390,7 +399,13 @@ TypePtr Lowerer::lower_type_impl(const Node& t) {
                     if (TypePtr it = lower_type(*inner_ast)) {
                         if (it->kind != TypeKind::Reference
                             && value_category::is_lvalue_expr_shape(inner)) {
-                            return a.reference_to(it);
+                            // [dcl.type.decltype]/1: an lvalue operand
+                            // yields `T&` — an LVALUE reference. The
+                            // xvalue arm (`T&&`) never reaches here:
+                            // `apply_decltype_category` already spelled
+                            // it as a ReferenceType node with the `&&`
+                            // punct, which the case above lowers.
+                            return a.reference_to(it, RefKind::LValue);
                         }
                         return it;
                     }

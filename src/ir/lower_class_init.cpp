@@ -92,7 +92,11 @@ TypePtr Lowerer::ctor_pick_arg_type(const Node& arg_ast,
     if (ir_type
         && ir_type->kind == TypeKind::Struct
         && !value_category::is_lvalue_expr_shape(arg_ast)) {
-        return module_->types.reference_to(ir_type);
+        // Not merely "a reference" any more: a prvalue argument is an
+        // RVALUE reference for ranking purposes, which is what makes
+        // the move ctor win on its own merits instead of on the
+        // reference-vs-value tiebreak this used to lean on.
+        return module_->types.reference_to(ir_type, RefKind::RValue);
     }
     return ir_type;
 }

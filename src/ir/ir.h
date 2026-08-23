@@ -53,11 +53,35 @@ enum class TypeKind {
     Function,   // function signature; used for function-pointer types
 };
 
+// Which of the two C++ reference forms a `TypeKind::Reference`
+// spells. Kept as a payload bit rather than a second TypeKind on
+// purpose: the ~156 `kind == TypeKind::Reference` tests across the
+// lowerer and the interpreter are all still RIGHT for both forms —
+// both carry an address, and the backend treats them identically —
+// so a separate kind would have silently stopped matching at every
+// one of them with no compiler help (there is no `-Werror`, and most
+// of those tests are `if` chains rather than switches).
+enum class RefKind { LValue, RValue };
+
 // Single canonical Type record. Built and owned by `TypeArena`.
 // Per-kind payload lives in the union plus the two trailing vectors
 // (used by Function only).
 struct Type {
     TypeKind kind = TypeKind::Void;
+
+    // Meaningful only when `kind == TypeKind::Reference`: false spells
+    // `T&`, true spells `T&&`. Part of the CANONICAL IDENTITY — the
+    // arena hands out different `TypePtr`s for `int&` and `int&&`, so
+    // ordinary `TypePtr` equality answers "same reference form?" the
+    // way it already answers every other type question.
+    //
+    // Before this existed the IR collapsed both forms, and three
+    // separate mechanisms re-derived the answer by reaching back into
+    // the parser AST at lowering time (`Variable::is_rvalue_ref_param`
+    // for synthesized params, `param_is_rvalue_ref` and
+    // `first_param_ref_kind` for the rest). All three are gone; the
+    // type is the single source of truth.
+    bool ref_is_rvalue = false;
 
     struct IntPayload   { std::uint8_t bits; bool sgn; };
     struct FloatPayload { std::uint8_t bits; };
@@ -95,7 +119,16 @@ public:
     TypePtr int_t(std::uint8_t bits, bool sgn);
     TypePtr float_t(std::uint8_t bits);
     TypePtr pointer_to(TypePtr pointee);
-    TypePtr reference_to(TypePtr pointee);
+    // `rk` is deliberately NOT defaulted: every site that builds a
+    // reference type must state which form it means. That is the only
+    // enforcement available here — a defaulted lvalue would let a new
+    // site drop the distinction exactly the way the old single-form
+    // API did, and silently.
+    //
+    // Applies [dcl.ref]/6 reference collapsing when `pointee` is
+    // itself a reference: the result is an lvalue reference unless
+    // BOTH are rvalue references.
+    TypePtr reference_to(TypePtr pointee, RefKind rk);
     TypePtr array_of(TypePtr elem, std::uint32_t size);
     TypePtr struct_of(Class* cls);
     TypePtr function_of(TypePtr ret, std::vector<TypePtr> params);
@@ -650,12 +683,11 @@ struct Variable {
     // constant-evaluation sub-Machine instead of the ordinary
     // runtime descent.
     bool is_constexpr = false;
-    // #466 — the IR collapses `T&` and `T&&` into one
-    // `TypeKind::Reference`, and `ctor_param_score` normally peeks
-    // the ParamDecl AST to tell them apart. Params of SYNTHESIZED
-    // copy/move ctors have no ParamDecl AST, so the synthesis pass
-    // marks a move-ctor param with this flag instead.
-    bool is_rvalue_ref_param = false;
+    // NOTE: there is deliberately no `is_rvalue_ref_param` here any
+    // more (it existed for #466). A parameter's `T&` vs `T&&` form
+    // lives in its TYPE — `Type::ref_is_rvalue` — which synthesized
+    // params carry as naturally as parsed ones. Ask
+    // `callable_select::param_is_rvalue_ref(pv)`.
 };
 
 // Data member of a Class. Order in `Class::fields` is the field

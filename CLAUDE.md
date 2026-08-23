@@ -202,6 +202,25 @@ docs/pipeline-inventory.md.
   by-ref (captures) / array-form (delete) / placement (new); `int_value` on
   IR `New` encodes mode 0–5; `punct_id` doubles as capture-default marker.
   Check the consumer before reusing a flag.
+- **`punct_id` on a `ReferenceType` node IS the `&` vs `&&`
+  discriminator** (`Amp` / `LogicalAnd`) — there is no separate
+  `RValueReference` node kind. It is load-bearing: deduction's
+  forwarding-reference case, `decltype`'s value category, overload
+  ranking, and the IR type's `Type::ref_is_rvalue` bit all read it,
+  and on the IR side `TypeArena::reference_to` takes the form as a
+  REQUIRED argument. **The two consumers default an UNSTAMPED node
+  OPPOSITE ways**: `lower_type.cpp` tests `== LogicalAnd`, so
+  unstamped reads `&`; `substitute.cpp`'s [dcl.ref]/6 collapser tests
+  `== Amp`, so unstamped reads `&&`; `value_category::
+  is_lvalue_ref_type` reads it as neither. So an unstamped node is
+  not "defaulted", it is UNDEFINED — every site that builds a
+  ReferenceType must stamp it. The parser rules do now
+  (`structured_binding_decl`, `func_pointer` ×2, `func_param_rescue`,
+  `try_catch` were fixed); **four semantics-side builders still do
+  not** — `scope_builder.cpp` (`wrap_per_binding_type`),
+  `lower_lambdas.cpp`, `bind_capture_types.cpp`, and
+  `instantiate.cpp` (that last one MEANS `T&` per
+  [dcl.type.decltype]/4 and would misread in the collapser).
 - `substitute()` fires only on NameRefs pre-marked `is_dependent`;
   instantiation **mutates the input AST** (appends default args in place);
   `lookup.cpp`'s internal `walk_chain` hands back a pointer into a

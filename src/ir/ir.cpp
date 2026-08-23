@@ -70,14 +70,29 @@ TypePtr TypeArena::pointer_to(TypePtr pointee) {
     return t;
 }
 
-TypePtr TypeArena::reference_to(TypePtr pointee) {
+TypePtr TypeArena::reference_to(TypePtr pointee, RefKind rk) {
+    // [dcl.ref]/6 reference collapsing. Substitution can hand us
+    // `T&&` with `T = U&`; the result must be `U&`, and only
+    // rvalue-onto-rvalue stays an rvalue reference. Doing it here
+    // rather than at each caller keeps the arena's "one canonical
+    // pointer per type" contract true — an uncollapsed `Reference(
+    // Reference(U))` would be a second, unequal spelling of `U&`.
+    if (pointee && pointee->kind == TypeKind::Reference) {
+        if (!pointee->ref_is_rvalue || rk == RefKind::LValue) {
+            rk = RefKind::LValue;
+        }
+        pointee = pointee->pointee;
+    }
+    const bool want_rvalue = rk == RefKind::RValue;
     for (const auto& t : owned_) {
-        if (t->kind == TypeKind::Reference && t->pointee == pointee) {
+        if (t->kind == TypeKind::Reference && t->pointee == pointee
+            && t->ref_is_rvalue == want_rvalue) {
             return t.get();
         }
     }
     Type* t = fresh_type(owned_, TypeKind::Reference);
     t->pointee = pointee;
+    t->ref_is_rvalue = want_rvalue;
     return t;
 }
 

@@ -103,8 +103,11 @@ public:
                     ? NodeKind::PointerType
                     : NodeKind::ReferenceType,
                 ty, size_n);
-            if (ptr_or_ref == PunctuatorId::Amp) {
-                wrap->punct_id = PunctuatorId::Amp;
+            // Stamp BOTH reference spellings, not just `&`: an
+            // unstamped ReferenceType reads as `&` downstream, which
+            // is how `int (&&a)[3]` used to arrive as `int (&a)[3]`.
+            if (ptr_or_ref != PunctuatorId::Star) {
+                wrap->punct_id = ptr_or_ref;
             }
             wrap->children.push_back(std::move(arr));
             auto pd = fresh(NodeKind::ParamDecl, ty, size_n);
@@ -243,8 +246,8 @@ public:
                             ? NodeKind::PointerType
                             : NodeKind::ReferenceType,
                         callee, size_n);
-                    if (ptr_or_ref == PunctuatorId::Amp) {
-                        wrap->punct_id = PunctuatorId::Amp;
+                    if (ptr_or_ref != PunctuatorId::Star) {
+                        wrap->punct_id = ptr_or_ref;
                     }
                     wrap->children.push_back(std::move(arr));
                     auto pd = fresh(NodeKind::ParamDecl, callee,
@@ -315,7 +318,7 @@ NodePtr make_array_param_decl(const Node& ty, const Node& size_n,
                           ? NodeKind::PointerType
                           : NodeKind::ReferenceType,
                       ty, size_n);
-    if (ptr_or_ref == PunctuatorId::Amp) wrap->punct_id = PunctuatorId::Amp;
+    if (ptr_or_ref != PunctuatorId::Star) wrap->punct_id = ptr_or_ref;
     wrap->children.push_back(std::move(arr));
     auto pd = fresh(NodeKind::ParamDecl, ty, name_n ? *name_n : size_n);
     pd->children.push_back(std::move(wrap));

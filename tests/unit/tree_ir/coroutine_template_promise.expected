@@ -1500,13 +1500,13 @@
     (Body
       (Block)))
   (Function declval<T>
-    (Returns (Reference ?)))
+    (Returns (RvalueReference ?)))
   (Function declval<U>
-    (Returns (Reference ?)))
+    (Returns (RvalueReference ?)))
   (Function declval<Fn>
-    (Returns (Reference ?)))
+    (Returns (RvalueReference ?)))
   (Function declval<Args>
-    (Returns (Reference ?)))
+    (Returns (RvalueReference ?)))
   (Function aligned_storage::~aligned_storage
     (Returns (Void))
     (Param this (Pointer (Struct aligned_storage)))

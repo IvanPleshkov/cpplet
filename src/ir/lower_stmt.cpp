@@ -1809,8 +1809,10 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 if (lvalue_shape) {
                     TypePtr self = module_->types.struct_of(ret_t->class_def);
                     std::vector<TypePtr> probe{
-                        implicit_move ? module_->types.reference_to(self)
-                                      : self};
+                        implicit_move
+                            ? module_->types.reference_to(self,
+                                                          RefKind::RValue)
+                            : self};
                     cc = pick_constructor(ret_t->class_def, probe);
                     if (cc && !cc->body
                         && !(cc->ast_back
@@ -1850,9 +1852,16 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                     taddr->type = module_->types.pointer_to(ret_t);
                     taddr->children.push_back(std::move(tref));
                     call->children.push_back(std::move(taddr));
+                    // Bind the argument in the SAME form the probe
+                    // above selected `cc` with, so the callee's
+                    // parameter and the bound reference agree.
                     call->children.push_back(bind_ref(
                         std::move(expr),
-                        module_->types.reference_to(ret_t), n));
+                        module_->types.reference_to(
+                            ret_t,
+                            implicit_move ? RefKind::RValue
+                                          : RefKind::LValue),
+                        n));
                     auto stmt = make_node(IrKind::ExprStmt, n);
                     stmt->children.push_back(std::move(call));
                     blk->children.push_back(std::move(stmt));
@@ -2840,8 +2849,10 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             // gate mirrors the CB-126 NameRef copy-init path below
             // (a callable same-class ctor must exist), so classes
             // without one keep the bitwise fallback.
+            // `S b{a}` — the operand is a NAMED same-class object, an
+            // lvalue, so this probes for the COPY ctor.
             std::vector<TypePtr> probe_args{
-                module_->types.reference_to(v_ptr->type)};
+                module_->types.reference_to(v_ptr->type, RefKind::LValue)};
             Function* ctor =
                 pick_constructor(v_ptr->type->class_def, probe_args);
             if (ctor && ctor->ast_back) {
@@ -3273,7 +3284,10 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
             && probe_t->kind == TypeKind::Struct
             && probe_t->class_def == v_ptr->type->class_def) {
             Class* cls = v_ptr->type->class_def;
-            TypePtr arg_ref_t = module_->types.reference_to(probe_t);
+            // The source is a NAMED variable (it came out of
+            // `var_map_` via `resolved_decl`), hence an lvalue.
+            TypePtr arg_ref_t =
+                module_->types.reference_to(probe_t, RefKind::LValue);
             std::vector<TypePtr> probe_args{arg_ref_t};
             Function* ctor = pick_constructor(cls, probe_args);
             if (ctor && ctor->ast_back) {
@@ -3341,8 +3355,15 @@ IrNodePtr Lowerer::lower_var_decl(const Node& n) {
                 && referent->kind == TypeKind::Struct
                 && referent->class_def == v_ptr->type->class_def) {
                 Class* cls = v_ptr->type->class_def;
-                TypePtr arg_ref_t =
-                    module_->types.reference_to(referent);
+                // The initializer is a REFERENCE-returning call; carry
+                // its own form through, so a `T&&`-returning call
+                // (`std::move(x)`) probes for the move ctor and a
+                // `T&`-returning one for the copy ctor. The single
+                // collapsed Reference could not tell these apart.
+                TypePtr arg_ref_t = module_->types.reference_to(
+                    referent,
+                    ret_t->ref_is_rvalue ? RefKind::RValue
+                                         : RefKind::LValue);
                 std::vector<TypePtr> probe_args{arg_ref_t};
                 Function* ctor = pick_constructor(cls, probe_args);
                 if (ctor && ctor->ast_back) {
@@ -3953,8 +3974,25 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     sb_name.append(std::to_string(temp_counter_++));
     auto sb_var = std::make_unique<Variable>();
     sb_var->name = st_.intern(sb_name);
+    // The hidden `__sb` is an INTERNAL alias for the source storage,
+    // not a user-visible reference: whether the declaration said
+    // `auto&` or `auto&&`, the binding aliases the same object, so
+    // this is an lvalue reference to storage in both cases.
+    //
+    // Be clear about what that means: the `&&` the parser stamps on a
+    // structured binding's ReferenceType is dropped HERE and nothing
+    // downstream reads it — `register_structured_binding` folds the
+    // qualifier to a bool (`has_ref`) and emits UNSTAMPED per-binding
+    // `synthesized_type`s, and `desugar_tuple_like_bindings` does the
+    // same. So `auto&& [a, b]` and `auto& [a, b]` are indistinguishable
+    // from here on. That is not currently observable (the two forms
+    // alias the same object and the interpreter is form-agnostic), but
+    // it WILL be the moment `decltype` on a binding is made correct —
+    // at which point the fix belongs in the binding's own type, not
+    // here.
     sb_var->type = wants_ref
-                        ? module_->types.reference_to(src_type)
+                        ? module_->types.reference_to(src_type,
+                                                      RefKind::LValue)
                         : src_type;
     sb_var->start_loc = n.start_loc;
     sb_var->ast_back = &n;
@@ -4027,7 +4065,11 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
             ++bind_idx;
             continue;
         }
-        TypePtr ref_type = module_->types.reference_to(elem_type);
+        // Same as `__sb` above: each binding is an internal alias for
+        // its subobject's storage — an lvalue reference regardless of
+        // how the declaration spelled the qualifier.
+        TypePtr ref_type =
+            module_->types.reference_to(elem_type, RefKind::LValue);
 
         auto bvar = std::make_unique<Variable>();
         bvar->name = c->text;

@@ -2562,8 +2562,11 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
     for (const auto& c : module_->classes) {
         if (c && c->name == "type_info") { ti_cls = c.get(); break; }
     }
+    // `typeid(...)` yields `const std::type_info&` — an LVALUE
+    // reference ([expr.typeid]/1).
     TypePtr result_t = ti_cls
-        ? module_->types.reference_to(module_->types.struct_of(ti_cls))
+        ? module_->types.reference_to(module_->types.struct_of(ti_cls),
+                                      RefKind::LValue)
         : nullptr;
     const auto finish_static = [&](TypePtr t) -> IrNodePtr {
         // [expr.typeid]/5 — references and top-level cv are stripped.
@@ -2604,8 +2607,12 @@ IrNodePtr Lowerer::lower_typeid_expr(const Node& n) {
         && !et->class_def->vtable.empty()) {
         // Polymorphic glvalue — the ONE evaluated form ([expr.
         // typeid]/3): read the pointee's dynamic class at run time.
-        IrNodePtr addr = bind_ref(std::move(e),
-                                   module_->types.reference_to(et), n);
+        // Binding a GLVALUE operand to read its dynamic type: an
+        // lvalue reference to the object, whatever the operand's own
+        // value category was.
+        IrNodePtr addr = bind_ref(
+            std::move(e),
+            module_->types.reference_to(et, RefKind::LValue), n);
         auto out = make_node(IrKind::TypeId, n);
         out->type = result_t;
         out->class_ref = ti_cls;

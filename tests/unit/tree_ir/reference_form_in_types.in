@@ -1,0 +1,22 @@
+// The `T&` / `T&&` distinction reaches the IR type and is visible in
+// the dump: `(Reference …)` is the lvalue form, `(RvalueReference …)`
+// the rvalue one.  The two used to print — and compare — identically,
+// which is why three separate mechanisms re-derived the form from the
+// parser AST at lowering time.
+struct P { int a; int b; };
+
+int take_lref(int& x) { return x; }
+int take_rref(int&& x) { return x; }
+int& give_lref(int& x) { return x; }
+int&& give_rref(int&& x) { return static_cast<int&&>(x); }
+
+P mk() { return P{1, 2}; }
+
+int main() {
+    int v = 1;
+    int& l = v;
+    int&& r = 2;
+    auto&& d = mk();
+    return take_lref(l) + take_rref(3) + give_lref(v) + give_rref(4)
+           + d.a + static_cast<int>(r);
+}

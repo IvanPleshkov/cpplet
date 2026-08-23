@@ -22,11 +22,15 @@ public:
         const Node* amp = peek(p, i, 1);
         const Node* name = peek(p, i, 2);
         if (!t || !is_type_kind(t->kind)) return {};
-        // `&` (lvalue ref) and `&&` (rvalue ref / forwarding ref) both
-        // produce a ReferenceType for our purposes. The latter is one
-        // `LogicalAnd` token lexed from a `&&` digraph; reference
-        // semantics distinguish lvalue/rvalue but cpplet's parse-only
-        // model doesn't.
+        // `&` (lvalue ref) and `&&` (rvalue ref / forwarding ref) share
+        // ONE node kind, `ReferenceType`; WHICH one is recorded in
+        // `punct_id` (`Amp` vs the single `LogicalAnd` token the lexer
+        // produces for the `&&` digraph). That stamp is load-bearing,
+        // not decoration — deduction's forwarding-reference case,
+        // `decltype`'s value category, overload ranking and the IR
+        // type's rvalue bit all read it back, and an UNSTAMPED
+        // ReferenceType silently means `&`. Every site that builds a
+        // ReferenceType must set it.
         if (!is_punct(amp, PunctuatorId::Amp)
             && !is_punct(amp, PunctuatorId::LogicalAnd)) return {};
         // `Vec& operator=` — accept OperatorName in the name slot

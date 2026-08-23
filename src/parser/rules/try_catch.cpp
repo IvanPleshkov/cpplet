@@ -44,11 +44,14 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     // identifier 'ex'" diagnostic (#568 stage A2).
     NodePtr rescued_param;
     if (!catch_all) {
-        auto build_decl_param = [&](NodeKind wrap, NodePtr t_owned,
-                                    NodePtr name_owned) {
+        auto build_decl_param = [&](NodeKind wrap, PunctuatorId spelling,
+                                    NodePtr t_owned, NodePtr name_owned) {
             const Node& tn = *t_owned;
             const Node& nn = *name_owned;
             auto wrap_t = fresh(wrap, tn, nn);
+            // A ReferenceType must carry its `&` / `&&` spelling —
+            // unstamped reads as `&` everywhere downstream.
+            if (wrap == NodeKind::ReferenceType) wrap_t->punct_id = spelling;
             wrap_t->children.push_back(std::move(t_owned));
             auto pd = fresh(NodeKind::ParamDecl, *wrap_t, nn);
             pd->children.push_back(std::move(wrap_t));
@@ -79,7 +82,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                 if (auto wk = wrap_kind_for(op->punct_id)) {
                     auto& pg_mut = *p.children[index_alive_offset(p, i, 1)];
                     rescued_param = build_decl_param(
-                        *wk,
+                        *wk, op->punct_id,
                         std::move(pg_mut.children[0]),
                         std::move(pg_mut.children[2]));
                 }
@@ -104,7 +107,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
                     auto& outer = *p.children[index_alive_offset(p, i, 1)];
                     auto& bin = *outer.children[0];
                     rescued_param = build_decl_param(
-                        *wk,
+                        *wk, probe->punct_id,
                         std::move(bin.children[0]),
                         std::move(bin.children[1]));
                 }

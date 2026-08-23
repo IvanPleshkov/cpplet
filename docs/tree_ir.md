@@ -349,8 +349,31 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
     standard already extends to match the reference). NRVO / copy
     elision for value-returning functions (callee's local and
     caller's temp count as two distinct objects today).
-  - **Deferred**: distinguishing lvalue vs rvalue refs for overload
-    resolution.
+  - ~~**Deferred**: distinguishing lvalue vs rvalue refs for overload
+    resolution.~~ **Done.** `TypeKind::Reference` carries the form in
+    `Type::ref_is_rvalue`, part of the type's canonical identity — so
+    `int&` and `int&&` are different `TypePtr`s and ordinary pointer
+    equality answers the question. `TypeArena::reference_to(pointee,
+    RefKind)` takes the form as a required argument (no default: every
+    construction site must state which it means) and applies
+    [dcl.ref]/6 collapsing. The dump spells the rvalue form
+    `(RvalueReference …)`.
+
+    Kept as a payload BIT rather than a second `TypeKind` deliberately:
+    all ~156 `kind == TypeKind::Reference` tests remain correct for
+    both forms (the backend treats them identically — both are
+    addresses), whereas a new kind would have silently stopped matching
+    at each of them, with no compiler help (no `-Werror`, and most of
+    those tests are `if` chains, not switches).
+
+    This removed three parallel re-derivations of the same fact:
+    `Variable::is_rvalue_ref_param` (the flag synthesized special
+    members carried, #466), and the ParamDecl-AST peeks in
+    `param_is_rvalue_ref` and `first_param_ref_kind`. An AST fallback
+    survives in exactly one place — a parameter whose type failed to
+    lower. It also closed the `[P10]` divergence documented in
+    `callable_select.h`, where one scorer answered the question
+    differently from every other site.
 - ✅ **RAII — destructors fire at scope exit / early return / break /
   continue.** Implicit destructors are synthesised for every class
   without a user-defined `~T()` (empty body, with member-destruction

@@ -83,11 +83,23 @@ std::size_t ctor_trailing_defaults(const Function& ctor) {
     return trailing;
 }
 
-// The ParamDecl-AST peek `ctor_param_score` uses to tell `T&&`
-// from `const T&`. Synthesized params (no ParamDecl AST) carry
-// `is_rvalue_ref_param` instead (#466).
+// Does this parameter have rvalue-reference type (`T&&`) rather than
+// lvalue-reference type (`T&` / `const T&`)?
+//
+// The IR type answers it directly now. This used to be a two-headed
+// AST peek-back — `Variable::is_rvalue_ref_param` for SYNTHESIZED
+// params (which have no ParamDecl AST to read) and the ParamDecl's
+// `ReferenceType.punct_id` for the rest — because the IR collapsed
+// both reference forms into one `TypeKind::Reference`.
+//
+// The AST fallback survives for ONE case, and only that one: a
+// parameter whose type failed to lower (`pv.type` null — the
+// self-referential `const vector&` inside `vector`'s own definition
+// is the standing example, see `ctor_param_score`'s null-`pt` arm).
 bool param_is_rvalue_ref(const Variable& pv) {
-    if (pv.is_rvalue_ref_param) return true;
+    if (pv.type) {
+        return pv.type->kind == TypeKind::Reference && pv.type->ref_is_rvalue;
+    }
     return pv.ast_back && !pv.ast_back->children.empty()
         && pv.ast_back->children[0]
         && pv.ast_back->children[0]->kind == NodeKind::ReferenceType
@@ -388,23 +400,26 @@ int ctor_param_score(const Function& ctor,
         && at->kind == TypeKind::Struct
         && pt->class_def
         && pt->class_def == at->class_def) {
-        // Disambiguate copy vs move ctor: cpplet's IR collapses
-        // both `T&` and `T&&` to `TypeKind::Reference`, so we
-        // peek the param-decl AST's `ReferenceType.punct_id` to
-        // tell lvalue-ref (`&` = `Amp`) from rvalue-ref (`&&` =
-        // `LogicalAnd`). The arg's value category isn't tracked
-        // by the IR either; preferring lvalue-ref param matches
-        // the C++ rule for the common lvalue-arg case, and
-        // rvalue-arg call sites can still be supported once
-        // value-category tracking lands.
+        // Disambiguate copy vs move ctor. BOTH sides are read off
+        // the IR types now that a reference type carries its form:
+        // the parameter's `T&` vs `T&&`, and the argument's value
+        // category as encoded by whoever built the arg type.
+        //
+        // The argument convention (unchanged in meaning, sharper in
+        // spelling): a bare `Struct` arg is an lvalue; a
+        // `Reference(Struct)` arg reproduces the category of what
+        // produced it — RVALUE for `static_cast<T&&>(x)`, a
+        // `T&&`-returning call or a materialised prvalue, LVALUE for
+        // a named object or a `T&`-returning call. Before the form was
+        // carried, EVERY reference-typed arg read as an rvalue here —
+        // which was LATENT, not live: the `is_lvalue_expr_shape` gate
+        // at the callers compensated, so a `T&`-returning call already
+        // selected the copy ctor. What changes is that the two signals
+        // now agree instead of one covering for the other.
         const bool is_rvalue_ref = param_is_rvalue_ref(pv);
-        // Detect xvalue / rref-producing arg: the un-peeled
-        // arg type is `Reference(Struct)`, signalling a
-        // `static_cast<T&&>(...)` or a ref-returning call's
-        // result. In that case prefer the move ctor; otherwise
-        // (plain Struct lvalue) prefer the copy ctor.
         const bool arg_is_rref = arg_type
-            && arg_type->kind == TypeKind::Reference;
+            && arg_type->kind == TypeKind::Reference
+            && arg_type->ref_is_rvalue;
         if (is_rvalue_ref) {
             return arg_is_rref ? 110 : 80;
         }
@@ -812,18 +827,16 @@ Function* repick_method_by_score(const std::vector<Function*>& hits,
             const bool arg_is_lvalue =
                 value_category::is_lvalue_expr_shape(*a);
             const Variable* pv = m->params[i + 1].get();
-            // [P10] flag-blind rref peek — deliberately NOT
-            // `param_is_rvalue_ref` (see callable_select.h).
-            bool param_is_rref = false;
-            if (pv && pv->ast_back
-                && !pv->ast_back->children.empty()
-                && pv->ast_back->children[0]) {
-                const Node* pty = pv->ast_back->children[0].get();
-                if (pty && pty->kind == NodeKind::ReferenceType
-                    && pty->punct_id == PunctuatorId::LogicalAnd) {
-                    param_is_rref = true;
-                }
-            }
+            // Was [P10] "flag-blind rref peek": this site read ONLY
+            // the ParamDecl AST, so a SYNTHESIZED copy/move assignment
+            // pair — which has no ParamDecl AST — scored as non-rref
+            // and the reject below never fired for it. That
+            // divergence existed because the two spellings of the
+            // question (a Variable flag and an AST peek) could not be
+            // unified safely. With the form on the type there is one
+            // spelling, and this site asks it like everyone else.
+            const bool param_is_rref =
+                pv && param_is_rvalue_ref(*pv);
             // `T&&` doesn't bind to lvalue arg.
             if (param_is_rref && arg_is_lvalue) {
                 reject = true; break;

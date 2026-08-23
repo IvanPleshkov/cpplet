@@ -200,16 +200,28 @@
 //      parser tolerates. Both derivations are kept; `arity_window`
 //      implements the former, `ctor_trailing_defaults` the latter.
 //
-// [P10] FlagBlindRRefPeek (site 6 only) — the re-pick scorer's
-//      `T&&`-param peek reads ONLY the ParamDecl AST; it does NOT
-//      consult `is_rvalue_ref_param`, so a synthesized special
-//      member (flag-only, no ParamDecl AST) is scored as non-rref
-//      here. Delegating to `param_is_rvalue_ref` would flip the
-//      hard "rref param vs lvalue arg" reject and the +10 value-
-//      category band for synthesized copy/move assignment pairs —
-//      kept flag-blind until characterized. (Session-1's "four
-//      inline copies" count for `param_is_rvalue_ref` was off by
-//      one: this copy differs and stays.)
+// [P10] FlagBlindRRefPeek — RESOLVED, no longer a divergence. The
+//      re-pick scorer (site 6) used to read ONLY the ParamDecl AST
+//      for its `T&&`-param test, so a synthesized special member —
+//      which has no ParamDecl AST and carried its form in the
+//      `is_rvalue_ref_param` flag — scored as non-rref there while
+//      every other site called it rref. That split existed because
+//      the question had two incompatible spellings. It now has one:
+//      the parameter's TYPE (`Type::ref_is_rvalue`), and every site
+//      including this one asks `param_is_rvalue_ref`.
+//
+//      The flip the old note feared IS observable — and it is the
+//      FIX, not a regression. A class that INHERITS a base whose
+//      copy/move assignment is synthesized carries `operator=` in
+//      two subobjects; flag-blind, the `T&&` candidate was never
+//      rejected for an lvalue argument, both subobject operators
+//      stayed viable, and the call died with "ambiguous member
+//      'operator=' … non-virtual inheritance yields multiple
+//      subobjects" (exit 1) instead of running. Pinned by
+//      tests/unit/tree_interp/rvalue_reference_form_is_carried.in
+//      checks 12-15, which exit 1 on the pre-change binary. This is
+//      also where the ladder's `member-call on non-class type`
+//      259 -> 248 drop comes from.
 //
 // [P11] NoAbsoluteScoreFloor (site 6 only) — the re-pick's running
 //      best is seeded by a separate "have we scored anyone yet" flag,
@@ -299,9 +311,13 @@ bool same_signature(const Function& a, const Function& b);
 const Node* default_arg_for_param(const Module& module, const Function& fn,
                                   std::size_t index);
 
-// Shared `T&&`-param probe: the synthesized-ctor flag
-// (`is_rvalue_ref_param`, #466) OR the ParamDecl-AST
-// ReferenceType(`&&`) peek. Replaces four inline copies.
+// Shared `T&&`-param probe. Reads the parameter's IR TYPE
+// (`Type::ref_is_rvalue`) — the single source of truth for the
+// `T&` / `T&&` distinction. Falls back to the ParamDecl-AST
+// ReferenceType(`&&`) peek ONLY when the parameter's type failed to
+// lower (the self-referential `const vector&`-inside-`vector` case).
+// Superseded the `is_rvalue_ref_param` flag (#466) and the four
+// inline AST peeks that predated it.
 bool param_is_rvalue_ref(const Variable& pv);
 
 // Site 2 — arity-only ctor pick over own ctors; exact arity, no

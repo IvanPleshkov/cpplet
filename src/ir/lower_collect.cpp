@@ -2756,7 +2756,17 @@ void Lowerer::synthesize_implicit_constructors() {
             auto probe_for = [&](Class* sub) -> TypePtr {
                 if (kind == 0) return nullptr;
                 TypePtr st = module_->types.struct_of(sub);
-                return kind == 1 ? st : module_->types.reference_to(st);
+                // kind 1 = copy (probe with the bare value type),
+                // kind 2 = move — and a move probes with `Sub&&`, so
+                // `pick_constructor` prefers the subobject's MOVE
+                // ctor. This states explicitly what the collapsed
+                // `Reference` used to convey implicitly (the old
+                // scorer read ANY reference-typed arg as an rvalue,
+                // so subobject moves were already selected correctly);
+                // the probe now says what it means.
+                return kind == 1
+                    ? st
+                    : module_->types.reference_to(st, RefKind::RValue);
             };
             // Virtual bases — default ctor only, most-derived-object
             // guard mirrors `build_ctor_mem_init_prologue` Phase 1.
@@ -2889,10 +2899,15 @@ void Lowerer::synthesize_implicit_constructors() {
             if (with_other) {
                 auto ov = std::make_unique<Variable>();
                 ov->name = st_.intern("__other");
+                // The move ctor's parameter is `C&&`, the copy ctor's
+                // is `C&`, and the TYPE now says so. This used to be a
+                // flag on the Variable (`is_rvalue_ref_param`, #466)
+                // because a synthesized param has no ParamDecl AST for
+                // the old peek-back to read.
                 ov->type = module_->types.reference_to(
-                    module_->types.struct_of(c));
+                    module_->types.struct_of(c),
+                    other_is_rref ? RefKind::RValue : RefKind::LValue);
                 ov->start_loc = c->start_loc;
-                ov->is_rvalue_ref_param = other_is_rref;
                 fn->params.push_back(std::move(ov));
             }
             Function* raw = fn.get();
@@ -3066,7 +3081,7 @@ void Lowerer::synthesize_implicit_constructors() {
             auto ret = make_node(IrKind::Return, *anchor);
             auto rd = make_node(IrKind::LValueToRValue, *anchor);
             rd->type = module_->types.reference_to(
-                module_->types.struct_of(c));
+                module_->types.struct_of(c), RefKind::LValue);
             auto tref = make_node(IrKind::VarRef, *anchor);
             tref->var_ref = this_v;
             tref->type = this_v->type;
@@ -3078,8 +3093,10 @@ void Lowerer::synthesize_implicit_constructors() {
         auto new_assign_fn = [&](bool other_is_rref) -> Function* {
             auto fn = std::make_unique<Function>();
             fn->name = st_.intern("operator=");
+            // Both copy- and move-assignment return `C&`, never `C&&`
+            // ([class.copy.assign]/1) — only the PARAMETER differs.
             fn->return_type = module_->types.reference_to(
-                module_->types.struct_of(c));
+                module_->types.struct_of(c), RefKind::LValue);
             fn->owning_class = c;
             fn->start_loc = c->start_loc;
             fn->ast_back = anchor;
@@ -3092,10 +3109,12 @@ void Lowerer::synthesize_implicit_constructors() {
             fn->params.push_back(std::move(this_var));
             auto ov = std::make_unique<Variable>();
             ov->name = st_.intern("__other");
+            // Move-assign takes `C&&`, copy-assign `C&` — carried by
+            // the type now, not by a Variable flag.
             ov->type = module_->types.reference_to(
-                module_->types.struct_of(c));
+                module_->types.struct_of(c),
+                other_is_rref ? RefKind::RValue : RefKind::LValue);
             ov->start_loc = c->start_loc;
-            ov->is_rvalue_ref_param = other_is_rref;
             fn->params.push_back(std::move(ov));
             Function* raw = fn.get();
             c->methods.push_back(raw);
@@ -3284,13 +3303,12 @@ void Lowerer::synthesize_implicit_constructors() {
                     pv->name = sp.name;
                     pv->type = sp.type;
                     pv->start_loc = c->start_loc;
-                    // Point at the base ctor's ParamDecl so the
-                    // AST-reading scorers (`ctor_param_score`'s
-                    // fallback, `param_is_rvalue_ref`) see the same
-                    // declaration the base ctor's own param has.
+                    // Point at the base ctor's ParamDecl so
+                    // `ctor_param_score`'s AST fallback sees the same
+                    // declaration the base ctor's own param has. The
+                    // `T&` / `T&&` form needs no separate propagation:
+                    // it rides along in `sp.type`, copied above.
                     pv->ast_back = sp.ast_back;
-                    pv->is_rvalue_ref_param =
-                        callable_select::param_is_rvalue_ref(sp);
                     fn->params.push_back(std::move(pv));
                 }
                 Function* raw = fn.get();

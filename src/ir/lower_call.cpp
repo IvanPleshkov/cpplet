@@ -3682,7 +3682,9 @@ bool Lowerer::copy_construct_by_value_arg(IrNodePtr& arg, TypePtr param_t,
     // mapping from the argument AST, so `f(a)` copies while
     // `f(static_cast<C&&>(a))` moves.
     std::vector<TypePtr> probe_args{
-        ctor_pick_arg_type(src, module_->types.reference_to(param_t))};
+        ctor_pick_arg_type(src,
+                           module_->types.reference_to(param_t,
+                                                       RefKind::RValue))};
     Function* ctor = pick_constructor(cls, probe_args);
     if (!ctor || !ctor->ast_back || !ctor->body) return false;
 
