@@ -987,8 +987,13 @@ int Compiler::run_pipeline(Stage stop) {
             STEP("rebind_constraint_exprs#post-instantiate", rebind_constraint_exprs(st));
             STEP("fold_intrinsics#post-instantiate", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_));
         }
+        // `&st` enables the #876 concept-id fold — `if constexpr
+        // (C<T>)` is not a constant expression, so without a symbol
+        // table to evaluate the concept against, both arms survive
+        // into the resolve chain and lowering.
         STEP("evaluate_if_constexpr",
-             semantics::evaluate_if_constexpr_with_instances(*root, registry));
+             semantics::evaluate_if_constexpr_with_instances(*root, registry,
+                                                             &st));
     }
 
     // ---- CHAIN: auto deduction + overload resolution (iterate to fixpoint) --
@@ -1134,6 +1139,20 @@ int Compiler::run_pipeline(Stage stop) {
     // still carry `__is_integral(T)`-shaped calls that bailed pre-substitution.
     STEP("mark_dependent_names#final", mark_dependent_names(st, *root));
     STEP("fold_intrinsics#final", semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_, /*final_pass=*/true));
+    // #876 — a SECOND `if constexpr` fold, here at the last possible
+    // moment before lowering. The INST-segment call above cannot see
+    // the instances that matter most: a function template called with
+    // deduced arguments (`g(a)` for `template<class T> int g(const T&)`)
+    // is materialised by the picker during `resolve_overloads`, i.e.
+    // AFTER that call ran, so its body's `if constexpr` had never been
+    // folded at all and BOTH arms were lowered. Running it here means
+    // the tree the fold reads is byte-identical to the tree
+    // `lower_to_ir` is about to read, so the arm this deletes is
+    // exactly the arm the lowering would have discarded — the fold and
+    // the lowerer share one evaluator (`evaluate_concept_id_to_bool`)
+    // and now also one input.
+    STEP("evaluate_if_constexpr#final",
+         semantics::evaluate_if_constexpr_with_instances(*root, registry, &st));
 
     // ---- LOWER: AST → Tree IR → backend compile -----------------------------
     std::unique_ptr<ir::Module> module;
@@ -1166,7 +1185,7 @@ int Compiler::run_pipeline(Stage stop) {
     });
     if (any_folded) {
         timed("instantiate_all#2", [&] { instantiate_all(st, registry, diagnostics_, *root, max_instantiation_depth_); });
-        timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry); });
+        timed("evaluate_if_constexpr#2", [&] { semantics::evaluate_if_constexpr_with_instances(*root, registry, &st); });
         timed("resolve_auto_types#3", [&] { resolve_auto_types_with_instances(st, *root, registry); });
         timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
         timed("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });

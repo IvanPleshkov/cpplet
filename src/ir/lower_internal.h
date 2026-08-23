@@ -38,12 +38,14 @@
 namespace ir {
 namespace detail {
 
-// True if any descendant NameRef carries `is_dependent`. Used by the
-// class-scope alias-chase gate in `lower_type`: primary-template
-// bodies (`using reference = T&;`) carry a dependent `T`; the
-// substituted instance carries the concrete leaf (`int`) so the
-// chase is safe.
-bool tree_has_dependent_name_ref(const Node& n);
+// `tree_has_dependent_name_ref` — "any descendant NameRef still
+// denotes a template parameter". Used by the class-scope alias-chase
+// gate in `lower_type` (primary-template bodies carry a dependent
+// `T`; the substituted instance carries the concrete leaf) and by
+// `lower_collect`'s requires-clause gate. It now lives at global
+// scope in `semantics/constraint.h` (#876) so the `if constexpr`
+// fold shares the one predicate; ADL on `const Node&` finds it from
+// here unqualified.
 
 bool is_lvalue_kind(IrKind k);
 

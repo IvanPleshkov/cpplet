@@ -3,6 +3,7 @@
 #include "semantics/substitute.h"
 
 struct Node;
+struct Declaration;
 class SymbolTable;
 struct Scope;
 
@@ -74,6 +75,48 @@ bool expression_well_formed(const Node& expr, SymbolTable& st,
 // `BoolLit` before tree-interp evaluation, sidestepping the
 // "unsupported expression kind" placeholder for TemplateId.
 bool is_concept_id_node(const Node& tid, const Scope* scope);
+
+// True when any `NameRef` under `n` still denotes a template
+// parameter — the "this tree is not concrete yet" test every caller
+// that evaluates a constraint against an EMPTY substitution mapping
+// has to run first, because `evaluate_constraint` fails open and a
+// dependent tree's `true` is meaningless.
+//
+// A pinned `resolved_decl` wins over the cached `is_dependent` flag:
+// the flag survives `substitute()` verbatim, so a NameRef copied into
+// an instance from a dependent primary body still carries it even
+// though it now resolves to a concrete entity. `ir::detail::
+// tree_has_dependent_name_ref` forwards here — one implementation.
+bool tree_has_dependent_name_ref(const Node& n);
+
+// Resolve the concept a TemplateId names. Ladder, in order:
+// the head's pinned `resolved_decl`; a `QualifiedName` head's pinned
+// leaf; a full `lookup()` over the head's name path (this is what
+// reaches `ns::__detail::__has_x` from an unrelated use site); and
+// finally the plain scope walk `lookup_concept` does on its own.
+// Returns null when the head names no reachable concept.
+const Declaration* resolve_concept_id_decl(const Node& tid,
+                                            SymbolTable& st,
+                                            const Scope* scope);
+
+// Evaluate a concept-id (`C<Args...>`) to a boolean, pinning the
+// resolved concept on the head first so `evaluate_constraint`'s
+// internal `lookup_concept` cannot miss it and fail open. Returns
+// false — leaving `out` untouched — when the head names no concept,
+// so a caller keeps whatever fallback it had for non-concept
+// TemplateIds.
+//
+// THE single entry point for "what does this concept-id evaluate to
+// at a use site": the IR lowerer (`lower_expr.cpp`, TemplateId case)
+// and the `if constexpr` fold (`fold_constants.cpp`) both go through
+// it, so the branch the fold deletes is by construction the branch
+// the lowering would have discarded at run time. Callers that run
+// BEFORE the tree is fully concrete must gate on
+// `tree_has_dependent_name_ref` themselves.
+bool evaluate_concept_id_to_bool(const Node& tid,
+                                  SymbolTable& st,
+                                  const Scope* scope,
+                                  bool& out);
 
 // Standard-conformant subsumption tie-break. Returns true when
 // candidate A is *strictly more constrained* than B per the

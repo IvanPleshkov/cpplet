@@ -78,7 +78,18 @@ void fold_noexcept_operator(Node& root);
 // `if constexpr` whose condition doesn't fold is left as an
 // ordinary IfStmt; lowering and the interpreter treat it like any
 // runtime `if`.
-void evaluate_if_constexpr(Node& root);
+//
+// #876 — pass `st` to additionally fold CONCEPT-ID conditions
+// (`if constexpr (has_f<T>)`), which are not constant expressions
+// and so never reached `try_fold_constant`. The verdict comes from
+// `evaluate_concept_id_to_bool` (constraint.h) — the same helper the
+// IR lowerer uses to turn a concept-id into a `BoolConst`, so the
+// arm this pass deletes is by construction the arm the lowering
+// would have discarded at run time. Still-dependent conditions (the
+// uninstantiated pattern) and every shape whose satisfaction is not
+// definitively computable here are left intact. Passing `st ==
+// nullptr` keeps the literals-only behaviour.
+void evaluate_if_constexpr(Node& root, SymbolTable* st = nullptr);
 
 // Same, plus every instance body in `registry`. Instance trees live
 // in the registry, NOT under the root AST, so the root-only walk
@@ -89,7 +100,8 @@ void evaluate_if_constexpr(Node& root);
 // `evaluate_if_constexpr` was run, after the post-instantiate
 // intrinsic fold that turns `__is_same(int, int)` into a literal.
 void evaluate_if_constexpr_with_instances(Node& root,
-                                          InstanceRegistry& registry);
+                                          InstanceRegistry& registry,
+                                          SymbolTable* st = nullptr);
 
 // Phase N v2.5 — second-wave NTTP folding that uses a fully-built
 // ir::Module + Backend to evaluate `CallExpr`-bearing template args.

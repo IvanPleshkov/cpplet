@@ -1,0 +1,31 @@
+// #876 — the STRUCTURAL half of the concept-id `if constexpr` fix.
+// The behavioural tests in tree_interp/ cannot see this: an unfolded
+// `If (BoolConst false) (Placeholder …) (…)` still runs the else arm,
+// so the program returns the right number either way. Only the IR
+// shows whether the discarded statement was instantiated at all.
+//
+// `has_f<A>` is unsatisfied, so `g<A>`'s body must be just the else
+// arm — no `If`, no `BoolConst`, and above all no Placeholder for
+// `a.f()`, which A has no member for. `has_f<B>` is satisfied, so
+// `g<B>`'s body must be the `a.f()` call with no `If` either.
+
+template<class T>
+concept has_f = requires(const T& t) { t.f(); };
+
+struct A { };
+struct B { int f() const { return 40; } };
+
+template<class T>
+int g(const T& a) {
+    if constexpr (has_f<T>) {
+        return a.f();
+    } else {
+        return 1;
+    }
+}
+
+int main() {
+    A a;
+    B b;
+    return g(a) + g(b);
+}

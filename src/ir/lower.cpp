@@ -28,29 +28,12 @@
 namespace ir {
 namespace detail {
 
-bool tree_has_dependent_name_ref(const Node& n) {
-    if (n.kind == NodeKind::NameRef) {
-        // The cached `is_dependent` flag survives substitute() verbatim,
-        // so a NameRef substituted into an INSTANCE from a primary's
-        // dependent body still reports `is_dependent=true` even though
-        // its `resolved_decl` now pins it to a concrete entity (e.g.
-        // `using value_type = C;` becomes `using value_type = char;`
-        // in `V<char>` — the inner `value_type` NameRef in
-        // `using const_pointer = const value_type*;` keeps the stale
-        // flag but resolves to the instance's concrete alias). When a
-        // `resolved_decl` is available, trust it: only a
-        // `TemplateParam` reference is genuinely dependent at lowering
-        // time. Fall back to the flag for pre-resolution scans.
-        if (n.resolved_decl) {
-            return n.resolved_decl->kind == DeclKind::TemplateParam;
-        }
-        if (n.is_dependent) return true;
-    }
-    for (const auto& c : n.children) {
-        if (c && tree_has_dependent_name_ref(*c)) return true;
-    }
-    return false;
-}
+// #876 — `tree_has_dependent_name_ref` moved to
+// `semantics/constraint.cpp`, next to the constraint evaluator whose
+// empty-mapping verdicts it gates. The `if constexpr` fold needs the
+// identical predicate, and a second copy that drifted would let the
+// fold delete a branch the lowering would have kept. Call sites here
+// reach it unqualified (it takes a `const Node&`, so ADL finds it).
 
 bool is_lvalue_kind(IrKind k) {
     switch (k) {

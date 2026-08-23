@@ -1408,7 +1408,7 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
         && !fn_ast.children.back()->children.empty()
         && fn_ast.children.back()->children[0]) {
         const Node& req_expr = *fn_ast.children.back()->children[0];
-        if (detail::tree_has_dependent_name_ref(req_expr)) {
+        if (::tree_has_dependent_name_ref(req_expr)) {
             req_dependent = true;
         } else {
             const SubstitutionMap no_map;

@@ -1,0 +1,56 @@
+// #876 — the QUALIFIED concept head, which is the shape that supplies
+// the issue's headline number: `std/memory:352` / `:368` spell the
+// condition `__detail::__has_max_size<Alloc>` /
+// `__detail::__has_socc<Alloc>`, and those two lines alone produced 238
+// of the merged program's 1714 Placeholders (one pair per
+// `allocator_traits<allocator<X>>` instance).
+//
+// A qualified head reaches the concept only through rung 3 of
+// `resolve_concept_id_decl` — the full `lookup()` over the spelled name
+// path. The pin rungs miss it when the resolver never pinned the head,
+// and `lookup_concept`'s plain parent-chain walk (rung 4) refuses a
+// `QualifiedName` outright. Nothing else in the suite exercises rung 3,
+// so without this test the fold could stop working for every std
+// container and every behavioural test would stay green.
+//
+// This is a std-free mirror of the `allocator_traits::max_size`
+// dispatch: same nested-namespace detection concept, same qualified
+// spelling, same class-template dispatcher. `always_false` in the
+// discarded arm is what makes it a REGRESSION test — an unfolded
+// `if constexpr` lowers to `If (BoolConst true)` and the interpreter
+// returns 42 anyway, so the number alone proves nothing.
+// `evaluate_static_asserts` runs in LOWER over the built module, so the
+// assert fires iff the discarded arm survived into the IR.
+// Base binary: `static_assert failed`, exit 1. Fixed: exit 42.
+
+namespace mylib {
+
+namespace __detail {
+template<class A>
+concept __has_max_size = requires(const A& a) { a.max_size(); };
+}
+
+template<class T>
+struct always_false { static constexpr bool value = false; };
+
+template<class Alloc>
+struct traits {
+    static int max_size(const Alloc& a) {
+        if constexpr (__detail::__has_max_size<Alloc>) {
+            return a.max_size();
+        } else {
+            static_assert(always_false<Alloc>::value,
+                          "discarded arm was lowered");
+            return 99;
+        }
+    }
+};
+
+}  // namespace mylib
+
+struct MyAlloc { int max_size() const { return 42; } };
+
+int main() {
+    MyAlloc a;
+    return mylib::traits<MyAlloc>::max_size(a);
+}

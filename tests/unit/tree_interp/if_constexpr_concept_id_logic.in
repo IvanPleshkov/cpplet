@@ -1,0 +1,70 @@
+// #876 — the fold's boolean combinators over concept-ids: `!C<T>`,
+// `C<T> && D<T>`, `C<T> || D<T>`, and a parenthesised nesting of
+// them. Each discarded arm calls a member the type does not have, so
+// picking the wrong one leaves a Placeholder the interpreter traps
+// on rather than quietly returning a wrong number.
+//
+//   negate<A>   → !has_f<A> is true  →  1
+//   negate<B>   → !has_f<B> is false →  2
+//   conj<B>     → has_f && has_h is false (B has no h) →  4
+//   conj<C>     → has_f && has_h is true               →  8
+//   disj<A>     → has_f || has_h is false              → 16
+//   disj<B>     → has_f || has_h is true               → 32
+// total 63.
+//
+// Every arm asserts the condition that must hold in the instance that
+// KEEPS it — trivially true where the arm belongs, false in any
+// instance that should have discarded it. Without these the sum is a
+// tautology: `If (BoolConst c)` picks the same arms at run time, so 63
+// comes back on an unfolding compiler too. `evaluate_static_asserts`
+// runs in LOWER over the built module, so an assert fires iff its arm
+// survived into the IR. Base binary: exit 1. Fixed: exit 63.
+
+template<class T>
+concept has_f = requires(const T& t) { t.f(); };
+template<class T>
+concept has_h = requires(const T& t) { t.h(); };
+
+struct A { };
+struct B { int f() const { return 0; } };
+struct C { int f() const { return 0; } int h() const { return 0; } };
+
+template<class T>
+int negate(const T& t) {
+    if constexpr (!has_f<T>) {
+        static_assert(!has_f<T>, "negate true arm kept with has_f");
+        return 1;
+    } else {
+        static_assert(has_f<T>, "negate else arm kept without has_f");
+        return t.f() + 2;
+    }
+}
+
+template<class T>
+int conj(const T& t) {
+    if constexpr (has_f<T> && has_h<T>) {
+        static_assert(has_f<T> && has_h<T>, "conj true arm kept unsatisfied");
+        return t.h() + 8;
+    } else {
+        static_assert(!(has_f<T> && has_h<T>), "conj else arm kept satisfied");
+        return 4;
+    }
+}
+
+template<class T>
+int disj(const T& t) {
+    if constexpr ((has_f<T>) || (has_h<T>)) {
+        static_assert(has_f<T> || has_h<T>, "disj true arm kept unsatisfied");
+        return t.f() + 32;
+    } else {
+        static_assert(!(has_f<T> || has_h<T>), "disj else arm kept satisfied");
+        return 16;
+    }
+}
+
+int main() {
+    A a;
+    B b;
+    C c;
+    return negate(a) + negate(b) + conj(b) + conj(c) + disj(a) + disj(b);
+}

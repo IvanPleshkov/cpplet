@@ -1,0 +1,34 @@
+// #876 — `allocator_traits::max_size` dispatches on a QUALIFIED
+// concept-id, `if constexpr (__detail::__has_max_size<Alloc>)`. An
+// allocator that HAS `max_size()` must reach it; a wrong verdict falls
+// into the `numeric_limits<size_t>::max() / sizeof(value_type)` arm
+// instead, which is not 42.
+//
+// Scope of what this pins: BEHAVIOUR only, and it therefore passes on
+// a compiler that never folds the `if constexpr` at all — an unfolded
+// condition lowers to `If (BoolConst true)` and the interpreter takes
+// the same arm. The structural claim (the discarded arm is not
+// instantiated, and the qualified head really does resolve through
+// `resolve_concept_id_decl`'s full-`lookup()` rung) is pinned
+// std-free, and non-vacuously, by
+// tests/unit/tree_interp/if_constexpr_concept_id_qualified.in.
+// This test's job is to keep the real `std/memory` spelling honest
+// against the mirror.
+//
+// 1: allocator_traits did not route to MyAlloc::max_size
+
+#include <memory>
+
+template<class T>
+struct MyAlloc {
+    using value_type = T;
+    T* allocate(unsigned long n);
+    void deallocate(T* p, unsigned long n);
+    unsigned long max_size() const { return 42; }
+};
+
+int main() {
+    MyAlloc<int> a;
+    if (std::allocator_traits<MyAlloc<int>>::max_size(a) != 42) return 1;
+    return 0;
+}

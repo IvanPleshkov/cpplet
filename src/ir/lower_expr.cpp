@@ -1280,92 +1280,24 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
         case NodeKind::TemplateId: {
             // Concept-id used as a bool — `std::integral<T>` in
             // a static_assert / `if constexpr` / runtime
-            // condition. We resolve the concept via the full
-            // `lookup()` machinery (qualified path supported),
-            // then evaluate the constraint expression to a
-            // BoolConst. Non-concept TemplateIds (class /
-            // variable template references) fall through to the
-            // default placeholder.
-            if (!n.children.empty()) {
-                const Node& head = *n.children[0];
-                const Declaration* concept_decl = nullptr;
-                // Pinned `resolved_decl` on the head wins —
-                // covers the case where a concept-id was
-                // substituted into expression position from a
-                // different namespace (e.g. trait-fold inlines
-                // `__has<T>` from `std::memory` into a user-scope
-                // static_assert; an unqualified lookup from the
-                // use site wouldn't reach the std-internal
-                // concept).
-                if (head.resolved_decl
-                    && head.resolved_decl->kind == DeclKind::Concept) {
-                    concept_decl = head.resolved_decl;
-                } else if (head.kind == NodeKind::QualifiedName
-                           && !head.children.empty()
-                           && head.children.back()
-                           && head.children.back()->resolved_decl
-                           && head.children.back()->resolved_decl->kind
-                                   == DeclKind::Concept) {
-                    concept_decl = head.children.back()->resolved_decl;
-                }
-                // Fallback: build the lookup path from the head's
-                // NameRef or QualifiedName components.
-                std::vector<std::string_view> path;
-                if (!concept_decl && head.kind == NodeKind::NameRef) {
-                    path.push_back(head.text);
-                } else if (!concept_decl
-                           && head.kind == NodeKind::QualifiedName) {
-                    for (const auto& c : head.children) {
-                        if (!c || c->kind != NodeKind::NameRef) {
-                            path.clear(); break;
-                        }
-                        path.push_back(c->text);
-                    }
-                }
-                if (!concept_decl && !path.empty()) {
-                    LookupRequest req;
-                    req.path = std::move(path);
-                    req.from_scope =
-                        current_scope_ ? current_scope_ : &st_.root();
-                    req.kind = LookupKind::Ordinary;
-                    LookupResult res = lookup(st_, req);
-                    if (res.found_any() && !res.is_ambiguous) {
-                        for (const Declaration* d : res.candidates) {
-                            if (d->kind == DeclKind::Concept) {
-                                concept_decl = d;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (concept_decl) {
-                    // Pin the resolved concept on the head so
-                    // `eval_concept_id` → `lookup_concept`'s
-                    // fast-path picks it up. Restore after the
-                    // eval — the AST isn't ours to mutate
-                    // permanently.
-                    Node* mutable_head =
-                        const_cast<Node*>(n.children[0].get());
-                    const Declaration* saved = mutable_head->resolved_decl;
-                    mutable_head->resolved_decl = concept_decl;
-                    Node* leaf_mut = nullptr;
-                    const Declaration* leaf_saved = nullptr;
-                    if (mutable_head->kind == NodeKind::QualifiedName
-                        && !mutable_head->children.empty()) {
-                        leaf_mut = mutable_head->children.back().get();
-                        if (leaf_mut) {
-                            leaf_saved = leaf_mut->resolved_decl;
-                            leaf_mut->resolved_decl = concept_decl;
-                        }
-                    }
-                    SubstitutionMap empty_m;
-                    SubstitutionPackMap empty_p;
-                    ConstraintResult cr = evaluate_constraint(
-                        n, empty_m, empty_p, st_, current_scope_);
-                    mutable_head->resolved_decl = saved;
-                    if (leaf_mut) leaf_mut->resolved_decl = leaf_saved;
+            // condition. Resolve the concept (qualified paths
+            // included), then evaluate the constraint expression to
+            // a BoolConst.
+            //
+            // The resolve-then-pin-then-evaluate ladder lives in
+            // `constraint.cpp` (#876) so the `if constexpr` fold in
+            // `fold_constants.cpp` reaches the SAME verdict for the
+            // same node — the fold deletes a branch, and a second
+            // copy of this logic that drifted would delete the branch
+            // this lowering would have run. Non-concept TemplateIds
+            // (class / variable template references) answer false and
+            // fall through to the FuncAddr / placeholder path below.
+            {
+                bool satisfied = false;
+                if (evaluate_concept_id_to_bool(n, st_, current_scope_,
+                                                 satisfied)) {
                     auto out = make_node(IrKind::BoolConst, n);
-                    out->bool_value = cr.satisfied;
+                    out->bool_value = satisfied;
                     out->type = module_->types.bool_t();
                     return out;
                 }

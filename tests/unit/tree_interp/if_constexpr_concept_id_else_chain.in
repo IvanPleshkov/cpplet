@@ -1,0 +1,52 @@
+// #876 — an `else if constexpr` chain must fold ALL THE WAY DOWN in a
+// single pass.
+//
+// `else if constexpr (…)` parses as an IfStmt sitting directly in the
+// else slot, so folding the outer one puts the next IfStmt in the very
+// slot the fold just filled. The walk descends into a replacement's
+// CHILDREN but never re-tests the replacement itself, so one pass used
+// to stop after a single level. That was survivable while a tree got
+// several fold passes; it is not now, because a CHAIN-materialised
+// instance (a function template called with deduced arguments — this
+// `g(t)`) gets exactly one fold run, `evaluate_if_constexpr#final`.
+// `std/numeric:410-414` dispatches through exactly this shape.
+//
+//   g<A> → third arm (neither)  → 1
+//   g<B> → first arm            → 2
+//   g<C> → second arm           → 4
+// total 7.
+//
+// Each arm asserts the condition that must hold in the instance that
+// KEEPS it, so a surviving discarded arm fails the build rather than
+// quietly returning the same 7 — see if_constexpr_concept_id_both_arms.
+// Base binary: exit 1. Fixed: exit 7.
+
+template<class T>
+concept has_f = requires(const T& t) { t.f(); };
+template<class T>
+concept has_h = requires(const T& t) { t.h(); };
+
+struct A { };
+struct B { int f() const { return 2; } };
+struct C { int h() const { return 4; } };
+
+template<class T>
+int g(const T& t) {
+    if constexpr (has_f<T>) {
+        static_assert(has_f<T>, "first arm kept without has_f");
+        return t.f();
+    } else if constexpr (has_h<T>) {
+        static_assert(has_h<T>, "second arm kept without has_h");
+        return t.h();
+    } else {
+        static_assert(!has_f<T> && !has_h<T>, "third arm kept with a member");
+        return 1;
+    }
+}
+
+int main() {
+    A a;
+    B b;
+    C c;
+    return g(a) + g(b) + g(c);
+}

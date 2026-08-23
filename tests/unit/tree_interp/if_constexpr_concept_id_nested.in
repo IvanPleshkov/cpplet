@@ -1,0 +1,49 @@
+// #876 — a nested `if constexpr (Concept<T>)` inside the arm that
+// gets spliced in must still fold. The outer fold replaces the
+// IfStmt with its chosen Block; the walk then has to descend into
+// that replacement, so the inner concept-id gets its own verdict.
+//
+//   g<A> → outer else                    →  1
+//   g<B> → outer true, inner else        →  2
+//   g<C> → outer true, inner true        → 12
+// total 15.
+//
+// Each of the four arms asserts the condition that must hold in the
+// instance that KEEPS it — trivially true where the arm belongs, false
+// in any instance that should have discarded it. Without these the
+// test is a tautology: `If (BoolConst c)` picks the same arms at run
+// time, so 15 comes back on an unfolding compiler too.
+// Base binary: exit 1. Fixed: exit 15.
+
+template<class T>
+concept has_f = requires(const T& t) { t.f(); };
+template<class T>
+concept has_h = requires(const T& t) { t.h(); };
+
+struct A { };
+struct B { int f() const { return 2; } };
+struct C { int f() const { return 4; } int h() const { return 8; } };
+
+template<class T>
+int g(const T& a) {
+    if constexpr (has_f<T>) {
+        static_assert(has_f<T>, "outer true arm kept without has_f");
+        if constexpr (has_h<T>) {
+            static_assert(has_h<T>, "inner true arm kept without has_h");
+            return a.f() + a.h();
+        } else {
+            static_assert(!has_h<T>, "inner else arm kept with has_h");
+            return a.f();
+        }
+    } else {
+        static_assert(!has_f<T>, "outer else arm kept with has_f");
+        return 1;
+    }
+}
+
+int main() {
+    A a;
+    B b;
+    C c;
+    return g(a) + g(b) + g(c);
+}

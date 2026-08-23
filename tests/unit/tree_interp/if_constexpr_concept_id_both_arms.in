@@ -1,0 +1,44 @@
+// #876, positive direction. The same concept-id condition has to
+// select the TRUE arm when the concept IS satisfied — a fold that
+// answered a blanket "false" would pass the discarded-arm test and
+// silently compute garbage here.
+//
+// Two instances of ONE template, folded in opposite directions:
+//   g<A> → else arm      →  1
+//   g<B> → `a.f()` arm   → 40
+// so 41 also proves the shared PATTERN was left unfolded (folding it
+// would force both instances onto the same arm).
+//
+// The two `static_assert`s are what make the sum a REGRESSION signal
+// rather than a tautology — 41 comes back on an unfolding compiler too,
+// because `If (BoolConst c)` picks the same arm at run time. One
+// template body serves both instances, so neither arm can carry an
+// unconditional false; instead each arm asserts the condition that
+// must hold in the instance that KEEPS it. Trivially true where the
+// arm belongs, and false in the instance that should have discarded
+// it. `evaluate_static_asserts` runs in LOWER over the built module,
+// so an assert fires iff its arm survived into the IR.
+// Base binary: exit 1. Fixed: exit 41.
+
+template<class T>
+concept has_f = requires(const T& t) { t.f(); };
+
+struct A { };
+struct B { int f() const { return 40; } };
+
+template<class T>
+int g(const T& a) {
+    if constexpr (has_f<T>) {
+        static_assert(has_f<T>, "unsatisfied instance kept the true arm");
+        return a.f();
+    } else {
+        static_assert(!has_f<T>, "satisfied instance kept the else arm");
+        return 1;
+    }
+}
+
+int main() {
+    A a;
+    B b;
+    return g(a) + g(b);
+}

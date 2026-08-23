@@ -1446,6 +1446,113 @@ bool is_concept_id_node(const Node& tid, const Scope* scope) {
     return lookup_concept(*tid.children[0], scope) != nullptr;
 }
 
+bool tree_has_dependent_name_ref(const Node& n) {
+    if (n.kind == NodeKind::NameRef) {
+        // The cached `is_dependent` flag survives substitute() verbatim,
+        // so a NameRef substituted into an INSTANCE from a primary's
+        // dependent body still reports `is_dependent=true` even though
+        // its `resolved_decl` now pins it to a concrete entity (e.g.
+        // `using value_type = C;` becomes `using value_type = char;`
+        // in `V<char>` — the inner `value_type` NameRef in
+        // `using const_pointer = const value_type*;` keeps the stale
+        // flag but resolves to the instance's concrete alias). When a
+        // `resolved_decl` is available, trust it: only a
+        // `TemplateParam` reference is genuinely dependent. Fall back
+        // to the flag for pre-resolution scans.
+        if (n.resolved_decl) {
+            return n.resolved_decl->kind == DeclKind::TemplateParam;
+        }
+        if (n.is_dependent) return true;
+    }
+    for (const auto& c : n.children) {
+        if (c && tree_has_dependent_name_ref(*c)) return true;
+    }
+    return false;
+}
+
+const Declaration* resolve_concept_id_decl(const Node& tid,
+                                            SymbolTable& st,
+                                            const Scope* scope) {
+    if (tid.kind != NodeKind::TemplateId) return nullptr;
+    if (tid.children.empty() || !tid.children[0]) return nullptr;
+    const Node& head = *tid.children[0];
+    // 1/2 — pinned head, or a QualifiedName head's pinned leaf. The
+    // resolver pins these whenever it could see the concept.
+    if (head.resolved_decl
+        && head.resolved_decl->kind == DeclKind::Concept) {
+        return head.resolved_decl;
+    }
+    if (head.kind == NodeKind::QualifiedName
+        && !head.children.empty()
+        && head.children.back()
+        && head.children.back()->resolved_decl
+        && head.children.back()->resolved_decl->kind == DeclKind::Concept) {
+        return head.children.back()->resolved_decl;
+    }
+    // 3 — full lookup over the spelled name path. Covers the qualified
+    // spelling (`__detail::__has_max_size`) that the scope walk below
+    // cannot reach, and an unqualified head the resolver never pinned.
+    std::vector<std::string_view> path;
+    if (head.kind == NodeKind::NameRef) {
+        path.push_back(head.text);
+    } else if (head.kind == NodeKind::QualifiedName) {
+        for (const auto& c : head.children) {
+            if (!c || c->kind != NodeKind::NameRef) { path.clear(); break; }
+            path.push_back(c->text);
+        }
+    }
+    if (!path.empty()) {
+        LookupRequest req;
+        req.path = std::move(path);
+        req.from_scope = scope ? const_cast<Scope*>(scope)
+                               : &st.root();
+        req.kind = LookupKind::Ordinary;
+        LookupResult res = lookup(st, req);
+        if (res.found_any() && !res.is_ambiguous) {
+            for (const Declaration* d : res.candidates) {
+                if (d->kind == DeclKind::Concept) return d;
+            }
+        }
+    }
+    // 4 — the plain enclosing-scope walk `lookup_concept` performs on
+    // its own, so this helper is never weaker than the evaluator it
+    // feeds.
+    return lookup_concept(head, scope);
+}
+
+bool evaluate_concept_id_to_bool(const Node& tid,
+                                  SymbolTable& st,
+                                  const Scope* scope,
+                                  bool& out) {
+    const Declaration* cd = resolve_concept_id_decl(tid, st, scope);
+    if (!cd) return false;
+    // Pin the resolved concept on the head so the `lookup_concept`
+    // call inside `eval_concept_id` takes its fast path — without the
+    // pin a qualified head resolves to nothing there and the whole
+    // constraint falls open to `satisfied = true`. Restore after: the
+    // AST isn't ours to mutate permanently.
+    Node* head = const_cast<Node*>(tid.children[0].get());
+    const Declaration* saved = head->resolved_decl;
+    Node* leaf = nullptr;
+    const Declaration* leaf_saved = nullptr;
+    head->resolved_decl = cd;
+    if (head->kind == NodeKind::QualifiedName && !head->children.empty()) {
+        leaf = head->children.back().get();
+        if (leaf) {
+            leaf_saved = leaf->resolved_decl;
+            leaf->resolved_decl = cd;
+        }
+    }
+    SubstitutionMap empty_m;
+    SubstitutionPackMap empty_p;
+    ConstraintResult cr =
+        evaluate_constraint(tid, empty_m, empty_p, st, scope);
+    head->resolved_decl = saved;
+    if (leaf) leaf->resolved_decl = leaf_saved;
+    out = cr.satisfied;
+    return true;
+}
+
 ConstraintResult evaluate_constraint(const Node& expr,
                                       const SubstitutionMap& mapping,
                                       const SubstitutionPackMap& pack_mapping,

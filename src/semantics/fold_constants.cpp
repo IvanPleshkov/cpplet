@@ -2,8 +2,11 @@
 
 #include "diagnostics/diagnostics.h"
 #include "ir/ir.h"
+#include "semantics/constraint.h"
 #include "semantics/declaration.h"
 #include "semantics/instantiate.h"
+#include "semantics/scope.h"
+#include "semantics/symbol_table.h"
 #include "semantics/value_category.h"
 
 #include <cstdint>
@@ -465,53 +468,220 @@ NodePtr make_empty_block(const Node& src) {
     return b;
 }
 
+// #876 — `if constexpr (C<T>)`, where the condition is a CONCEPT-ID
+// rather than an integral constant expression. `try_fold_constant`
+// only knows literals and arithmetic, so such a condition never
+// folded and BOTH arms survived into resolution and lowering; every
+// name that only makes sense on the taken arm became a Placeholder
+// in the discarded one (the two `allocator_traits` dispatch sites in
+// `std/memory` alone accounted for 238 of the merged program's 1714).
+//
+// The verdict comes from `evaluate_concept_id_to_bool` — the same
+// helper the IR lowerer's TemplateId case calls to turn a concept-id
+// into a `BoolConst`. That is deliberate: folding DELETES a branch,
+// so the only way to be sure we delete the one the program would not
+// have run is to ask the exact evaluator that decides it today. A
+// second satisfaction engine that disagreed would be a silent-
+// miscompile generator.
+//
+// Returns false — leaving `taken` untouched — for every shape whose
+// answer is not definitively computable here, which keeps the IfStmt
+// intact (today's behaviour). In particular:
+//   * a still-dependent concept-id (the uninstantiated pattern in the
+//     root tree, `has_f<T>`) is refused by `tree_has_dependent_name_ref`
+//     — folding a pattern would destroy the template for EVERY
+//     instantiation;
+//   * a TemplateId whose head names no reachable concept (a class or
+//     variable template) is refused by `evaluate_concept_id_to_bool`;
+//   * a bare `requires { … }` in condition position is deliberately
+//     NOT handled: its dependent-ness is carried by the TYPES of the
+//     names in its body, which `tree_has_dependent_name_ref` cannot
+//     see, so a pattern could not be told from an instance.
+bool constraint_condition_verdict(const Node& n, SymbolTable& st,
+                                   const Scope* scope, bool& taken) {
+    switch (n.kind) {
+        case NodeKind::ParenExpr:
+            if (n.children.size() != 1 || !n.children[0]) return false;
+            return constraint_condition_verdict(*n.children[0], st, scope,
+                                                 taken);
+        case NodeKind::BoolLit:
+            taken = (n.keyword_id == KeywordId::True);
+            return true;
+        case NodeKind::UnaryOp: {
+            if (n.punct_id != PunctuatorId::LogicalNot) return false;
+            if (n.children.size() != 1 || !n.children[0]) return false;
+            bool inner = false;
+            if (!constraint_condition_verdict(*n.children[0], st, scope,
+                                               inner)) {
+                return false;
+            }
+            taken = !inner;
+            return true;
+        }
+        case NodeKind::BinaryOp: {
+            const bool is_and = n.punct_id == PunctuatorId::LogicalAnd;
+            const bool is_or  = n.punct_id == PunctuatorId::LogicalOr;
+            if (!is_and && !is_or) return false;
+            if (n.children.size() != 2 || !n.children[0] || !n.children[1]) {
+                return false;
+            }
+            // Short-circuit exactly like `evaluate_constraint` does, so
+            // a decidable half can answer for an undecidable one.
+            bool lhs = false;
+            const bool lhs_ok = constraint_condition_verdict(
+                *n.children[0], st, scope, lhs);
+            if (lhs_ok && is_and && !lhs) { taken = false; return true; }
+            if (lhs_ok && is_or && lhs)   { taken = true;  return true; }
+            bool rhs = false;
+            if (!constraint_condition_verdict(*n.children[1], st, scope,
+                                               rhs)) {
+                return false;
+            }
+            if (!lhs_ok) {
+                // `X && false` is false and `X || true` is true even
+                // when X is undecidable; anything else needs both.
+                if (is_and && !rhs) { taken = false; return true; }
+                if (is_or  &&  rhs) { taken = true;  return true; }
+                return false;
+            }
+            taken = is_and ? (lhs && rhs) : (lhs || rhs);
+            return true;
+        }
+        case NodeKind::TemplateId:
+            if (tree_has_dependent_name_ref(n)) return false;
+            return evaluate_concept_id_to_bool(n, st, scope, taken);
+        default:
+            return false;
+    }
+}
+
+void unbind_scopes_rec(Node& n, SymbolTable& st) {
+    st.unbind_node_scope(&n);
+    for (auto& c : n.children) {
+        if (c) unbind_scopes_rec(*c, st);
+    }
+}
+
 // If `slot` is an `if constexpr` whose cond folds to a literal,
 // replace it with the chosen branch (or an empty Block when the
 // false branch has no `else`). Unfoldable conds leave the IfStmt
 // intact for downstream runtime-if lowering.
-void rewrite_if_constexpr_child(NodePtr& slot) {
+//
+// Returns true iff it replaced the slot, so the caller can re-test the
+// replacement: `else if constexpr (…)` parses as an IfStmt directly in
+// the else slot, so one fold can expose another at the SAME slot, and
+// the walk below only ever descends into a replacement's children. One
+// pass used to stop after a single level. That was harmless while every
+// tree got several fold passes, but a CHAIN-materialised instance now
+// gets exactly one (`evaluate_if_constexpr#final`) — and `std/numeric`
+// dispatches through an `else if constexpr` chain.
+bool rewrite_if_constexpr_child(NodePtr& slot, SymbolTable* st,
+                                 const Scope* scope) {
     Node& c = *slot;
     if (c.kind != NodeKind::IfStmt
-        || c.keyword_id != KeywordId::Constexpr) return;
-    if (c.children.size() < 2) return;
-    NodePtr folded = try_fold_constant(*c.children[0]);
-    if (!folded) return;
+        || c.keyword_id != KeywordId::Constexpr) return false;
+    if (c.children.size() < 2) return false;
     bool taken = false;
-    if (folded->kind == NodeKind::BoolLit) {
-        taken = (folded->keyword_id == KeywordId::True);
-    } else if (folded->kind == NodeKind::IntegerLit) {
-        taken = (folded->int_value != 0);
-    }
-    if (taken) {
-        slot = std::move(c.children[1]);
-    } else if (c.children.size() >= 3) {
-        slot = std::move(c.children[2]);
+    if (NodePtr folded = try_fold_constant(*c.children[0])) {
+        if (folded->kind == NodeKind::BoolLit) {
+            taken = (folded->keyword_id == KeywordId::True);
+        } else if (folded->kind == NodeKind::IntegerLit) {
+            taken = (folded->int_value != 0);
+        }
+    } else if (!st) {
+        return false;
     } else {
-        slot = make_empty_block(c);
+        // The condition scope is the IfStmt's own when it opened one
+        // (`if constexpr (init; cond)` — scope_builder binds it).
+        const Scope* cond_scope = scope;
+        if (Scope* s = st->scope_for(&c)) cond_scope = s;
+        if (!constraint_condition_verdict(*c.children[0], *st, cond_scope,
+                                           taken)) {
+            return false;
+        }
+    }
+    NodePtr kept;
+    if (taken) {
+        kept = std::move(c.children[1]);
+    } else if (c.children.size() >= 3) {
+        kept = std::move(c.children[2]);
+    } else {
+        kept = make_empty_block(c);
+    }
+    // Everything still hanging off the IfStmt (the condition, the
+    // discarded arm, and the IfStmt itself) dies with the assignment
+    // below. Drop their `scope_for` bindings first — CB-215: a freed
+    // Node's address gets recycled, and a stale binding would then
+    // hand a later `scope_for` the wrong Scope. This pass reads
+    // `scope_for` to place its own constraint evaluations, so a stale
+    // entry could flip an `if constexpr` verdict.
+    if (st) unbind_scopes_rec(c, *st);
+    slot = std::move(kept);
+    return true;
+}
+
+void evaluate_if_constexpr_rec(Node& n, SymbolTable* st,
+                                const Scope* scope) {
+    const Scope* here = scope;
+    if (st) {
+        if (Scope* s = st->scope_for(&n)) here = s;
+    }
+    // Rewrite this level's children first — the replacement may
+    // itself contain nested constexpr-ifs to recurse into. Loop on the
+    // same slot while it keeps folding: an `else if constexpr` chain
+    // puts the next IfStmt directly in the slot the last fold filled.
+    // Monotone — every fold replaces a node with one of its own
+    // children — so the loop always terminates.
+    for (std::size_t i = 0; i < n.children.size(); ++i) {
+        while (n.children[i]
+               && rewrite_if_constexpr_child(n.children[i], st, here)) {
+        }
+    }
+    for (auto& c : n.children) {
+        if (c) evaluate_if_constexpr_rec(*c, st, here);
     }
 }
 
 }  // namespace
 
-void evaluate_if_constexpr(Node& n) {
-    // Rewrite this level's children first — the replacement may
-    // itself contain nested constexpr-ifs to recurse into.
-    for (std::size_t i = 0; i < n.children.size(); ++i) {
-        if (n.children[i]) rewrite_if_constexpr_child(n.children[i]);
-    }
-    for (auto& c : n.children) {
-        if (c) evaluate_if_constexpr(*c);
-    }
+void evaluate_if_constexpr(Node& n, SymbolTable* st) {
+    // Root tree: start at the global scope. This mirrors the lowerer,
+    // which for a root-tree FuncDef gets a real `scope_for(&fn_ast)`
+    // and refines from there; the walk below refines the same way at
+    // every node that carries a binding.
+    const Scope* start = nullptr;
+    if (st) start = &st->root();
+    evaluate_if_constexpr_rec(n, st, start);
 }
 
 void evaluate_if_constexpr_with_instances(Node& root,
-                                          InstanceRegistry& registry) {
-    evaluate_if_constexpr(root);
+                                          InstanceRegistry& registry,
+                                          SymbolTable* st) {
+    evaluate_if_constexpr(root, st);
     for (const auto& inst : registry.entries()) {
         // Pruned instances are ill-formed by construction and are kept
         // only so dumps can show their shape — leave them untouched.
         if (!inst || inst->pruned || !inst->tree) continue;
-        evaluate_if_constexpr(*inst->tree);
+        // NULL start scope, deliberately, and NOT `&st->root()` like
+        // the root tree above. An instance tree is a `substitute()`
+        // deep copy with fresh Node addresses that nothing ever passes
+        // to `bind_node_scope`, so `scope_for` never fires anywhere
+        // inside it and the whole body is folded at whatever this
+        // start scope is. The lowerer evaluates the very same
+        // concept-ids at `st_.scope_for(&fn_ast)`, which for an
+        // instance FuncDef is null (lower_bodies.cpp) — so null is
+        // what makes the fold's verdict identical to the lowering's
+        // BY CONSTRUCTION rather than by observation. Root scope was
+        // also strictly worse in two ways: rung 4's parent walk could
+        // reach a name the lowerer cannot see, and
+        // `synthesise_req_param_scope` linked a fresh Scope under the
+        // GLOBAL scope on every evaluation of a parameterised
+        // `requires(...)` — unbounded growth on the hottest scope,
+        // which `Scope::find_direct`'s inline-namespace fallback walks
+        // on a miss. Nothing is lost: every concept-id that matters
+        // here reaches its Declaration through the head pin or the
+        // spelled-path `lookup()`, neither of which needs a scope.
+        evaluate_if_constexpr_rec(*inst->tree, st, nullptr);
     }
 }
 

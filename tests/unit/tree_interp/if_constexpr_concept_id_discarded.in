@@ -1,0 +1,42 @@
+// #876 — `if constexpr` whose condition is a CONCEPT-ID.
+//
+// `has_f<A>` is not satisfied, so `return a.f();` is a DISCARDED
+// statement: A has no member `f`, and the standard says the arm is
+// never instantiated. Before the fix the condition never folded (it
+// is not a constant expression, so `try_fold_constant` refused it),
+// both arms survived into lowering, and the discarded one became a
+// `Placeholder "method not found"` inside the emitted IR.
+//
+// Returns 7 — the else arm.
+//
+// The `static_assert` is what makes this a REGRESSION test rather than
+// a tautology. Without it the test passes on a compiler that never
+// folds: an unfolded `if constexpr` lowers to `If (BoolConst false)`
+// and the interpreter takes the else arm anyway, so 7 comes back
+// either way. `evaluate_static_asserts` runs in LOWER over the built
+// module, so `always_false<T>::value` fires if and only if the
+// discarded arm survived into the IR. Base binary: `static_assert
+// failed`, exit 1. Fixed: exit 7.
+
+template<class T>
+concept has_f = requires(const T& t) { t.f(); };
+
+template<class T>
+struct always_false { static constexpr bool value = false; };
+
+struct A { };
+
+template<class T>
+int g(const T& a) {
+    if constexpr (has_f<T>) {
+        static_assert(always_false<T>::value, "discarded arm was lowered");
+        return a.f();
+    } else {
+        return 7;
+    }
+}
+
+int main() {
+    A a;
+    return g(a);
+}
