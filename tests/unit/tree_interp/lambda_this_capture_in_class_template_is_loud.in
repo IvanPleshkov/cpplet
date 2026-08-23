@@ -1,0 +1,43 @@
+// #870 — GUARD TEST. This form is NOT supported yet; what this test
+// pins is that it fails LOUDLY rather than silently computing the
+// wrong answer.
+//
+// A lambda in a member of a CLASS TEMPLATE that captures `this`
+// alongside something else, and names a member through an explicit
+// `this->`. The per-instance closure synthesis
+// (`synthesize_pack_capture_closures`, instantiate.cpp) skips the
+// `This` capture, so the synthesized closure has no `__this` field,
+// and the body it copies is the raw LambdaExpr body — which inside a
+// class template never went through `bind_capture_types`'
+// `BodyRewriter` (that rewrite only ever runs on the copy living in
+// the primary closure). `this` inside the synthesized `operator()`
+// therefore denotes the CLOSURE.
+//
+// A bare member name then simply fails to resolve, but an explicit
+// `this->n` RESOLVES — against the closure's own capture field, when
+// the capture happens to share the member's name. That is a silently
+// wrong answer (6 instead of 13 below), which is strictly worse than
+// not compiling. The gate in `synthesize_pack_capture_closures`
+// refuses to synthesize for this shape, leaving the primary closure
+// whose `__this` is typed with the bare template name and so lowers
+// to a Placeholder.
+//
+// WHEN THE `this` HALF OF #870 IS FIXED: this test must be re-blessed
+// — `main` should then return 0, with empty output and exit 0. Until
+// then, an exit code of 6 (or any other silent value) means the
+// silent mis-bind is back.
+
+template <class T>
+struct S {
+    int n;
+    int grow(int n) {
+        // this->n is the MEMBER (10); n is the CAPTURE (3) => 13
+        auto f = [n, this] { return this->n + n; };
+        return f();
+    }
+};
+
+int main() {
+    S<int> s{10};
+    return s.grow(3) - 13;   // 0 once the shape is supported
+}

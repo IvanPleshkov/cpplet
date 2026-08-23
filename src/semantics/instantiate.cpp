@@ -2901,6 +2901,97 @@ void synthesize_pack_capture_closures(SymbolTable& st, Node& root) {
                         break;
                     }
                 }
+                // #870 — REFUSE to synthesize a per-instance closure
+                // for a lambda that captures `this` AND mentions
+                // `this` in its body. Both halves matter:
+                //
+                // The field loop below SKIPS the `This` capture, so
+                // the synthesized closure has no `__this` field, and
+                // the body copied into its `operator()` is the raw
+                // LambdaExpr body — which, inside a class template,
+                // never went through `bind_capture_types`'
+                // `BodyRewriter` (that rewrite only ever ran on the
+                // OTHER copy, the one in the primary closure). So
+                // `this` inside the synthesized `operator()` denotes
+                // the CLOSURE, not the enclosing object. A bare
+                // member name then fails to resolve — loud, harmless
+                // — but an explicit `this->m` RESOLVES, against the
+                // closure's own capture field when the capture shares
+                // the member's name:
+                //
+                //   template <class T> struct S {
+                //     int n;
+                //     int grow(int n) {
+                //       auto f = [n, this] { return this->n + n; };
+                //       return f();                  // 13, not 6
+                //     }
+                //   };
+                //
+                // `this->n` silently read the captured parameter
+                // instead of the member. Refusing synthesis leaves
+                // the primary closure in place, whose `__this` field
+                // is typed with the bare template name and therefore
+                // lowers to a Placeholder — the loud pre-existing
+                // failure, which is the correct behaviour until the
+                // body rewrite is available per-instance.
+                //
+                // Deliberately conservative in both directions: a
+                // `ThisExpr` anywhere under the body counts, nested
+                // lambdas included, because proving such a use safe
+                // needs exactly the rewrite we do not have here.
+                if (has_pack_shape) {
+                    bool captures_this = false;
+                    // #870 — is the `This` capture the LAST entry?
+                    // The field loop drops it, so the closure has one
+                    // field FEWER than the capture list has entries,
+                    // while `lower_expr`'s `Construct` fills slots
+                    // POSITIONALLY. That only stays aligned when the
+                    // dropped entry is the trailing one: fields
+                    // [a, b] line up with captures [a, b, this] and
+                    // the surplus `this` value falls off the end
+                    // harmlessly. With `this` anywhere earlier —
+                    // `[this, a, b]` — every value slides one slot
+                    // left: field `a` receives the object pointer and
+                    // field `b` receives `a`, so `return b` yields 3
+                    // instead of 4. SILENTLY: the body never mentions
+                    // `this`, so the ThisExpr test below does not
+                    // fire, and nothing is left to trip over unless
+                    // the shifted pointer happens to land in
+                    // arithmetic — i.e. the loud cases are luck, not
+                    // a guarantee.
+                    std::size_t last_cap = 0;
+                    bool this_is_last = true;
+                    for (std::size_t i = 0;
+                         i < n.children[0]->children.size(); ++i) {
+                        if (n.children[0]->children[i]) last_cap = i;
+                    }
+                    for (std::size_t i = 0;
+                         i < n.children[0]->children.size(); ++i) {
+                        const auto& cap = n.children[0]->children[i];
+                        if (!cap) continue;
+                        if (cap->keyword_id == KeywordId::This) {
+                            captures_this = true;
+                            if (i != last_cap) this_is_last = false;
+                            break;
+                        }
+                    }
+                    if (captures_this && !this_is_last) {
+                        has_pack_shape = false;
+                    }
+                    if (captures_this && has_pack_shape) {
+                        std::function<bool(const Node&)> has_this =
+                            [&](const Node& b) -> bool {
+                            if (b.kind == NodeKind::ThisExpr) return true;
+                            for (const auto& c : b.children) {
+                                if (c && has_this(*c)) return true;
+                            }
+                            return false;
+                        };
+                        const Node* body = n.children.empty()
+                            ? nullptr : n.children.back().get();
+                        if (body && has_this(*body)) has_pack_shape = false;
+                    }
+                }
                 if (has_pack_shape) pending.push_back(&n);
             }
         }

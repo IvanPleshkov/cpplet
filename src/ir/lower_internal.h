@@ -174,6 +174,21 @@ public:
                 && (inst->tree->kind == NodeKind::FuncDef
                     || inst->tree->kind == NodeKind::FuncDecl)) {
                 collect_one_function(*inst->tree, inst_owning, {});
+                // #870 — this arm collects the instance method
+                // itself and, unlike the generic `collect_functions`
+                // FuncDef case below, never walks its children. A
+                // capturing lambda in a MEMBER FUNCTION TEMPLATE
+                // leaves its per-instance closure ClassDecl as a
+                // trailing child here; `collect_classes` already
+                // picked the class up (via its own FuncDef walk), so
+                // the struct and its implicit dtor existed while
+                // `operator()` did not, and the call lowered to
+                // `Placeholder "call target unresolved"`.
+                for (const auto& c : inst->tree->children) {
+                    if (c && c->kind == NodeKind::ClassDecl) {
+                        collect_functions(*c);
+                    }
+                }
             } else if (inst_owning
                 && inst->tree->kind == NodeKind::DeclModifierList) {
                 if (const Node* w = wrapped_decl(*inst->tree)) {

@@ -1,0 +1,188 @@
+// #870 — a CAPTURING lambda written inside a member function that is
+// part of a template used to lower to `Placeholder`.
+//
+// `synthesize_pack_capture_closures` (instantiate.cpp) already mints a
+// per-instance closure class for such a lambda, but parks it as a
+// TRAILING child of the instance tree it found the LambdaExpr in —
+// outside the ClassBody of a class-template instance, or after the
+// body of a member-function-template instance. Two IR collector paths
+// never looked there:
+//   * `collect_classes`/`collect_functions` for a ClassDecl recursed
+//     only into the ClassBody, so a class-template instance's closure
+//     was never collected at all ("lambda: closure IR not built").
+//   * the member-template arm of the instance loop (lower_internal.h)
+//     called `collect_one_function` on the instance FuncDef and never
+//     walked its children, so the closure's `operator()` was missing
+//     even though the struct and its implicit dtor existed
+//     ("call target unresolved").
+//
+// Each numbered assert below returns its own exit code on failure.
+
+template <class T>
+struct ByValue {
+    T v;
+    int run() { int a = 4; auto g = [a] { return a; }; return g(); }
+};
+
+template <class T>
+struct ByRef {
+    int run() { int a = 1; auto g = [&a] { return a; }; a = 41; return g() + 1; }
+};
+
+template <class T>
+struct PerInstance {
+    T v;
+    int run() { T a = v; auto g = [a] { return (int)a; }; return g(); }
+};
+
+template <class T>
+struct TwoLambdas {
+    int run() {
+        int a = 3, b = 10;
+        auto f = [a] { return a; };
+        auto g = [b] { return b; };
+        return f() * g();
+    }
+};
+
+template <class T>
+struct Spec {
+    int run() { int a = 1; auto g = [a] { return a; }; return g(); }
+};
+
+template <>
+struct Spec<char> {
+    int run() { int a = 7; auto g = [a] { return a * 2; }; return g(); }
+};
+
+struct MemberTemplate {
+    int m = 100;
+    // captureless — worked before #870, pinned so it stays working
+    template <class T> int plain(T x) {
+        auto g = [] { return 1; };
+        return g() + (int)x;
+    }
+    // by-value capture inside a member function template
+    template <class T> int captured(T x) {
+        int a = 4;
+        auto g = [a] { return a; };
+        return g() + (int)x;
+    }
+    // capture + an explicit parameter (the #570 shape, under a template)
+    template <class T> int with_param(T k) {
+        int b = 5;
+        auto g = [b](int x) { return b * x; };
+        return g((int)k);
+    }
+    // [this] in a member template of a NON-template class (#857)
+    template <class T> int this_capture(T) {
+        auto g = [this] { return m; };
+        return g();
+    }
+};
+
+// #870 — `this` NOT last in the capture list. The per-instance closure
+// synthesis DROPS the This capture, so the closure has one field fewer
+// than the capture list has entries, while `lower_expr`'s `Construct`
+// fills slots POSITIONALLY. That only stays aligned when the dropped
+// entry is the trailing one; with `this` earlier, every value slides
+// one slot left (field `a` receives the object pointer, field `b`
+// receives `a`) and `return b` silently yielded 3 instead of 4.
+// Synthesis is refused for this shape, which falls back to the primary
+// closure — whose field list DOES include `__this` and therefore lines
+// up with the capture list.
+template <class T>
+struct ThisFirst {
+    int m = 9;
+    int run()   { int a = 3; int b = 4; auto f = [this, a, b] { return b; };     return f(); }
+    int eq()    { int a = 7; auto f = [this, a] { return a == 7 ? 1 : 0; };      return f(); }
+    int arith() { int a = 3; int b = 4; auto f = [this, a, b] { return a + b; }; return f(); }
+};
+
+struct ThisFirstMemberTemplate {
+    int m = 9;
+    template <class U> int run(U) {
+        int a = 3; int b = 4;
+        auto f = [this, a, b] { return b; };
+        return f();
+    }
+};
+
+// `this` LAST — the aligned case, which must keep working (and reads
+// the member through the primary closure's real `__this`).
+struct ThisLast {
+    int v = 9;
+    template <class U> int run(U k) {
+        auto f = [k, this] { return (int)this->v + (int)k; };
+        return f();
+    }
+};
+
+// free function template — the control that always worked
+template <class T> int freefn(T x) {
+    int a = 2;
+    auto g = [a, x] { return a + (int)x; };
+    return g();
+}
+
+int main() {
+    // 1 — by-value capture in a class template
+    ByValue<int> bv{0};
+    if (bv.run() != 4) return 1;
+
+    // 2 — by-reference capture in a class template still aliases the
+    //     outer local (the write after the lambda is visible)
+    ByRef<int> br;
+    if (br.run() != 42) return 2;
+
+    // 3/4 — two instances of one class template must get two SEPARATE
+    //       closures, each with its own field type; sharing one would
+    //       truncate the int through the char instance's field
+    PerInstance<int> pi{300};
+    if (pi.run() != 300) return 3;
+    PerInstance<char> pc{(char)5};
+    if (pc.run() != 5) return 4;
+
+    // 5 — two different lambdas in one member must not collapse
+    TwoLambdas<int> tl;
+    if (tl.run() != 30) return 5;
+
+    // 6/7 — primary vs explicit specialization
+    Spec<int> si;
+    if (si.run() != 1) return 6;
+    Spec<char> sc;
+    if (sc.run() != 14) return 7;
+
+    MemberTemplate mt;
+    // 8 — captureless in a member function template
+    if (mt.plain(1) != 2) return 8;
+    // 9 — by-value capture in a member function template
+    if (mt.captured(3) != 7) return 9;
+    // 10 — capture plus an explicit lambda parameter
+    if (mt.with_param(3) != 15) return 10;
+    // 11 — the same member template instantiated with a second type
+    if (mt.with_param((char)2) != 10) return 11;
+    // 12 — [this] in a member template of a non-template class
+    if (mt.this_capture(0) != 100) return 12;
+
+    // 13/14 — free function template control
+    if (freefn(5) != 7) return 13;
+    if (freefn((char)1) != 3) return 14;
+
+    // 15 — `this` first: capture values must not slide (was 3, want 4)
+    ThisFirst<int> tf;
+    if (tf.run() != 4) return 15;
+    // 16 — same slide, comparison form (was 0, want 1)
+    if (tf.eq() != 1) return 16;
+    // 17 — same slide, arithmetic over both captures
+    if (tf.arith() != 7) return 17;
+    // 18 — `this` first in a member template of a non-template class
+    ThisFirstMemberTemplate tfm;
+    if (tfm.run(0) != 4) return 18;
+    // 19/20 — `this` LAST is the aligned case and stays working
+    ThisLast tl2;
+    if (tl2.run(2) != 11) return 19;
+    if (tl2.run(4) != 13) return 20;
+
+    return 0;
+}

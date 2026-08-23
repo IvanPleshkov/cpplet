@@ -95,6 +95,25 @@ void Lowerer::collect_classes(const Node& n) {
                     }
                 }
             }
+            // #870 — a per-instance lambda closure synthesized by
+            // `synthesize_pack_capture_closures` is appended as a
+            // TRAILING child of the instance tree it was found in,
+            // i.e. a direct ClassDecl child of THIS ClassDecl,
+            // OUTSIDE the ClassBody. (Its Scope is parented at
+            // `st.root()`, so it is a global-scope class that merely
+            // happens to be stored here.) Nothing else ever puts a
+            // ClassDecl directly under a ClassDecl — a source-level
+            // nested class is a ClassBody child and was collected by
+            // the loop above — so this walk adds the synth closures
+            // and nothing else. Without it, a capturing lambda in a
+            // member of a CLASS TEMPLATE produced a closure class
+            // that no collector ever saw and every use of it lowered
+            // to `Placeholder "lambda: closure IR not built"`.
+            for (const auto& c : n.children) {
+                if (c && c->kind == NodeKind::ClassDecl) {
+                    collect_classes(*c);
+                }
+            }
             return;
         }
         case NodeKind::FuncDef: {
@@ -775,6 +794,17 @@ void Lowerer::collect_functions(const Node& n) {
                 } else if (c->kind == NodeKind::ClassDecl) {
                     // Nested class — recurse so its methods are
                     // collected against the nested ir::Class.
+                    collect_functions(*c);
+                }
+            }
+            // #870 — mirror of the `collect_classes` walk: pick up
+            // the methods of a per-instance closure ClassDecl parked
+            // as a trailing child OUTSIDE the ClassBody. The class
+            // itself was collected there; without this its
+            // `operator()` never gets a Function and the call lowers
+            // to `Placeholder "call target unresolved"`.
+            for (const auto& c : n.children) {
+                if (c && c->kind == NodeKind::ClassDecl) {
                     collect_functions(*c);
                 }
             }
