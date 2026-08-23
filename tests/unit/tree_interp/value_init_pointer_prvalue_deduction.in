@@ -1,0 +1,90 @@
+// #863 — a value-initialised POINTER prvalue `T()` produced by
+// SUBSTITUTION must carry a type.
+//
+// Source cannot spell `S*()`, so `CallExpr(PointerType(NameRef S),
+// ArgList)` only ever arrives by instantiating `T()` with `T = S*`.
+// `infer_type` (deduce.cpp) recognised a functional-cast callee only
+// through its LEAF spellings (BuiltinType / TemplateId / NameRef /
+// QualifiedName naming a type), so the wrapped form answered null and
+// every consumer of the argument's type went blind: deduction against
+// a forwarding pack `Args&&...` bound nothing and the call stayed
+// unresolved, and `auto x = T();` kept a bare `auto` slot.
+//
+// Each assert below is one consumer of that type. Non-pointer `T`
+// already worked and is kept here so a regression on the leaf path
+// shows up too.
+
+struct S { int x; int get() const { return x; } };
+
+// --- consumer 1: deduction against a forwarding pack ---------------
+template <class Alloc>
+struct traits {
+    template <class T, class... Args>
+    static void construct(T* p, Args&&... args) {
+        *p = T(static_cast<Args&&>(args)...);
+    }
+};
+
+template <class T>
+struct Box {
+    T slot;
+    void fill() { traits<int>::construct(&slot, T()); }
+};
+
+// --- consumer 2: overload ranking off the prvalue -------------------
+int g(S*) { return 1; }
+int g(const S*) { return 2; }
+int g(void*) { return 3; }
+int g(int) { return 4; }
+
+template <class T>
+int pick() { return g(T()); }
+
+// --- consumer 3: `auto` deduced from the prvalue --------------------
+template <class T>
+struct AutoBox {
+    int go(T v) {
+        auto x = T();          // must deduce the POINTER, not the pointee
+        if (x) return -1;      // value-initialised => null
+        x = v;
+        return x->get();
+    }
+};
+
+int main() {
+    // consumer 1 — the reported shape (std/vector:46 and :354).
+    S s; s.x = 5;
+    Box<S*> bp; bp.slot = &s;
+    bp.fill();
+    if (bp.slot != nullptr) return 1;
+
+    Box<const S*> bcp; bcp.slot = &s;
+    bcp.fill();
+    if (bcp.slot != nullptr) return 2;
+
+    Box<S**> bpp; bpp.slot = &bp.slot;
+    bpp.fill();
+    if (bpp.slot != nullptr) return 3;
+
+    // non-pointer T on the same path must keep working.
+    Box<int> bi; bi.slot = 9;
+    bi.fill();
+    if (bi.slot != 0) return 4;
+
+    Box<S> bs; bs.slot.x = 9;
+    bs.fill();
+    if (bs.slot.x != 0) return 5;
+
+    // consumer 2 — the inferred type must be exact enough to pick the
+    // right overload, cv-qualification included.
+    if (pick<S*>() != 1) return 6;
+    if (pick<const S*>() != 2) return 7;
+    if (pick<void*>() != 3) return 8;
+    if (pick<int>() != 4) return 9;
+
+    // consumer 3 — `auto x = T();` inside a template.
+    AutoBox<S*> ab;
+    if (ab.go(&s) != 5) return 10;
+
+    return 0;
+}

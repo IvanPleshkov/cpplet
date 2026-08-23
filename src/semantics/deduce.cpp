@@ -1934,15 +1934,69 @@ NodePtr infer_type(const Node& expr,
                     // got disambig'd.
                     return true;
                 };
-                const bool callee_is_type =
-                    template_id_is_type(callee_n)
-                    || callee_n.kind == NodeKind::BuiltinType
-                    || (callee_n.kind == NodeKind::QualifiedName
-                        && qname_is_type(callee_n))
-                    || (callee_n.kind == NodeKind::NameRef
-                        && callee_n.resolved_decl
-                        && (callee_n.resolved_decl->kind == DeclKind::Type
-                            || callee_n.resolved_decl->kind == DeclKind::TypeAlias));
+                auto names_a_type = [&](const Node& n) -> bool {
+                    return template_id_is_type(n)
+                        || n.kind == NodeKind::BuiltinType
+                        || (n.kind == NodeKind::QualifiedName
+                            && qname_is_type(n))
+                        || (n.kind == NodeKind::NameRef
+                            && n.resolved_decl
+                            && (n.resolved_decl->kind == DeclKind::Type
+                                || n.resolved_decl->kind
+                                    == DeclKind::TypeAlias));
+                };
+                // #863: a value-initialised POINTER prvalue. The
+                // parser cannot spell `S*()`, so a `PointerType` /
+                // `MemberPointerType` / `QualifiedType` callee only
+                // ever arrives by SUBSTITUTION — `T()` inside a
+                // template instantiates to `CallExpr(PointerType(
+                // NameRef S), ArgList)` when `T = S*`. Without
+                // peeling the wrapper chain this shape matched none
+                // of the leaf tests above, `infer_type` answered
+                // null, and every consumer that needs the argument's
+                // type went blind: deduction against a forwarding
+                // pack `Args&&...` produced no binding, so
+                // `traits<A>::construct(&slot, T())` (std/vector:46
+                // and :354) stayed unresolved and lowered to a
+                // `Placeholder`, and `auto x = T();` kept a bare
+                // `auto` slot forever. Peel only the wrappers whose
+                // pointee/pointer-to-member is itself spelled as a
+                // type, then re-ask the same leaf question — the
+                // wrapped form is recognised exactly when the bare
+                // form is, and nothing else is loosened.
+                // Two kinds are deliberately NOT peeled:
+                //   * `ReferenceType` — `T()` with `T` a reference
+                //     type is ill-formed ([expr.type.conv]), and
+                //     typing it here would turn a loud failure into
+                //     a silent one.
+                //   * a TOP-LEVEL `QualifiedType` — for a non-class
+                //     prvalue [expr.type]/2 adjusts `cv T` to `T`
+                //     before any further analysis, so answering
+                //     `const int` for `T()` with `T = const int`
+                //     would be wrong and could leak the qualifier
+                //     into an `auto` slot. It IS peeled once we are
+                //     already inside a pointer, where the qualifier
+                //     belongs to the pointee and must be kept:
+                //     `const S*` is `PointerType(QualifiedType const
+                //     (NameRef S))`, the exact shape this issue is
+                //     about.
+                const Node* callee_leaf = &callee_n;
+                bool under_pointer = false;
+                for (;;) {
+                    const NodeKind k = callee_leaf->kind;
+                    const bool peelable =
+                        k == NodeKind::PointerType
+                        || k == NodeKind::MemberPointerType
+                        || (under_pointer && k == NodeKind::QualifiedType);
+                    if (!peelable
+                        || callee_leaf->children.empty()
+                        || !callee_leaf->children[0]) {
+                        break;
+                    }
+                    if (k != NodeKind::QualifiedType) under_pointer = true;
+                    callee_leaf = callee_leaf->children[0].get();
+                }
+                const bool callee_is_type = names_a_type(*callee_leaf);
                 const Node& args = *expr.children[1];
                 // C++23 P0849 `auto(x)` / `auto{x}` — decay-copy. The
                 // destination is a placeholder, so per
