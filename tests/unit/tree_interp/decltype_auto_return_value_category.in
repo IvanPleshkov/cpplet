@@ -1,0 +1,115 @@
+// #765 — `decltype(auto)` must preserve the value CATEGORY of the
+// return expression, including the xvalue leg it was missing entirely.
+//
+// [dcl.type.decltype]/1: for a return expression `e`, an unparenthesised
+// id-expression / member access gives the entity's declared type; an
+// xvalue gives `T&&`; any other lvalue gives `T&`; a prvalue gives `T`.
+// resolve_auto.cpp knew only "lvalue vs everything else", and its lvalue
+// test could not see through a CAST at all — `infer_type` deliberately
+// peels the reference off a cast target (the TYPE of
+// `static_cast<T&&>(x)` is `T`; the reference is the CATEGORY), so both
+// `static_cast<T&>(x)` and `static_cast<T&&>(x)` deduced a BY-VALUE type.
+//
+// That was not cosmetic. The function then carried a by-value return
+// type while `lower_return` still lowered the operand as a reference
+// bind (an `AddrOf`), and nothing reconciled the two — the caller read
+// the ADDRESS BITS as the value. `fwd(3)` returned 0; a longer program
+// printed a pointer-sized integer. `static_cast<T&&>(t)` is what every
+// perfect-forwarding wrapper returns, so this corrupted values silently
+// wherever one was used.
+//
+// Each case checks the VALUE and, where the deduced type is a
+// reference, the IDENTITY of the referent (a write through the
+// returned reference must reach the original object — and must NOT
+// when the deduction is by-value).
+//
+// Assert-chain: exit code N names the failing numbered case.
+
+int gv = 5;
+
+struct S { int a; int b; };
+S gs{1, 2};
+
+template <class T> decltype(auto) fwd(T&& t) { return static_cast<T&&>(t); }
+
+decltype(auto) xref()   { return static_cast<int&&>(gv); }  // int&&
+decltype(auto) lref()   { return static_cast<int&>(gv); }   // int&
+decltype(auto) pref()   { return (gv); }                    // int&
+decltype(auto) named()  { int x = 7; return x; }            // int
+decltype(auto) prval()  { return 3 + 4; }                   // int
+decltype(auto) sxref()  { return static_cast<S&&>(gs); }    // S&&
+decltype(auto) memref(S& s) { return (s.a); }               // int&
+
+int main() {
+    // 1. the issue's headline case — a forwarded PRVALUE keeps its
+    //    value instead of decaying to the address bits.
+    if (fwd(3) != 3) return 1;
+
+    // 2. forwarding an LVALUE deduces `int&`: the value reads back,
+    int a = 4;
+    if (fwd(a) != 4) return 2;
+
+    // 3. ...and the returned reference designates `a` itself.
+    fwd(a) = 5;
+    if (a != 5) return 3;
+
+    // 4. an explicit xvalue argument still forwards its value.
+    int b = 6;
+    if (fwd(static_cast<int&&>(b)) != 6) return 4;
+
+    // 5. a cast to `T&&` in a non-template `decltype(auto)` — the same
+    //    hole, with no deduction involved at all.
+    if (xref() != 5) return 5;
+
+    // 6. `T&&` really is a reference: binding it and writing through
+    //    reaches `gv`. (Assigning to the call itself would be
+    //    ill-formed — a scalar xvalue is not a modifiable lvalue.)
+    int&& rr = xref();
+    rr = 8;
+    if (gv != 8) return 6;
+
+    // 7. a cast to `T&` deduces `int&` — value...
+    if (lref() != 8) return 7;
+
+    // 8. ...and identity: the write reaches `gv`.
+    lref() = 9;
+    if (gv != 9) return 8;
+
+    // 9. the parenthesised-lvalue leg (#628) is unchanged.
+    if (pref() != 9) return 9;
+    pref() = 10;
+    if (gv != 10) return 10;
+
+    // 11. a bare id-expression NAMES an entity, so the deduction stays
+    //     by value even though the operand is an lvalue.
+    if (named() != 7) return 11;
+
+    // 12. a prvalue operand keeps its value type.
+    if (prval() != 7) return 12;
+
+    // 13. class types take the same three legs: `S&&` hands out the
+    //     real object, so a copy made from it sees the live fields.
+    gs.a = 20;
+    gs.b = 21;
+    S copy = sxref();
+    if (copy.a != 20) return 13;
+    if (copy.b != 21) return 14;
+
+    // 15. ...and the copy is a copy — writing it must not reach `gs`.
+    copy.a = 99;
+    if (gs.a != 20) return 15;
+
+    // 16. member access through a `decltype(auto)` reference return.
+    S ls{30, 31};
+    if (memref(ls) != 30) return 16;
+    memref(ls) = 32;
+    if (ls.a != 32) return 17;
+
+    // 18. a nested forwarding chain — the shape of `invoke(f, args...)`.
+    int c = 40;
+    if (fwd(fwd(c)) != 40) return 18;
+    fwd(fwd(c)) = 41;
+    if (c != 41) return 19;
+
+    return 0;
+}

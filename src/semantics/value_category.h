@@ -30,15 +30,24 @@
 // same argument differently (#347).
 //
 // Deliberately NOT merged in: `resolve_auto.cpp`'s narrower classifier
-// (`is_lvalue_expr`, resolve_auto.cpp:34). It answers a different
-// question — `decltype(auto)` category preservation — and stays
-// conservative on purpose: a committed resolved-ast golden pins the
-// var-decl leg's behaviour (see the comment above
-// `decltype_names_an_entity`), so widening it to the CallExpr / cast
-// shapes here would move that golden. The boundary is therefore
-// "deduction of a declared type" (resolve_auto, narrow) vs "the value
-// category of an argument or operand expression" (this header). #527
-// closed every OTHER copy; this one is the documented exception.
+// (`is_lvalue_expr`). It answers a different question —
+// `decltype(auto)` category preservation — and stays conservative on
+// purpose. The boundary is "deduction of a declared type"
+// (resolve_auto, narrow) vs "the value category of an argument or
+// operand expression" (this header). #527 closed every OTHER copy;
+// this one is the documented exception.
+//
+// #765 update: that classifier has since grown the CAST shapes, which
+// this comment used to say would move a committed resolved-ast golden
+// — it does not (the full unit suite is green with them). It had to:
+// `decltype(auto) f() { return static_cast<T&&>(t); }`, the return of
+// every perfect-forwarding wrapper, deduced a BY-VALUE type and the
+// caller then read the address bits as the value. resolve_auto also
+// grew the XVALUE leg that this header still does not model — it
+// distinguishes lvalue from "everything else", while
+// [dcl.type.decltype]/1 needs all three categories to pick between
+// `T&`, `T&&` and `T`. Merging the two would therefore mean teaching
+// THIS classifier about xvalues first; until then they stay separate.
 //
 // This is a *syntactic* approximation, not a full [basic.lval]
 // implementation: it answers "lvalue" only for shapes it can pin, and

@@ -32,6 +32,43 @@
 namespace ir {
 namespace detail {
 
+namespace {
+
+// True iff `x` is one of the shapes `bind_ref` (lower_internal.h) emits
+// to bind a reference — i.e. a node whose runtime payload is a `Value*`
+// designating storage, not the value itself. Used by `lower_return`'s
+// #765 read-through net.
+//
+// `bind_ref` has THREE result forms, not one:
+//   * `UnaryOp AddrOf`                      — the direct lvalue bind;
+//   * `Ternary(cond, <bind>, <bind>)`       — a glvalue ternary, bound
+//     per arm ([expr.cond]/4-9, the `std::min`/`clamp` shapes);
+//   * `ExprBlock{ Construct; &tmp }`        — #451/#853, class temps
+//     only, which `lower_return`'s `ret_t != Struct` gate excludes, so
+//     it is deliberately NOT matched here.
+//
+// The `Reference`-type gate at every level is what keeps this narrow.
+// An `AddrOf` built to take an ADDRESS (`return &x;`, `&S::m`, the
+// array-to-pointer decay in `to_rvalue`) is typed `Pointer(T)`, not
+// `Reference(T)`, and is rejected. This predicate is strictly narrower
+// than "any reference-typed node", the spelling that regressed
+// reference-typed `BinaryOp`s (`std::plus` and friends — 14 unit tests
+// plus tests/std/functional/typed_functor.in): a BinaryOp matches no
+// arm here.
+bool is_ref_bind_shape(const IrNode* x) {
+    if (!x || !x->type || x->type->kind != TypeKind::Reference) {
+        return false;
+    }
+    if (x->kind == IrKind::UnaryOp && x->un_op == UnOp::AddrOf) return true;
+    if (x->kind == IrKind::Ternary && x->children.size() == 3) {
+        return is_ref_bind_shape(x->children[1].get())
+            && is_ref_bind_shape(x->children[2].get());
+    }
+    return false;
+}
+
+}  // namespace
+
 IrNodePtr Lowerer::lower_stmt(const Node& n) {
     Scope* saved = current_scope_;
     if (Scope* s = st_.scope_for(&n)) current_scope_ = s;
@@ -1831,6 +1868,67 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 }
             }
             IrNodePtr rv = to_rvalue(std::move(expr));
+            // #765 — last-resort read-through for a BY-VALUE return
+            // whose operand still lowered to a reference bind. The
+            // canonical source is a cast to a reference type:
+            // `auto f() { return static_cast<int&>(g); }` deduces
+            // `int` (plain `auto` decays, correctly) while the operand
+            // lowers to `AddrOf(GlobalRef g)` typed `Reference(int)`.
+            // `to_rvalue` does not catch that shape — it reads through
+            // lvalue KINDS and reference-returning CALLS, and an
+            // `AddrOf` is neither — so the raw `Value*` was handed out
+            // where an `int` was promised and the caller read the
+            // address bits as the value (the `4574227800` in the
+            // issue). Reference RETURN types are unaffected: they take
+            // the `bind_ref` branch above and never reach here.
+            //
+            // Matched on the reference-BIND shapes (`is_ref_bind_shape`
+            // above), not merely on "the type is a Reference". Two
+            // earlier, broader spellings of this guard both regressed,
+            // and each names a real hazard:
+            //
+            //   * "any reference-typed node" fires on a reference-typed
+            //     `BinaryOp` (`std::plus<T>::operator()` and friends),
+            //     whose IR is not a place at all — the interpreter died
+            //     with "lvalue kind not yet supported: BinaryOp"
+            //     (tests/std/functional/typed_functor.in), 14 unit
+            //     tests with it.
+            //   * "anything `to_rvalue` returned unchanged" fires a
+            //     SECOND time on `to_rvalue`'s own wrap, which keeps
+            //     the OPERAND's reference type — so every `return f();`
+            //     of a `T&`/`T&&`-returning `f` got double-dereferenced.
+            //
+            // Deliberately scoped to non-class, non-array returns on
+            // top of that. A struct return reaching this point has
+            // already passed the copy-ctor / NRVO / slicing machinery
+            // above, which owns the decision of how a class value
+            // leaves the frame; second-guessing it here would perturb
+            // #451/#469/#621. An array return (`static_cast<A3&>(arr)`
+            // behind `auto`, which cpplet does not decay yet) has no
+            // meaningful read-through at all, so the net must not have
+            // an opinion about a shape it does not model.
+            //
+            // The read-through is typed with the REFERENT's type, not
+            // `ret_t`. Typing it `ret_t` made the node lie about its
+            // payload and — because `promote_integral_if_needed` below
+            // compares `expr->type` against `ret_t` — silently
+            // suppressed the conversion it exists to insert: CB-37's
+            // `bool b = 5;` hazard, reached as
+            // `bool f() { return static_cast<int&>(gi); }` returning
+            // the raw 300 instead of `true`. With the referent's type
+            // the next line emits the `Convert` by itself, exactly as
+            // for any other by-value return.
+            if (rv && ret_t
+                && is_ref_bind_shape(rv.get())
+                && rv->type->pointee
+                && ret_t->kind != TypeKind::Reference
+                && ret_t->kind != TypeKind::Struct
+                && ret_t->kind != TypeKind::Array) {
+                auto rd = make_node(IrKind::LValueToRValue, n);
+                rd->type = rv->type->pointee;
+                rd->children.push_back(std::move(rv));
+                rv = std::move(rd);
+            }
             rv = promote_integral_if_needed(ret_t, std::move(rv), n);
             out->children.push_back(std::move(rv));
         }

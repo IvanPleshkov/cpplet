@@ -25,6 +25,28 @@ bool is_decltype_auto(const Node& n) {
         && is_auto_builtin(*n.children[0]);
 }
 
+// The `ReferenceType` node a cast's TARGET type spells, or null when
+// the target is not a reference. Both `NamedCast` (`static_cast<T&>`)
+// and `CastExpr` (`(T&)x`) keep the target type in `children[0]`.
+//
+// #765 — this is the one shape whose value category cannot be read
+// back off the INFERRED type. `infer_type` deliberately peels the
+// outer reference off a cast target (deduce.cpp, `NamedCast` case:
+// the TYPE of `static_cast<T&&>(x)` is `T`, the reference part is the
+// value CATEGORY, which the overload ranker reads separately). Every
+// other reference-yielding shape here — notably a `T&`/`T&&`-returning
+// call — has its reference surfaced by `infer_type` instead, which is
+// why those legs already worked. So for casts, and only for casts, the
+// category has to come from the target node.
+const Node* cast_target_reference(const Node& e) {
+    if (e.kind != NodeKind::NamedCast && e.kind != NodeKind::CastExpr) {
+        return nullptr;
+    }
+    if (e.children.empty() || !e.children[0]) return nullptr;
+    const Node* tgt = e.children[0].get();
+    return tgt->kind == NodeKind::ReferenceType ? tgt : nullptr;
+}
+
 // Conservative AST-shape lvalue classification — covers the common
 // shapes that drive `decltype(auto)` deduction. Anything not on the
 // list is treated as a prvalue (so the inferred type is taken as-is
@@ -32,6 +54,13 @@ bool is_decltype_auto(const Node& n) {
 // unless overload resolution annotated them with a reference return
 // type, which `infer_type` already surfaces.
 bool is_lvalue_expr(const Node& e) {
+    if (const Node* r = cast_target_reference(e)) {
+        // [expr.static.cast]/1: a cast to `T&` is an lvalue, a cast to
+        // `T&&` is an xvalue (see `is_xvalue_expr`). A synthesised
+        // ReferenceType carrying no `punct_id` is not pinned either
+        // way, so it stays a prvalue rather than guessing.
+        return r->punct_id == PunctuatorId::Amp;
+    }
     switch (e.kind) {
         case NodeKind::NameRef:
         case NodeKind::SubscriptExpr:
@@ -57,6 +86,37 @@ bool is_lvalue_expr(const Node& e) {
     }
 }
 
+// Conservative AST-shape XVALUE classification, the third leg of
+// [basic.lval] that this file used to be missing entirely: every
+// non-lvalue was treated as a prvalue, so `decltype(auto)` deduced a
+// BY-VALUE type for an xvalue operand (#765).
+//
+// That was not a cosmetic mis-deduction. The function then carried a
+// by-value return type while `lower_return` still lowered the operand
+// as a reference (an `AddrOf`), and nothing reconciled the two — the
+// caller read the address bits as the value. Hence the issue's
+// symptom: `fwd(3)` returned 0, and a longer program printed a
+// pointer-sized integer.
+//
+// Only the cast shape is listed, for the reason spelled out on
+// `cast_target_reference`: a `T&&`-returning CALL already has its
+// reference surfaced by `infer_type`, so classifying it here would
+// double-wrap it into `T&& &&`.
+bool is_xvalue_expr(const Node& e) {
+    if (const Node* r = cast_target_reference(e)) {
+        // The parser folds a written `&&` into `LogicalAnd`.
+        return r->punct_id == PunctuatorId::LogicalAnd;
+    }
+    // Parentheses do not change the value category. (They do change
+    // whether the operand NAMES an entity, but that test is separate —
+    // see `decltype_names_an_entity`.)
+    if (e.kind == NodeKind::ParenExpr && !e.children.empty()
+        && e.children[0]) {
+        return is_xvalue_expr(*e.children[0]);
+    }
+    return false;
+}
+
 // [dcl.type.decltype]/1: an UNPARENTHESIZED id-expression or class
 // member access names an entity, so `decltype` yields that entity's
 // declared type — no reference wrap even though the expression is an
@@ -74,6 +134,45 @@ bool decltype_names_an_entity(const Node& e) {
     return e.kind == NodeKind::NameRef
         || e.kind == NodeKind::QualifiedName
         || e.kind == NodeKind::MemberAccess;
+}
+
+// The ONE place [dcl.type.decltype]/1's category rule is applied to a
+// `decltype(auto)` placeholder, shared by the var-decl and return-type
+// legs (they must not disagree — see the note above
+// `decltype_names_an_entity`). Given the type `infer_type` produced for
+// operand `e`, add the reference the category calls for:
+//
+//   e names an entity      -> the entity's declared type, unchanged
+//   e is an xvalue         -> T&&
+//   e is an lvalue         -> T&
+//   e is a prvalue         -> T, unchanged
+//
+// An `inferred` that is ALREADY a ReferenceType is left alone: that
+// means `infer_type` surfaced the reference itself (a `T&`/`T&&`-
+// returning call), and wrapping again would spell `T& &`.
+NodePtr apply_decltype_category(NodePtr inferred, const Node& e) {
+    if (!inferred) return inferred;
+    if (decltype_names_an_entity(e)) return inferred;
+    if (inferred->kind == NodeKind::ReferenceType) return inferred;
+    PunctuatorId spelling;
+    if (is_xvalue_expr(e)) {
+        spelling = PunctuatorId::LogicalAnd;
+    } else if (is_lvalue_expr(e)) {
+        spelling = PunctuatorId::Amp;
+    } else {
+        return inferred;                       // prvalue
+    }
+    auto ref = std::make_unique<Node>();
+    ref->kind = NodeKind::ReferenceType;
+    // Spell the punctuator the parser would have written, so consumers
+    // that read it back (`value_category::is_lvalue_ref_type`,
+    // `types_equal` against a declared `T&` / `T&&`) cannot tell a
+    // synthesised reference from a written one (#818).
+    ref->punct_id = spelling;
+    ref->start_loc = inferred->start_loc;
+    ref->end_loc = inferred->end_loc;
+    ref->children.push_back(std::move(inferred));
+    return ref;
 }
 
 // True iff the `auto`-anchor wrapper chain contains a
@@ -272,26 +371,13 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     //     (and the inference didn't already produce a reference).
     if (is_decltype_auto(type)) {
         // [dcl.type.decltype]/1, same rule as the return-type leg
-        // (#628, #818): a bare id-expression / member access NAMES an
-        // entity, so the deduced type is that entity's declared type
-        // — `const int` for `decltype(auto) d = ci;`, not `const int&`.
-        // Only a non-naming lvalue (`(ci)`, `arr[0]`, `*p`) yields
-        // `T&`.
-        if (!decltype_names_an_entity(init)
-            && is_lvalue_expr(init)
-            && inferred->kind != NodeKind::ReferenceType) {
-            auto ref = std::make_unique<Node>();
-            ref->kind = NodeKind::ReferenceType;
-            // The written `&` spelling, so consumers that read the
-            // punctuator back (`value_category::is_lvalue_ref_type`,
-            // `types_equal` against a written `T&`) cannot tell a
-            // synthesised reference from a declared one.
-            ref->punct_id = PunctuatorId::Amp;
-            ref->start_loc = inferred->start_loc;
-            ref->end_loc = inferred->end_loc;
-            ref->children.push_back(std::move(inferred));
-            inferred = std::move(ref);
-        }
+        // (#628, #818, #765): a bare id-expression / member access
+        // NAMES an entity, so the deduced type is that entity's
+        // declared type — `const int` for `decltype(auto) d = ci;`,
+        // not `const int&`. A non-naming lvalue (`(ci)`, `arr[0]`,
+        // `*p`, `static_cast<int&>(i)`) yields `T&`, an xvalue
+        // (`static_cast<int&&>(i)`) yields `T&&`.
+        inferred = apply_decltype_category(std::move(inferred), init);
     } else if (wrapper_chain_has_reference(type)) {
         inferred = strip_top_reference(std::move(inferred));
     } else if (wrapper_chain_has_pointer(type)) {
@@ -351,23 +437,14 @@ bool resolve_func_def(Node& fd, SymbolTable& st, const Scope* outer_scope,
     }
     // Same decay rule as for var-decl auto.
     if (is_decltype_auto(type)) {
-        // `decltype(auto) f() { return (g); }` deduces `int&` —
-        // the parenthesized operand is an lvalue, not an entity name,
-        // so [dcl.type.decltype]/1 gives `T&`. `return g;` (bare
-        // id-expression) stays `int`. #628.
-        if (!decltype_names_an_entity(*returns.front())
-            && is_lvalue_expr(*returns.front())
-            && inferred->kind != NodeKind::ReferenceType) {
-            auto ref = std::make_unique<Node>();
-            ref->kind = NodeKind::ReferenceType;
-            // Same reason as the var-decl leg (#818): spell the `&`
-            // so a synthesised reference reads back like a written one.
-            ref->punct_id = PunctuatorId::Amp;
-            ref->start_loc = inferred->start_loc;
-            ref->end_loc = inferred->end_loc;
-            ref->children.push_back(std::move(inferred));
-            inferred = std::move(ref);
-        }
+        // `decltype(auto) f() { return (g); }` deduces `int&` — the
+        // parenthesized operand is an lvalue, not an entity name, so
+        // [dcl.type.decltype]/1 gives `T&`. `return g;` (bare
+        // id-expression) stays `int` (#628). `return
+        // static_cast<T&&>(t);` — the return of every perfect-
+        // forwarding wrapper — is an xvalue and gives `T&&` (#765).
+        inferred = apply_decltype_category(std::move(inferred),
+                                           *returns.front());
     } else if (wrapper_chain_has_reference(type)) {
         inferred = strip_top_reference(std::move(inferred));
     } else {
