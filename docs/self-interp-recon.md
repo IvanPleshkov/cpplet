@@ -627,3 +627,164 @@ is **not** a sufficient gate — it cannot see a silent rebind. Every
 patch that changes name resolution needs adversarial base-vs-patched
 probes on top of the suites, which is what caught all five defects
 in this wave.
+
+## Wave 6 (2026-08-23, 12dff2e0): the concentrated sites are gone — 1714 → 1467 Placeholders
+
+Two issues closed in two code commits, same discipline as wave 5 (one fix
+agent, one worktree, `make -j4`, one heavy process at a time; no
+instability). The wave opened by doing what wave 5 recommended:
+**attributing** its three largest single Placeholder sites, which were
+still unfiled. All three attributed cleanly from the ladder dump, and
+neither of the two shapes behind them was known.
+
+`method not found` @353:20 and @369:20 (119 + 119) are **`std/memory:353`
+and `:369`** — `return a.max_size();` and
+`return rhs.select_on_container_copy_construction();`, each inside an
+`if constexpr` whose condition is a **concept**. `ambiguous or unresolved
+name` @675:22 (84) is `src/compiler.cpp:675`, `std::fprintf(stderr, …)`
+in the `CPPLET_PHASE_TIMING` STEP wrapper — unqualified `stderr`, which
+`std/cstdio` declares only inside `namespace std` (**#877**, deferred: it
+sits in the FILE\*/C surface the owner packaged for after the C-as-asm
+backend).
+
+**6bc4755d (#876 — `if constexpr (Concept<T>)` never folds).**
+`rewrite_if_constexpr_child` folded only what `try_fold_constant` could
+evaluate, and a concept-id was not on that list, so the discarded
+statement survived into lowering and every name that only makes sense on
+the other branch became a Placeholder. Two defects were both required:
+the fold had no oracle for a concept-id, and `evaluate_if_constexpr` ran
+only in the INST segment, so instances materialised later inside
+`resolve_overloads` were never visited. The IR lowerer already evaluated
+concept satisfaction — it emitted `BoolConst false` — so that evaluator
+was hoisted out of `lower_expr.cpp` into `constraint.{h,cpp}` and both
+sides now call it (one oracle, not two that can disagree), plus a second
+run `evaluate_if_constexpr#final` in the FINAL segment. The fold walks
+registry instance trees at **null scope**, matching `lower_bodies.cpp:144`
+exactly, so fold and lowering are identical **by construction** rather
+than observationally — the patch cannot select a different arm than the
+program would have executed. `rewrite_if_constexpr_child` also loops until
+it stops folding, so an `else if constexpr` chain (`std/numeric:410`)
+collapses fully in the single pass a late instance gets.
+
+The reviewer's decisive finding was not about the fix but about its
+evidence: **five of the six new behavioural tests also passed on the base
+binary.** An unfolded `if constexpr` lowers to `If (BoolConst c)` and the
+interpreter takes the same arm, so behaviour alone is blind to this bug —
+the suite would not have noticed the fold silently ceasing to work. The
+cure is now the wave's most reusable trick: a
+`static_assert(always_false<T>::value)` in the discarded arm, which
+`evaluate_static_asserts` fires **iff the arm survived the fold**. All six
+tests now fail on base (1→7, 1→41, 1→15, 1→63, 1→42, 1→7).
+
+Known misses, filed rather than hidden: a deduced-argument instance still
+**instantiates** the discarded arm (only its lowering is skipped —
+**#878**; a third fold site inside the CB200 loop was deliberately refused,
+because the verdict would be computed on a less-resolved tree), and a bare
+`requires { … }` condition still does not fold (**#879**, its
+dependent-ness lives in the types of the names in its body, which
+`tree_has_dependent_name_ref` cannot see). Also **#880** —
+`resolve_concept_id_decl` rung 4 is a bare parent-chain walk that honours
+neither `lookup()`'s ambiguity verdict nor the #798 TU-local filter, which
+matters more now that the same resolver is the fold's oracle.
+
+**12dff2e0 (#865 — a nested empty `{}` element in an aggregate
+brace-init).** Filed as size:s; it had **three** independent causes. (A) an
+empty `{}` for a scalar member had no value-init lowering; (B) a **leading**
+nested brace stayed a raw `Block` — the `block` rule wraps every `{ … }`
+before anything knows what it is, and `brace-construct-expr` moved its
+children over verbatim, leaving nested Blocks for `init-list` to fold "on
+a re-pass" that can never come, because inside an `InitList` parent the
+commas are gone and `init-list`'s prev-sibling test cannot fire again;
+`U{1, {}, 3}` survived only because the middle element's comma let
+`init-list` fold it first, while `U{{}, 2, 3}` stayed a Block forever;
+(C) the prvalue form could not run a member's constructor. Both rules that
+build an `InitList` now fold elements through one shared
+`fold_brace_init_element`.
+
+Review then found **two temp-local lifecycle bugs on the same path**, both
+fixed here rather than shipped: the temp was pushed into
+`current_fn_->locals` **before** the call that can refuse (every refusal
+leaked a dead slot and shifted numbering — the single cause of all 47 std
+IR diffs an earlier version produced, now 0), and `temp_counter_` was
+reserved but never advanced across the builder call, so a nested prvalue
+claimed the same number (`B{ A{1,{}}, {} }` gave two `__tmp_2` locals and
+four ambiguous VarRefs — latent, since the interpreter binds by
+`Variable*`, but the only one of 17 temp sites in `src/ir` not
+incrementing).
+
+Real site: `uw_ = Unwind{Unwind::Throw, e.value, {}, e.type};` in
+`src/backends/cps_interp` — **9 of 10** occurrences fixed, that TU going
+137 → 127 Placeholders. The tenth now lowers far enough to **expose** two
+pre-existing `member-access on non-class type` Placeholders it had been
+masking (**#883**; note the naive reduction — member vector, compound
+index, `const auto&` — does **not** reproduce, and reproducing it at all
+needs a patched build). `std::array{{1,2,3}}` was fixed incidentally.
+
+Documented gap, accepted deliberately: **no golden pins the duplicate-temp-name
+symptom.** Any golden for it encodes absolute temp numbers, so it would churn
+for unrelated reasons and be blessed blind — worse than the gap. The
+behavioural test `aggregate_prvalue_nested_fallback` (17 asserts, re-entrant
+2–3 levels) covers the fix but would not catch a **return** of duplicate names.
+**#884** carries the follow-up, and with it the better answer: assert
+per-function uniqueness of local names in `lower_bodies.cpp` right after
+`lower_stmt(*body_ast)` — it covers all 17 temp sites at once, needs no
+absolute numbers, and makes both leaks self-testing.
+
+Gates (all on 12dff2e0): unit **1689/0 skipped 1** (1678 + 11 new tests),
+harness self-test all invariants hold, per-TU sweep **191/191 clean**,
+container on a clean clone — BUILD_OK + harness invariants + unit
+1689/0/1 + **std 856/0 skipped 1**, rc=0. Ladder: **rc=0, stderr still
+EMPTY**, 1714 → **1467** Placeholders (−247).
+
+Placeholder histogram after the wave, **by message kind** (1467 total),
+with the wave-5 number in brackets: `call target unresolved` **511** [520],
+`member-call on non-class type` 259 [261], `ambiguous or unresolved name`
+**225** [224], `unsupported statement kind` 144 [144], `member-access on
+non-class type` **132** [130], `subscript: base has no type` 42 [42],
+`member is not a data field` 36 [36], `compound-assign: child didn't
+lower` 32 [32], `method not found` **21** [259], `subscript: base is not
+array or pointer` 14.
+
+`method not found` **259 → 21** is the whole of #876: two source lines,
+238 occurrences. Three of the small movements are worth naming because
+they are ours and they went the *other* way. `ambiguous or unresolved
+name` 224 → **225**: #876 adds one pipeline STEP, and every `STEP` macro
+expands to one more `fprintf(stderr, …)` site — the fix paid one
+Placeholder for itself. `member-access on non-class type` 130 → **132**:
+the two #883 Placeholders that #865 un-masked. `call target unresolved`
+520 → **511**: the nine `Unwind{}` sites.
+
+Read against the largest single SITES, the picture that made waves 5 and 6
+cheap is **gone**: 85 `ambiguous or unresolved name` @675:22 (that is
+#877, the `stderr` one, and it is deferred), then 26, 26, 12, and a long
+tail of 11s. There is no remaining source line worth three figures.
+
+**What review produced this wave.** Of the nine issues filed, **six came
+out of the review process rather than the fixing** — and two of those are
+worth more than either patch. **#881**: the *omitted*-element spelling of
+#865's semantics is broken and fails **silently** — `U u = U{1};` leaves a
+ctor-needing member zeroed where the standard requires its default
+constructor to run, with no Placeholder and no trap, so neither the suites
+nor the Placeholder metric can see it. **#882**: cpplet has **no aggregate
+predicate anywhere** — positional `T{7, 3}` is accepted for a class with a
+user-provided constructor, one with private members, and a polymorphic one,
+writing the fields and never running the constructor. That discovery also
+*retired* a review objection: a new fallthrough to field-mapping cannot
+"newly accept non-aggregates", because there is no gate to widen.
+
+Next wave heads: the concentrated-site profile that made #861 worth 168 and
+#876 worth 239 is now **exhausted** — after the 85 at `stderr` (#877), the
+largest remaining sites are 26, 26, 12, then a long tail of 11s. The cheap
+mass is gone; what is left is spread thin. So wave 7 is a choice between
+breadth (#863 severity:critical pointer prvalue `T()` vs `Args&&...`, #864
+compound-index subscript, #862 allocator_traits, #874, #870) and the two
+**silent-wrongness** issues this wave surfaced (#881, #882) — the latter
+invisible to every gate the project currently runs, which is an argument
+for treating them as more urgent than their Placeholder yield (zero)
+suggests.
+
+Method note carried forward, now twice confirmed: the Placeholder count is
+necessary but **not sufficient**, and neither are the suites. Wave 5 caught
+five silent rebinds this way; wave 6 caught vacuous tests, a 47-diff temp
+leak and a duplicate-numbering hole the same way. Every patch got
+adversarial base-vs-patched probes, and every patch needed them.
