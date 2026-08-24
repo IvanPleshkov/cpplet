@@ -1,0 +1,80 @@
+// #864 — an overloaded `operator[]` whose index is a COMPOUND
+// expression (`v[i + 1]`) lost its result type, so the enclosing call
+// built on top of it (`std::move(v[i + 1])`) found no target and
+// lowered to `Placeholder "call target unresolved"`. The bare `v[i]`
+// form worked, and the container / element type was irrelevant.
+//
+// Root cause was in the semantics layer, not the IR: `size_t` is
+// spelled `using size_t = decltype(sizeof(0));`, so `infer_type`'s
+// [expr.arith.conv] ladder peeled the alias down to a `DecltypeExpr`
+// its rank table could not score, and answered NULL for `i + 1`. An
+// argument with no inferable type makes `rank_args_vec` reject every
+// concrete candidate, so `resolve_operator` never pinned
+// `operator[](size_type)` on the `SubscriptExpr` — and with the
+// subscript untyped, the enclosing call had nothing to deduce from.
+// `v[i]` dodged all of it: a NameRef argument ranks by name equality
+// against the parameter without entering the ladder at all.
+//
+// Checks 5-7 pin the second half of the fix: once the ladder starts
+// answering for `size_t` operands it must answer the RIGHT type, and
+// it used to drop the unsigned bit (`unsigned long + int` came back
+// as plain `long`).
+
+using my_size_t = decltype(sizeof(0));
+
+struct N { int v; };
+
+template <typename T>
+struct Box {
+    T a;
+    T b;
+    T& operator[](my_size_t i) { return i == 0 ? a : b; }
+};
+
+// Deduces its parameter from the subscript's result type — the step
+// that had nothing to bind against before the fix. The control case
+// gets its OWN template: calling one template with the bare-index
+// form first materialises `ident<N>`, and a later compound-index call
+// then binds to that already-existing instance even with an untyped
+// argument — which would hide the bug this test exists to pin.
+template <typename T>
+T& ident(T& x) { return x; }
+template <typename T>
+T& ident_ctl(T& x) { return x; }
+
+// Signedness probe: which specialization fires names the deduced type.
+template <typename T> int which(T) { return 1; }
+template <> int which<unsigned long>(unsigned long) { return 2; }
+template <> int which<long>(long) { return 3; }
+
+int main() {
+    Box<N> d;
+    d.a.v = 1;
+    d.b.v = 2;
+    my_size_t i = 0;
+
+    // 1. compound index — the #864 shape.
+    if (ident(d[i + 1]).v != 2) return 50;
+    // 2. the same with a subtraction.
+    my_size_t j = 2;
+    if (ident(d[j - 1]).v != 2) return 51;
+    // 3. bare-identifier index — the control case, worked all along.
+    if (ident_ctl(d[i]).v != 1) return 52;
+    // 4. an rvalue-ref cast over the compound subscript — the shape
+    //    `std::move(v[i + 1])` reduces to.
+    N moved = static_cast<N&&>(d[i + 1]);
+    if (moved.v != 2) return 53;
+
+    // 5. `size_t + int` is `size_t` ([expr.arith.conv]/1.5).
+    if (which(i + 1) != 2) return 54;
+    // 6. the same for a plainly-spelled `unsigned long`.
+    unsigned long u = 0;
+    if (which(u + 1) != 2) return 55;
+    // 7. a WIDER SIGNED operand still wins: `long` represents every
+    //    `unsigned int` value, so only an operand at the winning rank
+    //    may contribute the unsigned bit.
+    unsigned int w = 0;
+    if (which(w + 1L) != 3) return 56;
+
+    return 42;
+}

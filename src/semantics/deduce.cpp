@@ -37,6 +37,26 @@ NodePtr make_builtin(KeywordId kw, const Node& loc_src) {
     return n;
 }
 
+// `decltype(sizeof(...))` — the canonical underlying type of
+// `std::size_t` (`<cstddef>` defines `using size_t =
+// decltype(sizeof(0));`). cpplet folds `sizeof` to a 64-bit unsigned.
+bool is_sizeof_decltype(const Node& n) {
+    return n.kind == NodeKind::DecltypeExpr
+        && !n.children.empty() && n.children[0]
+        && (n.children[0]->kind == NodeKind::SizeofExpr
+            || n.children[0]->kind == NodeKind::SizeofType);
+}
+
+// cpplet's `size_t` spelled as a BuiltinType: `unsigned long`. Same
+// node shape overload.cpp's `size_t_builtin_node` uses, so the two
+// layers agree on what a `size_t`-typed expression converts like.
+NodePtr make_size_t_builtin(const Node& loc_src) {
+    NodePtr n = make_builtin(KeywordId::Int, loc_src);
+    n->type_modifiers =
+        static_cast<std::uint8_t>(kTypeModUnsigned | kTypeModLong);
+    return n;
+}
+
 // #405 — infer_type's MemberAccess receiver lookup must reproduce the
 // several key shapes a class-template instance may be registered
 // under (they differ by registration path and era). Those
@@ -369,6 +389,32 @@ const Node* unwrap_alias(const Node* n) {
         n = next;
     }
     return n;
+}
+
+// Normalise an operand's type for the [expr.arith.conv] ladder in
+// `infer_type`: peel `using` / `typedef` chains, then resolve the one
+// shape an alias chain can bottom out in that is NOT itself a type
+// node — `decltype(sizeof …)`, which is how <cstddef> spells `size_t`
+// (`using size_t = decltype(sizeof(0));`).
+//
+// #864: without the second step the ladder's `rank_of` saw a
+// `DecltypeExpr`, answered -1, and `infer_type` returned NULL for
+// every arithmetic expression built out of a `size_t` — so `i + 1`
+// was untyped, `rank_args_vec` rejected `operator[](size_type)` as
+// incompatible, `resolve_operator` never pinned `v[i + 1]`, and the
+// enclosing `std::move(v[i + 1])` had no argument type to deduce
+// from, lowering to `Placeholder "call target unresolved"`. The bare
+// `v[i]` form dodged all of it because a NameRef arg ranks by name
+// equality against the parameter without ever entering the ladder.
+// `conversion_rank`'s own alias peel (overload.cpp
+// `alias_target_type`) already answers `unsigned long` for this
+// shape; this is the same verdict on the inference side.
+void peel_arith_operand_type(NodePtr& t, const Node& loc_src) {
+    if (!t) return;
+    if (const Node* u = unwrap_alias(t.get()); u && u != t.get()) {
+        t = deep_copy(*u);
+    }
+    if (is_sizeof_decltype(*t)) t = make_size_t_builtin(loc_src);
 }
 
 // For a Declaration that's a Variable / Parameter / Field, the AST
@@ -2082,23 +2128,51 @@ NodePtr infer_type(const Node& expr,
                     default: return -1;
                 }
             };
+            // [expr.arith.conv]/1.5 — the UNSIGNED-ness of the winning
+            // operand survives the ladder, but only for the types the
+            // integral promotions leave alone: `unsigned int` and
+            // wider. `bool` / `char` / `short` promote to SIGNED `int`
+            // (it represents every one of their values), so they never
+            // contribute the bit. #864: the ladder only started
+            // answering for `size_t` operands with the alias/decltype
+            // peel above, and dropping the bit there would have made
+            // `i + 1` deduce `T = long` off a `size_t` — a WRONG type
+            // where the old behaviour was merely no type at all.
+            auto stays_unsigned = [](const Node& t) -> bool {
+                if (t.kind != NodeKind::BuiltinType) return false;
+                if ((t.type_modifiers & kTypeModUnsigned) == 0) return false;
+                switch (t.keyword_id) {
+                    case KeywordId::Int:
+                        return (t.type_modifiers & kTypeModShort) == 0;
+                    case KeywordId::Long:
+                        return true;
+                    default:
+                        return false;
+                }
+            };
             auto make_canonical = [&](int rank, const Node& src,
-                                       const Node& fallback) -> NodePtr {
+                                       const Node& fallback,
+                                       bool is_unsigned) -> NodePtr {
                 auto t = std::make_unique<Node>();
                 t->kind = NodeKind::BuiltinType;
                 t->start_loc = src.start_loc;
                 t->end_loc = src.end_loc;
+                const std::uint8_t uns =
+                    is_unsigned ? kTypeModUnsigned : std::uint8_t{0};
                 switch (rank) {
                     case 3:
                         t->keyword_id = KeywordId::Int;
+                        t->type_modifiers = uns;
                         return t;
                     case 4:
                         t->keyword_id = KeywordId::Int;
-                        t->type_modifiers = kTypeModLong;
+                        t->type_modifiers =
+                            static_cast<std::uint8_t>(kTypeModLong | uns);
                         return t;
                     case 5:
                         t->keyword_id = KeywordId::Int;
-                        t->type_modifiers = kTypeModLongLong;
+                        t->type_modifiers =
+                            static_cast<std::uint8_t>(kTypeModLongLong | uns);
                         return t;
                     case 6:
                         t->keyword_id = KeywordId::Float;
@@ -2222,7 +2296,7 @@ NodePtr infer_type(const Node& expr,
                 // Integer promotions apply to unary +/- / ~ on narrow
                 // ints; the result is at least `int`.
                 if (r < 3) r = 3;
-                return make_canonical(r, expr, *o);
+                return make_canonical(r, expr, *o, stays_unsigned(*o));
             }
             if (expr.kind == NodeKind::BinaryOp
                 && expr.children.size() == 2) {
@@ -2235,15 +2309,11 @@ NodePtr infer_type(const Node& expr,
                 // member alias (`vector<int>::iterator`) — without
                 // the peel `ranges::begin(v) + 2` fails to recognise
                 // the lhs as a pointer and the BinaryOp returns
-                // nullptr. CB-202(c).
-                if (const Node* lp = unwrap_alias(l.get());
-                    lp && lp != l.get()) {
-                    l = deep_copy(*lp);
-                }
-                if (const Node* rp = unwrap_alias(r.get());
-                    rp && rp != r.get()) {
-                    r = deep_copy(*rp);
-                }
+                // nullptr. CB-202(c). A chain that bottoms out in
+                // `decltype(sizeof …)` (i.e. `size_t`) resolves to
+                // `unsigned long` in the same step — #864.
+                peel_arith_operand_type(l, expr);
+                peel_arith_operand_type(r, expr);
                 // Pointer arithmetic — `p + i`, `p - i`, `p - q`:
                 //   ptr + int      → ptr
                 //   int + ptr      → ptr
@@ -2295,8 +2365,16 @@ NodePtr infer_type(const Node& expr,
                 int rr = rank_of(*r);
                 if (lr < 0 || rr < 0) return nullptr;
                 int result_rank = lr > rr ? lr : rr;
+                // Only an operand AT the winning rank can contribute
+                // the unsigned bit: a wider SIGNED type represents
+                // every value of a narrower unsigned one, so
+                // `long + unsigned int` is `long`.
+                const bool uns =
+                    (lr == result_rank && stays_unsigned(*l))
+                    || (rr == result_rank && stays_unsigned(*r));
                 if (result_rank < 3) result_rank = 3;   // promote to int
-                return make_canonical(result_rank, expr, lr > rr ? *l : *r);
+                return make_canonical(result_rank, expr,
+                                       lr > rr ? *l : *r, uns);
             }
             return nullptr;
         }
@@ -3391,16 +3469,6 @@ NodePtr infer_type(const Node& expr,
 }
 
 namespace {
-
-// `decltype(sizeof(...))` — the canonical underlying type of
-// `std::size_t` (`<cstddef>` defines `using size_t =
-// decltype(sizeof(0));`). cpplet folds `sizeof` to a 64-bit unsigned.
-bool is_sizeof_decltype(const Node& n) {
-    return n.kind == NodeKind::DecltypeExpr
-        && !n.children.empty() && n.children[0]
-        && (n.children[0]->kind == NodeKind::SizeofExpr
-            || n.children[0]->kind == NodeKind::SizeofType);
-}
 
 // Does `n` denote cpplet's `size_t` — whether spelled `unsigned long`,
 // reached through a `size_t` / `size_type` alias chain, or bottoming
