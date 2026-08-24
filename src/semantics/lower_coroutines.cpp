@@ -189,9 +189,16 @@ NodePtr rewrite_co_yield_stmt(Node& cy, Declaration* frame_decl) {
         make_member_access(promise_ref(frame_decl, cy),
                             "yield_value", cy),
         std::move(args), cy);
-    auto co_await = make_node(NodeKind::CoAwaitExpr, cy);
-    co_await->children.push_back(std::move(yield_call));
-    return make_expr_stmt(std::move(co_await), cy);
+    // NOT named `co_await`: that is a KEYWORD since C++20, and while the
+    // Makefile builds this file as C++17 (where it is still an ordinary
+    // identifier), cpplet's own default is C++26 — so cpplet reading its
+    // own source treated the declaration as a keyword, failed to fold it,
+    // and left 14 Placeholders in this function on the self-hosting
+    // ladder. The compiler's source has to be valid in the standard the
+    // compiler itself targets.
+    auto await_expr = make_node(NodeKind::CoAwaitExpr, cy);
+    await_expr->children.push_back(std::move(yield_call));
+    return make_expr_stmt(std::move(await_expr), cy);
 }
 
 // Build the suspend-protocol sibling statements for a single
