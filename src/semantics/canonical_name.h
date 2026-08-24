@@ -72,6 +72,23 @@ bool spell(const Node& n, std::string& out);
 // returns null for a given node, the arg is spelled verbatim.
 bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg);
 
+// The peel DECISION behind the NameRef rule above, exposed so the
+// second spelling contract (overload.cpp's hand-rolled
+// `spell_tid_canonical`, which spells SCOPE-WALK PATH COMPONENTS)
+// can consult the same predicate instead of re-deriving it. Walks
+// `head` through its `using` / `typedef` chain (depth ≤ 4) and
+// returns the first target that is NOT itself a NameRef; returns
+// nullptr when `head` is not an alias, when the chain bottoms out in
+// a bare name (an alias to a CLASS — `using SAlias = S;` keeps the
+// alias spelling in BOTH contracts), or when the next target still
+// carries an unbound template parameter.
+//
+// Callers decide what to do with the target; the engine spells it,
+// while `spell_tid_canonical` additionally requires the alias to be
+// namespace/global-scope and the target to be declarator-shaped
+// (cb105 — see the LANDMINE comment there).
+const Node* peel_alias_target(const Node& head);
+
 // #657 — enclosing-CLASS qualification for a nested type. When `d`
 // is declared directly inside a class (or a chain of classes),
 // appends `Outer::[Inner::…]` — outermost first — and returns true.

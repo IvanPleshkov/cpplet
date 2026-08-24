@@ -68,6 +68,8 @@ bool subtree_has_unbound_template_param(const Node& n) {
     return false;
 }
 
+}  // namespace
+
 // Walk a NameRef through the `using` / `typedef` chain looking for
 // a target this canonicaliser knows how to spell. Returns the
 // chain's terminal target (a non-NameRef shape) when the chain
@@ -80,6 +82,10 @@ bool subtree_has_unbound_template_param(const Node& n) {
 // bound in this context (template-alias heads like
 // `decay_t<T>::type`, member aliases inside an unsubstituted
 // class-template body like `using value_type = T`).
+//
+// Non-static since #862: overload.cpp's `spell_tid_canonical` — the
+// OTHER spelling contract — consults the same predicate so the two
+// agree on which aliases vanish from a key. See canonical_name.h.
 const Node* peel_alias_target(const Node& head) {
     int peel = 0;
     const Node* cur = &head;
@@ -103,6 +109,8 @@ const Node* peel_alias_target(const Node& head) {
     }
     return nullptr;
 }
+
+namespace {
 
 bool spell_builtin_type(const Node& n, std::string& out) {
     // Delegate to `keyword_spelling` (parser/ast.cpp) so the

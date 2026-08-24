@@ -1,0 +1,103 @@
+// #862 — `std::vector<Alias>` where `Alias` is a namespace-scope
+// typedef of a POINTER type.
+//
+// The registry key for the container instance goes through
+// `canonical::spell`, which PEELS the alias, so the instance is filed
+// as `allocator_traits<allocator<const S*>>`. The picker's scope-walk
+// path component goes through overload.cpp's `spell_tid_canonical`,
+// which used to peel only aliases to a BUILTIN type — so it spelled
+// `allocator_traits<allocator<SPtr>>`, missed the instance scope, and
+// never instantiated the `construct` / `destroy` member templates.
+// All 12 std/vector call sites then lowered to
+// `Placeholder "call target unresolved"` and the run aborted with
+// "expression kind not yet supported: Placeholder".
+//
+// The three spellings that bracket the bug are all exercised below:
+// an alias to `const S*` and to `S*` (both broken before the fix), the
+// same pointer written out (always worked), and the alias reaching the
+// allocator through a nested container and through a class member.
+//
+// Behavioural, not a dump diff: every element is pushed, read back
+// through the pointer, written through, and erased, so a regression
+// shows up as a wrong VALUE, not just a changed tree.
+//
+// Exit codes follow the #901 convention: 42 = ran to the end and
+// passed, 50+ = the numbered check that failed.
+
+#include <vector>
+
+struct S { int x; };
+
+using SPtr = const S*;   // alias to a pointer-to-const
+using SMut = S*;         // alias to a pointer-to-non-const
+
+// The alias-typed vector as a MEMBER of another class — the element
+// type reaches `allocator_traits` through a field's type, not through
+// a local variable's.
+struct Bag { std::vector<SPtr> items; };
+
+int main() {
+    S a{1};
+    S b{2};
+    S c{3};
+
+    // 1. alias -> `const S*`: push, index, erase.
+    std::vector<SPtr> v;
+    v.push_back(&a);
+    v.push_back(&b);
+    v.push_back(&c);
+    if (v.size() != 3) return 50;
+    if (v[0]->x != 1) return 51;
+    if (v[1]->x != 2) return 52;
+    if (v[2]->x != 3) return 53;
+    v.erase(v.begin() + 1);
+    if (v.size() != 2) return 54;
+    if (v[0]->x != 1) return 55;
+    if (v[1]->x != 3) return 56;
+
+    // 2. alias -> `S*`: the same, plus a WRITE through the element so
+    //    a silently-wrong element type cannot pass.
+    std::vector<SMut> m;
+    m.push_back(&a);
+    m.push_back(&b);
+    if (m.size() != 2) return 57;
+    m[1]->x = 20;
+    if (b.x != 20) return 58;
+    m.erase(m.begin());
+    if (m.size() != 1) return 59;
+    if (m[0]->x != 20) return 60;
+
+    // 3. the alias-typed vector as an ELEMENT of another vector.
+    std::vector<std::vector<SPtr>> nested;
+    nested.push_back(v);
+    if (nested.size() != 1) return 61;
+    if (nested[0].size() != 2) return 62;
+    if (nested[0][1]->x != 3) return 63;
+    nested[0].erase(nested[0].begin());
+    if (nested[0].size() != 1) return 64;
+    if (nested[0][0]->x != 3) return 65;
+
+    // 4. the alias-typed vector as a class MEMBER.
+    Bag bag;
+    bag.items.push_back(&c);
+    bag.items.push_back(&a);
+    if (bag.items.size() != 2) return 66;
+    if (bag.items[0]->x != 3) return 67;
+    bag.items.erase(bag.items.begin());
+    if (bag.items.size() != 1) return 68;
+    if (bag.items[0]->x != 1) return 69;
+
+    // 5. control: the pointer written out, no alias in sight. This
+    //    spelling never regressed — it pins that the fix did not move
+    //    the working case.
+    std::vector<const S*> ctrl;
+    ctrl.push_back(&a);
+    ctrl.push_back(&c);
+    if (ctrl.size() != 2) return 70;
+    if (ctrl[1]->x != 3) return 71;
+    ctrl.erase(ctrl.begin());
+    if (ctrl.size() != 1) return 72;
+    if (ctrl[0]->x != 3) return 73;
+
+    return 42;
+}
