@@ -32,6 +32,16 @@ public:
         if (!is_punct(colon, PunctuatorId::Colon)) return {};
         if (!else_e || !is_expr_kind(else_e->kind)) return {};
 
+        // NOTE (#896): the half-folded prefix-unary chain that
+        // binary-op defers on (`* UnaryOp(*,pp) ? a : b`) must NOT be
+        // deferred here. Sitting out a pass hands `a : b` to
+        // expr-stmt / label-stmt, and once the else operand is an
+        // ExprStmt this rule can never fire again — the shape stops
+        // parsing altogether instead of merely mis-associating.
+        // `ternary-reassoc` below repairs it after the fact instead,
+        // which is the same trade-off the rule's own header comment
+        // records for the binary case.
+
         // Right-assoc: defer if another `?` follows the else operand.
         const Node* next = peek(p, i, 5);
         if (is_punct(next, PunctuatorId::Question)) return {};
@@ -45,8 +55,10 @@ public:
 };
 
 // `BinaryOp(op, L, TernaryExpr(C, T, E))` → `TernaryExpr(BinaryOp(op,
-// L, C), T, E)` — a post-hoc re-association that repairs a ternary
-// whose condition slot got only the TAIL of the real condition.
+// L, C), T, E)`, and the same rotation for a prefix
+// `UnaryOp(op, TernaryExpr(C, T, E))` → `TernaryExpr(UnaryOp(op, C),
+// T, E)` — a post-hoc re-association that repairs a ternary whose
+// condition slot got only the TAIL of the real condition.
 //
 // The grammar makes the shape this matches unreachable in a correct
 // parse: the right operand of every binary operator is at most a
@@ -71,14 +83,29 @@ public:
 // `>=` / `<<` / `>>` are excluded because they may be template-arg
 // delimiters rather than operators, the same carve-out binary-op makes
 // for its own prev-punct guard.
+//
+// The prefix-UnaryOp arm (#896) is the same repair for a stacked
+// prefix chain: `**pp ? a : b`. binary-op can DEFER on that shape
+// because a deferred binary operator survives the pass intact;
+// ternary-expr cannot (see the note in its apply()), so the outer `*`
+// folds around the whole ternary — `*((*pp) ? a : b)` — and is rotated
+// back here. Soundness is the argument the binary case already makes:
+// a unary-expression takes a cast-expression, so a BARE
+// (unparenthesised) TernaryExpr can never legitimately be a prefix
+// operator's operand. `*(c ? a : b)` keeps its ParenExpr wrapper and
+// is left alone.
 class TernaryReassocRule : public Rule {
 public:
     std::string_view name() const override { return "ternary-reassoc"; }
-    bool accepts_first_kind(NodeKind k) const override { return k == NodeKind::BinaryOp; }
+    bool accepts_first_kind(NodeKind k) const override {
+        return k == NodeKind::BinaryOp || k == NodeKind::UnaryOp;
+    }
     std::size_t lookforward() const override { return 1; }
     RuleResult apply(Node& p, std::size_t i) const override {
         Node* bin = p.children[i].get();
-        if (!bin || bin->kind != NodeKind::BinaryOp) return {};
+        if (!bin) return {};
+        if (bin->kind == NodeKind::UnaryOp) return apply_unary(p, i, *bin);
+        if (bin->kind != NodeKind::BinaryOp) return {};
         if (bin->children.size() != 2) return {};
         if (!bin->children[0] || !bin->children[1]) return {};
         switch (bin->punct_id) {
@@ -115,6 +142,38 @@ public:
         NodePtr new_cond = std::move(p.children[i]);
         new_cond->children[1] = std::move(cond);
         new_cond->end_loc = new_cond->children[1]->end_loc;
+        rep->children.push_back(std::move(new_cond));
+        rep->children.push_back(std::move(then_e));
+        rep->children.push_back(std::move(else_e));
+        return {1, std::move(rep)};
+    }
+
+private:
+    // `UnaryOp(prefix, TernaryExpr(C, T, E))` →
+    // `TernaryExpr(UnaryOp(prefix, C), T, E)`. Every prefix unary
+    // binds tighter than `?:`, so the rotation is unconditional on
+    // the operator — unlike the binary arm, which has an
+    // assignment-tier carve-out because `x = c ? a : b` is the
+    // CORRECT tree.
+    static RuleResult apply_unary(Node& p, std::size_t i, Node& un) {
+        if (un.children.size() != 1 || !un.children[0]) return {};
+        Node* tern = un.children[0].get();
+        if (tern->kind != NodeKind::TernaryExpr) return {};
+        if (tern->children.size() != 3) return {};
+        if (!tern->children[0] || !tern->children[1] || !tern->children[2]) {
+            return {};
+        }
+
+        auto rep = fresh(NodeKind::TernaryExpr, un, *tern);
+        NodePtr cond = std::move(tern->children[0]);
+        NodePtr then_e = std::move(tern->children[1]);
+        NodePtr else_e = std::move(tern->children[2]);
+        // Reuse the UnaryOp node as the new condition: keep its
+        // operator, swap the ternary out for the ternary's own
+        // condition.
+        NodePtr new_cond = std::move(p.children[i]);
+        new_cond->children[0] = std::move(cond);
+        new_cond->end_loc = new_cond->children[0]->end_loc;
         rep->children.push_back(std::move(new_cond));
         rep->children.push_back(std::move(then_e));
         rep->children.push_back(std::move(else_e));

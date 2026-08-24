@@ -816,6 +816,86 @@ inline bool left_is_pending_postfix(const Node& p, std::size_t i) {
     return true;
 }
 
+// True when the sibling immediately left of `i` is a PREFIX unary
+// operator token that has not folded yet and whose operand is the
+// already-folded inner half of a STACKED prefix chain — `**pp`,
+// `***q`, `- -x`, `!!x`, `-**pp`. Rules that combine `i` with an
+// operator to its RIGHT (binary-op, ternary-expr) must defer on this
+// shape: every prefix unary binds tighter than every binary operator
+// and tighter than `?:`, so the pending `*` owns `i` before the
+// operator does.
+//
+// Why the chain has to be spelled out (#896): the driver scans one
+// rule across the whole block before moving to the next, and a
+// firing that cannot re-match the SAME rule's first position
+// advances that rule's cursor past it (driver.cpp, the `re_match`
+// branch). unary-prefix's first position is the OPERATOR token, so
+// after it folds the inner `*pp` of `**pp` its cursor has already
+// passed the outer `*`, which therefore waits for the next pass —
+// but binary-op's scan comes later in THIS pass and grabs the
+// half-built operand first. `**pp = 9` came out as `*(*pp = 9)`:
+// the store landed on `p`, not on `*p`. A single prefix operator is
+// immune because it sits at a position the unary rule reaches
+// before it fires anywhere to its right.
+//
+// The CB-147 prev-punct guard in binary-op hides most of this by
+// accident (a pending `*`/`-` scores as a tighter binary operator),
+// which is why only the assignment tier, the relational tier and
+// `?:` were visibly broken.
+//
+// Deadlock contract: the operand must already be a `UnaryOp`, which
+// is what makes the deferral safe — it is the one operand shape that
+// trips NONE of the declines in unary-prefix / unary-logical-sign
+// (`&Name<…>`, the `~Foo()` dtor shape, a postfix `(`/`[`/`++`
+// suffix), so the outer prefix operator is guaranteed to fold on the
+// next pass. A bare NameRef operand is deliberately NOT covered:
+// `&foo < x` is a shape unary-prefix declines by design, and
+// deferring there would strand the comparison forever.
+inline bool left_is_pending_prefix_unary(const Node& p, std::size_t i) {
+    const Node* op = peek(p, i, -1);
+    if (!op || op->kind != NodeKind::TokenPunct) return false;
+    switch (op->punct_id) {
+        case PunctuatorId::Star:
+        case PunctuatorId::Amp:
+        case PunctuatorId::Plus:
+        case PunctuatorId::Minus:
+        case PunctuatorId::LogicalNot:
+        case PunctuatorId::Tilde:
+        case PunctuatorId::PlusPlus:
+        case PunctuatorId::MinusMinus:
+            break;
+        default:
+            return false;
+    }
+    const Node* operand = peek(p, i);
+    if (!operand || operand->kind != NodeKind::UnaryOp) return false;
+    // `op` is only a PREFIX operator when nothing (or a non-Expr)
+    // sits to its left; otherwise `a * *p` is a multiplication and
+    // binary-op is right to claim it. Mirrors the left check both
+    // unary rules make, including their `while (cond) *p++;`
+    // exception — a ParenExpr pinned as a control-flow condition is
+    // not an operand.
+    const Node* before = peek(p, i, -2);
+    if (before && is_expr_kind(before->kind)) {
+        if (before->kind != NodeKind::ParenExpr) return false;
+        const Node* head = peek(p, i, -3);
+        if (!is_kw(head, KeywordId::While)
+            && !is_kw(head, KeywordId::If)
+            && !is_kw(head, KeywordId::Switch)) {
+            return false;
+        }
+    }
+    // A pending postfix `a++` left of `op` makes `op` binary after
+    // all (#668) — and both unary rules decline there, so deferring
+    // would wait on a fold that never comes.
+    const std::size_t op_idx = index_alive_offset(p, i, -1);
+    if (op_idx != static_cast<std::size_t>(-1)
+        && left_is_pending_postfix(p, op_idx)) {
+        return false;
+    }
+    return true;
+}
+
 // True when the sibling immediately left of `i` is the `->` of a
 // TRAILING RETURN TYPE — i.e. `i` holds the return type of
 // `(params) [specifiers] -> T`, not the right-hand side of a member

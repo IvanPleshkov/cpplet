@@ -47,6 +47,20 @@ public:
         const int my_prec = op_precedence(o->punct_id);
         if (my_prec == 0) return {};
         if (!r || !is_expr_kind(r->kind)) return {};
+        // #896 — a stacked prefix-unary chain to our left is still
+        // half-folded (`* UnaryOp(*,pp) = 9`). Every prefix unary
+        // binds tighter than every binary operator, so the pending
+        // `*` owns our left operand; defer until it folds. Without
+        // this `**pp = 9` parsed as `*(*pp = 9)` — the store landed
+        // on `p` instead of `*p`, silently for `+=` and as a null
+        // deref for `=`. The CB-147 prev-punct guard below covers
+        // the same shape for the arithmetic band only, and by
+        // accident (a pending `*`/`-` scores as a tighter BINARY
+        // operator), which is why the assignment and relational
+        // tiers were the visible casualties. See
+        // `left_is_pending_prefix_unary` for the no-deadlock
+        // contract.
+        if (left_is_pending_prefix_unary(p, i)) return {};
         // C-style cast binds tighter than every binary operator:
         // when our LEFT operand is immediately preceded by a pending
         // cast — a ParenGroup holding a single pure built-in type

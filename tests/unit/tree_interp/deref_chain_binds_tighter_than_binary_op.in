@@ -1,0 +1,131 @@
+// #896 — writing through a DOUBLE pointer. `**pp += 2` silently did
+// nothing and `**pp = 9` trapped with "null pointer deref", while
+// READING `**pp` and the single-level `*p += 2` both worked.
+//
+// Root cause is in the PARSER, not the IR: `**pp = 9` parsed as
+// `*((*pp) = 9)`. The store landed on `p` itself, so `+=` did pointer
+// arithmetic on `p` and left `v` alone (the silent half), and `= 9`
+// overwrote `p` with the address 9, which the OUTER `*` then
+// dereferenced (the trap). One root, two spellings.
+//
+// The mechanism is a rule-ordering hole in binary-op: a chain of two
+// or more PREFIX unary operators folds inside-out, and the driver's
+// per-rule cursor has already passed the outer `*` by the time the
+// inner one folds — so binary-op, scanning later in the same pass,
+// grabbed the half-built `*pp` as its left operand. Only ONE prefix
+// operator is immune, which is why every single-level control passed.
+//
+// The arithmetic band accidentally avoided this (a pending `*`/`-`
+// scores as a tighter BINARY operator in binary-op's CB-147
+// prev-punct guard), so the visible casualties were the assignment
+// tier, the relational tier and `?:` — checks 3-9 below.
+
+int main() {
+    // --- controls that already worked; they must keep working. ---
+
+    // 1. single-level compound assignment.
+    int a = 7;
+    int* pa = &a;
+    *pa += 2;
+    if (a != 9) return 50;
+
+    // 2. reading through two levels.
+    int b = 7;
+    int* pb = &b;
+    int** ppb = &pb;
+    if (**ppb != 7) return 51;
+
+    // --- the #896 shapes. ---
+
+    // 3. compound assignment through two levels — the SILENT half.
+    //    Pre-fix this left `c` at 7 and moved `pc` two ints instead.
+    int c = 7;
+    int* pc = &c;
+    int** ppc = &pc;
+    **ppc += 2;
+    if (c != 9) return 52;
+    // 3b. and the pointer itself must NOT have moved.
+    if (*pc != 9) return 53;
+    if (**ppc != 9) return 54;
+
+    // 4. plain assignment through two levels — the TRAPPING half.
+    int d = 7;
+    int* pd = &d;
+    int** ppd = &pd;
+    **ppd = 9;
+    if (d != 9) return 55;
+    if (*pd != 9) return 56;
+
+    // 5. three levels, to prove the fix walks a chain rather than
+    //    special-casing a pair.
+    int e = 1;
+    int* pe = &e;
+    int** ppe = &pe;
+    int*** ppp = &ppe;
+    ***ppp = 4;
+    if (e != 4) return 57;
+    ***ppp += 3;
+    if (e != 7) return 58;
+
+    // --- same hole, other operator tiers. ---
+
+    // 6. relational: `**pp < 3` parsed as `*((*pp) < 3)`.
+    int f = 1;
+    int* pf = &f;
+    int** ppf = &pf;
+    if (!(**ppf < 3)) return 59;
+    if (**ppf >= 3) return 60;
+
+    // 7. ternary: `**pp ? x : y` parsed as `*((*pp) ? x : y)`.
+    if ((**ppf ? 11 : 22) != 11) return 61;
+    f = 0;
+    if ((**ppf ? 11 : 22) != 22) return 62;
+
+    // 8. a stacked prefix chain that is not `*`: `- -x` and `!!x`.
+    //    Same rule-ordering hole, no pointers involved.
+    int g = 5;
+    if (!(- -g < 6)) return 63;
+    if ((!!g ? 11 : 22) != 11) return 64;
+
+    // 9. mixed chain across BOTH prefix rules (`-` then `*`).
+    int h = 2;
+    int* ph = &h;
+    int** pph = &ph;
+    if (!(-**pph < 0)) return 65;
+
+    // --- shapes that must NOT have changed. ---
+
+    // 10. a BINARY operator followed by a prefix chain on its RIGHT
+    //     keeps its binary reading — the guard only looks LEFT, and
+    //     only when the operand is an already-folded prefix unary.
+    //     (`i * *pi` — the same shape with the binary `*` FIRST — is
+    //     a separate, pre-existing decl-vs-expr mis-parse that fails
+    //     identically before and after this fix, so it is not pinned
+    //     here.)
+    int i = 3;
+    int* pi = &i;
+    if (*pi * i != 9) return 66;
+    if (i * (*pi) != 9) return 67;
+    int g2 = 5;
+    if (g2 - -g2 != 10) return 72;
+    if (2 * - -g2 != 10) return 73;
+
+    // 11. one prefix operator plus a parenthesised / subscripted
+    //     operand — the paths that always worked.
+    int j = 7;
+    int* pj = &j;
+    int** ppj = &pj;
+    *(*ppj) = 5;
+    if (j != 5) return 68;
+    *ppj[0] = 6;
+    if (j != 6) return 69;
+
+    // 12. assignment right-associativity is untouched.
+    int k = 0;
+    int m = 0;
+    k = m = 3;
+    if (k != 3) return 70;
+    if (m != 3) return 71;
+
+    return 42;
+}
