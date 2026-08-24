@@ -1,10 +1,18 @@
-#862 — allocator_traits<allocator<X>>'s static member templates are never
-instantiated for X = std::function<int()>, so every construct/destroy site in
-std/vector lowers to `Placeholder "call target unresolved"` and the run aborts
-with "expression kind not yet supported: Placeholder".
+#922 — a braced container initializer whose element is a CLOSURE reaching the
+element class through a ctor TEMPLATE traps with "FieldAccess index out of
+range". That is exactly this test's shape, and #922's five-line repro needs no
+std::function at all:
 
-Independent of #859/#860 and of list-initialisation: the identical abort comes
-from `std::vector<std::function<int()>> v; v.push_back(f);` with no brace list
-in the program, and the pre-#859 binary aborts the same way (verified
-2026-08-22, both binaries, same message). `std::function<int()> f = lam; f();`
-on its own works, and so does `std::vector<int>` — it is the combination.
+    struct Holder { int v; template <class F> Holder(F f) : v(f()) {} };
+    std::vector<Holder> v{lam};
+
+Re-pointed from #862 on 2026-08-25. #862's mechanism (allocator_traits<
+allocator<X>>::construct/destroy never instantiated) was fixed in c1de75bf and
+no longer applies here: those instances are now present for X =
+std::function<int()> (10 in the IR dump), and the abort moved from "expression
+kind not yet supported: Placeholder" to the FieldAccess fault above — a
+different layer. Verified that the pre-c1de75bf binary already aborted the same
+new way, so this test never depended on the #862 fix.
+
+Un-skip when #922 closes: the assertions below are the real acceptance criteria
+for the element check's polarity (#860 review, counter-example 2).
