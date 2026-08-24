@@ -1,0 +1,46 @@
+// #917 — a FUNCTION-LOCAL struct held in a std::unique_ptr lost its
+// pointee type as soon as a lambda in the same scope captured the
+// variable. `lower_lambdas` hoists the closure class to the front of
+// the enclosing namespace body, and `bind_capture_types` copied the
+// captured variable's declared type into the closure's capture field
+// verbatim — so that copy of `unique_ptr<Payload>` sat AHEAD of the
+// function that declared `Payload`, where the name is invisible. It
+// was then the first instantiation request in tree order and seeded
+// the registry entry with an unresolvable argument; the real use site
+// got that broken instance back under the same canonical key. Result:
+// `(Field ptr_ (Pointer ?))` and a Placeholder for every `p->member`.
+//
+// Success: 42. Failing checks numbered from 50.
+#include <memory>
+
+int main() {
+    struct Payload {
+        int value;
+        int doubled() { return value * 2; }
+    };
+
+    std::unique_ptr<Payload> p = std::make_unique<Payload>();
+    p->value = 7;
+
+    int seen = 0;
+    auto touch = [&] { seen = p->value; };   // captures the unique_ptr
+
+    // 50 — member write/read through the unique_ptr in the enclosing scope
+    if (p->value != 7) return 50;
+    // 51 — member call through the unique_ptr
+    if (p->doubled() != 14) return 51;
+    // 52 — get() must yield a real Payload*, not an untyped pointer
+    Payload* raw = p.get();
+    if (raw->value != 7) return 52;
+    // 53 — operator* must yield a real Payload&
+    if ((*p).value != 7) return 53;
+    // 54 — the capture itself must still work
+    touch();
+    if (seen != 7) return 54;
+    // 55 — writing through the captured pointer from inside the lambda
+    auto bump = [&] { p->value += 1; };
+    bump();
+    if (p->value != 8) return 55;
+
+    return 42;
+}

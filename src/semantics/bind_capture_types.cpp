@@ -91,6 +91,73 @@ bool splice_capture_type(Node& field_type, const Node& outer_type) {
     return false;
 }
 
+// True when `d` was declared inside a function body (a block-scope or
+// function-scope name), i.e. a name that only exists while we are
+// lexically inside that function.
+bool decl_is_function_local(const Declaration& d) {
+    for (const Scope* s = d.owning_scope; s; s = s->parent) {
+        if (s->kind == ScopeKind::Function || s->kind == ScopeKind::Block) {
+            return true;
+        }
+        if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) {
+            return false;
+        }
+    }
+    return false;
+}
+
+// #917 — pin FUNCTION-LOCAL type names inside a capture-field type
+// while we still stand in the scope the lambda was written in.
+//
+// The capture field's type is a verbatim copy of the captured
+// variable's declared type, but the closure class it lands in has
+// been HOISTED out of the function by `lower_lambdas` (to the front
+// of the innermost enclosing NamespaceBody, Root when there is
+// none). A function-local class named in that type — `unique_ptr<
+// LocalStruct>&` for `[&]`-capturing a `unique_ptr<LocalStruct>` —
+// is simply not visible from there, so every later pass that tries
+// to resolve the copy fails.
+//
+// Failing to resolve it is not merely a local miss: the hoisted copy
+// sits AHEAD of the function that declared the local class, so it is
+// the FIRST `unique_ptr<LocalStruct>` request `instantiate_all`
+// finds in tree order. It therefore seeds the registry entry with an
+// unresolvable template argument, and the real use site inside the
+// function — whose own argument DOES resolve — then just gets that
+// broken instance back from the registry under the same canonical
+// key. Symptom: `(Field ptr_ (Pointer ?))` and a Placeholder for
+// every `p->member`.
+//
+// Only function-local declarations are pinned. Namespace- and
+// class-scope names stay reachable from the closure's parked
+// position (`lower_lambdas` keeps it in the same namespace body), so
+// re-pinning those here would only duplicate — and risk pre-empting
+// — the ordinary resolution passes.
+void pin_local_type_names(Node& n, Scope* from, SymbolTable& st) {
+    if (n.kind == NodeKind::NameRef && !n.resolved_decl && !n.text.empty()) {
+        LookupRequest req;
+        req.path = {n.text};
+        req.from_scope = from;
+        req.kind = LookupKind::TypeOnly;
+        req.tu = n.tu_index;
+        LookupResult res = lookup(st, req);
+        for (const Declaration* d : res.candidates) {
+            if (d->kind != DeclKind::Type) continue;
+            if (!decl_is_function_local(*d)) break;
+            n.resolved_decl = d;
+            break;
+        }
+    }
+    // A QualifiedName's components are resolved relative to the
+    // qualifier, not to `from` — leave the whole subtree to the
+    // ordinary passes. A function-local name can never be the tail
+    // of a qualified-id anyway.
+    if (n.kind == NodeKind::QualifiedName) return;
+    for (auto& c : n.children) {
+        if (c) pin_local_type_names(*c, from, st);
+    }
+}
+
 // The capture field named `name` in a closure ClassBody, or nullptr.
 Node* find_capture_field(Node& classbody, std::string_view name) {
     if (name.empty()) return nullptr;
@@ -1079,6 +1146,14 @@ void resolve_for_lambda(Node& le, Node& root, Scope* enclosing,
             field.children[0] = deep_copy(*outer_t);
         } else {
             splice_capture_type(field_type, *outer_t);
+        }
+        // The copy has just left the scope it was written in — pin
+        // what only that scope could resolve (#917, see
+        // `pin_local_type_names`). `enclosing` is the lambda's own
+        // scope, so this is the last point where a function-local
+        // class named in the captured variable's type is visible.
+        if (field.children[0]) {
+            pin_local_type_names(*field.children[0], enclosing, st);
         }
     }
 
