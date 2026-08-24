@@ -1,0 +1,92 @@
+// #881 — [dcl.init.aggr]/5: an aggregate element with no initialiser
+// and no default member initialiser is copy-initialised from an EMPTY
+// initializer list. For a class type that value-initialises it, which
+// runs its default constructor. cpplet left the storage ZEROED — no
+// Placeholder, no trap, just a wrong object the program ran on.
+//
+// The spelled form `U{1, {}}` already did the right thing (#865), so
+// two spellings of the same C++ semantics were diverging. The fix
+// routes both through the same construction path rather than adding a
+// second one.
+//
+// Both halves are here on purpose: the declaration route
+// (`emit_class_aggregate_assigns`) and the prvalue route
+// (`lower_class_construct`) are different code, and only the first was
+// reached by the first cut.
+//
+// Expected values checked against clang++ 16.
+
+struct C {
+    int v;
+    C() : v(9) {}
+};
+
+struct U {
+    int a;
+    C c;
+};
+
+// Two omitted members of the same class type.
+struct D {
+    int v;
+    D() : v(4) {}
+};
+struct W {
+    int a;
+    D c;
+    D d;
+};
+
+// An omitted element that is itself an aggregate carrying a
+// ctor-needing member.
+struct I {
+    int x;
+    C c;
+};
+struct N {
+    int a;
+    I i;
+};
+
+// Controls that must NOT change: a class with no user-provided ctor
+// stays zeroed, and so does a scalar.
+struct Plain { int v; };
+struct P {
+    int a;
+    Plain c;
+    int b;
+};
+
+int arg_taker(U u) { return u.c.v; }
+U make_u() { return U{1}; }
+
+int main() {
+    U d1{1};                        // declaration route
+    if (d1.c.v != 9) return 50;
+    if (d1.a != 1) return 51;
+
+    U d2 = U{1};                    // prvalue route
+    if (d2.c.v != 9) return 52;
+
+    if (arg_taker(U{1}) != 9) return 53;   // prvalue as an argument
+    if (make_u().c.v != 9) return 54;      // prvalue returned
+
+    U spelled = U{1, {}};           // #865 — must keep working
+    if (spelled.c.v != 9) return 55;
+
+    U all{1, C()};                  // nothing omitted
+    if (all.c.v != 9) return 56;
+
+    W w{1};
+    if (w.c.v != 4) return 57;
+    if (w.d.v != 4) return 58;
+
+    N n{1};
+    if (n.i.c.v != 9) return 59;
+
+    P p{1};
+    if (p.c.v != 0) return 60;      // no ctor to run — stays zeroed
+    if (p.b != 0) return 61;        // scalar — stays zeroed
+
+    return 42;
+}

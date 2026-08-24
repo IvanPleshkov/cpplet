@@ -267,11 +267,15 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
     std::size_t own_count = 0;
     TypePtr single_field_type = nullptr;
     std::vector<TypePtr> own_types;
+    // Field index behind each own position — needed to ask whether an
+    // omitted slot has a default member initializer (#881 below).
+    std::vector<std::size_t> own_field_index;
     for (std::size_t i = 0; i < cls->fields.size(); ++i) {
         if (i < cls->field_origin.size() && cls->field_origin[i] == cls) {
             if (cls->is_union_shadow_slot(i)) continue;
             if (own_count == 0) single_field_type = cls->fields[i].type;
             own_types.push_back(cls->fields[i].type);
+            own_field_index.push_back(i);
             ++own_count;
         }
     }
@@ -358,6 +362,34 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
         if (!val_ast) return nullptr;
         arg_irs[slot] = lower_aggregate_element(*val_ast, slot_type);
         if (!arg_irs[slot]) return nullptr;
+    }
+    // [dcl.init.aggr]/5 — an OMITTED element with no default member
+    // initializer is copy-initialised from an empty list, which for a
+    // class type runs its default constructor. A `Construct` child is
+    // a VALUE and cannot carry a call, so this route has no way to
+    // express that; leaving the slot null zeroed the member silently
+    // (#881, prvalue half).
+    //
+    // Decline instead, which is exactly what the SPELLED `{}` element
+    // already does — `lower_aggregate_element` returns null for it one
+    // level down, this function bails, and the caller falls back to
+    // the block-based route that CAN emit the call. That fallback is
+    // why `U u = U{1, {}}` worked while `U u = U{1}` did not; both now
+    // reach it. Where no fallback exists the result is a Placeholder,
+    // i.e. a loud miss rather than a wrong value — the same trade the
+    // #865 comment records.
+    for (std::size_t s = 0; s < own_types.size(); ++s) {
+        if (arg_irs[s]) continue;
+        TypePtr t = own_types[s];
+        if (!t || t->kind != TypeKind::Struct || !t->class_def) continue;
+        // A default member initializer wins over value-initialisation
+        // ([dcl.init.aggr]/5.1) and is applied elsewhere; only a slot
+        // with nothing at all needs the constructor.
+        const std::size_t fi = own_field_index[s];
+        if (fi < cls->field_init_ast.size() && cls->field_init_ast[fi]) {
+            continue;
+        }
+        if (class_needs_ctor_call(t->class_def, 0)) return nullptr;
     }
     auto out = make_node(IrKind::Construct, init_list);
     out->class_ref = cls;
@@ -2697,6 +2729,52 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         auto stmt = make_node(IrKind::ExprStmt, *elem);
         stmt->children.push_back(std::move(assign));
         block.children.push_back(std::move(stmt));
+    }
+
+    // [dcl.init.aggr]/5 — an element with no initialiser and no
+    // default member initialiser is copy-initialised from an EMPTY
+    // initializer list, which for a class type value-initialises it
+    // and therefore RUNS its default constructor. cpplet left the
+    // storage zeroed instead: `U{1}` on `struct U { int a; C c; };`
+    // reported `c.v == 0` where the ctor sets 9 — silently, with no
+    // Placeholder and no trap, so neither the suites nor the
+    // whole-program Placeholder metric could see it (#881).
+    //
+    // The spelled form `U{1, {}}` already did the right thing (#865),
+    // one loop up: an empty `InitList` element reaches
+    // `class_needs_ctor_call` and routes into `emit_member_ctor_call`.
+    // Two spellings of the same C++ semantics were diverging, so this
+    // hands the omitted element the SAME empty list and the same
+    // route rather than inventing a second construction path.
+    for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
+        if (fi < cls->field_origin.size()
+            && cls->field_origin[fi] != cls) continue;
+        if (cls->is_union_shadow_slot(fi)) continue;
+        if (fi < supplied.size() && supplied[fi]) continue;
+        // A default member initialiser wins over value-initialisation
+        // ([dcl.init.aggr]/5.1) and is applied by the NSDMI machinery
+        // (#787), not here.
+        if (fi < cls->field_init_ast.size() && cls->field_init_ast[fi]) {
+            continue;
+        }
+        TypePtr ft = cls->fields[fi].type;
+        if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) continue;
+        if (!class_needs_ctor_call(ft->class_def, 0)) continue;
+
+        auto empty_list = std::make_unique<Node>();
+        empty_list->kind = NodeKind::InitList;
+        empty_list->start_loc = init_list.start_loc;
+        empty_list->end_loc = init_list.end_loc;
+        const Node& synth = own_synth_node(std::move(empty_list));
+
+        auto fa = make_node(IrKind::FieldAccess, synth);
+        fa->class_ref = cls;
+        fa->field_index = static_cast<std::uint32_t>(fi);
+        fa->type = ft;
+        fa->children.push_back(clone_lvalue_ir(base_lvalue, synth));
+        if (!emit_member_ctor_call(block, ft->class_def, *fa, synth)) {
+            return false;
+        }
     }
 
     {
