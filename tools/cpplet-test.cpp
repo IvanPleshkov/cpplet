@@ -1,4 +1,4 @@
-// cpplet-test — the linked test harness (#906; design decided in #901).
+// cpplet-test — the linked test harness (#906/#907; design decided in #901).
 //
 // Why this exists. Every signal a bash runner can read is a channel the
 // subject under test also controls: `cpplet --execute` exits 1 for a
@@ -38,10 +38,16 @@
 // existing golden compares unchanged. The test protocol is unchanged too:
 // `.in` / `.expected` / `.exit` / `.args` / `.skip`, same kind mapping.
 //
-// Scope today is the `run-one.sh` equivalent — one test, `--bless`,
-// `--cmd`. Suite mode is #907; spawn mode for the driver surface that only
-// the real binary has (and for `rule_probe`, a different binary entirely)
-// is #908.
+// PARALLELISM comes from several concurrent forks, never from threads: the
+// parent must stay single-threaded, because fork-without-exec in a
+// multi-threaded process inherits exactly one thread into a child whose
+// locks may be held by threads that no longer exist.
+//
+// SPAWN MODE (fork + exec of a real binary) exists for what linking cannot
+// reach. Today that is `rule_probe`, whose binary is `./rule-probe` and not
+// cpplet at all. After `exec` the child's memory is replaced, so no verdict
+// record can come back — the verdict is then rc plus streams, exactly what
+// bash had. Extending it to pin main.cpp's own residue is #908.
 
 #include "driver/command_line.h"
 #include "driver/run.h"
@@ -66,6 +72,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -73,6 +80,8 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+using clock_type = std::chrono::steady_clock;
 
 // ---------------------------------------------------------------------------
 // The verdict record
@@ -103,7 +112,7 @@ enum class Outcome {
     Rejected,       // compilation produced errors; the program never started
     Trapped,        // ran, then left by exception
     GuestReturned,  // ran to completion; `exit_code` is the guest's own value
-    NoExecution,    // a dump mode — no program was supposed to run
+    NoExecution,    // a dump mode, or spawn mode — no program was supposed to run
 };
 
 const char* outcome_label(Outcome o) {
@@ -114,7 +123,7 @@ const char* outcome_label(Outcome o) {
         case Outcome::Rejected:      return "compilation rejected";
         case Outcome::Trapped:       return "interpreter trap";
         case Outcome::GuestReturned: return "guest returned";
-        case Outcome::NoExecution:   return "dump (no execution)";
+        case Outcome::NoExecution:   return "no execution";
     }
     return "?";
 }
@@ -128,9 +137,17 @@ struct TestSpec {
     std::string kind;    // parent directory name
     std::string suite;   // unit | std
     bool is_dump = false;
+    // `rule_probe` runs ./rule-probe, which has its own main(). Linking
+    // cannot reach it, so that kind forks AND execs; the verdict is then
+    // rc + streams, with no liveness claim.
+    bool needs_spawn = false;
     // Whole invocation, argv[0] included. `argv[1] == "build"` is how the
     // build subcommand is recognised, so this order matters.
     std::vector<std::string> argv;
+    // Set when the spec could not be built at all (unmapped kind). A test
+    // the harness does not know how to run is a FAILURE, never a quiet
+    // pass — the invariant `run-harness-selftest.sh` pins (#293).
+    std::string spec_error;
 };
 
 [[noreturn]] void die(const std::string& msg) {
@@ -205,66 +222,76 @@ fs::path resolve_test(const std::string& query) {
     return matches[0];
 }
 
+std::string probe_binary() {
+    if (const char* p = std::getenv("PROBE")) return p;
+    return "./rule-probe";
+}
+
 TestSpec build_spec(const fs::path& input) {
     TestSpec s;
     s.input = input;
     s.kind = input.parent_path().filename().string();
+    // std-ness is a property of WHERE the test lives, because that is what
+    // selects `-I std`. Everything else is keyed on the kind alone, exactly
+    // as run-unit.sh's `dump_flag_for` does — the enclosing directory is
+    // NOT part of the key, or `run-harness-selftest.sh` could not point a
+    // runner at its fixture tree (which is not under tests/unit by design,
+    // so the suite cannot discover it).
     s.suite = input.parent_path().parent_path().filename().string();
+    const bool is_std = s.suite == "std";
 
     std::vector<std::string> extra, tail;
     read_args(fs::path(input).replace_extension(".args"), extra, tail);
 
-    // Same table as run-one.sh / run-unit.sh. A kind that is not mapped is
-    // a hard error, never a quiet pass (#293).
+    // A kind that is not mapped is a hard failure, never a quiet pass
+    // (#293 — that shape read 973/0 green with a test asserting nothing).
     std::string dump_flag;
-    const std::string key = s.suite + "/" + s.kind;
-    if (s.suite == "std") {
+    const std::string& kind = s.kind;
+    if (is_std) {
         // --execute -I std
-    } else if (key == "unit/tree_interp" || key == "unit/multi_input"
-               || key == "unit/program" || key == "unit/build") {
+    } else if (kind == "tree_interp" || kind == "multi_input"
+               || kind == "program" || kind == "build") {
         // --execute; extra inputs / flags come from .args
-    } else if (key == "unit/rule_probe") {
-        // The one kind whose binary is NOT cpplet (#322). Linked mode
-        // cannot run it — `rule-probe` has its own main(). It moves to
-        // spawn mode in #908; until then say so instead of pretending.
-        die("kind 'unit/rule_probe' runs a different binary and needs spawn "
-            "mode (#908); use tests/run-one.sh for it");
-    } else if (key == "unit/pp_lexer") {
+    } else if (kind == "rule_probe") {
+        s.needs_spawn = true;
+        s.is_dump = true;
+    } else if (kind == "pp_lexer") {
         dump_flag = "--dump-pp-tokens";
-    } else if (key == "unit/preprocessor") {
+    } else if (kind == "preprocessor") {
         dump_flag = "--dump-preprocessed-tokens";
-    } else if (key == "unit/literal_escape_resolver") {
+    } else if (kind == "literal_escape_resolver") {
         dump_flag = "--dump-escape-resolved-tokens";
-    } else if (key == "unit/string_literal_concatenator") {
+    } else if (kind == "string_literal_concatenator") {
         dump_flag = "--dump-concatenated-tokens";
-    } else if (key == "unit/token_lexer") {
+    } else if (kind == "token_lexer") {
         dump_flag = "--dump-tokens";
-    } else if (key == "unit/parser") {
+    } else if (kind == "parser") {
         dump_flag = "--dump-ast";
-    } else if (key == "unit/symbols") {
+    } else if (kind == "symbols") {
         dump_flag = "--dump-symbols";
-    } else if (key == "unit/resolved_ast") {
+    } else if (kind == "resolved_ast") {
         dump_flag = "--dump-resolved-ast";
-    } else if (key == "unit/instantiations") {
+    } else if (kind == "instantiations") {
         dump_flag = "--dump-instantiations";
-    } else if (key == "unit/instance_symbols") {
+    } else if (kind == "instance_symbols") {
         dump_flag = "--dump-instance-symbols";
-    } else if (key == "unit/tree_ir") {
+    } else if (kind == "tree_ir") {
         dump_flag = "--dump-tree-ir";
     } else {
-        die("unknown test kind '" + key + "' for " + input.string());
+        s.spec_error = "unknown test kind '" + kind + "'";
+        return s;
     }
-    s.is_dump = !dump_flag.empty();
+    if (!dump_flag.empty()) s.is_dump = true;
 
-    s.argv.push_back("cpplet");
+    s.argv.push_back(s.needs_spawn ? probe_binary() : std::string("cpplet"));
     for (const auto& a : extra) s.argv.push_back(a);
     if (s.is_dump) {
-        s.argv.push_back(dump_flag);
+        if (!dump_flag.empty()) s.argv.push_back(dump_flag);
         s.argv.push_back(input.string());
-    } else if (key == "unit/build") {
+    } else if (kind == "build") {
         // The whole invocation lives in .args (`build` + a fixture project
         // dir); the .in is a placeholder the command never reads.
-    } else if (s.suite == "std") {
+    } else if (is_std) {
         s.argv.push_back("--execute");
         s.argv.push_back("-I");
         s.argv.push_back("std");
@@ -278,7 +305,7 @@ TestSpec build_spec(const fs::path& input) {
 }
 
 // ---------------------------------------------------------------------------
-// Running one test: fork, capture, verdict
+// One job: fork, capture, verdict
 // ---------------------------------------------------------------------------
 
 struct RunResult {
@@ -308,6 +335,16 @@ struct RunResult {
     argv.reserve(spec.argv.size() + 1);
     for (const auto& a : spec.argv) argv.push_back(const_cast<char*>(a.c_str()));
     argv.push_back(nullptr);
+
+    if (spec.needs_spawn) {
+        // Replaces this image, so the shared page can never be written —
+        // the parent knows not to expect a record for a spawn job.
+        execv(argv[0], argv.data());
+        std::fprintf(stderr, "cpplet-test: cannot exec %s: %s\n", argv[0],
+                     std::strerror(errno));
+        std::fflush(nullptr);
+        _exit(127);
+    }
 
     int rc = 1;
     driver::RunReport report;
@@ -350,10 +387,9 @@ struct RunResult {
     verdict->transitions = report.liveness.transitions;
     // NOTE: `exit_code` is the CLAMPED value — `Compiler` applies `& 0xff`
     // before returning it (compiler.cpp), so the guest's unclamped `int64`
-    // does not reach here yet. Carrying it is worth doing (it is free on
-    // this path and the clamp is a process-boundary artefact) but it means
-    // widening what `Compiler::execute` reports, which belongs with the
-    // rest of the verdict record in #907.
+    // does not reach here yet. Carrying it is worth doing (the clamp is a
+    // process-boundary artefact) but it means widening what
+    // `Compiler::execute` reports; tracked with the rest of the record.
     std::snprintf(verdict->message, sizeof(verdict->message), "%s",
                   message.c_str());
 
@@ -371,14 +407,25 @@ struct RunResult {
     _exit(rc);
 }
 
-RunResult run_test(const TestSpec& spec, int timeout_seconds) {
+// Parent-side state for one in-flight test.
+struct Job {
+    TestSpec spec;
+    std::size_t index = 0;          // position in the discovery order
+    pid_t pid = -1;
+    int fd = -1;                    // read end; -1 once drained
+    Verdict* page = nullptr;
+    clock_type::time_point deadline;
     RunResult result;
+    bool timed_out = false;
+    bool finished = false;
+};
 
+void start_job(Job& job, int timeout_seconds) {
     void* page = mmap(nullptr, sizeof(Verdict), PROT_READ | PROT_WRITE,
                       MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (page == MAP_FAILED) die("mmap for the verdict channel failed");
-    auto* verdict = static_cast<Verdict*>(page);
-    std::memset(verdict, 0, sizeof(Verdict));
+    job.page = static_cast<Verdict*>(page);
+    std::memset(job.page, 0, sizeof(Verdict));
 
     int fds[2];
     if (pipe(fds) != 0) die("pipe failed");
@@ -393,187 +440,290 @@ RunResult run_test(const TestSpec& spec, int timeout_seconds) {
     if (pid < 0) die("fork failed");
     if (pid == 0) {
         close(fds[0]);
-        run_child(spec, verdict, fds[1]);
+        run_child(job.spec, job.page, fds[1]);
     }
     close(fds[1]);
     // The parent also sets the group, so a deadline that fires before the
     // child reaches its own setpgid still has a group to kill.
     setpgid(pid, pid);
 
-    using clock = std::chrono::steady_clock;
-    const auto deadline = clock::now() + std::chrono::seconds(timeout_seconds);
-    bool timed_out = false;
+    job.pid = pid;
+    job.fd = fds[0];
+    job.deadline = clock_type::now() + std::chrono::seconds(timeout_seconds);
+}
 
-    for (;;) {
-        const auto now = clock::now();
-        if (now >= deadline) { timed_out = true; break; }
-        const auto left =
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-        struct pollfd pfd { fds[0], POLLIN, 0 };
-        const int pr = poll(&pfd, 1, static_cast<int>(left.count()));
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (pr == 0) { timed_out = true; break; }
-        char buf[8192];
-        const ssize_t n = read(fds[0], buf, sizeof(buf));
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (n == 0) break;   // EOF — the child is done writing
-        result.output.append(buf, static_cast<std::size_t>(n));
-    }
-
-    if (timed_out) {
-        // Kill the GROUP, not just the child: a test that spawned
-        // anything must not outlive its deadline.
-        kill(-pid, SIGKILL);
-        kill(pid, SIGKILL);
-        // Drain whatever is already buffered so a hung test still shows
-        // what it managed to print. NON-blocking on purpose: a blocking
-        // read here would hang the harness itself if anything still holds
-        // the write end, which is precisely the failure mode the deadline
-        // exists to prevent.
-        fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL, 0) | O_NONBLOCK);
-        for (;;) {
-            char buf[8192];
-            const ssize_t n = read(fds[0], buf, sizeof(buf));
-            if (n <= 0) break;
-            result.output.append(buf, static_cast<std::size_t>(n));
+// Reap `job` once its pipe is drained (or its deadline has passed) and
+// turn what we observed into a verdict.
+void finish_job(Job& job) {
+    if (job.timed_out) {
+        // Kill the GROUP, not just the child: a test that spawned anything
+        // must not outlive its deadline.
+        kill(-job.pid, SIGKILL);
+        kill(job.pid, SIGKILL);
+        if (job.fd >= 0) {
+            // Drain what is already buffered so a hung test still shows
+            // what it managed to print. NON-blocking on purpose: a
+            // blocking read would hang the harness itself if anything
+            // still holds the write end, which is the very failure mode
+            // the deadline exists to prevent.
+            fcntl(job.fd, F_SETFL, fcntl(job.fd, F_GETFL, 0) | O_NONBLOCK);
+            for (;;) {
+                char buf[8192];
+                const ssize_t n = read(job.fd, buf, sizeof(buf));
+                if (n <= 0) break;
+                job.result.output.append(buf, static_cast<std::size_t>(n));
+            }
         }
     }
-    close(fds[0]);
+    if (job.fd >= 0) { close(job.fd); job.fd = -1; }
 
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    while (waitpid(job.pid, &status, 0) < 0 && errno == EINTR) {}
+    if (WIFSIGNALED(status)) job.result.signal = WTERMSIG(status);
 
-    if (WIFSIGNALED(status)) result.signal = WTERMSIG(status);
-
-    if (timed_out) {
-        result.outcome = Outcome::Timeout;
-        result.exit_code = 124;
-    } else if (verdict->magic != kVerdictMagic) {
+    RunResult& r = job.result;
+    if (job.timed_out) {
+        r.outcome = Outcome::Timeout;
+        r.exit_code = 124;
+    } else if (job.spec.needs_spawn) {
+        // After `exec` there is no record by construction; the verdict is
+        // rc plus streams, exactly what the bash runner had.
+        r.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+        r.outcome = WIFSIGNALED(status) ? Outcome::NoRecord
+                                        : Outcome::NoExecution;
+    } else if (job.page->magic != kVerdictMagic) {
         // Absence of a record IS the verdict: the child died before it
         // could describe what happened.
-        result.outcome = Outcome::NoRecord;
-        result.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+        r.outcome = Outcome::NoRecord;
+        r.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
     } else {
-        result.exit_code = verdict->exit_code;
-        result.entered_main = verdict->entered_main != 0;
-        result.transitions = verdict->transitions;
-        result.message = verdict->message;
+        r.exit_code = job.page->exit_code;
+        r.entered_main = job.page->entered_main != 0;
+        r.transitions = job.page->transitions;
+        r.message = job.page->message;
         const auto completion =
-            static_cast<ExecutionLiveness::Completion>(verdict->completion);
+            static_cast<ExecutionLiveness::Completion>(job.page->completion);
         if (completion == ExecutionLiveness::Completion::Trapped) {
-            result.outcome = Outcome::Trapped;
+            r.outcome = Outcome::Trapped;
         } else if (completion == ExecutionLiveness::Completion::Returned) {
             // THE liveness rule (#901). The interpreter says it completed a
             // run; the step counter says nothing was stepped. A compiler
             // that executed nothing produces exactly "exit 0, no output" —
-            // the shape 845/1088 tree_interp and 123/123 sampled std tests
-            // assert. Whatever the golden says, this is not a pass.
-            result.outcome = result.entered_main ? Outcome::GuestReturned
-                                                 : Outcome::DidNotRun;
-        } else if (verdict->had_errors) {
-            result.outcome = Outcome::Rejected;
+            // the shape most of the behavioural corpus asserts.
+            r.outcome = r.entered_main ? Outcome::GuestReturned
+                                       : Outcome::DidNotRun;
+        } else if (job.page->had_errors) {
+            r.outcome = Outcome::Rejected;
         } else {
-            result.outcome = Outcome::NoExecution;
+            r.outcome = Outcome::NoExecution;
         }
     }
 
-    munmap(page, sizeof(Verdict));
-    return result;
+    // Self-test hook, and the ONLY reason it exists: a HEALTHY compiler can
+    // never produce the `DidNotRun` observation, so `run-harness-selftest.sh`
+    // would have no way to pin the liveness rule against rotting away.
+    // Forcing the observation here tests the part that can actually rot —
+    // the classification and the reporting. The switch deliberately lives
+    // in the harness and NOT in cpplet: a "do not execute the program"
+    // flag inside the compiler would be the exact failure this whole
+    // mechanism exists to catch, one leaked environment variable away.
+    if (const char* sim = std::getenv("CPPLET_TEST_SIMULATE_DEAD_RUN")) {
+        if (job.spec.input.filename().string() == sim
+            && r.outcome == Outcome::GuestReturned) {
+            r.outcome = Outcome::DidNotRun;
+            r.entered_main = false;
+        }
+    }
+
+    munmap(job.page, sizeof(Verdict));
+    job.page = nullptr;
+    job.finished = true;
+}
+
+// Run every spec, at most `jobs` at a time. Results land in `out` at the
+// spec's own index, so reporting order is the discovery order regardless
+// of who finished first.
+void run_all(const std::vector<TestSpec>& specs, int jobs, int timeout_seconds,
+             std::vector<RunResult>& out, bool progress) {
+    out.assign(specs.size(), RunResult{});
+    std::vector<std::unique_ptr<Job>> active;
+    std::size_t next = 0, done = 0;
+
+    while (done < specs.size()) {
+        while (static_cast<int>(active.size()) < jobs && next < specs.size()) {
+            auto job = std::make_unique<Job>();
+            job->spec = specs[next];
+            job->index = next++;
+            start_job(*job, timeout_seconds);
+            active.push_back(std::move(job));
+        }
+        if (active.empty()) break;
+
+        std::vector<struct pollfd> pfds;
+        std::vector<std::size_t> owners;
+        auto soonest = clock_type::now() + std::chrono::hours(1);
+        for (std::size_t i = 0; i < active.size(); ++i) {
+            if (active[i]->fd >= 0) {
+                pfds.push_back({active[i]->fd, POLLIN, 0});
+                owners.push_back(i);
+            }
+            soonest = std::min(soonest, active[i]->deadline);
+        }
+
+        const auto now = clock_type::now();
+        int wait_ms = 0;
+        if (soonest > now)
+            wait_ms = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    soonest - now).count()) + 1;
+        if (!pfds.empty()) {
+            const int pr = poll(pfds.data(), pfds.size(),
+                                wait_ms > 0 ? wait_ms : 0);
+            if (pr < 0 && errno != EINTR) die("poll failed");
+            if (pr > 0) {
+                for (std::size_t k = 0; k < pfds.size(); ++k) {
+                    if (!(pfds[k].revents & (POLLIN | POLLHUP | POLLERR)))
+                        continue;
+                    Job& job = *active[owners[k]];
+                    char buf[8192];
+                    const ssize_t n = read(job.fd, buf, sizeof(buf));
+                    if (n > 0) {
+                        job.result.output.append(buf,
+                                                 static_cast<std::size_t>(n));
+                    } else if (n == 0) {
+                        close(job.fd);   // EOF — the child is done writing
+                        job.fd = -1;
+                    } else if (errno != EINTR && errno != EAGAIN) {
+                        close(job.fd);
+                        job.fd = -1;
+                    }
+                }
+            }
+        }
+
+        const auto after = clock_type::now();
+        for (auto& job : active) {
+            if (job->finished) continue;
+            if (after >= job->deadline) job->timed_out = true;
+            if (job->fd < 0 || job->timed_out) finish_job(*job);
+        }
+
+        for (auto it = active.begin(); it != active.end();) {
+            if ((*it)->finished) {
+                out[(*it)->index] = std::move((*it)->result);
+                ++done;
+                if (progress) {
+                    std::fprintf(stderr, "\r  %zu/%zu", done, specs.size());
+                    std::fflush(stderr);
+                }
+                it = active.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (progress) std::fprintf(stderr, "\r                    \r");
 }
 
 // ---------------------------------------------------------------------------
 // Verdict reporting
 // ---------------------------------------------------------------------------
 
-void print_diff(const std::string& expected, const std::string& actual) {
-    // Deliberately not a full diff algorithm: the harness prints both
-    // sides and the first differing line, which is what a failing golden
-    // needs. Suite mode (#907) can grow a real diff.
+void print_diff(const std::string& expected, const std::string& actual,
+                std::ostream& out) {
+    // Deliberately not a full diff algorithm: the harness prints the first
+    // differing line, which is what a failing golden needs to be actionable.
     std::istringstream e(expected), a(actual);
     std::string el, al;
     std::size_t line = 1;
     while (true) {
         const bool he = static_cast<bool>(std::getline(e, el));
         const bool ha = static_cast<bool>(std::getline(a, al));
-        if (!he && !ha) break;
+        if (!he && !ha) return;
         if (he != ha || el != al) {
-            std::cout << "  first difference at line " << line << ":\n";
-            std::cout << "    expected: " << (he ? el : "<end of file>") << '\n';
-            std::cout << "    actual:   " << (ha ? al : "<end of file>") << '\n';
+            out << "  first difference at line " << line << ":\n";
+            out << "    expected: " << (he ? el : "<end of file>") << '\n';
+            out << "    actual:   " << (ha ? al : "<end of file>") << '\n';
             return;
         }
         ++line;
     }
 }
 
-int report(const TestSpec& spec, const RunResult& r, int timeout_seconds) {
-    const fs::path expected_path = fs::path(spec.input).replace_extension(".expected");
+enum class Grade { Pass, Fail, Skip };
+
+// Grade one finished test and write the human-facing detail into `out`.
+Grade grade(const TestSpec& spec, const RunResult& r, int timeout_seconds,
+            std::ostream& out) {
+    const fs::path expected_path =
+        fs::path(spec.input).replace_extension(".expected");
     const fs::path exit_path = fs::path(spec.input).replace_extension(".exit");
     const std::string rel = spec.input.string();
 
-    if (r.outcome == Outcome::Timeout) {
-        std::cout << "FAIL " << rel << " (TIMEOUT after " << timeout_seconds
-                  << "s)\n";
-        return 124;
+    if (!spec.spec_error.empty()) {
+        out << "FAIL " << rel << '\n';
+        out << "  " << spec.spec_error << " — the harness does not know how"
+               " to run it, so it asserts nothing (#293).\n";
+        return Grade::Fail;
     }
-    if (r.outcome == Outcome::NoRecord) {
-        std::cout << "FAIL " << rel << '\n';
-        std::cout << "  the child died without writing a verdict";
-        if (r.signal) std::cout << " (signal " << r.signal << ")";
-        std::cout << " — this is a crash in cpplet, not a test failure\n";
-        if (!r.output.empty()) std::cout << r.output;
-        return 1;
+    if (r.outcome == Outcome::Timeout) {
+        out << "FAIL " << rel << " (TIMEOUT after " << timeout_seconds
+            << "s)\n";
+        return Grade::Fail;
+    }
+    if (r.outcome == Outcome::NoRecord && !spec.needs_spawn) {
+        out << "FAIL " << rel << '\n';
+        out << "  the child died without writing a verdict";
+        if (r.signal) out << " (signal " << r.signal << ")";
+        out << " — this is a crash in cpplet, not a test failure\n";
+        if (!r.output.empty()) out << r.output;
+        return Grade::Fail;
     }
 
+    std::ostringstream detail;
     bool fail = false;
 
     if (spec.is_dump) {
         // A missing golden asserts nothing, so it is a FAIL, never a quiet
-        // pass (#294) — the single-test half of the same rule the suite
-        // runners carry.
+        // pass (#294).
         if (!file_exists(expected_path)) {
-            std::cout << "FAIL " << rel << '\n';
-            std::cout << "  no golden: " << expected_path.string()
-                      << " is missing, so this dump test\n";
-            std::cout << "  asserts nothing — create it with --bless and READ"
-                         " the diff.\n";
-            return 1;
+            out << "FAIL " << rel << '\n';
+            out << "  no golden: " << expected_path.string()
+                << " is missing, so this dump test\n";
+            out << "  asserts nothing — create it with --bless and READ the"
+                   " diff.\n";
+            return Grade::Fail;
         }
         const std::string expected = read_file(expected_path);
         if (expected != r.output) {
-            std::cout << "  golden mismatch\n";
-            print_diff(expected, r.output);
+            detail << "  golden mismatch\n";
+            print_diff(expected, r.output, detail);
             fail = true;
         }
         if (r.exit_code != 0)
-            std::cout << "  note: cpplet exited " << r.exit_code << '\n';
+            detail << "  note: cpplet exited " << r.exit_code << '\n';
     } else {
         int expected_exit = 0;
-        if (file_exists(exit_path)) expected_exit = std::atoi(read_file(exit_path).c_str());
+        if (file_exists(exit_path))
+            expected_exit = std::atoi(read_file(exit_path).c_str());
 
         if (file_exists(expected_path)) {
             const std::string expected = read_file(expected_path);
             if (expected != r.output) {
-                std::cout << "  golden mismatch\n";
-                print_diff(expected, r.output);
+                detail << "  golden mismatch\n";
+                print_diff(expected, r.output, detail);
                 fail = true;
             }
         } else if (!r.output.empty()) {
-            std::cout << "  unexpected output (expected empty):\n";
+            detail << "  unexpected output (expected empty):\n";
             std::istringstream in(r.output);
             std::string line;
-            while (std::getline(in, line)) std::cout << "    " << line << '\n';
+            while (std::getline(in, line)) detail << "    " << line << '\n';
             fail = true;
         }
         if (r.exit_code != expected_exit) {
-            std::cout << "  exit: expected " << expected_exit << ", got "
-                      << r.exit_code << '\n';
+            detail << "  exit: expected " << expected_exit << ", got "
+                   << r.exit_code << '\n';
             fail = true;
         }
     }
@@ -583,28 +733,30 @@ int report(const TestSpec& spec, const RunResult& r, int timeout_seconds) {
     // reproduces exactly — so this is the check that has to be able to
     // overrule a green golden, not the other way round.
     if (r.outcome == Outcome::DidNotRun) {
-        std::cout << "  liveness: the interpreter reported a completed run"
-                     " having executed NOTHING\n";
-        std::cout << "  (entered_main=false, transitions=" << r.transitions
-                  << " — all of them global initialisation). Whatever the\n";
-        std::cout << "  golden says, this asserts nothing about execution."
-                     " See #901.\n";
+        detail << "  liveness: the interpreter reported a completed run"
+                  " having executed NOTHING\n";
+        detail << "  (entered_main=false, transitions=" << r.transitions
+               << " — all of them global initialisation). Whatever the\n";
+        detail << "  golden says, this asserts nothing about execution."
+                  " See #901.\n";
         fail = true;
     }
 
     if (!fail) {
-        std::cout << "PASS " << rel;
+        out << "PASS " << rel;
         if (r.outcome == Outcome::GuestReturned)
-            std::cout << "  [ran, " << r.transitions << " steps]";
-        std::cout << '\n';
-        return 0;
+            out << "  [ran, " << r.transitions << " steps]";
+        out << '\n';
+        return Grade::Pass;
     }
-    std::cout << "FAIL " << rel << "  [" << outcome_label(r.outcome) << "]\n";
-    return 1;
+    out << "FAIL " << rel << "  [" << outcome_label(r.outcome) << "]\n";
+    out << detail.str();
+    return Grade::Fail;
 }
 
 int bless(const TestSpec& spec, const RunResult& r) {
-    const fs::path expected_path = fs::path(spec.input).replace_extension(".expected");
+    const fs::path expected_path =
+        fs::path(spec.input).replace_extension(".expected");
     const fs::path exit_path = fs::path(spec.input).replace_extension(".exit");
 
     // Refuse to bless a run that proves nothing. Blessing the golden of a
@@ -647,63 +799,165 @@ int bless(const TestSpec& spec, const RunResult& r) {
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Discovery
+// ---------------------------------------------------------------------------
+
+// `.skip` is the ONE sanctioned way for a test not to run, and its first
+// line names the blocking issue. Reported apart from passes, never as one.
+bool skipped(const fs::path& input, std::string& reason) {
+    const fs::path skip_path = fs::path(input).replace_extension(".skip");
+    if (!file_exists(skip_path)) return false;
+    reason = read_file(skip_path);
+    const auto nl = reason.find('\n');
+    if (nl != std::string::npos) reason.resize(nl);
+    return true;
+}
+
+// A directory holding `.in` files directly is one test kind; otherwise
+// every subdirectory is a kind. Both forms are accepted so a sweep can be
+// scoped to `tests/unit` or to one kind.
+std::vector<fs::path> discover(const fs::path& root) {
+    std::vector<fs::path> found;
+    std::error_code ec;
+    if (!fs::is_directory(root, ec)) die("not a directory: " + root.string());
+
+    bool has_direct = false;
+    for (const auto& f : fs::directory_iterator(root, ec)) {
+        if (f.is_regular_file() && f.path().extension() == ".in") {
+            has_direct = true;
+            found.push_back(f.path());
+        }
+    }
+    if (!has_direct) {
+        for (const auto& dir : fs::directory_iterator(root, ec)) {
+            if (!dir.is_directory()) continue;
+            std::error_code ec2;
+            for (const auto& f : fs::directory_iterator(dir.path(), ec2))
+                if (f.is_regular_file() && f.path().extension() == ".in")
+                    found.push_back(f.path());
+        }
+    }
+    std::sort(found.begin(), found.end());
+    return found;
+}
+
+int default_jobs() {
+    const long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? static_cast<int>(n) : 4;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::cerr <<
-            "usage: cpplet-test <test> [--bless|--cmd]\n"
-            "\n"
-            "Runs ONE cpplet test in a forked child, taking its verdict from\n"
-            "interpreter state rather than from a process exit code (#906;\n"
-            "design in #901). <test> is a path to a .in file or a bare name.\n"
-            "\n"
-            "  --bless   overwrite .expected/.exit from the actual run\n"
-            "  --cmd     print the command the test would run\n"
-            "\n"
-            "Timeout: 20s by default; override with TIMEOUT=N.\n";
-        return 2;
-    }
-
-    const std::string query = argv[1];
+    std::string query;
+    std::string suite_dir;
     bool do_bless = false, do_cmd = false;
-    for (int i = 2; i < argc; ++i) {
+    int jobs = 0;
+
+    for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--bless") do_bless = true;
         else if (a == "--cmd") do_cmd = true;
-        else die("unknown option " + a);
+        else if (a == "--suite" && i + 1 < argc) suite_dir = argv[++i];
+        else if (a.rfind("--suite=", 0) == 0) suite_dir = a.substr(8);
+        else if (a == "-j" && i + 1 < argc) jobs = std::atoi(argv[++i]);
+        else if (a.rfind("-j", 0) == 0 && a.size() > 2) jobs = std::atoi(a.c_str() + 2);
+        else if (a[0] == '-') die("unknown option " + a);
+        else if (query.empty()) query = a;
+        else die("unexpected argument " + a);
     }
 
-    int timeout_seconds = 20;
+    if (query.empty() && suite_dir.empty()) {
+        std::cerr <<
+            "usage: cpplet-test <test> [--bless|--cmd]\n"
+            "       cpplet-test --suite <dir> [-j N]\n"
+            "\n"
+            "Runs cpplet tests in forked children, taking each verdict from\n"
+            "interpreter state rather than from a process exit code (#906/#907;\n"
+            "design in #901). <test> is a path to a .in file or a bare name;\n"
+            "<dir> is a suite root (tests/unit) or one kind (tests/std/vector).\n"
+            "\n"
+            "  --bless   overwrite .expected/.exit from the actual run\n"
+            "  --cmd     print the command the test would run\n"
+            "  -j N      concurrent tests (default: online CPUs)\n"
+            "\n"
+            "Timeout: 20s single / 60s suite; override with TIMEOUT=N.\n";
+        return 2;
+    }
+
+    const bool suite_mode = !suite_dir.empty();
+    if (suite_mode && (do_bless || do_cmd))
+        die("--bless and --cmd take a single test, not --suite");
+
+    int timeout_seconds = suite_mode ? 60 : 20;
     if (const char* t = std::getenv("TIMEOUT")) {
         const int v = std::atoi(t);
         if (v > 0) timeout_seconds = v;
     }
+    if (jobs <= 0) jobs = suite_mode ? default_jobs() : 1;
 
-    const fs::path input = resolve_test(query);
+    // ---- single test -------------------------------------------------------
+    if (!suite_mode) {
+        const fs::path input = resolve_test(query);
+        std::string reason;
+        if (skipped(input, reason)) {
+            std::cout << "SKIP " << input.string() << "  " << reason << '\n';
+            return 0;
+        }
+        const TestSpec spec = build_spec(input);
+        if (!spec.spec_error.empty()) die(spec.spec_error + " for " + input.string());
 
-    // `.skip` is the ONE sanctioned way for a test not to run, and its
-    // first line names the blocking issue. Reported apart from passes,
-    // never as one.
-    const fs::path skip_path = fs::path(input).replace_extension(".skip");
-    if (file_exists(skip_path)) {
-        std::string reason = read_file(skip_path);
-        const auto nl = reason.find('\n');
-        if (nl != std::string::npos) reason.resize(nl);
-        std::cout << "SKIP " << input.string() << "  " << reason << '\n';
-        return 0;
+        if (do_cmd) {
+            for (std::size_t i = 0; i < spec.argv.size(); ++i)
+                std::cout << (i ? " " : "") << spec.argv[i];
+            std::cout << '\n';
+            return 0;
+        }
+
+        std::vector<RunResult> results;
+        run_all({spec}, 1, timeout_seconds, results, /*progress=*/false);
+        if (do_bless) return bless(spec, results[0]);
+        return grade(spec, results[0], timeout_seconds, std::cout)
+                       == Grade::Pass ? 0 : 1;
     }
 
-    const TestSpec spec = build_spec(input);
+    // ---- suite -------------------------------------------------------------
+    const std::vector<fs::path> inputs = discover(suite_dir);
+    if (inputs.empty()) die("no .in files under " + suite_dir);
 
-    if (do_cmd) {
-        for (std::size_t i = 0; i < spec.argv.size(); ++i)
-            std::cout << (i ? " " : "") << spec.argv[i];
-        std::cout << '\n';
-        return 0;
+    std::vector<TestSpec> specs;
+    std::vector<fs::path> skipped_tests;
+    std::vector<std::string> skip_reasons;
+    for (const auto& in : inputs) {
+        std::string reason;
+        if (skipped(in, reason)) {
+            skipped_tests.push_back(in);
+            skip_reasons.push_back(reason);
+            continue;
+        }
+        specs.push_back(build_spec(in));
     }
 
-    const RunResult r = run_test(spec, timeout_seconds);
-    if (do_bless) return bless(spec, r);
-    return report(spec, r, timeout_seconds);
+    std::vector<RunResult> results;
+    run_all(specs, jobs, timeout_seconds, results, /*progress=*/true);
+
+    // Printed in DISCOVERY order, not completion order, so two runs of the
+    // same corpus are diffable against each other and against the bash
+    // runner's output.
+    std::size_t passed = 0, failed = 0;
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        std::ostringstream line;
+        const Grade g = grade(specs[i], results[i], timeout_seconds, line);
+        if (g == Grade::Pass) ++passed; else ++failed;
+        std::cout << line.str();
+    }
+
+    for (std::size_t i = 0; i < skipped_tests.size(); ++i)
+        std::cout << "SKIP " << skipped_tests[i].string() << "  "
+                  << skip_reasons[i] << '\n';
+
+    std::cout << "\npassed: " << passed << ", failed: " << failed
+              << ", skipped: " << skipped_tests.size() << '\n';
+    return failed ? 1 : 0;
 }

@@ -20,20 +20,39 @@ tests/run-one.sh <name>  # ONE test by name/path; --bless regenerates golden;
                          # --cmd prints the underlying cpplet command;
                          # TIMEOUT=N (default 20s), exit 124 on hang
 ./cpplet-test <name>     # SAME test, same protocol, but linked instead of
-                         # spawned (#906; design in #901). Prefer it for
-                         # behavioural tests: it also reports whether the
-                         # program ACTUALLY RAN, which no exit code can
-                         # say. `--bless` / `--cmd` / TIMEOUT as above; it
-                         # refuses to bless a run that executed nothing.
-                         # Not yet: rule_probe (a different binary — #908)
-                         # and suite mode (#907), so the bash runners are
-                         # still what CI and the full sweeps use.
+                         # spawned (#906/#907; design in #901). PREFER IT:
+                         # it also reports whether the program ACTUALLY
+                         # RAN, which no exit code can say, and it names
+                         # the three things exit 1 conflates — a guest
+                         # `return 1` PASSes with `[ran, N steps]` while a
+                         # trap and a rejected compilation FAIL with
+                         # distinct labels. `--bless` / `--cmd` / TIMEOUT
+                         # as above; it refuses to bless a run that
+                         # executed nothing.
+./cpplet-test --suite <dir> [-j N]
+                         # whole suite (a suite root like tests/unit, or
+                         # one kind like tests/std/vector). Same protocol
+                         # and same verdicts as the bash runners — the
+                         # per-test A/B is byte-identical on both corpora
+                         # — but ~1.8x faster (unit 27s vs 49s) because
+                         # tests fork instead of spawning processes.
+                         # Still missing vs bash: main.cpp's own driver
+                         # surface, which linking bypasses (#908). CI
+                         # stays on the bash runners until then.
 tests/run-unit.sh        # ~1300 unit goldens (~fast)
-tests/run-harness-selftest.sh   # seconds; asserts run-unit.sh's OWN
-                         # verdict accounting (#293) by pointing it at
-                         # tests/harness-fixtures/ — a deliberately
-                         # FAILING 5-case tree. Never "fix" those
-                         # fixtures; each pins one invariant below.
+tests/run-harness-selftest.sh   # seconds; asserts BOTH runners' OWN
+                         # verdict accounting (#293/#907) by pointing
+                         # them at tests/harness-fixtures/ — a
+                         # deliberately FAILING 6-case tree. Never "fix"
+                         # those fixtures; each pins one invariant below.
+                         # `dead_run.in` pins the liveness rule and needs
+                         # CPPLET_TEST_SIMULATE_DEAD_RUN, because a
+                         # HEALTHY compiler can never produce the
+                         # "executed nothing" observation. That switch
+                         # lives in the harness and must NEVER be added
+                         # to cpplet: a "don't run the program" flag in
+                         # the compiler is the exact failure this whole
+                         # mechanism exists to catch.
 tests/run-std.sh         # ~820 std tests     (~40 core-min! avoid full runs;
                          # takes NO directory/filter argument — a stray arg is
                          # silently ignored and the FULL suite runs)
@@ -83,8 +102,11 @@ of guessing from the exit code, so it FAILs a test whose program never
 ran no matter what the golden says. On the same mutant it turns 136 of
 150 sampled tree_interp passes into 4 (all four `*_diagnosed` tests,
 which assert a REJECTION and legitimately never execute), and 40/40 std
-passes into 0. Under the bash runners the blind spot is still there —
-they are what CI runs until #907.
+passes into 0. Sweeping the healthy compiler through it found **no**
+existing dead test (1133 pass / 1 skip / 0 liveness failures over the
+unit behavioural corpus), so this is a regression detector, not a
+cleanup job. Under the bash runners the blind spot is still there — they
+are what CI runs until #908.
 
 `tests/unit/rule_probe/` is the one kind whose binary is NOT cpplet: it
 runs `./rule-probe` (#322), which parses with a chosen subset of the
@@ -93,7 +115,10 @@ tree. `rule-probe --list-rules` names the selectable rules;
 `rule-probe --rule=<name> [--no-skeleton] <file>` isolates one. Use it
 to attribute a mis-parse to a rule (or to prove a rule is NOT the one
 folding a shape) without reading the other 106. Details:
-src/parser/README.md.
+src/parser/README.md. It is also the one kind `cpplet-test` cannot LINK:
+it forks and `exec`s the probe instead, so that kind gets no liveness
+claim — after `exec` the child's memory is replaced and no verdict record
+can come back.
 
 ## CLI flags (main.cpp)
 

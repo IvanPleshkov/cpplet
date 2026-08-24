@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Self-test for tests/run-unit.sh's verdict accounting (#293).
+# Self-test for the test runners' OWN verdict accounting (#293, #907).
 #
 # #293 was not a compiler bug: `tests/unit/template/` was not a runner-
 # mapped kind, so a real behavioural regression test fell through to the
@@ -10,9 +10,15 @@
 # The holes were closed by #294 (missing golden FAILs; `.skip` is the
 # only opt-out) and #458 (unmapped kind FAILs; skips are counted apart
 # from passes) — but nothing PINNED them, so they could silently rot
-# back. This script does: it points run-unit.sh at tests/harness-fixtures
-# (a deliberately failing 5-case tree) via the UNIT_DIR override and
-# asserts the exact verdict for each case plus the summary counts.
+# back. This script does: it points a runner at tests/harness-fixtures
+# (a deliberately failing tree) and asserts the exact verdict for each
+# case plus the summary counts.
+#
+# Since #907 there are TWO runners — the bash `run-unit.sh` and the linked
+# `./cpplet-test` — and both are checked here, because the invariants
+# belong to the test protocol, not to one implementation. The binary
+# carries one extra invariant the bash runner cannot have: a test whose
+# program never RAN must FAIL even when its golden matches (#901).
 #
 #   tests/run-harness-selftest.sh
 #
@@ -25,59 +31,133 @@ set -u
 REPO_ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 cd "${REPO_ROOT}"
 
-out="$(UNIT_DIR=tests/harness-fixtures tests/run-unit.sh 2>&1)"
-suite_exit=$?
-
+FIXTURES=tests/harness-fixtures
 failures=0
-check() {
-    local what="$1" pattern="$2"
-    if grep -qF -- "${pattern}" <<< "${out}"; then
-        echo "ok   ${what}"
-    else
-        echo "FAIL ${what}"
-        echo "     expected to find: ${pattern}"
+
+# ---------------------------------------------------------------------------
+# Invariants shared by both runners
+# ---------------------------------------------------------------------------
+#
+# `$1` is the runner's name, `$2` its output, `$3` the exit status, and
+# `$4` the path prefix it prints test names with (bash reports relative to
+# its UNIT_DIR, the binary reports the path it was given).
+check_common_invariants() {
+    local who="$1" out="$2" suite_exit="$3" prefix="$4"
+
+    check() {
+        local what="$1" pattern="$2"
+        if grep -qF -- "${pattern}" <<< "${out}"; then
+            echo "ok   [${who}] ${what}"
+        else
+            echo "FAIL [${who}] ${what}"
+            echo "     expected to find: ${pattern}"
+            failures=$((failures + 1))
+        fi
+    }
+
+    # A tree_interp test that behaves passes — the control. Without it a
+    # broken cpplet would make every other assertion below vacuously true.
+    check "a correct behavioural test PASSes" \
+          "PASS ${prefix}tree_interp/ok.in"
+
+    # The exit code is really gated (absent `.exit` means 0, not "anything").
+    check "a wrong exit code FAILs" \
+          "FAIL ${prefix}tree_interp/wrong_exit.in"
+
+    # #294: `.skip` is the only opt-out, and it says SKIP — not PASS.
+    check "an explicitly parked test SKIPs" \
+          "SKIP ${prefix}tree_interp/parked.in"
+
+    # #294: a dump test with no golden asserts nothing, so it must not pass.
+    check "a dump test with no golden FAILs" \
+          "FAIL ${prefix}parser/no_golden.in"
+    check "the missing-golden failure explains itself" \
+          "no golden:"
+
+    # #458 / the #293 shape itself: an unmapped parent directory is a harness
+    # bug. This is the assertion that would have caught #293 on the day.
+    check "an unmapped test kind FAILs" \
+          "FAIL ${prefix}template/unmapped.in"
+    check "the unmapped-kind failure names the kind" \
+          "unknown test kind 'template'"
+
+    # The accounting itself: the skip counted on its own line, NOT folded
+    # into `passed`.
+    check "skips are counted apart from passes" \
+          "passed: 2, failed: 3, skipped: 1"
+
+    # A suite with failures must exit non-zero, or CI reads it as green.
+    if [[ ${suite_exit} -eq 0 ]]; then
+        echo "FAIL [${who}] a suite with failures exits non-zero"
+        echo "     ${who} exited 0 on a tree with 3 failing tests"
         failures=$((failures + 1))
+    else
+        echo "ok   [${who}] a suite with failures exits non-zero"
     fi
 }
 
-# A tree_interp test that behaves passes — the control. Without it a
-# broken cpplet would make every other assertion below vacuously true.
-check "a correct behavioural test PASSes" \
-      "PASS tree_interp/ok.in"
+# ---------------------------------------------------------------------------
+# Runner 1: the bash suite runner
+# ---------------------------------------------------------------------------
+bash_out="$(UNIT_DIR=${FIXTURES} tests/run-unit.sh 2>&1)"
+bash_exit=$?
+check_common_invariants "bash" "${bash_out}" "${bash_exit}" ""
 
-# The exit code is really gated (absent `.exit` means 0, not "anything").
-check "a wrong exit code FAILs" \
-      "FAIL tree_interp/wrong_exit.in"
-
-# #294: `.skip` is the only opt-out, and it says SKIP — not PASS.
-check "an explicitly parked test SKIPs" \
-      "SKIP tree_interp/parked.in"
-
-# #294: a dump test with no golden asserts nothing, so it must not pass.
-check "a dump test with no golden FAILs" \
-      "FAIL parser/no_golden.in"
-check "the missing-golden failure explains itself" \
-      "no golden:"
-
-# #458 / the #293 shape itself: an unmapped parent directory is a harness
-# bug. This is the assertion that would have caught #293 on the day.
-check "an unmapped test kind FAILs" \
-      "FAIL template/unmapped.in"
-check "the unmapped-kind failure names the kind" \
-      "unknown test kind 'template'"
-
-# The accounting itself: 1 pass, 3 fails, 1 skip — the skip counted on
-# its own line, NOT folded into `passed`.
-check "skips are counted apart from passes" \
-      "passed: 1, failed: 3, skipped: 1"
-
-# A suite with failures must exit non-zero, or CI reads it as green.
-if [[ ${suite_exit} -eq 0 ]]; then
-    echo "FAIL a suite with failures exits non-zero"
-    echo "     run-unit.sh exited 0 on a tree with 3 failing tests"
+# ---------------------------------------------------------------------------
+# Runner 2: the linked harness
+# ---------------------------------------------------------------------------
+if [[ ! -x ./cpplet-test ]]; then
+    echo "FAIL [cpplet-test] binary not found; run \`make\` first"
     failures=$((failures + 1))
 else
-    echo "ok   a suite with failures exits non-zero"
+    echo
+    bin_out="$(./cpplet-test --suite ${FIXTURES} 2>/dev/null)"
+    bin_exit=$?
+    check_common_invariants "cpplet-test" "${bin_out}" "${bin_exit}" "${FIXTURES}/"
+
+    # ---- the invariant only the linked harness can carry (#901) -----------
+    #
+    # A test whose program never executed must FAIL even though its golden
+    # matches and its exit code is right — "exit 42, no output" is exactly
+    # what a compiler that ran NOTHING would also produce.
+    #
+    # A healthy compiler cannot produce that observation, so the harness's
+    # self-test hook forces it for this one fixture. The hook lives in the
+    # harness and deliberately NOT in cpplet: a "do not execute the
+    # program" switch inside the compiler would be the very failure this
+    # mechanism exists to catch.
+    echo
+    dead_out="$(CPPLET_TEST_SIMULATE_DEAD_RUN=dead_run.in \
+                    ./cpplet-test --suite ${FIXTURES} 2>/dev/null)"
+    dead_exit=$?
+
+    dcheck() {
+        local what="$1" pattern="$2"
+        if grep -qF -- "${pattern}" <<< "${dead_out}"; then
+            echo "ok   [liveness] ${what}"
+        else
+            echo "FAIL [liveness] ${what}"
+            echo "     expected to find: ${pattern}"
+            failures=$((failures + 1))
+        fi
+    }
+
+    # Control: without the hook this same fixture PASSes (asserted above as
+    # part of the count 2/3/1), so a FAIL here is the rule firing and not a
+    # broken fixture.
+    dcheck "a test whose program never RAN FAILs despite a matching golden" \
+           "FAIL ${FIXTURES}/tree_interp/dead_run.in"
+    dcheck "the liveness failure explains itself" \
+           "executed NOTHING"
+    dcheck "the liveness failure is counted, not swallowed" \
+           "passed: 1, failed: 4, skipped: 1"
+
+    if [[ ${dead_exit} -eq 0 ]]; then
+        echo "FAIL [liveness] a dead run makes the suite exit non-zero"
+        failures=$((failures + 1))
+    else
+        echo "ok   [liveness] a dead run makes the suite exit non-zero"
+    fi
 fi
 
 echo
@@ -87,6 +167,8 @@ if [[ ${failures} -eq 0 ]]; then
 fi
 echo "harness self-test: ${failures} invariant(s) broken"
 echo
-echo "--- run-unit.sh output on tests/harness-fixtures ---"
-echo "${out}"
+echo "--- run-unit.sh output on ${FIXTURES} ---"
+echo "${bash_out}"
+echo "--- cpplet-test output on ${FIXTURES} ---"
+echo "${bin_out:-<not run>}"
 exit 1

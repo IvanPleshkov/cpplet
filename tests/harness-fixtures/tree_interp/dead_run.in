@@ -1,0 +1,10 @@
+// Liveness fixture (#907, design in #901). A behavioural test that really
+// runs, so it PASSes normally — the self-test then re-runs it under
+// CPPLET_TEST_SIMULATE_DEAD_RUN to pin that the harness FAILs a test whose
+// program did NOT execute. A healthy compiler can never produce that
+// observation on its own, which is exactly why the observation has to be
+// forced to keep the rule from rotting away.
+//
+// Returns 42 per the convention in CLAUDE.md: 42 means "ran to the end",
+// 0 would be indistinguishable from "never ran".
+int main() { return 42; }
