@@ -1,0 +1,3 @@
+<unknown>:22:8: error: brace-initializer with 2 elements matches no constructor of non-aggregate 'P'
+<unknown>:25:8: error: brace-initializer with 3 elements matches no constructor of non-aggregate 'D'
+<unknown>:27:9: error: brace-initializer with 2 elements matches no constructor of non-aggregate 'T3'

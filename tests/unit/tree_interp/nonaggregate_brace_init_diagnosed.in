@@ -1,0 +1,29 @@
+// #882 — brace-initialising a class that has user-declared
+// constructors is a CONSTRUCTOR CALL, not a set of positional field
+// writes. cpplet used to take the aggregate route silently whenever no
+// constructor was selected, so `struct P { P(int); int a, b; };
+// P p{7, 3};` stored a=7, b=3 and never said a word.
+//
+// `validate_aggregate_init` (the 13th validator) rejects the subset
+// that is provable from arity alone: a positional brace list of >= 2
+// elements against a class whose declared constructors cannot accept
+// that many arguments. clang++ 16 rejects all three sites below.
+//
+// One `error:` line per site, in source order; the program never runs
+// (exit 1 — GATE 1 stops the pipeline before PRELUDE, #299).
+
+struct P { P(int); int a; int b; };
+struct D { D(int, int = 1); int a; int b; int c; };
+struct T3 { T3(int, int, int); int a; int b; };
+
+int main() {
+    // 1 — the #882 shape itself: the only constructor takes one
+    //     argument, so `{7, 3}` matches nothing.
+    P p{7, 3};
+    // 2 — ABOVE max. The trailing default widens the window to [1, 2];
+    //     three elements are still out of it.
+    D d{1, 2, 3};
+    // 3 — BELOW min. Window [3, 3], two elements.
+    T3 t{1, 2};
+    return 0;
+}

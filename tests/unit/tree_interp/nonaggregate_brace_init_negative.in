@@ -1,0 +1,120 @@
+// #882 — the must-NOT-fire half of `validate_aggregate_init`. Every
+// declaration below is well-formed C++ that clang++ 16 accepts, and
+// each one sits on a different skip path of the validator. The pass is
+// deliberately ONE-SIDED: whenever an arity window cannot be computed
+// with certainty it must say nothing at all.
+//
+// The whole file is also a liveness check — it must RUN and return 42.
+// A diagnostic anywhere turns that into exit 1, which is exactly the
+// regression this test exists to catch. Failing asserts start at 50.
+//
+// The constructor bodies deliberately store their arguments into the
+// fields in declaration order, so the assertions hold whether the
+// element goes through the constructor or through the (still
+// un-rerouted, #882 step 5) aggregate path. This test pins the
+// DIAGNOSTIC, not the routing.
+
+#include <initializer_list>
+
+// 1 — a real aggregate: positional init is exactly what it means.
+struct Agg { int a; int b; };
+
+// 2 — a constructor whose arity fits exactly.
+struct Fit { int a; int b; Fit(int x, int y) : a(x), b(y) {} };
+
+// 3 — the element count reaches the window only via a trailing
+//     default argument: window [2, 3], two elements.
+struct Deflt {
+    int a; int b; int c;
+    Deflt(int x, int y, int z = 9) : a(x), b(y), c(z) {}
+};
+
+// 4 — an initializer_list constructor accepts a list of any length, so
+//     no arity window can rule it out.
+struct Crate {
+    int total;
+    Crate(std::initializer_list<int> il) : total(0) {
+        for (const int* p = il.begin(); p != il.end(); ++p) {
+            total = total + *p;
+        }
+    }
+};
+
+// 5 — a pack parameter means any arity.
+template <class... Ts>
+struct Pack {
+    int count;
+    Pack(Ts... vs) : count(sizeof...(vs)) {}
+};
+
+// 6 — a constructor TEMPLATE alongside an ordinary one: the class is
+//     non-aggregate, but the template can deduce shapes this pass does
+//     not model, so the whole class is skipped.
+struct Tmpl {
+    int a; int b;
+    Tmpl(int x) : a(x), b(0) {}
+    template <class T> Tmpl(T x, T y) : a(x), b(y) {}
+};
+
+// 7 — inherited constructors: `using Base::Base;` brings in an arity
+//     that is not spelled in this body at all.
+struct Base { int a; int b; Base(int x, int y) : a(x), b(y) {} };
+struct Derived : Base {
+    Derived(int x) : Base(x, 0) {}
+    using Base::Base;
+};
+
+// 8/9 — one element is a copy / conversion and zero is
+//       value-initialisation; both need the element's type, which this
+//       pass does not compute.
+struct Solo {
+    int a; int b;
+    Solo() : a(-1), b(-1) {}
+    Solo(int x) : a(x), b(0) {}
+};
+
+int main() {
+    // 1
+    Agg g{1, 2};
+    if (g.a != 1 || g.b != 2) return 50;
+
+    // 2
+    Fit f{3, 4};
+    if (f.a != 3 || f.b != 4) return 51;
+
+    // 3
+    Deflt d{5, 6};
+    if (d.a != 5 || d.b != 6) return 52;
+    if (d.c != 9) return 53;
+
+    // 4 — four elements against a one-parameter constructor.
+    Crate c{1, 2, 3, 4};
+    if (c.total != 10) return 54;
+
+    // 5
+    Pack p{7, 8, 9};
+    if (p.count != 3) return 55;
+
+    // 6
+    Tmpl t{11, 12};
+    if (t.a != 11 || t.b != 12) return 56;
+
+    // 7
+    Derived v{13, 14};
+    if (v.a != 13 || v.b != 14) return 57;
+
+    // 8 — the copy shape: one element, out of scope.
+    Solo s1{15};
+    Solo s2{s1};
+    if (s2.a != 15 || s2.b != 0) return 58;
+
+    // 9 — the empty list: value-initialisation, out of scope.
+    Solo s3{};
+    if (s3.a != -1 || s3.b != -1) return 59;
+
+    // 10 — a designated list belongs to validate_designated_inits.
+    Agg h{.a = 20, .b = 21};
+    if (h.a != 20 || h.b != 21) return 60;
+
+    return 42;
+}
