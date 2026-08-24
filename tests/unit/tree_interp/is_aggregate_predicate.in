@@ -1,0 +1,125 @@
+// #911 — `__is_aggregate` against all four legs of [dcl.init.aggr]/1.
+//
+// The predicate used to get eight of these wrong, in two families:
+//
+//  * OVER-STRICT (false negatives) — a user-declared destructor, and a
+//    union. Neither disqualifies an aggregate. This is the dangerous
+//    direction: the predicate is the one #882 will hang brace-init on,
+//    and a false negative there turns valid, currently-working code
+//    into a wrong REJECTION.
+//  * OVER-PERMISSIVE (false positives) — private/protected data
+//    members and private/protected/virtual bases were not tested at
+//    all. That is the direction #882 exists to close.
+//
+// Exactly ONE leg is a hierarchy property: "no virtual functions"
+// covers inherited ones (#579). The other three are DIRECT-only, which
+// is the rule and not an approximation — the three `base with …` rows
+// pin that, and each was checked against clang++ 16.
+//
+// Every expected value below comes from clang++ 16's own
+// `__is_aggregate`, not from reading the standard.
+
+// --- leg 1: no user-declared constructors ---------------------------
+struct PlainStruct   { int a; int b; };
+struct UserCtor      { UserCtor(int) {} int a; };
+struct DefaultedCtor { DefaultedCtor() = default; int a; };   // C++20: NOT
+struct ExplicitCtor  { explicit ExplicitCtor(int) {} int a; };
+
+// A DESTRUCTOR is on none of the disqualifying lists.
+struct UserDtor      { ~UserDtor() {} int a; };
+struct DefaultedDtor { ~DefaultedDtor() = default; int a; };
+
+// --- leg 2: no private/protected direct non-static DATA members -----
+class  PrivateData   { int a; public: int b; };
+struct ProtectedData { protected: int a; public: int b; };
+class  AllPublic     { public: int a; };
+// Neither a member function nor a STATIC data member is a non-static
+// data member, so being private does not disqualify either.
+class  PrivateFn     { int f() { return 0; } public: int a; };
+class  PrivateStatic { static int s; public: int a; };
+struct PublicStatic  { static int s; int a; };
+// A BIT-FIELD is a non-static data member like any other. It has its
+// own node kind, so a data-member walk that tests only `VarDecl` sails
+// past it — which the first cut of the #911 fix did.
+class  PrivateBits   { int a : 3; public: int b; };
+struct ProtectedBits { protected: int a : 3; public: int b; };
+struct PublicBits    { int a : 3; int b; };
+class  MutablePriv   { mutable int a; public: int b; };
+class  NsdmiPriv     { int a = 1; public: int b; };
+
+// --- leg 3: no virtual/private/protected base classes ---------------
+struct Base  { int b; };
+struct Base2 { int c; };
+struct PublicBase    : Base { int a; };            // struct ⇒ public
+struct PrivateBase   : private Base { int a; };
+struct ProtectedBase : protected Base { int a; };
+struct VirtualBase   : virtual Base { int a; };
+class  ClassBase     : Base { public: int a; };    // class ⇒ private
+struct TwoPublic     : Base, Base2 { int a; };
+struct TwoOnePrivate : Base, private Base2 { int a; };
+
+// --- leg 4: no virtual functions, INCLUDING inherited ---------------
+struct VirtualFn     { virtual void f() {} int a; };
+struct Polymorphic   { virtual void f() {} };
+struct InheritsVirt  : Polymorphic { int a; };
+
+// --- the other three legs are DIRECT-only ---------------------------
+struct MidPrivBase : private Base { int m; };
+class  MidPrivData { int p; public: int m; };
+struct MidCtor     { MidCtor(int) {} int m; };
+struct OverPrivBase : public MidPrivBase { int a; };
+struct OverPrivData : public MidPrivData { int a; };
+struct OverCtor     : public MidCtor { int a; };
+
+// --- unions and non-class types -------------------------------------
+union  PlainUnion   { int a; float b; };
+union  PrivateUnion { private: int a; public: float b; };
+enum   E { X };
+
+int main() {
+    if (!__is_aggregate(PlainStruct)) return 50;
+    if (__is_aggregate(UserCtor)) return 51;
+    if (__is_aggregate(DefaultedCtor)) return 52;
+    if (__is_aggregate(ExplicitCtor)) return 53;
+    if (!__is_aggregate(UserDtor)) return 54;
+    if (!__is_aggregate(DefaultedDtor)) return 55;
+
+    if (__is_aggregate(PrivateData)) return 56;
+    if (__is_aggregate(ProtectedData)) return 57;
+    if (!__is_aggregate(AllPublic)) return 58;
+    if (!__is_aggregate(PrivateFn)) return 59;
+    if (!__is_aggregate(PrivateStatic)) return 60;
+    if (!__is_aggregate(PublicStatic)) return 61;
+
+    if (!__is_aggregate(PublicBase)) return 62;
+    if (__is_aggregate(PrivateBase)) return 63;
+    if (__is_aggregate(ProtectedBase)) return 64;
+    if (__is_aggregate(VirtualBase)) return 65;
+    if (__is_aggregate(ClassBase)) return 66;
+    if (!__is_aggregate(TwoPublic)) return 67;
+    if (__is_aggregate(TwoOnePrivate)) return 68;
+
+    if (__is_aggregate(VirtualFn)) return 69;
+    if (__is_aggregate(InheritsVirt)) return 70;
+
+    if (!__is_aggregate(OverPrivBase)) return 71;
+    if (!__is_aggregate(OverPrivData)) return 72;
+    if (!__is_aggregate(OverCtor)) return 73;
+
+    if (!__is_aggregate(PlainUnion)) return 74;
+    if (__is_aggregate(PrivateUnion)) return 75;
+
+    // An array is an aggregate whatever its element type is.
+    if (!__is_aggregate(UserCtor[3])) return 76;
+
+    if (__is_aggregate(int)) return 77;
+    if (__is_aggregate(E)) return 78;
+
+    if (__is_aggregate(PrivateBits)) return 79;
+    if (__is_aggregate(ProtectedBits)) return 80;
+    if (!__is_aggregate(PublicBits)) return 81;
+    if (__is_aggregate(MutablePriv)) return 82;
+    if (__is_aggregate(NsdmiPriv)) return 83;
+
+    return 42;
+}
