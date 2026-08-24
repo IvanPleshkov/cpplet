@@ -9,6 +9,9 @@ cpplet-stage1
 cpplet-stage2
 # Per-rule parser probe (#322), built by `make` next to cpplet.
 rule-probe
+# Linked test harness (#906), built by `make` next to cpplet. The source
+# is tools/cpplet-test.cpp and IS tracked; only the binary is ignored.
+cpplet-test
 .DS_Store
 
 # Per-input parser hotspot trace, written by `Compiler::dump_*` /

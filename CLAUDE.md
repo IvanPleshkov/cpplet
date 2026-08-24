@@ -13,11 +13,21 @@ the eleven CB-113…CB-123 tags that have no issue at all.
 
 ```
 make -j8                 # full build, ~24s clean, incremental via -MMD;
-                         # builds TWO binaries: cpplet and rule-probe
+                         # builds THREE binaries: cpplet, rule-probe
                          # (the per-rule parser probe, #322 — see below)
+                         # and cpplet-test (the linked harness, #906)
 tests/run-one.sh <name>  # ONE test by name/path; --bless regenerates golden;
                          # --cmd prints the underlying cpplet command;
                          # TIMEOUT=N (default 20s), exit 124 on hang
+./cpplet-test <name>     # SAME test, same protocol, but linked instead of
+                         # spawned (#906; design in #901). Prefer it for
+                         # behavioural tests: it also reports whether the
+                         # program ACTUALLY RAN, which no exit code can
+                         # say. `--bless` / `--cmd` / TIMEOUT as above; it
+                         # refuses to bless a run that executed nothing.
+                         # Not yet: rule_probe (a different binary — #908)
+                         # and suite mode (#907), so the bash runners are
+                         # still what CI and the full sweeps use.
 tests/run-unit.sh        # ~1300 unit goldens (~fast)
 tests/run-harness-selftest.sh   # seconds; asserts run-unit.sh's OWN
                          # verdict accounting (#293) by pointing it at
@@ -67,7 +77,14 @@ Then 42 means "ran to the end and passed", 0 means "never ran", and 1
 stays reserved for a cpplet diagnostic or trap. Keep every code in
 2..123 — 124 is the runner's timeout sentinel and ≥128 reads as death
 by signal. The existing corpus is deliberately NOT being converted; the
-real fix is a harness redesign, tracked in #901.
+real fix is the harness redesign designed in #901 and now landing:
+`./cpplet-test <name>` reads the interpreter's own step counter instead
+of guessing from the exit code, so it FAILs a test whose program never
+ran no matter what the golden says. On the same mutant it turns 136 of
+150 sampled tree_interp passes into 4 (all four `*_diagnosed` tests,
+which assert a REJECTION and legitimately never execute), and 40/40 std
+passes into 0. Under the bash runners the blind spot is still there —
+they are what CI runs until #907.
 
 `tests/unit/rule_probe/` is the one kind whose binary is NOT cpplet: it
 runs `./rule-probe` (#322), which parses with a chosen subset of the

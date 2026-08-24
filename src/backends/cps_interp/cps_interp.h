@@ -1,5 +1,6 @@
 #pragma once
 
+#include "execution_liveness.h"
 #include "ir/ir.h"
 
 class SymbolTable;
@@ -63,10 +64,19 @@ public:
     // streams and FS intrinsics surface as Placeholder.
     void set_runtime_host(RuntimeHost* host) { runtime_host_ = host; }
 
+    // #906 — what the last program run through `evaluate` /
+    // `evaluate_main` actually did. Valid after either returns AND after
+    // either throws: a trap latches the counts on its way out, because
+    // "ran, then trapped" and "never ran" are different verdicts.
+    // Untouched by `evaluate_expr` / `evaluate_to_string`, which are
+    // compile-time constant evaluation and not a program run.
+    const ExecutionLiveness& liveness() const { return liveness_; }
+
 private:
     const Module* module_ = nullptr;
     const SymbolTable* symbols_ = nullptr;
     RuntimeHost* runtime_host_ = nullptr;
+    ExecutionLiveness liveness_;
 };
 
 }  // namespace ir

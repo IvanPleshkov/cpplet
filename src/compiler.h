@@ -2,6 +2,7 @@
 
 #include "compile_options.h"
 #include "diagnostics/diagnostics.h"
+#include "execution_liveness.h"
 
 #include <string>
 #include <vector>
@@ -73,6 +74,23 @@ public:
     // code. Errors during evaluation (placeholder hit, uninitialised
     // read, …) print to stderr and exit 1.
     int execute();
+
+    // #906 — what `execute()` actually did, as opposed to what its exit
+    // code says. The exit code carries three unrelated meanings (the
+    // guest's own return, a rejected compilation, an interpreter trap) and
+    // 0 is indistinguishable from "nothing executed"; this is the
+    // unforgeable part. Valid after `execute()` returns, including when it
+    // returns 1 from a trap. All-default (`entered_main == false`) for
+    // every other mode, which never runs a program. Design: #901.
+    const ExecutionLiveness& execution_liveness() const {
+        return execution_liveness_;
+    }
+
+    // #906 — the structured diagnostics of this run. Already carry
+    // `severity` and `tool_level`, so a caller classifies a failure
+    // without parsing rendered text: a rejected compilation and an
+    // interpreter trap are both Errors, but only the trap is tool-level.
+    const Diagnostics& diagnostics() const { return diagnostics_; }
 
     // Override the default instantiation depth limit (1024). Used by
     // the CLI flag `--max-instantiation-depth=N`; mostly for tests
@@ -180,4 +198,5 @@ private:
     ContractsSemantic contracts_semantic_ = ContractsSemantic::Enforce;
     std::string dump_after_pass_;
     std::vector<std::string> guest_args_;
+    ExecutionLiveness execution_liveness_;
 };

@@ -386,6 +386,14 @@ struct Shared {
     // intrinsics fall back to direct host stdio or surface as
     // Placeholder (filesystem ops).
     RuntimeHost* runtime_host = nullptr;
+    // #906 — machine steps taken by every Machine sharing this run's
+    // state. Lives on Shared, not on Machine, for exactly the reason
+    // `runtime_host` does: the count must span main, spawned threads and
+    // every nested sub-machine, because "did this program actually run"
+    // is a property of the run, not of one Machine. No `RuntimeHost`
+    // intrinsic addresses it, so a guest cannot forge it — see
+    // execution_liveness.h and the design in #901.
+    std::uint64_t transitions = 0;
 };
 
 class Scheduler;   // forward decl — Machine carries a back-pointer
@@ -2401,6 +2409,11 @@ private:
         // another thread or resume this one later.
         auto fail = [](const std::string& m) { boom(m); };
         while (!ctrl_.empty() && !suspended_) {
+            // #906 — the one liveness probe. Counted here because this is
+            // THE step of the machine: nothing the guest does advances
+            // execution without passing through it, so a nonzero delta
+            // across a scheduler run is proof the program ran.
+            ++shared_->transitions;
             if (unwinding_) { unwind_one(); continue; }
             Ctrl c = std::move(ctrl_.back());
             ctrl_.pop_back();
@@ -4486,11 +4499,32 @@ std::vector<Value> build_guest_argv(Shared& sh, const Function& fn,
 
 // The shared tail of `evaluate` / `evaluate_main`: main is already
 // spawned as tid 0 on `sched`; run the program and latch its result.
-Value run_spawned_program(Scheduler& sched, int main_tid) {
+Value run_spawned_program(Scheduler& sched, int main_tid,
+                          ExecutionLiveness& live) {
     // [basic.start.dynamic] (#483) — `spawn` only pushes main's entry
     // activation, it does not run it, so this still happens before the
     // first statement of main.
     sched.init_globals_on(main_tid);
+    // #906 — the baseline is taken AFTER global initialisation precisely
+    // because that already ran on main's Machine: `entered_main` must mean
+    // "the program body ran", not "some machine stepped".
+    const std::uint64_t before = sched.shared().transitions;
+    // Latched in a destructor so a trap or a deadlock — both of which
+    // leave `run()` by exception — still reports that the program ran up
+    // to the point it died. "Ran, then trapped" and "never ran" are
+    // different verdicts and the harness must be able to tell them apart.
+    struct Latch {
+        Scheduler& sched;
+        std::uint64_t before;
+        ExecutionLiveness& live;
+        ~Latch() {
+            live.transitions = sched.shared().transitions;
+            live.entered_main = live.transitions > before;
+        }
+    } latch{sched, before, live};
+    // Pessimistic, corrected on the success path below: every way out of
+    // here that is not the final `return` leaves by exception.
+    live.completion = ExecutionLiveness::Completion::Trapped;
     sched.run();
     Value result = sched.main_result();
     // [basic.start.term]/1 (#640) — main's return value is already
@@ -4499,6 +4533,7 @@ Value run_spawned_program(Scheduler& sched, int main_tid) {
     // deadlock leaves `run()` via exception, which is `std::terminate`
     // territory — no destruction).
     sched.run_static_local_dtors_on(main_tid);
+    live.completion = ExecutionLiveness::Completion::Returned;
     return result;
 }
 
@@ -4510,7 +4545,7 @@ Value CpsInterpBackend::evaluate(const Function& fn,
                                  const std::vector<Value>& args) {
     Scheduler sched(module_, symbols_, runtime_host_);
     const int main_tid = sched.spawn(fn, args);   // main thread = tid 0
-    return run_spawned_program(sched, main_tid);
+    return run_spawned_program(sched, main_tid, liveness_);
 }
 
 // #843 — same run, but `main`'s two parameters are bound to a guest argv
@@ -4525,7 +4560,7 @@ Value CpsInterpBackend::evaluate_main(const Function& fn,
     // already exist when main's frame binds its parameters.
     std::vector<Value> argv = build_guest_argv(sched.shared(), fn, args);
     const int main_tid = sched.spawn(fn, argv);   // main thread = tid 0
-    return run_spawned_program(sched, main_tid);
+    return run_spawned_program(sched, main_tid, liveness_);
 }
 
 Value CpsInterpBackend::evaluate_expr(const IrNode& expr) {

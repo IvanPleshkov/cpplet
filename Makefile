@@ -9,15 +9,19 @@ TARGET    := cpplet
 # Per-rule parser probe (#322) — a second front end over the same
 # objects. See tools/rule-probe.cpp and tests/unit/rule_probe/.
 PROBE     := rule-probe
+# Linked test harness (#906) — a third front end over the same objects.
+# See tools/cpplet-test.cpp and the design in #901.
+HARNESS   := cpplet-test
 
 SRCS := $(shell find $(SRC_DIR) -name '*.cpp')
 OBJS := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/%.o,$(SRCS))
 PROBE_OBJ := $(BUILD_DIR)/tools/rule-probe.o
-DEPS := $(OBJS:.o=.d) $(PROBE_OBJ:.o=.d)
+HARNESS_OBJ := $(BUILD_DIR)/tools/cpplet-test.o
+DEPS := $(OBJS:.o=.d) $(PROBE_OBJ:.o=.d) $(HARNESS_OBJ:.o=.d)
 
 .PHONY: all clean test test-unit test-std compdb bench
 
-all: $(TARGET) $(PROBE)
+all: $(TARGET) $(PROBE) $(HARNESS)
 
 test: test-unit test-std
 
@@ -43,6 +47,13 @@ $(TARGET): $(OBJS)
 $(PROBE): $(PROBE_OBJ) $(filter-out $(BUILD_DIR)/main.o,$(OBJS))
 	$(CXX) $(LDFLAGS) -o $@ $^
 
+# Same shape as the probe, and for the same reason: the harness links the
+# REAL driver (driver::parse_command_line / driver::run) so a test's .args
+# mean in the harness exactly what they mean in production. A harness with
+# its own option parser asserts against a command line cpplet never runs.
+$(HARNESS): $(HARNESS_OBJ) $(filter-out $(BUILD_DIR)/main.o,$(OBJS))
+	$(CXX) $(LDFLAGS) -o $@ $^
+
 $(BUILD_DIR)/tools/%.o: tools/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c -o $@ $<
@@ -57,14 +68,14 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp
 -include $(DEPS)
 
 clean:
-	rm -rf $(BUILD_DIR) $(TARGET) $(PROBE)
+	rm -rf $(BUILD_DIR) $(TARGET) $(PROBE) $(HARNESS)
 
 # clangd/LSP compilation database. Regenerate after adding/removing a
 # source file; flags mirror the compile rule above. tools/ sources are
 # listed too — same flags, and clangd is just as useful there.
 compdb:
 	@{ echo '['; sep=''; \
-	for f in $(SRCS) tools/rule-probe.cpp; do \
+	for f in $(SRCS) tools/rule-probe.cpp tools/cpplet-test.cpp; do \
 	  printf '%s\n  {"directory": "%s", "file": "%s", "command": "$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c %s"}' \
 	    "$$sep" "$$(pwd)" "$$f" "$$f"; \
 	  sep=','; \

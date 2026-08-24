@@ -1235,6 +1235,18 @@ int Compiler::run_pipeline(Stage stop) {
         diagnostics_.emit_to(std::cerr);
         return 1;
     }
+    // #906 — latch what the run did into the Compiler however it ends. A
+    // trap leaves the block below by exception, and its liveness is
+    // exactly as interesting as a clean return's: "ran, then trapped" and
+    // "never ran" are different verdicts, and today's exit code 1 says
+    // neither. The earlier `return 1` for a bad entry arity is outside
+    // this scope on purpose — nothing ran there, and the default is
+    // already `entered_main == false`.
+    struct LivenessLatch {
+        const ir::CpsInterpBackend& backend;
+        ExecutionLiveness& out;
+        ~LivenessLatch() { out = backend.liveness(); }
+    } liveness_latch{backend, execution_liveness_};
     try {
         // ONE interpreter — `cps_interp` handles both compile-time constexpr
         // and runtime `--execute`. Phase 4 lowering only supports int-returning

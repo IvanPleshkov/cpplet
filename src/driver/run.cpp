@@ -11,7 +11,7 @@
 
 namespace driver {
 
-int run(CommandLine cmd) {
+int run(CommandLine cmd, RunReport* report) {
     if (cmd.build_mode) {
         driver::Manifest manifest;
         std::string error;
@@ -143,6 +143,13 @@ int run(CommandLine cmd) {
         else if (cmd.dump_tree_ir) rc = compiler.dump_tree_ir();
         else if (cmd.execute) rc = compiler.execute();
         else rc = compiler.run();
+        // #906 — latched per input rather than once at the end so the
+        // report describes the input that decided the status, including
+        // when that input is the one that failed.
+        if (report) {
+            report->liveness = compiler.execution_liveness();
+            report->had_errors = compiler.diagnostics().has_errors();
+        }
         // A separate process flushes everything at exit; match that boundary
         // so concatenated stdout/stderr stay byte-identical to N runs.
         std::cout.flush();
