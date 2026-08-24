@@ -3834,6 +3834,69 @@ thread_local std::unordered_map<std::size_t,
                                  std::vector<DropFwdCacheEntry>>
     g_drop_fwd_cache;
 
+// [dcl.fct.default]/4 — default arguments ACCUMULATE across the
+// declarations of a function in a scope. After
+//
+//     int f(long, int d = 9);
+//     int f(long a, int d) { return d; }
+//
+// the definition can be called with one argument too; the `= 9` lives
+// on the declaration and belongs to both. The collapse below is about
+// to throw that declaration away, and with it the only AST node that
+// carries the default — so copy it across first.
+//
+// Without this, `param_count_min` sees a survivor that needs two
+// arguments, the one-argument call has NO viable candidate, and the
+// picker returns none. With a single overload in scope that was
+// survivable by accident: the IR's name-based fallback found the only
+// candidate and `default_arg_for_param` recovered the default from the
+// sibling. With two overloads it silently ran the FIRST definition's
+// body — a different function, no diagnostic (#891).
+//
+// Idempotent by construction: a ParamDecl that already carries an init
+// is left alone. That matters because the caller memoises its whole
+// result, so this runs on the first occurrence of a given candidate
+// vector and is skipped on every repeat — a non-idempotent mutation
+// here would make the AST depend on how often lookup happened to be
+// asked.
+void carry_default_args_forward(const Declaration* from,
+                                 const Declaration* to) {
+    auto param_list = [](const Declaration* d) -> const Node* {
+        if (!d || !d->ast_node) return nullptr;
+        const Node& n = *d->ast_node;
+        if (n.kind != NodeKind::FuncDef && n.kind != NodeKind::FuncDecl) {
+            return nullptr;
+        }
+        if (n.children.size() < 3 || !n.children[2]) return nullptr;
+        if (n.children[2]->kind != NodeKind::ParamList) return nullptr;
+        return n.children[2].get();
+    };
+    const Node* pl_from = param_list(from);
+    const Node* pl_to = param_list(to);
+    if (!pl_from || !pl_to) return;
+    if (pl_from->children.size() != pl_to->children.size()) return;
+    for (std::size_t k = 0; k < pl_from->children.size(); ++k) {
+        const Node* src = pl_from->children[k].get();
+        Node* dst = const_cast<Node*>(pl_to->children[k].get());
+        if (!src || !dst) continue;
+        if (src->kind != NodeKind::ParamDecl
+            || dst->kind != NodeKind::ParamDecl) continue;
+        // A defaulted ParamDecl is always (Type, NameRef, Init) — the
+        // parser synthesizes an EMPTY NameRef for an unnamed
+        // parameter, so `int = 5` and `int d = 5` have the same
+        // three-child shape and `children.size() >= 3` is a sound
+        // default test (it is the same one `param_count_min` uses).
+        if (src->children.size() < 3 || !src->children[2]) continue;
+        if (dst->children.size() >= 3) continue;   // already defaulted
+        // Only the (Type, NameRef) shape can take the init as a third
+        // child. A one-child ParamDecl would have the init land in the
+        // NAME slot, so leave it — the parser does not produce that
+        // shape for any parameter this pairing can reach.
+        if (dst->children.size() != 2) continue;
+        dst->children.push_back(deep_copy(*src->children[2]));
+    }
+}
+
 void drop_forward_redeclarations(
     std::vector<const Declaration*>& functions) {
     if (functions.size() < 2) return;
@@ -3868,6 +3931,11 @@ void drop_forward_redeclarations(
             if (!function_param_lists_equal(functions[i], functions[j])) {
                 continue;
             }
+            // Before the declaration disappears, move its default
+            // arguments onto the definition — see the note on
+            // `carry_default_args_forward`. This is the only place
+            // that knows the two are the same function.
+            carry_default_args_forward(functions[i], functions[j]);
             drop[i] = true;
             break;
         }

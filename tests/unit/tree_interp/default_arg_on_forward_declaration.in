@@ -1,0 +1,71 @@
+// #891 — [dcl.fct.default]/4: default arguments ACCUMULATE across the
+// declarations of a function. A default written on a forward
+// declaration belongs to the definition too.
+//
+// cpplet collapses a declaration into its same-signature definition
+// (`drop_forward_redeclarations`) and used to discard the declaration's
+// defaults with it. The survivor then looked like it needed every
+// parameter spelled, so a call that omitted one had NO viable
+// candidate and was left unresolved — and the IR's name-based fallback
+// ran the FIRST definition of that name. With one overload in scope
+// that was invisible; with two it silently ran a different function's
+// body.
+//
+// Expected values checked against clang++ 16.
+
+int f(long a, int d = 9);
+int f(int a, int d = 5);
+int f(long a, int d) { return d; }
+int f(int a, int d)  { return d * 10; }
+
+// Same shape, declared the other way round. This one always happened
+// to work — the wrong candidate was the first definition, so the order
+// of the declarations decided whether the bug was visible.
+int g(int a, int d = 5);
+int g(long a, int d = 9);
+int g(long a, int d) { return d; }
+int g(int a, int d)  { return d * 10; }
+
+// The default sits on an UNNAMED parameter. The parser synthesizes an
+// empty NameRef, so this has the same three-child ParamDecl shape as a
+// named one — which is what the default test relies on.
+int h(long a, int = 9);
+int h(int a, int = 5);
+int h(long a, int d) { return d; }
+int h(int a, int d)  { return d * 10; }
+
+// Several trailing defaults, only some omitted.
+int k(int a, int b = 2, int c = 3);
+int k(int a, int b, int c) { return b * 10 + c; }
+
+// Not an overload set at all — the shape that used to survive by
+// accident, because the name-based fallback had only one candidate to
+// pick.
+int one(int a, int d = 5);
+int one(int a, int d) { return d * 10; }
+
+// Out-of-line member definition, default on the in-class declaration.
+struct S {
+    int m(int a, int d = 4);
+};
+int S::m(int a, int d) { return d * 10; }
+
+int main() {
+    int x = 1;
+
+    if (f(x) != 50) return 50;      // must pick f(int,...) and ITS default
+    if (f(x, 3) != 30) return 51;   // spelled argument, unchanged
+    if (g(x) != 50) return 52;
+    if (h(x) != 50) return 53;
+
+    if (k(1) != 23) return 54;      // both defaults
+    if (k(1, 7) != 73) return 55;   // one default
+    if (k(1, 7, 8) != 78) return 56;
+
+    if (one(x) != 50) return 57;
+
+    S s;
+    if (s.m(1) != 40) return 58;
+
+    return 42;
+}
