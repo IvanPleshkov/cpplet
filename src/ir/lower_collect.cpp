@@ -1,5 +1,6 @@
 #include "ir/lower_internal.h"
 #include "ir/callable_select.h"
+#include "semantics/aggregate.h"
 #include "semantics/fold_constants.h"
 
 #include <map>
@@ -147,6 +148,25 @@ void Lowerer::collect_classes(const Node& n) {
         }
         default:
             return;
+    }
+}
+
+void Lowerer::stamp_aggregate_verdicts() {
+    // The key both sides share is `Declaration::ast_node`: it is what
+    // `collect_classes` registered in `class_ast_to_ir_` (including
+    // instance trees, whose Declarations the symbol table also owns).
+    // A Declaration whose ast_node no ir::Class was collected under
+    // (functions, variables, forward decls without bodies collected
+    // elsewhere) simply misses the map; a Class no Declaration points
+    // at (synth closures) keeps verdict 0 = unknown, which every
+    // consumer must treat as "keep the conservative path".
+    for (const auto& d : st_.all_decls()) {
+        if (!d || d->kind != DeclKind::Type || !d->ast_node) continue;
+        if (d->ast_node->kind != NodeKind::ClassDecl) continue;
+        auto it = class_ast_to_ir_.find(NodeKey{d->ast_node});
+        if (it == class_ast_to_ir_.end()) continue;
+        it->second->aggregate_verdict = static_cast<signed char>(
+            semantics::classify_aggregate(d.get()));
     }
 }
 

@@ -143,6 +143,10 @@ public:
             }
         }
         resolve_class_bases();
+        stamp_aggregate_verdicts();  // #882 — one pass over the symbol
+                                     // table; Declaration::ast_node is
+                                     // the shared key with
+                                     // `class_ast_to_ir_`.
         flatten_class_fields(root);
         collect_functions(root);
         for (const auto& inst : reg_.entries()) {
@@ -305,6 +309,13 @@ private:
     void collect_classes(const Node& n);
 
     void resolve_class_bases();
+
+    // #882 — copy the semantics aggregate verdict
+    // (`semantics::classify_aggregate`) onto every collected
+    // `ir::Class` whose Declaration the symbol table knows. One walk
+    // over `st_.all_decls()`; classes no Declaration maps to (synth
+    // closures) keep verdict 0 = unknown.
+    void stamp_aggregate_verdicts();
 
     void resolve_one_base(Class& cls, const Node& base_spec);
 

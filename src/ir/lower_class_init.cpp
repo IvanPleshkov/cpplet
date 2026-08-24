@@ -1,8 +1,10 @@
 #include "ir/lower_internal.h"
 #include "ir/callable_select.h"
+#include "semantics/aggregate.h"
 #include "semantics/value_category.h"
 #include "semantics/instantiate.h"
 #include <cstdio>
+#include <cstdlib>
 
 // Class-typed initialisation helpers.
 //
@@ -145,6 +147,35 @@ bool class_needs_ctor_call(Class* c, std::size_t argc) {
     return false;
 }
 
+// #882 — measurement-only trace of the aggregate-init gates. One line
+// per POSITIONAL decomposition of a brace list, from both routes: the
+// block builder (`emit_class_aggregate_assigns`) and the prvalue
+// builder (`lower_class_construct`). `verdict` is the semantics
+// aggregate predicate's answer stamped on the Class
+// (`stamp_aggregate_verdicts`); any line whose verdict is not
+// `aggregate` is a positional field-write into a NON-aggregate — the
+// silent-wrong-code shape #882 exists to close. Routing still runs
+// entirely on `class_needs_ctor_call`; this changes no behaviour.
+// Silent by default: the golden protocol asserts on combined
+// stdout+stderr, so the trace only speaks under `CPPLET_DBG_AGGR=1`.
+static void trace_aggregate_gate(const char* route, const Class* cls,
+                                 std::size_t elems) {
+    static const bool kDbg = std::getenv("CPPLET_DBG_AGGR") != nullptr;
+    if (!kDbg || !cls) return;
+    // Verdict 0 is "the stamp pass never reached this Class" (no
+    // Declaration maps to it — synth closures, alias-reached
+    // instances), NOT the predicate's NotAClass answer; the stamp
+    // pass only ever stores real classifications.
+    std::fprintf(stderr, "aggr-gate route=%s class=%.*s verdict=%s elems=%zu\n",
+                 route, static_cast<int>(cls->name.size()), cls->name.data(),
+                 cls->aggregate_verdict == 0
+                     ? "unstamped"
+                     : semantics::aggregate_verdict_name(
+                           static_cast<semantics::AggregateVerdict>(
+                               cls->aggregate_verdict)),
+                 elems);
+}
+
 // Lower ONE element of an aggregate initialiser against the
 // destination member's type. A nested brace list needs that type in
 // hand — plain `lower_expr` on an `InitList` has no target type and
@@ -250,6 +281,7 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
             }
         }
     }
+    trace_aggregate_gate("value", cls, init_list.children.size());
     // #667 — a class whose base subobjects carry state: the base
     // slots are the FIRST positional elements, ahead of the own
     // members. Falls back to the own-members-only mapping below when
@@ -2345,6 +2377,7 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            const Node& init_list,
                                            bool* sibling_covered) {
     if (!cls) return false;
+    trace_aggregate_gate("block", cls, init_list.children.size());
     // Own slots this list actually writes — the complement drives the
     // #702 re-evaluation of sibling-reading default member
     // initializers at the end of this function.

@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
+#include "semantics/aggregate.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
@@ -348,23 +349,11 @@ ClassFlavour classify(const Node& arg_type,
     return cf;
 }
 
-// True when the class body contains any `virtual`-marked member
-// function, declaration, or destructor. Walks the immediate children
-// of the ClassBody — `virtual` is a member-level modifier in cpplet
-// (stored on the wrapping DeclModifierList).
-bool has_virtual_member(const Node& class_body) {
-    for (const auto& c : class_body.children) {
-        if (!c) continue;
-        if (c->kind != NodeKind::DeclModifierList) continue;
-        for (const auto& m : c->children) {
-            if (m && m->kind == NodeKind::TokenKw
-                && m->keyword_id == KeywordId::Virtual) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
+// `peel_member`, `is_ctor_node`, `class_body_of`, `has_virtual_member`,
+// `any_in_hierarchy`, `default_member_access` and the whole aggregate
+// predicate moved to semantics/aggregate.{h,cpp} (#882 step 1) so the
+// trait arm, the lowerer's `ir::Class` stamp and the future validate
+// pass read ONE spelling. Unqualified uses below resolve to those.
 
 // True when the class body declares a virtual destructor. Looks for
 // DeclModifierList wrapping a DtorDecl / DtorDef and containing the
@@ -393,20 +382,6 @@ bool has_virtual_destructor(const Node& class_body) {
     return false;
 }
 
-// Peel a wrapping DeclModifierList off a class-body member, so callers
-// see the `CtorDecl` inside `explicit S();` rather than the modifier list.
-const Node* peel_member(const Node* member) {
-    if (member && member->kind == NodeKind::DeclModifierList
-        && !member->children.empty()) {
-        return member->children.back().get();
-    }
-    return member;
-}
-
-bool is_ctor_node(const Node& n) {
-    return n.kind == NodeKind::CtorDef || n.kind == NodeKind::CtorDecl;
-}
-
 bool is_dtor_node(const Node& n) {
     return n.kind == NodeKind::DtorDef || n.kind == NodeKind::DtorDecl;
 }
@@ -420,114 +395,6 @@ bool is_default_ctor(const Node& ctor) {
     return true;  // no ParamList spelled at all
 }
 
-// True when the class body declares no constructor at all. Since C++20
-// ([dcl.init.aggr], P1008R1) an aggregate must have no *user-declared*
-// constructors, so unlike triviality below, an `= default` ctor still
-// disqualifies.
-//
-// A DESTRUCTOR is deliberately not tested. [dcl.init.aggr]/1 lists what
-// disqualifies an aggregate — user-declared/inherited constructors,
-// private or protected direct non-static data members, virtual
-// functions, and virtual/private/protected base classes — and a
-// destructor is on none of those lists. This helper used to reject one
-// and answered `false` for the well-formed `struct D { ~D(){} int a; };`
-// (#911).
-bool has_no_declared_ctor(const Node& class_body) {
-    for (const auto& c : class_body.children) {
-        const Node* probe = peel_member(c.get());
-        if (!probe) continue;
-        if (is_ctor_node(*probe)) return false;
-    }
-    return true;
-}
-
-// Default member access of a class body: `private` for `class`,
-// `public` for `struct` and `union` ([class.access]/2). `ClassBody`
-// carries the introducing keyword in `keyword_id`.
-KeywordId default_member_access(const Node& class_body) {
-    return class_body.keyword_id == KeywordId::Class ? KeywordId::Private
-                                                      : KeywordId::Public;
-}
-
-// [dcl.init.aggr]/1 — an aggregate has no private or protected DIRECT
-// non-static DATA members. Three exclusions matter and are each
-// verified against clang: a member FUNCTION may be private, a STATIC
-// data member may be private, and a base's private members do not
-// disqualify the derived class (the rule says "direct").
-bool has_nonpublic_data_member(const Node& class_body) {
-    KeywordId access = default_member_access(class_body);
-    for (const auto& c : class_body.children) {
-        if (!c) continue;
-        if (c->kind == NodeKind::AccessSpec) {
-            access = c->keyword_id;
-            continue;
-        }
-        // `peel_member` unwraps a DeclModifierList; check the wrapper
-        // FIRST, because `static` lives there and a static data member
-        // is not a non-static data member.
-        if (c->kind == NodeKind::DeclModifierList) {
-            bool is_static = false;
-            for (const auto& m : c->children) {
-                if (m && m->kind == NodeKind::TokenKw
-                    && m->keyword_id == KeywordId::Static) {
-                    is_static = true;
-                    break;
-                }
-            }
-            if (is_static) continue;
-        }
-        const Node* probe = peel_member(c.get());
-        if (!probe) continue;
-        // A bit-field is a non-static data member like any other —
-        // `class A { int a : 3; public: int b; };` is not an aggregate.
-        // It gets its own node kind, so testing `VarDecl` alone missed
-        // it; caught by an edge-case probe against clang, not by the
-        // main battery.
-        if (probe->kind != NodeKind::VarDecl
-            && probe->kind != NodeKind::BitFieldDecl) continue;
-        if (access != KeywordId::Public) return true;
-    }
-    return false;
-}
-
-// [dcl.init.aggr]/1 — an aggregate has no virtual, private or
-// protected base classes. DIRECT bases only: `struct A : public M`
-// stays an aggregate even when `M` itself has a private base, a
-// private data member or a user-declared constructor (all three
-// checked against clang). The one property that DOES propagate is a
-// virtual function, and `any_in_hierarchy` already carries that leg.
-//
-// A base's access defaults to the DERIVING class's introducing
-// keyword, so `class A : B` has a private base while `struct A : B`
-// has a public one. `BaseSpec` keeps the access in `keyword_id`
-// (Invalid when unspelled) and marks a virtual base with
-// `int_value == 1`; the node is a direct child of `ClassDecl` for a
-// single base and wrapped in a `BaseSpecList` for several.
-bool has_nonaggregate_base(const Declaration* d) {
-    if (!d || d->kind != DeclKind::Type || !d->ast_node) return false;
-    const Node& decl = *d->ast_node;
-    if (decl.kind != NodeKind::ClassDecl) return false;
-    const KeywordId dflt = decl.keyword_id == KeywordId::Class
-                               ? KeywordId::Private
-                               : KeywordId::Public;
-    auto bad = [&](const Node& bs) {
-        if (bs.int_value == 1) return true;               // virtual base
-        const KeywordId acc =
-            bs.keyword_id == KeywordId::Invalid ? dflt : bs.keyword_id;
-        return acc != KeywordId::Public;
-    };
-    for (const auto& c : decl.children) {
-        if (!c) continue;
-        if (c->kind == NodeKind::BaseSpec) {
-            if (bad(*c)) return true;
-        } else if (c->kind == NodeKind::BaseSpecList) {
-            for (const auto& b : c->children) {
-                if (b && b->kind == NodeKind::BaseSpec && bad(*b)) return true;
-            }
-        }
-    }
-    return false;
-}
 
 // Conservatively true: the class body declares no ctor/dtor that would
 // break triviality. Used to give a reasonable answer for the
@@ -624,31 +491,6 @@ std::size_t count_own_fields(const Node& class_body) {
     return members.size();
 }
 
-// The ClassBody AST node of a class Declaration, or null.
-const Node* class_body_of(const Declaration* d) {
-    if (!d || d->kind != DeclKind::Type || !d->ast_node) return nullptr;
-    if (d->ast_node->kind != NodeKind::ClassDecl) return nullptr;
-    for (const auto& c : d->ast_node->children) {
-        if (c && c->kind == NodeKind::ClassBody) return c.get();
-    }
-    return nullptr;
-}
-
-// Lift a body-only member-property predicate to the whole class
-// hierarchy: true if `pred` holds for the class's own body or for any
-// transitive base. Several [meta.unary.prop] traits (polymorphic,
-// trivial, empty) are defined over the class AND its bases, but the
-// underlying helpers only scan one ClassBody.
-bool any_in_hierarchy(const Declaration* d, bool (*pred)(const Node&)) {
-    if (!d) return false;
-    if (const Node* body = class_body_of(d)) {
-        if (pred(*body)) return true;
-    }
-    for (const Declaration* base : d->bases) {
-        if (any_in_hierarchy(base, pred)) return true;
-    }
-    return false;
-}
 
 // A virtual member function / destructor gives the class a vptr (so it
 // is not trivial, trivially-copyable or standard-layout), and a user-
@@ -3427,28 +3269,12 @@ NodePtr try_fold_intrinsic_call(const Node& call,
             return make_bool_lit(false, call);
         }
         if (!cf.class_body) return make_bool_lit(true, call);
-        // [dcl.init.aggr]/1, all four legs. Note this deliberately does
-        // *not* share `looks_trivial`'s `= default` tolerance:
-        // `struct S { S() = default; };` is trivial but, since C++20,
-        // not an aggregate.
-        //
-        // Exactly ONE leg is a hierarchy property (#579): "no virtual
-        // functions" means the class's virtual functions, and an
-        // inherited one is still one of them —
-        // `struct P { virtual void f(); }; struct W : P {};` is not an
-        // aggregate. The other three are DIRECT-only, which is not an
-        // approximation but the rule, each checked against clang:
-        // `struct A : public M` stays an aggregate when `M` has a
-        // private base, a private data member, or a user-declared
-        // constructor. Public non-virtual bases have been allowed in
-        // aggregates since C++17.
-        return make_bool_lit(
-            has_no_declared_ctor(*cf.class_body)
-            && !has_nonpublic_data_member(*cf.class_body)
-            && !has_nonaggregate_base(cf.decl)
-            && !has_virtual_member(*cf.class_body)
-            && !any_in_hierarchy(cf.decl, has_virtual_member),
-            call);
+        // [dcl.init.aggr]/1, all four legs — delegated to the ONE
+        // predicate in semantics/aggregate.cpp (#882 step 1), which
+        // the lowerer's `ir::Class` stamp shares. The leg-by-leg
+        // rationale (direct-only vs hierarchy, the `= default`
+        // non-tolerance) lives there.
+        return make_bool_lit(is_aggregate_class(cf.decl), call);
     }
     if (name == "__is_standard_layout") {
         // [class.prop]/3 — an INDEPENDENT property from triviality, so

@@ -700,6 +700,18 @@ struct Field {
 
 struct Class {
     std::string_view name;
+    // #882 — the semantics aggregate predicate's verdict for this
+    // class, stamped by `Lowerer::stamp_aggregate_verdicts` right
+    // after class collection. Values are
+    // `semantics::AggregateVerdict` as a raw int8 (ir.h stays
+    // semantics-free): 0 = never stamped (no Declaration reached this
+    // Class — synth closures, unresolved shapes), 1 = aggregate,
+    // 2..6 = the [dcl.init.aggr]/1 leg that disqualified it. The
+    // lowerer's brace-init gates currently only TRACE this bit
+    // (`CPPLET_DBG_AGGR=1`); routing decisions stay on
+    // `class_needs_ctor_call` until the #882 measurement lands.
+    signed char aggregate_verdict = 0;
+    bool is_aggregate() const { return aggregate_verdict == 1; }
     // Flattened fields in C++ layout order: each direct base's
     // flattened fields (in BaseSpec declaration order) come first,
     // then this class's own fields. Diamond inheritance (two paths to
