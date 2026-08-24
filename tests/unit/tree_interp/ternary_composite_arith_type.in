@@ -1,0 +1,74 @@
+// #898 — the conditional operator computes the COMPOSITE type of its two
+// arms ([expr.cond]/7, the usual arithmetic conversions), and both arms
+// convert to it.  Before the fix `?:` had no type at all in semantics
+// (an argument with no inferable type ranks identically against every
+// candidate, so the FIRST-declared overload won) and copied the `then`
+// arm's type in the lowerer (so `(c ? i : d) / 2` divided as integers).
+//
+// 42 = every check passed.  50+ = that numbered check failed.
+int which(int) { return 1; }
+int which(long) { return 2; }
+int which(double) { return 3; }
+
+// Declared in the OPPOSITE order, so a pick driven by declaration order
+// rather than by the composite type gives a different answer here.
+int rwhich(double) { return 3; }
+int rwhich(long) { return 2; }
+int rwhich(int) { return 1; }
+
+// [expr.arith.conv]/1.5: an unsigned operand AT the winning rank keeps
+// the unsigned bit.  Shares the ladder #864 fixed for binary operators.
+int uwhich(long) { return 4; }
+int uwhich(unsigned long) { return 5; }
+
+int main() {
+    int i = 1;
+    long l = 2;
+    double d = 3.0;
+    char ch = 5;
+    unsigned long ul = 7;
+
+    // (a) overload selection: `int` vs `long` composes to `long`,
+    //     whichever arm the condition actually picks.
+    if (which(true ? i : l) != 2) return 50;
+    if (which(false ? i : l) != 2) return 51;
+    // (b) `int` vs `double` composes to `double`.
+    if (which(true ? i : d) != 3) return 52;
+    if (which(false ? i : d) != 3) return 53;
+    // (c) the same, with the overload set declared back to front —
+    //     pins that the composite type decides, not declaration order.
+    if (rwhich(true ? i : l) != 2) return 54;
+    if (rwhich(true ? i : d) != 3) return 55;
+    // (d) two arms of the SAME type keep it: no conversions run, so
+    //     this is an `int` conditional and stays exact.
+    if (which(true ? i : i) != 1) return 56;
+    // (e) `int` vs `unsigned long` composes to `unsigned long` — the
+    //     unsigned operand is the one at the winning rank.
+    if (uwhich(true ? i : ul) != 5) return 57;
+
+    // (f) the arithmetic consequence: `(c ? int : double)` is a double
+    //     expression, so `/ 2` is floating-point division.
+    double r = (true ? i : d) / 2;
+    if (!(r > 0.49 && r < 0.51)) return 58;
+    double r2 = (false ? i : d) / 2;
+    if (!(r2 > 1.49 && r2 < 1.51)) return 59;
+
+    // (g) width, not just category: `int` vs `long long` composes to
+    //     `long long`, so the product below must not wrap to 32 bits.
+    int big = 90000;
+    long long one = 1;
+    long long prod = (true ? big : one) * big;
+    if (prod != 8100000000LL) return 60;
+
+    // (h) the narrow arm promotes: `char` vs `int` composes to `int`,
+    //     and the char arm's value survives the conversion.
+    if (which(true ? ch : i) != 1) return 61;
+    if ((true ? ch : i) != 5) return 62;
+
+    // (i) a mixed conditional used directly as a double still carries a
+    //     double payload, not the int one the `then` arm produced.
+    double dv = (true ? i : d);
+    if (!(dv > 0.99 && dv < 1.01)) return 63;
+
+    return 42;
+}

@@ -1,4 +1,6 @@
 #include "ir/lower_internal.h"
+
+#include "ir/arith_conv.h"
 #include "semantics/canonical_name.h"
 
 // Expression lowering.
@@ -1151,19 +1153,44 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             auto then_e = to_rvalue(std::move(then_lv));
             auto else_e = to_rvalue(std::move(else_lv));
             auto out = make_node(IrKind::Ternary, n);
-            // The arms' types may differ formally (e.g. one is
-            // `int` and the other is a class with an implicit
-            // conversion); cpplet's IR doesn't model the C++
-            // "common type" yet, so we copy the `then` arm's
-            // type as the result type. Tests in this stage
-            // (factorial-ternary recursion, `is_constant_evaluated`)
-            // always have homogeneous arm types.
             // A throw arm has type void and never yields a value, so
             // the other arm names the result type ([expr.cond]/2).
             if (then_throws && !else_throws) {
                 out->type = else_e ? else_e->type : nullptr;
             } else {
-                out->type = then_e ? then_e->type : nullptr;
+                const TypePtr tt = then_e ? then_e->type : nullptr;
+                const TypePtr et = else_e ? else_e->type : nullptr;
+                // [expr.cond]/7: two operands of DIFFERENT arithmetic
+                // types have no common type on their own — the usual
+                // arithmetic conversions ([expr.arith.conv]) give the
+                // conditional its COMPOSITE type and BOTH arms convert
+                // to it. Copying the `then` arm's type (what this did
+                // until #898) made `c ? i : d` an `int` expression, so
+                // `(c ? i : d) / 2` divided as integers. Same shared
+                // ladder the binary operators use (arith_conv.h), so
+                // the width the conditional is TYPED with is the width
+                // the interpreter WRAPS its result to (#637).
+                // `promote_integral_if_needed` inserts the payload
+                // conversion the interp needs when the CATEGORIES
+                // differ (int -> double); a pure width / signedness
+                // change needs no node, the int64 payload already
+                // round-trips.
+                if (tt != et && is_arith_type(tt) && is_arith_type(et)) {
+                    const TypePtr common =
+                        usual_arith_type(module_->types, tt, et);
+                    out->type = common;
+                    then_e = promote_integral_if_needed(
+                        common, std::move(then_e), n);
+                    else_e = promote_integral_if_needed(
+                        common, std::move(else_e), n);
+                } else {
+                    // Arms that are not both fundamental arithmetic
+                    // types (a class with an implicit conversion, a
+                    // pointer, ...) still fall back to the `then`
+                    // arm's type: [expr.cond]/4-6's class conversions
+                    // and composite POINTER type are not modelled yet.
+                    out->type = tt;
+                }
             }
             out->children.push_back(std::move(cond));
             out->children.push_back(std::move(then_e));

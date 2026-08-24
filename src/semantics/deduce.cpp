@@ -417,6 +417,124 @@ void peel_arith_operand_type(NodePtr& t, const Node& loc_src) {
     if (is_sizeof_decltype(*t)) t = make_size_t_builtin(loc_src);
 }
 
+// ---- the [expr.arith.conv] ladder, shared by every operator that
+// ---- performs the usual arithmetic conversions
+//
+// Conversion RANK, modelled as an ordinal. Narrow integers (bool / char /
+// short) all score 3 alongside `int` because the integral promotions turn
+// them into `int` before the conversions run. -1 = not a fundamental
+// arithmetic type, i.e. the ladder does not apply.
+//
+// These three used to be lambdas inside `infer_type`'s BinaryOp / UnaryOp
+// case. They are at file scope since #898, when the CONDITIONAL operator
+// turned out to need the very same conversions on its two arms
+// ([expr.cond]/7) — one rank table, so a rank fixed here (e.g. #864's
+// unsigned bit) reaches every operator that uses it at once.
+int arith_rank_of(const Node& t) {
+    if (t.kind != NodeKind::BuiltinType) return -1;
+    switch (t.keyword_id) {
+        case KeywordId::Bool:
+        case KeywordId::Char:
+            return 3;   // promoted to int
+        case KeywordId::Short:
+            return 3;   // promoted to int
+        case KeywordId::Int: {
+            if (t.type_modifiers & kTypeModShort) return 3;
+            if (t.type_modifiers & kTypeModLongLong) return 5;
+            if (t.type_modifiers & kTypeModLong) return 4;
+            return 3;
+        }
+        case KeywordId::Long:
+            return 4;
+        case KeywordId::Float:  return 6;
+        case KeywordId::Double:
+            return (t.type_modifiers & kTypeModLong) ? 8 : 7;
+        default: return -1;
+    }
+}
+
+// [expr.arith.conv]/1.5 — the UNSIGNED-ness of the winning operand
+// survives the ladder, but only for the types the integral promotions
+// leave alone: `unsigned int` and wider. `bool` / `char` / `short` promote
+// to SIGNED `int` (it represents every one of their values), so they never
+// contribute the bit. #864: the ladder only started answering for `size_t`
+// operands with the alias/decltype peel above, and dropping the bit there
+// would have made `i + 1` deduce `T = long` off a `size_t` — a WRONG type
+// where the old behaviour was merely no type at all.
+bool arith_stays_unsigned(const Node& t) {
+    if (t.kind != NodeKind::BuiltinType) return false;
+    if ((t.type_modifiers & kTypeModUnsigned) == 0) return false;
+    switch (t.keyword_id) {
+        case KeywordId::Int:
+            return (t.type_modifiers & kTypeModShort) == 0;
+        case KeywordId::Long:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Spell the `BuiltinType` node for a rank `arith_rank_of` produced. A rank
+// the switch does not name hands back a copy of `fallback` — the caller's
+// own best guess at the type.
+NodePtr make_canonical_arith(int rank, const Node& src, const Node& fallback,
+                             bool is_unsigned) {
+    auto t = std::make_unique<Node>();
+    t->kind = NodeKind::BuiltinType;
+    t->start_loc = src.start_loc;
+    t->end_loc = src.end_loc;
+    const std::uint8_t uns =
+        is_unsigned ? kTypeModUnsigned : std::uint8_t{0};
+    switch (rank) {
+        case 3:
+            t->keyword_id = KeywordId::Int;
+            t->type_modifiers = uns;
+            return t;
+        case 4:
+            t->keyword_id = KeywordId::Int;
+            t->type_modifiers =
+                static_cast<std::uint8_t>(kTypeModLong | uns);
+            return t;
+        case 5:
+            t->keyword_id = KeywordId::Int;
+            t->type_modifiers =
+                static_cast<std::uint8_t>(kTypeModLongLong | uns);
+            return t;
+        case 6:
+            t->keyword_id = KeywordId::Float;
+            return t;
+        case 7:
+            t->keyword_id = KeywordId::Double;
+            return t;
+        case 8:
+            t->keyword_id = KeywordId::Double;
+            t->type_modifiers = kTypeModLong;
+            return t;
+        default:
+            return deep_copy(fallback);
+    }
+}
+
+// The composite type of two operands under the usual arithmetic
+// conversions, spelled as a fresh `BuiltinType` node. Null when the ladder
+// does not apply (either operand is not a fundamental arithmetic type).
+//
+// `l` / `r` must already have been through `peel_arith_operand_type`.
+NodePtr usual_arith_result_type(const Node& l, const Node& r,
+                                const Node& loc_src) {
+    const int lr = arith_rank_of(l);
+    const int rr = arith_rank_of(r);
+    if (lr < 0 || rr < 0) return nullptr;
+    int result_rank = lr > rr ? lr : rr;
+    // Only an operand AT the winning rank can contribute the unsigned
+    // bit: a wider SIGNED type represents every value of a narrower
+    // unsigned one, so `long + unsigned int` is `long`.
+    const bool uns = (lr == result_rank && arith_stays_unsigned(l))
+                     || (rr == result_rank && arith_stays_unsigned(r));
+    if (result_rank < 3) result_rank = 3;   // promote to int
+    return make_canonical_arith(result_rank, loc_src, lr > rr ? l : r, uns);
+}
+
 // For a Declaration that's a Variable / Parameter / Field, the AST
 // shape is one of:
 //   VarDecl(Type, Name, …)
@@ -2101,93 +2219,14 @@ NodePtr infer_type(const Node& expr,
             }
             // No resolved overload — apply the [expr.arith.conv]
             // usual-arithmetic-conversions ladder to BinaryOp /
-            // UnaryOp operands. Narrow integers (bool/char/short)
-            // promote to `int`. For mixed operands, the result type
-            // is the higher-ranked operand. Signed/unsigned mixing
-            // uses a simplified preference for unsigned at the same
-            // rank — close enough to the standard for deduction.
-            auto rank_of = [](const Node& t) -> int {
-                if (t.kind != NodeKind::BuiltinType) return -1;
-                switch (t.keyword_id) {
-                    case KeywordId::Bool:
-                    case KeywordId::Char:
-                        return 3;   // promoted to int
-                    case KeywordId::Short:
-                        return 3;   // promoted to int
-                    case KeywordId::Int: {
-                        if (t.type_modifiers & kTypeModShort) return 3;
-                        if (t.type_modifiers & kTypeModLongLong) return 5;
-                        if (t.type_modifiers & kTypeModLong) return 4;
-                        return 3;
-                    }
-                    case KeywordId::Long:
-                        return 4;
-                    case KeywordId::Float:  return 6;
-                    case KeywordId::Double:
-                        return (t.type_modifiers & kTypeModLong) ? 8 : 7;
-                    default: return -1;
-                }
-            };
-            // [expr.arith.conv]/1.5 — the UNSIGNED-ness of the winning
-            // operand survives the ladder, but only for the types the
-            // integral promotions leave alone: `unsigned int` and
-            // wider. `bool` / `char` / `short` promote to SIGNED `int`
-            // (it represents every one of their values), so they never
-            // contribute the bit. #864: the ladder only started
-            // answering for `size_t` operands with the alias/decltype
-            // peel above, and dropping the bit there would have made
-            // `i + 1` deduce `T = long` off a `size_t` — a WRONG type
-            // where the old behaviour was merely no type at all.
-            auto stays_unsigned = [](const Node& t) -> bool {
-                if (t.kind != NodeKind::BuiltinType) return false;
-                if ((t.type_modifiers & kTypeModUnsigned) == 0) return false;
-                switch (t.keyword_id) {
-                    case KeywordId::Int:
-                        return (t.type_modifiers & kTypeModShort) == 0;
-                    case KeywordId::Long:
-                        return true;
-                    default:
-                        return false;
-                }
-            };
-            auto make_canonical = [&](int rank, const Node& src,
-                                       const Node& fallback,
-                                       bool is_unsigned) -> NodePtr {
-                auto t = std::make_unique<Node>();
-                t->kind = NodeKind::BuiltinType;
-                t->start_loc = src.start_loc;
-                t->end_loc = src.end_loc;
-                const std::uint8_t uns =
-                    is_unsigned ? kTypeModUnsigned : std::uint8_t{0};
-                switch (rank) {
-                    case 3:
-                        t->keyword_id = KeywordId::Int;
-                        t->type_modifiers = uns;
-                        return t;
-                    case 4:
-                        t->keyword_id = KeywordId::Int;
-                        t->type_modifiers =
-                            static_cast<std::uint8_t>(kTypeModLong | uns);
-                        return t;
-                    case 5:
-                        t->keyword_id = KeywordId::Int;
-                        t->type_modifiers =
-                            static_cast<std::uint8_t>(kTypeModLongLong | uns);
-                        return t;
-                    case 6:
-                        t->keyword_id = KeywordId::Float;
-                        return t;
-                    case 7:
-                        t->keyword_id = KeywordId::Double;
-                        return t;
-                    case 8:
-                        t->keyword_id = KeywordId::Double;
-                        t->type_modifiers = kTypeModLong;
-                        return t;
-                    default:
-                        return deep_copy(fallback);
-                }
-            };
+            // UnaryOp operands. The ladder itself (`arith_rank_of` /
+            // `arith_stays_unsigned` / `make_canonical_arith`, plus
+            // the `peel_arith_operand_type` normaliser) lives at file
+            // scope, because the CONDITIONAL operator performs the
+            // very same conversions on its two arms ([expr.cond]/7)
+            // and must not grow a second copy of the rank table
+            // (#898).
+            //
             // #723 — `a++` / `a--` on a built-in operand. A user-
             // defined `operator++` is already handled above (the
             // resolved-overload branch reads its return type); this is
@@ -2291,12 +2330,13 @@ NodePtr infer_type(const Node& expr,
                     }
                     return nullptr;
                 }
-                int r = rank_of(*o);
+                int r = arith_rank_of(*o);
                 if (r < 0) return nullptr;
                 // Integer promotions apply to unary +/- / ~ on narrow
                 // ints; the result is at least `int`.
                 if (r < 3) r = 3;
-                return make_canonical(r, expr, *o, stays_unsigned(*o));
+                return make_canonical_arith(r, expr, *o,
+                                            arith_stays_unsigned(*o));
             }
             if (expr.kind == NodeKind::BinaryOp
                 && expr.children.size() == 2) {
@@ -2361,22 +2401,99 @@ NodePtr infer_type(const Node& expr,
                         return rp;
                     }
                 }
-                int lr = rank_of(*l);
-                int rr = rank_of(*r);
-                if (lr < 0 || rr < 0) return nullptr;
-                int result_rank = lr > rr ? lr : rr;
-                // Only an operand AT the winning rank can contribute
-                // the unsigned bit: a wider SIGNED type represents
-                // every value of a narrower unsigned one, so
-                // `long + unsigned int` is `long`.
-                const bool uns =
-                    (lr == result_rank && stays_unsigned(*l))
-                    || (rr == result_rank && stays_unsigned(*r));
-                if (result_rank < 3) result_rank = 3;   // promote to int
-                return make_canonical(result_rank, expr,
-                                       lr > rr ? *l : *r, uns);
+                return usual_arith_result_type(*l, *r, expr);
             }
             return nullptr;
+        }
+        case NodeKind::TernaryExpr: {
+            // #898 — [expr.cond]: the conditional operator has a type
+            // of its own. There was NO arm here before, so `infer_type`
+            // answered null for every `c ? a : b`; an argument with no
+            // inferable type ranks IDENTICALLY against every candidate
+            // of an overload set (CB-30), so `which(c ? i : l)` picked
+            // whichever `which` happened to be DECLARED FIRST instead
+            // of the `long` one. The matching wrong ANSWER — `(c ? i :
+            // d) / 2` dividing as integers — lives one phase later, in
+            // lower_expr.cpp's TernaryExpr case, which now runs the
+            // IR-side twin of this ladder (ir/arith_conv.h).
+            if (expr.children.size() < 3
+                || !expr.children[1] || !expr.children[2]) {
+                return nullptr;
+            }
+            // [expr.cond]/2: when exactly one arm is a throw-expression
+            // it yields no value and never completes normally, so the
+            // conditional's type is the OTHER arm's. Two throw arms
+            // make the whole thing `void` — nothing useful to report.
+            const bool then_throws =
+                expr.children[1]->kind == NodeKind::ThrowExpr;
+            const bool else_throws =
+                expr.children[2]->kind == NodeKind::ThrowExpr;
+            if (then_throws != else_throws) {
+                return infer_type(
+                    then_throws ? *expr.children[2] : *expr.children[1],
+                    st, scope, registry);
+            }
+            if (then_throws) return nullptr;
+            NodePtr t = infer_type(*expr.children[1], st, scope, registry);
+            NodePtr e = infer_type(*expr.children[2], st, scope, registry);
+            if (!t || !e) return nullptr;
+            // An arithmetic conditional is a PRVALUE ([expr.cond]/7),
+            // so the reference / cv wrappers an lvalue arm carries are
+            // not part of its type — and `const int` has no rank. Peel
+            // them the way the postfix-++ arm above does. (The
+            // glvalue-glvalue form of [expr.cond]/4 is an lvalue, but
+            // `value_category::is_lvalue_expr_shape` has no
+            // TernaryExpr arm either, so every consumer of this answer
+            // already treats a conditional as a prvalue; reporting the
+            // stripped type keeps the two halves consistent.)
+            //
+            // This runs BEFORE `peel_arith_operand_type` and the order
+            // is load-bearing: `unwrap_alias` only fires on a NameRef /
+            // QualifiedName at the TOP of the type, so a `const
+            // size_type&` arm hides its alias behind the wrappers and
+            // the normaliser would walk straight past it.
+            auto peel_prvalue = [](NodePtr ty) -> NodePtr {
+                const Node* v = ty.get();
+                while (v && (v->kind == NodeKind::ReferenceType
+                             || v->kind == NodeKind::QualifiedType)) {
+                    if (v->children.empty() || !v->children[0]) break;
+                    v = v->children[0].get();
+                }
+                if (!v) return nullptr;
+                return v == ty.get() ? std::move(ty) : deep_copy(*v);
+            };
+            t = peel_prvalue(std::move(t));
+            e = peel_prvalue(std::move(e));
+            if (!t || !e) return nullptr;
+            // Same normaliser the BinaryOp arm uses: peel `using` /
+            // `typedef` chains, and resolve a chain bottoming out in
+            // `decltype(sizeof …)` (i.e. `size_t`) to `unsigned long`.
+            // An alias may itself expand to a cv-qualified type, so
+            // strip once more afterwards.
+            peel_arith_operand_type(t, expr);
+            peel_arith_operand_type(e, expr);
+            t = peel_prvalue(std::move(t));
+            e = peel_prvalue(std::move(e));
+            if (!t || !e) return nullptr;
+            // [expr.cond]/7 first sentence: operands of the SAME type
+            // give the conditional that type — the conversions never
+            // run, so no promotion either. `c ? ch1 : ch2` is a `char`,
+            // not an `int`, and pushing it through the ladder below
+            // would hand the overload ranker the wrong one.
+            if (t->kind == NodeKind::BuiltinType
+                && e->kind == NodeKind::BuiltinType
+                && t->keyword_id == e->keyword_id
+                && t->type_modifiers == e->type_modifiers) {
+                return t;
+            }
+            // Otherwise the usual arithmetic conversions decide, on the
+            // one shared ladder. Anything they do not cover
+            // ([expr.cond]/4-6 — class conversions, the composite
+            // POINTER type) stays un-inferable rather than guessing one
+            // arm: `usual_arith_result_type` answers null there, which
+            // is exactly the behaviour every non-arithmetic conditional
+            // had before this arm existed.
+            return usual_arith_result_type(*t, *e, expr);
         }
         case NodeKind::ParenExpr:
             if (!expr.children.empty()) {
