@@ -49,6 +49,22 @@ bool is_lvalue_kind(IrKind k) {
     }
 }
 
+// The exact "this expression is an lvalue" test `to_rvalue`
+// (lower_internal.h) applies before it wraps a node in
+// `LValueToRValue`. Factored out here so that `peel_lvalue_to_rvalue`,
+// which UNDOES that wrap when the consumer turns out to need the
+// object's address rather than its value (#900), can never drift away
+// from the wrap it is supposed to be the inverse of.
+bool to_rvalue_wraps(const IrNode& n) {
+    if (is_lvalue_kind(n.kind)) return true;
+    if (n.kind == IrKind::UnaryOp && n.un_op == UnOp::Deref) return true;
+    // Reference-returning calls behave as lvalues — the returned
+    // payload is a `Value*` and the interpreter's place path
+    // auto-derefs it.
+    return (n.kind == IrKind::Call || n.kind == IrKind::VirtualCall)
+           && n.type && n.type->kind == TypeKind::Reference;
+}
+
 bool is_glvalue_ternary(const IrNode& n) {
     if (n.kind != IrKind::Ternary || n.children.size() != 3) return false;
     auto arm_is_glvalue = [](const IrNode* arm) {

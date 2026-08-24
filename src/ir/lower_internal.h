@@ -49,6 +49,11 @@ namespace detail {
 
 bool is_lvalue_kind(IrKind k);
 
+// The predicate `to_rvalue` uses to decide an expression is an lvalue
+// and therefore needs an `LValueToRValue` wrap. Shared with
+// `peel_lvalue_to_rvalue`, the exact inverse (#900).
+bool to_rvalue_wraps(const IrNode& n);
+
 // Did `lower_expr` build this Ternary in its glvalue form
 // ([expr.cond]/4)? Mirrors the predicate used there: both arms
 // glvalue and of the same lowered type. Such a node names one of
@@ -1866,15 +1871,7 @@ private:
         // referent. Without wrapping in LValueToRValue here, an `int v
         // = a1[0]` where `operator[]` returns `T&` would store the
         // raw `Value*` into `v`'s int-typed slot.
-        const bool is_ref_call = (expr->kind == IrKind::Call
-                                   || expr->kind == IrKind::VirtualCall)
-                                  && expr->type
-                                  && expr->type->kind == TypeKind::Reference;
-        const bool is_lv = is_lvalue_kind(expr->kind)
-                              || (expr->kind == IrKind::UnaryOp
-                                   && expr->un_op == UnOp::Deref)
-                              || is_ref_call;
-        if (!is_lv) return expr;
+        if (!to_rvalue_wraps(*expr)) return expr;
         // Array-to-pointer decay: an array lvalue used in an
         // rvalue context becomes a pointer to its first element
         // (`T[N]` → `T*` per [conv.array]). We emit `&arr[0]`
@@ -1892,6 +1889,42 @@ private:
         wrap->type = expr->type;
         wrap->children.push_back(std::move(expr));
         return wrap;
+    }
+
+    // Exact inverse of the wrap `to_rvalue` puts on an lvalue (#900).
+    //
+    // Several conversion sites are handed an expression a caller has
+    // ALREADY run through `to_rvalue`, and then need the object's
+    // ADDRESS rather than its value — a member conversion operator
+    // takes `this`. `AddrOf(LValueToRValue(x))` is not a place: the
+    // interpreter's `eval_place` (cps_interp.cpp) has no
+    // `LValueToRValue` arm and traps outright when `x` is a
+    // REFERENCE-typed `VarRef`, and when `x` is a by-value class
+    // lvalue the `materialize_if_class_prvalue` fallback instead
+    // builds a raw payload COPY of the object and later destroys it,
+    // so one object gets two destructor runs.
+    //
+    // Neither is what the language says: no lvalue-to-rvalue
+    // conversion happens on the way to `x.operator bool()` — the
+    // conversion applies to the expression itself. So peel the load
+    // back off.
+    //
+    // Two guards keep this strictly lossless: the operand must be
+    // something `to_rvalue` itself would have wrapped, and the
+    // wrapper's type must be IDENTICAL to the operand's (types are
+    // interned, so this is pointer equality). The second guard is what
+    // protects the cast paths that use an `LValueToRValue` node as a
+    // pure type RE-STAMP with no `Convert` under it — `(char*)p`,
+    // docs/maps/driver-interp.md — whose type deliberately differs
+    // from the operand's and must not be dropped.
+    IrNodePtr peel_lvalue_to_rvalue(IrNodePtr expr) {
+        while (expr && expr->kind == IrKind::LValueToRValue
+               && expr->children.size() == 1 && expr->children[0]
+               && expr->type == expr->children[0]->type
+               && to_rvalue_wraps(*expr->children[0])) {
+            expr = std::move(expr->children[0]);
+        }
+        return expr;
     }
 
     IrNodePtr decay_array_to_pointer(IrNodePtr arr_lvalue) {

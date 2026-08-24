@@ -1,0 +1,86 @@
+// #900 — a contextual conversion to `bool` reached through a REFERENCE.
+//
+// `contextual_to_bool` needs the receiver's ADDRESS (`operator bool` is
+// a member), but most of its callers hand it an expression they have
+// already run through `to_rvalue`, so a class lvalue arrived wrapped in
+// a spurious `LValueToRValue`. Two distinct failures came out of that
+// one wrapper, and this test pins both:
+//
+//   * Through a reference the lowering emitted
+//     `AddrOf(LValueToRValue(VarRef r))`. The interpreter's lvalue
+//     switch (`eval_place`, cps_interp.cpp) has no `LValueToRValue`
+//     arm, so EVERY reference-typed receiver died with
+//     "lvalue kind not yet supported: LValueToRValue" — loudly, exit 1.
+//
+//   * By value the wrapper made the node look like a prvalue, so
+//     `materialize_if_class_prvalue` copied the object into a hidden
+//     temp (a RAW payload copy — no copy constructor) and the temp's
+//     destructor ran at block exit. One object, two destructor runs.
+//     That one was silent.
+//
+// New-test convention (#901): 42 = ran to the end and passed, 50+ =
+// the numbered check that failed, 1 = a cpplet diagnostic or trap.
+
+int dtor_runs = 0;
+
+struct W {
+    int v;
+    ~W() { dtor_runs = dtor_runs + 1; }
+    explicit operator bool() const { return v != 0; }
+};
+
+// The reference receiver reached through a function PARAMETER —
+// snippet 20's shape, the same `VarRef` of Reference type.
+bool via_param(const W& w) { return !w; }
+
+int main() {
+    W a{5};
+    W z{0};
+
+    // 50 — by value (this one always worked).
+    if (!a) return 50;
+
+    // 51/52 — through `const W&`, with and without the `!`.
+    const W& cr = a;
+    if (!cr) return 51;
+    if (cr) { } else { return 52; }
+
+    // 53 — through a non-const `W&`.
+    W& mr = a;
+    if (!mr) return 53;
+
+    // 54 — the false object through a reference, so a stubbed-out
+    // conversion that answers a constant cannot pass this file.
+    const W& cz = z;
+    if (cz) return 54;
+
+    // 55/56 — reference receiver reached through a parameter.
+    if (via_param(a)) return 55;
+    if (!via_param(z)) return 56;
+
+    // 57 — `while` condition through a reference.
+    int spins = 0;
+    while (cz) { spins = spins + 1; break; }
+    if (spins != 0) return 57;
+
+    // 58 — `for` condition through a reference.
+    for (; cz; ) { spins = spins + 1; }
+    if (spins != 0) return 58;
+
+    // 59 — `&&` / `||` operands through a reference.
+    if (!(cr && true)) return 59;
+    if (cz || false) return 60;
+
+    // 61 — the by-value silent half: exactly two `W` objects exist in
+    // this function, so exactly two destructors may run. Take the
+    // count inside a nested scope that itself tests a by-value
+    // receiver, before `a` and `z` are destroyed.
+    {
+        W t{1};
+        if (!t) return 61;
+        if (!(t && true)) return 62;
+    }
+    if (dtor_runs != 1) return 63;
+
+    return 42;
+}

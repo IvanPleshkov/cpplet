@@ -384,9 +384,21 @@ IrNodePtr Lowerer::contextual_to_bool(IrNodePtr cond, const Node& src) {
     Function* op_bool = find_method(cls, "operator bool", ambiguous,
                                      /*receiver_is_const=*/true, 0);
     if (!op_bool || ambiguous) return cond;
-    // Need an addressable lvalue for the `this` arg. Materialize a
-    // prvalue (class-typed call return etc.) so we can take its
-    // address; existing lvalues pass through.
+    // Need an addressable lvalue for the `this` arg.
+    //
+    // #900 — most callers hand us an expression they already ran
+    // through `to_rvalue`, so a class LVALUE arrives wrapped in a
+    // spurious `LValueToRValue`. Undo it: the contextual conversion
+    // applies to the expression, not to a loaded copy of it. Left in
+    // place, that wrapper broke both receiver shapes — through a
+    // reference (`const W& r; if (r)`) `AddrOf(LValueToRValue(VarRef))`
+    // reached the interpreter's lvalue switch, which has no arm for it
+    // and trapped; by value it made the `materialize_if_class_prvalue`
+    // below copy the object into a temp whose destructor then ran as
+    // well, so one `W` was destroyed twice.
+    cond = peel_lvalue_to_rvalue(std::move(cond));
+    // Materialize a prvalue (class-typed call return etc.) so we can
+    // take its address; existing lvalues pass through.
     cond = materialize_if_class_prvalue(std::move(cond), src);
     auto this_addr = make_node(IrKind::UnaryOp, src);
     this_addr->un_op = UnOp::AddrOf;
