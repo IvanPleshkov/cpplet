@@ -1,0 +1,155 @@
+#include "driver/run.h"
+
+#include "compiler.h"
+#include "diagnostics/diagnostics.h"
+#include "driver/manifest.h"
+#include "file_system/disk_file_system.h"
+
+#include <cstdio>
+#include <iostream>
+#include <utility>
+
+namespace driver {
+
+int run(CommandLine cmd) {
+    if (cmd.build_mode) {
+        driver::Manifest manifest;
+        std::string error;
+        if (!driver::load_manifest(cmd.build_dir, manifest, error)) {
+            Diagnostics::emit_tool_error(std::cerr, error);
+            return 2;
+        }
+        if (cmd.build_plan) {
+            // The deterministic build plan: the resolved TU list, in
+            // build order, one per line — then stop.
+            for (const std::string& tu : manifest.tus)
+                std::cout << tu << '\n';
+            return 0;
+        }
+        for (std::string& tu : manifest.tus)
+            cmd.inputs.emplace_back(std::move(tu));
+        // Manifest include dirs come after any CLI -I so a command-line
+        // override can shadow a project header.
+        for (std::filesystem::path& dir : manifest.include_dirs)
+            cmd.include_paths.emplace_back(std::move(dir));
+        if (!cmd.std_flag_given && manifest.std_version == "c++23")
+            cmd.cpp_standard = CppStandard::Cpp23;
+        // A build IS a whole program; with no mode flag the default
+        // action is to run it. An accompanying pipeline dump flag dumps
+        // the merged program instead; a per-TU token/AST dump flag is
+        // rejected by the --program check below, exit 2.
+        cmd.program_mode = true;
+        const bool mode_selected = cmd.dump_pp_tokens
+            || cmd.dump_preprocessed_tokens
+            || cmd.dump_escape_resolved_tokens || cmd.dump_concatenated_tokens
+            || cmd.dump_tokens || cmd.dump_ast || cmd.dump_symbols
+            || cmd.dump_resolved_ast || cmd.dump_instantiations
+            || cmd.dump_instance_symbols || cmd.dump_tree_ir || cmd.execute;
+        if (!mode_selected) cmd.execute = true;
+    }
+
+    if (cmd.inputs.empty()) {
+        std::fputs(
+            "usage: cpplet [MODE] [options] <input.cpp>... [-- <guest args>]\n"
+            "       cpplet build [dir] [--plan] [options]\n"
+            "\n"
+            "modes (pick one; default runs the incomplete phases-4-7 stub):\n"
+            "  --execute                     run the program through the CPS interpreter\n"
+            "  --dump-pp-tokens              phase 1-3 preprocessing tokens\n"
+            "  --dump-preprocessed-tokens    phase 4 preprocessed tokens\n"
+            "  --dump-escape-resolved-tokens phase 5 escape-resolved tokens\n"
+            "  --dump-concatenated-tokens    phase 6 concatenated tokens\n"
+            "  --dump-tokens                 phase 7 parser-facing tokens\n"
+            "  --dump-ast                    parsed AST\n"
+            "  --dump-symbols                symbol table after scope build\n"
+            "  --dump-resolved-ast           AST after name/overload resolution\n"
+            "  --dump-instantiations         AST + template instances\n"
+            "  --dump-instance-symbols       symbol table after instantiation\n"
+            "  --dump-tree-ir                lowered Tree IR module\n"
+            "\n"
+            "options:\n"
+            "  build [dir] [--plan]          read <dir>/project.cpplet (default: .) and run\n"
+            "                                its expanded TU list as one --program;\n"
+            "                                --plan prints the resolved list and stops\n"
+            "  --program                     treat all inputs as ONE program (merged symbol\n"
+            "                                space, one main, one execution) instead of N\n"
+            "                                independent sequential compilations\n"
+            "  --diag-paths                  print real input paths in diagnostics instead\n"
+            "                                of <unknown>\n"
+            "  -I <dir>                      add an include search directory\n"
+            "  -o <file>                     output path (inert; no codegen yet)\n"
+            "  -std=c++23 | -std=c++26       select the language standard (default c++26)\n"
+            "  -fcontracts=<ignore|observe|enforce|quick_enforce>\n"
+            "                                TU-level contract semantic (default enforce)\n"
+            "  --max-instantiation-depth=N   template instantiation depth cap (default 1024)\n"
+            "  --max-overload-hops=N         auto/overload fixpoint backstop (default 32)\n"
+            "  --max-resolve-rounds=N        residual instantiation fixpoint backstop (default 8)\n"
+            "  --dump-after=<pass>           dump the AST after the named pipeline pass and stop\n"
+            "  -- <guest args>               end of cpplet options; the rest is the executed\n"
+            "                                program's argv[1..] (argv[0] = the input path)\n",
+            stderr);
+        return 2;
+    }
+
+    // --program (#711) runs the canonical pipeline once over the merged
+    // program, so it only composes with the modes that go through it; the
+    // token dumps and --dump-ast are per-TU views by construction.
+    if (cmd.program_mode) {
+        const bool pipeline_mode = cmd.dump_symbols || cmd.dump_resolved_ast
+            || cmd.dump_instantiations || cmd.dump_instance_symbols
+            || cmd.dump_tree_ir || cmd.execute;
+        if (!pipeline_mode) {
+            Diagnostics::emit_tool_error(
+                std::cerr,
+                "--program requires --execute or a pipeline dump mode "
+                "(--dump-symbols and later); token/AST dumps are per-TU — "
+                "run them on each input separately");
+            return 2;
+        }
+    }
+
+    // N inputs behave exactly like N sequential cpplet processes: a fresh
+    // Compiler (and file system) per input, argv order, stop at the first
+    // nonzero exit. An exception from any input propagates to the caller's
+    // handler and exits 1 — same as the lone-process case, and later
+    // inputs never start. Under --program the loop degenerates to a single
+    // iteration: one Compiler sees the whole list and merges it.
+    for (std::size_t i = 0; i < cmd.inputs.size();) {
+        DiskFileSystem file_system(cmd.include_paths);
+        Compiler compiler(std::move(cmd.inputs[i++]), cmd.output, file_system);
+        if (cmd.program_mode)
+            for (; i < cmd.inputs.size(); ++i)
+                compiler.add_program_input(std::move(cmd.inputs[i]));
+        compiler.set_max_instantiation_depth(cmd.max_instantiation_depth);
+        compiler.set_max_overload_hops(cmd.max_overload_hops);
+        compiler.set_max_resolve_rounds(cmd.max_resolve_rounds);
+        compiler.set_max_parse_passes(cmd.max_parse_passes);
+        compiler.set_cpp_standard(cmd.cpp_standard);
+        compiler.set_contracts_semantic(cmd.contracts_semantic);
+        compiler.set_diag_paths(cmd.diag_paths);
+        compiler.set_dump_after(cmd.dump_after);
+        compiler.set_guest_args(cmd.guest_args);
+        int rc;
+        if (cmd.dump_pp_tokens) rc = compiler.dump_pp_tokens();
+        else if (cmd.dump_preprocessed_tokens) rc = compiler.dump_preprocessed_tokens();
+        else if (cmd.dump_escape_resolved_tokens) rc = compiler.dump_escape_resolved_tokens();
+        else if (cmd.dump_concatenated_tokens) rc = compiler.dump_concatenated_tokens();
+        else if (cmd.dump_tokens) rc = compiler.dump_tokens();
+        else if (cmd.dump_ast) rc = compiler.dump_ast();
+        else if (cmd.dump_symbols) rc = compiler.dump_symbols();
+        else if (cmd.dump_resolved_ast) rc = compiler.dump_resolved_ast();
+        else if (cmd.dump_instantiations) rc = compiler.dump_instantiations();
+        else if (cmd.dump_instance_symbols) rc = compiler.dump_instance_symbols();
+        else if (cmd.dump_tree_ir) rc = compiler.dump_tree_ir();
+        else if (cmd.execute) rc = compiler.execute();
+        else rc = compiler.run();
+        // A separate process flushes everything at exit; match that boundary
+        // so concatenated stdout/stderr stay byte-identical to N runs.
+        std::cout.flush();
+        std::fflush(stdout);
+        if (rc != 0) return rc;
+    }
+    return 0;
+}
+
+}  // namespace driver
