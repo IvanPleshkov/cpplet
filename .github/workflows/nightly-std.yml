@@ -16,5 +16,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build
         run: make -j"$(nproc)"
-      - name: std suite (762 tests)
+      # Primary: the linked harness (#906/#907). The std corpus is where
+      # the #901 blind spot was worst — 847 of its 858 tests assert
+      # exactly "exit 0, no output", which is also what a compiler that
+      # executed NOTHING produces. Only this runner can tell them apart.
+      - name: std suite (cpplet-test)
+        run: ./cpplet-test --suite tests/std
+      # Secondary cross-check; see the note in ci.yml. Nightly, so the
+      # duplicated wall-clock costs nobody a push.
+      - name: std suite (bash cross-check)
         run: tests/run-std.sh

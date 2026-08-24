@@ -14,9 +14,22 @@ jobs:
         run: make -j"$(nproc)"
       # Seconds, and it runs FIRST on purpose: it asserts that a skipped
       # / golden-less / unmapped-kind test cannot be counted as a pass
-      # (#293). If the accounting is broken, the suite result below is
-      # not trustworthy in either direction.
+      # (#293), and — since #907 — that a test whose program never RAN
+      # cannot be counted as one either (#901). If the accounting is
+      # broken, the suite results below are not trustworthy in either
+      # direction. It checks BOTH runners.
       - name: Harness self-test
         run: tests/run-harness-selftest.sh
-      - name: Unit suite (997 goldens)
+      # Primary: the linked harness (#906/#907). Faster, and it is the
+      # only one that can tell "passed" from "never executed".
+      - name: Unit suite (cpplet-test)
+        run: ./cpplet-test --suite tests/unit
+      # Secondary, deliberately kept after the harness retired the bash
+      # runner from primary duty (#908): cpplet-test links the same
+      # objects as the compiler, so a defect in driver::parse_command_line
+      # or in a global initialiser reaches the harness too. run-unit.sh
+      # shares no code with the subject, costs ~49s, and turns any drift
+      # between the two into a loud failure instead of a silent one.
+      # Delete this step only together with the bash runners themselves.
+      - name: Unit suite (bash cross-check)
         run: tests/run-unit.sh

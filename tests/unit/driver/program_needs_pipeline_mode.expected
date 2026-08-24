@@ -1,0 +1,1 @@
+cpplet: --program requires --execute or a pipeline dump mode (--dump-symbols and later); token/AST dumps are per-TU — run them on each input separately

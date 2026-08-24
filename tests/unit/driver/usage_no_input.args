@@ -1,0 +1,3 @@
+# No arguments at all. The usage text is a golden ON PURPOSE: it is the
+# only place the flag list is written down for users, and it rots silently
+# otherwise. If you add a flag and this test fails, update the usage text.

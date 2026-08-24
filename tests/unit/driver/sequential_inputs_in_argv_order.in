@@ -1,0 +1,6 @@
+// #908 — N inputs behave exactly like N sequential cpplet processes: a
+// fresh Compiler per input, in argv order. driver::run flushes between
+// them so the concatenated stdout stays byte-identical to N separate
+// runs; without that flush the two programs' output could interleave.
+extern "C" long __cpplet_write_stdout(const char*, long);
+int main() { __cpplet_write_stdout("first\n", 6); return 0; }

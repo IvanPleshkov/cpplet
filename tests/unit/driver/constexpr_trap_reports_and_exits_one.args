@@ -1,0 +1,2 @@
+--execute
+tests/unit/driver/constexpr_trap_reports_and_exits_one.in

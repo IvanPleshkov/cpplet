@@ -1,0 +1,3 @@
+--execute
+tests/unit/driver/sequential_inputs_in_argv_order.in
+tests/unit/driver/fixtures/second_tu.cpp

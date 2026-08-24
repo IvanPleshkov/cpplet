@@ -188,8 +188,9 @@ check_dump() {
 
 # Behavioural kinds run the program and gate on both combined output
 # and exit code. Returns 0 on PASS, 1 on FAIL; prints PASS/FAIL line.
-# The `build` kind's command is its .args alone (the .in placeholder is
-# never passed — `cpplet build` takes a project dir, not an input file).
+# The `build` and `driver` kinds carry their command in .args alone (the
+# .in placeholder is never passed — `cpplet build` takes a project dir,
+# and a `driver` test pins a whole invocation of the real binary, #908).
 check_tree_interp() {
     local input="$1" rel="$2" kind="${3:-tree_interp}"
     local expected="${input%.in}.expected"
@@ -198,7 +199,7 @@ check_tree_interp() {
     read_extra_args "${input}"
     local actual_file
     actual_file="$(mktemp)"
-    if [[ "${kind}" == "build" ]]; then
+    if [[ "${kind}" == "build" || "${kind}" == "driver" ]]; then
         run_with_timeout "${TIMEOUT}" \
             "${CPPLET}" ${extra_args[@]+"${extra_args[@]}"} \
             ${tail_args[@]+"${tail_args[@]}"} \
@@ -280,7 +281,8 @@ run_one() {
         return
     fi
     if [[ "${kind}" == "tree_interp" || "${kind}" == "multi_input" \
-          || "${kind}" == "program" || "${kind}" == "build" ]]; then
+          || "${kind}" == "program" || "${kind}" == "build" \
+          || "${kind}" == "driver" ]]; then
         check_tree_interp "${in_file}" "${rel}" "${kind}" > "${res_file}"
     else
         check_dump "${kind}" "${in_file}" "${rel}" > "${res_file}"

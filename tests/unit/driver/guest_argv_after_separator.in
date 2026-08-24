@@ -1,0 +1,14 @@
+// #908 / #843 — everything after a literal `--` becomes the GUEST
+// program's argv[1..], with argv[0] the input path. Marshalling into
+// guest char cells happens in the backend, but the SPLIT happens in the
+// driver's option loop, and that is what this pins.
+extern "C" long __cpplet_write_stdout(const char*, long);
+
+int main(int argc, char** argv) {
+    if (argc != 3) return 50;
+    __cpplet_write_stdout(argv[1], 5);
+    __cpplet_write_stdout("\n", 1);
+    __cpplet_write_stdout(argv[2], 4);
+    __cpplet_write_stdout("\n", 1);
+    return 42;
+}

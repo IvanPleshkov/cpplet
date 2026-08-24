@@ -137,10 +137,15 @@ struct TestSpec {
     std::string kind;    // parent directory name
     std::string suite;   // unit | std
     bool is_dump = false;
-    // `rule_probe` runs ./rule-probe, which has its own main(). Linking
-    // cannot reach it, so that kind forks AND execs; the verdict is then
-    // rc + streams, with no liveness claim.
+    // Two kinds must fork AND exec rather than link:
+    //   `rule_probe` runs ./rule-probe, which has its own main();
+    //   `driver` pins what only the real ./cpplet binary has — argv
+    //     handling, the top-level catch, the `& 0xff` clamp — i.e. exactly
+    //     the surface linking BYPASSES (#908).
+    // After `exec` the child's memory is replaced, so no verdict record
+    // can come back: the verdict is rc + streams, with no liveness claim.
     bool needs_spawn = false;
+    std::string spawn_binary;
     // Whole invocation, argv[0] included. `argv[1] == "build"` is how the
     // build subcommand is recognised, so this order matters.
     std::vector<std::string> argv;
@@ -227,6 +232,11 @@ std::string probe_binary() {
     return "./rule-probe";
 }
 
+std::string cpplet_binary() {
+    if (const char* p = std::getenv("CPPLET")) return p;
+    return "./cpplet";
+}
+
 TestSpec build_spec(const fs::path& input) {
     TestSpec s;
     s.input = input;
@@ -254,7 +264,15 @@ TestSpec build_spec(const fs::path& input) {
         // --execute; extra inputs / flags come from .args
     } else if (kind == "rule_probe") {
         s.needs_spawn = true;
+        s.spawn_binary = probe_binary();
         s.is_dump = true;
+    } else if (kind == "driver") {
+        // #908 — the kind that exists BECAUSE linking bypasses main.cpp.
+        // Running it linked would defeat its whole purpose, so it always
+        // spawns the real binary. Behavioural protocol; the whole
+        // invocation lives in `.args`, like `build`.
+        s.needs_spawn = true;
+        s.spawn_binary = cpplet_binary();
     } else if (kind == "pp_lexer") {
         dump_flag = "--dump-pp-tokens";
     } else if (kind == "preprocessor") {
@@ -283,14 +301,15 @@ TestSpec build_spec(const fs::path& input) {
     }
     if (!dump_flag.empty()) s.is_dump = true;
 
-    s.argv.push_back(s.needs_spawn ? probe_binary() : std::string("cpplet"));
+    s.argv.push_back(s.needs_spawn ? s.spawn_binary : std::string("cpplet"));
     for (const auto& a : extra) s.argv.push_back(a);
-    if (s.is_dump) {
+    if (kind == "build" || kind == "driver") {
+        // The whole invocation lives in .args (for `build`, the subcommand
+        // plus a fixture project dir); the .in is a placeholder the command
+        // never reads unless .args names it explicitly.
+    } else if (s.is_dump) {
         if (!dump_flag.empty()) s.argv.push_back(dump_flag);
         s.argv.push_back(input.string());
-    } else if (kind == "build") {
-        // The whole invocation lives in .args (`build` + a fixture project
-        // dir); the .in is a placeholder the command never reads.
     } else if (is_std) {
         s.argv.push_back("--execute");
         s.argv.push_back("-I");

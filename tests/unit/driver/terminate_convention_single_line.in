@@ -1,0 +1,7 @@
+// #908 / C2 / P2900 — a contract violation terminates the program. The
+// interpreter has already printed its diagnostic, so it rethrows with an
+// EMPTY what(); both catch sites (run_pipeline's and main's) must then
+// stay quiet instead of adding a second `cpplet:` line. This golden pins
+// that there is exactly ONE.
+int f(int x) pre(x > 0) { return x; }
+int main() { return f(-1); }

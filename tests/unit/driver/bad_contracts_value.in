@@ -1,0 +1,2 @@
+// Placeholder: this test's whole invocation is its .args (which is empty),
+// so the .in is never read. See tests/unit/driver/README.md.

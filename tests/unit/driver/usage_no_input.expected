@@ -1,0 +1,37 @@
+usage: cpplet [MODE] [options] <input.cpp>... [-- <guest args>]
+       cpplet build [dir] [--plan] [options]
+
+modes (pick one; default runs the incomplete phases-4-7 stub):
+  --execute                     run the program through the CPS interpreter
+  --dump-pp-tokens              phase 1-3 preprocessing tokens
+  --dump-preprocessed-tokens    phase 4 preprocessed tokens
+  --dump-escape-resolved-tokens phase 5 escape-resolved tokens
+  --dump-concatenated-tokens    phase 6 concatenated tokens
+  --dump-tokens                 phase 7 parser-facing tokens
+  --dump-ast                    parsed AST
+  --dump-symbols                symbol table after scope build
+  --dump-resolved-ast           AST after name/overload resolution
+  --dump-instantiations         AST + template instances
+  --dump-instance-symbols       symbol table after instantiation
+  --dump-tree-ir                lowered Tree IR module
+
+options:
+  build [dir] [--plan]          read <dir>/project.cpplet (default: .) and run
+                                its expanded TU list as one --program;
+                                --plan prints the resolved list and stops
+  --program                     treat all inputs as ONE program (merged symbol
+                                space, one main, one execution) instead of N
+                                independent sequential compilations
+  --diag-paths                  print real input paths in diagnostics instead
+                                of <unknown>
+  -I <dir>                      add an include search directory
+  -o <file>                     output path (inert; no codegen yet)
+  -std=c++23 | -std=c++26       select the language standard (default c++26)
+  -fcontracts=<ignore|observe|enforce|quick_enforce>
+                                TU-level contract semantic (default enforce)
+  --max-instantiation-depth=N   template instantiation depth cap (default 1024)
+  --max-overload-hops=N         auto/overload fixpoint backstop (default 32)
+  --max-resolve-rounds=N        residual instantiation fixpoint backstop (default 8)
+  --dump-after=<pass>           dump the AST after the named pipeline pass and stop
+  -- <guest args>               end of cpplet options; the rest is the executed
+                                program's argv[1..] (argv[0] = the input path)

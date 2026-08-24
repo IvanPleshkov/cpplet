@@ -1,0 +1,4 @@
+--program
+--dump-ast
+a.cpp
+b.cpp

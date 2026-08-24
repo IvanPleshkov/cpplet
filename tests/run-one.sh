@@ -116,6 +116,7 @@ case "${suite}/${kind}" in
     unit/multi_input)                 ;;  # --execute; extra inputs via .args
     unit/program)                     ;;  # --execute; --program + extra TUs via .args
     unit/build)                       ;;  # `build` + fixture dir via .args; no input appended
+    unit/driver)                      ;;  # #908 — whole invocation of the REAL binary via .args
     unit/pp_lexer)                    dump_flag="--dump-pp-tokens" ;;
     unit/preprocessor)                dump_flag="--dump-preprocessed-tokens" ;;
     unit/literal_escape_resolver)     dump_flag="--dump-escape-resolved-tokens" ;;
@@ -136,10 +137,11 @@ cmd=("${binary}")
 if [[ ${is_dump} -eq 1 ]]; then
     [[ -n "${dump_flag}" ]] && cmd+=("${dump_flag}")
     cmd+=("${input}")
-elif [[ "${suite}/${kind}" == "unit/build" ]]; then
+elif [[ "${suite}/${kind}" == "unit/build" || "${suite}/${kind}" == "unit/driver" ]]; then
     :  # the whole invocation lives in .args (`build` + a fixture project
-       # dir under tests/unit/build/); the .in is a placeholder that the
-       # command never reads.
+       # dir under tests/unit/build/; for `driver`, a whole invocation of
+       # the real binary); the .in is a placeholder that the command never
+       # reads unless .args names it explicitly.
 elif [[ "${suite}" == "std" ]]; then
     cmd+=(--execute -I std "${input}")
 else

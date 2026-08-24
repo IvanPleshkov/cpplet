@@ -1,0 +1,10 @@
+// #908 — a process exit status is one byte, so `return 300` from main is
+// observed as 44. This is what makes CLAUDE.md's exit-code budget a rule
+// and not a preference: a test may only use codes 2..123, because 124 is
+// the runner's timeout sentinel and >= 128 reads as death by signal.
+//
+// Being precise about what this pins: the truncation is the OPERATING
+// SYSTEM's, not the `& 0xff` in compiler.cpp. Removing that clamp changes
+// nothing observable here, so this test cannot detect it. What it does
+// detect is the day something starts reporting main's value unclamped.
+int main() { return 300; }

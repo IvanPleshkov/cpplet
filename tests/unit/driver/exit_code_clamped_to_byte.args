@@ -1,0 +1,2 @@
+--execute
+tests/unit/driver/exit_code_clamped_to_byte.in

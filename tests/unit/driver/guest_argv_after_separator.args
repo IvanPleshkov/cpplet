@@ -1,0 +1,5 @@
+--execute
+tests/unit/driver/guest_argv_after_separator.in
+--
+alpha
+beta

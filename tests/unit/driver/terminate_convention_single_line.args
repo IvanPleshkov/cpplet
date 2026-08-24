@@ -1,0 +1,3 @@
+--execute
+-fcontracts=enforce
+tests/unit/driver/terminate_convention_single_line.in

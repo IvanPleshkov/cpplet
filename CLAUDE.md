@@ -36,9 +36,10 @@ tests/run-one.sh <name>  # ONE test by name/path; --bless regenerates golden;
                          # per-test A/B is byte-identical on both corpora
                          # — but ~1.8x faster (unit 27s vs 49s) because
                          # tests fork instead of spawning processes.
-                         # Still missing vs bash: main.cpp's own driver
-                         # surface, which linking bypasses (#908). CI
-                         # stays on the bash runners until then.
+                         # It is CI's primary runner since #908; the
+                         # driver surface linking bypasses is pinned by
+                         # the `driver/` kind, which spawns the real
+                         # binary.
 tests/run-unit.sh        # ~1300 unit goldens (~fast)
 tests/run-harness-selftest.sh   # seconds; asserts BOTH runners' OWN
                          # verdict accounting (#293/#907) by pointing
@@ -65,8 +66,13 @@ wrapper is shared: `tests/lib/timeout.sh`.
 
 Prefer `run-one.sh` / a single directory over full suites. The std suite is
 expensive because every test re-lexes and re-instantiates std/ headers.
-CI (GitHub Actions): harness self-test then unit suite on every push,
-std suite nightly.
+CI (GitHub Actions): harness self-test, then the unit suite through
+`cpplet-test` and again through `run-unit.sh`, on every push; std the
+same way nightly. The bash run is a deliberate CROSS-CHECK, not
+redundancy: `cpplet-test` links the same objects as the compiler, so a
+defect in `driver::parse_command_line` or in a global initialiser
+reaches the harness too, while the bash runner shares no code with the
+subject. Delete that step only together with the bash runners.
 `make compdb` regenerates compile_commands.json for clangd/LSP navigation
 (prefer LSP go-to-def over Grep in the >2000-line files when available).
 Test protocol: `<name>.in` + optional `.expected` + `.exit` (absent ≡ 0)
@@ -78,7 +84,14 @@ differs by kind: behavioural tests (`tree_interp/`, std) treat it as
 them — #294; a missing golden asserts nothing, so it is never a pass,
 in `run-unit.sh` or in `run-one.sh`). The kind is the parent directory
 name — a directory the runner doesn't map (`tests/unit/<kind>/`) is a
-FAIL too. The ONLY way a test is allowed not to run is an explicit
+FAIL too. Two kinds carry their WHOLE invocation in `.args` and never
+get the input path appended: `build/` (the `build` subcommand plus a
+fixture project dir) and `driver/` (#908 — a whole invocation of the
+real binary, pinning what linking bypasses: argv handling, the
+`cpplet: ` driver diagnostics, the process exit-code boundary, the
+`--` guest tail). Adding a kind means touching THREE places —
+`run-unit.sh`'s `dump_flag_for` + its behavioural-kind list,
+`run-one.sh`'s case table, and `cpplet-test`'s `build_spec`. The ONLY way a test is allowed not to run is an explicit
 `<name>.skip` file whose first line names the blocking issue (same
 convention in all three runners); skips are counted and printed
 separately, never as passes. Those three rules are pinned by

@@ -1,0 +1,11 @@
+// #908 — an interpreter failure during CONSTANT FOLDING must surface as a
+// `cpplet: <what>` line and exit 1, not as a crash and not silently.
+//
+// Note what this does NOT pin, because the first draft claimed it and was
+// wrong: main()'s own top-level catch. Rebuilding cpplet with that handler
+// deleted leaves this test GREEN — the throw is already absorbed further
+// in, so the handler never sees it. It is a backstop with no reachable
+// trigger found (see the note on #908); nothing here covers it.
+constexpr int z = 0;
+constexpr int x = 1 / z;
+int main() { return x; }
