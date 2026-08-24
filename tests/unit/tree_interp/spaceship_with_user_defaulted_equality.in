@@ -1,0 +1,80 @@
+// #897 — the C++20 idiom of defaulting BOTH `<=>` and `==` (you write
+// the second when equality can be cheaper than the full ordering).
+//
+// cpplet has two synthesis paths with DIFFERENT splice policies: the
+// `<=>` path INSERTS its six derived operators after the source decl,
+// while the equality-only path REPLACES the user's decl with the
+// synthesised body. CB-94 disabled the second whenever a defaulted
+// `<=>` was present, on the reasoning that the first covers it — but
+// it cannot, precisely because it inserts rather than replaces. The
+// user's `= default` `==` stayed in the class with no body, ahead of
+// the synthesised one in declaration order, and the member picker
+// landed on the empty one: `a == b` answered TRUE for every pair.
+//
+// Each half worked ALONE, which is why nothing caught it. Ordering was
+// never affected, and the equal-operands case agreed by accident — a
+// predicate that always says true is right half the time.
+//
+// Expected values checked against clang++ 16.
+
+struct One {
+    int v;
+    auto operator<=>(const One&) const = default;
+    bool operator==(const One&) const = default;
+};
+
+// Declaration order reversed: the `==` now sits BEFORE the `<=>`, so
+// the synthesis loops shift its position. Pins the index re-scan.
+struct Rev {
+    int v;
+    bool operator==(const Rev&) const = default;
+    auto operator<=>(const Rev&) const = default;
+};
+
+// More than one member — equality must compare every field, not just
+// the first.
+struct Two {
+    int v;
+    int w;
+    auto operator<=>(const Two&) const = default;
+    bool operator==(const Two&) const = default;
+};
+
+// Controls: each half on its own. Both were already correct and must
+// stay byte-identical — the `<=>` path still emits all six operators
+// when the user spelled no `==`.
+struct OnlySpaceship {
+    int v;
+    auto operator<=>(const OnlySpaceship&) const = default;
+};
+struct OnlyEquality {
+    int v;
+    bool operator==(const OnlyEquality&) const = default;
+};
+
+int main() {
+    One a{1}, b{2}, a2{1};
+    if (a == b) return 50;          // the bug: this used to be true
+    if (!(a == a2)) return 51;
+    if (!(a != b)) return 52;
+    if (a != a2) return 53;
+    if (!(a < b)) return 54;        // ordering was never affected
+    if (a >= b) return 55;
+
+    Rev r1{1}, r2{2};
+    if (r1 == r2) return 56;
+    if (!(r1 != r2)) return 57;
+
+    Two t1{1, 1}, t2{1, 2}, t3{1, 1};
+    if (t1 == t2) return 58;        // differ in the SECOND field only
+    if (!(t1 == t3)) return 59;
+
+    OnlySpaceship s1{1}, s2{2};
+    if (s1 == s2) return 60;
+    if (!(s1 < s2)) return 61;
+
+    OnlyEquality e1{1}, e2{2};
+    if (e1 == e2) return 62;
+
+    return 42;
+}

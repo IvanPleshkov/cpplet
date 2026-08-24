@@ -485,12 +485,29 @@ void process_class_body(Node& body) {
             equality_only_positions.push_back(k);
         }
     }
-    // When the class has a defaulted `<=>`, the synthesised `==`
-    // (one of the six derived ops) covers any standalone defaulted
-    // `==` too; skip the equality-only path. CB-94.
-    if (!spaceship_positions.empty()) {
-        equality_only_positions.clear();
-    }
+    // A defaulted `<=>` alongside a defaulted `==` — the C++20 idiom
+    // for "ordering is defaulted, but equality can be cheaper".
+    //
+    // CB-94 used to drop the equality-only path here, on the reasoning
+    // that the `<=>` path's synthesised `==` covers it. It does not,
+    // and the difference is exactly the two paths' splice policy: the
+    // `<=>` loop INSERTS its six operators after the source decl and
+    // leaves the user's `==` where it is, while the equality-only loop
+    // REPLACES the user's decl with the synthesised body. So dropping
+    // the equality path left the user's `= default` `==` in the class
+    // with no body at all, sitting ahead of the synthesised one in
+    // declaration order — and the member picker landed on the empty
+    // one, which answers TRUE for every pair (#897).
+    //
+    // Keep both paths and divide the work instead: the equality path
+    // gives the user's `==` its body (and derives `!=` from it), and
+    // the `<=>` path drops `==`/`!=` from its six so no duplicate
+    // comes back. That split is also what [class.compare.default]
+    // describes — an explicitly-defaulted `==` is defined as
+    // memberwise equality in its own right, not as a by-product of
+    // the ordering.
+    const bool spaceship_skips_equality =
+        !spaceship_positions.empty() && !equality_only_positions.empty();
     if (spaceship_positions.empty()
         && user_spaceship_positions.empty()
         && equality_only_positions.empty()) return;
@@ -509,6 +526,22 @@ void process_class_body(Node& body) {
         PunctuatorId::NotEqual,
     };
 
+    // ...minus `==`/`!=` when the user spelled a defaulted `==` of
+    // their own: those two come from the equality-only path below,
+    // which is the one that can give the user's decl a body. Without
+    // the skip the duplicate would come straight back. When the user
+    // wrote no `==`, this is `kOps` element-for-element, so every
+    // existing golden is untouched.
+    std::vector<PunctuatorId> spaceship_ops;
+    spaceship_ops.reserve(kOps.size());
+    for (PunctuatorId op : kOps) {
+        if (spaceship_skips_equality
+            && (op == PunctuatorId::Equal || op == PunctuatorId::NotEqual)) {
+            continue;
+        }
+        spaceship_ops.push_back(op);
+    }
+
     auto make_modifier_kw = [](KeywordId kw_id, const Node& src) {
         auto kw = std::make_unique<Node>();
         kw->kind = NodeKind::TokenKw;
@@ -525,8 +558,8 @@ void process_class_body(Node& body) {
         const Node& src = *unwrap_modifier_list(outer);
         const bool propagate_constexpr = source_is_constexpr(outer);
         const bool friend_form = source_is_friend(outer);
-        for (std::size_t i = 0; i < kOps.size(); ++i) {
-            NodePtr synth = synth_comparison_def(src, kOps[i], fields,
+        for (std::size_t i = 0; i < spaceship_ops.size(); ++i) {
+            NodePtr synth = synth_comparison_def(src, spaceship_ops[i], fields,
                                                   friend_form);
             synth->start_loc.column += i + 1;
             NodePtr to_insert = std::move(synth);
@@ -633,10 +666,26 @@ void process_class_body(Node& body) {
         }
     }
 
-    // Standalone defaulted `==` (no sibling `<=>`). Synthesise the
-    // `==` body and the matching `!=` op; insert AFTER the source
-    // decl so the picker still sees the user's defaulted FuncDecl
-    // first when iterating. CB-94.
+    // The indices above were captured before either synthesis loop
+    // ran, and both loops INSERT into `body.children` — so a `==`
+    // declared after a `<=>` has moved by now. Re-scan for it. The
+    // synthesised `==` this loop is about to produce cannot be
+    // mistaken for the source: `is_equality_default_decl` requires
+    // `is_defaulted`, which only the user's decl carries.
+    if (!equality_only_positions.empty()) {
+        equality_only_positions.clear();
+        for (std::size_t k = 0; k < body.children.size(); ++k) {
+            const Node* c = body.children[k].get();
+            if (c && is_equality_default_decl(*c)) {
+                equality_only_positions.push_back(k);
+            }
+        }
+    }
+
+    // Defaulted `==`, with or without a sibling `<=>`. Synthesise the
+    // `==` body and the matching `!=` op; the first synth REPLACES
+    // the source decl, which is the whole reason this path has to run
+    // even when a defaulted `<=>` is present. CB-94, #897.
     for (auto it = equality_only_positions.rbegin();
          it != equality_only_positions.rend(); ++it) {
         const std::size_t pos = *it;
