@@ -1,0 +1,43 @@
+// #899 — a non-type template argument written as a constant
+// EXPRESSION must select the specialization its VALUE names
+// ([temp.arg.nontype]/1: the argument is a converted constant
+// expression, so `S<1+1>` and `S<2>` are the same type).
+//
+// The matcher (`specialize.cpp:try_match_spec`) compared the argument
+// by SHAPE, so every non-literal spelling missed its specialization
+// and fell through to the primary — silently, since nothing about a
+// primary-template pick is diagnosable.
+//
+// Exit: 42 = all checks passed; 50.. = the numbered check failed.
+
+template <int N> struct S      { static const int v = 0; };
+template <>      struct S<2>   { static const int v = 1; };
+template <>      struct S<7>   { static const int v = 3; };
+
+// The same probe through a real class instance rather than a folded
+// static member, so both consumers of `select_specialization` (the
+// variable-template fold and `materialize_one`) are covered.
+template <int N> struct O      { int m; O() { m = 0; } };
+template <>      struct O<2>   { int m; O() { m = 1; } };
+
+int main() {
+    // 50 — the literal spelling was never broken; pin it so a
+    //      regression cannot "pass" by breaking both sides equally.
+    if (S<2>::v != 1) return 50;
+    // 51 — the issue's own repro.
+    if (S<1 + 1>::v != 1) return 51;
+    // 52 — a longer arithmetic expression, and one with a unary minus.
+    if (S<3 * 4 - 5>::v != 3) return 52;
+    if (S<9 + -2>::v != 3) return 53;
+    // 54 — parenthesised, and a value that matches NO specialization
+    //      must still reach the primary.
+    if (S<(1 + 1)>::v != 1) return 54;
+    if (S<1 + 4>::v != 0) return 55;
+    // 56 — the object path (registry key + materialize_one), which
+    //      picks its spec through the same matcher.
+    O<1 + 1> a;
+    if (a.m != 1) return 56;
+    O<1 + 4> b;
+    if (b.m != 0) return 57;
+    return 42;
+}

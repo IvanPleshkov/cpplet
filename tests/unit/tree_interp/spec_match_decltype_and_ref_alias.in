@@ -1,0 +1,74 @@
+// #893 — a template argument spelled as `decltype(id-expression)` or
+// as a `using` alias names the same type as the spelled-out form, so
+// it must select the same partial / explicit specialization
+// ([dcl.type.decltype]/1.1 and [dcl.typedef]/2: an alias is a
+// synonym, not a distinct type).
+//
+// The matcher (`specialize.cpp:try_match_spec`) matched the argument
+// by SHAPE. `decltype(...)` was never reduced at all, and the one
+// alias-peel it did own ran only on the EXPLICIT-spec branch, so a
+// partial spec never saw a peeled argument. Both fell through to the
+// primary silently — the shape this whole trait family is built on
+// (`remove_reference`, `decay`, `is_lvalue_reference`).
+//
+// Exit: 42 = all checks passed; 50.. = the numbered check failed.
+
+template <class T> struct K       { static const int v = 0; };
+template <class T> struct K<T&>   { static const int v = 1; };
+template <class T> struct K<T&&>  { static const int v = 2; };
+
+template <class T> struct E       { static const int v = 0; };
+template <>        struct E<int>  { static const int v = 7; };
+
+// Object probe: the same matcher, reached through `materialize_one`
+// rather than through the variable-template fold.
+template <class T> struct O       { int m; O() { m = 0; } };
+template <class T> struct O<T&>   { int m; O() { m = 1; } };
+
+int by_param(int& p) { return K<decltype(p)>::v; }
+
+using RefAlias = int&;
+using IntAlias = int;
+
+int main() {
+    int a = 0;
+    int& y = a;
+    int&& z = 5;
+
+    // 50 — spelled directly; never broken, pinned so a regression
+    //      cannot "pass" by breaking every row equally.
+    if (K<int&>::v != 1) return 50;
+    if (K<int&&>::v != 2) return 51;
+    if (K<int>::v != 0) return 52;
+
+    // 53 — `decltype` of a variable declared with a reference type is
+    //      that reference type, so it must reach the `T&` / `T&&`
+    //      partial spec.
+    if (K<decltype(y)>::v != 1) return 53;
+    if (K<decltype(z)>::v != 2) return 54;
+    // 55 — same for a non-reference variable: it must still reach the
+    //      primary rather than a reference spec.
+    if (K<decltype(a)>::v != 0) return 55;
+    // 56 — `decltype` of a reference PARAMETER.
+    if (by_param(a) != 1) return 56;
+
+    // 57 — the not-reference-specific half: `decltype` was not reduced
+    //      for an EXPLICIT specialization either.
+    if (E<decltype(a)>::v != 7) return 57;
+    if (E<int>::v != 7) return 58;
+
+    // 59 — an alias naming a reference must match the `T&` partial
+    //      spec; the alias-peel existed only for explicit specs.
+    if (K<RefAlias>::v != 1) return 59;
+    if (E<IntAlias>::v != 7) return 60;
+
+    // 61 — the object path, reached through `materialize_one`.
+    O<decltype(y)> p;
+    if (p.m != 1) return 61;
+    O<RefAlias> q;
+    if (q.m != 1) return 62;
+    O<decltype(a)> r;
+    if (r.m != 0) return 63;
+
+    return 42;
+}

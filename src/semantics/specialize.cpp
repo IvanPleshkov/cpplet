@@ -3,9 +3,60 @@
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
+#include "semantics/fold_constants.h"
 #include "semantics/symbol_table.h"
 
 namespace {
+
+// A type shape still carrying an undeduced `auto` placeholder.
+// `reduce_arg_once` below must refuse one: `auto& y = a;` has a
+// DECLARED type of `auto&` until `resolve_auto_types` runs, and that
+// pass runs AFTER the variable-template fold which is one of this
+// matcher's callers. Deducing `T = auto` from it would pick the `T&`
+// spec with a garbage mapping — strictly worse than the current
+// fall-through to the primary. Mirrors `instantiate.cpp`'s
+// `spells_placeholder`, which guards the registry-key side of the
+// same reduction.
+bool spells_auto_placeholder(const Node& t) {
+    if (t.kind == NodeKind::BuiltinType && t.keyword_id == KeywordId::Auto) {
+        return true;
+    }
+    for (const auto& c : t.children) {
+        if (c && spells_auto_placeholder(*c)) return true;
+    }
+    return false;
+}
+
+// `decltype(id-expression)` → the DECLARED type of the named entity
+// ([dcl.type.decltype]/1.1).
+//
+// Deliberately narrow, and deliberately the SAME operand set that
+// `canonical::spell`'s DecltypeExpr leg (canonical_name.cpp) and
+// `instantiate.cpp`'s `try_reduce_decltype_arg` fallback already
+// accept, so the registry KEY and this matcher reduce identically:
+//   * only a bare NameRef operand — a PARENTHESISED operand is typed
+//     by value category ([dcl.type.decltype]/1.2), which needs an
+//     expression classifier this matcher has no business running;
+//   * only a Variable declaration with a declared-type slot.
+// Returns a BORROWED pointer into that declaration's own AST, which
+// outlives the match (the same lifetime discipline `SubstitutionMap`
+// entries already rely on).
+const Node* decltype_declared_type(const Node& n) {
+    if (n.kind != NodeKind::DecltypeExpr) return nullptr;
+    if (n.children.size() != 1 || !n.children[0]) return nullptr;
+    const Node& inner = *n.children[0];
+    if (inner.kind != NodeKind::NameRef) return nullptr;
+    const Declaration* d = inner.resolved_decl;
+    if (!d || d->kind != DeclKind::Variable || !d->ast_node) return nullptr;
+    const Node& dn = *d->ast_node;
+    if (dn.kind != NodeKind::VarDecl && dn.kind != NodeKind::ParamDecl
+        && dn.kind != NodeKind::FieldDecl) {
+        return nullptr;
+    }
+    if (dn.children.empty() || !dn.children[0]) return nullptr;
+    if (spells_auto_placeholder(*dn.children[0])) return nullptr;
+    return dn.children[0].get();
+}
 
 // Collect the spec's own template type-param names (deducible names
 // in the spec's pattern). Empty for explicit specs.
@@ -250,28 +301,95 @@ bool try_match_spec(const Declaration& spec,
         if (da->ast_node && da->ast_node == db->ast_node) return true;
         return false;
     };
-    auto match_at = [&](const Node& pattern, const Node& arg) -> bool {
-        if (spec_tp.empty()) {
-            // Explicit spec — literal equality, with bounded
-            // alias-peeling on the arg side so `size_t = unsigned
-            // long` aliases match the `unsigned long` spec arg.
-            if (types_equal(pattern, arg)) return true;
-            if (same_decl(pattern, arg)) return true;
-            const Node* cur = &arg;
-            for (int depth = 0; depth < 4; ++depth) {
-                const Node* peeled = peel_alias_once(*cur);
-                if (!peeled || peeled == cur) break;
-                cur = peeled;
-                if (types_equal(pattern, *cur)) return true;
-                if (same_decl(pattern, *cur)) return true;
+    // ---- Non-canonical template ARGUMENT reduction (#893, #899) ----
+    //
+    // Both branches below match a requested argument against the
+    // spec's pattern by SHAPE. Three spellings denote a type or a
+    // value WITHOUT being in that shape, and each one silently missed
+    // its specialization and fell through to the primary:
+    //
+    //   S<1+1>          a converted constant expression, not the
+    //                   literal `2` an explicit spec spells
+    //                   ([temp.arg.nontype]/1)                  #899
+    //   K<decltype(y)>  the declared type of an id-expression, not
+    //                   the `int&` a `T&` partial spec matches
+    //                   ([dcl.type.decltype]/1.1)               #893
+    //   K<R>, R = int&  an alias; typedef equivalence makes it the
+    //                   SAME type as `int&` ([dcl.typedef]/2)   #893
+    //
+    // The alias hop already existed, but ONLY on the explicit-spec
+    // branch — a partial spec never saw a peeled arg at all.
+    //
+    // `reduce_arg_once` performs ONE hop; `match_at` retries the
+    // (otherwise unchanged) matcher on the reduced form. The
+    // reduction is therefore purely additive — it runs only after a
+    // direct match already failed, so it can turn a NON-match into a
+    // match but never the reverse.
+    //
+    // NOT a spelling change: this reduces AST NODES for structural
+    // spec matching and touches neither `canonical::spell` (type
+    // identity) nor overload.cpp's `spell_tid_canonical` (scope-walk
+    // path components). It moves this matcher INTO agreement with the
+    // registry key, which already reduces all three shapes — via
+    // `canonical::spell`'s `eval_const_nttp` / `DecltypeExpr` /
+    // `peel_alias_target` legs and `alias_reduce_hook`. Key and spec
+    // pick previously disagreed, which is why a missed spec was
+    // silent rather than a missing symbol.
+    auto reduce_arg_once = [&](const Node& a) -> const Node* {
+        if (const Node* t = decltype_declared_type(a)) return t;
+        if (const Node* t = peel_alias_once(a)) return t;
+        // A non-type argument written as a constant EXPRESSION.
+        // Routed through the pipeline's own evaluator — the very
+        // function `fold_template_arg_constants` applies to this same
+        // arg list, one pipeline pass LATER than the variable-template
+        // fold that asks this matcher for its verdict (#899).
+        const bool bare_literal =
+            (a.kind == NodeKind::IntegerLit || a.kind == NodeKind::BoolLit)
+            && a.type_modifiers == 0;
+        if (!bare_literal) {
+            if (NodePtr folded = semantics::try_fold_constant(a)) {
+                const Node* raw = folded.get();
+                out.mapping_storage.push_back(std::move(folded));
+                return raw;
             }
-            return false;
         }
-        return deduce_pattern_public(pattern, arg, spec_tp,
-                                      out.spec_mapping,
-                                      out.mapping_storage,
-                                      /*strict_partial_spec=*/true,
-                                      &out.spec_pack_mapping);
+        return nullptr;
+    };
+    auto match_once = [&](const Node& pattern, const Node& arg) -> bool {
+        if (spec_tp.empty()) {
+            // Explicit spec — literal equality.
+            if (types_equal(pattern, arg)) return true;
+            return same_decl(pattern, arg);
+        }
+        // `deduce_pattern_public` writes into `out.spec_mapping` /
+        // `out.spec_pack_mapping` as it goes, so a FAILED attempt can
+        // leave a partial binding behind. Snapshot and restore, or
+        // the retry on the reduced arg is judged against the rejected
+        // attempt's leftovers (`T` already pinned to the unreduced
+        // `decltype(y)`, then rejected as inconsistent with `int`).
+        SubstitutionMap saved_map = out.spec_mapping;
+        SubstitutionPackMap saved_pack = out.spec_pack_mapping;
+        if (deduce_pattern_public(pattern, arg, spec_tp,
+                                   out.spec_mapping,
+                                   out.mapping_storage,
+                                   /*strict_partial_spec=*/true,
+                                   &out.spec_pack_mapping)) {
+            return true;
+        }
+        out.spec_mapping = std::move(saved_map);
+        out.spec_pack_mapping = std::move(saved_pack);
+        return false;
+    };
+    auto match_at = [&](const Node& pattern, const Node& arg) -> bool {
+        if (match_once(pattern, arg)) return true;
+        const Node* cur = &arg;
+        for (int depth = 0; depth < 4; ++depth) {
+            const Node* reduced = reduce_arg_once(*cur);
+            if (!reduced || reduced == cur) break;
+            cur = reduced;
+            if (match_once(pattern, *cur)) return true;
+        }
+        return false;
     };
 
     // Head positions.
