@@ -132,7 +132,9 @@ static bool ctor_defaults_cover(const Function* m, std::size_t argc) {
 // no place to put a call statement, so it still bails. The implicit
 // copy/move ctors #466 synthesizes take the class itself and must not
 // count: counting them would reject every single-element nested brace.
-bool class_needs_ctor_call(Class* c, std::size_t argc) {
+std::vector<Function*> ctors_accepting(Class* c, std::size_t argc) {
+    std::vector<Function*> out;
+    if (!c) return out;
     for (Function* m : c->methods) {
         if (!m->is_constructor || m->owning_class != c) continue;
         if (!ctor_defaults_cover(m, argc)) continue;
@@ -142,9 +144,50 @@ bool class_needs_ctor_call(Class* c, std::size_t argc) {
             if (pt && pt->kind == TypeKind::Struct
                 && pt->class_def == c) continue;        // copy / move ctor
         }
-        return true;
+        out.push_back(m);
     }
-    return false;
+    return out;
+}
+
+bool class_needs_ctor_call(Class* c, std::size_t argc) {
+    return !ctors_accepting(c, argc).empty();
+}
+
+// #882 — the ONE ctor a brace list of `argc` elements must run when
+// type-based overload resolution could not pick one, or null when the
+// answer is not forced. Deliberately narrow, because its whole job is
+// to replace a SILENT positional field-write with a real call:
+//
+//   * the class must be a stamped NON-AGGREGATE — for an aggregate,
+//     positional decomposition is the correct semantics, not a
+//     fallback (verdict 0 = unstamped also declines: unknown is not
+//     a licence to synthesize a call);
+//   * exactly one ctor's arity window may accept `argc` — two or more
+//     is a real overload-resolution question that arity alone cannot
+//     answer, and guessing would be worse than today's behaviour;
+//   * it must have a body a backend can enter, the same liveness test
+//     `build_class_init_prvalue` applies to its own picks (a body-less
+//     `= default` ctor would trap in the interp).
+//
+// Zero candidates is the ill-formed case `validate_aggregate_init`
+// already rejects at compile time for the VarDecl spelling (#882
+// step 4); here it simply declines and leaves the existing path alone.
+Function* sole_ctor_for_arity(Class* c, std::size_t argc) {
+    if (!c || c->aggregate_verdict <= 1) return nullptr;
+    std::vector<Function*> cands = ctors_accepting(c, argc);
+    if (cands.size() != 1) return nullptr;
+    Function* ctor = cands.front();
+    if (!ctor) return nullptr;
+    if (ctor->ast_back) {
+        const Node& cb = *ctor->ast_back;
+        if ((cb.kind != NodeKind::CtorDef || cb.is_defaulted)
+            && !ctor->body) {
+            return nullptr;
+        }
+    } else if (!ctor->body) {
+        return nullptr;
+    }
+    return ctor;
 }
 
 // #882 — measurement-only trace of the aggregate-init gates. One line
@@ -158,22 +201,29 @@ bool class_needs_ctor_call(Class* c, std::size_t argc) {
 // entirely on `class_needs_ctor_call`; this changes no behaviour.
 // Silent by default: the golden protocol asserts on combined
 // stdout+stderr, so the trace only speaks under `CPPLET_DBG_AGGR=1`.
+// `decision` is what the gate DID: `positional` = the class's fields
+// were written in declaration order, `ctor-call` = #882 step 5 forced
+// the one arity-fitting constructor instead. A `positional` line whose
+// verdict is not `aggregate` is the remaining exposure.
 static void trace_aggregate_gate(const char* route, const Class* cls,
-                                 std::size_t elems) {
+                                 std::size_t elems,
+                                 const char* decision) {
     static const bool kDbg = std::getenv("CPPLET_DBG_AGGR") != nullptr;
     if (!kDbg || !cls) return;
     // Verdict 0 is "the stamp pass never reached this Class" (no
     // Declaration maps to it — synth closures, alias-reached
     // instances), NOT the predicate's NotAClass answer; the stamp
     // pass only ever stores real classifications.
-    std::fprintf(stderr, "aggr-gate route=%s class=%.*s verdict=%s elems=%zu\n",
+    std::fprintf(stderr,
+                 "aggr-gate route=%s class=%.*s verdict=%s elems=%zu"
+                 " decision=%s\n",
                  route, static_cast<int>(cls->name.size()), cls->name.data(),
                  cls->aggregate_verdict == 0
                      ? "unstamped"
                      : semantics::aggregate_verdict_name(
                            static_cast<semantics::AggregateVerdict>(
                                cls->aggregate_verdict)),
-                 elems);
+                 elems, decision);
 }
 
 // Lower ONE element of an aggregate initialiser against the
@@ -243,6 +293,82 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     return to_rvalue(lower_expr(val_ast));
 }
 
+// #882 — build the `IrKind::Construct` that CALLS `ctor` with the
+// brace list's elements, the shape `build_global_ctor_construct` and
+// `build_class_init_prvalue` both produce: `callee` names the ctor and
+// `var_ref` names the temporary it constructs into. The temp is owned
+// by the enclosing function when there is one and by
+// `Module::init_temps` otherwise (a namespace-scope initialiser), the
+// same split those two builders use.
+//
+// Each element is lowered against the ctor's own PARAMETER type, not
+// the field it would have landed in positionally — that is the whole
+// point of routing here — so a nested brace element reaches
+// `lower_aggregate_element`'s target-typed path and a reference
+// parameter gets a bound reference rather than a copied value.
+// Returns null when any element refuses to lower, leaving the caller's
+// existing decomposition untouched.
+IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
+                                               Class* cls,
+                                               TypePtr cls_type,
+                                               Function* ctor) {
+    if (!cls || !cls_type || !ctor) return nullptr;
+    std::vector<const Node*> elems;
+    for (const auto& e : init_list.children) {
+        if (e) elems.push_back(e.get());
+    }
+    // `params[0]` is the synthesized `this`.
+    auto param_type = [&](std::size_t i) -> TypePtr {
+        const std::size_t pidx = i + 1;
+        if (pidx >= ctor->params.size()) return nullptr;
+        const Variable* p = ctor->params[pidx].get();
+        return p ? p->type : nullptr;
+    };
+    std::vector<IrNodePtr> arg_irs;
+    arg_irs.reserve(elems.size());
+    for (std::size_t i = 0; i < elems.size(); ++i) {
+        TypePtr pt = param_type(i);
+        IrNodePtr ir = lower_aggregate_element(*elems[i], pt);
+        if (!ir || ir->kind == IrKind::Placeholder) return nullptr;
+        arg_irs.push_back(std::move(ir));
+    }
+    auto var = std::make_unique<Variable>();
+    std::string nm = current_fn_ ? "__ctorinit_" : "__ginit_";
+    nm.append(std::to_string(temp_counter_++));
+    var->name = st_.intern(nm);
+    var->type = cls_type;
+    var->start_loc = init_list.start_loc;
+    var->ast_back = &init_list;
+    Variable* tmp = var.get();
+    if (current_fn_) {
+        // #630 — `is_temp` is what makes the full-expression frame
+        // destroy this materialised temporary at the end of the
+        // declaration statement instead of at block exit.
+        var->is_temp = true;
+        current_fn_->locals.push_back(std::move(var));
+        if (!block_locals_.empty()) block_locals_.back().push_back(tmp);
+    } else {
+        module_->init_temps.push_back(std::move(var));
+    }
+
+    auto cn = make_node(IrKind::Construct, init_list);
+    cn->class_ref = cls;
+    cn->callee = ctor;
+    cn->var_ref = tmp;
+    cn->type = cls_type;
+    for (std::size_t i = 0; i < arg_irs.size(); ++i) {
+        TypePtr pt = param_type(i);
+        if (pt && pt->kind == TypeKind::Reference) {
+            cn->children.push_back(
+                bind_ref(std::move(arg_irs[i]), pt, init_list));
+        } else {
+            cn->children.push_back(to_rvalue(std::move(arg_irs[i])));
+        }
+    }
+    append_ctor_default_args(*cn, *ctor, arg_irs.size());
+    return cn;
+}
+
 // Lower `{e0, e1, …}` / `{.a = e0, .b = e1, …}` against the class
 // type `cls` into an `IrKind::Construct` node — children are the
 // arg values in the class's own-field declaration order; the
@@ -281,7 +407,43 @@ IrNodePtr Lowerer::lower_class_construct(const Node& init_list,
             }
         }
     }
-    trace_aggregate_gate("value", cls, init_list.children.size());
+    // #882 — a NON-AGGREGATE reached the positional-decomposition
+    // path. Everything below writes the class's fields in declaration
+    // order, which is what an AGGREGATE initialiser means and what a
+    // constructor call does NOT mean. When exactly one constructor's
+    // arity fits the list, that call is forced no matter what the
+    // element types resolved to, so make it instead of writing fields.
+    // Declines (and leaves the old path alone) whenever the answer is
+    // not forced — see `sole_ctor_for_arity`.
+    //
+    // Placed inside this builder rather than at any one caller because
+    // all six of its call sites — prvalue `T{…}`, a `return {…}`, a
+    // nested aggregate element, an NSDMI, a namespace-scope global —
+    // reach the same decomposition and had the same silent hole. The
+    // std/chrono `year_month{ym.year() + dy, ym.month()}` shape
+    // arrives through the RETURN one, which had no ctor probe at all.
+    {
+        std::size_t live = 0;
+        bool designated = false;
+        for (const auto& e : init_list.children) {
+            if (!e) continue;
+            if (e->kind == NodeKind::DesignatedInit) designated = true;
+            ++live;
+        }
+        if (!designated) {
+            if (Function* ctor = sole_ctor_for_arity(cls, live)) {
+                if (auto call = build_forced_ctor_construct(
+                        init_list, cls, cls_type, ctor)) {
+                    trace_aggregate_gate("value", cls,
+                                          init_list.children.size(),
+                                          "ctor-call");
+                    return call;
+                }
+            }
+        }
+    }
+    trace_aggregate_gate("value", cls, init_list.children.size(),
+                         "positional");
     // #667 — a class whose base subobjects carry state: the base
     // slots are the FIRST positional elements, ahead of the own
     // members. Falls back to the own-members-only mapping below when
@@ -2377,7 +2539,10 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            const Node& init_list,
                                            bool* sibling_covered) {
     if (!cls) return false;
-    trace_aggregate_gate("block", cls, init_list.children.size());
+    // The block route has no #882 step-5 diversion yet — every
+    // engagement it traces is a positional decomposition.
+    trace_aggregate_gate("block", cls, init_list.children.size(),
+                         "positional");
     // Own slots this list actually writes — the complement drives the
     // #702 re-evaluation of sibling-reading default member
     // initializers at the end of this function.

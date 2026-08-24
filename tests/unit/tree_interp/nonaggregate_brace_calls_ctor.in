@@ -1,0 +1,116 @@
+// #882 step 5 — a brace list against a class with user-declared
+// constructors is a CONSTRUCTOR CALL. When type-based overload
+// resolution could not pick a ctor, cpplet fell through to the
+// AGGREGATE path and wrote the class's fields positionally: same
+// slots, no constructor.
+//
+// That is invisible whenever the field order mirrors the parameter
+// order — which is why std/chrono's `year_month{ym.year() + dy,
+// ym.month()}` produced correct values for months while never running
+// a constructor. Every class below therefore REVERSES its parameters
+// relative to its fields and stamps a tag in the ctor, so a positional
+// write and a real call cannot agree.
+//
+// The routing fix lives inside `lower_class_construct`, which all six
+// brace-decomposition callers share; the `return {…}` spelling is the
+// one that had no ctor probe at all before.
+//
+// Expected values checked against clang++ 16.
+
+class W {
+    int a_; int b_; int tag_;
+public:
+    W() = default;
+    // parameters REVERSED vs field order; tag_ proves the body ran
+    constexpr W(int b, int a) : a_(a), b_(b), tag_(88) {}
+    constexpr int a() const { return a_; }
+    constexpr int b() const { return b_; }
+    constexpr int tag() const { return tag_; }
+};
+
+// A ctor that TRANSFORMS its arguments — a positional write cannot
+// reproduce this one even with matching order.
+class Scaled {
+    int v_; int seen_;
+public:
+    Scaled() = default;
+    constexpr Scaled(int v, int w) : v_(v * 10 + w), seen_(1) {}
+    constexpr int v() const { return v_; }
+    constexpr int seen() const { return seen_; }
+};
+
+// Trailing default argument: the window is [2, 3], so a 2-element
+// list still forces this one ctor.
+class Deflt {
+    int a_; int b_; int c_;
+public:
+    Deflt() = default;
+    constexpr Deflt(int b, int a, int c = 7) : a_(a), b_(b), c_(c) {}
+    constexpr int a() const { return a_; }
+    constexpr int b() const { return b_; }
+    constexpr int c() const { return c_; }
+};
+
+// A TRUE aggregate: positional decomposition is its correct meaning
+// and must not be diverted to anything else.
+struct Agg { int a; int b; };
+
+// Two ctors of the SAME arity — arity alone cannot decide, so the
+// fallback must decline and leave the existing behaviour alone.
+class Ambig {
+    int v_;
+public:
+    Ambig() = default;
+    constexpr Ambig(int x, int y) : v_(x + y) {}
+    constexpr Ambig(long x, long y) : v_(100) {}
+    constexpr int v() const { return v_; }
+};
+
+W ret_named()   { return W{1, 2}; }
+W ret_elided()  { return {1, 2}; }        // the hole: no ctor probe
+Scaled scaled_elided() { return {3, 4}; }
+Deflt deflt_elided()   { return {1, 2}; }
+Agg agg_elided()       { return {5, 6}; }
+
+int take_w(W w) { return w.a(); }
+
+int main() {
+    // 1 — the explicit-type prvalue already worked; it must keep working.
+    W x = ret_named();
+    if (x.a() != 2) return 50;
+    if (x.b() != 1) return 51;
+    if (x.tag() != 88) return 52;
+
+    // 2 — the brace-elided return: baseline wrote a_=1, b_=2, tag_=0.
+    W y = ret_elided();
+    if (y.a() != 2) return 53;
+    if (y.b() != 1) return 54;
+    if (y.tag() != 88) return 55;
+
+    // 3 — a transforming ctor: 3 * 10 + 4.
+    Scaled s = scaled_elided();
+    if (s.v() != 34) return 56;
+    if (s.seen() != 1) return 57;
+
+    // 4 — the trailing default must be filled by the call.
+    Deflt d = deflt_elided();
+    if (d.a() != 2) return 58;
+    if (d.b() != 1) return 59;
+    if (d.c() != 7) return 60;
+
+    // 5 — an aggregate keeps aggregate semantics.
+    Agg g = agg_elided();
+    if (g.a != 5) return 61;
+    if (g.b != 6) return 62;
+
+    // 6 — same-arity overloads: whichever way this resolves, it must
+    //     not crash or silently field-write; both candidates agree
+    //     that v_ is not the raw first element.
+    Ambig am{2, 3};
+    if (am.v() != 5 && am.v() != 100) return 63;
+
+    // 7 — the fix must not disturb the argument-position spelling.
+    if (take_w(W{1, 2}) != 2) return 64;
+
+    return 42;
+}

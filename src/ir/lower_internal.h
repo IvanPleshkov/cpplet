@@ -70,6 +70,18 @@ bool is_glvalue_ternary(const IrNode& n);
 // aggregate builder (lower_stmt.cpp's `emit_array_assigns`).
 bool class_needs_ctor_call(Class* c, std::size_t argc);
 
+// Constructors of `c` whose arity window accepts `argc`, skipping the
+// implicit copy/move carve-out (#466). `class_needs_ctor_call` is the
+// "is this list non-empty" question.
+std::vector<Function*> ctors_accepting(Class* c, std::size_t argc);
+
+// #882 — the ONE constructor a brace list of `argc` elements must run
+// when type-based resolution could not pick one: a stamped
+// NON-AGGREGATE with exactly one arity-fitting ctor that has a body.
+// Null whenever the answer is not forced. See the definition comment
+// in lower_class_init.cpp for why each leg is required.
+Function* sole_ctor_for_arity(Class* c, std::size_t argc);
+
 // #680 / #702 — does this default-member-initializer expression read
 // the object under construction (`this`, or a name bound to a
 // non-static data member)? Such an initializer has to be evaluated at
@@ -563,6 +575,14 @@ private:
     // ValueList. Returns null if any element doesn't lower or the
     // designated form references an unknown field.
     IrNodePtr lower_class_construct(const Node& init_list, Class* cls, TypePtr cls_type);
+
+    // #882 — the `Construct` that CALLS `ctor` with the brace list's
+    // elements (elements lowered against the ctor's PARAMETER types),
+    // constructing into a fresh temp. Null when an element refuses to
+    // lower. Used by `lower_class_construct` when a non-aggregate has
+    // exactly one arity-fitting ctor.
+    IrNodePtr build_forced_ctor_construct(const Node& init_list, Class* cls,
+                                          TypePtr cls_type, Function* ctor);
 
     // Same job, but with the BASE SUBOBJECTS taking part as the first
     // positional elements ([dcl.init.aggr]/2) — `X{{3}, 4}` for
