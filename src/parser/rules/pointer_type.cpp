@@ -312,6 +312,18 @@ public:
             }
         }
         if (!name || name->kind != NodeKind::NameRef) return {};
+        // #918 — the container itself proves there is no declaration
+        // here: a `Block` with no top-level `;` is a braced
+        // initializer-list, and `Type * Name` is not a shape it can
+        // hold. Without this the Comma terminator arm below reads
+        // `return {1, a * b, false}` as the head of a multi-declarator
+        // declaration (`a *b` = "declare b of type a*"); the braces
+        // then never reclassify to an InitList and the whole statement
+        // survives as unfolded tokens — a Placeholder at run time, not
+        // a diagnostic. The Bracket / ParenGroup / brace-init
+        // terminator arms are equally wrong there, so the guard sits
+        // above all of them rather than inside the Comma arm.
+        if (block_proves_no_declaration(p)) return {};
         // NameRef-as-Type inside a function-body Block after a
         // keyword that always opens an expression context (`return`,
         // `case`) is the multiplication `a * b`, not a pointer decl.

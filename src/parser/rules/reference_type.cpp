@@ -167,6 +167,11 @@ public:
             }
         }
         if (!name || name->kind != NodeKind::NameRef) return {};
+        // #918 — same container proof as the pointer-type twin, which
+        // carries the rationale: a `Block` with no top-level `;` is a
+        // braced initializer-list and cannot hold a `Type & Name`
+        // declarator, so `return {a & b, 2}` is a bitwise AND.
+        if (block_proves_no_declaration(p)) return {};
         // Same expression-context guard as pointer-type: `NameRef &
         // NameRef ;` after `return` / `case` is bitwise-AND, not a
         // reference declarator. Also defer when the previous sibling

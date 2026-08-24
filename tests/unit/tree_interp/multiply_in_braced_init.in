@@ -1,0 +1,101 @@
+// #918 — a binary `*` between two bare identifiers inside a BRACED
+// initializer list must parse as a multiplication, not as a pointer
+// declarator (`a * b` read as "declare b of type a*"). The skeleton's
+// `pointer-type` composer used to claim it via its Comma-terminator
+// arm, after which the braces never reclassified to an InitList and
+// the whole statement survived as unfolded tokens — a Placeholder at
+// run time.
+//
+// The other half of the test is the CONTROL: a braced list can hold no
+// declaration, but the surrounding block and the class body can, so
+// every genuine pointer declarator here must still fold.
+//
+// Success: 42. Failing checks numbered from 50.
+
+struct FV { int kind; long v; bool b; };
+struct Pair { long x; long y; };
+struct Nest { Pair inner; long tail; };
+
+// A GENUINE pointer member — the declarator reading of `*` inside a
+// ClassBody must survive the fix.
+struct Holder { long* p; long n; };
+
+FV mk(long a, long b) { return {1, a * b, false}; }
+
+Pair two(long a, long b, long c, long d) { return {a * b, c * d}; }
+
+Nest nested(long a, long b) { return { { a * b, 3 }, 4 }; }
+
+// `{*p}` — a leading unary dereference, not a multiplication.
+long deref_elem(long* p) {
+    Pair q = {*p, 2};
+    return q.x + q.y;
+}
+
+// The `&` twin of the same mis-fold: `reference-type` claimed
+// `a & b,` as a reference declarator in exactly the same slot.
+Pair bitand_elem(long a, long b) { return {a & b, 7}; }
+
+int main() {
+    long a = 6;
+    long b = 7;
+
+    // 1. multiply inside a braced init in a `return`
+    if (mk(6, 7).v != 42) return 50;
+    if (mk(6, 7).kind != 1) return 51;
+    if (mk(6, 7).b) return 52;
+
+    // 2. multiply inside a VARIABLE's braced init
+    FV v = {2, a * b, true};
+    if (v.v != 42) return 53;
+    if (v.kind != 2) return 54;
+    if (!v.b) return 55;
+
+    // 3. two multiplies in one list
+    Pair t = two(2, 3, 4, 5);
+    if (t.x != 6) return 56;
+    if (t.y != 20) return 57;
+
+    // 4. nested inside an inner brace
+    Nest n = nested(5, 8);
+    if (n.inner.x != 40) return 58;
+    if (n.inner.y != 3) return 59;
+    if (n.tail != 4) return 60;
+
+    // 5. CONTROL — genuine pointer declarators still fold.
+    long z = 9;
+    long* zp = &z;
+    if (*zp != 9) return 61;
+    // Multi-declarator with pointers: the exact `Type * Name ,` shape
+    // the guarded Comma arm exists for. It lives in a compound
+    // statement, which holds a `;`, so the guard must not reach it.
+    long* zq = zp, *zr = zp;
+    if (*zq != 9) return 62;
+    if (*zr != 9) return 63;
+    // Same shape with a NameRef-spelled (class) type — the genuinely
+    // ambiguous head, and the one the fix had to leave alone.
+    FV* fp = &v, *fq = &v;
+    if (fp->v != 42) return 64;
+    if (fq->kind != 2) return 65;
+    // A pointer element and a multiply element in the SAME braced list.
+    Holder h = {zp, a * b};
+    if (*h.p != 9) return 66;
+    if (h.n != 42) return 67;
+
+    // 6. `{*p}` — unary dereference as the first element
+    if (deref_elem(zp) != 11) return 68;
+
+    // 7. the `&` twin
+    Pair w = bitand_elem(12, 10);
+    if (w.x != 8) return 69;
+    if (w.y != 7) return 70;
+
+    // 8. a NAME-LESS pointer type inside a braced list — the fold the
+    // guard must NOT block, since its `*` is followed by a punctuator
+    // and was never ambiguous with a multiply.
+    Holder hc = {static_cast<long*>(zp), a * b};
+    if (*hc.p != 9) return 71;
+    if (hc.n != 42) return 72;
+
+    return 42;
+}

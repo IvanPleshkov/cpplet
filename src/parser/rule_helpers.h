@@ -1364,6 +1364,52 @@ inline bool paren_group_shows_call_argument_proof(const Node& p) {
     return false;
 }
 
+// A braced group that PROVES it declares nothing — the brace-level
+// twin of `paren_group_shows_call_argument_proof` above.
+//
+// Every C++ declaration is terminated by a `;` at its OWN brace level.
+// So a `Block` with no live top-level `;` is not a compound statement
+// holding declarations; it is a braced initializer-list (`return {1,
+// a * b, false}`, `T v = {x & y, z}`, the inner `{…}` of `{{a * b, c}}`)
+// or a body that declares nothing either way. Inside one the
+// `Type * Name` / `Type & Name` DECLARATOR reading is impossible by
+// construction: the `*` is a multiplication and the `&` a bitwise AND.
+//
+// Semicolons at a NESTED brace level do not count and must not — in
+// `{ []{ int* q; return q; }(), a * b }` that `;` sits inside the
+// lambda's own Block node, not among these children, and the outer
+// braces are still an initializer list.
+//
+// Consulted ONLY for the bare `Type * Name` declarator shape. The
+// NAME-LESS pointer/reference spellings (`static_cast<Foo*>(p)`,
+// `vector<int*, A>{}`, `(int*)0`) are type-position folds that appear
+// inside braced initializers all the time and must keep firing — their
+// `*` has a punctuator, not a name, on its right and so was never
+// ambiguous with a multiplication in the first place.
+//
+// Timing: pointer-type / reference-type are `skeleton_only`, and at
+// composer time a Block's statements are still raw tokens with their
+// `;` live among these children. The folded-statement test keeps the
+// answer honest for any later caller. #918.
+inline bool block_proves_no_declaration(const Node& p) {
+    if (p.kind != NodeKind::Block) return false;
+    for (std::size_t k = 0; k < p.children.size(); ++k) {
+        if (p.children.kind_at(k) >= 128) continue;  // tombstoned
+        const Node* c = p.children[k].get();
+        if (!c) continue;
+        if (c->kind == NodeKind::TokenPunct
+            && c->punct_id == PunctuatorId::Semicolon) return false;
+        // An already-folded statement or declaration swallowed its own
+        // `;` on the way in — a compound statement either way. A nested
+        // `Block` child is excluded: it is `is_stmt_kind`, but it is
+        // also how an aggregate initializer spells a sub-object.
+        if (c->kind != NodeKind::Block && is_stmt_kind(c->kind)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Is this ParenGroup the function-shape (empty, or single ParamList
 // child)? Used by func-def / func-decl / ctor-* / dtor-* to
 // distinguish a declarator from an expression-statement call.
