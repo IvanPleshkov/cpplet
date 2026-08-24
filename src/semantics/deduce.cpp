@@ -5169,17 +5169,55 @@ bool extract_function_template_shape(
     return true;
 }
 
+// Top-level `ReferenceType` of a parameter type, looking through a cv
+// wrapper. Null when the type is not a reference.
+const Node* top_level_reference(const Node* n) {
+    while (n && n->kind == NodeKind::QualifiedType
+           && !n->children.empty() && n->children[0]) {
+        n = n->children[0].get();
+    }
+    return (n && n->kind == NodeKind::ReferenceType) ? n : nullptr;
+}
+
+// Is this `ReferenceType` node an rvalue reference? Reads the
+// discriminator the way `lower_type.cpp` does — an UNSTAMPED node
+// answers "no". That is the conservative direction here: the one new
+// rejection below fires only when a node is positively stamped `&&`,
+// so a builder that forgets to stamp can never turn a call that
+// resolves today into an ambiguity.
+bool ref_is_rvalue(const Node* ref) {
+    return ref && ref->punct_id == PunctuatorId::LogicalAnd;
+}
+
 // Can pattern-set B's parameter patterns match arg-set A's parameter
 // types? I.e., treating A's template params as opaque (they're not in
 // B's deducible names), does deduce_pattern succeed at every position?
 //
 // Returns true iff every position matched. Mappings are discarded —
 // this is a yes/no question, not a deduction-with-output.
+//
+// `func_partial_order` selects between the TWO different orderings
+// this one routine serves, which are not the same rule:
+//
+//  * class partial specialisation (`patterns_more_specialized`) wants
+//    a STRUCTURAL match — `X<T&>` and `X<T&&>` are unrelated patterns
+//    and `deduce_pattern`'s strict mode is right to reject the pair on
+//    its `punct_id`;
+//  * function template partial ordering ([temp.deduct.partial], used
+//    by `is_more_specialized`) explicitly removes a top-level
+//    reference from both sides first (/5) and then decides the
+//    reference forms with a one-sided rule (/9).
+//
+// Applying the structural rule to functions is what left `f(T&)` vs
+// `f(T&&)` mutually non-absorbing: no unique most-specialised
+// template, so the picker left the call unresolved and the IR's
+// name-based fallback ran whichever instance happened to exist (#895).
 bool patterns_match(const std::vector<const Node*>& a_param_types,
                     const std::vector<const Node*>& b_param_types,
                     const std::unordered_set<std::string_view>& b_type_params,
                     bool a_trailing_pack = false,
-                    bool b_trailing_pack = false) {
+                    bool b_trailing_pack = false,
+                    bool func_partial_order = false) {
     // A trailing pack absorbs any number of surplus positions, so the
     // two lists may legitimately differ in length (`f(T)` vs
     // `f(T, R...)`). Only the fixed prefixes have to line up; the
@@ -5231,6 +5269,56 @@ bool patterns_match(const std::vector<const Node*>& a_param_types,
             && !ap->children.empty() && ap->children[0]) {
             bp = bp->children[0].get();
             ap = ap->children[0].get();
+        }
+        if (func_partial_order) {
+            // [temp.deduct.partial]/5 and /9. `bp` is P, the type from
+            // the PARAMETER template; `ap` is A, the type from the
+            // ARGUMENT template — and this call answers "is A's
+            // template at least as specialized as B's".
+            //
+            // /9's conclusion is phrased about the reverse relation
+            // ("the parameter type is not considered to be at least as
+            // specialized as the argument type"), so the instance of
+            // the rule that this call must honour is the transposed
+            // one: P lvalue-reference, A not → answer `false` here.
+            // That is the whole asymmetry that makes `f(T&)` beat
+            // `f(T&&)` for an lvalue argument, and it is one-sided by
+            // construction — the reverse comparison sees P = `T&&`,
+            // A = `X&` and does NOT trigger, so exactly one of the two
+            // directions survives and the picker gets its unique
+            // winner.
+            const Node* p_ref = top_level_reference(bp);
+            const Node* a_ref = top_level_reference(ap);
+            if (p_ref && a_ref
+                && !ref_is_rvalue(p_ref) && ref_is_rvalue(a_ref)) {
+                return false;
+            }
+            // /5 — replace a reference by the type referred to. Scoped
+            // to positions where BOTH sides are references, which is
+            // all /9 needs and the only shape #895 is about. The
+            // unrestricted form the standard writes would also make
+            // `f(T)` vs `f(T&&)` mutually absorbing (correctly:
+            // clang calls that pair ambiguous), but cpplet resolves it
+            // today and turning a working call into a Placeholder to
+            // gain a diagnosis nobody asked for is the wrong trade.
+            // Gap, not a regression — recorded in #895.
+            //
+            // /7 (drop top-level cv) and /9's cv leg are likewise NOT
+            // implemented: the referents keep their `QualifiedType`
+            // wrapper and are still compared structurally below, so a
+            // cv difference makes the pair mutually non-absorbing —
+            // "no winner", exactly what it produced before this
+            // change. `const T&` vs `T&&` and `const T&` vs `T&` were
+            // both checked against clang++ and agree, because ranking
+            // decides them before ordering is consulted.
+            if (p_ref && a_ref) {
+                if (p_ref->children.empty() || a_ref->children.empty()
+                    || !p_ref->children[0] || !a_ref->children[0]) {
+                    return false;
+                }
+                bp = p_ref->children[0].get();
+                ap = a_ref->children[0].get();
+            }
         }
         if (!deduce_pattern(*bp, *ap,
                              b_type_params, throwaway_mapping,
@@ -5309,9 +5397,11 @@ bool is_more_specialized(const Node& a, const Node& b) {
     // (B's patterns match A's parameter types treated as opaque),
     // but A cannot absorb B.
     const bool b_absorbs_a = patterns_match(a_params, b_params, b_tp,
-                                            a_var, b_var);
+                                            a_var, b_var,
+                                            /*func_partial_order=*/true);
     const bool a_absorbs_b = patterns_match(b_params, a_params, a_tp,
-                                            b_var, a_var);
+                                            b_var, a_var,
+                                            /*func_partial_order=*/true);
     return b_absorbs_a && !a_absorbs_b;
 }
 

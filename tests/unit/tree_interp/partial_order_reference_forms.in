@@ -1,0 +1,51 @@
+// #895 — function template partial ordering has to decide `T&` vs
+// `T&&` ([temp.deduct.partial]/5 + /9). Before the fix neither
+// template absorbed the other, so the picker found no unique
+// most-specialised candidate and left the call UNRESOLVED; the IR's
+// name-based fallback then ran whichever `h<int>` instance happened to
+// exist. The visible effect was order-dependent and silent: with an
+// rvalue call earlier in the TU, the lvalue call ran the `T&&` body.
+//
+// Every expected value below was checked against clang++ 16, not
+// derived by hand.
+template<class T> int lref(T&)  { return 1; }
+template<class T> int lref(T&&) { return 2; }
+
+template<class T> int cref(const T&) { return 3; }
+template<class T> int cref(T&&)      { return 2; }
+
+template<class T> int two(T&, int)  { return 1; }
+template<class T> int two(T&&, int) { return 2; }
+
+int main() {
+    int x = 1;
+    const int c = 1;
+
+    // The original repro: the rvalue call comes FIRST, and used to be
+    // the only instance the registry ever held.
+    if (lref(5) != 2) return 50;
+    if (lref(x) != 1) return 51;
+
+    // The same pair in the other order — it failed identically, which
+    // is what ruled out "first instantiation wins" as the explanation.
+    if (lref(x) != 1) return 52;
+    if (lref(5) != 2) return 53;
+
+    // `const T&` against a forwarding reference. For a NON-const
+    // lvalue the forwarding reference wins on binding (`int&` beats
+    // `const int&`) and partial ordering never runs; for a const
+    // lvalue both candidates yield `const int&`, the ranks tie, and
+    // ordering is what picks `const T&`. Both directions matter here:
+    // the fix must not make the tie-break fire where ranking already
+    // decided.
+    if (cref(x) != 2) return 54;
+    if (cref(c) != 3) return 55;
+    if (cref(5) != 2) return 56;
+
+    // The rule is per parameter position, not per call: a trailing
+    // non-reference parameter must not disturb it.
+    if (two(x, 0) != 1) return 57;
+    if (two(5, 0) != 2) return 58;
+
+    return 42;
+}
