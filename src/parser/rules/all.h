@@ -149,6 +149,16 @@ RulePtr make_co_await_rule();
 RulePtr make_co_yield_rule();
 RulePtr make_co_return_rule();
 
+// Cross-rule query, cast_named_primary_ambig.cpp → paren_expr.cpp (#916).
+// True when the ParenGroup at `p.children[i]` is a `( Name )` cast prefix
+// whose operand still has an unconsumed CALL tail — the exact window the
+// rule's own CB-202 postfix guard defers on. `paren-expr` outranks
+// `func-call` (it must: a single-argument call needs the ParenExpr
+// paren-expr produces), so without asking here it would lift the group
+// out from under the deferral and destroy the cast reading permanently.
+// The rationale in full lives at the definition.
+bool cast_named_primary_defers_to_pending_call(const Node& p, std::size_t i);
+
 // Per-parse state reset. class_decl.cpp names an unnamed class-specifier
 // that carries a declarator (`struct { int x; } s;`) with a monotonic
 // `__anon_class_N`; zeroing the sequence at the start of every parse keeps

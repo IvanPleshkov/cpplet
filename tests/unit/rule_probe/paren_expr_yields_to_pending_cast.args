@@ -1,0 +1,3 @@
+--rule=cast-named-primary-ambig
+--rule=paren-expr
+--rule=func-call

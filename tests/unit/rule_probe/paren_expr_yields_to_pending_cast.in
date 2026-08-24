@@ -1,0 +1,16 @@
+// #916 — priority pin. `paren-expr` outranks `func-call` and must, but
+// in `(u64)f()` that let it lift the cast type `(u64)` into a ParenExpr
+// while `cast-named-primary-ambig` was still deferring for the call to
+// fold. The expected firing ORDER below is the whole fix:
+//
+//   func-call                 folds `f()`      (paren-expr held back)
+//   cast-named-primary-ambig  folds `(u64) CallExpr`
+//
+// A `[fire] paren-expr` line before those two means the guard in
+// paren_expr.cpp stopped asking, and #916 is back.
+using u64 = unsigned long long;
+unsigned f();
+int main() {
+    u64 a = (u64)f();
+    return 0;
+}

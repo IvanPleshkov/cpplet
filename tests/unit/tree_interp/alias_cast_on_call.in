@@ -1,0 +1,86 @@
+// #916 — a C-style cast whose type is spelled as an ALIAS, applied
+// directly to a CALL, never folded: `paren-expr` lifted `(u64)` into a
+// ParenExpr while `cast-named-primary-ambig` was deferring for
+// `func-call` to fold the operand. The cast reading was lost and the
+// enclosing declarator with it, so `a` came back "undeclared".
+//
+// Exit-code convention (#901): 42 = ran to the end and passed,
+// failing checks numbered from 50.
+
+using u64 = unsigned long long;
+using pu = unsigned*;
+
+unsigned g_v = 7;
+
+unsigned f() { return 7; }
+unsigned* addr() { return &g_v; }
+
+struct S {
+    unsigned v;
+    unsigned m() { return 4; }
+};
+
+// The same shape one container out: a default member initialiser lives
+// in a ClassBody, which is NOT a sequence container, so the guard has
+// its own arm for it (keyed on the `=`, which is what lets `func-call`
+// fire there too).
+struct N {
+    u64 nsdmi = (u64)f();
+    u64 plain = f();
+};
+
+int main() {
+    // 1 — the regression: alias-spelled cast type, CALL operand.
+    u64 a = (u64)f();
+    if (a != 7) return 50;
+
+    // 2 — alias cast on a PARENTHESISED call (worked before the fix;
+    //     kept as the near-miss control that made the bug a three-way
+    //     split rather than "casts are broken").
+    u64 b = (u64)(f());
+    if (b != 7) return 51;
+
+    // 3 — builtin-KEYWORD cast type on a call. Immune before the fix
+    //     only by accident: paren-expr wants an expression inside the
+    //     parens and `(unsigned long long)` holds a BuiltinType.
+    unsigned long long c = (unsigned long long)f();
+    if (c != 7) return 52;
+
+    // 4 — cast to an alias of a POINTER type, still on a call.
+    pu p = (pu)addr();
+    if (p != &g_v) return 53;
+    if (*p != 7) return 54;
+
+    // 5 — operand is a MEMBER call: the postfix chain has to fold
+    //     through member-access AND func-call before the cast can.
+    S s;
+    s.v = 5;
+    u64 d = (u64)s.m();
+    if (d != 4) return 55;
+
+    // 6 — the cast in a non-declaration position (argument slot), so
+    //     the fold is exercised without a declarator around it.
+    u64 e = 0;
+    e = (u64)f() + 1;
+    if (e != 8) return 56;
+
+    // 7 — CONTROL: a genuine declaration must still parse as a
+    //     declaration. `u64 x;` is the shape paren-expr's guard must
+    //     not disturb.
+    u64 x;
+    x = 9;
+    if (x != 9) return 57;
+
+    // 8 — CONTROL: a parenthesised CALLEE followed by an argument list
+    //     is a call, not a cast — the guard must not hold `(f)` back.
+    if ((f)() != 7) return 58;
+
+    // 9 — the ClassBody arm of the guard: an alias cast on a call in a
+    //     default member initialiser.
+    N n;
+    if (n.plain != 7) return 59;
+    if (n.nsdmi != 7) return 60;
+
+    if (a + b + c != 21) return 61;
+    return 42;
+}

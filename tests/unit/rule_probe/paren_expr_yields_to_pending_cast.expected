@@ -1,0 +1,30 @@
+[fire] func-call parent=Block pos=4 consumed=2 -> CallExpr
+[fire] cast-named-primary-ambig parent=Block pos=3 consumed=2 -> Ambiguous
+(Root
+  (UsingAliasDecl
+    (NameRef u64)
+    (BuiltinType unsigned long long int))
+  (FuncDecl
+    (BuiltinType unsigned int)
+    (NameRef f)
+    (ParamList))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef main)
+    (ParamList)
+    (Block
+      (NameRef u64)
+      (NameRef a)
+      (TokenPunct =)
+      (Ambiguous
+        (CastExpr
+          (NameRef u64)
+          (CallExpr
+            (NameRef f)
+            (ArgList)))
+        (ParenExpr
+          (NameRef u64)))
+      (TokenPunct ;)
+      (TokenKw return)
+      (IntegerLit 0)
+      (TokenPunct ;))))

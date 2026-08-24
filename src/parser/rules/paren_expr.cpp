@@ -63,6 +63,14 @@ public:
         // expression; leave them for `lambda-expr` however many passes
         // it needs.
         if (is_lambda_declarator_paren(p, i)) return {};
+        // #916 — `(Alias)f()`: the parens are a CAST type, not a value.
+        // `cast-named-primary-ambig` outranks us but has deliberately
+        // deferred, waiting for `func-call` (which we outrank) to fold
+        // the operand's call tail first. Lifting now is terminal — the
+        // rule only matches an unlifted ParenGroup — and the whole
+        // enclosing declaration goes with it. Hold the group; the
+        // deferral clears as soon as the call folds.
+        if (cast_named_primary_defers_to_pending_call(p, i)) return {};
         auto rep = fresh(NodeKind::ParenExpr, *g, *g);
         rep->children.push_back(std::move(p.children[i]->children[0]));
         return {1, std::move(rep)};

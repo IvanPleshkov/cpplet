@@ -5,6 +5,70 @@ using namespace rules;
 
 namespace {
 
+// Is `inner` the kind of node a typedef-name cast type can be spelled
+// as? A bare name is the whole reason this rule exists — it is
+// indistinguishable from a parenthesised value until lookup runs.
+bool is_named_type_spelling(NodeKind k) {
+    return k == NodeKind::NameRef
+        || k == NodeKind::QualifiedName
+        || k == NodeKind::TemplateId;
+}
+
+// Allowlist the token immediately before the ParenGroup. A
+// C-cast `(T)primary` legitimately follows: nothing (start of
+// an expression / arg-list / statement), an operator or
+// separator punctuator, or a unary-expression-prefix keyword.
+// Everything else defers: a preceding folded expression means
+// the ParenGroup is that callee's argument list, a closing
+// bracket may be a template / named-cast `>`, and a leading
+// statement/type keyword (if/while/for/switch/new/decltype/
+// sizeof/...) owns its parens as a condition/operand — none of
+// which must be swallowed as a cast.
+bool before_allows_cast(const Node* before) {
+    if (!before) return true;
+    if (before->kind == NodeKind::TokenPunct) {
+        switch (before->punct_id) {
+            case PunctuatorId::RightParen:
+            case PunctuatorId::RightBracket:
+            case PunctuatorId::RightBrace:
+            case PunctuatorId::Greater:
+                return false;
+            default:
+                return true;
+        }
+    }
+    if (before->kind == NodeKind::TokenKw) {
+        switch (before->keyword_id) {
+            case KeywordId::Return:
+            case KeywordId::Throw:
+            case KeywordId::Delete:
+            case KeywordId::CoReturn:
+            case KeywordId::CoYield:
+            case KeywordId::CoAwait:
+                return true;
+            default:
+                return false;
+        }
+    }
+    // A still-UNFOLDED ParenGroup is not a folded expression, so it
+    // is never a callee whose argument list this could be: the one
+    // shape that puts a bare ParenGroup immediately before
+    // `(Name) operand` is an enclosing C-style cast — `(int)(T)x`,
+    // `(int)(MyAlias)x` — plus the statement forms whose parens the
+    // owning keyword already claimed (`if (c) (T)x;`). Deferring
+    // here let paren-expr lift `(T)` into a ParenExpr, after which
+    // cast-builtin swallowed it as the OUTER cast's operand and the
+    // real operand was stranded as a separate statement
+    // (`(int)(T)x` → `CastExpr(int, ParenExpr(T))` + `ExprStmt(x)`,
+    // reaching the lowerer as a Placeholder). The cast operand in
+    // [expr.cast] is itself a cast-expression, so the inner cast has
+    // to fold first. #832 / #669 follow-on.
+    if (before->kind == NodeKind::ParenGroup) return true;
+    // A preceding folded node (NameRef, BuiltinType, …) → the
+    // ParenGroup is its argument list / not a cast position.
+    return false;
+}
+
 // A C-style cast to a *typedef-name* immediately applied to a primary
 // expression: `(size_t)5`, `(MyAlias)x`, `(std::size_t)n`. Without
 // name lookup the parser can't tell whether the NameRef inside the
@@ -37,10 +101,7 @@ public:
         const Node* rhs = peek(p, i, 1);
         if (!lhs || lhs->kind != NodeKind::ParenGroup) return {};
         if (lhs->children.size() != 1 || !lhs->children[0]) return {};
-        const NodeKind ik = lhs->children[0]->kind;
-        if (ik != NodeKind::NameRef
-            && ik != NodeKind::QualifiedName
-            && ik != NodeKind::TemplateId) return {};
+        if (!is_named_type_spelling(lhs->children[0]->kind)) return {};
         if (!rhs || !is_expr_kind(rhs->kind)) return {};
 
         // `(a)(b)` is genuinely call-vs-cast ambiguous (a might be a
@@ -84,16 +145,7 @@ public:
             return {};
         }
 
-        // Allowlist the token immediately before the ParenGroup. A
-        // C-cast `(T)primary` legitimately follows: nothing (start of
-        // an expression / arg-list / statement), an operator or
-        // separator punctuator, or a unary-expression-prefix keyword.
-        // Everything else defers: a preceding folded expression means
-        // the ParenGroup is that callee's argument list, a closing
-        // bracket may be a template / named-cast `>`, and a leading
-        // statement/type keyword (if/while/for/switch/new/decltype/
-        // sizeof/...) owns its parens as a condition/operand — none of
-        // which must be swallowed as a cast.
+        // See `before_allows_cast` above.
         if (i > 0 && !before_allows_cast(peek(p, i, -1))) return {};
 
         const Node& inner = *lhs->children[0];
@@ -115,56 +167,76 @@ public:
         rep->children.push_back(std::move(paren));
         return {index_alive_offset(p, i, 1) + 1 - i, std::move(rep)};
     }
-
-private:
-    static bool before_allows_cast(const Node* before) {
-        if (!before) return true;
-        if (before->kind == NodeKind::TokenPunct) {
-            switch (before->punct_id) {
-                case PunctuatorId::RightParen:
-                case PunctuatorId::RightBracket:
-                case PunctuatorId::RightBrace:
-                case PunctuatorId::Greater:
-                    return false;
-                default:
-                    return true;
-            }
-        }
-        if (before->kind == NodeKind::TokenKw) {
-            switch (before->keyword_id) {
-                case KeywordId::Return:
-                case KeywordId::Throw:
-                case KeywordId::Delete:
-                case KeywordId::CoReturn:
-                case KeywordId::CoYield:
-                case KeywordId::CoAwait:
-                    return true;
-                default:
-                    return false;
-            }
-        }
-        // A still-UNFOLDED ParenGroup is not a folded expression, so it
-        // is never a callee whose argument list this could be: the one
-        // shape that puts a bare ParenGroup immediately before
-        // `(Name) operand` is an enclosing C-style cast — `(int)(T)x`,
-        // `(int)(MyAlias)x` — plus the statement forms whose parens the
-        // owning keyword already claimed (`if (c) (T)x;`). Deferring
-        // here let paren-expr lift `(T)` into a ParenExpr, after which
-        // cast-builtin swallowed it as the OUTER cast's operand and the
-        // real operand was stranded as a separate statement
-        // (`(int)(T)x` → `CastExpr(int, ParenExpr(T))` + `ExprStmt(x)`,
-        // reaching the lowerer as a Placeholder). The cast operand in
-        // [expr.cast] is itself a cast-expression, so the inner cast has
-        // to fold first. #832 / #669 follow-on.
-        if (before->kind == NodeKind::ParenGroup) return true;
-        // A preceding folded node (NameRef, BuiltinType, …) → the
-        // ParenGroup is its argument list / not a cast position.
-        return false;
-    }
 };
 
 }  // namespace
 
 RulePtr make_cast_named_primary_ambig_rule() {
     return std::make_unique<CastNamedPrimaryAmbigRule>();
+}
+
+// #916 — the CB-202 deferral above is only worth anything if the
+// ParenGroup is STILL THERE when the operand's postfix chain finishes
+// folding. For `.` / `->` (member-access) and `[` (subscript-expr) it
+// is: both of those rules outrank `paren-expr`, so the operand is a
+// complete postfix-expression before paren-expr is ever offered the
+// group. `func-call` is the exception — it is registered AFTER
+// `paren-expr`, and it has to be: a single-argument call `f(x)` needs
+// paren-expr to lift `(x)` into the ParenExpr that func-call accepts as
+// its argument tail. So in `(u64)f()` the pass order was
+//
+//   cast-named-primary-ambig  defers (call tail not folded yet)
+//   paren-expr                lifts `(u64)` → ParenExpr   ← the theft
+//   func-call                 folds `f()` → CallExpr
+//
+// and the cast reading was gone for good: the rule only ever matches an
+// unlifted ParenGroup, so it never got its second chance. `u64 a = …`
+// then lost its declarator entirely and `a` was reported undeclared.
+// A builtin-spelled cast type is immune only by accident — paren-expr
+// requires an *expression* inside the parens, and `(unsigned long long)`
+// holds a BuiltinType.
+//
+// So paren-expr asks here before lifting, and this predicate answers
+// for exactly the window the CB-202 guard opened: a `( Name )` in a
+// cast position whose operand is an expression with an unconsumed call
+// tail behind it.
+//
+// A deferral is only ever safe if something can CLEAR it, so the
+// container test mirrors func-call's own first guard: it fires in
+// sequence containers, plus a ClassBody in-class-initialiser context
+// which it detects by walking back for the `=`. Requiring the `=` to
+// be our IMMEDIATE left sibling is a strict subset of that walk (which
+// only stops at `;` `{` `}` `,`), so whenever this returns true for a
+// ClassBody, func-call is guaranteed to fire on the next scan and take
+// the deferral away. Anywhere else paren-expr lifts as it always did.
+bool cast_named_primary_defers_to_pending_call(const Node& p,
+                                               std::size_t i) {
+    const bool in_class_init =
+        p.kind == NodeKind::ClassBody && i > 0
+        && is_punct(peek(p, i, -1), PunctuatorId::Assign);
+    if (!is_sequence_kind(p.kind) && !in_class_init) return false;
+    const Node* lhs = peek(p, i);
+    if (!lhs || lhs->kind != NodeKind::ParenGroup) return false;
+    if (lhs->children.size() != 1 || !lhs->children[0]) return false;
+    if (!is_named_type_spelling(lhs->children[0]->kind)) return false;
+    const Node* rhs = peek(p, i, 1);
+    if (!rhs || !is_expr_kind(rhs->kind)) return false;
+    // Same operand exclusions the rule itself applies: `(a)(b)` is
+    // call-vs-cast ambiguous and braced operands aren't cast operands.
+    if (rhs->kind == NodeKind::ParenExpr
+        || rhs->kind == NodeKind::InitList
+        || rhs->kind == NodeKind::DesignatedInit) {
+        return false;
+    }
+    // The pending call tail: still-raw `( … )` (empty or already
+    // grouped into an ArgList) or the ParenExpr a single argument
+    // becomes once paren-expr has lifted it. Both are shapes func-call
+    // consumes, so the deferral is guaranteed to clear.
+    const Node* after_rhs = peek(p, i, 2);
+    if (!after_rhs
+        || (after_rhs->kind != NodeKind::ParenGroup
+            && after_rhs->kind != NodeKind::ParenExpr)) {
+        return false;
+    }
+    return i == 0 || before_allows_cast(peek(p, i, -1));
 }
