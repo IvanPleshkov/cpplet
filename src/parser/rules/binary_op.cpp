@@ -132,6 +132,16 @@ public:
             && is_kw(peek(p, i, -1), KeywordId::Using)) {
             return {};
         }
+        // #927 — `virtual void run(N& r) = 0;`. The `= 0` pure-specifier
+        // gives us a legal expression reading of a mis-folded single
+        // parameter paren, and we outrank `func-param-rescue`, which
+        // exists to undo that mis-fold. Committing here loses the whole
+        // declaration silently. Full rationale at the definition in
+        // func_param_rescue.cpp.
+        if (o->punct_id == PunctuatorId::Assign
+            && pure_specifier_defers_to_param_rescue(p, i)) {
+            return {};
+        }
 
         // CB-147 — left-associativity guard for arithmetic /
         // shift / bitwise / logical same-precedence chains

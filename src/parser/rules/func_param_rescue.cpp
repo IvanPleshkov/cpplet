@@ -424,6 +424,65 @@ public:
 
 }  // namespace
 
+// See declaration in all.h (#927).
+//
+// `virtual void run(N& r) = 0;` — with a SINGLE parameter whose type is
+// an identifier-spelled class taken by non-const reference or pointer,
+// `( N & r )` is a legal expression, so `binary-op` folds it inside the
+// paren and `paren-expr` lifts the result. That much is expected: the
+// rescue above exists precisely to undo it. What breaks the declaration
+// is the pure-specifier — `= 0` gives `binary-op` a second, outer
+// expression reading (`(N & r) = 0`), and `binary-op` (registration
+// priority 63) commits it long before `func-param-rescue` (98) gets its
+// turn. `virtual`, the return type and the name are then orphaned
+// tokens, no method is created at all, and nothing is diagnosed; the
+// first call through the base traps far away as "method not found".
+//
+// Every neighbouring spelling already worked and must keep working, so
+// the guard is deliberately the narrowest silhouette that identifies a
+// pure-specifier:
+//
+//   * `= delete` / `= default` were never affected — their RHS is a
+//     keyword, not an expression, so `binary-op` never claimed them;
+//   * a second parameter (`(N& r, int k)`) lets `reference-type` fire
+//     on the trailing comma, so the paren never mis-folds;
+//   * `const N&`, `N` by value and `int&` are all unambiguous;
+//   * a genuine parenthesised assignment `(x = y)` is untouched:
+//     `is_vexing_param_paren_expr` demands the inner
+//     `BinaryOp(&|*|&&, Type-shaped, NameRef)` silhouette, which an
+//     assignment cannot have.
+//
+// The declarator context to the left is required for the same reason
+// #916 required it: a deferral that the deferred-to rule will not
+// actually claim would strand the tokens forever. The left-context test
+// here mirrors `FuncParamRescueRule::apply`'s own precondition — a
+// name slot, and either a type slot before it or the ClassBody
+// constructor shape — so anything this declines, the rescue claims on
+// its own turn.
+bool pure_specifier_defers_to_param_rescue(const Node& p, std::size_t i) {
+    if (p.kind != NodeKind::Root
+        && p.kind != NodeKind::NamespaceBody
+        && p.kind != NodeKind::ClassBody) return false;
+    if (i < 1) return false;
+    const Node* pe = peek(p, i);
+    if (!is_vexing_param_paren_expr(pe)) return false;
+    // The pure-specifier's `0`. A different RHS is a real assignment.
+    const Node* rhs = peek(p, i, 2);
+    if (!rhs || rhs->kind != NodeKind::IntegerLit
+        || rhs->int_value != 0) return false;
+    const Node* name = peek(p, i, -1);
+    if (!name
+        || (name->kind != NodeKind::NameRef
+            && name->kind != NodeKind::QualifiedName
+            && name->kind != NodeKind::OperatorName)) return false;
+    // Same ctor-shape test the rescue uses: no return-type slot means
+    // a constructor head, which is only meaningful inside a ClassBody.
+    const Node* type = (i >= 2) ? peek(p, i, -2) : nullptr;
+    const bool ctor_shape = !type || !is_type_kind(type->kind);
+    if (ctor_shape) return p.kind == NodeKind::ClassBody;
+    return true;
+}
+
 RulePtr make_func_param_rescue_rule() {
     return std::make_unique<FuncParamRescueRule>();
 }

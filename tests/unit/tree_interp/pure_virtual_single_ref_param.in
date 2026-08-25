@@ -1,0 +1,109 @@
+// A pure virtual with ONE class-typed reference parameter (#927).
+//
+// `virtual void run(N& r) = 0;` was folded into an EXPRESSION. `(N & r)`
+// is a legal bitwise-AND, so `binary-op` claimed it inside the paren and
+// `paren-expr` lifted the result — which is expected, and exactly what
+// `func-param-rescue` exists to undo. What broke the declaration was the
+// PURE-SPECIFIER: `= 0` handed `binary-op` a second, outer expression
+// reading, `(N & r) = 0`, and `binary-op` (registration priority 63)
+// committed it long before `func-param-rescue` (98) got its turn.
+//
+// The damage is total and silent. `--dump-ast` showed `virtual`, `void`
+// and `run` left as loose sibling tokens beside a `BinaryOp(=)`, so NO
+// METHOD was created: the class carried `(Methods ~P)` and an empty
+// vtable, and the eventual call through the base surfaced as a
+// `Placeholder "method not found"` — a trap in a different file from the
+// declaration, with no diagnostic anywhere in between.
+//
+// The fix is a deferral in `binary-op`, keyed on the same shared
+// `is_vexing_param_paren_expr` silhouette `var-decl` already defers on
+// (#713), so whatever `binary-op` declines here the rescue claims.
+//
+// Found by the execution ladder: this single declaration is
+// `Phase::run(Node&)` in src/parser/pipeline.h, so with it lost the
+// entire rule-rewriting pipeline was unreachable under cpplet's own
+// interpreter. `Rule::apply(Node&, size_t) const = 0` — the interface
+// all 107 grammar rules implement — escaped only because it is a CONST
+// member, which separates the `)` from the `= 0`.
+//
+// Success = 42; a failing check returns its own number from 50 up.
+
+struct N { int v; };
+
+// The reported shape: pure, non-const, one non-const class reference.
+struct P {
+    virtual void run(N& r) = 0;
+    virtual ~P() {}
+};
+struct A : P { void run(N& r) override { r.v += 2; } };
+
+// Pointer and rvalue-reference spellings mis-fold the same way — `N * r`
+// and `N && r` are legal expressions too.
+struct PP { virtual void take(N* r) = 0; virtual ~PP() {} };
+struct AP : PP { void take(N* r) override { r->v += 3; } };
+
+struct PR { virtual int grab(N&& r) = 0; virtual ~PR() {} };
+struct AR : PR { int grab(N&& r) override { return r.v + 4; } };
+
+// Neighbouring spellings that ALWAYS worked. They are here because the
+// fix is a DEFERRAL: if it is keyed too loosely, one of these stops
+// folding instead.
+struct Const   { virtual void run(N& r) const = 0; virtual ~Const() {} };
+struct ConstA  : Const { void run(N& r) const override { r.v += 5; } };
+
+struct Two     { virtual void run(N& r, int k) = 0; virtual ~Two() {} };
+struct TwoA    : Two { void run(N& r, int k) override { r.v += k; } };
+
+struct CRef    { virtual int look(const N& r) = 0; virtual ~CRef() {} };
+struct CRefA   : CRef { int look(const N& r) override { return r.v + 7; } };
+
+// `= delete` and `= default` never had the problem — their right-hand
+// side is a keyword, not an expression — but the guard sits on the same
+// `=`, so pin them.
+struct Del { void gone(N& r) = delete; void kept(N& r) { r.v += 8; } };
+struct Cp  { int v = 1; Cp() {} Cp(const Cp& o) = default; };
+
+// A real assignment whose left operand is a parenthesised expression
+// must still fold. At namespace scope that means an initialiser.
+static int g_a = 6, g_b = 3;
+static int g_and = (g_a & g_b);
+
+int main() {
+    N n{0};
+
+    // 50: the reported shape, dispatched through the base.
+    A a; P* p = &a; p->run(n);
+    if (n.v != 2) return 50;
+
+    // 51: pointer parameter.
+    AP ap; PP* pp = &ap; pp->take(&n);
+    if (n.v != 5) return 51;
+
+    // 52: rvalue-reference parameter.
+    AR ar; PR* pr = &ar;
+    if (pr->grab(N{10}) != 14) return 52;
+
+    // 53: const member function — the spelling `Rule::apply` uses.
+    ConstA ca; Const* cp = &ca; cp->run(n);
+    if (n.v != 10) return 53;
+
+    // 54: two parameters.
+    TwoA ta; Two* tp = &ta; tp->run(n, 6);
+    if (n.v != 16) return 54;
+
+    // 55: const reference parameter.
+    CRefA cra; CRef* crp = &cra;
+    if (crp->look(n) != 23) return 55;
+
+    // 56: `= delete` / `= default` neighbours still parse and run.
+    Del d; d.kept(n);
+    if (n.v != 24) return 56;
+    Cp c1; c1.v = 9; Cp c2 = c1;
+    if (c2.v != 9) return 56;
+
+    // 57: the parenthesised bitwise-AND initialiser still folds as an
+    // expression — 6 & 3 == 2.
+    if (g_and != 2) return 57;
+
+    return 42;
+}

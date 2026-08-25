@@ -159,6 +159,19 @@ RulePtr make_co_return_rule();
 // The rationale in full lives at the definition.
 bool cast_named_primary_defers_to_pending_call(const Node& p, std::size_t i);
 
+// Cross-rule query, func_param_rescue.cpp -> binary_op.cpp (#927).
+// True when the ParenExpr at `p.children[i]` is a mis-folded single
+// parameter paren (`(N& r)` read as `(N & r)`) sitting in a declarator
+// position, and the `=` just past it is a PURE-SPECIFIER rather than an
+// assignment. `binary-op` outranks `func-param-rescue`, so without
+// asking here it commits `(N & r) = 0` as an expression and the whole
+// `virtual void run(N& r) = 0;` declaration is lost — silently, with the
+// method never entering its class. Keyed on the same shared
+// `is_vexing_param_paren_expr` silhouette `var-decl` already defers on
+// (#713), so whatever this declines, the rescue claims.
+// The rationale in full lives at the definition.
+bool pure_specifier_defers_to_param_rescue(const Node& p, std::size_t i);
+
 // Per-parse state reset. class_decl.cpp names an unnamed class-specifier
 // that carries a declarator (`struct { int x; } s;`) with a monotonic
 // `__anon_class_N`; zeroing the sequence at the start of every parse keeps
