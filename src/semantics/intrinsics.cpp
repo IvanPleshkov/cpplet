@@ -87,6 +87,86 @@ const Node* unwrap_type(const Node* t) {
     return t;
 }
 
+// #954 — the ONE answer to "which Declaration does this type-shape node
+// name?", for every alias walk in this file.
+//
+// Three walks peel `using` / `typedef` chains here — the file-scope
+// `peel_type_alias_global` below, the trait matcher's big
+// `peel_type_alias` lambda, and the decltype-exposing `walk_aliases`
+// lambda — and all three start by answering this question. They used
+// to answer it with three hand-copied blocks, and the copies drifted:
+// `walk_aliases` was missing the post-substitute leg, so
+// `is_integral_v<Box<int>::size_type>` (a member alias of a class
+// TEMPLATE, whose chain ends in `decltype(sizeof(0))`) was a silent
+// FALSE while the identical alias on a non-template class answered
+// true. One function, three callers, no fourth drift.
+//
+// Two ways a name reaches its Declaration:
+//   1. `resolved_decl`, pinned on the node itself or on a
+//      QualifiedName's trailing component by `mark_dependent_names`.
+//   2. The post-substitute case: a `QualifiedName(base, member)` left
+//      by instantiation or concept-body substitution may have NEITHER
+//      pinned even though `base` resolves to a concrete class. Walk
+//      into that class's scope and look the trailing component up
+//      directly. A `TemplateId` base is peeled to its head leaf first,
+//      and a class template's `introduced_scope` is its
+//      TemplateParams scope, so descend to the Class scope inside it.
+//
+// Deliberately conservative: a lookup that misses or ambiguates
+// returns null, and the caller keeps the node unpeeled.
+const Declaration* type_node_decl(const Node* t) {
+    if (!t) return nullptr;
+    if ((t->kind == NodeKind::NameRef
+          || t->kind == NodeKind::QualifiedName)
+        && t->resolved_decl) {
+        return t->resolved_decl;
+    }
+    if (t->kind == NodeKind::QualifiedName
+        && !t->children.empty()
+        && t->children.back()
+        && t->children.back()->resolved_decl) {
+        return t->children.back()->resolved_decl;
+    }
+    if (t->kind != NodeKind::QualifiedName
+        || t->children.size() < 2
+        || !t->children.front()
+        || !t->children.back()
+        || t->children.back()->kind != NodeKind::NameRef) {
+        return nullptr;
+    }
+    const Node* base_n = t->children.front().get();
+    if (base_n->kind == NodeKind::TemplateId
+        && !base_n->children.empty()
+        && base_n->children[0]) {
+        base_n = base_n->children[0].get();
+    }
+    const Declaration* base_decl = nullptr;
+    if (base_n && base_n->resolved_decl) {
+        base_decl = base_n->resolved_decl;
+    } else if (base_n
+               && base_n->kind == NodeKind::QualifiedName
+               && !base_n->children.empty()
+               && base_n->children.back()) {
+        base_decl = base_n->children.back()->resolved_decl;
+    }
+    if (!base_decl || base_decl->kind != DeclKind::Type
+        || !base_decl->introduced_scope) {
+        return nullptr;
+    }
+    const Scope* member_scope = base_decl->introduced_scope;
+    if (member_scope->kind == ScopeKind::TemplateParams) {
+        for (Scope* sc : member_scope->children) {
+            if (sc && sc->kind == ScopeKind::Class) {
+                member_scope = sc;
+                break;
+            }
+        }
+    }
+    const auto* hit = member_scope->find_direct(t->children.back()->text);
+    if (hit && hit->size() == 1) return hit->front();
+    return nullptr;
+}
+
 // File-level peel-aliases helper. Mirrors the local lambda used
 // inside the trait matcher: walks `using` / `typedef` aliases via
 // `resolved_decl`. Also handles the post-substitute QualifiedName
@@ -95,55 +175,7 @@ const Node* unwrap_type(const Node* t) {
 // component in the base's class scope.
 const Node* peel_type_alias_global(const Node* t) {
     for (int depth = 0; t && depth < 16; ++depth) {
-        const Declaration* d = nullptr;
-        if ((t->kind == NodeKind::NameRef
-              || t->kind == NodeKind::QualifiedName)
-            && t->resolved_decl) {
-            d = t->resolved_decl;
-        } else if (t->kind == NodeKind::QualifiedName
-                    && !t->children.empty()
-                    && t->children.back()
-                    && t->children.back()->resolved_decl) {
-            d = t->children.back()->resolved_decl;
-        }
-        if (!d && t->kind == NodeKind::QualifiedName
-            && t->children.size() >= 2
-            && t->children.front()
-            && t->children.back()
-            && t->children.back()->kind == NodeKind::NameRef) {
-            const Node* base_n = t->children.front().get();
-            if (base_n->kind == NodeKind::TemplateId
-                && !base_n->children.empty()
-                && base_n->children[0]) {
-                base_n = base_n->children[0].get();
-            }
-            const Declaration* base_decl = nullptr;
-            if (base_n && base_n->resolved_decl) {
-                base_decl = base_n->resolved_decl;
-            } else if (base_n
-                       && base_n->kind == NodeKind::QualifiedName
-                       && !base_n->children.empty()
-                       && base_n->children.back()) {
-                base_decl = base_n->children.back()->resolved_decl;
-            }
-            if (base_decl && base_decl->kind == DeclKind::Type
-                && base_decl->introduced_scope) {
-                const Scope* member_scope = base_decl->introduced_scope;
-                if (member_scope->kind == ScopeKind::TemplateParams) {
-                    for (Scope* sc : member_scope->children) {
-                        if (sc && sc->kind == ScopeKind::Class) {
-                            member_scope = sc;
-                            break;
-                        }
-                    }
-                }
-                const auto* hit =
-                    member_scope->find_direct(t->children.back()->text);
-                if (hit && hit->size() == 1) {
-                    d = hit->front();
-                }
-            }
-        }
+        const Declaration* d = type_node_decl(t);
         if (!d || !d->ast_node) return t;
         const Node& an = *d->ast_node;
         const Node* target = nullptr;
@@ -2266,17 +2298,14 @@ NodePtr try_fold_intrinsic_call(const Node& call,
         // the resolver can fold it. Borrowed pointer into the AST.
         auto walk_aliases = [](const Node* t) -> const Node* {
             for (int depth = 0; t && depth < 16; ++depth) {
-                const Declaration* d = nullptr;
-                if ((t->kind == NodeKind::NameRef
-                      || t->kind == NodeKind::QualifiedName)
-                    && t->resolved_decl) {
-                    d = t->resolved_decl;
-                } else if (t->kind == NodeKind::QualifiedName
-                            && !t->children.empty()
-                            && t->children.back()
-                            && t->children.back()->resolved_decl) {
-                    d = t->children.back()->resolved_decl;
-                }
+                // #954 — shared with the other two walks in this file.
+                // This one used to probe `resolved_decl` only, so a
+                // member alias of a class TEMPLATE
+                // (`Box<int>::size_type`) never peeled and its
+                // `decltype(sizeof(0))` was never exposed to the
+                // resolver below — leaving the integral traits to
+                // answer on the un-peeled name.
+                const Declaration* d = type_node_decl(t);
                 if (!d || !d->ast_node) return t;
                 const Node& an = *d->ast_node;
                 const Node* target = nullptr;
@@ -2530,63 +2559,7 @@ NodePtr try_fold_intrinsic_call(const Node& call,
     auto peel_type_alias = [&st, &peel_owned,
                              local_aliases](const Node* t) -> const Node* {
         for (int depth = 0; t && depth < 16; ++depth) {
-            const Declaration* d = nullptr;
-            if ((t->kind == NodeKind::NameRef
-                  || t->kind == NodeKind::QualifiedName)
-                && t->resolved_decl) {
-                d = t->resolved_decl;
-            } else if (t->kind == NodeKind::QualifiedName
-                        && !t->children.empty()
-                        && t->children.back()
-                        && t->children.back()->resolved_decl) {
-                d = t->children.back()->resolved_decl;
-            }
-            // Post-substitute case: a `QualifiedName(base, member)`
-            // produced by concept-body substitution may have neither
-            // its own nor its leaf's `resolved_decl` pinned, even
-            // though the substituted base resolves to a concrete
-            // class Type. Walk into the base's class scope and look
-            // up the trailing member directly.
-            if (!d && t->kind == NodeKind::QualifiedName
-                && t->children.size() >= 2
-                && t->children.front()
-                && t->children.back()
-                && t->children.back()->kind == NodeKind::NameRef) {
-                const Node* base_n = t->children.front().get();
-                // Peek through TemplateId head's leaf.
-                if (base_n->kind == NodeKind::TemplateId
-                    && !base_n->children.empty()
-                    && base_n->children[0]) {
-                    base_n = base_n->children[0].get();
-                }
-                const Declaration* base_decl = nullptr;
-                if (base_n && base_n->resolved_decl) {
-                    base_decl = base_n->resolved_decl;
-                } else if (base_n
-                           && base_n->kind == NodeKind::QualifiedName
-                           && !base_n->children.empty()
-                           && base_n->children.back()) {
-                    base_decl = base_n->children.back()->resolved_decl;
-                }
-                if (base_decl && base_decl->kind == DeclKind::Type
-                    && base_decl->introduced_scope) {
-                    const Scope* member_scope = base_decl->introduced_scope;
-                    if (member_scope->kind == ScopeKind::TemplateParams) {
-                        for (Scope* sc : member_scope->children) {
-                            if (sc && sc->kind == ScopeKind::Class) {
-                                member_scope = sc;
-                                break;
-                            }
-                        }
-                    }
-                    const auto* hit =
-                        member_scope->find_direct(
-                            t->children.back()->text);
-                    if (hit && hit->size() == 1) {
-                        d = hit->front();
-                    }
-                }
-            }
+            const Declaration* d = type_node_decl(t);   // #954
             if (!d || !d->ast_node) return t;
             // cpplet registers `using A = …;` aliases under
             // `DeclKind::Type` (alongside class types). Both kinds

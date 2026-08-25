@@ -1,0 +1,44 @@
+// #954 — a member `using` alias of a class TEMPLATE must peel the same
+// way one on a plain class does.
+//
+// The alias chain here ends in `decltype(sizeof(0))` (that is what
+// `<cstddef>` spells `size_t` as), and exposing that `decltype` to the
+// resolver is what lets the integral traits answer at all. Three walks
+// in intrinsics.cpp peel alias chains; the one that does the exposing
+// probed only `resolved_decl`, which a post-substitution
+// `QualifiedName(TemplateId, member)` does not carry — so the chain
+// stopped at the alias name and `is_integral` silently answered FALSE.
+// The plain-class row passed throughout, which is why this went
+// unnoticed: it is the TEMPLATE base that loses the pin.
+#include <cstddef>
+#include <type_traits>
+#include <vector>
+
+struct Plain {
+    using size_type = std::size_t;
+};
+
+template <class T>
+struct Box {
+    using size_type = std::size_t;
+    using value_type = T;   // see the note in main()
+};
+
+int main() {
+    // The chain's endpoint, direct. Guards the rows below against a
+    // regression in `sizeof`'s own type (#952) reading as this bug.
+    if (!std::is_integral<std::size_t>::value)              return 50;
+    // Non-template class member alias — the row that always worked.
+    if (!std::is_integral<Plain::size_type>::value)         return 51;
+    // Class TEMPLATE member alias — the #954 row.
+    if (!std::is_integral<Box<int>::size_type>::value)      return 52;
+    // Same, through the real container the bug was found on.
+    if (!std::is_integral<std::vector<int>::size_type>::value) return 53;
+    // Deliberately NOT covered here: a member alias whose target is
+    // the class template's own PARAMETER (`using value_type = T;   // see the note in main()`).
+    // That peels to the GENERIC `T` rather than the instance's
+    // argument and is a separate, pre-existing defect — verified by
+    // A/B against a pre-#954 binary, which fails it identically — so
+    // it is filed rather than folded into this test's verdict.
+    return 42;
+}
