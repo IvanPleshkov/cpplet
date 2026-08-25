@@ -1231,3 +1231,67 @@ are the ones worth writing down, because a negative probe is only as
 good as the variable it varied. Wave 1 recorded five negatives for #930
 and a conclusion drawn from them; the conclusion was the part that was
 wrong. Record what a probe VARIED, not just what it showed.
+
+## Ladder wave 2, continued: #929 was two bugs and neither was about containers
+
+**Leg A** — `static std::vector<int> g = {1,2,3};` never built — was a
+missing route, not a wrong one. The block-scope `initializer_list` path
+gates on `current_fn_`, because every builder in it parks the backing
+array and the IL object in the ENCLOSING FUNCTION'S locals. At
+namespace scope there is none, so the whole route was unavailable and
+the fall-through wrote the brace elements into the container's own
+fields. The #495 `constexpr auto a = {1,2};` path had already solved
+"park it as a global" for the IL object; leg A generalises that.
+
+**Leg B** — the `keyword_table()` accessor — was not a container bug at
+all, and the issue title saying otherwise cost time. `static S s(1,
+E{2});` re-initialises on every call and never gets static storage;
+returning `&s` then hands back a dead cell. `wrap_static_local_once`
+looks for the declared object one Block level down, and an initialiser
+that materialises a class temporary puts it one Block further.
+
+The reason it presents as a container problem is worth remembering:
+**`std::vector<int> v(3, 7)` materialises a temporary through its
+defaulted allocator argument alone.** No user-written temporary is
+involved. A scalar or by-value argument does not, which is why
+`static S s(3)` was always fine and every container spelling was not.
+
+And one earlier negative on that issue was true but uninformative:
+"not statics in general, the classic `static int n = 0; ++n;` counter
+behaves". A scalar static lowers to a single `VarDecl` and is gated by
+the interpreter's own first-reach check — it never reaches the guard
+path the bug was in. The probe and the bug were on different code
+paths, which is the same failure as wave 1's five negatives for #930.
+
+**Third bug on the same road (#933), and it was in the parser.**
+`static std::vector<int> g(3, 7);` — the PAREN spelling — never folded
+into a declaration at all. CB-178's `is_pack` marker tells `arg-list`
+to stand down when a ParenGroup's left context looks like a function
+declarator, which at namespace scope it always does; `param-list` then
+could not fire either, because `3` is not a parameter. The declaration
+fell between two rules and was left as loose tokens under Root.
+
+So a container global had TWO independent failure modes — the brace
+spelling in the IR and the paren spelling in the parser — and finding
+one said nothing about the other.
+
+**Ladder position after this wave.** Phases 1, 2, 3, 5, 6 self-execute.
+Phase 4 got its constructor back (#928) and now returns a non-empty
+token stream whose macro is still not expanded exactly once. Phase 7's
+`keyword_table()` idiom works end to end, including
+`unordered_map<string_view, Enum>`, and the rung dies further in. The
+parser rung calls `allocator_traits<allocator<uint8_t>>::destroy` for
+real and dies past `array<uint32_t,128>::fill`. Every rung moved; none
+of them finished.
+
+**Residue filed, not fixed:** #932 (a nested brace element against a
+class element type — global `vector<vector<int>>` / `map`, and the
+local `vector<vector<int>>` inner element). Both confirmed pre-existing
+against a pre-fix binary, so they are findings rather than regressions.
+
+**Method note for the next wave.** Every one of the six fixes this
+session was found by asking "what did the previous session's negative
+probe actually vary?" — not by re-reading the code it pointed at. Three
+of the six issue reports named the wrong subsystem in their title, and
+in each case the title came from where the SYMPTOM surfaced. Read the
+repro, not the title.
