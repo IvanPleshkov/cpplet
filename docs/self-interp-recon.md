@@ -1048,3 +1048,77 @@ line — `t.payload = std::string_view(name)`, which is #926's shape — not
 in any parser code. A probe is a program like any other and is subject to
 every bug the subject is. Re-run with the shape avoided before believing
 a module-level verdict.
+
+## Ladder wave 1 (2026-08-25): three of the five blockers closed
+
+First fixing pass over the ladder's own findings. All three landed with
+the full gate set (unit + whole std suite + a baseline binary built from
+the pre-fix sources to prove each new test actually detects its
+regression).
+
+**Lexer scoreboard now — five of the seven phases self-execute, on the
+REAL sources, no scratch patches:**
+
+| phase | module | before | after |
+|---|---|---|---|
+| 1 | SourceCharacterMapper | 42 | **42** |
+| 2 | LineSplicer | trap | **42** |
+| 3 | PreprocessingTokenLexer | trap | **42** |
+| 4 | Preprocessor | silently empty | silently empty (#928) |
+| 5 | LiteralEscapeResolver | 42 | **42** |
+| 6 | StringLiteralConcatenator | 42 | **42** |
+| 7 | TokenLexer | Placeholder | trap, further in (#929) |
+
+Phase 3 returns the host compiler's exact token-kind histogram.
+
+**#925 (67a59884)** — `std/unordered_map` simply had no
+`initializer_list` constructor, while `unordered_set` and `map` both did;
+`unordered_multimap` and `unordered_multiset` were missing one too. The
+implementation is an index loop over `il.begin()`, NOT a delegation to the
+`(first, last)` range ctor — that route is #827, which silently builds an
+empty map, so the tidier-looking spelling would compile and make every
+assert in the new test fail. Recorded at the site and in the test, because
+this is exactly the kind of "simplification" a later reader would make.
+
+**#924 (20a6544a)** — the aggregate-element conversion gap turned out to
+exist in **four** copies of the same generic `Assign` tail, and a fix to
+one is invisible to the other three: local array elements
+(`emit_array_assigns`), class members and array-FIELD elements (both in
+`emit_class_aggregate_assigns`), and namespace-scope arrays
+(`lower_global_initializers`). A function-static array goes through the
+LOCAL path, which is why `line_splicer.cpp`'s table was fixed by the first
+change while `preprocessing_token_lexer.cpp`'s namespace-scope table
+needed the fourth — the ladder caught that, the repro set did not. The fix
+is `maybe_convert_arg_via_ctor`, the one-sided helper five other sites
+already use; its one-sidedness is the whole safety argument.
+
+**#927 (7e7aeae9)** — the parser blocker was not where the symptom
+pointed. `func-param-rescue` exists precisely to undo the `(N & r)`
+mis-fold; it simply never got its turn, because the pure-specifier gave
+`binary-op` (priority 63) a second, outer expression reading `(N & r) = 0`
+and it committed first. `= delete` / `= default` were never affected —
+their RHS is a keyword, not an expression. Fixed as a deferral keyed on
+the same shared `is_vexing_param_paren_expr` silhouette `var-decl` already
+defers on (#713), so the deferral provably cannot strand tokens.
+
+**Two new blockers surfaced behind the fixed ones**, both filed as **#929**
+and both pre-existing (a pre-#924 binary answers identically):
+
+* a namespace-scope `std::vector` is **silently** never built —
+  `static std::vector<int> g = {1,2,3}; g.size()` is not 3, with no
+  diagnostic and no trap; a namespace-scope `std::string` is fine;
+* a function-static container whose initialization runs a CONSTRUCTOR
+  traps when read through a returned `const&`, while the same static read
+  inside its own function is fine. Not the `initializer_list` backing
+  store — the paren-ctor form fails identically and the
+  default-construct-then-`push_back` form works. Not statics in general
+  either: the classic counter and `return &n` both behave.
+
+That second one is phase 7's remaining blocker, and it is the
+`keyword_table()` idiom exactly — three occurrences in
+src/lexer/token_lexer.cpp.
+
+**Method note.** The Tree IR prints a function-`static` as `(Local t …)`,
+which cost an hour: it reads as "statics have automatic storage", and the
+counter probe disproves that immediately. The dump's spelling is not
+evidence about storage class.
