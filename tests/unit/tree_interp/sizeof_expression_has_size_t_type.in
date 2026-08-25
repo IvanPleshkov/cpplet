@@ -1,0 +1,84 @@
+// #952 — `infer_type` had no case for `sizeof`, so every
+// sizeof-typed expression was UNTYPED. [expr.sizeof]/1,6 gives all
+// three spellings the type `std::size_t`, whatever the operand is.
+//
+// The null propagated three ways, and the third one was the blocker
+// of the PARSER rung of the self-interpretation ladder:
+//   * a call taking a `sizeof` argument could not deduce it at all
+//     and lowered to `Placeholder "call target unresolved"`;
+//   * <cstddef> spells `using size_t = decltype(sizeof(0));`, and
+//     the intrinsics' decltype fold asks `infer_type` for the
+//     operand's type — so the alias never folded, the traits saw a
+//     bare `DecltypeExpr`, and `is_integral_v<std::size_t>` was a
+//     silent FALSE;
+//   * that wrong `false` made `vector::assign`'s
+//     `requires (!is_integral_v<InputIt>)` TRUE for an integral
+//     `InputIt`, so `v.assign(n, x)` picked the iterator-pair
+//     template the constraint exists to exclude and died inside it.
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+#include <vector>
+
+template <class T> bool is_ul(T) { return std::is_same_v<T, unsigned long>; }
+using D = decltype(sizeof(0));
+using E = decltype(sizeof(int));
+
+int main() {
+    // 1. The type of a sizeof expression is deducible.
+    if (!is_ul(sizeof(int))) return 50;
+    if (!is_ul(sizeof(0))) return 51;
+    // NOT asserted: `sizeof...(Ts)`. It is `size_t` per
+    // [expr.sizeof]/5 too, but cpplet folds the pack size to a plain
+    // `int` literal before `infer_type` ever sees a `SizeofPack`
+    // node — a separate defect, #953.
+
+    // 2. An alias whose target is `decltype(sizeof …)` — how
+    //    <cstddef> spells `size_t` — reaches the traits as an
+    //    integral builtin.
+    if (!std::is_integral_v<D>) return 53;
+    if (!std::is_integral_v<E>) return 54;
+    if (!std::is_integral_v<std::size_t>) return 55;
+    if (!std::is_unsigned_v<std::size_t>) return 56;
+    if (std::is_signed_v<std::size_t>) return 57;
+
+    // 3. The ladder's own shape: the integral-pair `assign(n, value)`
+    //    must pick `(size_type, const T&)`, NOT the constrained
+    //    iterator-pair template. The `size()` argument is what makes
+    //    it hard — a literal `3` never reached the broken path.
+    std::vector<int> other;
+    other.push_back(1);
+    other.push_back(2);
+    other.push_back(3);
+
+    std::vector<std::uint8_t> v;
+    v.assign(other.size(), 0xFF);
+    if (v.size() != 3) return 58;
+    if (v[0] != 0xFF || v[2] != 0xFF) return 59;
+
+    // The same call with a named `size_t` variable.
+    std::size_t n = other.size();
+    std::vector<std::uint8_t> w;
+    w.assign(n, 7);
+    if (w.size() != 3) return 60;
+    if (w[1] != 7) return 61;
+
+    // The iterator-pair overload must STILL be reachable — this fix
+    // must not exclude the template, only stop it from winning
+    // against integral arguments.
+    std::vector<int> z;
+    z.assign(other.begin(), other.end());
+    if (z.size() != 3) return 62;
+    if (z[0] != 1 || z[2] != 3) return 63;
+
+    // A literal count keeps working (it always did).
+    std::vector<std::uint8_t> u;
+    u.assign(3, 0xAB);
+    if (u.size() != 3 || u[0] != 0xAB) return 64;
+
+    // 4. Arithmetic on a sizeof expression types the whole tree.
+    if (sizeof(int) + 1 != 5) return 65;
+    if (!is_ul(sizeof(int) + 1)) return 66;
+
+    return 42;
+}

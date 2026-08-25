@@ -1678,6 +1678,43 @@ NodePtr infer_type(const Node& expr,
             return make_builtin(KeywordId::Nullptr, expr);
         case NodeKind::CharLit:
             return make_builtin(KeywordId::Char, expr);
+        case NodeKind::SizeofExpr:
+        case NodeKind::SizeofType:
+        case NodeKind::SizeofPack:
+            // #952 — `sizeof e`, `sizeof(T)` and `sizeof...(pack)` are
+            // all prvalues of type `std::size_t`
+            // ([expr.sizeof]/1,6, [expr.prim.fold]) whatever the
+            // operand is, dependent operands included. Without this
+            // case `infer_type` answered NULL for every one of them,
+            // and the null propagated three ways:
+            //   * `f(sizeof(int))` could not deduce its argument at
+            //     all and lowered to `Placeholder "call target
+            //     unresolved"`;
+            //   * the intrinsics' `decltype` fold (intrinsics.cpp)
+            //     asks `infer_type` for the operand's type, so
+            //     `using size_t = decltype(sizeof(0));` — how
+            //     <cstddef> spells it — never folded, leaving the
+            //     bare `DecltypeExpr` for the traits to classify.
+            //     `__is_integral` wants a `BuiltinType` and answered
+            //     a silent `false` for `is_integral_v<std::size_t>`;
+            //   * that wrong `false` made `vector::assign`'s
+            //     `requires (!is_integral_v<InputIt>)` TRUE for an
+            //     integral `InputIt`, so `v.assign(other.size(),
+            //     0xFF)` picked the iterator-pair template that the
+            //     constraint exists to exclude — the parser rung's
+            //     blocker.
+            // `SizeofPack` is listed for completeness and is
+            // currently UNREACHABLE: the pack size folds to a plain
+            // `int` literal before this switch sees it, which is its
+            // own defect (#953). It will start answering here the
+            // moment that fold stops pre-empting it.
+            //
+            // The verdict matches what every other layer already
+            // gives this shape: `peel_arith_operand_type` above,
+            // overload.cpp's `alias_target_type`, lower_type.cpp's
+            // `decltype(sizeof …)` leg and specialize.cpp all answer
+            // `unsigned long`.
+            return make_size_t_builtin(expr);
         case NodeKind::FloatLit: {
             // Use the lexer-detected width: `3.14` → double, `3.14f` →
             // float, `3.14L` → long double (encoded as
