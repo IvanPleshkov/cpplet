@@ -972,7 +972,20 @@ bool same_type_shape(const Node* a, const Node* b) {
     if (a->kind != b->kind
         || a->text != b->text
         || a->punct_id != b->punct_id
-        || a->keyword_id != b->keyword_id) return false;
+        || a->keyword_id != b->keyword_id
+        // #909 — `long int` and `int` are ONE `BuiltinType` node apart
+        // only in `type_modifiers`: the primary keyword is `Int` for
+        // both (see `TypeKeywordRule`, which folds the whole keyword
+        // run into one node and puts `signed`/`unsigned`/`short`/
+        // `long`/`long long` in the bitmask). Without this the two
+        // declarations of a type-overloaded member both matched every
+        // out-of-line definition, the "more than one" guard blanked
+        // the pick, and NEITHER got a body.
+        || a->type_modifiers != b->type_modifiers
+        // Same omission one kind over: an array extent's identity is
+        // the literal's `int_value`, not its (empty) `text`, so
+        // `f(int (&)[3])` and `f(int (&)[4])` compared equal too.
+        || a->int_value != b->int_value) return false;
     if (a->children.size() != b->children.size()) return false;
     for (std::size_t i = 0; i < a->children.size(); ++i) {
         if (!same_type_shape(a->children[i].get(),

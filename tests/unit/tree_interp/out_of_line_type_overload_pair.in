@@ -1,0 +1,47 @@
+// #909 — N same-arity out-of-line member definitions overloaded on
+// parameter TYPE each have to bind to their own in-class declaration.
+// The binder compares parameter-type SPELLINGS, and `long int` differs
+// from `int` only in `BuiltinType::type_modifiers` — a field the
+// comparator did not read, so every candidate matched every definition,
+// the "more than one" guard blanked the pick, and NEITHER declaration
+// got a body: the first call trapped with "function 'm' has no body".
+struct S {
+    int m(long a);
+    int m(int a);
+    int u(unsigned a);
+    int u(int a);
+    int w(long long a);
+    int w(long a);
+    // The modifier is not always the DIFFERENCE — `short`/`char` also
+    // have to keep working when the primary keyword already differs.
+    int k(short a);
+    int k(char a);
+};
+
+int S::m(long a) { return 1; }
+int S::m(int a) { return 2; }
+int S::u(unsigned a) { return 3; }
+int S::u(int a) { return 4; }
+int S::w(long long a) { return 5; }
+int S::w(long a) { return 6; }
+int S::k(short a) { return 7; }
+int S::k(char a) { return 8; }
+
+int main() {
+    S s;
+    int i = 1;
+    long l = 1;
+    unsigned un = 1;
+    long long ll = 1;
+    short sh = 1;
+    char c = 'x';
+    if (s.m(i) != 2) return 50;
+    if (s.m(l) != 1) return 51;
+    if (s.u(i) != 4) return 52;
+    if (s.u(un) != 3) return 53;
+    if (s.w(l) != 6) return 54;
+    if (s.w(ll) != 5) return 55;
+    if (s.k(sh) != 7) return 56;
+    if (s.k(c) != 8) return 57;
+    return 42;
+}
