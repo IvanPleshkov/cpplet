@@ -203,6 +203,17 @@ std::string value_shape(std::size_t have, const Value* parent) {
     return s;
 }
 
+// #963 — "which virtual call?": the method name the call site meant
+// and the vtable slot it was going to use. Both traps below fire on a
+// receiver that is not the object the call expects, and neither used
+// to say what was being called.
+std::string vcall_target(const IrNode& vn) {
+    std::string s = ": ";
+    s += vn.callee ? std::string(vn.callee->name) : std::string("<no callee>");
+    s += " @slot=" + std::to_string(vn.field_index);
+    return s;
+}
+
 // Is `base` reachable from `derived` through PUBLIC base edges only?
 // [except.handle]/3 lets a handler match a base of the thrown type
 // only when that base is public and unambiguous, so `catch (const B&)`
@@ -3064,8 +3075,14 @@ private:
                     auto* pp = std::get_if<Value*>(&reg_.payload);
                     Value* recv = pp ? *pp : nullptr;
                     if (!recv) boom("virtual-call: null receiver");
+                    // #963 — same argument as #962: these three traps
+                    // fire exactly when the receiver is not the object
+                    // the call thinks it is, and the runtime class is
+                    // the one fact that says which object it IS.
                     if (!recv->type || recv->type->kind != TypeKind::Struct)
-                        boom("virtual-call: receiver isn't a struct");
+                        boom("virtual-call: receiver isn't a struct, it is "
+                             + render_type_or_unknown(recv->type)
+                             + vcall_target(vn));
                     Class* dyn = recv->type->class_def;
                     Function* actual = nullptr;
                     const std::uint32_t slot = vn.field_index;
@@ -3074,7 +3091,14 @@ private:
                         actual = dyn->vtable[slot];
                     if (!actual && vn.callee)
                         actual = dynamic_method_lookup(dyn, vn.callee);
-                    if (!actual) boom("virtual-call: method not found");
+                    if (!actual)
+                        boom("virtual-call: method not found"
+                             + vcall_target(vn)
+                             + " on runtime class "
+                             + std::string(dyn ? dyn->name : "<none>")
+                             + " [vtable "
+                             + std::to_string(dyn ? dyn->vtable.size() : 0)
+                             + " slots]");
                     if (!actual->body)
                         boom("pure virtual function called");
                     // collect children[1..] args, this=recv pointer first.
