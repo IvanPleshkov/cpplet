@@ -957,3 +957,81 @@ stop at Tree IR. "cpplet compiles cpplet" today means the pipeline reaches
 Tree IR with rc=0 and 1441 unbuilt nodes — the produced program has never been
 run. The next real milestone is not a lower Placeholder count but a first
 `--execute` of cpplet on cpplet, however small the input.
+
+## Execution ladder 2026-08-25: the first --execute of cpplet on cpplet
+
+The milestone the previous section named ("a first `--execute` of cpplet on
+cpplet, however small the input") is reached. Method: for each module, a
+small driver TU that calls its real public entry point on in-memory data,
+run as `./cpplet --program --execute -I std -I src <probe> <module TUs…>`.
+Every probe is first built and run on the host so its expected value is
+established independently, and returns **42** on success per the #901
+convention. Probes live in the session scratchpad (`sx-*.cpp`).
+
+**Result: four of the seven translation phases already self-execute.**
+
+| phase | module | verdict | blocker |
+|---|---|---|---|
+| 1 | SourceCharacterMapper | **42** | — |
+| 2 | LineSplicer | trap | #924 |
+| 3 | PreprocessingTokenLexer | trap | #924 |
+| 4 | Preprocessor | **silent empty stream** | see below |
+| 5 | LiteralEscapeResolver | **42** | — |
+| 6 | StringLiteralConcatenator | **42** | — |
+| 7 | TokenLexer | Placeholder | #925 |
+
+Phase 1 was also re-run inside the 3-subsystem merge (same answer) and
+phase 5 was re-run with the assertion strengthened from "one token came
+back" to "the `\n` escape became one real newline byte" — still 42. Speed
+is not the wall it was feared to be: the phase-3 probe compiles and runs
+191 KB of merged source in **7 seconds**.
+
+**The blockers are miscompiles, not unbuilt code.** The phase-3 slice's
+Tree IR carries 179 Placeholders and **all 179 are inside std/** — 92
+functions, every one of them an unreached template (`__heap_sift_down`,
+`minmax_element`, the `std::hex`/`std::setw` manipulators, `cmp_less`).
+Zero Placeholders in cpplet's own lexer code. This is the sharpest
+evidence yet for the standing method note: the Placeholder count does not
+measure the distance to self-interpretation.
+
+Filed from this ladder:
+
+* **#924** (critical) — an array element whose initializer needs a
+  CONVERTING ctor is stored unconverted. `V a[2] = {1,2}` writes raw ints
+  into struct slots; the trap comes later, at the first field read.
+  `emit_array_assigns` reaches its ctor arms only through `InitList`
+  (#597) and `CallExpr` (#705) shapes, so a bare expression falls to the
+  generic `Assign` tail at lower_stmt.cpp:2633. Four sites in src/, two of
+  them phases 2 and 3.
+* **#925** (high, cheap) — `std/unordered_map` has no `initializer_list`
+  ctor at all, while `unordered_set` and `map` both do. Blocks
+  `keyword_table()`, i.e. phase 7 on every compile.
+* **#926** (critical) — `p = std::string_view(...)` into a `std::variant`
+  traps with `tget` self-recursing, while `variant p(sv)` works. This
+  answers the STALE-RISK note standing in std/variant since #855: the
+  #855 compiler fix covers the direct-construction route only. The
+  discriminator is an alternative whose type is reached through an ALIAS
+  — `tests/std/variant/assign_without_read.in` is this exact shape with
+  `int, long` alternatives and passes 8/8. The Tree IR shows every `tget`
+  instantiated twice, once per spelling, which points at the two-speller
+  contract.
+
+**Phase 4, deliberately not filed yet.** `Preprocessor::run()` returns a
+stream containing nothing but the EOF token — the macro never expands, no
+diagnostic, exit code normal. Repro:
+`./cpplet --program --execute -I std -I src sx-p4b.cpp src/preprocessor/*.cpp
+src/lexer/*.cpp src/diagnostics/*.cpp`. It is left off the tracker on
+purpose: `push_source` calls the phase-2 and phase-3 modules that #924
+breaks, and a verbatim replay of `push_source`'s own body in the same
+merged program DOES trap at the splicer. So the most likely reading is
+#924 wearing a different face — the same defect going quiet in one build
+configuration and loud in another. Re-measure once #924 lands; if it
+survives, it is an independent silent-wrong-answer bug and should be filed
+as one.
+
+**A method note that cost an hour.** The parser rung first came back with
+`FieldAccess index out of range`, and the trap was in the **probe's own**
+line — `t.payload = std::string_view(name)`, which is #926's shape — not
+in any parser code. A probe is a program like any other and is subject to
+every bug the subject is. Re-run with the shape avoided before believing
+a module-level verdict.

@@ -126,16 +126,16 @@ struct aslot<Head, Tail...> {
 // no struct is involved here at all. The result travels through an
 // out-parameter; every visitor arm must yield the same
 // default-constructible result type.
-// STALE-RISK (#855, 2026-08-22): "the constructor's tget instance
-// self-recurses" names a mechanism that has since been fixed in the
-// compiler — a ctor-template instance created at LOWERING time used to
-// skip the resolve pass that pins its body's call sites, so every call
-// in it re-resolved by unqualified lookup. That was the whole of the
-// converting ctor's old KNOWN LIMIT (see it, below, for the measured
-// before/after). Whether the free-function shape here is STILL
-// required has not been re-measured — do not restructure vrun/vcrun on
-// the strength of this note alone, but do re-test it before treating
-// the constraint as real.
+// STALE-RISK (#855, 2026-08-22) — RE-MEASURED 2026-08-25, and the
+// answer is that the mechanism is NOT gone. "the constructor's tget
+// instance self-recurses" names a ctor-template instance created at
+// LOWERING time that skips the resolve pass pinning its body's call
+// sites, so every call in it re-resolves by unqualified lookup. The
+// #855 compiler fix covers the DIRECT-construction route only:
+// `variant<int, string_view> p(sv)` works, `p = sv` still traps with
+// tget self-recursing (#926, five-line repro there). So this
+// free-function shape is still load-bearing — do not restructure
+// vrun/vcrun until #926 closes and the constraint is re-tested.
 template<class V, class R>
 constexpr void vrun(V& vis, storage<>& s, size_t, R& out) {}
 template<class V, class R, class Head, class... Tail>
