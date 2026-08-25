@@ -1,0 +1,41 @@
+// #935 — a member's return type spelled through a TWO-hop class-scope
+// alias. The #517/#731 splice in `infer_type`'s member-method arm
+// chased exactly one hop, and its rule deliberately leaves a BARE
+// NameRef target alone (spelling-stable, `using value_type = T;`). So
+// a chain whose FIRST hop lands on another alias stopped there: the
+// opaque alias name survived, `auto` deduced nothing, and every
+// template-deduced consumer of the result lowered to a
+// `Placeholder "call target unresolved"`.
+//
+// The shape is every CONST container iterator: `find(Key) const`
+// returns `const_iterator`, and that is `using const_iterator =
+// iterator;` layered on `using iterator = __umap_iterator<Key, T>;`.
+//
+// DO NOT add a non-const `map.find(k)` to this file as a
+// "must keep working" check: resolving the ONE-hop `iterator`
+// overload anywhere in the same TU MASKS this bug, and the test then
+// passes on a pre-fix binary. The one-hop path is covered by the rest
+// of the corpus, which uses non-const containers throughout.
+#include <unordered_map>
+
+template <class T>
+int f(T&& t) {
+    return (int)t + 1;
+}
+
+int main() {
+    const std::unordered_map<int, int> tab = {{1, 10}};
+
+    // `it->second` itself was always right — only the
+    // template-deduced consumer failed, because `it` had no type.
+    auto it = tab.find(1);
+    if (it == tab.end()) return 50;
+    if (it->second != 10) return 51;
+    if (f(it->second) != 11) return 52;
+
+    auto bit = tab.begin();
+    if (bit == tab.end()) return 53;
+    if (f(bit->second) != 11) return 54;
+
+    return 42;
+}

@@ -3512,12 +3512,30 @@ NodePtr infer_type(const Node& expr,
                     // one that needs a spellable name, and leaving
                     // scalar aliases (`size_type`) alone keeps their
                     // spelling stable.
+                    //
+                    // #935 — chase the alias CHAIN, not one hop of
+                    // it. `using const_iterator = iterator;` on top
+                    // of `using iterator = __umap_iterator<Key, T>;`
+                    // is two hops, and the bare-NameRef rule below
+                    // stopped on the first: `const_iterator` was
+                    // left in place, so every `auto it =
+                    // const_map.find(k)` stayed undeduced and its
+                    // template-deduced consumers lowered to a
+                    // Placeholder. Walk WITHOUT committing and adopt
+                    // only a target the splice rule actually accepts,
+                    // so a chain that ends in a spelling-stable bare
+                    // name (`using value_type = T;`) keeps the name
+                    // it had rather than an intermediate alias's.
                     if (ret && ret->kind == NodeKind::NameRef) {
-                        if (const auto* ahit =
-                                class_scope->find_direct(ret->text)) {
+                        const Node* final_tgt = nullptr;
+                        std::string_view alias_name = ret->text;
+                        for (int hop = 0; hop < 8; ++hop) {
+                            const auto* ahit =
+                                class_scope->find_direct(alias_name);
+                            if (!ahit) break;
+                            const Node* tgt = nullptr;
                             for (const Declaration* ad : *ahit) {
                                 if (!ad || !ad->ast_node) continue;
-                                const Node* tgt = nullptr;
                                 if (ad->ast_node->kind
                                         == NodeKind::UsingAliasDecl
                                     && ad->ast_node->children.size() >= 2) {
@@ -3527,55 +3545,60 @@ NodePtr infer_type(const Node& expr,
                                            && !ad->ast_node->children.empty()) {
                                     tgt = ad->ast_node->children[0].get();
                                 }
-                                // #731 — also splice wrapper chains
-                                // whose CORE is a TemplateId
-                                // (`using reference = T&;` in a
-                                // `vector<unique_ptr<...>>` instance
-                                // substitutes to `unique_ptr<...>&`).
-                                // The opaque `reference` name blocked
-                                // every downstream hop the same way
-                                // the bare-TemplateId case did.
-                                // Scalar aliases (`size_type`) still
-                                // keep their stable spelling.
-                                const Node* core = tgt;
-                                while (core
-                                       && (core->kind
-                                               == NodeKind::ReferenceType
-                                           || core->kind
-                                               == NodeKind::QualifiedType
-                                           || core->kind
-                                               == NodeKind::PointerType)) {
-                                    core = core->children.empty()
-                                               ? nullptr
-                                               : core->children[0].get();
-                                }
-                                // A WRAPPED NameRef core (`using
-                                // reference = T&;` substituted to
-                                // `NodePtr&`) is spliced too — the
-                                // wrapper is what the downstream
-                                // peel needs, and the inner name, if
-                                // itself an alias, is a lexically
-                                // visible one the caller-side peel
-                                // can chase. A BARE NameRef target
-                                // (`using value_type = T;`) keeps
-                                // its alias name — spelling-stable
-                                // like the scalar case.
-                                if (tgt
-                                    && (tgt->kind == NodeKind::TemplateId
-                                        || (core
-                                            && core != tgt
-                                            && (core->kind
-                                                    == NodeKind::TemplateId
-                                                || core->kind
-                                                    == NodeKind::NameRef
-                                                || core->kind
-                                                    == NodeKind::
-                                                           QualifiedName)))) {
-                                    ret = deep_copy(*tgt);
-                                }
                                 break;
                             }
+                            if (!tgt) break;
+                            // #731 — also splice wrapper chains whose
+                            // CORE is a TemplateId (`using reference =
+                            // T&;` in a `vector<unique_ptr<...>>`
+                            // instance substitutes to
+                            // `unique_ptr<...>&`). The opaque
+                            // `reference` name blocked every
+                            // downstream hop the same way the bare-
+                            // TemplateId case did. Scalar aliases
+                            // (`size_type`) still keep their stable
+                            // spelling.
+                            const Node* core = tgt;
+                            while (core
+                                   && (core->kind == NodeKind::ReferenceType
+                                       || core->kind
+                                              == NodeKind::QualifiedType
+                                       || core->kind
+                                              == NodeKind::PointerType)) {
+                                core = core->children.empty()
+                                           ? nullptr
+                                           : core->children[0].get();
+                            }
+                            // A WRAPPED NameRef core (`using reference
+                            // = T&;` substituted to `NodePtr&`) is
+                            // spliced too — the wrapper is what the
+                            // downstream peel needs, and the inner
+                            // name, if itself an alias, is a lexically
+                            // visible one the caller-side peel can
+                            // chase. A BARE NameRef target (`using
+                            // value_type = T;`) keeps its alias name —
+                            // spelling-stable like the scalar case.
+                            if (tgt->kind == NodeKind::TemplateId
+                                || (core
+                                    && core != tgt
+                                    && (core->kind == NodeKind::TemplateId
+                                        || core->kind == NodeKind::NameRef
+                                        || core->kind
+                                               == NodeKind::QualifiedName))) {
+                                final_tgt = tgt;
+                                break;
+                            }
+                            // …unless that bare name is itself another
+                            // alias in THIS class scope, in which case
+                            // it is a hop, not the endpoint.
+                            if (tgt->kind == NodeKind::NameRef
+                                && tgt->text != alias_name) {
+                                alias_name = tgt->text;
+                                continue;
+                            }
+                            break;
                         }
+                        if (final_tgt) ret = deep_copy(*final_tgt);
                     }
                     // CB-203: if the picked method's return-type slot
                     // is a bare NameRef referring to a nested type of
