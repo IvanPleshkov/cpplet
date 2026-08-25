@@ -1397,3 +1397,79 @@ allocator_traits<A>::pointer`, bottoming out in a member-type PATH
 rather than a class, which the splice rule declines by design. It fails
 identically on a NON-const map, so it is not the const-iterator shape at
 all.
+
+## Ladder wave 4 (2026-08-25): phase 7 self-executes
+
+Three fixes — #752, #926, #936 — and the phase-7 rung goes from a trap
+to **42**. `TokenLexer::run` on real input now executes end to end under
+cpplet's own interpreter. Six of the seven translation phases
+self-execute: 1, 2, 3, 5, 6, 7.
+
+**#752 — `cout << std::string` had no overload.** Two overloads on
+`__ostream` next to the `const char*` one; `<iostream>` can name
+`basic_string` because `<ios>` already includes `<string>`, so this adds
+no dependency. Filed as a std gap, and it was — but its real cost was
+diagnostic. The verbose phase-4 probe could report a token COUNT and
+nothing else, which is why phase 4 sat for two waves behind the vague
+note "a non-empty stream whose macro is not expanded exactly once".
+With printing working, one run replaced that guess with a fact — see
+below.
+
+**#926 — a callee qualified by a class-template specialization fell
+back to unqualified lookup.** The std/variant header's account of the
+mechanism was right and had been right since #855: the converting-ctor
+instance is created at LOWERING time, so nothing has pinned the call
+sites in its body. What #855's drain/resolve fixpoint does not cover is
+the SHAPE of this call. `tget<U, Tail...>::at(s.tail_)` is qualified by
+a specialization, and `resolve_call_target_free` had no route for one —
+a `TemplateId` qualifier carries no `text` for the #639 base walk, and a
+`resolved_decl` pinned on it names the PRIMARY template, which never
+gets an ir::Function. So it reached the bare-name fallback, which looks
+the leaf up from `current_scope_` — the enclosing class's own scope —
+and bound the call to ITSELF.
+
+`class_for_qualifier`'s #581 branch already chases a TemplateId
+qualifier through the registry. The #639 note that it is "not usable
+here" turned out to be about a BARE NameRef qualifier specifically, so
+it did not apply.
+
+**#936 — an lvalue REFERENCE source skipped the converting ctor.** The
+CB-183.d gate read the RHS class off `rhs_ir->type` without peeling a
+Reference, so `IV& r = v; p = r;` bound the raw referent as the
+`const variant&` argument while `p = v;` ran the ctor. Found directly
+behind #926: with the walker fixed, phase 7 got through the keyword path
+and died on `token.payload = *integer` — a dereferenced `optional`, which
+is an lvalue reference too.
+
+### The alternative-type table in #926 was a red herring
+
+The issue recorded that `string_view` and `string` fail while `pair`,
+a user `Box<int>`, a plain struct and `double` pass, and concluded the
+failing two were "the alternatives whose own type is reached through an
+alias". That reading survived because every row was measured and none
+was varied further. It is wrong: the whole table passes now, and nothing
+about the fix touches alias spelling. The double-keyed `tget` instances
+the issue nominated as the suspect are real and still there — both
+bodies are correct; the call BINDING was the defect.
+
+### Phase 4, finally characterised
+
+The first thing #752 bought:
+
+| | `n` | stream |
+|---|---|---|
+| host | 6 | `int` `x` `=` `2` `;` EOF |
+| cpplet | **1** | EOF |
+
+`Preprocessor::run()` returns **only the EndOfFile token**, with
+`has_errors()` false. Not a macro-expansion defect — every real token is
+dropped, silently. Filed as #937. Two waves of "the macro is not
+expanded exactly once" were an artefact of a probe that could count but
+not print.
+
+**Method note.** Two of this wave's three fixes were found by following
+the ladder one step at a time rather than by reading the issue that
+named the phase: #936 did not exist as an issue until phase 7 walked
+into it, and #937's real shape only appeared once the tooling gap
+(#752) was closed. The cheapest thing in this wave was fixing the
+instrument.
