@@ -600,6 +600,9 @@ const Declaration* lookup_single_decl(std::string_view name,
 const Declaration* resolve_class_decl_for_type(
         const Node* t, SymbolTable& st, const Scope* scope,
         const InstanceRegistry* registry);
+const Node* strip_wrappers_and_aliases(const Node* t, SymbolTable& st,
+                                       const Scope* scope,
+                                       const InstanceRegistry* registry);
 const Scope* class_scope_of(const Declaration& d);
 const Node* tid_head_leaf(const Node& head);
 
@@ -847,9 +850,21 @@ const Scope* class_scope_of(const Declaration& d) {
     return s;
 }
 
-const Declaration* resolve_class_decl_for_type(
-        const Node* t, SymbolTable& st, const Scope* scope,
-        const InstanceRegistry* registry) {
+// Reduce a written type node to the shape that actually NAMES a class:
+// strip reference / cv wrappers and chase `using` / `typedef` chains
+// until the node is a NameRef, QualifiedName or TemplateId that no
+// longer aliases anything. Pointers are deliberately NOT peeled — a
+// caller that wants the pointee has to say so, because `T*` and `T`
+// mean different things to every one of them.
+//
+// Shared so that the class-resolving sites stay one implementation:
+// `resolve_class_decl_for_type` below, and the #731 arrow chain in
+// `infer_type`, whose own resolution cascade (#934) is the better one
+// for a TemplateId but which could not REACH it while an alias sat in
+// the way (#938).
+const Node* strip_wrappers_and_aliases(const Node* t, SymbolTable& st,
+                                       const Scope* scope,
+                                       const InstanceRegistry* registry) {
     for (int i = 0; t && i < 8; ++i) {
         if (t->kind == NodeKind::ReferenceType
             || t->kind == NodeKind::QualifiedType) {
@@ -869,6 +884,13 @@ const Declaration* resolve_class_decl_for_type(
         }
         break;
     }
+    return t;
+}
+
+const Declaration* resolve_class_decl_for_type(
+        const Node* t, SymbolTable& st, const Scope* scope,
+        const InstanceRegistry* registry) {
+    t = strip_wrappers_and_aliases(t, st, scope, registry);
     if (!t) return nullptr;
     if (t->kind == NodeKind::NameRef || t->kind == NodeKind::QualifiedName) {
         if (t->resolved_decl && t->resolved_decl->kind == DeclKind::Type
@@ -3200,6 +3222,19 @@ NodePtr infer_type(const Node& expr,
                     }
                     if (!t) return nullptr;
                 }
+                // #938 — the pointee may still be an ALIAS. `operator->`
+                // returns `pointer`, and `unique_ptr<std::string>`'s
+                // peels to `std::string`, whose `resolved_decl` is the
+                // `using string = basic_string<char, …>` declaration:
+                // `DeclKind::Type` with no `introduced_scope`, so both
+                // arms below decline and the whole chain answers
+                // nothing. Reduce to the shape that names a class
+                // first; that is also what hands a TemplateId to the
+                // #934 cascade below, which is the only lookup here
+                // that finds an instance parked in its primary
+                // template's namespace.
+                t = strip_wrappers_and_aliases(t, st, scope, registry);
+                if (!t) return nullptr;
                 // Re-anchor `class_scope` on the (pointee or chained
                 // smart-pointer) class. Prefer the type node's own
                 // resolved_decl; fall back to name lookup.

@@ -1,0 +1,40 @@
+// #938 — `p->m()` where `operator->`'s return type peels to a type
+// ALIAS. `unique_ptr<std::string>::operator->` returns `pointer`
+// (= `T*`), and `std::string` is `using string = basic_string<char,
+// …>`: the alias's declaration is a `DeclKind::Type` with no scope of
+// its own, so the arrow-chain re-anchor in `infer_type` answered
+// NOTHING and the member call stayed untyped at the AST level.
+//
+// The damage lands one phase later and is easy to miss: `p->size()`
+// on its own still RUNS (lowering has its own member-call route), so
+// only a site that needs the AST-level TYPE shows it. `std::cout <<
+// p->size()` is that site — with no type for the right operand,
+// overload resolution finds no `operator<<` and the expression lowers
+// to a BUILTIN shift over `cout`, which traps as "unsupported pointer
+// binary op".
+#include <memory>
+#include <string>
+#include <iostream>
+
+struct Plain { int f() const { return 7; } };
+using PlainAlias = Plain;
+
+int main() {
+    std::unique_ptr<std::string> s = std::make_unique<std::string>("abcde");
+    // The failing shape: the alias hop is inside <string>.
+    std::cout << s->size() << "\n";
+    std::cout << s->c_str() << "\n";
+    if (s->size() != 5) return 50;
+
+    // The same hop with a user alias, so the test does not depend on
+    // how std spells `string`.
+    std::unique_ptr<PlainAlias> p = std::make_unique<PlainAlias>();
+    std::cout << p->f() << "\n";
+    if (p->f() != 7) return 51;
+
+    // `(*p).m()` took a different route and always worked — keep it
+    // pinned so a fix that only moves the failure is visible.
+    std::cout << (*s).size() << "\n";
+    if ((*s).size() != 5) return 52;
+    return 42;
+}
