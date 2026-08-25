@@ -1,0 +1,58 @@
+// #934 — a member reached through a USER-DEFINED `operator->` whose
+// pointee is a class template owned by a NAMESPACE. `infer_type`'s
+// arrow-chain re-anchor (#731) looked the instance key up with an
+// UNQUALIFIED lookup from the call site, but the instantiator parks a
+// spec in its primary template's owning namespace — so the member's
+// type came back as nothing, silently. The damage landed a phase
+// later: a template-deduced consumer of that member never got its
+// argument type, so the call stayed unresolved (a Placeholder) or,
+// for a member `operator=`, lost its dispatch and lowered to a raw
+// Assign into a struct slot.
+namespace ns {
+template <class A>
+struct Pr {
+    A first;
+    int second;
+};
+}   // namespace ns
+
+struct It {
+    ns::Pr<int>* p;
+    ns::Pr<int>* operator->() const { return p; }
+};
+
+template <class T>
+int f(T&& t) {
+    return t + 1;
+}
+
+struct Box {
+    int tag = 0;
+    template <class T>
+    Box& operator=(T&& t) {
+        tag = t + 1;
+        return *this;
+    }
+};
+
+int main() {
+    ns::Pr<int> pr{1, 1};
+    It it{&pr};
+
+    // Free template callee — used to lower to
+    // `Placeholder "call target unresolved"`.
+    if (f(it->second) != 2) return 50;
+    if (f(it->first) != 2) return 51;
+
+    // Member `operator=` template — used to trap at runtime with
+    // "FieldAccess parent is not a struct value".
+    Box b;
+    b = it->second;
+    if (b.tag != 2) return 52;
+
+    // The shapes that already worked must keep working: a raw pointer
+    // hop, and the same class template at GLOBAL scope.
+    if (f(it.p->second) != 2) return 53;
+
+    return 42;
+}

@@ -3223,19 +3223,99 @@ NodePtr infer_type(const Node& expr,
                         }
                     }
                 } else if (t->kind == NodeKind::TemplateId) {
-                    std::string key;
-                    if (spell_instance_key(*t, InstanceKeyStyle{}, key)) {
-                        LookupResult r = try_lookup({st.intern(key)});
-                        if (r.found_any() && !r.is_ambiguous) {
-                            for (const Declaration* d : r.candidates) {
-                                if (d && d->kind == DeclKind::Type
-                                    && !d->is_template
-                                    && d->introduced_scope) {
-                                    next_cls = d;
+                    // #934 — find the instance the key names. The
+                    // sibling class-instance sites ~350 lines above
+                    // already carry all three of these retries; this
+                    // arm, the #731 arrow chain, had none of them, so
+                    // `infer_type` answered NOTHING for `it->member`
+                    // whenever the pointee instance was registered
+                    // under any spelling but the bare leaf one, or
+                    // parked in a namespace the call site cannot see
+                    // unqualified. It answers nothing SILENTLY: the
+                    // damage lands a phase later, as an unresolved
+                    // template call (a `Placeholder`) or, for a member
+                    // `operator=` template, as a lost dispatch that
+                    // lowers to a raw `Assign` into a struct slot and
+                    // traps at the next read — the #811 shape one arm
+                    // over.
+                    //
+                    // Two key spellings, because a class instance may
+                    // be registered under either: leaf-only ARG paths
+                    // (`pair<const string_view, K>`) or full ones
+                    // (`pair<const std::string_view, K>`, which is what
+                    // `unordered_map`'s iterator actually needs). And
+                    // three lookups per key, because the instantiator
+                    // parks a spec in its PRIMARY TEMPLATE'S OWNING
+                    // NAMESPACE, not at the call site's scope: the
+                    // plain one, a qualified path rebuilt from a
+                    // `ns::W<…>` head, and — for a return type written
+                    // bare INSIDE its own namespace, which is how
+                    // `__umap_iterator::operator->` spells
+                    // `pair<const Key, T>*` — a lookup from the
+                    // operator's own class scope.
+                    auto probe_key = [&](const std::string& k)
+                                         -> LookupResult {
+                        LookupResult r = try_lookup({st.intern(k)});
+                        if (!r.found_any()
+                            && !t->children.empty() && t->children[0]
+                            && t->children[0]->kind
+                                   == NodeKind::QualifiedName) {
+                            const Node& qn = *t->children[0];
+                            std::vector<std::string_view> qpath;
+                            bool ok = true;
+                            for (std::size_t i = 0;
+                                 i + 1 < qn.children.size(); ++i) {
+                                if (!qn.children[i]
+                                    || qn.children[i]->kind
+                                           != NodeKind::NameRef) {
+                                    ok = false;
                                     break;
                                 }
+                                qpath.push_back(qn.children[i]->text);
+                            }
+                            if (ok) {
+                                qpath.push_back(st.intern(k));
+                                r = try_lookup(std::move(qpath));
                             }
                         }
+                        if (!r.found_any() && class_scope) {
+                            LookupRequest lr;
+                            lr.path = {st.intern(k)};
+                            lr.from_scope = const_cast<Scope*>(class_scope);
+                            lr.kind = LookupKind::Ordinary;
+                            r = lookup(st, lr);
+                        }
+                        return r;
+                    };
+                    std::vector<std::string> keys;
+                    {
+                        std::string k;
+                        if (spell_instance_key(*t, InstanceKeyStyle{}, k)) {
+                            keys.push_back(k);
+                        }
+                        std::string kf;
+                        if (spell_instance_key(*t,
+                                               InstanceKeyStyle{
+                                                   /*full_head=*/false,
+                                                   /*full_args=*/true,
+                                                   /*strip_defaults=*/false},
+                                               kf)
+                            && (keys.empty() || kf != keys.front())) {
+                            keys.push_back(kf);
+                        }
+                    }
+                    for (const std::string& k : keys) {
+                        LookupResult r = probe_key(k);
+                        if (!r.found_any() || r.is_ambiguous) continue;
+                        for (const Declaration* d : r.candidates) {
+                            if (d && d->kind == DeclKind::Type
+                                && !d->is_template
+                                && d->introduced_scope) {
+                                next_cls = d;
+                                break;
+                            }
+                        }
+                        if (next_cls) break;
                     }
                 }
                 if (!next_cls) return nullptr;
