@@ -1942,6 +1942,10 @@ private:
         auto n = std::make_unique<IrNode>();
         n->kind = k;
         n->start_loc = src.start_loc;
+        // #951 — the file `start_loc` counts lines in travels with it.
+        // Zero for a single-TU run and for AST synthesised after the
+        // `--program` merge, which is exactly "no file to name".
+        n->tu_index = src.tu_index;
         n->ast_back = &src;
         return n;
     }
@@ -2007,6 +2011,7 @@ private:
         auto wrap = std::make_unique<IrNode>();
         wrap->kind = IrKind::LValueToRValue;
         wrap->start_loc = expr->start_loc;
+        wrap->tu_index = expr->tu_index;          // #951, with the loc
         wrap->ast_back = expr->ast_back;
         wrap->type = expr->type;
         wrap->children.push_back(std::move(expr));
@@ -2059,18 +2064,21 @@ private:
         // source location when present, else fall back to a
         // best-effort default by reusing the existing node's loc.
         SourceLocation loc = arr_lvalue->start_loc;
+        const std::uint32_t tu = arr_lvalue->tu_index;   // #951, with the loc
 
         auto zero = std::make_unique<IrNode>();
         zero->kind = IrKind::IntConst;
         zero->int_value = 0;
         zero->type = module_->types.int_t(32, true);
         zero->start_loc = loc;
+        zero->tu_index = tu;
         zero->ast_back = src;
 
         auto sub = std::make_unique<IrNode>();
         sub->kind = IrKind::Subscript;
         sub->type = elem;
         sub->start_loc = loc;
+        sub->tu_index = tu;
         sub->ast_back = src;
         sub->children.push_back(std::move(arr_lvalue));
         sub->children.push_back(std::move(zero));
@@ -2080,6 +2088,7 @@ private:
         addr->un_op = UnOp::AddrOf;
         addr->type = module_->types.pointer_to(elem);
         addr->start_loc = loc;
+        addr->tu_index = tu;
         addr->ast_back = src;
         addr->children.push_back(std::move(sub));
         return addr;

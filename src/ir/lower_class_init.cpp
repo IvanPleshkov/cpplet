@@ -2414,9 +2414,11 @@ IrNodePtr Lowerer::clone_lvalue_ir(const IrNode& n, const Node& src) {
     // the clone belongs to the NEW site, so keep make_node's
     // start_loc / ast_back stamps rather than the original's.
     const SourceLocation clone_loc = out->start_loc;
+    const std::uint32_t clone_tu = out->tu_index;   // #951: one fact with the loc
     const ::Node* clone_back = out->ast_back;
     copy_ir_payload(*out, n);
     out->start_loc = clone_loc;
+    out->tu_index = clone_tu;
     out->ast_back = clone_back;
     for (const auto& c : n.children) {
         if (c) out->children.push_back(clone_lvalue_ir(*c, src));

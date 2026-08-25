@@ -161,7 +161,8 @@ void dump_type(std::ostream& out, const Type& t) {
     out << "(?)";
 }
 
-void dump_node(std::ostream& out, const IrNode& n, int indent) {
+void dump_node(std::ostream& out, const IrNode& n, int indent,
+               const Module* m) {
     indent_to(out, indent);
     out << '(' << ir_kind_name(n.kind);
 
@@ -259,7 +260,11 @@ void dump_node(std::ostream& out, const IrNode& n, int indent) {
             // source location appears as `@line:col`.
             out << " \"" << n.placeholder_reason << '"';
             if (n.ast_back) {
-                out << " @" << n.start_loc.line << ':' << n.start_loc.column;
+                // #951 — `@file:line:col` under `--program`, `@line:col`
+                // for a single TU (`tu_index == 0`), so the ~1400-site
+                // placeholder census the ladder greps out of this dump
+                // says WHICH of the inputs each site is in.
+                out << " @" << format_ir_loc(n, m);
             }
             break;
         default:
@@ -273,7 +278,7 @@ void dump_node(std::ostream& out, const IrNode& n, int indent) {
     out << '\n';
     for (std::size_t i = 0; i < n.children.size(); ++i) {
         if (n.children[i]) {
-            dump_node(out, *n.children[i], indent + 2);
+            dump_node(out, *n.children[i], indent + 2, m);
         } else {
             indent_to(out, indent + 2);
             out << "(null)";
@@ -285,7 +290,7 @@ void dump_node(std::ostream& out, const IrNode& n, int indent) {
         out << "(Cleanup\n";
         for (std::size_t i = 0; i < n.cleanup.size(); ++i) {
             if (n.cleanup[i]) {
-                dump_node(out, *n.cleanup[i], indent + 4);
+                dump_node(out, *n.cleanup[i], indent + 4, m);
             } else {
                 indent_to(out, indent + 4);
                 out << "(null)";
@@ -376,7 +381,8 @@ void dump_class(std::ostream& out, const Class& c, int indent) {
     out << ')';
 }
 
-void dump_function(std::ostream& out, const Function& f, int indent) {
+void dump_function(std::ostream& out, const Function& f, int indent,
+                   const Module* m) {
     indent_to(out, indent);
     out << "(Function ";
     // Print as `Class::method` when this is a method.
@@ -445,13 +451,14 @@ void dump_function(std::ostream& out, const Function& f, int indent) {
         first = false;
         indent_to(out, indent + 2);
         out << "(Body\n";
-        dump_node(out, *f.body, indent + 4);
+        dump_node(out, *f.body, indent + 4, m);
         out << ')';
     }
     out << ')';
 }
 
-void dump_global(std::ostream& out, const GlobalVar& g, int indent) {
+void dump_global(std::ostream& out, const GlobalVar& g, int indent,
+                 const Module* m) {
     indent_to(out, indent);
     out << "(GlobalVar " << g.name << ' ';
     if (g.type) dump_type(out, *g.type);
@@ -459,7 +466,7 @@ void dump_global(std::ostream& out, const GlobalVar& g, int indent) {
     if (g.is_thread_local) out << " thread_local";
     if (g.init) {
         out << '\n';
-        dump_node(out, *g.init, indent + 2);
+        dump_node(out, *g.init, indent + 2, m);
     }
     out << ')';
 }
@@ -493,13 +500,13 @@ void dump_module(std::ostream& out, const Module& m) {
             && f->name.substr(0, 9) == "__cpplet_") continue;
         if (!first) out << '\n';
         first = false;
-        dump_function(out, *f, 2);
+        dump_function(out, *f, 2, &m);
     }
     for (const auto& g : m.globals) {
         if (!g) continue;
         if (!first) out << '\n';
         first = false;
-        dump_global(out, *g, 2);
+        dump_global(out, *g, 2, &m);
     }
     if (m.entry) {
         if (!first) out << '\n';

@@ -1171,6 +1171,12 @@ int Compiler::run_pipeline(Stage stop) {
     // source path on violations.
     module->contracts_semantic = static_cast<int>(contracts_semantic_);
     module->source_file_path = input_path_;
+    // #951 — hand the lowered module the argv-order path table so a
+    // node's `tu_index` can be turned back into a file name. A
+    // single-TU run stamps `tu_index == 0` everywhere and prints no
+    // file regardless, so this is set unconditionally: the table is
+    // the ANSWER, the stamp is the question.
+    module->tu_paths = tu_paths;
     ir::CpsInterpBackend backend;
     // C++26 reflection — let the interpreter route runtime metafunction calls
     // back through the SymbolTable's reflection registry.
@@ -1199,6 +1205,11 @@ int Compiler::run_pipeline(Stage stop) {
         timed("resolve_overloads#2", [&] { resolve_overloads(st, registry, diagnostics_, *root); });
         timed("resolve_auto_types#4", [&] { resolve_auto_types_with_instances(st, *root, registry); });
         timed("lower_to_ir#2", [&] { module = ir::lower_to_ir(*root, st, diagnostics_, registry); });
+        // Re-lowering builds a FRESH Module, so the driver-side fields
+        // have to be restamped before the backend sees it (#951).
+        module->contracts_semantic = static_cast<int>(contracts_semantic_);
+        module->source_file_path = input_path_;
+        module->tu_paths = tu_paths;
         timed("compile_module#2", [&] { backend.compile_module(*module); });
     }
 

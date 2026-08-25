@@ -41,11 +41,17 @@ namespace {
 // alone.
 const IrNode* g_step_node = nullptr;
 
+// #951 — the module whose `tu_paths` turn a node's `tu_index` into a
+// file name. Same reason as `g_step_node` above: these two reporters
+// are free functions and cannot reach interpreter state. Parked by
+// `compile_module`, and null until then, in which case every location
+// falls back to the bare `line:col` a single-TU run already prints.
+const Module* g_loc_module = nullptr;
+
 [[noreturn]] void boom(const std::string& m) {
     std::string s = "cps-interp: " + m;
     if (g_step_node && m.find(" (at ") == std::string::npos) {
-        s += " (near " + std::to_string(g_step_node->start_loc.line) + ":"
-           + std::to_string(g_step_node->start_loc.column) + ")";
+        s += " (near " + format_ir_loc(*g_step_node, g_loc_module) + ")";
     }
     throw std::runtime_error(s);
 }
@@ -132,8 +138,7 @@ std::string render_type_or_unknown(TypePtr t) {
     return t ? render_type(*t) : std::string("<unknown>");
 }
 std::string loc_suffix(const IrNode& n) {
-    return " (at " + std::to_string(n.start_loc.line) + ":"
-         + std::to_string(n.start_loc.column) + ")";
+    return " (at " + format_ir_loc(n, g_loc_module) + ")";
 }
 
 // #950 — the message for a node the interpreter cannot execute. A
@@ -4629,7 +4634,13 @@ Value run_spawned_program(Scheduler& sched, int main_tid,
 
 }  // namespace
 
-void CpsInterpBackend::compile_module(const Module& m) { module_ = &m; }
+void CpsInterpBackend::compile_module(const Module& m) {
+    module_ = &m;
+    // #951 — `boom` / `loc_suffix` are free functions with no path to
+    // interpreter state, so the module they resolve `tu_index` against
+    // is parked here alongside `module_`.
+    g_loc_module = &m;
+}
 
 Value CpsInterpBackend::evaluate(const Function& fn,
                                  const std::vector<Value>& args) {

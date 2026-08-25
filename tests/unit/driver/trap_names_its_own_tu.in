@@ -1,0 +1,14 @@
+// #951 — the runtime trap fires in THIS file, the last TU of the
+// program, and the golden pins this file's own path. Before #951 the
+// message carried a bare `line:col`, which under `--program` names one
+// candidate position per input — locating a ladder trap across ~118
+// TUs meant grepping every one of them for that line and column.
+int zero_seed();
+
+int divide(int a, int b) {
+    return a / b;
+}
+
+int main() {
+    return divide(7, zero_seed());
+}

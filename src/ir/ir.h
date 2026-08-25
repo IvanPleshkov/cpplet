@@ -555,6 +555,21 @@ struct IrNodePayload {
     // leave it null.
     TypePtr type = nullptr;
     SourceLocation start_loc{};
+    // #951 — which translation unit `start_loc` counts lines in,
+    // 1-based in argv order, copied from `NodePayload::tu_index` by
+    // `make_node`. A `SourceLocation` restarts at line 1 in every TU,
+    // so under `--program` a bare `line:col` names as many candidate
+    // positions as there are inputs and locating a trap meant grepping
+    // all of them by hand. ZERO means "single-TU run, or a node
+    // synthesised after lowering" — the same convention the AST field
+    // uses — and is what keeps every existing single-TU golden
+    // byte-identical: `format_ir_loc` prints a file only for a
+    // NON-zero index. It lives in the payload because a coordinate
+    // must survive every copy that keeps `start_loc`; the one copier
+    // that RE-stamps the location (`clone_lvalue_ir`) re-stamps this
+    // with it, since a line number and the file it counts in are one
+    // fact, not two.
+    std::uint32_t tu_index = 0;
     // Optional back-pointer to the source AST. Always set for
     // `Placeholder`; best-effort elsewhere.
     const ::Node* ast_back = nullptr;
@@ -1080,8 +1095,35 @@ struct Module {
     // `location()`, future debug-info hooks). Set by the compiler
     // driver from the CLI input path.
     std::string source_file_path;
+    // #951 — every input path in argv order, so a non-zero
+    // `IrNode::tu_index` can be turned back into a file name. Index
+    // `i` is TU `i + 1`, matching `stamp_tu_index`'s 1-based stamp.
+    // Set by the compiler driver right after each lowering; EMPTY when
+    // the driver did not supply it (a single-TU run, or any embedder
+    // that builds a Module directly), which every consumer must
+    // tolerate by falling back to a bare `line:col`.
+    std::vector<std::string> tu_paths;
     TypeArena types;
 };
+
+// #951 — the ONE spelling of an IR coordinate: `file:line:col` when
+// the node knows its TU and the module knows that TU's path, plain
+// `line:col` otherwise. Both consumers go through this — the
+// `--dump-tree-ir` printer and the interpreter's trap messages — so a
+// position reads the same wherever it is reported, and a single-TU run
+// (`tu_index == 0`) keeps the exact bytes the goldens already pin.
+inline std::string format_ir_loc(const IrNode& n, const Module* m) {
+    std::string out;
+    if (m != nullptr && n.tu_index != 0
+        && n.tu_index <= m->tu_paths.size()) {
+        out += m->tu_paths[n.tu_index - 1];
+        out += ':';
+    }
+    out += std::to_string(n.start_loc.line);
+    out += ':';
+    out += std::to_string(n.start_loc.column);
+    return out;
+}
 
 // The class-scope allocation function named `want` ("operator new" /
 // "operator delete") that `cls` sees, or null when neither `cls` nor

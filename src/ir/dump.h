@@ -31,10 +31,18 @@ const char* ir_kind_name(IrKind k);
 void dump_module(std::ostream& out, const Module& m);
 
 // Lower-level helpers — exposed for unit-tests and ad-hoc debugging.
+//
+// `m` is optional and only ever used to turn a node's `tu_index` into a
+// file name (#951): pass it and a location prints `file:line:col`, omit
+// it (or pass a Module with no `tu_paths`) and it prints the bare
+// `line:col` these dumps have always carried.
 void dump_type(std::ostream& out, const Type& t);
-void dump_node(std::ostream& out, const IrNode& n, int indent);
-void dump_function(std::ostream& out, const Function& f, int indent);
+void dump_node(std::ostream& out, const IrNode& n, int indent,
+               const Module* m = nullptr);
+void dump_function(std::ostream& out, const Function& f, int indent,
+                   const Module* m = nullptr);
 void dump_class(std::ostream& out, const Class& c, int indent);
-void dump_global(std::ostream& out, const GlobalVar& g, int indent);
+void dump_global(std::ostream& out, const GlobalVar& g, int indent,
+                 const Module* m = nullptr);
 
 }  // namespace ir

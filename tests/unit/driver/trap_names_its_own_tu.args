@@ -1,0 +1,4 @@
+--execute
+--program
+tests/unit/driver/aux_trap_locates_tu.cpp
+tests/unit/driver/trap_names_its_own_tu.in
