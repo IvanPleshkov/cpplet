@@ -159,6 +159,50 @@ std::string unsupported_kind_msg(const IrNode& n, const char* what) {
     return m + loc_suffix(n);
 }
 
+// #962 — what a `FieldAccess` trap actually needs to say. "index out
+// of range" alone names neither the field, the class, nor the shape
+// of the value that was too short, so turning any one occurrence into
+// a fact cost a separate instrumented run. Everything needed is in
+// hand at the trap site.
+//
+// `field_ident` answers "what was asked for": which field of which
+// class, by name where the layout has one.
+std::string field_ident(const IrNode& fn, std::size_t index) {
+    std::string s = ": field #" + std::to_string(index);
+    Class* stat = fn.class_ref;
+    if (!stat) return s;
+    if (index < stat->fields.size() && !stat->fields[index].name.empty()) {
+        s += " (";
+        s.append(stat->fields[index].name.data(),
+                 stat->fields[index].name.size());
+        s += ")";
+    }
+    s += " of class ";
+    s.append(stat->name.data(), stat->name.size());
+    s += " [" + std::to_string(stat->fields.size()) + " fields]";
+    return s;
+}
+
+// `value_shape` answers "what was found". A short value and a
+// MIS-INDEXED one produce the same "out of range", with opposite
+// causes, and the runtime class is what separates them: the same
+// class as the static one means the value was built short, a
+// different one means the index was computed against another layout,
+// and no struct type at all means the cell was never stamped.
+std::string value_shape(std::size_t have, const Value* parent) {
+    std::string s = ", but the value holds " + std::to_string(have);
+    Class* dyn = (parent && parent->type
+                  && parent->type->kind == TypeKind::Struct)
+                     ? parent->type->class_def : nullptr;
+    if (dyn) {
+        s += " and its runtime class is ";
+        s.append(dyn->name.data(), dyn->name.size());
+    } else {
+        s += " and carries no struct type";
+    }
+    return s;
+}
+
 // Is `base` reachable from `derived` through PUBLIC base edges only?
 // [except.handle]/3 lets a handler match a base of the thrown type
 // only when that base is public and unambiguous, so `catch (const B&)`
@@ -3566,7 +3610,11 @@ private:
         };
         auto* fields = std::get_if<ValueList>(&parent->payload);
         if (!fields) {
+            // #962 — name the field being reached for. The parent's
+            // own shape is what this message already states, so the
+            // `value_shape` half would only contradict it.
             boom("FieldAccess parent is not a struct value"
+                 + field_ident(fn, index)
                  + loc_suffix(fn));
         }
         
@@ -3619,7 +3667,13 @@ private:
                     auto* f = std::get_if<ValueList>(
                         &cur_pl.slot->payload);
                     if (!f || step >= f->size())
+                        // `step` indexes a SUBOBJECT PATH, not
+                        // `stat`'s flattened field list, so it gets no
+                        // field name — only the shape it landed on.
                         boom("FieldAccess: runtime path out of range"
+                             " at step #" + std::to_string(step)
+                             + value_shape(f ? f->size() : 0,
+                                           cur_pl.slot)
                              + loc_suffix(fn));
                     cur_pl = sub_place(cur_pl, step, &(*f)[step]);
                 }
@@ -3635,7 +3689,10 @@ private:
             }
         }
         if (index >= fields->size())
-            boom("FieldAccess index out of range" + loc_suffix(fn));
+            boom("FieldAccess index out of range"
+                 + field_ident(fn, index)
+                 + value_shape(fields->size(), parent)
+                 + loc_suffix(fn));
         Value* slot = &(*fields)[index];
         const Place slot_pl =
             sub_place(parent_pl, index, slot);
