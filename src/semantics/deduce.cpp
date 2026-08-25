@@ -83,10 +83,42 @@ struct InstanceKeyStyle {
     bool strip_defaults = false;
 };
 
+// `allow_owner_prefix` (#946): whether a bare NameRef naming a
+// class-NESTED class/enum spells with its enclosing-class
+// qualification. True everywhere a fresh type is spelled; false for
+// the components of a QualifiedName, which already carry their own
+// path — the same axis, and the same `i == 0` convention, both other
+// spellers use.
 bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
-                        std::string& out, bool in_head = true) {
+                        std::string& out, bool in_head = true,
+                        bool allow_owner_prefix = true) {
     switch (n.kind) {
         case NodeKind::NameRef:
+            // #946 — a NESTED class spelled BARE from inside its
+            // enclosing class (`unordered_map<K, Def>` written in
+            // `Host`'s own body) must reach the same key the
+            // instantiator filed it under, and that key carries the
+            // #657 qualification: `unordered_map<K, Host::Def, …>`.
+            // Without the prefix the receiver's instance was never
+            // found, `m_.find(k)`'s iterator type came back unknown,
+            // and `find(k) != end()` degraded to a BUILTIN struct
+            // compare — no trap, no diagnostic, just a permanent
+            // "not found".
+            //
+            // Narrower than the other two spellers on purpose. The
+            // #405 landmine on this function is that its keys match
+            // the as-registered spelling VERBATIM, *alias names
+            // included*, so the prefix is restricted to a real
+            // class/enum declaration; every alias keeps the bare
+            // spelling the registry used (the cb105 contract).
+            if (allow_owner_prefix && n.resolved_decl
+                && n.resolved_decl->kind == DeclKind::Type
+                && n.resolved_decl->ast_node
+                && (n.resolved_decl->ast_node->kind == NodeKind::ClassDecl
+                     || n.resolved_decl->ast_node->kind
+                            == NodeKind::EnumDecl)) {
+                canonical::spell_owner_class_prefix(*n.resolved_decl, out);
+            }
             out.append(n.text.data(), n.text.size());
             return true;
         case NodeKind::QualifiedName: {
@@ -103,7 +135,8 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
             for (std::size_t i = 0; i < n.children.size(); ++i) {
                 if (!n.children[i]) return false;
                 if (!spell_instance_key(*n.children[i], style, out,
-                                        /*in_head=*/false)) {
+                                        /*in_head=*/false,
+                                        /*allow_owner_prefix=*/i == 0)) {
                     return false;
                 }
                 if (i + 1 < n.children.size()) out += "::";

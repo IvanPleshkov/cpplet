@@ -1570,3 +1570,96 @@ including `<string_view>` (cpplet's `<string>` only forward-declares
 printed a `string_view` out of an unordered_map iterator, which trips
 #946's own shape. Both looked exactly like compiler bugs until the
 probe was read as carefully as the compiler.
+
+## Ladder wave 6 (2026-08-25): phase 4 matches the host byte for byte
+
+Three fixes — #909, #946, #947 — and the phase-4 rung's last difference
+is gone. `Preprocessor::run()` under cpplet's own interpreter now
+produces output **byte-identical** to the host build's on all four probe
+inputs, macro expansion included:
+
+```
+define n=6
+  0 kind=0 lex=[int] off=14 line=2 col=1
+  1 kind=0 lex=[x]   off=18 line=2 col=5
+  2 kind=4 lex=[=]   off=20 line=2 col=7
+  3 kind=1 lex=[2]   off=12 line=1 col=13     <- the macro's replacement
+  4 kind=4 lex=[;]   off=25 line=2 col=12
+  5 kind=5 lex=[]    off=27 line=3 col=1
+```
+
+All seven translation phases self-execute.
+
+### #946 — the THIRD speller
+
+The issue's own warning was that this sits on the canonical-name
+landmine and that a fix in one speller must be shown not to move the
+other. It turned out to be neither speller: there is a **third** one.
+
+`deduce.cpp`'s `spell_instance_key` (#405) reconstructs the key shapes a
+class-template instance may be registered under, for `infer_type`'s
+MemberAccess receiver lookup. Its NameRef leg was two lines — append the
+text — with no #657 enclosing-class qualification, which BOTH other
+spellers have. So a nested class named BARE from inside its own
+enclosing class (`unordered_map<K, Def>` written in `Host`'s body)
+spelled `Def`, while the instantiator had filed the instance under
+`unordered_map<K, Host::Def, hash<K>, equal_to<K>>`. The receiver was
+never found, `m_.find(k)`'s iterator type came back unknown, and
+`find(k) != end()` fell through to a BUILTIN struct compare.
+
+The fix applies the same prefix under a strictly NARROWER gate than the
+other two use: only for a declaration whose `ast_node` is a real
+`ClassDecl` / `EnumDecl`. The #405 landmine on this function is that its
+keys match the as-registered spelling *verbatim, alias names included* —
+so every alias keeps its bare spelling, which is the cb105 contract.
+
+The discriminator that found it was not the map's storage at all. The
+issue's table read "member of Host, compared in a member function" as
+the trigger; varying one more axis showed it is purely the SPELLING:
+
+| in the same member function | |
+|---|---|
+| `const unordered_map<string_view, Def>& r = m_;` | **fails** |
+| `const unordered_map<string_view, Host::Def>& r = m_;` | passes |
+
+Two lines apart, same object, same scope. Everything else in the
+original table was a coincidence of how the type happened to be written.
+
+### #909 / #947 — a pair that had to be fixed in that order
+
+#909: two out-of-line member definitions overloaded on parameter TYPE
+bound to NEITHER declaration. `same_type_shape` compares a parameter
+type's source spelling — kind, text, punctuator, keyword, children — and
+`long int` differs from `int` in none of them: `TypeKeywordRule` folds a
+whole keyword run into ONE `BuiltinType` whose primary keyword is `Int`
+for both, with the rest in the `type_modifiers` bitmask nothing read.
+Every candidate matched every definition, the "more than one" guard
+blanked the pick, and the silent fall-through left both bodies
+unattached. Sibling of #944, which was the same binder failing on a
+const/ref-qualified pair.
+
+The array-extent leg of its regression test could not be written,
+because `int f(int (&a)[3]);` — a declaration with no body — froze into
+a `VarDecl`. That is #947, and inside a class body it is not cosmetic:
+the member function became a DATA MEMBER and the out-of-line definition
+bound to nothing. The deferral mechanism already existed (#713's
+`is_vexing_param_paren_expr`, which lets `var-decl` decline at
+declaration scope so `func-param-rescue` can rebuild the ParamList); it
+just named one silhouette, and the array declarator collapses into a
+second one that the rescue's own CB-56 branch already knew how to
+decode. Trigger: exactly one parameter, and NAMED.
+
+### Closed without a new fix
+
+* **#912** — a duplicate of #940, filed independently from the same
+  ladder. Its own repro returns 42 since b827a1e6.
+* **#875** — a class-scope alias invisible inside a lambda. Fixed by
+  #943: `DeclKind::Type` covers a `using` alias as well as a nested
+  class, so the alias came along with the nested type. The issue's note
+  that "#861's fix deliberately does not transfer" pointed at the wrong
+  mechanism — the fix is in the qualification pass that runs when the
+  closure leaves the class, not in lookup.
+
+Three of the six issues touched this wave were already-fixed or
+mis-attributed. Re-running an open issue's own repro before reading any
+code cost seconds and closed two of them.

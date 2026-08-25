@@ -1,0 +1,68 @@
+// #946 — a NESTED class used as a template ARGUMENT and spelled BARE
+// from inside its own enclosing class. The instantiator files the
+// instance under the #657-qualified spelling (`Host::Def`), but
+// `infer_type`'s receiver-key speller emitted a bare NameRef verbatim,
+// so the instance was never found: `m_.find(k)`'s iterator type came
+// back unknown and `find(k) != end()` degraded to a BUILTIN struct
+// compare. No trap and no diagnostic — a raw struct comparison is a
+// perfectly good `bool`, so every lookup silently reported "not found".
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+class Host {
+public:
+    struct Def { bool b = false; std::vector<int> repl; };
+    enum class Colour { Red, Green };
+
+    void add() {
+        Def d;
+        d.b = true;
+        d.repl.push_back(7);
+        m_[std::string_view("TWO")] = d;
+        c_[std::string_view("g")] = Colour::Green;
+    }
+    // Bare `Def` — the shape that failed.
+    bool known() const {
+        return m_.find(std::string_view("TWO")) != m_.end();
+    }
+    // Same map reached through a LOCAL whose type is written bare.
+    bool known_via_local() const {
+        const std::unordered_map<std::string_view, Def>& r = m_;
+        return r.find(std::string_view("TWO")) != r.end();
+    }
+    // The qualified spelling always worked — it must keep working.
+    bool known_qualified() const {
+        const std::unordered_map<std::string_view, Host::Def>& r = m_;
+        return r.find(std::string_view("TWO")) != r.end();
+    }
+    // A nested ENUM as the argument takes the same route.
+    bool colour_known() const {
+        return c_.find(std::string_view("g")) != c_.end();
+    }
+    int repl0() const {
+        return m_.find(std::string_view("TWO"))->second.repl[0];
+    }
+    bool absent() const {
+        return m_.find(std::string_view("NOPE")) != m_.end();
+    }
+
+private:
+    std::unordered_map<std::string_view, Def> m_;
+    std::unordered_map<std::string_view, Colour> c_;
+};
+
+int main() {
+    Host h;
+    h.add();
+    if (!h.known()) return 50;
+    if (!h.known_via_local()) return 51;
+    if (!h.known_qualified()) return 52;
+    if (!h.colour_known()) return 53;
+    if (h.repl0() != 7) return 54;
+    // The negative direction has to stay negative — a comparison that
+    // always answered "not found" would pass every check above if they
+    // were the only ones.
+    if (h.absent()) return 55;
+    return 42;
+}

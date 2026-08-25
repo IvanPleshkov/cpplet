@@ -10,12 +10,18 @@
 // added to that set. This is the shape that stopped the execution
 // ladder inside `Preprocessor::init_predefined_macros`, whose `add`
 // lambda declares a `MacroDefinition`.
+//
+// #875 is the same defect reached through a class-scope alias to a
+// NAMESPACE-scope class, used as a QUALIFIER for a static call.
 #include <vector>
+
+namespace ns { struct SC { static int now() { return 3; } }; }
 
 class Host {
 public:
     struct Nested { bool flag = false; int n = 0; };
     using Alias = Nested;
+    using Clock = ns::SC;          // #875 — alias OUT of the class
     enum class Colour { Red, Green };
 
     int go() {
@@ -36,6 +42,13 @@ public:
         return f();
     }
 
+    // #875 — the alias names a class in another namespace, and the
+    // lambda uses it as a QUALIFIER rather than as a local's type.
+    int go_alias_qualifier() {
+        auto f = [&] { return Clock::now(); };
+        return f();
+    }
+
 private:
     static const int kBase = 9;
 };
@@ -52,6 +65,7 @@ int main() {
     Host h;
     if (h.go() != 341) return 50;
     if (h.go_static() != 10) return 51;
+    if (h.go_alias_qualifier() != 3) return 53;
     Derived d;
     if (d.go_inherited() != 7) return 52;
     return 42;
