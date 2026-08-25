@@ -1,0 +1,96 @@
+// #928 — a constructor DEFINED out-of-line after the code that calls
+// it is silently not called at all. The object is left with its
+// fields written positionally from the argument list instead.
+//
+// The failing question is "will this Function be callable at
+// runtime". Every site in the lowerer that asks it spells some
+// variant of `ast_back is a CtorDef, or a body is already lowered`.
+// An out-of-line definition satisfies neither while the body queue
+// has not reached it: `ast_back` stays the in-class `CtorDecl`, and
+// `body` is still null. So the ctor read as declared-only, the call
+// was refused, and the var-decl fell through to the P0960 aggregate
+// route — which writes the class's fields in DECLARATION ORDER.
+//
+// That fallback is not merely a missed call. In the ladder's phase-4
+// probe it stored a `std::string` into an `int` field and another
+// into a `vector` field, with no conversion and no diagnostic; the
+// vector's `size()` then read the string's length. Here the same
+// shape is visible as a wrong VALUE: `P p(6)` with `P::P(int k) :
+// v(k + 1)` must give 7, and the positional write gives 6.
+//
+// What makes this so easy to miss is that it is pure COLLECTION
+// ORDER. The identical program with the definition ABOVE `main`
+// compiles correctly, because by then the body has been lowered and
+// the `body != nullptr` half of the predicate answers yes. Under
+// `--program` the same thing happens across TUs — a class whose
+// members are defined in a .cpp that is not the first input, i.e.
+// how essentially all C++ is written. See the `driver/` sibling
+// `out_of_line_ctor_across_tus`.
+//
+// Exit codes follow the #901 convention: 42 = ran to the end and
+// passed, 50+ = the numbered check that failed.
+
+static int trace = 0;
+
+// ---- the shape: declared here, defined at the bottom of the file --
+struct Paren  { Paren(int k);  int v; };
+struct Brace  { Brace(int k);  int v; };
+struct Prvalue{ Prvalue(int k); int v; };
+struct Deleg  { Deleg(int k); Deleg(); int v; };
+struct Two    { Two(int a, int b); int x; int y; };
+
+// A base whose ctor is also defined below, reached through a derived
+// class's mem-init — the base-ctor call site asks the same predicate
+// from a different place in the lowerer.
+struct Base { Base(int k); int b; };
+struct Derived : Base {
+    Derived(int k) : Base(k), d(k * 2) {}
+    int d;
+};
+
+int main() {
+    // Paren-init. The positional fallback would store 6.
+    Paren a(6);
+    if (a.v != 7) return 50;
+
+    // Brace-init — the other spelling of the same declaration.
+    Brace b{6};
+    if (b.v != 7) return 51;
+
+    // A prvalue in expression position, not a var-decl at all.
+    if (Prvalue(6).v != 7) return 52;
+
+    // Two arguments, so a positional write would land BOTH of them
+    // in the right fields by accident. The ctor deliberately swaps
+    // them, which is exactly what a positional decomposition cannot
+    // reproduce.
+    Two t(3, 4);
+    if (t.x != 4) return 53;
+    if (t.y != 3) return 54;
+
+    // A delegating ctor whose target is defined below: the delegation
+    // is resolved at a third site with its own copy of the predicate.
+    Deleg d;
+    if (d.v != 7) return 55;
+
+    // Base-subobject ctor call from a derived class's mem-init.
+    Derived dv(5);
+    if (dv.b != 6) return 56;
+    if (dv.d != 10) return 57;
+
+    // The ctor bodies each bump `trace`, so a silent no-call shows up
+    // even if some future fallback happened to compute a right-looking
+    // field value.
+    if (trace != 7) return 58;
+
+    return 42;
+}
+
+// ---- every definition below its only use ---------------------------
+Paren::Paren(int k)   : v(k + 1) { ++trace; }
+Brace::Brace(int k)   : v(k + 1) { ++trace; }
+Prvalue::Prvalue(int k) : v(k + 1) { ++trace; }
+Two::Two(int a, int b) : x(b), y(a) { ++trace; }
+Deleg::Deleg(int k)   : v(k + 1) { ++trace; }
+Deleg::Deleg()        : Deleg(6) { ++trace; }
+Base::Base(int k)     : b(k + 1) { ++trace; }

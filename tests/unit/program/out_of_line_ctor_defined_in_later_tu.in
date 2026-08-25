@@ -1,0 +1,22 @@
+// #928, cross-TU half — TU 2, holding only the out-of-line definition.
+//
+// `aux_ctor_user_main.cpp` (TU 1, named in `.args`) declares the same
+// class and calls `P p(3, 4)`. Because argv order puts it first, its
+// `main` is lowered while this TU's ctor body is still queued, so the
+// callability predicate saw `ast_back` = the in-class `CtorDecl` and
+// `body` = null and read the ctor as declared-only. The call was
+// silently replaced by a positional write of the argument list into
+// the fields in declaration order.
+//
+// This is how essentially all C++ is written — members declared in a
+// header, defined in a .cpp that is not the first input — so the
+// single-TU sibling `tree_interp/out_of_line_ctor_defined_after_use`
+// is the narrower case, not the other way round.
+struct P {
+    P(int a, int b);
+    int x;
+    int y;
+    int ran;
+};
+
+P::P(int a, int b) : x(b), y(a), ran(1) {}

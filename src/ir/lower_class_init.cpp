@@ -181,7 +181,7 @@ Function* sole_ctor_for_arity(Class* c, std::size_t argc) {
     if (ctor->ast_back) {
         const Node& cb = *ctor->ast_back;
         if ((cb.kind != NodeKind::CtorDef || cb.is_defaulted)
-            && !ctor->body) {
+            && !ctor->body && !ctor->has_pending_definition) {
             return nullptr;
         }
     } else if (!ctor->body) {
@@ -2105,7 +2105,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     {
         const Node& cb = *ctor->ast_back;
         if ((cb.kind == NodeKind::CtorDecl || cb.is_defaulted)
-            && !ctor->body) {
+            && !ctor->body && !ctor->has_pending_definition) {
             return nullptr;
         }
     }

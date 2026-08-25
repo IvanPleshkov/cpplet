@@ -378,6 +378,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     auto ctor_callable = [](const Function* fc) {
         if (!fc) return false;
         if (fc->body) return true;
+        if (fc->has_pending_definition) {
+            return !fc->ast_back || !fc->ast_back->is_deleted;
+        }
         return fc->ast_back
             && fc->ast_back->kind == NodeKind::CtorDef
             && !fc->ast_back->is_deleted;
@@ -569,7 +572,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             // body and are callable; only body-less declared-only /
             // defaulted ctors stay off-limits.
             if ((cb.kind == NodeKind::CtorDecl || cb.is_defaulted)
-                && !fc->body) {
+                && !fc->body && !fc->has_pending_definition) {
                 return nullptr;
             }
         }
@@ -633,7 +636,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 // carries a body — callable despite not being a
                 // CtorDef.
                 if ((tb.kind != NodeKind::CtorDef || tb.is_defaulted)
-                    && !target->body) {
+                    && !target->body
+                    && !target->has_pending_definition) {
                     target = nullptr;
                 }
             } else if (target && !target->body) {
@@ -956,7 +960,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             if (fctor && fctor->ast_back) {
                 const Node& cb = *fctor->ast_back;
                 if ((cb.kind == NodeKind::CtorDecl || cb.is_defaulted)
-                    && !fctor->body) {
+                    && !fctor->body && !fctor->has_pending_definition) {
                     fctor = nullptr;
                 }
             }

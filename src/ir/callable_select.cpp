@@ -578,6 +578,10 @@ bool ctor_has_runtime_body(const Function* f) {
     if (!f) return false;
     if (f->ast_back && f->ast_back->is_deleted) return false;
     if (f->body) return true;
+    // #928 — an OUT-OF-LINE definition leaves `ast_back` pointing at
+    // the in-class `CtorDecl`, so the shape test alone reads it as
+    // declared-only until the body queue catches up.
+    if (f->has_pending_definition) return true;
     return f->ast_back && f->ast_back->kind == NodeKind::CtorDef;
 }
 

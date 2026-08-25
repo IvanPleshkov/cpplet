@@ -1209,7 +1209,8 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 const Node& cb = *ctor->ast_back;
                 if ((cb.kind != NodeKind::CtorDef
                      || cb.is_defaulted)
-                    && !ctor->body) {
+                    && !ctor->body
+                    && !ctor->has_pending_definition) {
                     ctor = nullptr;
                 }
             } else if (ctor && !ctor->body) {

@@ -891,6 +891,20 @@ struct Function {
     // semantics are attached yet — destructors aren't invoked on
     // scope exit / `delete` until Phase 5+ wires RAII.
     bool is_destructor = false;
+    // #928 — a DEFINITION for this Function has been found and its
+    // body lowering is queued in `pending_bodies_`, but that queue
+    // has not reached it yet. Only ever set for an OUT-OF-LINE
+    // definition, because that is the one case the ast_back shape
+    // cannot express: `ast_back` stays the in-class `CtorDecl`, so
+    // every "will this be callable at runtime" predicate in the
+    // lowerer — they all spell some variant of `ast_back is a
+    // CtorDef, or a body is already there` — read it as
+    // declared-only and silently refused the call. Whether the
+    // predicate is asked BEFORE or AFTER the body lands is pure
+    // collection order, which is why the same program compiled
+    // correctly with the definition above `main` and silently wrong
+    // with it below.
+    bool has_pending_definition = false;
     // Set on Functions synthesised from `CtorDef` / `CtorDecl`. The
     // ctor has a hidden `this` first param and returns void.
     // `lower_var_decl` reads this when picking which Function to

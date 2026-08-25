@@ -1906,6 +1906,12 @@ void Lowerer::collect_out_of_line_constructor(const Node& n) {
     // A tie leaves the body unbound rather than attaching it to the
     // wrong constructor.
     if (!target) return;
+    // #928 — from here on this ctor IS defined; the body just isn't
+    // lowered yet. Say so, or every callability predicate keeps
+    // reading `target`'s in-class `CtorDecl` ast_back as
+    // declared-only and routes the call site to a positional
+    // field-write instead.
+    target->has_pending_definition = true;
     fn_ast_to_ir_.emplace(NodeKey{&n}, target);
     pending_bodies_.push_back({target, &n, cls});
 }
