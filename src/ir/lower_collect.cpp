@@ -1799,7 +1799,33 @@ void Lowerer::collect_out_of_line_destructor(const Node& n) {
     const Node* class_n = n.children[0].get();
     const Node* body = n.children.back().get();
     if (!class_n || !body || body->kind != NodeKind::Block) return;
-    Class* cls = class_for_qualifier(*class_n);
+    // #931 — prefer the scope link, exactly as
+    // `collect_out_of_line_constructor` does, and for the same
+    // reason. `class_for_qualifier` needs either a Type-pinned
+    // `resolved_decl` on the qualifier or a live `current_scope_` to
+    // re-derive one; at namespace scope — where every out-of-line
+    // definition sits — `current_scope_` is null, so only the pinned
+    // decl is left. And the moment the class declares ANY
+    // constructor, the qualifier's `P` resolves to that ctor rather
+    // than to the class (ctors are registered under the class's own
+    // name, #561), the pin is discarded as non-Type, and the lookup
+    // that would have recovered it cannot run. The result was a
+    // destructor body dropped on the floor with no diagnostic — for
+    // every class that has a constructor, which is to say almost all
+    // of them. scope_builder nested this definition's own scope
+    // inside the OWNER's class scope, so that link names the class
+    // unambiguously and needs no lookup at all.
+    Class* cls = nullptr;
+    if (Scope* fn_scope = st_.scope_for(&n)) {
+        Scope* owner = fn_scope->parent;
+        // `owning_decl` is set on class scopes only.
+        if (owner && owner->owning_decl && owner->owning_decl->ast_node) {
+            auto it = class_ast_to_ir_.find(
+                NodeKey{owner->owning_decl->ast_node});
+            if (it != class_ast_to_ir_.end()) cls = it->second;
+        }
+    }
+    if (!cls) cls = class_for_qualifier(*class_n);
     if (!cls) return;
     // The in-class declaration produced exactly one dtor owned by
     // this class — dtors can't be overloaded, so no signature

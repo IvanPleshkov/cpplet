@@ -1,0 +1,98 @@
+// #931 — an out-of-line destructor body is dropped, with no
+// diagnostic, as soon as the class declares ANY constructor.
+//
+// `collect_out_of_line_destructor` asked `class_for_qualifier` which
+// class `P::~P` belongs to. That helper needs either a Type-pinned
+// `resolved_decl` on the qualifier, or a live `current_scope_` to
+// re-derive one by lookup. Every out-of-line definition sits at
+// NAMESPACE scope, where `current_scope_` is null — so only the pin
+// is left. And a class with a constructor registers a member under
+// the class's OWN name (#561), so the qualifier's `P` resolves to the
+// ctor, the pin is discarded as non-Type, and the recovery lookup
+// cannot run. Result: null class, silent early return, and the dtor
+// keeps the empty Block its in-class `~P();` declaration seeded.
+//
+// The failure is therefore not about destructors being unusual — it
+// is about the class being ORDINARY. `struct P { ~P(); };` worked
+// and `struct P { P(){} ~P(); };` did not.
+//
+// The fix ports the scope link `collect_out_of_line_constructor`
+// already used for the identical problem (#548): scope_builder nests
+// the definition's own scope inside the owner's CLASS scope, so that
+// parent link names the class with no lookup at all — which is also
+// why the namespace-qualified case below now works, and did not
+// before.
+//
+// Exit codes follow the #901 convention: 42 = ran to the end and
+// passed, 50+ = the numbered check that failed.
+
+static int destroyed = 0;
+static int order = 0;
+
+// The shape that broke: a user-declared ctor alongside the dtor.
+struct WithCtor {
+    WithCtor() {}
+    ~WithCtor();
+};
+
+// The shape that always worked — kept so the fix can't trade one for
+// the other.
+struct NoCtor {
+    ~NoCtor();
+};
+
+// A ctor taking an argument, so the class-name member that shadows
+// the qualifier is not the default ctor.
+struct ArgCtor {
+    ArgCtor(int k) : v(k) {}
+    ~ArgCtor();
+    int v;
+};
+
+// The same inside a namespace: the qualifier is `ns::Inner`, a
+// two-component path, which the bare-name lookup could never have
+// resolved from namespace scope either.
+namespace ns {
+struct Inner {
+    Inner() {}
+    ~Inner();
+};
+}  // namespace ns
+
+int main() {
+    { WithCtor a; }
+    if (destroyed != 1) return 50;
+
+    { NoCtor b; }
+    if (destroyed != 2) return 51;
+
+    { ArgCtor c(9); if (c.v != 9) return 52; }
+    if (destroyed != 3) return 53;
+
+    { ns::Inner d; }
+    if (destroyed != 4) return 54;
+
+    // Through `delete`, not scope exit — a different call site for
+    // the same Function.
+    delete new WithCtor();
+    if (destroyed != 5) return 55;
+
+    // Destruction order within one scope is reverse of construction;
+    // a dropped body would leave `order` at 0 and pass a naive
+    // counter check, so assert the sequence too.
+    order = 0;
+    {
+        ArgCtor first(1);
+        WithCtor second;
+    }
+    // `second` (WithCtor) destroyed first, then `first` (ArgCtor).
+    if (order != 21) return 56;
+
+    return 42;
+}
+
+// ---- every definition out-of-line, below its only use --------------
+WithCtor::~WithCtor()  { ++destroyed; order = order * 10 + 2; }
+NoCtor::~NoCtor()      { ++destroyed; }
+ArgCtor::~ArgCtor()    { ++destroyed; order = order * 10 + 1; }
+ns::Inner::~Inner()    { ++destroyed; }
