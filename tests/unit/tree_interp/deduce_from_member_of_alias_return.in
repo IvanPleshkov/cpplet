@@ -1,0 +1,88 @@
+// #948 — deducing a template parameter from a MEMBER of a call whose
+// return type is written through a class-scope ALIAS.
+//
+// `infer_type`'s MemberAccess branch chases the alias chain off the
+// receiver's type (#729), but replaced the base only when the chase
+// landed on a `TemplateId`. `using reference = T&;` peels to a plain
+// NameRef, so the base stayed the ALIAS name: the lookup asked for a
+// class called `reference`, found the alias declaration itself (kind
+// Type, no introduced_scope), reached no member scope, and answered
+// null — so the enclosing call's template argument was never deduced
+// and it lowered to `Placeholder "call target unresolved"`.
+//
+// `using iterator = __wrap_iter<T>;` always worked because its target
+// IS a TemplateId, and `x[0].member` was unaffected because the
+// subscript path does not go through this branch. This was the blocker
+// of the PARSER rung of the self-interpretation ladder:
+// `root.children = std::move(stack.front().children)` at
+// parser.cpp:772, where `vector::front()` returns `reference`.
+#include <utility>
+#include <vector>
+
+struct Frame { int n = 0; std::vector<int> kids; };
+
+// Alias to a REFERENCE, in a class template.
+template <class T>
+struct RefHolder { using reference = T&; T f; reference get() { return f; } };
+
+// Alias to a VALUE, in a plain class — the same defect.
+struct ValHolder { using vt = Frame; Frame f; vt get() { return f; } };
+
+template <class U> U by_value(U x) { return x; }
+template <class U> U& by_lref(U& x) { return x; }
+template <class U> U&& by_rref(U&& x) { return static_cast<U&&>(x); }
+
+int main() {
+    RefHolder<Frame> h;
+    h.f.n = 7;
+    h.f.kids.push_back(1);
+    h.f.kids.push_back(2);
+
+    // All three deduction forms.
+    if (by_value(h.get().n) != 7) return 50;
+    if (by_lref(h.get().n) != 7) return 51;
+    if (by_rref(h.get().n) != 7) return 52;
+
+    // NOT asserted here: `by_value(h.get())` — deducing from the
+    // WHOLE aliased reference rather than from a member of it — is
+    // #949, a separate and older defect ([temp.deduct.call]/2 does not
+    // strip a reference spelled through an alias, so `U` deduces as
+    // `Frame&`). It fails identically on a binary built before this
+    // fix. `by_lref` / `by_rref` above cover the reference-parameter
+    // forms, which are unaffected.
+
+    // Alias to a value type.
+    ValHolder v;
+    v.f.n = 9;
+    if (by_value(v.get().n) != 9) return 54;
+
+    // The ladder's own shape: a member of `vector::front()`, whose
+    // return type is `using reference = value_type&;`.
+    std::vector<Frame> s;
+    s.push_back(Frame{});
+    s.front().kids.push_back(3);
+    s.front().kids.push_back(4);
+    std::vector<int> moved;
+    moved = std::move(s.front().kids);
+    if (moved.size() != 2) return 55;
+    if (moved[0] != 3 || moved[1] != 4) return 56;
+
+    // `back()` reaches the member the same way.
+    std::vector<Frame> t;
+    t.push_back(Frame{});
+    t.back().kids.push_back(5);
+    std::vector<int> moved2 = std::move(t.back().kids);
+    if (moved2.size() != 1 || moved2[0] != 5) return 57;
+
+    // `operator[]` was never affected — it must stay unaffected.
+    std::vector<Frame> u;
+    u.push_back(Frame{});
+    u[0].kids.push_back(6);
+    std::vector<int> moved3 = std::move(u[0].kids);
+    if (moved3.size() != 1 || moved3[0] != 6) return 58;
+
+    // A plain read through the alias keeps working.
+    if (h.get().kids.size() != 2) return 59;
+
+    return 42;
+}

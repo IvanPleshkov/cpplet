@@ -3181,6 +3181,65 @@ NodePtr infer_type(const Node& expr,
                     }
                 }
             }
+            // #948 — the #729 alias chase above replaces `base` only
+            // when it lands on a TemplateId, so a class-scope alias to
+            // a plain class (`using reference = Frame&;`, which is what
+            // `std::vector::front()` returns) kept the ALIAS name: the
+            // lookup asked for a class called `reference`, found the
+            // alias declaration itself (kind `Type`, no
+            // `introduced_scope`), reached no member scope, and
+            // `infer_type` answered null — so a template parameter
+            // deduced from `<call-through-alias>.member` was never
+            // deduced and the call lowered to `Placeholder "call target
+            // unresolved"`. `x[0].member` was unaffected, because the
+            // subscript path does not go through this branch.
+            //
+            // A RETRY rather than a replacement, and deliberately so:
+            // `base` still spells the key every attempt above needs,
+            // and cb105's contract — instance member keys use the ALIAS
+            // name — depends on that spelling surviving. This only adds
+            // a last resort for the case where the alias name reaches
+            // no class scope at all.
+            const bool res_has_class_scope = [&] {
+                if (!res.found_any() || res.is_ambiguous) return false;
+                for (const Declaration* d : res.candidates) {
+                    if (d && d->kind == DeclKind::Type
+                        && d->introduced_scope) return true;
+                }
+                return false;
+            }();
+            if (!res_has_class_scope
+                && (base->kind == NodeKind::NameRef
+                     || base->kind == NodeKind::QualifiedName)) {
+                const Node* peeled =
+                    strip_wrappers_and_aliases(base, st, scope, registry);
+                if (peeled && peeled != base) {
+                    std::vector<std::string_view> ppath;
+                    if (peeled->kind == NodeKind::NameRef) {
+                        ppath.push_back(peeled->text);
+                    } else if (peeled->kind == NodeKind::QualifiedName) {
+                        for (const auto& c : peeled->children) {
+                            if (!c || c->kind != NodeKind::NameRef) {
+                                ppath.clear();
+                                break;
+                            }
+                            ppath.push_back(c->text);
+                        }
+                    }
+                    if (!ppath.empty()) {
+                        LookupResult pres = try_lookup(std::move(ppath));
+                        if (pres.found_any() && !pres.is_ambiguous) {
+                            for (const Declaration* d : pres.candidates) {
+                                if (d && d->kind == DeclKind::Type
+                                    && d->introduced_scope) {
+                                    res = std::move(pres);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (!res.found_any() || res.is_ambiguous) return nullptr;
             // The candidate set may carry a Function decl (ctor /
             // dtor of the class itself) alongside the Type. In a
