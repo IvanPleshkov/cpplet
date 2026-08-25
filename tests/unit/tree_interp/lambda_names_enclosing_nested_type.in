@@ -1,0 +1,58 @@
+// #943 — a lambda inside a member function that names a NESTED TYPE of
+// the enclosing class. `lower_lambdas` hoists the closure class out to
+// namespace scope, so the bare `Nested` no longer resolves; the local
+// it declares came out untyped and every use of it lowered to a
+// `Placeholder` that traps.
+//
+// The enclosing class's STATIC members and ENUMERATORS already get
+// qualified into `Cls::name` on the way out (#857). A member TYPE is
+// object-free for exactly the same reason and had simply never been
+// added to that set. This is the shape that stopped the execution
+// ladder inside `Preprocessor::init_predefined_macros`, whose `add`
+// lambda declares a `MacroDefinition`.
+#include <vector>
+
+class Host {
+public:
+    struct Nested { bool flag = false; int n = 0; };
+    using Alias = Nested;
+    enum class Colour { Red, Green };
+
+    int go() {
+        auto f = [&]() {
+            Nested d;              // nested class, bare
+            d.flag = true;
+            d.n = 3;
+            Alias a;               // member ALIAS, bare
+            a.n = 4;
+            Colour c = Colour::Green;   // member enum, bare
+            return d.n * 100 + a.n * 10 + static_cast<int>(c);
+        };
+        return f();
+    }
+
+    int go_static() {
+        auto f = [&]() { return kBase + 1; };   // #857, still works
+        return f();
+    }
+
+private:
+    static const int kBase = 9;
+};
+
+struct Derived : Host {
+    int go_inherited() {
+        // The nested type is INHERITED, not declared here.
+        auto f = [&]() { Nested d; d.n = 7; return d.n; };
+        return f();
+    }
+};
+
+int main() {
+    Host h;
+    if (h.go() != 341) return 50;
+    if (h.go_static() != 10) return 51;
+    Derived d;
+    if (d.go_inherited() != 7) return 52;
+    return 42;
+}

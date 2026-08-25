@@ -296,6 +296,36 @@ bool class_member_is_enumerator(const Scope* cls, std::string_view name) {
     return false;
 }
 
+// Does `cls` declare `name` as a member TYPE — a nested class, enum,
+// or type alias?  Fourth user of the shared probe, and object-free for
+// the same reason an enumerator is: the hoisted closure body's bare
+// `Nested` finds nothing at namespace scope, so the variable it
+// declares comes out untyped and every use of it lowers to a
+// `Placeholder`. `collect_member_decls` reports only Variable and
+// Function declarations, so neither of the other users sees a type
+// name — which is what makes qualifying it here safe: they meet a
+// QualifiedName afterwards and skip it. Same direct-then-bases shape
+// and same STRICT stop on a direct bucket as the two probes above.
+// #943.
+bool class_member_is_type(const Scope* cls, std::string_view name) {
+    if (!cls) return false;
+    if (const auto* hit = cls->find_direct(name)) {
+        for (const Declaration* d : *hit) {
+            if (d->kind == DeclKind::Type) return true;
+        }
+        return false;
+    }
+    if (!cls->owning_decl || cls->owning_decl->bases.empty()) return false;
+    std::vector<Declaration*> inherited;
+    bool ambiguous = false;
+    collect_class_base_members(cls->owning_decl, name, inherited,
+                               ambiguous);
+    for (const Declaration* d : inherited) {
+        if (d && d->kind == DeclKind::Type) return true;
+    }
+    return false;
+}
+
 // True when `name` names member(s) of `cls` and EVERY declaration
 // behind it needs no object: a STATIC member, or an ENUMERATOR. Third
 // user of the shared probe (#857): such a member must be qualified
@@ -512,7 +542,12 @@ struct StaticMemberQualifier {
 
     bool is_outer_static(std::string_view name) const {
         if (shadowed && shadowed->count(name)) return false;
-        return class_member_is_all_static(outer_class_scope, name);
+        if (class_member_is_all_static(outer_class_scope, name)) return true;
+        // #943 — a nested TYPE of the enclosing class needs exactly the
+        // same qualification. `MacroDefinition def;` inside a lambda in
+        // `Preprocessor::init_predefined_macros` is the shape that
+        // stopped the execution ladder's phase 4.
+        return class_member_is_type(outer_class_scope, name);
     }
 
     NodePtr make_qualified(const Node& src) const {
@@ -537,6 +572,25 @@ struct StaticMemberQualifier {
         return qn;
     }
 
+    // `Colour::Green` → `Host::Colour::Green`: a new QualifiedName
+    // with the class path in front of the existing components.
+    NodePtr reroot_at_class(NodePtr node) const {
+        auto qn = std::make_unique<Node>();
+        qn->kind = NodeKind::QualifiedName;
+        qn->start_loc = node->start_loc;
+        qn->end_loc = node->end_loc;
+        for (std::string_view comp : *class_path) {
+            auto part = std::make_unique<Node>();
+            part->kind = NodeKind::NameRef;
+            part->text = comp;
+            part->start_loc = node->start_loc;
+            part->end_loc = node->end_loc;
+            qn->children.push_back(std::move(part));
+        }
+        for (auto& c : node->children) qn->children.push_back(std::move(c));
+        return qn;
+    }
+
     void rewrite(NodePtr& node) const {
         if (!node) return;
         // Same boundaries as `BodyRewriter`: a nested lambda carries
@@ -545,7 +599,23 @@ struct StaticMemberQualifier {
         // qualified path is already spelled out.
         if (node->kind == NodeKind::LambdaExpr) return;
         if (node->kind == NodeKind::ClassDecl) return;
-        if (node->kind == NodeKind::QualifiedName) return;
+        if (node->kind == NodeKind::QualifiedName) {
+            // #943 — "already spelled out" holds only for a path whose
+            // ROOT is visible from namespace scope. A path rooted at a
+            // member TYPE of the enclosing class (`Colour::Green` for
+            // a nested `enum class Colour`) is exactly as unreachable
+            // from the hoisted closure as the bare name would be.
+            // Re-root it; every other qualified path is untouched.
+            if (!node->children.empty() && node->children[0]
+                && node->children[0]->kind == NodeKind::NameRef
+                && !(shadowed
+                     && shadowed->count(node->children[0]->text))
+                && class_member_is_type(outer_class_scope,
+                                        node->children[0]->text)) {
+                node = reroot_at_class(std::move(node));
+            }
+            return;
+        }
         if (node->kind == NodeKind::MemberAccess) {
             // Receiver only — `children[1]` is the member-name slot,
             // which must stay a bare NameRef for member lookup.
