@@ -1096,7 +1096,31 @@ void Lowerer::collect_one_function(const Node& fn_ast, Class* owning, Lowerer::D
                 name_hits.size() == 1 ? name_hits.front() : nullptr;
             if (name_hits.size() > 1) {
                 const Node* def_params = fn_ast.children[2].get();
+                // #944 — cv- and ref-qualification are part of a member
+                // function's signature ([over.load]/2.1-2.2), and the
+                // param-shape comparison below cannot see either. An
+                // out-of-line const/non-const PAIR — `S& top();` +
+                // `const S& top() const;`, the `begin()`/`end()` shape
+                // of every container — declares IDENTICAL (empty)
+                // parameter lists, so both candidates matched, the
+                // "more than one" guard blanked the pick, and the whole
+                // branch bailed through its silent fall-through:
+                // NEITHER declaration ever got a body, and the first
+                // call trapped with "function 'top' has no body".
+                // Defining the pair INSIDE the class always worked,
+                // which is why this survived.
+                const bool def_is_const =
+                    fn_ast.keyword_id == KeywordId::Const;
+                Function::RefQualifier def_ref =
+                    Function::RefQualifier::None;
+                if (fn_ast.punct_id == PunctuatorId::Amp) {
+                    def_ref = Function::RefQualifier::Lvalue;
+                } else if (fn_ast.punct_id == PunctuatorId::LogicalAnd) {
+                    def_ref = Function::RefQualifier::Rvalue;
+                }
                 for (Function* m : name_hits) {
+                    if (m->is_const_method != def_is_const) continue;
+                    if (m->ref_qualifier != def_ref) continue;
                     const Node* a = m->ast_back;
                     const Node* mp =
                         (a && a->children.size() >= 3)

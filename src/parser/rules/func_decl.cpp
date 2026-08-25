@@ -50,9 +50,22 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     // Ref-qualifier `&` / `&&` between cv-qualifier and exception-
     // spec; same shape as func_def. CB-108.
-    if (is_punct(p.children[after_pg].get(), PunctuatorId::Amp)
-        || is_punct(p.children[after_pg].get(),
-                     PunctuatorId::LogicalAnd)) {
+    //
+    // #944 — it used to be SKIPPED rather than recorded, so a body-less
+    // declaration (`S& pick() &;`) came out indistinguishable from an
+    // unqualified one, while `func_def` stamped it on `punct_id`. Every
+    // consumer that compares a declaration against its out-of-line
+    // definition — `collect_one_function`'s overload disambiguation
+    // above all — then saw a mismatch it could not explain, and the
+    // pair silently bound to nothing.
+    PunctuatorId ref_qualifier = PunctuatorId::Invalid;
+    if (is_punct(p.children[after_pg].get(), PunctuatorId::Amp)) {
+        ref_qualifier = PunctuatorId::Amp;
+        after_pg = advance(after_pg);
+        if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
+    } else if (is_punct(p.children[after_pg].get(),
+                        PunctuatorId::LogicalAnd)) {
+        ref_qualifier = PunctuatorId::LogicalAnd;
         after_pg = advance(after_pg);
         if (after_pg == static_cast<std::size_t>(-1)) return std::nullopt;
     }
@@ -143,6 +156,7 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     auto rep = fresh(NodeKind::FuncDecl, *t, *term);
     if (is_const) rep->keyword_id = KeywordId::Const;
     rep->is_volatile_method = is_volatile;
+    rep->punct_id = ref_qualifier;
     if (is_defaulted) rep->is_defaulted = true;
     rep->is_noexcept = spec_noexcept;
     rep->is_final = fn_is_final;
