@@ -1469,6 +1469,57 @@ inline bool is_vexing_param_paren_expr(const Node* pe) {
     return inner.children[1]->kind == NodeKind::NameRef;
 }
 
+// #947 — the SECOND silhouette a single-parameter declarator collapses
+// into, and the reason `is_vexing_param_paren_expr` above is not enough
+// on its own: a named reference/pointer-to-array parameter
+// `int f(int (&a)[3]);` arrives as
+//   `ParenExpr(SubscriptExpr(CallExpr(T, ArgList(UnaryOp &|*(a))), N))`
+// because `T(&a)` reads as a call and `[N]` as a subscript. This names
+// exactly the shape `FuncParamRescueRule`'s CB-56 branch already knows
+// how to decode, so `var-decl` can defer to it the same way #713 has it
+// defer for `void f(Node& root);`. Without the deferral the declaration
+// froze into a variable — harmless at namespace scope (the definition
+// re-parses), fatal in a class body, where the member function became a
+// data member and the out-of-line definition bound to nothing.
+inline bool is_array_declarator_paren_expr(const Node* pe) {
+    if (!pe || pe->kind != NodeKind::ParenExpr) return false;
+    if (pe->children.size() != 1 || !pe->children[0]) return false;
+    const Node* sub = pe->children[0].get();
+    // #849's default-argument wrapper: `int f(int (*a)[3] = &arr);`
+    // reaches the rescue as `BinaryOp(=, SubscriptExpr, Init)`, and the
+    // rescue peels it — so the deferral has to see through it too.
+    if (sub->kind == NodeKind::BinaryOp
+        && sub->punct_id == PunctuatorId::Assign
+        && sub->children.size() == 2
+        && sub->children[0] && sub->children[1]
+        && is_expr_kind(sub->children[1]->kind)) {
+        sub = sub->children[0].get();
+    }
+    if (!sub || sub->kind != NodeKind::SubscriptExpr) return false;
+    if (sub->children.size() != 2 || !sub->children[0] || !sub->children[1]) {
+        return false;
+    }
+    const Node& size_n = *sub->children[1];
+    if (size_n.kind != NodeKind::NameRef
+        && size_n.kind != NodeKind::IntegerLit) return false;
+    const Node& call = *sub->children[0];
+    if (call.kind != NodeKind::CallExpr || call.children.size() != 2) {
+        return false;
+    }
+    if (!call.children[0] || !call.children[1]) return false;
+    if (!is_type_kind(call.children[0]->kind)) return false;
+    const Node& arglist = *call.children[1];
+    if (arglist.kind != NodeKind::ArgList || arglist.children.size() != 1) {
+        return false;
+    }
+    const Node* u = arglist.children[0].get();
+    if (!u || u->kind != NodeKind::UnaryOp) return false;
+    if (u->punct_id != PunctuatorId::Amp
+        && u->punct_id != PunctuatorId::Star) return false;
+    return u->children.size() == 1 && u->children[0]
+        && u->children[0]->kind == NodeKind::NameRef;
+}
+
 // Build a ParamList from a ParenGroup that the call-side has confirmed
 // to be in a function-head context. Handles the three shapes accepted
 // by `is_func_param_paren`:

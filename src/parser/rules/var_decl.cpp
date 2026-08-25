@@ -151,7 +151,8 @@ public:
                  || p.kind == NodeKind::ClassBody)
                 && (n->kind == NodeKind::NameRef
                     || n->kind == NodeKind::QualifiedName)
-                && is_vexing_param_paren_expr(third)) return {};
+                && (is_vexing_param_paren_expr(third)
+                     || is_array_declarator_paren_expr(third))) return {};
             const Node* s = peek(p, i, 3);
             if (!is_punct(s, PunctuatorId::Semicolon)) return {};
             auto rep = fresh(NodeKind::VarDecl, *t, *s);
