@@ -1115,7 +1115,16 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 n.children[1] && n.children[1]->kind == NodeKind::ThrowExpr;
             const bool else_throws =
                 n.children[2] && n.children[2]->kind == NodeKind::ThrowExpr;
-            auto cond = to_rvalue(lower_expr(*n.children[0]));
+            // [expr.cond]/1 — the condition is CONTEXTUALLY converted
+            // to bool, exactly like `if` / `while` / `!`. #939: this
+            // was the one contextual-conversion site that never called
+            // the helper (its own doc comment claims "ternary cond"),
+            // so `p ? a : b` on a `unique_ptr` / `optional` / any class
+            // with `operator bool` handed the raw struct to the
+            // interpreter's `to_bool`, which reads it as FALSE. Silent:
+            // the wrong arm is a perfectly good value.
+            auto cond = contextual_to_bool(
+                to_rvalue(lower_expr(*n.children[0])), *n.children[0]);
             // Lower the arms without to_rvalue first so we can detect
             // the glvalue-glvalue shape ([expr.cond]/4-9) — when both
             // arms are lvalues of the same lowered type, the ternary

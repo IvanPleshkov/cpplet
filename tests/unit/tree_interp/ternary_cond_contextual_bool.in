@@ -1,0 +1,37 @@
+// #939 — [expr.cond]/1: the condition of `?:` is CONTEXTUALLY
+// converted to bool, the same as `if` / `while` / `!`. It was the one
+// contextual-conversion site in the lowerer that never called
+// `contextual_to_bool` (whose own doc comment claims to cover
+// "ternary cond"), so a class operand reached the interpreter's
+// `to_bool` as a raw struct — read as FALSE.
+//
+// Silent by construction: the wrong arm is still a perfectly good
+// value, so nothing traps and nothing is diagnosed. Every
+// `p ? a : b` on a smart pointer or an `optional` took the else arm.
+#include <memory>
+#include <string>
+
+struct Expl { int v; explicit operator bool() const { return v != 0; } };
+struct Impl { int v; operator bool() const { return v != 0; } };
+
+int main() {
+    Expl e{7};
+    Impl i{7};
+    Expl z{0};
+    if ((e ? 1 : 0) != 1) return 50;
+    if ((i ? 1 : 0) != 1) return 51;
+    if ((z ? 1 : 0) != 0) return 52;
+    // The sites that always worked — pinned so a fix that only moves
+    // the failure is visible.
+    if (!e) return 53;
+    if (!(e && true)) return 54;
+
+    // The shape it was found in: a `unique_ptr` tested in a ternary.
+    std::unique_ptr<std::string> p = std::make_unique<std::string>("x");
+    std::unique_ptr<std::string> n;
+    if ((p ? 1 : 0) != 1) return 55;
+    if ((n ? 1 : 0) != 0) return 56;
+    // Nested, and with the ternary's own value used.
+    if ((p ? (n ? 2 : 3) : 4) != 3) return 57;
+    return 42;
+}
