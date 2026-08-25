@@ -203,6 +203,34 @@ inline __ostream& operator<<(__ostream& os, char c) {
     __write(os, &c, 1);
     return os;
 }
+
+// #752 — the string family. Without these, `cout << s` for a
+// `std::string` had no viable overload of its own and landed on a
+// POINTER one, which dies at run time with "unsupported pointer
+// binary op" — a runtime error with no diagnostic, for the single
+// most common thing a program does.
+//
+// `<iostream>` can name `basic_string` because `<ios>` already
+// includes `<string>`; this adds no new dependency. `basic_string_view`
+// is only FORWARD-declared there, so its overload is a template whose
+// body is instantiated at the call site — where the caller's own
+// `<string_view>` has completed the type.
+//
+// `data()` is contiguous and `size()` excludes the terminator, so one
+// `__write` is the whole job — no `__strlen`, and an embedded NUL is
+// written rather than truncating the output.
+template<class Traits, class Alloc>
+inline __ostream& operator<<(__ostream& os,
+                             const basic_string<char, Traits, Alloc>& s) {
+    __write(os, s.data(), static_cast<long>(s.size()));
+    return os;
+}
+template<class Traits>
+inline __ostream& operator<<(__ostream& os,
+                             const basic_string_view<char, Traits>& s) {
+    __write(os, s.data(), static_cast<long>(s.size()));
+    return os;
+}
 inline __ostream& operator<<(__ostream& os, bool b) {
     if (os.boolalpha_flag) {
         if (b) __write(os, "true", 4);

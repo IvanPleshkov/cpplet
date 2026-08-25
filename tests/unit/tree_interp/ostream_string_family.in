@@ -1,0 +1,32 @@
+// #752 — `std::cout << s` for a `std::string`. There was no viable
+// overload of its own, so the call landed on a POINTER one and died at
+// run time with "unsupported pointer binary op": a runtime error, no
+// diagnostic, for the single most common thing a program does.
+#include <iostream>
+#include <string>
+#include <string_view>
+
+int main() {
+    std::string s = "abc";
+    std::cout << s << "\n";
+
+    std::string_view v("de", 2);
+    std::cout << v << "\n";
+
+    // Empty is not a null pointer — one write of length 0.
+    std::string e;
+    std::cout << "[" << e << "]\n";
+
+    // `size()` drives the write, so an embedded NUL is printed rather
+    // than truncating there the way `__strlen` on `c_str()` would.
+    std::string z("a\0b", 3);
+    std::cout << z.size() << "\n";
+
+    // Chaining and the pre-existing overloads must keep working.
+    std::cout << "lit" << 7 << ' ' << s.c_str() << '\n';
+
+    // A concatenation result is a prvalue — it binds to the const&.
+    std::cout << (s + "!") << "\n";
+
+    return 42;
+}
