@@ -1808,15 +1808,17 @@ named defect further in, with the blocker filed rather than guessed.
 
 ## Ladder wave 8 (2026-08-25): three rungs in one session, and the instrument fixed twice
 
-Three fixes landed, each one the blocker the previous one exposed. The
-parser rung moved three times in a single session, which is the first
+Five fixes landed, each one the blocker the previous one exposed. The
+parser rung moved four times in a single session, which is the first
 time that has happened.
 
 | # | what | rung stopped at |
 |---|---|---|
 | #952 | `infer_type` had no case for `sizeof` | std/vector:259 — the wrong `assign` overload |
 | #956 | an `extern` declaration plus its definition registered TWO Declarations | skeleton.cpp:319 — `skel::g_matches = 0;` |
-| #957 | every runtime trap threw a bare message | skeleton.cpp:122 — `r.replacement`, still open |
+| #957 | every runtime trap threw a bare message | skeleton.cpp:122 — `r.replacement` |
+| #958 | `return {x};` / `return {};` collapsed instead of building the aggregate | still skeleton.cpp:122 — the other half |
+| #959 | the expression builder could not run a member's constructor | skeleton.cpp:114 — the SECOND `try_apply_at`, still open |
 
 ### #952 — neither filed hypothesis was right
 
@@ -1973,13 +1975,93 @@ Four, all found while narrowing something else:
 * **#957** itself started as a neighbour of #956 and was promoted
   because it was the instrument.
 
+### The rung moved twice more: #958 and #959
+
+`skeleton.cpp:122:10` is `r.replacement`, where `r = rule.apply(parent,
+i)` — so the first guess was "a virtual call returning a move-only
+struct by value". Four synthetic repros of exactly that all passed.
+The virtual was a red herring.
+
+What breaks is `TypeKeywordRule::apply`'s last line, `return {end - i,
+std::move(rep)};` — and it split into two defects that looked like one
+because they trapped with the same message.
+
+**#958 — the arity gate.** `lower_return` routed a braced return
+through `lower_class_construct` only when the list had TWO OR MORE
+elements. One or zero fell through to the generic `lower_expr`, which
+collapses `{i}` to `i` and `{}` to nothing, so the function RETURNED AN
+INT where its caller expected a struct:
+
+```
+(Function apply
+  (Returns (Struct Res))
+  (Body (Block (Return (Convert (LValueToRValue (VarRef i)))))))
+```
+
+`return A{i};` (type named) and `return {i, j};` (two elements) both
+worked, which is what kept it out of the corpus. The arity was never
+the discriminator — `lower_class_construct` is the builder `T t{…}`
+uses, and its own comment lists "a `return {…}`" among the six call
+sites it was written for. Three golden lines moved, all in
+`coroutine_template_promise`, and all three were the bug being
+un-pinned: `(Return (null))` -> `(Return (Construct …))`.
+
+**#959 — the expression builder is weaker than the statement one.**
+Twice over, symmetrically:
+
+* an UNFILLED member needing a default-ctor call — `Construct` carries
+  one value per field and cannot say "run this member's ctor", so the
+  builder declined. Correctly: the backend would have zero-filled the
+  slot and skipped a user ctor body. But it declined by producing
+  NOTHING, and the null trapped exactly like #958.
+* a FILLED element needing a CONVERTING ctor — `nullptr` into a
+  `unique_ptr<T>` slot. The block path runs
+  `maybe_convert_arg_via_ctor` before its `Assign`;
+  `lower_aggregate_element` ended with a bare `to_rvalue(lower_expr())`
+  and did not.
+
+Both fixed by making the two spellings agree. The first reuses
+`emit_class_aggregate_assigns` — it takes an arbitrary base lvalue, so
+a return materialises a temporary and runs the same field-by-field
+sequence the LOCAL spelling has always run. No backend change.
+
+### Measuring an advance instead of assuming one
+
+After #958/#959 the rung stopped at skeleton.cpp:**114**, an EARLIER
+line of the SAME function than the 122 it stopped at before. Read
+naively that looks like a regression.
+
+It is not, and the trace says so without any interpretation. Counting
+`try_apply_at` entries against the previous run's saved log:
+
+| | before | after |
+|---|---|---|
+| `try_apply_at` entries | 1 | **2** |
+| trace lines | 4365 | 4578 |
+
+The first rule now fires and commits; the second call fails on its
+first field read. Line 114 is earlier in the function and later in the
+run. Keeping the old trace file made this a one-command check instead
+of an argument — worth doing on every rung run.
+
+The new blocker is #960: after `commit_rule_result` installs a
+replacement, the next iteration's `c->kind` reports "FieldAccess index
+out of range" — the value has FEWER fields than `Node` has, which is
+neither null nor non-struct (both distinct messages since #957). The
+obvious synthetic sequence does not reproduce it, so something about
+`ChildList`'s tombstones or `refresh_kind` is load-bearing. Filed with
+the caveat that #958/#959 landed immediately before, so whether the
+trap is newly CAUSED or merely newly REACHABLE is unverified.
+
 ### Ladder position after this wave
 
 Phases 1–7 self-execute; phase 4 is byte-identical to the host build.
-The parser rung is now inside `skel::try_apply_at`, on #958 — past the
-container-assignment blocker (#952), past the extern-variable blocker
-(#956), and stopped on a real runtime trap rather than on a
-Placeholder. That category change matters: a Placeholder means the
+The parser rung is now inside `skel::try_apply_at` on its SECOND
+call, on #960 — past the container-assignment blocker (#952), past the
+extern-variable blocker (#956), past the braced-return pair (#958,
+#959), and stopped on a real runtime trap rather than on a
+Placeholder. One rule of cpplet's own parser now fires and commits
+under cpplet's own interpreter. That category change matters: a Placeholder means the
 lowerer gave up, a trap means the program is RUNNING and doing
 something the machine rejects.
 
