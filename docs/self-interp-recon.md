@@ -1805,3 +1805,184 @@ Phases 1–7 self-execute; phase 4 is byte-identical to the host build.
 The parser rung moved from "the assignment never dispatched" to "the
 assignment dispatches and the wrong `assign` overload is picked" — one
 named defect further in, with the blocker filed rather than guessed.
+
+## Ladder wave 8 (2026-08-25): three rungs in one session, and the instrument fixed twice
+
+Three fixes landed, each one the blocker the previous one exposed. The
+parser rung moved three times in a single session, which is the first
+time that has happened.
+
+| # | what | rung stopped at |
+|---|---|---|
+| #952 | `infer_type` had no case for `sizeof` | std/vector:259 — the wrong `assign` overload |
+| #956 | an `extern` declaration plus its definition registered TWO Declarations | skeleton.cpp:319 — `skel::g_matches = 0;` |
+| #957 | every runtime trap threw a bare message | skeleton.cpp:122 — `r.replacement`, still open |
+
+### #952 — neither filed hypothesis was right
+
+The issue offered two mechanisms: the constraint is not evaluated, or
+it is evaluated and something re-picks the template afterwards.
+`CPPLET_DBG_PICK=1` on the repro emitted **no trace lines at all**, so
+`repick_method_by_score` never ran — mechanism 2 was out in one
+command. And the constraint *was* evaluated. It simply evaluated to the
+wrong answer.
+
+The root cause was one level below both: `infer_type`'s switch had no
+case for `sizeof`. [expr.sizeof]/1,6 types every `sizeof` expression as
+`std::size_t`; cpplet answered NULL, and the null propagated three
+ways, each hiding the next.
+
+1. `f(sizeof(int))` could not deduce and lowered to `Placeholder "call
+   target unresolved"`.
+2. `<cstddef>` spells `using size_t = decltype(sizeof(0));`. The
+   intrinsics' decltype fold asks `infer_type` for the operand's type,
+   so that alias never folded, the traits got a bare `DecltypeExpr`
+   where they wanted a `BuiltinType`, and `is_integral_v<std::size_t>`
+   was a silent **false**.
+3. That wrong `false` made `requires (!is_integral_v<InputIt>)`
+   **true** for an integral `InputIt`. The constraint was doing exactly
+   its job, on exactly the wrong input.
+
+**Why the corpus never caught it:** `assign(3, 0xFF)` always worked.
+`3` is an `int`; only a `size_t`-typed count — one that came from a
+`sizeof`-rooted alias — reaches the broken path. Every entry in the
+issue's scale table follows from that one line.
+
+### #956 — six lines, and the shape `extern` exists for
+
+```cpp
+namespace ns { extern unsigned long g; }
+namespace ns { unsigned long g = 0; }
+int main() { ns::g = 7; return ns::g == 7 ? 42 : 50; }
+```
+
+`register_var_decl` made a second `Declaration` for the second
+spelling, so every reference found two candidates. Reads and writes,
+qualified and unqualified, either declaration order, the global
+namespace — six shapes, all failing, all returning 42 in clang. Drop
+the `extern` line and it passes.
+
+The unqualified path's message was the honest one: it said
+**"ambiguous or unresolved name"**, and lookup really was finding two
+candidates and refusing to choose. The qualified path reached the same
+two through a different door and called it "unresolved".
+
+The fix is the merge the out-of-line static-member path at the top of
+the *same function* already performs — find the existing Declaration,
+re-point its `ast_node` — one declaration shape over.
+
+This is `extern`'s entire reason to exist, and cpplet's own `src/` uses
+it: skeleton.cpp includes skeleton_internal.h (`extern std::size_t
+g_matches;`) and defines the three counters at the top of the same
+file. Every reference in that TU was a Placeholder.
+
+### The instrument, fixed twice — and the lesson finally taken
+
+Wave 7's method note ended: *"Wave 4's method note said the cheapest
+thing in that wave was fixing the instrument. This wave repeated the
+lesson by ignoring it first."*
+
+This wave did not. When #956 moved the rung and the next message came
+back as
+
+```
+cpplet: cps-interp: FieldAccess parent is not a struct value
+```
+
+— no file, no line, nothing — the response was to stop and count:
+`grep -c 'boom('` said **51**, `grep -c 'boom(.*loc_suffix'` said
+**0**. #950 had fixed exactly three sites, all of them the "the lowerer
+gave up" kind; the other 51, the "the program did something the machine
+can't do" kind, were untouched. `enter_field_slot` has the `IrNode` in
+its own parameter list and was not using it.
+
+Fixed as #957, with a deliberate two-tier wording:
+
+* `(at L:C)` — a site holding its own `IrNode` appends `loc_suffix(n)`.
+  Exact.
+* `(near L:C)` — the trampoline parks each node it steps on in a
+  file-local cursor, which `boom` reads. For a trap raised inside a
+  continuation's helper that is the node which *scheduled* it, not
+  necessarily the one that failed.
+
+The difference is visible to whoever reads the trap, so the weaker
+claim cannot be mistaken for the stronger one.
+
+Nine goldens gained the suffix and nothing else. Every coordinate was
+checked against its own source line before blessing; all nine land on
+the trapping line, and `constant_eval_throw_is_diagnosed` now names
+line 10 (the `*p` inside `deref`) alongside the static_assert at line
+11 — strictly more than it said before.
+
+It paid for itself on the very next run, again:
+
+```
+cpplet: cps-interp: FieldAccess parent is not a struct value (at 122:10)
+```
+
+skeleton.cpp:122:10 is `r.replacement`, where `r = rule.apply(parent,
+i)`. Located by reading one message instead of by a second 15-minute
+traced run.
+
+The virtual call turned out to be a red herring — four synthetic
+repros of "virtual returning a move-only struct by value through a
+`const Rule&`" all passed. What actually breaks is `TypeKeywordRule::
+apply`'s last line, `return {end - i, std::move(rep)};`: a **braced
+initialiser in a return statement** that leaves a move-only member for
+value-initialisation. Five lines reproduce it:
+
+```cpp
+struct Res { unsigned long consumed = 0; std::unique_ptr<Node> p; };
+static Res apply(int i) { return {(unsigned long)i}; }
+```
+
+The same initialiser bound to a LOCAL works; a named local plus
+`return r;` works; leaving a COPYABLE member unfilled works. Filed as
+#958.
+
+The traced run was still worth it, but not for the location — for the
+last forty entries, which are a complete `~Node` destruction cascade
+ending immediately before the trap. The replacement Node the rule just
+built is being destroyed before the caller reads it, which is the bug
+regardless of what the FieldAccess then reports.
+
+### What the three fixes had in common
+
+The same thing wave 7 found, a third time: **none was architectural.**
+
+* #952 — a switch covering 22 expression kinds and not the three
+  `sizeof` ones, while four other layers in the codebase already
+  answered `unsigned long` for that exact shape.
+* #956 — a merge that the same function performs correctly one
+  declaration shape higher up.
+* #957 — a location the node was carrying and the message dropped.
+
+### Neighbours filed rather than folded in
+
+Four, all found while narrowing something else:
+
+* **#953** — `sizeof...(pack)` folds to an `int` literal, not
+  `size_t`. Found by writing #952's test, not by testing #952 (the
+  same way #949 was found in wave 7).
+* **#954** — a class-TEMPLATE member alias to `size_t` still reaches
+  the traits unfolded, so `is_integral_v<vector<T>::size_type>` is
+  false. #952 fixed the `infer_type` half; this is the other half.
+* **#955** — an inline `decltype(...)` in a template-argument position
+  does not lower at all, while the same `decltype` behind an alias is
+  fine.
+* **#957** itself started as a neighbour of #956 and was promoted
+  because it was the instrument.
+
+### Ladder position after this wave
+
+Phases 1–7 self-execute; phase 4 is byte-identical to the host build.
+The parser rung is now inside `skel::try_apply_at`, on #958 — past the
+container-assignment blocker (#952), past the extern-variable blocker
+(#956), and stopped on a real runtime trap rather than on a
+Placeholder. That category change matters: a Placeholder means the
+lowerer gave up, a trap means the program is RUNNING and doing
+something the machine rejects.
+
+`@line:col` still does not name a FILE (#951), so the site above was
+attributed by scanning line 122 of every candidate TU for a member
+access at column 10.
