@@ -1,0 +1,105 @@
+// Aggregate initialiser elements must get their implicit CONVERSION (#924).
+//
+// Every aggregate-init lowering site reached its constructor arms through
+// a SHAPE test on the element's AST — a nested `InitList` (#597) or a
+// `CallExpr` naming the element class (#705) — and a BARE EXPRESSION
+// matched neither. It fell to a generic `Assign`, which wrote the
+// unconverted value straight into a slot typed `Struct`. Nothing trapped
+// at the store; the first field READ of that slot then died with
+// "FieldAccess parent is not a struct value", far from the cause, and no
+// diagnostic was produced anywhere in the run.
+//
+// The fix is `maybe_convert_arg_via_ctor`, the same one-sided helper the
+// argument (#516), return (#605), var-decl (#649), assignment (#823) and
+// initializer_list-backing (#801) sites already use. One-sided matters:
+// it declines a class-typed source, a body-less ctor, and any class whose
+// ctor set has no viable single-argument match, so the shapes that
+// already worked keep their existing lowering.
+//
+// There were FOUR copies of that generic tail, and each needed the fix
+// separately — a fix to one is invisible to the other three:
+//   * local array elements       lower_stmt.cpp   emit_array_assigns
+//   * class members              lower_class_init emit_class_aggregate_assigns
+//   * array FIELD elements       lower_class_init (same fn, array branch)
+//   * namespace-scope arrays     lower_collect    lower_global_initializers
+// A function-static array goes through the LOCAL path, which is why
+// `line_splicer.cpp`'s table was fixed by the first change while
+// `preprocessing_token_lexer.cpp`'s namespace-scope table needed the
+// fourth. Found by the execution ladder: this defect is what stopped
+// translation phases 2 and 3 from running under cpplet's own interpreter.
+//
+// Success = 42; a failing check returns its own number from 50 up.
+
+#include <string>
+
+struct V {
+    int n;
+    V(int x) : n(x * 10) {}
+};
+
+struct Def {
+    int n;
+    Def(int x) : n(x * 10) {}
+    Def() : n(7) {}
+};
+
+// Site 4: namespace scope. Not `static` inside a function — that form
+// takes the local path and was never broken.
+static V kGlobal[2] = { 1, 2 };
+
+struct MemberOfClass { V v; int k; };          // site 2
+struct ArrayField    { V a[2]; };              // site 3
+struct StringMember  { std::string s; int k; };
+
+int main() {
+    // 50-51: site 1, a local array of a class with a converting ctor.
+    V local[2] = { 1, 2 };
+    if (local[0].n != 10) return 50;
+    if (local[1].n != 20) return 51;
+
+    // 52-53: partial list — the supplied element converts, the elided
+    // tail still value-initialises through the default ctor (#629).
+    Def partial[3] = { 1 };
+    if (partial[0].n != 10) return 52;
+    if (partial[2].n != 7) return 53;
+
+    // 54-55: the same through a library class (const char* -> string),
+    // which is the shape real code hits most often.
+    std::string strs[2] = { "xy", "z" };
+    if (strs[0].size() != 2) return 54;
+    if (strs[1].size() != 1) return 55;
+
+    // 56: site 4 — namespace scope.
+    if (kGlobal[0].n != 10 || kGlobal[1].n != 20) return 56;
+
+    // 57-58: site 2 — a class MEMBER given a bare expression.
+    MemberOfClass m = { 1, 5 };
+    if (m.v.n != 10) return 57;
+    if (m.k != 5) return 58;
+
+    // 59: site 3 — an array FIELD's elements.
+    ArrayField af = { { 1, 2 } };
+    if (af.a[0].n != 10 || af.a[1].n != 20) return 59;
+
+    // 60: a string member, same site as 57.
+    StringMember sm = { "ab", 5 };
+    if (sm.s.size() != 2 || sm.k != 5) return 60;
+
+    // 61-63: the shapes that ALREADY worked must keep working — this is
+    // where a two-sided "convert anything" fix would show up.
+    V explicit_elems[] = { V(1), V(2) };           // #705 arm
+    if (explicit_elems[1].n != 20) return 61;
+    Def all_default[2] = { };                      // pure default-init
+    if (all_default[0].n != 7 || all_default[1].n != 7) return 62;
+    V copy_src(3);
+    V copies[2] = { copy_src, copy_src };          // class-typed source:
+    if (copies[0].n != 30 || copies[1].n != 30) return 63;  // helper declines
+
+    // 64: reading the elements through a pointer, not just by index —
+    // the store has to produce a real struct value, not something that
+    // only survives a direct subscript.
+    const V* p = local;
+    if (p[0].n + p[1].n != 30) return 64;
+
+    return 42;
+}

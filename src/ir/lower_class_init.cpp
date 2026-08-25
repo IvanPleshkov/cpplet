@@ -2844,6 +2844,18 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 }
                 auto val_ir = to_rvalue(lower_expr(*el));
                 if (!val_ir) return false;
+                // #924, array-FIELD half. Third and last copy of the
+                // same tail: `struct W { V a[2]; }; W w = {{1, 2}};`
+                // reaches an array field's element through a bare
+                // expression, matching neither the nested-InitList arm
+                // just above nor anything else, and stored the raw
+                // value into a `Struct` slot.
+                if (arr_elem_type
+                    && arr_elem_type->kind == TypeKind::Struct
+                    && arr_elem_type->class_def) {
+                    maybe_convert_arg_via_ctor(val_ir, arr_elem_type, *el,
+                                               /*bind_reference=*/false);
+                }
                 auto assn = make_node(IrKind::Assign, *el);
                 assn->type = arr_elem_type;
                 assn->children.push_back(std::move(subs));
@@ -2918,6 +2930,21 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             value_ir = to_rvalue(lower_expr(*value_ast));
         }
         if (!value_ir) return false;
+        // #924, member half — same gap as `emit_array_assigns`' element
+        // tail. The branches above recognise a class field spelled with
+        // a nested brace list and an array field; a class field given a
+        // BARE EXPRESSION that needs a converting ctor
+        // (`struct W { V v; int k; }; W w = {1, 5};`,
+        // `struct W { std::string s; }; W w = {"ab"};`) fell through to
+        // this generic `Assign` and stored the unconverted value into a
+        // `Struct` slot. Same one-sided helper as the element half; it
+        // declines a class-typed source, so `W w = {other_v, 5}` keeps
+        // today's copy path.
+        if (field_type && field_type->kind == TypeKind::Struct
+            && field_type->class_def) {
+            maybe_convert_arg_via_ctor(value_ir, field_type, *value_ast,
+                                       /*bind_reference=*/false);
+        }
 
         auto assign = make_node(IrKind::Assign, *elem);
         assign->type = field_type;

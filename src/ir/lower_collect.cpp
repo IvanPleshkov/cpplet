@@ -2441,10 +2441,27 @@ void Lowerer::lower_global_initializers() {
             auto out = make_node(IrKind::Construct, init_ast);
             out->class_ref = nullptr;
             out->type = gv->type;
+            TypePtr g_elem = gv->type->array.elem;
             for (const auto& e : init_ast.children) {
                 if (!e) continue;
                 auto ir = to_rvalue(lower_expr(*e));
                 if (!ir) continue;
+                // #924, namespace-scope half. The local-array
+                // (`emit_array_assigns`) and member (`emit_class_
+                // aggregate_assigns`) tails got the same treatment: an
+                // element whose initializer needs a converting ctor
+                // — `constexpr std::string_view kP[] = {"ab", "c"};`,
+                // the shape the phase-3 lexer's punctuator table uses
+                // — was stored RAW into the element slot, so the first
+                // field read of any element trapped. A function-static
+                // array already went through the local path and was
+                // therefore never affected, which is why this one
+                // survived the first pass.
+                if (g_elem && g_elem->kind == TypeKind::Struct
+                    && g_elem->class_def) {
+                    maybe_convert_arg_via_ctor(ir, g_elem, *e,
+                                               /*bind_reference=*/false);
+                }
                 out->children.push_back(std::move(ir));
             }
             gv->init = std::move(out);

@@ -2632,6 +2632,23 @@ void Lowerer::emit_array_assigns(IrNode& block,
     }
     auto rhs = to_rvalue(lower_expr(elem_ast));
     if (!rhs) return;
+    // #924 — the element still has to BECOME an E. The two arms above
+    // recognise an element spelled as a brace list (#597) or as a
+    // construction of the element class (#705); a BARE EXPRESSION that
+    // needs a converting constructor (`V a[2] = {1, 2};`,
+    // `std::string s[2] = {"ab", "c"};`) matched neither and was stored
+    // RAW into the `E` slot, so every later read of that element
+    // trapped "FieldAccess parent is not a struct value". Same
+    // one-sided helper the argument (#516), return (#605), var-decl
+    // (#649), assignment (#823) and initializer_list-backing (#801)
+    // sites use: it declines a class-typed source, a body-less ctor,
+    // and any class whose ctor set has no viable single-argument
+    // match, leaving all of those on today's lowering.
+    if (elem_type && elem_type->kind == TypeKind::Struct
+        && elem_type->class_def) {
+        maybe_convert_arg_via_ctor(rhs, elem_type, elem_ast,
+                                   /*bind_reference=*/false);
+    }
     auto assign = make_node(IrKind::Assign, src);
     assign->type = elem_type;
     assign->children.push_back(std::move(lhs_prefix));
