@@ -1,0 +1,74 @@
+// std::unordered_map — INITIALIZER-LIST CONSTRUCTOR (#925).
+//
+// The ctor was missing from `std/unordered_map` entirely: the set was
+// default / `(first, last)` / copy / move, so `unordered_map<K,V> m =
+// {{...},{...}}` had nothing to bind to and lowered to a Placeholder.
+// `std/unordered_set` had had one since forever and `std/map` had one
+// too, so this was a plain omission rather than a design decision.
+//
+// Found by the execution ladder: it is what stopped translation phase 7
+// (`TokenLexer::keyword_table()`, three static tables built exactly this
+// way) from running under cpplet's own interpreter.
+//
+// The implementation deliberately walks `il.begin()` by index instead of
+// delegating to the `(first, last)` range ctor. That delegation is #827,
+// which silently builds an EMPTY map — so a "simplification" to
+// `unordered_map(il.begin(), il.end())` would compile, look tidier, and
+// make every assert below fail. Do not make it.
+//
+// Success = 42; a failing check returns its own number from 50 up.
+
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+
+enum class Col { red, green };
+
+int main() {
+    // 50-52: the reported shape — string_view keys, enum-class values,
+    // `static const` at block scope, read back through find().
+    static const std::unordered_map<std::string_view, Col> kTable = {
+        {"aa", Col::red},
+        {"b",  Col::green},
+    };
+    if (kTable.size() != 2) return 50;
+    auto it = kTable.find("aa");
+    if (it == kTable.end()) return 51;
+    if (it->second != Col::red) return 52;
+
+    // 53-55: std::string keys, and the values must be the ones supplied
+    // rather than default-constructed (the #827 failure mode reads as a
+    // correct-looking empty map, so assert the CONTENTS, not just size).
+    std::unordered_map<std::string, int> m = { {"aa", 1}, {"b", 2} };
+    if (m.size() != 2) return 53;
+    if (m["aa"] != 1) return 54;
+    if (m["b"] != 2) return 55;
+
+    // 56: a duplicate key keeps the FIRST insertion, per [unord.map].
+    std::unordered_map<std::string, int> dup = { {"k", 1}, {"k", 9} };
+    if (dup.size() != 1 || dup["k"] != 1) return 56;
+
+    // 57: insert(initializer_list) — added in the same pass.
+    std::unordered_map<std::string, int> ins;
+    ins.insert({ {"x", 7}, {"y", 8} });
+    if (ins.size() != 2 || ins["y"] != 8) return 57;
+
+    // 58: an empty list must still produce a usable, empty map.
+    std::unordered_map<std::string, int> none = {};
+    if (!none.empty()) return 58;
+    none["z"] = 3;
+    if (none.size() != 1 || none["z"] != 3) return 58;
+
+    // 59-60: unordered_multimap keeps duplicates; the same omission was
+    // fixed there in the same pass.
+    std::unordered_multimap<std::string, int> mm = { {"a", 1}, {"a", 2} };
+    if (mm.size() != 2) return 59;
+    if (mm.count("a") != 2) return 60;
+
+    // 61: unordered_multiset, likewise (unordered_set already had one).
+    std::unordered_multiset<int> ms = { 3, 3, 4 };
+    if (ms.size() != 3) return 61;
+
+    return 42;
+}

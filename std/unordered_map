@@ -210,6 +210,18 @@ public:
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {
         while (first != last) { insert(*first); ++first; }
     }
+    // #925: the initializer_list constructor was missing entirely
+    // while `unordered_set` and `map` both had one. Deliberately an
+    // index loop over `il.begin()` rather than a delegation to the
+    // `(first, last)` range ctor above — that route is #827, which
+    // silently builds an EMPTY map.
+    unordered_map(initializer_list<pair<Key, T>> il)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        const pair<Key, T>* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
     // #338: buckets/nodes are owned through raw pointers with a
     // deleting dtor — without user copy/move the synthesized shallow
     // copy shares the table and double-frees on first copy.
@@ -345,6 +357,11 @@ public:
         requires (!is_integral_v<InputIt>)
     void insert(InputIt first, InputIt last) {
         while (first != last) { insert(*first); ++first; }
+    }
+    void insert(initializer_list<pair<Key, T>> il) {
+        const pair<Key, T>* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
     }
 
     pair<iterator, bool> insert_or_assign(Key k, T v) {
@@ -534,6 +551,14 @@ public:
     unordered_multimap()
         : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
           _head(nullptr), _tail(nullptr), _max_load_pct(0) {}
+    // #925, same omission as unordered_map above.
+    unordered_multimap(initializer_list<pair<Key, T>> il)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(),
+          _head(nullptr), _tail(nullptr), _max_load_pct(0) {
+        const pair<Key, T>* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
     // #338: same raw-owning shape as unordered_map — user copy/move
     // required, the synthesized shallow copy double-frees.
     unordered_multimap(const unordered_multimap& other)

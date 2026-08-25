@@ -462,6 +462,13 @@ public:
     }
 
     unordered_multiset() : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(), _max_load_pct(0) {}
+    // #925, same omission as unordered_map/unordered_multimap.
+    unordered_multiset(initializer_list<Key> il)
+        : _buckets(nullptr), _bcap(0), _size(0), _hash(), _eq(), _max_load_pct(0) {
+        const Key* src = il.begin();
+        size_t n = il.size();
+        for (size_t i = 0; i < n; ++i) insert(src[i]);
+    }
     // #338: same raw-owning shape as unordered_set — user copy/move
     // required, the synthesized shallow copy double-frees.
     unordered_multiset(const unordered_multiset& other)
