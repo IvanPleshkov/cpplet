@@ -1,0 +1,57 @@
+// #932 — a brace list initialising a CLASS-typed slot (an aggregate
+// member, an array element, an initializer_list backing element) must
+// consider the class's `initializer_list` constructor FIRST
+// ([over.match.list]/1 phase 1), not rank the remaining ctors by
+// element count.
+#include <vector>
+
+struct S {
+    std::vector<int> v;
+    int k;
+};
+
+int main() {
+    // The reported shape: each inner `{…}` used to be matched by
+    // ARITY, so `{1,2}` reached `vector(size_type, const T&)` and
+    // became a ONE-element vector holding 2, while the outer size()
+    // stayed right.
+    std::vector<std::vector<int>> g = {{1, 2}, {3}};
+    if (g.size() != 2) return 50;
+    if (g[0].size() != 2) return 51;
+    if (g[1].size() != 1) return 52;
+    if (g[0][0] != 1) return 53;
+    if (g[0][1] != 2) return 54;
+    if (g[1][0] != 3) return 55;
+
+    // Element count no ctor accepts: the arity question answered
+    // false and the list was decomposed POSITIONALLY into vector's
+    // private pointers, which trapped.
+    std::vector<std::vector<int>> w = {{1, 2, 3}};
+    if (w.size() != 1) return 56;
+    if (w[0].size() != 3) return 57;
+    if (w[0][2] != 3) return 58;
+
+    // Same miss one level out: an aggregate's class-typed MEMBER.
+    S s = {{1, 2}, 9};
+    if (s.v.size() != 2) return 59;
+    if (s.v[0] != 1) return 60;
+    if (s.v[1] != 2) return 61;
+    if (s.k != 9) return 62;
+
+    // …and an ARRAY element.
+    std::vector<int> a[2] = {{1, 2}, {3}};
+    if (a[0].size() != 2) return 63;
+    if (a[1].size() != 1) return 64;
+    if (a[0][1] != 2) return 65;
+    if (a[1][0] != 3) return 66;
+
+    // The shapes that already worked must keep working: a nested
+    // brace against a PLAIN aggregate element stays positional, and
+    // an explicitly-spelled element keeps its own ctor.
+    std::vector<std::vector<int>> e = {std::vector<int>(2, 7)};
+    if (e.size() != 1) return 67;
+    if (e[0].size() != 2) return 68;
+    if (e[0][1] != 7) return 69;
+
+    return 42;
+}

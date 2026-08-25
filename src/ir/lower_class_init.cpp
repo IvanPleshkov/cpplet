@@ -153,6 +153,17 @@ bool class_needs_ctor_call(Class* c, std::size_t argc) {
     return !ctors_accepting(c, argc).empty();
 }
 
+// See declaration in lower_internal.h.
+bool Lowerer::list_init_needs_call(Class* c, const Node& init_list) {
+    if (!c) return false;
+    if (class_needs_ctor_call(c, init_list.children.size())) return true;
+    // [over.match.list]/1 phase 1 — an `initializer_list` ctor is
+    // considered before the arity question is asked at all.
+    Class* il_cls = nullptr;
+    return select_il_ctor(c, init_list, /*arg_types=*/nullptr, il_cls)
+           != nullptr;
+}
+
 // #882 — the ONE ctor a brace list of `argc` elements must run when
 // type-based overload resolution could not pick one, or null when the
 // answer is not forced. Deliberately narrow, because its whole job is
@@ -246,8 +257,7 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
     }
     if (val_ast.kind == NodeKind::InitList && target) {
         if (target->kind == TypeKind::Struct && target->class_def) {
-            if (class_needs_ctor_call(target->class_def,
-                                      val_ast.children.size())) {
+            if (list_init_needs_call(target->class_def, val_ast)) {
                 return nullptr;
             }
             return lower_class_construct(val_ast, target->class_def, target);
@@ -875,7 +885,8 @@ bool Lowerer::il_elems_convertible(const Node& args,
 // list-initialisation spellings ask.
 Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
                                   const std::vector<TypePtr>* arg_types,
-                                  Class*& out_il_cls) {
+                                  Class*& out_il_cls,
+                                  bool at_global_scope) {
     out_il_cls = nullptr;
     if (!cls) return nullptr;
     // [dcl.init]/16 — only the BRACE spelling is list-initialisation,
@@ -885,9 +896,10 @@ Function* Lowerer::select_il_ctor(Class* cls, const Node& args,
     if (args.kind != NodeKind::InitList || args.children.empty()) {
         return nullptr;
     }
-    // Every downstream builder parks its backing array and IL object
-    // in the enclosing function's locals.
-    if (!current_fn_) return nullptr;
+    // Every BLOCK-scope builder parks its backing array and IL object
+    // in the enclosing function's locals; the namespace-scope ones
+    // park hidden globals instead and say so (#932).
+    if (!at_global_scope && !current_fn_) return nullptr;
     Class* il_cls = nullptr;
     Function* il_ctor = pick_il_constructor(cls, il_cls);
     if (!il_ctor || !il_cls) return nullptr;
@@ -989,8 +1001,7 @@ bool Lowerer::emit_il_backing_elem(IrNode& block, const Node& elem_ast,
     if (elem_ast.kind == NodeKind::InitList
         && elem_type && elem_type->kind == TypeKind::Struct
         && elem_type->class_def
-        && class_needs_ctor_call(elem_type->class_def,
-                                 elem_ast.children.size())) {
+        && list_init_needs_call(elem_type->class_def, elem_ast)) {
         return emit_member_ctor_call(block, elem_type->class_def,
                                      *subs, elem_ast);
     }
@@ -1205,18 +1216,21 @@ IrNodePtr Lowerer::build_global_il_object(
     std::uint32_t n = 0;
     for (const auto& e : init_list.children) {
         if (!e) continue;
-        // A nested brace element against a class E needs a real ctor
-        // CALL, which this route has no statement context to emit —
-        // the block-scope sibling `emit_il_backing_elem` reaches
-        // `emit_member_ctor_call` for exactly this. Decline instead
-        // of storing a positional decomposition: the caller falls
-        // through to the paths that were already taken before #929,
-        // so the shape is left no worse than it was rather than made
-        // silently wrong in a new way.
+        // A nested brace element against a class E is a
+        // list-initialisation of that element in its own right (#932).
+        // #929 declined it here on the grounds that a ctor CALL needs
+        // a statement context this route does not have; it does not,
+        // because the `Construct` node the interpreter runs carries
+        // its own receiver slot.
         if (e->kind == NodeKind::InitList
             && elem && elem->kind == TypeKind::Struct
             && elem->class_def) {
-            return nullptr;
+            auto sub = build_global_list_init_element(elem, *e,
+                                                      pending_globals);
+            if (!sub) return nullptr;
+            arr_init->children.push_back(std::move(sub));
+            ++n;
+            continue;
         }
         auto rhs = to_rvalue(lower_aggregate_element(*e, elem));
         if (!rhs || rhs->kind == IrKind::Placeholder) return nullptr;
@@ -1276,10 +1290,10 @@ IrNodePtr Lowerer::build_global_il_object(
 
 // See declaration in lower_internal.h.
 IrNodePtr Lowerer::build_global_il_ctor_construct(
-        GlobalVar& gv, const Node& init_list, Function* il_ctor,
+        TypePtr target_type, const Node& init_list, Function* il_ctor,
         Class* il_cls,
         std::vector<std::unique_ptr<GlobalVar>>& pending_globals) {
-    if (!il_ctor || !il_cls || !gv.type || !gv.type->class_def) {
+    if (!il_ctor || !il_cls || !target_type || !target_type->class_def) {
         return nullptr;
     }
     IrNodePtr il_obj = build_global_il_object(il_cls, init_list,
@@ -1293,23 +1307,72 @@ IrNodePtr Lowerer::build_global_il_ctor_construct(
     std::string nm = "__ginit_";
     nm.append(std::to_string(temp_counter_++));
     var->name = st_.intern(nm);
-    var->type = gv.type;
+    var->type = target_type;
     var->start_loc = init_list.start_loc;
     var->ast_back = &init_list;
     Variable* tmp = var.get();
     module_->init_temps.push_back(std::move(var));
 
     auto cn = make_node(IrKind::Construct, init_list);
-    cn->class_ref = gv.type->class_def;
+    cn->class_ref = target_type->class_def;
     cn->callee = il_ctor;
     cn->var_ref = tmp;
-    cn->type = gv.type;
+    cn->type = target_type;
     // `pick_il_constructor` only ever accepts a BY-VALUE
     // `initializer_list<E>` param, so `to_rvalue` is always the right
     // binding — same as `build_il_ctor_call_block`'s Call.
     cn->children.push_back(to_rvalue(std::move(il_obj)));
     append_ctor_default_args(*cn, *il_ctor, 1);
     return cn;
+}
+
+// See declaration in lower_internal.h.
+IrNodePtr Lowerer::build_global_list_init_element(
+        TypePtr elem, const Node& elem_ast,
+        std::vector<std::unique_ptr<GlobalVar>>& pending_globals) {
+    Class* ec = elem ? elem->class_def : nullptr;
+    if (!ec) return nullptr;
+    // Designators mean aggregate semantics ([dcl.init.aggr]/3) and
+    // are never list-initialisation — leave them to the positional
+    // tail below.
+    bool designated = false;
+    for (const auto& c : elem_ast.children) {
+        if (c && c->kind == NodeKind::DesignatedInit) designated = true;
+    }
+    // [over.match.list]/1 phase 1 — E's own `initializer_list` ctor.
+    // This arm is what carries `vector<vector<int>>`, and it recurses:
+    // the nested IL object's own backing array runs right back
+    // through this helper.
+    if (!designated) {
+        Class* sub_il = nullptr;
+        Function* sub_ctor = select_il_ctor(ec, elem_ast,
+                                            /*arg_types=*/nullptr, sub_il,
+                                            /*at_global_scope=*/true);
+        if (sub_ctor && sub_il && sub_ctor->body) {
+            if (auto out = build_global_il_ctor_construct(
+                    elem, elem_ast, sub_ctor, sub_il, pending_globals)) {
+                return out;
+            }
+        }
+    }
+    // Phase 2 — an ordinary ctor the element count reaches. The
+    // receiver slot is `build_global_ctor_construct`'s own init temp,
+    // so this nests inside the array `Construct` the same way.
+    if (!designated && class_needs_ctor_call(ec, elem_ast.children.size())) {
+        std::vector<const Node*> args;
+        for (const auto& c : elem_ast.children) {
+            if (c) args.push_back(c.get());
+        }
+        if (auto out = build_global_ctor_construct(elem_ast, elem, args)) {
+            return out;
+        }
+    }
+    // E really is an aggregate — positional decomposition IS the
+    // semantics here, not a fallback (`struct P { int a, b; };
+    // std::vector<P> g = {{1,2},{3,4}};`).
+    auto out = to_rvalue(lower_aggregate_element(elem_ast, elem));
+    if (!out || out->kind == IrKind::Placeholder) return nullptr;
+    return out;
 }
 
 // Block-scope sibling of `build_global_il_init` (#495). A
@@ -2394,6 +2457,46 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     for (const auto& c : init_list.children) {
         if (c && c->kind == NodeKind::DesignatedInit) return false;
     }
+    // #932, [over.match.list]/1 phase 1 — a ctor taking
+    // `initializer_list<E>` is considered BEFORE the rest of the
+    // overload set, so it has to be tried before the arity-ranked
+    // `pick_constructor` below. This is the sixth spelling of
+    // list-initialisation and the only one that never asked
+    // `select_il_ctor`: `std::vector<std::vector<int>> g =
+    // {{1,2},{3}}` reached here for each inner element and matched
+    // `vector(size_type, const T&)` by arity, so `{1,2}` became a
+    // one-element vector holding 2. Same block shape the call-argument
+    // spelling uses (`build_il_call_arg_block`), with this slot's
+    // lvalue as the ctor's `this`. Falling THROUGH on a failed build
+    // is deliberate: it leaves the shape on the pre-#932 path rather
+    // than failing the whole aggregate.
+    {
+        Class* il_cls = nullptr;
+        Function* il_ctor = select_il_ctor(member_cls, init_list,
+                                           /*arg_types=*/nullptr, il_cls);
+        if (il_ctor) {
+            TypePtr il_type = module_->types.struct_of(il_cls);
+            if (IrNodePtr il_arg = build_il_call_arg_block(init_list,
+                                                           il_type)) {
+                TypePtr obj_t = module_->types.struct_of(member_cls);
+                auto this_addr = make_node(IrKind::UnaryOp, init_list);
+                this_addr->un_op = UnOp::AddrOf;
+                this_addr->type = module_->types.pointer_to(obj_t);
+                this_addr->children.push_back(
+                    clone_lvalue_ir(member_lvalue, init_list));
+                auto call = make_node(IrKind::Call, init_list);
+                call->callee = il_ctor;
+                call->type = il_ctor->return_type;
+                call->children.push_back(std::move(this_addr));
+                call->children.push_back(to_rvalue(std::move(il_arg)));
+                append_ctor_default_args(*call, *il_ctor, 1);
+                auto stmt = make_node(IrKind::ExprStmt, init_list);
+                stmt->children.push_back(std::move(call));
+                block.children.push_back(std::move(stmt));
+                return true;
+            }
+        }
+    }
     // Lower the args once, un-decayed, so they can both rank the
     // candidate ctors and be reused as the call's arguments — same
     // order of operations as `build_class_ctor_call_block`.
@@ -2907,8 +3010,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                     && arr_elem_type
                     && arr_elem_type->kind == TypeKind::Struct
                     && arr_elem_type->class_def) {
-                    if (class_needs_ctor_call(arr_elem_type->class_def,
-                                               el->children.size())) {
+                    if (list_init_needs_call(arr_elem_type->class_def,
+                                             *el)) {
                         if (!emit_member_ctor_call(
                                 block, arr_elem_type->class_def, *subs, *el)) {
                             return false;
@@ -2961,8 +3064,8 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             && field_type
             && field_type->kind == TypeKind::Struct
             && field_type->class_def) {
-            if (class_needs_ctor_call(field_type->class_def,
-                                       value_ast->children.size())) {
+            if (list_init_needs_call(field_type->class_def,
+                                     *value_ast)) {
                 if (!emit_member_ctor_call(block, field_type->class_def,
                                             *fa, *value_ast)) {
                     return false;

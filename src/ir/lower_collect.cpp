@@ -2426,31 +2426,23 @@ void Lowerer::lower_global_initializers() {
                     break;
                 }
             }
+            // #932 — through the SHARED predicate. This site used to
+            // pair `pick_il_constructor` with its own copy of the
+            // element probe and `il_elems_convertible`, i.e. a second
+            // spelling of the rules `select_il_ctor` exists to hold;
+            // it can ask the real one now that the predicate knows a
+            // namespace-scope caller needs no `current_fn_`.
             Class* il_cls = nullptr;
             Function* il_ctor =
                 designated ? nullptr
-                           : pick_il_constructor(gv->type->class_def, il_cls);
+                           : select_il_ctor(gv->type->class_def, il,
+                                            /*arg_types=*/nullptr, il_cls,
+                                            /*at_global_scope=*/true);
             if (il_ctor && il_cls && il_ctor->body) {
-                // Same element check the block-scope route runs
-                // (`select_il_ctor`): a list whose elements don't
-                // convert to E is NOT an IL initialisation and must
-                // keep falling through to the paths below.
-                std::vector<TypePtr> probed;
-                for (const auto& c : il.children) {
-                    if (!c) continue;
-                    if (c->kind == NodeKind::InitList) {
-                        probed.push_back(nullptr);
-                        continue;
-                    }
-                    IrNodePtr probe_ir = lower_expr(*c);
-                    probed.push_back(probe_ir ? probe_ir->type : nullptr);
-                }
-                if (il_elems_convertible(il, probed, il_cls)) {
-                    if (auto out = build_global_il_ctor_construct(
-                            *gv, il, il_ctor, il_cls, pending_il_globals)) {
-                        gv->init = std::move(out);
-                        continue;
-                    }
+                if (auto out = build_global_il_ctor_construct(
+                        gv->type, il, il_ctor, il_cls, pending_il_globals)) {
+                    gv->init = std::move(out);
+                    continue;
                 }
             }
         }

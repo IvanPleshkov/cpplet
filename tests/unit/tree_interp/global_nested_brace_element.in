@@ -1,0 +1,46 @@
+// #932, namespace-scope half — a brace list whose ELEMENT is itself a
+// brace list against a class type. The global `initializer_list` route
+// (#929) declined this shape outright, so the whole initialisation fell
+// back to positional decomposition and the container came out EMPTY,
+// silently.
+#include <vector>
+#include <map>
+
+struct P2 {
+    int a;
+    int b;
+};
+
+// Element has its own initializer_list ctor — [over.match.list] phase 1.
+static std::vector<std::vector<int>> g = {{1, 2}, {3}};
+// Element is `pair<const int, int>`: no IL ctor, a two-argument one.
+static std::map<int, int> m = {{1, 10}, {2, 20}};
+// Element is a plain AGGREGATE — positional decomposition is the
+// correct semantics here, not a fallback.
+static std::vector<P2> agg = {{1, 2}, {3, 4}};
+// One more level down.
+static std::vector<std::vector<std::vector<int>>> deep = {{{1, 2}, {3}}};
+
+int main() {
+    if (g.size() != 2) return 50;
+    if (g[0].size() != 2) return 51;
+    if (g[1].size() != 1) return 52;
+    if (g[0][0] != 1) return 53;
+    if (g[0][1] != 2) return 54;
+    if (g[1][0] != 3) return 55;
+
+    if (m.size() != 2) return 56;
+    if (m[1] != 10) return 57;
+    if (m[2] != 20) return 58;
+
+    if (agg.size() != 2) return 59;
+    if (agg[0].a != 1) return 60;
+    if (agg[1].b != 4) return 61;
+
+    if (deep.size() != 1) return 62;
+    if (deep[0].size() != 2) return 63;
+    if (deep[0][0].size() != 2) return 64;
+    if (deep[0][1][0] != 3) return 65;
+
+    return 42;
+}

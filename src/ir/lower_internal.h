@@ -1187,9 +1187,44 @@ private:
     // `arg_types` is the caller's already-lowered per-element IR type
     // vector (parallel to the non-null `args.children`) when it has
     // one; pass null and the predicate probes the elements itself.
+    //
+    // `at_global_scope` lifts the `current_fn_` requirement for the
+    // NAMESPACE-scope builders (#932): they park the backing array
+    // and the IL object as hidden GLOBALS, so they need no enclosing
+    // function. Before that flag existed `lower_global_initializers`
+    // could not ask this predicate at all and open-coded
+    // `pick_il_constructor` + an element probe + `il_elems_convertible`
+    // itself — a second copy of the rules, which is exactly what this
+    // predicate exists to prevent.
     Function* select_il_ctor(Class* cls, const Node& args,
                              const std::vector<TypePtr>* arg_types,
-                             Class*& out_il_cls);
+                             Class*& out_il_cls,
+                             bool at_global_scope = false);
+
+    // #932 — the same question one level down, for a brace list that
+    // initialises a class-typed SLOT rather than a variable: an
+    // aggregate's class member, an array element, or an element of an
+    // `initializer_list`'s backing array. Those three sites used to ask
+    // `class_needs_ctor_call(cls, n_elements)` alone — "does some
+    // ctor's arity window accept n elements?" — which is the SECOND
+    // half of [over.match.list]/1 asked without the first. The first
+    // half is that a ctor taking `initializer_list<E>` is considered
+    // before any other, whatever the element count.
+    //
+    // Asking only about arity made `std::vector<std::vector<int>> g =
+    // {{1,2},{3}}` build its inner elements with `vector(size_type,
+    // const T&)`: `{1,2}` became a ONE-element vector holding 2 and
+    // `{3}` a THREE-element vector of zeros — silently, with the outer
+    // `size()` right. At an element count no ctor accepts (`{1,2,3}`)
+    // the same question answered false and the list was decomposed
+    // POSITIONALLY into `vector`'s private pointers instead, which
+    // traps. Both are the same miss, and both classes are
+    // non-aggregates (they have a user-declared ctor), so positional
+    // decomposition is never the right answer for them.
+    //
+    // `emit_member_ctor_call` runs the IL arm this predicate promises,
+    // so the gate and the builder cannot drift apart.
+    bool list_init_needs_call(Class* c, const Node& init_list);
 
     // Find an own-field by name in `cls`'s own field list, skipping
     // inherited base slots.
@@ -1311,9 +1346,40 @@ private:
     // `_size = &tmp`, silently. Same shape as
     // `build_global_ctor_construct`, but the single argument is a
     // hidden IL object rather than the brace elements themselves.
+    //
+    // #932 — takes the TARGET TYPE rather than the GlobalVar, because
+    // the same shape now also builds one ELEMENT of a backing array
+    // (see `build_global_list_init_element`), which has no GlobalVar
+    // of its own.
     IrNodePtr build_global_il_ctor_construct(
-        GlobalVar& gv, const Node& init_list, Function* il_ctor,
+        TypePtr target_type, const Node& init_list, Function* il_ctor,
         Class* il_cls,
+        std::vector<std::unique_ptr<GlobalVar>>& pending_globals);
+
+    // #932 — ONE element of a namespace-scope `initializer_list`
+    // backing array whose value is itself a brace list against a
+    // class E: `std::vector<std::vector<int>> g = {{1,2},{3}};`,
+    // `std::map<int,int> m = {{1,10},{2,20}};`.
+    //
+    // `build_global_il_object` used to DECLINE this shape outright
+    // (#929's note: "a nested brace element against a class E needs a
+    // real ctor CALL, which this route has no statement context to
+    // emit"). That was true of a statement context, but the global
+    // route never needed one: its `Construct` node carries
+    // `class_ref` + `callee` + `var_ref` and the interpreter runs the
+    // ctor into that receiver slot, so a nested element is just
+    // another such `Construct` one level down. The decline meant the
+    // whole initialisation fell back to positional decomposition and
+    // the container came out EMPTY.
+    //
+    // Answers the three [over.match.list] cases in order: the
+    // element's own `initializer_list` ctor, then an ordinary ctor
+    // its element count reaches, then — only if E really is an
+    // aggregate — positional decomposition. Recurses through
+    // `build_global_il_ctor_construct`, so `vector<vector<vector<T>>>`
+    // nests as far as it is written.
+    IrNodePtr build_global_list_init_element(
+        TypePtr elem, const Node& elem_ast,
         std::vector<std::unique_ptr<GlobalVar>>& pending_globals);
 
     // Block-scope IL constant (`constexpr auto a = {1, 2};`, #495):
