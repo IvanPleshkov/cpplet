@@ -4914,7 +4914,9 @@ NodePtr undecayed_string_literal_arg(const Node& arg,
 // reference-collapsing / cv handling.
 static NodePtr adjust_arg_for_param(const Node& arg,
                                     NodePtr inferred,
-                                    const Node* param_type) {
+                                    const Node* param_type,
+                                    SymbolTable& st,
+                                    const Scope* scope) {
     if (param_type && param_type->kind == NodeKind::ReferenceType) {
         if (NodePtr undecayed =
                 undecayed_string_literal_arg(arg, *param_type)) {
@@ -4923,6 +4925,38 @@ static NodePtr adjust_arg_for_param(const Node& arg,
         return inferred;
     }
     if (!inferred) return inferred;
+    // #949 — the argument's reference may be spelled through an ALIAS
+    // (`using reference = T&;`, which is what `std::vector::front()`
+    // returns), and then `inferred` is a NameRef: the ReferenceType
+    // test below misses it, `T` deduces as `Frame&`, and a by-value
+    // parameter silently becomes a reference aliasing the caller's
+    // object — loudly enough here that the P2748 validator rejected
+    // `return x;` in the instantiated body.
+    //
+    // The chase only DECIDES. If the alias bottoms out in a reference
+    // the referenced type is used, per [temp.deduct.call]/2; otherwise
+    // the argument keeps its own spelling, because an alias to a
+    // non-reference names the same type and the as-written name is
+    // what every downstream key expects (cb105).
+    if (inferred->kind == NodeKind::NameRef
+        || inferred->kind == NodeKind::QualifiedName) {
+        const Node* probe = inferred.get();
+        for (int i = 0; i < 8 && probe; ++i) {
+            if (probe->kind != NodeKind::NameRef
+                && probe->kind != NodeKind::QualifiedName) break;
+            const Node* next = unwrap_alias(probe);
+            if (next == probe && probe->kind == NodeKind::NameRef) {
+                next = peel_alias_by_name(probe, st, scope);
+            }
+            if (!next || next == probe) break;
+            probe = next;
+        }
+        if (probe && probe != inferred.get()
+            && probe->kind == NodeKind::ReferenceType
+            && !probe->children.empty() && probe->children[0]) {
+            inferred = deep_copy(*probe->children[0]);
+        }
+    }
     if (inferred->kind == NodeKind::ReferenceType
         && !inferred->children.empty() && inferred->children[0]) {
         inferred = deep_copy(*inferred->children[0]);
@@ -5189,7 +5223,8 @@ bool deduce_template_args(const Node& template_decl,
         NodePtr inferred = infer_type(*call_args.children[i], st, scope);
         if (!inferred) return false;
         inferred = adjust_arg_for_param(
-            *call_args.children[i], std::move(inferred), &param_type);
+            *call_args.children[i], std::move(inferred), &param_type,
+            st, scope);
         const bool arg_is_lvalue =
             is_lvalue_arg(*call_args.children[i]);
         if (!deduce_pattern(param_type, *inferred, type_param_names,
@@ -5217,7 +5252,7 @@ bool deduce_template_args(const Node& template_decl,
             if (!inferred) return false;
             inferred = adjust_arg_for_param(
                 *call_args.children[tail_arg_base + k], std::move(inferred),
-                &param_type);
+                &param_type, st, scope);
             if (!deduce_pattern(param_type, *inferred, type_param_names,
                                  out_mapping, owned_storage,
                                  /*arg_is_lvalue=*/false,
@@ -5291,7 +5326,7 @@ bool deduce_template_args(const Node& template_decl,
             // the reference forms keep the arg type as-is and the bare
             // form takes the by-value adjustment, exactly as before.
             inferred = adjust_arg_for_param(call_arg, std::move(inferred),
-                                            pd.children[0].get());
+                                            pd.children[0].get(), st, scope);
             if (pack_is_forwarding_ref && inferred) {
                 // [temp.deduct.call]/3, per element: an lvalue argument
                 // binds `Args_i = arg&` (`arg& &&` collapses to `arg&`

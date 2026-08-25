@@ -1,0 +1,87 @@
+// #949 — [temp.deduct.call]/2: when the parameter P is not a reference
+// and the argument A is, deduction uses A's REFERENCED type. cpplet
+// applied that rule by looking for a `ReferenceType` NODE, so a
+// reference spelled through a class-scope ALIAS (`using reference =
+// T&;` — what `std::vector::front()` returns) was invisible to it and
+// `U` deduced as `Frame&`.
+//
+// The consequence is not subtle once seen: a by-value parameter becomes
+// a reference aliasing the CALLER's object, so writing to the "copy"
+// writes through. It surfaced as the P2748 validator rejecting
+// `return x;` in the instantiated body — a correct complaint about an
+// incorrectly deduced instance.
+//
+// The alias chase only DECIDES. An alias to a NON-reference keeps its
+// own spelling, because it names the same type and the as-written name
+// is what the registry keys expect (cb105).
+#include <vector>
+
+struct Frame { int n = 0; };
+
+struct H {
+    using reference = Frame&;
+    using cref = const Frame&;
+    Frame f;
+    reference get() { return f; }
+    cref cget() const { return f; }
+};
+
+template <class T>
+struct THolder { using reference = T&; T f; reference get() { return f; } };
+
+// An alias to a VALUE — must be left alone.
+struct V { using vt = Frame; Frame f; vt get() { return f; } };
+
+template <class U> U by_value(U x) { x.n = 999; return x; }
+template <class U> U& by_lref(U& x) { return x; }
+template <class U> U&& by_rref(U&& x) { return static_cast<U&&>(x); }
+
+int main() {
+    H h;
+    h.f.n = 7;
+    // If `U` deduced as `Frame&`, `by_value` would write 999 THROUGH
+    // the parameter and `h.f.n` would change. It must not.
+    Frame c = by_value(h.get());
+    if (c.n != 999) return 50;
+    if (h.f.n != 7) return 51;
+
+    // Same through a const alias: the referenced type with top-level
+    // cv dropped.
+    const H& hc = h;
+    Frame c2 = by_value(hc.cget());
+    if (c2.n != 999) return 52;
+    if (h.f.n != 7) return 53;
+
+    // The alias declared inside a class TEMPLATE.
+    THolder<Frame> t;
+    t.f.n = 5;
+    Frame c3 = by_value(t.get());
+    if (c3.n != 999) return 54;
+    if (t.f.n != 5) return 55;
+
+    // An alias to a non-reference is untouched — still a by-value copy.
+    V v;
+    v.f.n = 3;
+    Frame c4 = by_value(v.get());
+    if (c4.n != 999) return 56;
+    if (v.f.n != 3) return 57;
+
+    // Reference PARAMETERS keep binding to the caller's object; the
+    // adjustment must not fire for them.
+    Frame& lr = by_lref(h.get());
+    lr.n = 11;
+    if (h.f.n != 11) return 58;
+    by_rref(h.get()).n = 12;
+    if (h.f.n != 12) return 59;
+
+    // The ladder's own spelling: `vector::front()` returns
+    // `using reference = value_type&;`.
+    std::vector<Frame> s;
+    s.push_back(Frame{});
+    s.front().n = 4;
+    Frame c5 = by_value(s.front());
+    if (c5.n != 999) return 60;
+    if (s.front().n != 4) return 61;
+
+    return 42;
+}
