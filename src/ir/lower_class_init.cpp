@@ -2737,6 +2737,44 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
     return covered;
 }
 
+// #960 — the class's own MOVE-assignment operator, or null.
+//
+// Its existence is the gate on the aggregate-element route below. A
+// class that declares `operator=(C&&)` is exactly a class for which a
+// field-wise store is the wrong operation — an owning one, most
+// sharply — while a class that declares none gets the implicit
+// member-wise copy, which is what a plain `Assign` already is. So
+// "has one" separates the shapes that must go through the call from
+// the shapes that must keep today's lowering, with no new predicate
+// and no behaviour change for aggregates of scalars or PODs.
+//
+// Deliberately move-assign ONLY, with no copy-assign fallback. Every
+// caller here hands it a prvalue, so the move overload is the one
+// [over.match] would pick anyway; and at this point in `lower()` the
+// method bodies are not lowered yet, so a `= delete`d copy-assignment
+// is indistinguishable from a not-yet-lowered one (`unique_ptr` has
+// exactly that pair) — requiring the rvalue-reference form is what
+// keeps a deleted operator from being selected. A copyable-but-not-
+// movable owning member therefore keeps the old lowering rather than
+// getting a wrong call.
+Function* pick_same_class_assign(Class* cls) {
+    if (!cls) return nullptr;
+    for (Function* m : cls->methods) {
+        if (!m || m->owning_class != cls) continue;
+        if (m->name != "operator=") continue;
+        // [this, rhs] — anything else is not a simple assignment.
+        if (m->params.size() != 2 || !m->params[1] || !m->params[1]->type)
+            continue;
+        TypePtr pt = m->params[1]->type;
+        if (pt->kind != TypeKind::Reference || !pt->pointee) continue;
+        if (!pt->ref_is_rvalue) continue;
+        if (pt->pointee->kind != TypeKind::Struct
+            || pt->pointee->class_def != cls) continue;
+        return m;
+    }
+    return nullptr;
+}
+
 bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                                            const IrNode& base_lvalue,
                                            const Node& init_list,
@@ -3147,6 +3185,56 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             && field_type->class_def) {
             maybe_convert_arg_via_ctor(value_ir, field_type, *value_ast,
                                        /*bind_reference=*/false);
+        }
+
+        // #960 — a class-typed element whose class declares its own
+        // `operator=` must be stored THROUGH it, not by the field-wise
+        // `Assign` below.
+        //
+        // The `Assign` bit-copies the source's fields into the slot and
+        // leaves the source untouched; the element's prvalue temporary
+        // is then destroyed by the enclosing full-expression cleanup.
+        // For an owning member that is a use-after-free the moment the
+        // aggregate is built — `struct S { std::unique_ptr<T> p; };
+        // S s{std::unique_ptr<T>(new U)}` deleted the `U` immediately,
+        // left `s.p` dangling, handed the block back to the next `new`
+        // of the same element count, and deleted it a second time at
+        // scope exit. Every one of those steps was silent.
+        //
+        // The move-assignment transfers instead of copying, so the
+        // temporary's destructor finds an emptied source and the slot
+        // ends up the sole owner — which is what the SIBLING spelling
+        // `s.p = std::unique_ptr<T>(new U)` has always done, one
+        // lowering path over. Assignment rather than initialisation is
+        // sound here because the enclosing `VarDecl` has already
+        // default-constructed every member before these stores run.
+        if (field_type && field_type->kind == TypeKind::Struct
+            && field_type->class_def && value_ir && value_ir->type
+            && value_ir->type->kind == TypeKind::Struct
+            && value_ir->type->class_def == field_type->class_def) {
+            if (Function* assign_op =
+                    pick_same_class_assign(field_type->class_def)) {
+                TypePtr slot_ptr = module_->types.pointer_to(field_type);
+                auto this_addr = make_node(IrKind::UnaryOp, *elem);
+                this_addr->un_op = UnOp::AddrOf;
+                this_addr->type = slot_ptr;
+                this_addr->children.push_back(std::move(fa));
+                auto rhs = materialize_if_class_prvalue(std::move(value_ir),
+                                                        *value_ast);
+                auto rhs_addr = make_node(IrKind::UnaryOp, *value_ast);
+                rhs_addr->un_op = UnOp::AddrOf;
+                rhs_addr->type = slot_ptr;
+                rhs_addr->children.push_back(std::move(rhs));
+                auto call = make_node(IrKind::Call, *elem);
+                call->callee = assign_op;
+                call->type = assign_op->return_type;
+                call->children.push_back(std::move(this_addr));
+                call->children.push_back(std::move(rhs_addr));
+                auto call_stmt = make_node(IrKind::ExprStmt, *elem);
+                call_stmt->children.push_back(std::move(call));
+                block.children.push_back(std::move(call_stmt));
+                continue;
+            }
         }
 
         auto assign = make_node(IrKind::Assign, *elem);

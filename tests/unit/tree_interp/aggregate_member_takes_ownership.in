@@ -1,0 +1,77 @@
+// #960 — brace-initialising an aggregate member from a prvalue of a
+// move-only owning type must TRANSFER ownership, not bit-copy it.
+//
+// The lowerer emitted a field-wise `Assign` for every class-typed
+// element. That copies the source's fields into the slot and leaves
+// the source intact, so the element's prvalue temporary was then
+// destroyed by the enclosing full-expression cleanup — deleting the
+// object the aggregate had just been given. Three silent consequences,
+// all checked below: the member dangles, the freed block is handed to
+// the very next `new` of the same element count, and the destructor
+// deletes the pointer a second time at scope exit.
+//
+// Nothing diagnosed any of it. `CPPLET_HEAP_POISON=1` could not either:
+// the block is freed AND RECYCLED, and the reuse path re-initialises
+// every cell, overwriting the poison.
+#include <memory>
+#include <vector>
+
+struct Node {
+    int kind = 7;
+    std::vector<std::unique_ptr<Node>> kids;
+};
+
+struct Rule {
+    virtual ~Rule() = default;
+    virtual int tag() const { return 1; }
+};
+struct DerivedRule : Rule {
+    int extra = 5;
+    int tag() const override { return 99; }
+};
+
+// An aggregate — no user-declared constructors — holding an owning
+// member. This is the shape the parser's own rule tables use.
+struct Rules {
+    std::unique_ptr<Rule> first;
+};
+
+// The old lowering must stay in place for a POD element: it has no
+// `operator=` of its own, so a member-wise store is exactly right.
+struct Point { int x; int y; };
+struct Wrap { Point p; int z; };
+
+int main() {
+    Rules r { std::unique_ptr<Rule>(new DerivedRule()) };
+
+    // 1) The member owns something at all.
+    if (r.first.get() == nullptr) return 50;
+    // 2) It is still the object we put there, BEFORE anything else is
+    //    allocated. This one passed even with the bug — the pointer is
+    //    copied correctly, it is the lifetime that is wrong.
+    if (r.first->tag() != 99) return 51;
+
+    // 3) A later allocation must not be handed the same block. With
+    //    the bug the `DerivedRule` was already on the free list and
+    //    `make_unique<Node>` took it straight back.
+    const void* before = static_cast<const void*>(r.first.get());
+    Node parent;
+    parent.kids.push_back(std::make_unique<Node>());
+    const void* other = static_cast<const void*>(parent.kids[0].get());
+    if (other == nullptr) return 52;
+    if (before == other) return 53;
+
+    // 4) The virtual call still reaches the rule, not whatever now
+    //    occupies its storage. This is the shape that trapped:
+    //    `virtual-call: method not found ... on runtime class Node`.
+    if (r.first->tag() != 99) return 54;
+    if (parent.kids[0]->kind != 7) return 55;
+
+    // 5) The POD aggregate keeps its member-wise store.
+    Wrap w { Point{3, 4}, 9 };
+    if (w.p.x != 3) return 56;
+    if (w.p.y != 4) return 57;
+    if (w.z != 9) return 58;
+
+    return 42;
+}
