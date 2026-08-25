@@ -201,29 +201,6 @@ bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
     return spell_tid_canonical(n, out);
 }
 
-// True for the alias TARGET shapes `spell_tid_canonical` is allowed
-// to peel to (#862). Every one of them is a DECLARATOR shape: it
-// names no entity, so it can never be a path component `walk_chain`
-// needs to enter. `const S*` has no member scope; `container<int>::
-// const_iterator` (a QualifiedName) does, and a bare NameRef may
-// name a class-scope alias whose spelling the instance's member keys
-// use — those stay literal, which is the cb105 half of the contract
-// spelled out in the LANDMINE below.
-bool alias_target_is_declarator_shape(const Node& t) {
-    switch (t.kind) {
-        case NodeKind::BuiltinType:
-        case NodeKind::PointerType:
-        case NodeKind::ReferenceType:
-        case NodeKind::MemberPointerType:
-        case NodeKind::ArrayType:
-        case NodeKind::FunctionType:
-        case NodeKind::QualifiedType:
-            return true;
-        default:
-            return false;
-    }
-}
-
 // Spell a TemplateId as one canonical path component, matching what
 // the instantiator registers as the instance's Declaration name. Used
 // to let the picker walk into instance scopes via the standard
@@ -233,44 +210,52 @@ bool alias_target_is_declarator_shape(const Node& t) {
 // engine peels ANY non-dependent alias chain, which is right for
 // REGISTRY KEYS (type identity) but wrong for SCOPE-WALK PATH
 // COMPONENTS: an instance's member keys use the alias NAME
-// (`container<int>::const_iterator`), so peeling a class-scope alias
+// (`container<int>::const_iterator`), so peeling a CLASS-SCOPE alias
 // to `const int*` makes `walk_chain` miss the instance scope
 // entirely (regressed cb105_trait_chain_iterator_alias when this
-// was delegated to the engine). The CB-110/#862 peel below is
-// restricted to namespace-scope aliases whose TARGET is a declarator
-// shape (`const S*`, `long long`, `int(*)(int)`) for exactly that
-// reason: those name no entity, so peeling them can never cost the
-// walk a scope, while a nominal target (class name / QualifiedName /
-// TemplateId) keeps its alias spelling.
+// was delegated to the engine). Owning scope is the ONLY thing that
+// separates the two contracts — see the peel below.
 bool spell_tid_canonical(const Node& n, std::string& out,
                           bool allow_owner_prefix) {
     switch (n.kind) {
         case NodeKind::NameRef:
-            // CB-110 / #862: peel a NAMESPACE-scope alias whose
-            // target is a declarator shape, so a TemplateId arg
-            // spelling collapses onto the canonical instance key the
-            // registry filed:
+            // CB-110 / #862 / #930: peel a NAMESPACE-scope alias, so
+            // a TemplateId arg spelling collapses onto the canonical
+            // instance key the registry filed:
             //   `numeric_limits<int64_t>` → `<long long int>` (CB-110,
-            //       `using int64_t = long long;`), and
+            //       `using int64_t = long long;`),
             //   `allocator_traits<allocator<SPtr>>` → `<const S*>`
-            //       (#862, `using SPtr = const S*;`).
-            // The engine (`canonical::spell`) peels both, so without
-            // this the scope-walk component names an instance that
-            // was never filed under that spelling and `walk_chain`
-            // misses the instance scope entirely — in #862 that lost
-            // `allocator_traits<allocator<X>>::construct` /
-            // `::destroy`, leaving all 12 std/vector call sites as
+            //       (#862, `using SPtr = const S*;`), and
+            //   `allocator_traits<allocator<NodePtr>>`
+            //       → `<unique_ptr<Node, default_delete<Node>>>`
+            //       (#930, `using NodePtr = unique_ptr<Node>;`).
+            // The engine (`canonical::spell`) peels all three, so
+            // without this the scope-walk component names an instance
+            // that was never filed under that spelling and
+            // `walk_chain` misses the instance scope entirely —
+            // leaving the std/vector call sites as
             // `Placeholder "call target unresolved"`.
             //
-            // Two gates keep the cb105 contract intact:
-            //   (a) namespace / global owning scope — class-scope
-            //       aliases (`using iterator = T*;` in a class
-            //       template body) stay literal, because the
-            //       substituted instance's method/field keys use the
-            //       alias name;
-            //   (b) `alias_target_is_declarator_shape` — a nominal
-            //       target (class name, qualified name, TemplateId)
-            //       stays literal for the same reason.
+            // The owning-scope test is the WHOLE gate, and it is the
+            // whole cb105 contract: a class-scope alias (`using
+            // iterator = T*;` in a class template body) stays literal,
+            // because the substituted instance's method/field keys
+            // use the alias name; a namespace-scope alias never names
+            // a member of anything, so peeling it cannot cost the walk
+            // a scope no matter what its target's SHAPE is.
+            //
+            // #862 additionally required the target to be a declarator
+            // shape (`const S*`, `long long`, `int(*)(int)`) on the
+            // theory that a nominal target names an entity and so
+            // might be a path component. That was over-restriction,
+            // not a second invariant: what the walk needs is that this
+            // component match the registry key, and for a
+            // namespace-scope alias the engine's key is always the
+            // PEELED spelling. The shape test only made the two
+            // spellers disagree again whenever the target happened to
+            // be nominal — #930, where `using NodePtr =
+            // std::unique_ptr<Node>;` (a TemplateId target) lost the
+            // same `construct`/`destroy` pair #862 was closed for.
             // The peel CHASE itself is the engine's, shared so the
             // two contracts cannot drift on which aliases vanish.
             if (n.resolved_decl && n.resolved_decl->ast_node
@@ -280,16 +265,13 @@ bool spell_tid_canonical(const Node& n, std::string& out,
                      || n.resolved_decl->owning_scope->kind
                             == ScopeKind::Global)) {
                 if (const Node* tgt = canonical::peel_alias_target(n)) {
-                    if (alias_target_is_declarator_shape(*tgt)) {
-                        // Attempt-and-rollback, like the engine: an
-                        // unspellable target falls back to the
-                        // literal alias name rather than a half-
-                        // written key.
-                        std::string scratch;
-                        if (spell_tid_canonical(*tgt, scratch)) {
-                            out += scratch;
-                            return true;
-                        }
+                    // Attempt-and-rollback, like the engine: an
+                    // unspellable target falls back to the literal
+                    // alias name rather than a half-written key.
+                    std::string scratch;
+                    if (spell_tid_canonical(*tgt, scratch)) {
+                        out += scratch;
+                        return true;
                     }
                 }
             }

@@ -1,0 +1,148 @@
+// #930 — `std::vector<Alias>` where `Alias` is a namespace-scope alias
+// to a CLASS-TEMPLATE SPECIALISATION (`using NodePtr =
+// std::unique_ptr<Node>;`).
+//
+// The surviving leg of #862, and the reason that issue's closure was
+// premature. #862 taught overload.cpp's `spell_tid_canonical` to peel
+// a namespace-scope alias, but only when the alias TARGET was a
+// declarator shape (`const S*`, `long long`, `int(*)(int)`) — on the
+// theory that a NOMINAL target names an entity and might therefore be
+// a path component the scope walk has to enter.
+//
+// That extra condition was over-restriction, not a second invariant.
+// What the walk needs is that its path component match the REGISTRY
+// key, and for a namespace-scope alias the engine (`canonical::spell`)
+// always files the PEELED spelling. So a nominal target simply put the
+// two spellers back into disagreement: the instance is filed as
+// `allocator_traits<allocator<unique_ptr<Node, default_delete<Node>>>>`
+// while the walk asked for `allocator_traits<allocator<NodePtr>>`,
+// nothing was filed under that name, and the `construct` / `destroy`
+// member templates were never instantiated — the same 12 std/vector
+// call sites as #862, again lowering to
+// `Placeholder "call target unresolved"`.
+//
+// Note WHICH template argument carries the alias. `vector<NodePtr,
+// allocator<Node_ptr_written_out>>` is fine; the failure needs the
+// alias inside the ALLOCATOR argument, and `std::vector<NodePtr>`
+// supplies exactly that through the default template argument
+// `Allocator = allocator<T>`, substituted with the still-unpeeled `T`.
+// So checks 50-53 below (element written out, alias only in `T`) were
+// passing before the fix and are here to keep the boundary pinned, not
+// because they ever failed.
+//
+// The trigger on the container side is anything routing through
+// `vector::_reset_cell` — `clear()` and `pop_back()` both do; a vector
+// that is only pushed to and read never reaches `destroy` at all,
+// which is why this needed the ladder rather than a dump diff to find.
+//
+// Exit codes follow the #901 convention: 42 = ran to the end and
+// passed, 50+ = the numbered check that failed.
+
+#include <memory>
+#include <vector>
+
+struct Node { int v; };
+
+template <class T>
+struct Box {
+    T v;
+};
+
+using NodePtr = std::unique_ptr<Node>;   // TemplateId target
+using BoxI = Box<int>;                   // TemplateId target, no ownership
+using PlainNode = Node;                  // NameRef target — never peeled
+
+int main() {
+    // ---- boundary: alias only in T, allocator written out. This
+    // shape worked before the fix; it is here so a future narrowing
+    // of the peel cannot silently take the whole family down. ----
+    {
+        std::vector<BoxI, std::allocator<Box<int>>> v;
+        v.push_back(BoxI{7});
+        if (v.size() != 1) return 50;
+        if (v[0].v != 7) return 51;
+        v.clear();
+        if (v.size() != 0) return 52;
+    }
+    // Everything spelled out — the always-working control.
+    {
+        std::vector<Box<int>> v;
+        v.push_back(Box<int>{9});
+        v.clear();
+        if (v.size() != 0) return 53;
+    }
+
+    // ---- the bug: the alias reaches the allocator argument. ----
+
+    // Via the DEFAULT template argument (`allocator<T>` with T=BoxI).
+    {
+        std::vector<BoxI> v;
+        v.push_back(BoxI{1});
+        v.push_back(BoxI{2});
+        if (v.size() != 2) return 54;
+        if (v[0].v != 1) return 55;
+        if (v[1].v != 2) return 56;
+        v.pop_back();                    // _reset_cell -> traits::destroy
+        if (v.size() != 1) return 57;
+        if (v[0].v != 1) return 58;
+        v.clear();                       // ditto
+        if (v.size() != 0) return 59;
+    }
+
+    // Spelled INTO the allocator argument explicitly — same key, so
+    // this must behave identically to the default-argument form.
+    {
+        std::vector<Box<int>, std::allocator<BoxI>> v;
+        v.push_back(Box<int>{5});
+        if (v[0].v != 5) return 60;
+        v.clear();
+        if (v.size() != 0) return 61;
+    }
+
+    // A move-only element, which is the shape the parser's
+    // `ChildList` actually holds. `destroy` here has to run the real
+    // `~unique_ptr`, so a wrongly-keyed instance is not merely a
+    // missing call: the pointee would leak.
+    {
+        std::vector<NodePtr> v;
+        v.push_back(std::unique_ptr<Node>(new Node{3}));
+        v.push_back(std::unique_ptr<Node>(new Node{4}));
+        if (v.size() != 2) return 62;
+        if (v[0]->v != 3) return 63;
+        if (v[1]->v != 4) return 64;
+        v[1]->v = 40;
+        if (v[1]->v != 40) return 65;
+        v.pop_back();
+        if (v.size() != 1) return 66;
+        if (v[0]->v != 3) return 67;
+        v.clear();
+        if (v.size() != 0) return 68;
+    }
+
+    // An alias to a PLAIN class stays literal in both spellers (the
+    // peel chase never returns a bare NameRef), so the two agree by
+    // doing nothing. Pinned so that "agree by peeling" and "agree by
+    // not peeling" are both covered.
+    {
+        std::vector<PlainNode> v;
+        v.push_back(PlainNode{11});
+        if (v[0].v != 11) return 69;
+        v.clear();
+        if (v.size() != 0) return 70;
+    }
+
+    // Nested: the alias sits one container deep, so the inner
+    // vector's own allocator argument is the alias-carrying one.
+    {
+        std::vector<std::vector<BoxI>> outer;
+        outer.push_back(std::vector<BoxI>());
+        outer[0].push_back(BoxI{8});
+        if (outer[0][0].v != 8) return 71;
+        outer[0].clear();
+        if (outer[0].size() != 0) return 72;
+        outer.clear();
+        if (outer.size() != 0) return 73;
+    }
+
+    return 42;
+}
