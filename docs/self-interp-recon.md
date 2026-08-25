@@ -1473,3 +1473,100 @@ named the phase: #936 did not exist as an issue until phase 7 walked
 into it, and #937's real shape only appeared once the tooling gap
 (#752) was closed. The cheapest thing in this wave was fixing the
 instrument.
+
+## Ladder wave 5 (2026-08-25): phase 4 executes
+
+Nine fixes — #938, #939, #940, #941, #942, #943, #944, #945 — and the
+phase-4 rung goes from **one EndOfFile token** to the host build's
+answer, at the host's offsets. `Preprocessor::run()` on real input
+now executes end to end under cpplet's own interpreter. One
+difference remains, isolated and filed: a `#define`d macro is
+registered but not expanded (#946).
+
+The wave started from #937, whose *cause* turned out to be one
+line away from #932's neighbourhood and nothing like its symptom.
+
+### #937 was never a preprocessor bug
+
+`Preprocessor pp(fs, diags, path, src)` passes a derived filesystem
+to a `VirtualFileSystem&` parameter. `ctor_param_score` rejected
+every "both Struct, DIFFERENT classes" pair (the CB-49 rule that
+protects the template-ctor fallback), and a derived-to-base
+REFERENCE bind — [dcl.init.ref]/5, a *direct* binding — is such a
+pair. So `pick_constructor` found nothing and `lower_var_decl` fell
+through to its **P0960 paren-AGGREGATE fallback**, which assigns the
+arguments to the first N members POSITIONALLY:
+
+```
+(VarDecl p)
+(Assign (FieldAccess P.fs_ (VarRef p)) (AddrOf (VarRef fs)))
+(Assign (FieldAccess P.n_  (VarRef p)) (IntConst 11))
+```
+
+No diagnostic, no trap, constructor body never runs. `active_stack_`
+stayed empty, so `run()` returned its defensive fallback EOF with
+`has_errors()` false — the entire observable behaviour of #937. It
+also retro-explains #928's symptom (`std::string("<probe>")` landing
+in the `int` field `cpp_standard_`): the same positional misinit, one
+member offset over. Filed and fixed as #940.
+
+The class has a user-provided constructor and private members, so it
+is not an aggregate and that route should never have been reachable
+for it at all. Making the fallback decline for a non-aggregate is
+still open — it would turn a future miss of this kind from a silent
+wrong answer into a visible `Placeholder`.
+
+### The rest of the ladder, one step at a time
+
+Each of the next five existed only because the step before it was
+fixed; none was findable from the issue that named the phase.
+
+* **#941** — a PLAIN capture of an `auto`-declared variable. `bind_capture_types` runs ~140 passes before `resolve_auto_types#1`, so what it splices into the closure field is the `auto` ANCHOR, and nothing revisits a field that has no initializer. `auto inner = …; auto outer = [&]{ inner(…); };` has no other spelling to fall back on.
+* **#943** — a lambda in a member function naming a NESTED TYPE of its class. Statics and enumerators were already qualified on the way out of the hoisted closure (#857); a member type is object-free for the same reason and had never been added.
+* **#944** — an out-of-line const/non-const member PAIR bound to NEITHER declaration, because the binder compared parameter types only and both halves declare identical (empty) parameter lists. Half of the fix was in the parser: `func_decl.cpp` skipped the `&`/`&&` ref-qualifier without recording it, so a declaration was indistinguishable from an unqualified one. `Preprocessor::top()` is exactly this pair.
+* **#942 / #945** — two spelling gaps in `infer_type`'s MemberAccess branch, landed together because the first alone breaks `std::chrono`. A QUALIFIED receiver type (`ns::N d; d.field`) was rejected outright; and a method's return type written PARTLY qualified inside its own namespace (`chrono::year` under `std::chrono`) was handed to the caller unspellable.
+* **#938 / #939** — found first, on the way in. `p->m()` inferred nothing when `operator->`'s pointee was an alias; and a ternary's condition was never contextually converted to bool, so every `p ? a : b` on a class took the ELSE arm.
+
+### What the failures had in common
+
+Seven of the nine produce **no diagnostic and no trap at the point of
+the mistake**. The wrong ternary arm is a good value; an
+aggregate-initialised object is a well-formed object; a raw struct
+comparison is a good `bool`. What surfaces later is a `Placeholder`,
+a trap in unrelated code, or nothing at all.
+
+The single most productive instrument was the one that makes an
+untyped operand LOUD: `std::cout << x`. When the AST-level type of
+`x` is unknown, overload resolution finds no `operator<<` and the
+expression lowers to a builtin shift over `cout`, which traps as
+"unsupported pointer binary op". Three of this wave's bugs (#938,
+#942, #945) were found by that trap and by nothing else — each had
+been silently producing untyped locals for as long as it existed.
+
+### Phase 4's residual
+
+```
+host:    int  x  =  2    ;  EOF
+cpplet:  int  x  =  TWO  ;  EOF
+```
+
+`macros_.find(name) == macros_.end()` is always true inside
+`expand_at_to_pp`, while `macros_.count(name)` is 1 at the same
+point. Reduced to 18 lines with no compiler sources: a member
+`unordered_map` whose VALUE type is a nested class of the same class
+compares its iterators with a BUILTIN `Ne` instead of the free
+`operator!=`, because the member's declared type spells the argument
+bare (`Def`) while the instantiator registered it qualified
+(`Host::Def`). Filed as #946 — and deliberately not fixed in this
+wave: it sits on the canonical-name landmine, where a fix in one
+speller has to be shown not to move the other.
+
+### Method note
+
+The probe is a program like any other. Two of this wave's dead ends
+were the probe's own defects — a `std::string_view` used without
+including `<string_view>` (cpplet's `<string>` only forward-declares
+`basic_string_view`, libc++'s does not), and a trace line that
+printed a `string_view` out of an unordered_map iterator, which trips
+#946's own shape. Both looked exactly like compiler bugs until the
+probe was read as carefully as the compiler.
