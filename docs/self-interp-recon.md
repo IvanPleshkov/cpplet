@@ -1016,18 +1016,31 @@ Filed from this ladder:
   instantiated twice, once per spelling, which points at the two-speller
   contract.
 
-**Phase 4, deliberately not filed yet.** `Preprocessor::run()` returns a
-stream containing nothing but the EOF token — the macro never expands, no
-diagnostic, exit code normal. Repro:
-`./cpplet --program --execute -I std -I src sx-p4b.cpp src/preprocessor/*.cpp
-src/lexer/*.cpp src/diagnostics/*.cpp`. It is left off the tracker on
-purpose: `push_source` calls the phase-2 and phase-3 modules that #924
-breaks, and a verbatim replay of `push_source`'s own body in the same
-merged program DOES trap at the splicer. So the most likely reading is
-#924 wearing a different face — the same defect going quiet in one build
-configuration and loud in another. Re-measure once #924 lands; if it
-survives, it is an independent silent-wrong-answer bug and should be filed
-as one.
+* **#927** (critical) — the parser folds `virtual void run(N& r) = 0;` into
+  an EXPRESSION: `(N & r) = 0` is well-formed, so `virtual`/`void`/`run`
+  are orphaned and no method is created. Needs all three of pure, non-const
+  member, and exactly one parameter that is an identifier-spelled class by
+  non-const reference or pointer; `const` on either side, a second
+  parameter, a body, or an `int` parameter all parse correctly. One site,
+  and it is `Phase::run(Node&)` at pipeline.h:50 — so the whole
+  rule-rewriting pipeline is unreachable. `Rule::apply(Node&, size_t)
+  const = 0` survives only because it is a const member.
+* **#928** (critical) — phase 4's cause, and it is NOT #924. The
+  `Preprocessor` constructor is never called: the IR has no `Call
+  Preprocessor`, only positional field writes in declaration order, so
+  `std::string("<probe>")` lands in the `int` field `cpp_standard_` and
+  `src` lands in the `vector` field `all_sources_`. `run()` then reports
+  `srcs=27` — the string's size read at the vector's offset. This is
+  #882's positional fallback on the PAREN path, which the brace-side
+  aggregate predicate does not gate. Six minimization attempts all pass,
+  so the pick failure is specific to this constructor or to the merge.
+
+**Phases 1–3 chained are byte-correct.** With #924's two array shapes
+worked around in scratch copies, a verbatim replay of `push_source`'s body
+returns `mapped=27 spliced=27 tokens=12`, identical to the host — and the
+phase-3 probe's full token-kind histogram matches the host exactly. So
+#924 is the ONLY blocker of phases 2 and 3, established by construction
+rather than by hope: patch just that shape and both phases return 42.
 
 **A method note that cost an hour.** The parser rung first came back with
 `FieldAccess index out of range`, and the trap was in the **probe's own**
