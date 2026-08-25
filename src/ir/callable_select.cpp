@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
+#include <vector>
 
 // Implementation notes live with the API docs in callable_select.h;
 // the named policies [P1]–[P9] referenced below are defined there.
@@ -243,7 +244,37 @@ bool class_declares_ctor_template(const Class* cls) {
 // recursing.
 namespace {
 thread_local int g_udc_probe_depth = 0;
+
+// Is `base` a (direct or indirect, virtual or not) base class of
+// `derived`?  Deliberately a local BFS rather than the Lowerer's
+// `path_to_subobject`: the scorer only needs the yes/no, and a
+// scoring header has no business depending on subobject LAYOUT.
+// Ambiguity is not consulted for the same reason — an ambiguous base
+// is ill-formed either way, and the argument-emitting side (which
+// does use `path_to_subobject`) is where that has to be decided.
+bool class_has_base(const Class* derived, const Class* base) {
+    if (!derived || !base || derived == base) return false;
+    std::vector<const Class*> work{derived};
+    std::vector<const Class*> seen;
+    while (!work.empty()) {
+        const Class* c = work.back();
+        work.pop_back();
+        if (!c) continue;
+        if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
+        seen.push_back(c);
+        if (seen.size() > 256) return false;  // malformed-graph backstop
+        for (const Class* b : c->bases) {
+            if (b == base) return true;
+            work.push_back(b);
+        }
+        for (const Class* vb : c->virtual_subobjects) {
+            if (vb == base) return true;
+            work.push_back(vb);
+        }
+    }
+    return false;
 }
+}  // namespace
 
 static bool has_converting_ctor(Class* cls, const TypePtr& at) {
     if (!cls || !at || g_udc_probe_depth > 0) return false;
@@ -439,6 +470,33 @@ int ctor_param_score(const Function& ctor,
     if (at->kind == TypeKind::Struct
         && pt->kind != TypeKind::Struct) {
         return -1;
+    }
+    // [dcl.init.ref]/5 — a reference to a BASE binds directly to a
+    // derived-class argument. #940: without this the CB-49 rejection
+    // just below swallowed it, `pick_constructor` found nothing, and
+    // `A a(d);` fell through to the P0960 paren-AGGREGATE fallback in
+    // `lower_var_decl` — which assigns the args to the first N members
+    // positionally. So the ctor body never ran and the object came out
+    // holding the arguments in whatever slots they landed in, with no
+    // diagnostic. That is what kept `Preprocessor pp(fs, d, path, src)`
+    // (a `VirtualFileSystem&` param taking a derived filesystem) from
+    // ever being constructed under self-interpretation.
+    //
+    // Ranked at 85: below an exact same-class lvalue bind (100) and
+    // below the AST-fallback name match (90), because a derived-to-
+    // base bind is a worse conversion than either; well above the
+    // builtin (30) and user-defined-conversion (0) tiers.
+    //
+    // Reference params only. A by-value `Base` parameter taking a
+    // `Derived` argument is legal too (it slices), but letting it
+    // score here would also make an unrelated-class by-value candidate
+    // look viable to callers that never emit the slice; the by-value
+    // path is `slice_to_base_subobject`'s and is left alone.
+    if (pt->kind == TypeKind::Struct
+        && at->kind == TypeKind::Struct
+        && pv.type && pv.type->kind == TypeKind::Reference
+        && class_has_base(at->class_def, pt->class_def)) {
+        return 85;
     }
     // Both Struct but DIFFERENT classes — no concrete ctor takes
     // `array<int,4>&` and binds via `const span&` etc. Reject so

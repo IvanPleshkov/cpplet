@@ -1,0 +1,78 @@
+// #940 — a constructor parameter of type `Base&` taking a DERIVED
+// argument. `ctor_param_score` rejected every "both Struct, different
+// classes" pair outright (CB-49), so `pick_constructor` found nothing,
+// and `lower_var_decl` then took its P0960 paren-AGGREGATE fallback —
+// which assigns the arguments to the first N members POSITIONALLY.
+//
+// The failure mode is the worst kind: the constructor body never runs,
+// no diagnostic is produced, and the object comes out holding the
+// arguments in whatever slots they happened to land in. `probe_order`
+// below is the direct evidence — before the fix `n_` read back the
+// value of the SECOND argument only because the member order happened
+// to line up; swapping the members made it read garbage instead.
+//
+// This is what kept `Preprocessor pp(fs, diags, path, src)` — a
+// `VirtualFileSystem&` parameter taking a derived filesystem — from
+// ever being constructed under self-interpretation.
+
+struct Base { int b = 1; virtual ~Base() {} virtual int who() const { return 1; } };
+struct Derived : Base { int d = 2; int who() const override { return 10; } };
+
+// A second, unrelated base so the interesting case (a base at a
+// NON-ZERO subobject offset) is covered too.
+struct Other { int o = 3; virtual ~Other() {} virtual int who2() const { return 3; } };
+struct Both : Other, Base { int t = 4; int who() const override { return 20; } };
+
+struct Holder {
+    Holder(Base& b, int n);
+    int seen_who() const { return ran_ * 1000 + b_.who(); }
+    int n() const { return n_; }
+    bool ran() const { return ran_; }
+private:
+    Base& b_;
+    int n_ = 0;
+    bool ran_ = false;
+};
+
+Holder::Holder(Base& b, int n) : b_(b), n_(n), ran_(true) {}
+
+// Member order deliberately NOT matching the parameter order: under
+// the aggregate fallback this reads back nonsense rather than
+// accidentally-right values.
+struct Reordered {
+    Reordered(Base& b, int n);
+    int n() const { return n_; }
+    bool ran() const { return ran_; }
+private:
+    int n_ = 0;
+    bool ran_ = false;
+    Base& b_;
+};
+
+Reordered::Reordered(Base& b, int n) : n_(n), ran_(true), b_(b) {}
+
+int main() {
+    Derived d;
+    Holder h(d, 11);
+    if (!h.ran()) return 50;            // the ctor body must RUN
+    if (h.n() != 11) return 51;
+    if (h.seen_who() != 1010) return 52;  // virtual dispatch through the base ref
+
+    Reordered r(d, 12);
+    if (!r.ran()) return 53;
+    if (r.n() != 12) return 54;
+
+    // Base at a non-zero offset in the derived object.
+    Both bo;
+    Holder h2(bo, 13);
+    if (!h2.ran()) return 55;
+    if (h2.n() != 13) return 56;
+    if (h2.seen_who() != 1020) return 57;
+
+    // Exact-type binding kept working throughout — pin it.
+    Base plain;
+    Holder h3(plain, 14);
+    if (!h3.ran()) return 58;
+    if (h3.seen_who() != 1001) return 59;
+    return 42;
+}
