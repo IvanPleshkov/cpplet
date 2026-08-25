@@ -1,0 +1,45 @@
+// #942 — a receiver whose DECLARED TYPE is written qualified
+// (`ns::N d;` / `Outer::Nested d;`). `infer_type`'s MemberAccess
+// branch rejected a `QualifiedName` base outright, so `d.field` had no
+// AST-level type.
+//
+// Narrow, and therefore easy to miss: a member CALL takes the
+// `resolved_decl` shortcut earlier in the same branch, `d.field` in a
+// condition or an `int` initializer never asks for the type, and
+// lowering resolves the class its own way. What breaks is a site that
+// NEEDS the type — `std::cout << d.n` finds no viable `operator<<`
+// for an untyped operand and lowers to a BUILTIN shift over `cout`,
+// which traps as "unsupported pointer binary op".
+#include <iostream>
+
+namespace ns { struct N { int n = 0; int get() const { return n; } }; }
+struct Outer { struct Nested { int n = 0; }; };
+struct Plain { int n = 0; };
+
+int main() {
+    ns::N a;
+    a.n = 3;
+    std::cout << a.n << "\n";
+    if (a.n != 3) return 50;
+
+    Outer::Nested b;
+    b.n = 4;
+    std::cout << b.n << "\n";
+    if (b.n != 4) return 51;
+
+    // Arithmetic on the field needs the type too.
+    std::cout << (b.n + 1) << "\n";
+
+    // The routes that always worked — pinned so a fix that only moves
+    // the failure is visible.
+    std::cout << a.get() << "\n";        // member CALL
+    using ns::N;
+    N c;
+    c.n = 5;
+    std::cout << c.n << "\n";            // unqualified after using
+    Plain d;
+    d.n = 6;
+    std::cout << d.n << "\n";            // never qualified
+    if (c.n + d.n != 11) return 52;
+    return 42;
+}

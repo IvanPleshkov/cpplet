@@ -1,0 +1,50 @@
+// #945 — a member's return type written PARTLY qualified inside its
+// own namespace (`chrono::year year() const;` in `namespace
+// std::chrono`) is spellable there and nowhere else. `infer_type`
+// hands the spelling to the caller verbatim, so at a use site outside
+// the namespace `chrono::year` resolves to nothing.
+//
+// The sibling hazard for a bare TEMPLATE-ID head was already covered
+// (`It<int>` → `ns::It<int>`, #517); the partly-qualified NAME shape
+// was not. Prepend only the part of the namespace path the written
+// prefix does NOT already spell.
+//
+// Silent and nasty downstream: the deduced local lowers with NO IR
+// type, and a conversion applied to it — `(int)y` — simply
+// disappears, so a struct gets compared against an integer as if it
+// were one. That is how it showed up: `std::chrono`'s calendar
+// getters returned the right VALUE and the wrong TYPE.
+#include <chrono>
+
+namespace a {
+namespace b {
+struct Inner { int v = 0; };
+template<class T> struct Wrap { T t{}; };
+struct H {
+    // Written with its own namespace as the prefix — legal here,
+    // unspellable at the call site below.
+    b::Inner get() const { Inner i; i.v = 9; return i; }
+    // The #517 shape, kept alongside so both stay pinned.
+    Wrap<int> wrapped() const { Wrap<int> w; w.t = 4; return w; }
+};
+}
+}
+
+int main() {
+    using a::b::H;
+    H h;
+    auto g = h.get();
+    if (g.v != 9) return 50;
+    auto w = h.wrapped();
+    if (w.t != 4) return 51;
+
+    // The shape from the standard library that found it.
+    std::chrono::year_month_day ymd{std::chrono::year(2024),
+                                    std::chrono::month(2),
+                                    std::chrono::day(29)};
+    auto y = ymd.year();
+    if ((int)y != 2024) return 52;
+    auto m = ymd.month();
+    if ((unsigned)m != 2) return 53;
+    return 42;
+}

@@ -2769,6 +2769,7 @@ NodePtr infer_type(const Node& expr,
             // files instances under their `name<args>` form) and
             // route the lookup through it.
             std::string tid_canonical;
+            std::vector<std::string_view> qualified_path;
             if (base->kind == NodeKind::TemplateId) {
                 // Recursive spelling so nested-TemplateId args
                 // (`outer<int, myalloc<int>>`) canonicalise to the
@@ -2785,6 +2786,38 @@ NodePtr infer_type(const Node& expr,
                                         tid_canonical)) {
                     return nullptr;
                 }
+            } else if (base->kind == NodeKind::QualifiedName) {
+                // #942 — a receiver whose declared type is written
+                // QUALIFIED (`ns::N d;` / `Outer::Nested d;`) was
+                // rejected outright here, and `base->text` is empty
+                // for a QualifiedName anyway, so even reaching the
+                // lookup below would have looked up "".
+                //
+                // Field access was the whole of the damage, and it is
+                // easy to miss: a member CALL takes the
+                // `method.resolved_decl` shortcut at the top of this
+                // branch, `d.field` in a condition or an `int`
+                // initializer never asks for the type, and lowering
+                // has its own class resolution. What breaks is a site
+                // that needs the AST-level type of `d.field` —
+                // `std::cout << d.n` finds no viable `operator<<` for
+                // an untyped operand and lowers to a BUILTIN shift
+                // over `cout`, trapping as "unsupported pointer binary
+                // op".
+                //
+                // Spell the path from the components and let the same
+                // lookup below do the work. A component that is not a
+                // plain NameRef (`Cont<int>::iterator`) keeps today's
+                // decline: the TemplateId cascade above is where that
+                // shape belongs.
+                for (const auto& c : base->children) {
+                    if (!c || c->kind != NodeKind::NameRef) {
+                        qualified_path.clear();
+                        break;
+                    }
+                    qualified_path.push_back(c->text);
+                }
+                if (qualified_path.empty()) return nullptr;
             } else if (base->kind != NodeKind::NameRef) {
                 return nullptr;
             }
@@ -2802,10 +2835,13 @@ NodePtr infer_type(const Node& expr,
                 r.kind = LookupKind::Ordinary;
                 return lookup(st, r);
             };
-            std::vector<std::string_view> unqualified = {
-                base->kind == NodeKind::TemplateId
-                    ? st.intern(tid_canonical)
-                    : base->text};
+            std::vector<std::string_view> unqualified =
+                !qualified_path.empty()
+                    ? qualified_path
+                    : std::vector<std::string_view>{
+                          base->kind == NodeKind::TemplateId
+                              ? st.intern(tid_canonical)
+                              : base->text};
             // #517 — the leaf-everywhere `tid_canonical` spelling above
             // truncates a QualifiedName ARGUMENT to
             // its leaf, so `RI<Cont<int>::iterator>` keys as
@@ -3425,9 +3461,27 @@ NodePtr infer_type(const Node& expr,
             // when the caller really sits outside it, so the spelling
             // dump goldens pin for same-namespace code is untouched.
             auto qualify_for_caller = [&](NodePtr t) -> NodePtr {
-                if (!t || t->kind != NodeKind::TemplateId
-                    || t->children.empty() || !t->children[0]
-                    || t->children[0]->kind != NodeKind::NameRef) {
+                // #945 — the same hazard one spelling over, and the one
+                // the #942 QualifiedName receiver arm made reachable: a
+                // member's type slot written PARTLY qualified inside its
+                // own namespace (`chrono::year year() const;` in
+                // `namespace std::chrono`) is spellable there and
+                // nowhere else. Copied verbatim to a caller at global
+                // scope, `chrono::year` resolves to nothing, the local
+                // it deduces lowers with NO IR type, and the `(int)y`
+                // conversion silently disappears — the struct is
+                // compared to an int as if it were one.
+                //
+                // Prepend only the part of the namespace path the
+                // written prefix does NOT already spell: `chrono::year`
+                // under `std::chrono` gets `std`, not `std::chrono`.
+                const bool is_qname = t && t->kind == NodeKind::QualifiedName
+                                      && t->children.size() >= 2;
+                if (!t
+                    || (!is_qname
+                        && (t->kind != NodeKind::TemplateId
+                            || t->children.empty() || !t->children[0]
+                            || t->children[0]->kind != NodeKind::NameRef))) {
                     return t;
                 }
                 std::vector<std::string_view> ns_path;
@@ -3448,6 +3502,50 @@ NodePtr infer_type(const Node& expr,
                 for (const Scope* s = scope; s; s = s->parent) {
                     if (s == ns) return t;
                 }
+                // `ns_path` was collected innermost-first; the written
+                // spelling reads outermost-first.
+                std::vector<std::string_view> outer(ns_path.rbegin(),
+                                                    ns_path.rend());
+                auto make_path_prefix = [&](std::size_t count,
+                                            const Node& src) {
+                    std::vector<NodePtr> out;
+                    for (std::size_t i = 0; i < count; ++i) {
+                        auto nr = std::make_unique<Node>();
+                        nr->kind = NodeKind::NameRef;
+                        nr->text = outer[i];
+                        nr->start_loc = src.start_loc;
+                        nr->end_loc = src.end_loc;
+                        out.push_back(std::move(nr));
+                    }
+                    return out;
+                };
+                if (is_qname) {
+                    // Components before the leaf are what the type
+                    // already spells. Find where that prefix sits in the
+                    // namespace path and prepend only what precedes it;
+                    // a prefix that is not a suffix of the path is
+                    // something else entirely and is left alone.
+                    std::vector<std::string_view> written;
+                    for (std::size_t i = 0; i + 1 < t->children.size(); ++i) {
+                        if (!t->children[i]
+                            || t->children[i]->kind != NodeKind::NameRef) {
+                            return t;
+                        }
+                        written.push_back(t->children[i]->text);
+                    }
+                    if (written.empty() || written.size() >= outer.size()) {
+                        return t;
+                    }
+                    const std::size_t start = outer.size() - written.size();
+                    for (std::size_t i = 0; i < written.size(); ++i) {
+                        if (outer[start + i] != written[i]) return t;
+                    }
+                    auto prefix = make_path_prefix(start, *t);
+                    if (prefix.empty()) return t;
+                    for (auto& c : t->children) prefix.push_back(std::move(c));
+                    t->children = std::move(prefix);
+                    return t;
+                }
                 // Only qualify a name the namespace actually declares.
                 const auto* nh = ns->find_direct(t->children[0]->text);
                 if (!nh || nh->empty()) return t;
@@ -3455,13 +3553,8 @@ NodePtr infer_type(const Node& expr,
                 qn->kind = NodeKind::QualifiedName;
                 qn->start_loc = t->start_loc;
                 qn->end_loc = t->end_loc;
-                for (auto it = ns_path.rbegin(); it != ns_path.rend(); ++it) {
-                    auto nr = std::make_unique<Node>();
-                    nr->kind = NodeKind::NameRef;
-                    nr->text = *it;
-                    nr->start_loc = t->start_loc;
-                    nr->end_loc = t->end_loc;
-                    qn->children.push_back(std::move(nr));
+                for (auto& part : make_path_prefix(outer.size(), *t)) {
+                    qn->children.push_back(std::move(part));
                 }
                 qn->children.push_back(std::move(t->children[0]));
                 t->children[0] = std::move(qn);
