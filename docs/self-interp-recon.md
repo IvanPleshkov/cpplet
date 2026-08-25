@@ -1118,7 +1118,29 @@ That second one is phase 7's remaining blocker, and it is the
 `keyword_table()` idiom exactly — three occurrences in
 src/lexer/token_lexer.cpp.
 
-**Method note.** The Tree IR prints a function-`static` as `(Local t …)`,
-which cost an hour: it reads as "statics have automatic storage", and the
-counter probe disproves that immediately. The dump's spelling is not
-evidence about storage class.
+**The parser rung moved too.** With #927 fixed it gets past
+`Pipeline::run` into the prefold phase and dies in `ChildList::clear()` →
+`vector<unique_ptr<Node>>::clear()` → `_reset_cell`, on
+`allocator_traits<Allocator>::destroy` at std/vector:671 — one of TWELVE
+`"call target unresolved"` Placeholders that instantiation carries, all of
+them the same `construct`/`destroy` family. Filed as **#930**, with five
+neighbour shapes ruled out by probe (a small local element type, the same
+across two TUs under `--program`, placement-new plus explicit dtor, the
+`std::array` fill / NSDMI / chained-assign that follow in the same
+function, and a `unique_ptr<array<vector<…>>>` subscript) — so the trigger
+is specific to `Node` as the pointee, not to `unique_ptr` elements
+generally: `vector<unique_ptr<Phase>>` in the same program resolves fine.
+
+That is also a **correction to today's #862 closure**, which claimed zero
+remaining unresolved call sites in this family on the strength of a
+322 → 325 instance count. The count was real; the conclusion drawn from it
+was not, because the sweep did not cover this instantiation. #862's own
+symptom stays fixed; #930 is the surviving leg.
+
+**Method notes.** Two, both of which cost time this wave. The Tree IR
+prints a function-`static` as `(Local t …)`, which reads as "statics have
+automatic storage" and is not evidence of anything — the counter probe
+disproves it immediately. And when a trace names a function, read the
+Placeholder's `@line:col` out of the IR dump instead of guessing which
+statement inside it is unbuilt: four probe rounds went into guessing
+`_reset_cell`'s placement-new before the dump named its first line.
