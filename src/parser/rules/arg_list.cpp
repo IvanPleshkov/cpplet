@@ -7,6 +7,29 @@ using namespace rules;
 
 namespace {
 
+// True when some comma-separated position inside `p` holds a literal.
+// A parameter-declaration-clause never can (see the #933 note in
+// `apply`), so this is a proof that `p` is an argument list.
+bool any_literal_at_arg_position(const Node& p) {
+    auto is_literal = [](NodeKind k) {
+        return k == NodeKind::IntegerLit || k == NodeKind::FloatLit
+            || k == NodeKind::StringLit  || k == NodeKind::CharLit
+            || k == NodeKind::BoolLit    || k == NodeKind::NullPtrLit;
+    };
+    // Positions 0, 2, 4, … are the elements; the odd ones must be the
+    // separating commas for this to be a comma chain at all.
+    for (std::size_t k = 0; k < p.children.size(); k += 2) {
+        const Node* e = p.children[k].get();
+        if (!e) return false;
+        if (is_literal(e->kind)) return true;
+        if (k + 1 < p.children.size()
+            && !is_punct(p.children[k + 1].get(), PunctuatorId::Comma)) {
+            return false;
+        }
+    }
+    return false;
+}
+
 // `Expr , Expr [, Expr]*` → ArgList. Requires at least one comma, so a
 // solo expression inside `( )` remains a plain ParenGroup{Expr} —
 // that shape is what `if`/`while`/`func-call` (single-arg) expect.
@@ -36,7 +59,30 @@ public:
         // never a call-arg list — defer to `param-list` so bare-
         // NameRef-as-type params (`f(O, O)`) keep their declaration
         // interpretation.
-        if (p.is_pack) return {};
+        //
+        // #933 — with ONE exception, and it is a proof rather than a
+        // heuristic: a parameter-declaration-clause cannot have a
+        // LITERAL where a parameter goes. `void f(int, int = 3)` puts
+        // its 3 after an `=`, never at a comma-separated position, and
+        // the scan below already refuses that shape (the `=` breaks
+        // the comma chain, so `consume != children.size()`). So a
+        // literal at an argument position settles [dcl.ambig.res]
+        // outright: this is an initialiser, not a declarator.
+        //
+        // Without it, `V g(3, 7);` at NAMESPACE scope folded to
+        // nothing at all — `arg-list` deferred, `param-list` could not
+        // fire on literals, and the declaration was left as loose
+        // tokens under Root (`use of undeclared name g` at the first
+        // use). Block scope was unaffected because `close_frame` only
+        // reads the declarator context where a declaration is what a
+        // `Type Name (` prefix most likely means. One argument was
+        // unaffected too, because `paren-expr` folds a solo expression
+        // before `var-decl` looks.
+        //
+        // Deliberately NOT extended to a NAME argument: `V g(x, y);`
+        // IS a function declaration per [dcl.ambig.res], and deciding
+        // otherwise needs the lookup this phase does not have.
+        if (p.is_pack && !any_literal_at_arg_position(p)) return {};
         const Node* first = peek(p, 0);
         // Type-trait intrinsics like `__is_trivially_constructible(T,
         // const T&)` take type arguments, not expressions. Accept

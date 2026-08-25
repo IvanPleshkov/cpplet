@@ -1,0 +1,96 @@
+// #933 — a namespace-scope variable with a MULTI-ARGUMENT parenthesised
+// initializer never folded into a declaration at all.
+//
+//     V g(3, 7);          // at namespace scope: left as loose tokens
+//
+// `--dump-ast` showed the tokens sitting under Root unclaimed —
+// `(TokenKw static) (NameRef V) (NameRef g) (ParenGroup pack …)
+// (TokenPunct ;)` — and the first use reported "use of undeclared
+// name g".
+//
+// Cause: CB-178's `is_pack` marker. `close_frame` sets it when a
+// ParenGroup's left context is `Type Name (`, meaning "these are
+// parameters, not call arguments", and `arg-list` defers to
+// `param-list` on it. At namespace scope that context always looks
+// like a declarator, so `arg-list` stood down — and `param-list` could
+// not fire either, because `3` is not a parameter. Nothing folded.
+//
+// Why the neighbours were fine, which is what made this hard to see:
+//   * ONE argument — `paren-expr` folds a solo expression into a
+//     ParenExpr before `var-decl` looks, so `is_pack` never matters;
+//   * braces `V g{3, 7}` — a different rule entirely;
+//   * block scope — `close_frame` does not read a declarator context
+//     there, so `arg-list` fires normally.
+//
+// The fix is a PROOF, not a heuristic: a parameter-declaration-clause
+// cannot hold a literal at a comma-separated position. `void f(int,
+// int = 3)` puts its 3 after an `=`, which the arg-list scan already
+// refuses (the `=` breaks the comma chain). So a literal there settles
+// [dcl.ambig.res] outright.
+//
+// Deliberately NOT extended to name arguments: `V g(x, y);` IS a
+// function declaration per [dcl.ambig.res], and the checks below pin
+// that both ways.
+//
+// Exit codes follow the #901 convention: 42 = ran to the end and
+// passed, 50+ = the numbered check that failed.
+
+#include <string>
+#include <vector>
+
+struct V {
+    int n;
+    V(int a, int b) : n(a * b) {}
+    V(int a) : n(a) {}
+};
+
+V plain(3, 7);
+static V with_static(4, 5);
+static V three_args_via_two(2, 6);
+namespace ns {
+V inside(3, 3);
+}
+// One argument and the brace form kept working throughout; they are
+// here so a future narrowing cannot trade one for the other.
+V one_arg(9);
+V braced{2, 8};
+
+// Containers are the reason this matters for self-hosting.
+static std::vector<int> vec(3, 7);
+static std::string str(4, 'z');
+
+// --- the guard side: these must STAY function declarations --------
+struct O { int v; };
+int takes_two(O, O);              // [dcl.ambig.res]: a declaration
+int takes_two(O a, O b) { return a.v + b.v; }
+int with_default(int a, int b = 3);
+int with_default(int a, int b) { return a + b; }
+
+int main() {
+    if (plain.n != 21) return 50;
+    if (with_static.n != 20) return 51;
+    if (three_args_via_two.n != 12) return 52;
+    if (ns::inside.n != 9) return 53;
+    if (one_arg.n != 9) return 54;
+    if (braced.n != 16) return 55;
+
+    if (vec.size() != 3) return 56;
+    if (vec[0] != 7) return 57;
+    if (vec[2] != 7) return 58;
+
+    if (str.size() != 4) return 59;
+    if (str[3] != 'z') return 60;
+
+    // A local with the same spelling — always worked, pinned anyway.
+    V local(6, 7);
+    if (local.n != 42) return 61;
+
+    // The declarations that must have stayed declarations.
+    O x{1};
+    O y{2};
+    if (takes_two(x, y) != 3) return 62;
+    if (with_default(4) != 7) return 63;
+    if (with_default(4, 10) != 14) return 64;
+
+    return 42;
+}
