@@ -1010,6 +1010,60 @@ Function* Lowerer::resolve_call_target_free(const Node& n, const Node& callee) {
             if (m && !ambig) target = m;
         }
     }
+    // #926 — a callee qualified by a class-template SPECIALIZATION:
+    // `tget<U, Tail...>::at(s.tail_)`, std/variant's by-type slot
+    // walker calling the NEXT link in its own chain. Neither route
+    // above reaches it — a `TemplateId` qualifier has no `text` for
+    // the #639 base-walk, and a `resolved_decl` pinned on it names the
+    // PRIMARY template, which never gets an ir::Function. So it fell
+    // through to the bare-name fallback below, which looks `at` up
+    // from `current_scope_` — the enclosing class's OWN scope — and
+    // bound the call to ITSELF. The walker then never advanced past
+    // its own link and ran off the end of the storage chain
+    // ("FieldAccess index out of range"), which is what
+    // `variant<int, string_view> p; p = sv;` traps on.
+    //
+    // Only the LOWERING-time instance takes this path: an instance
+    // created during the semantic phase has its call sites pinned by
+    // run_pipeline's resolve fixpoint, which is why the identical
+    // program passes as soon as any `get<T>` elsewhere in the TU
+    // forces the walker to be built early (#855's drain/resolve
+    // fixpoint mints these instances but does not pin a call whose
+    // qualifier only resolves through the registry).
+    //
+    // `class_for_qualifier`'s #581 branch chases a TemplateId
+    // qualifier through the instance registry to the instantiated
+    // class, which is exactly what is needed. The #639 note that it is
+    // "not usable here" is about a BARE NameRef qualifier, where the
+    // class name is shadowed in ordinary lookup by the destructor
+    // Declaration; a TemplateId carries no such name and is unaffected.
+    if (!target && callee.kind == NodeKind::QualifiedName
+        && callee.children.size() >= 2 && name_node
+        && name_node->kind == NodeKind::NameRef) {
+        const Node* qual = callee.children[callee.children.size() - 2].get();
+        const bool qual_is_specialization =
+            qual
+            && (qual->kind == NodeKind::TemplateId
+                || (qual->kind == NodeKind::QualifiedName
+                    && !qual->children.empty()
+                    && qual->children.back()
+                    && qual->children.back()->kind == NodeKind::TemplateId));
+        if (qual_is_specialization) {
+            if (Class* qcls = class_for_qualifier(*qual)) {
+                int argc = -1;
+                if (n.children.size() >= 2 && n.children[1]
+                    && n.children[1]->kind == NodeKind::ArgList) {
+                    argc = static_cast<int>(n.children[1]->children.size());
+                }
+                bool ambig = false;
+                Function* m = callable_select::find_method(
+                    qcls, name_node->text, ambig,
+                    /*receiver_is_const=*/false, argc,
+                    /*receiver_is_rvalue=*/false);
+                if (m && !ambig) target = m;
+            }
+        }
+    }
     // Fallback for synth call sites that don't pre-populate
     // `resolved_decl` (e.g. `lower_coroutines` emitting
     // `__cpplet_set_current_frame(__frame)`): walk the scope

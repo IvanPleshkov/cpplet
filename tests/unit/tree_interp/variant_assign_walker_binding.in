@@ -1,0 +1,70 @@
+// #926 — `variant<int, string_view> p; p = sv;`. The converting ctor
+// instance is created at LOWERING time, so nothing had pinned the call
+// sites in its body. Its walker call `tget<U, Tail...>::at(s.tail_)`
+// is qualified by a class-template SPECIALIZATION, which neither the
+// pinned-decl route nor the #639 base walk can resolve — so it fell
+// through to the bare-name fallback, which looked `at` up from the
+// ENCLOSING CLASS's own scope and bound the call to ITSELF. The walker
+// never advanced past its own link and ran off the end of the storage
+// chain: "FieldAccess index out of range".
+//
+// The bug only shows when NOTHING ELSE in the TU builds the walker
+// during the semantic phase — one `get<T>` ahead of the assignment
+// made the identical program pass. So each case below gets its own
+// variant type, and the `get` checks come after all the plain ones.
+#include <variant>
+#include <string_view>
+#include <string>
+#include <utility>
+
+struct S {
+    int a;
+    int b;
+};
+
+template <class T>
+struct Box {
+    T v;
+};
+
+int main() {
+    // The reported shape: an alternative reached through an alias
+    // (`std::string_view` -> `basic_string_view<char, …>`).
+    std::variant<int, std::string_view> a;
+    a = std::string_view("abc", 3);
+    if (a.index() != 1) return 50;
+
+    std::variant<int, std::string> b;
+    b = std::string("abc");
+    if (b.index() != 1) return 51;
+
+    // Alternatives that passed before must keep passing.
+    std::variant<int, std::pair<int, int>> c;
+    c = std::pair<int, int>(1, 2);
+    if (c.index() != 1) return 52;
+
+    std::variant<int, Box<int>> d;
+    d = Box<int>{5};
+    if (d.index() != 1) return 53;
+
+    std::variant<int, S> e;
+    e = S{1, 2};
+    if (e.index() != 1) return 54;
+
+    std::variant<int, double> f;
+    f = 2.5;
+    if (f.index() != 1) return 55;
+
+    // Arm 0 still reachable, and the stored VALUE must be right — the
+    // index alone would not catch a walker that landed one link off.
+    std::variant<int, std::string_view> g;
+    g = 7;
+    if (g.index() != 0) return 56;
+    if (std::get<int>(g) != 7) return 57;
+
+    if (std::get<std::string_view>(a).size() != 3) return 58;
+    if (std::get<std::string>(b).size() != 3) return 59;
+    if (std::get<S>(e).b != 2) return 60;
+
+    return 42;
+}
