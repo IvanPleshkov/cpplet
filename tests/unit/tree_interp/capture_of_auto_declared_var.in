@@ -1,0 +1,49 @@
+// #941 — a PLAIN capture of an `auto`-declared variable.
+// `bind_capture_types` runs at `build_scopes` time, ~140 passes before
+// `resolve_auto_types#1`, so what it spliced into the closure field
+// was the `auto` ANCHOR itself. Nothing ever revisits it: resolve_auto
+// works from an INITIALIZER and a capture field has none. The field
+// lowered to `Reference(?)` and every use through the capture became a
+// `Placeholder` that traps the moment the lambda is called.
+//
+// Affects any class-typed `auto` local — a container, a user type, and
+// (the shape that stopped the execution ladder) another LAMBDA, whose
+// type can only ever be spelled `auto`.
+#include <vector>
+#include <string>
+
+struct S { int f() const { return 7; } };
+
+int main() {
+    // The shape with no spelling but `auto`.
+    auto inner = [](int x) { return x * 2; };
+    auto by_ref = [&](int y) { return inner(y) + 1; };
+    if (by_ref(5) != 11) return 50;
+    auto by_val = [inner](int y) { return inner(y) + 2; };
+    if (by_val(5) != 12) return 51;
+    auto named = [&inner](int y) { return inner(y) + 3; };
+    if (named(5) != 13) return 52;
+
+    // A std container declared `auto`.
+    auto v = std::vector<int>{1, 2, 3};
+    auto vsize = [&]() { return static_cast<int>(v.size()); };
+    if (vsize() != 3) return 53;
+
+    // A user class declared `auto`.
+    auto s = S();
+    auto sf = [&]() { return s.f(); };
+    if (sf() != 7) return 54;
+
+    // A captured `auto` string, by value — the field must be the
+    // referent type, not a reference to it ([expr.prim.lambda.capture]/10).
+    auto text = std::string("abc");
+    auto tlen = [text]() { return static_cast<int>(text.size()); };
+    if (tlen() != 3) return 55;
+
+    // Builtins always worked — pin them so a fix that only moves the
+    // failure is visible.
+    auto n = 5;
+    auto plus = [&]() { return n + 1; };
+    if (plus() != 6) return 56;
+    return 42;
+}

@@ -37,3 +37,23 @@ void bind_capture_types(SymbolTable& st, Node& root);
 //
 // Run AFTER `mark_dependent_names` so the source pins exist.
 void sync_closure_init_resolutions(SymbolTable& st, Node& root);
+
+// #941 — re-splice a PLAIN capture's field type once `resolve_auto`
+// has run. `bind_capture_types` above runs at `build_scopes` time,
+// roughly 140 passes before `resolve_auto_types#1`: when the captured
+// variable was declared `auto`, what it spliced into the closure
+// field was the `auto` ANCHOR itself, and nothing ever revisits it —
+// resolve_auto works from an INITIALIZER, and a closure capture field
+// has none. The field then lowered to `Reference(?)` / `?`, so every
+// use through the capture became a `Placeholder` and trapped at run
+// time ("expression kind not yet supported: Placeholder").
+//
+// Same traversal and same pairing as the two passes above; splices
+// only when the field's type still carries an `auto` anchor AND the
+// outer declaration now has a real type, so it is a no-op for
+// everything already bound.
+//
+// Run AFTER `resolve_auto_types#1` and BEFORE the overload/auto
+// fixpoint, so the closure body's member calls resolve against a
+// typed field on the first hop.
+void resolve_capture_auto_types(SymbolTable& st, Node& root);

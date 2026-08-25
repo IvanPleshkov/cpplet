@@ -1385,3 +1385,107 @@ void sync_walk(Node& n, Node& root, Scope* current, SymbolTable& st) {
 void sync_closure_init_resolutions(SymbolTable& st, Node& root) {
     sync_walk(root, root, &st.root(), st);
 }
+
+namespace {
+
+// True when `t` is the `auto` anchor a capture field carries, in
+// either of the two shapes `lower_lambdas` synthesises: bare
+// `BuiltinType auto` (by-value capture) or `ReferenceType(auto)`
+// (by-reference capture). `out_slot` receives the node to overwrite.
+bool capture_auto_anchor(Node& t, Node** out_slot, bool& by_ref) {
+    if (is_auto_builtin(t)) {
+        *out_slot = &t;
+        by_ref = false;
+        return true;
+    }
+    if (t.kind == NodeKind::ReferenceType
+        && !t.children.empty() && t.children[0]
+        && is_auto_builtin(*t.children[0])) {
+        *out_slot = t.children[0].get();
+        by_ref = true;
+        return true;
+    }
+    return false;
+}
+
+// See declaration in bind_capture_types.h.
+void resolve_captures_for_lambda(Node& le, Node& root, Scope* enclosing,
+                                 SymbolTable& st) {
+    if (le.text.empty()) return;
+    if (le.children.empty()
+        || le.children[0]->kind != NodeKind::CaptureList) return;
+    Node& caps = *le.children[0];
+
+    Node* closure = find_closure_class(root, le.text);
+    if (!closure || closure->children.size() < 2) return;
+    Node& classbody = *closure->children[1];
+    if (classbody.kind != NodeKind::ClassBody) return;
+
+    // Same order-based Capture/field pairing the two passes above use.
+    std::size_t field_idx = 0;
+    for (auto& cap_ptr : caps.children) {
+        if (!cap_ptr) continue;
+        Node& cap = *cap_ptr;
+        while (field_idx < classbody.children.size()
+               && classbody.children[field_idx]->kind != NodeKind::VarDecl) {
+            ++field_idx;
+        }
+        if (field_idx >= classbody.children.size()) break;
+        Node& field = *classbody.children[field_idx];
+        ++field_idx;
+        // Init-captures are `sync_closure_init_resolutions`'s job —
+        // it infers from the initializer, which this pass has none of.
+        if (cap.children.size() >= 2) continue;
+        if (cap.children.empty() || !cap.children[0]) continue;
+        const Node& cap_name = *cap.children[0];
+        if (cap_name.kind != NodeKind::NameRef) continue;
+        if (field.children.empty() || !field.children[0]) continue;
+        Node* slot = nullptr;
+        bool by_ref = false;
+        if (!capture_auto_anchor(*field.children[0], &slot, by_ref)) {
+            continue;  // already bound by `bind_capture_types`
+        }
+        const Node* outer_t =
+            outer_type_for_name(cap_name.text, enclosing, st);
+        if (!outer_t) continue;
+        // [expr.prim.lambda.capture]/10, same peel as
+        // `bind_capture_types` (#395): a capture names the ENTITY, so
+        // a captured reference contributes its REFERENT type.
+        if (outer_t->kind == NodeKind::ReferenceType
+            && !outer_t->children.empty() && outer_t->children[0]) {
+            outer_t = outer_t->children[0].get();
+        }
+        // Still undeduced upstream — leave the anchor alone rather
+        // than swapping one `auto` for another.
+        if (is_auto_builtin(*outer_t)) continue;
+        NodePtr bound = deep_copy(*outer_t);
+        if (by_ref) {
+            field.children[0]->children[0] = std::move(bound);
+        } else {
+            field.children[0] = std::move(bound);
+        }
+        // The copy has just left the scope it was written in — same
+        // #917 pin `bind_capture_types` applies at its own splice.
+        if (field.children[0]) {
+            pin_local_type_names(*field.children[0], enclosing, st);
+        }
+    }
+}
+
+void resolve_captures_walk(Node& n, Node& root, Scope* current,
+                           SymbolTable& st) {
+    if (n.kind == NodeKind::LambdaExpr) {
+        resolve_captures_for_lambda(n, root, current, st);
+    }
+    Scope* child = current;
+    if (Scope* s = st.scope_for(&n)) child = s;
+    for (auto& c : n.children) {
+        if (c) resolve_captures_walk(*c, root, child, st);
+    }
+}
+
+}  // namespace
+
+void resolve_capture_auto_types(SymbolTable& st, Node& root) {
+    resolve_captures_walk(root, root, &st.root(), st);
+}

@@ -1007,6 +1007,13 @@ int Compiler::run_pipeline(Stage stop) {
     // not a budget (#446 — it used to be a hard 3 and template-heavy std TUs
     // exceeded it, handing an under-resolved AST to the CB-200 loop below).
     STEP("resolve_auto_types#1", resolve_auto_types_with_instances(st, *root, registry));
+    // #941 — a PLAIN capture of an `auto`-declared variable got the
+    // `auto` ANCHOR spliced into its closure field back at
+    // `bind_capture_types` (~140 passes ago), and nothing revisits a
+    // field that has no initializer. Now that the outer declaration
+    // has a type, bind the field — before the overload fixpoint, so
+    // the closure body's member calls resolve on the first hop.
+    STEP("resolve_capture_auto_types", resolve_capture_auto_types(st, *root));
     {
         // Hops 0-2 keep their historical STEP labels so `--dump-after=` and
         // CPPLET_PHASE_TIMING output stay stable; later hops get `#hopN`
