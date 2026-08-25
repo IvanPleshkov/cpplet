@@ -1,0 +1,67 @@
+// #902 — `infer_type`'s UnaryOp arithmetic tail called `arith_rank_of`
+// without first running `peel_arith_operand_type`, which the BinaryOp
+// ladder immediately below it runs on BOTH operands. An alias chain
+// hides the arithmetic type from the rank table, which then answers -1,
+// and the whole unary expression came back UNTYPED — so the enclosing
+// call's template parameter was never deduced and the result lowered to
+// a Placeholder.
+//
+// `size_t` is the shape that matters: it bottoms out in
+// `decltype(sizeof 0)` (#864). Binary `i + 0` on the same variable
+// always worked, which is what kept this hidden — and, per the issue's
+// own note, a bare `which(-i)` does not reproduce either, because a
+// NameRef-derived argument reaches ranking by another route. The
+// subscript-through-`operator[]` shape below is the one that exposes it.
+//
+// The two rules the arm must KEEP are asserted separately: integral
+// promotion ([expr.unary.op] — `+c` on a `char` is an `int`) and the
+// #864 unsignedness bit.
+using my_size_t = decltype(sizeof(0));
+
+struct N { int v; };
+
+template <typename T>
+struct Box { T a; T b; T& operator[](my_size_t i) { return i == 0 ? a : b; } };
+
+template <typename T> T& ident(T& x) { return x; }
+template <typename U> my_size_t size_of(U) { return sizeof(U); }
+template <typename U> bool is_neg(U x) { return x < U(0); }
+
+int main() {
+    Box<N> d;
+    d.a.v = 1;
+    d.b.v = 2;
+    my_size_t i = 1;
+
+    // The issue's own repro: unary `+` on an aliased size_t index.
+    if (ident(d[+i]).v != 2) return 50;
+    // `-i` wraps to a huge unsigned value; `i == 0` is then false, so
+    // `operator[]` still hands back `b`. What is asserted here is that
+    // the expression has a TYPE at all, not the arithmetic.
+    if (ident(d[-i]).v != 2) return 51;
+    if (ident(d[~i]).v != 2) return 52;
+
+    // Promotion is preserved: unary `+` on a narrow type yields `int`.
+    char c = 'a';
+    if (size_of(c) != sizeof(char)) return 53;
+    if (size_of(+c) != sizeof(int)) return 54;
+    if (size_of(-c) != sizeof(int)) return 55;
+
+    // Unsignedness is preserved (#864's bit flows through
+    // `make_canonical_arith`): `~` on an unsigned operand stays
+    // unsigned, on a signed one stays signed.
+    unsigned int u = 0;
+    int si = 0;
+    if (is_neg(~u)) return 56;
+    if (!is_neg(~si)) return 57;
+
+    // The aliased size_t is unsigned too.
+    my_size_t z = 0;
+    if (is_neg(~z)) return 58;
+
+    // A plain (non-aliased) size-typed operand keeps working.
+    unsigned long ul = 1;
+    if (size_of(+ul) != sizeof(unsigned long)) return 59;
+
+    return 42;
+}

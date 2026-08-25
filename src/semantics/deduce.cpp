@@ -2385,6 +2385,19 @@ NodePtr infer_type(const Node& expr,
                     }
                     return nullptr;
                 }
+                // #902 — the same normaliser the BinaryOp ladder below
+                // runs on both its operands, and for the same reason:
+                // an alias chain hides the arithmetic type from
+                // `arith_rank_of`, which then answers -1 and the whole
+                // unary expression came back UNTYPED. `size_t` is the
+                // shape that matters — it bottoms out in
+                // `decltype(sizeof 0)` (#864) — so `+i` / `-i` / `~i`
+                // on any index inferred nothing, the enclosing call's
+                // template parameter was never deduced, and the result
+                // lowered to a Placeholder. Binary `i + 0` on the same
+                // variable always worked, which is what kept this
+                // hidden.
+                peel_arith_operand_type(o, expr);
                 int r = arith_rank_of(*o);
                 if (r < 0) return nullptr;
                 // Integer promotions apply to unary +/- / ~ on narrow
