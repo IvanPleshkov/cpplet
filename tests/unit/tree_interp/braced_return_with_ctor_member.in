@@ -1,0 +1,107 @@
+// #959 — the half of `return {…}` that #958 could not fix.
+//
+// `lower_class_construct` builds ONE `Construct` expression carrying
+// a value per field. It cannot express "run this member's default
+// constructor", so it declined whenever an unfilled slot needed one —
+// and the backend's `assemble_construct` would have defaulted that
+// slot with `default_value`, silently skipping a user-provided ctor,
+// so declining was right. Producing NOTHING was not: the null reached
+// the caller as a non-struct and trapped exactly like #958.
+//
+// The LOCAL spelling of the same initialisation has always worked:
+// `emit_class_aggregate_assigns` writes the filled slots and calls
+// `emit_member_ctor_call` for the rest. It takes an arbitrary base
+// lvalue, so a return now materialises a temporary, runs that same
+// sequence on it, and returns it.
+//
+// The second half was the mirror image: an element that needs a
+// CONVERTING constructor to become the field's type. The block path
+// ran `maybe_convert_arg_via_ctor` before its `Assign`; the
+// expression path did not, so `Res loc{1, nullptr};` built a real
+// object while `return {1, nullptr};` stored the raw null.
+//
+// This is what src/parser needs: every rule ends
+// `return {consumed, std::move(rep)};` on a `RuleResult` whose three
+// remaining members are move-only.
+#include <memory>
+#include <utility>
+#include <vector>
+
+struct Node { int v = 0; };
+
+// A member with a USER-PROVIDED default ctor — the shape that made
+// the builder decline.
+struct Counted {
+    int made = 0;
+    Counted() { made = 77; }
+    Counted(Counted&& o) { made = o.made; }
+    Counted(const Counted&) = delete;
+};
+
+struct Res {
+    unsigned long consumed = 0;
+    std::unique_ptr<Node> replacement;
+    std::unique_ptr<Node> trailing;
+    std::vector<std::unique_ptr<Node>> extra;
+};
+
+struct WithCtor { unsigned long c = 0; Counted k; };
+
+static Res rule(int i) {
+    auto rep = std::make_unique<Node>();
+    rep->v = i * 2;
+    // Two of four filled; `trailing` and `extra` unfilled.
+    return {(unsigned long)i, std::move(rep)};
+}
+
+static Res explicit_null(int i) {
+    auto rep = std::make_unique<Node>();
+    rep->v = i;
+    // ALL filled, but `nullptr` needs unique_ptr's converting ctor.
+    return {(unsigned long)i, std::move(rep), nullptr};
+}
+
+static WithCtor with_ctor(int i) { return {(unsigned long)i}; }
+static WithCtor all_default()    { return {}; }
+
+int main() {
+    Res r = rule(5);
+    if (r.consumed != 5) return 50;
+    if (!r.replacement) return 51;
+    if (r.replacement->v != 10) return 52;
+    if (r.trailing) return 53;
+    if (!r.extra.empty()) return 54;
+
+    Res e = explicit_null(6);
+    if (e.consumed != 6) return 55;
+    if (!e.replacement || e.replacement->v != 6) return 56;
+    if (e.trailing) return 57;
+
+    // The unfilled member's own default constructor must RUN, not be
+    // zero-filled — 77 can only come from Counted::Counted().
+    WithCtor w = with_ctor(3);
+    if (w.c != 3) return 58;
+    if (w.k.made != 77) return 59;
+
+    WithCtor d = all_default();
+    if (d.c != 0) return 60;
+    if (d.k.made != 77) return 61;
+
+    // The returned object owns its heap cell: mutating it must not
+    // reach through to anything the callee still held.
+    r.replacement->v = 111;
+    if (r.replacement->v != 111) return 62;
+
+    // The LOCAL spelling of the same shapes keeps working.
+    auto p = std::make_unique<Node>();
+    p->v = 9;
+    Res loc{7, std::move(p), nullptr};
+    if (loc.consumed != 7) return 63;
+    if (!loc.replacement || loc.replacement->v != 9) return 64;
+    if (loc.trailing) return 65;
+
+    WithCtor wl{4};
+    if (wl.c != 4 || wl.k.made != 77) return 66;
+
+    return 42;
+}

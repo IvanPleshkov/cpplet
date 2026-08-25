@@ -300,7 +300,26 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
             if (auto zero = zero_init_const(target, val_ast)) return zero;
         }
     }
-    return to_rvalue(lower_expr(val_ast));
+    IrNodePtr out = to_rvalue(lower_expr(val_ast));
+    // #959 — the element may need a CONVERTING constructor to become
+    // the field's type: `nullptr` into a `unique_ptr<T>` slot, `"ab"`
+    // into a `std::string` one. The block path already runs this exact
+    // conversion before its `Assign` (`emit_class_aggregate_assigns`,
+    // the `field_type->kind == TypeKind::Struct` arm), so without it
+    // here the two spellings of one initialisation disagreed: `Res
+    // loc{1, nullptr};` built a real `unique_ptr` while `return {1,
+    // nullptr};` stored the raw null and the first member call on it
+    // trapped with "FieldAccess parent is not a struct value".
+    //
+    // Same one-sided helper the block path uses — it declines a
+    // class-typed source, so an element that is already the field's
+    // class keeps today's copy path, and it declines when no viable
+    // converting ctor exists.
+    if (target && target->kind == TypeKind::Struct && target->class_def) {
+        maybe_convert_arg_via_ctor(out, target, val_ast,
+                                   /*bind_reference=*/false);
+    }
+    return out;
 }
 
 // #882 — build the `IrKind::Construct` that CALLS `ctor` with the

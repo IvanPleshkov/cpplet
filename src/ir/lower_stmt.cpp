@@ -1459,6 +1459,58 @@ IrNodePtr Lowerer::lower_for_init(const Node& n) {
     return make_node(IrKind::Block, n);
 }
 
+// #959 — `return {…}` whose aggregate has an unfilled member that
+// needs a default-constructor call. `lower_class_construct` cannot
+// express that in a single `Construct` expression, so build the
+// statement form instead: a temporary, the same field-by-field
+// sequence the LOCAL spelling emits, and a return of the temporary.
+//
+//   (Block (VarDecl __retagg)
+//          <emit_class_aggregate_assigns onto VarRef(__retagg)>
+//          (Return (VarRef __retagg)))
+//
+// Returns null when there is no enclosing function to hang the local
+// off, or when the field walk itself declines — the caller then falls
+// back to a named Placeholder rather than to silence.
+IrNodePtr Lowerer::build_returned_aggregate(const Node& init_list,
+                                            TypePtr ret_t) {
+    if (!current_fn_ || !ret_t || ret_t->kind != TypeKind::Struct
+        || !ret_t->class_def) {
+        return nullptr;
+    }
+    auto var = std::make_unique<Variable>();
+    std::string nm = "__retagg_";
+    nm.append(std::to_string(temp_counter_++));
+    var->name = st_.intern(nm);
+    var->type = ret_t;
+    var->start_loc = init_list.start_loc;
+    var->ast_back = &init_list;
+    Variable* tmp = var.get();
+    current_fn_->locals.push_back(std::move(var));
+
+    auto block = make_node(IrKind::Block, init_list);
+    auto vd = make_node(IrKind::VarDecl, init_list);
+    vd->var_ref = tmp;
+    block->children.push_back(std::move(vd));
+
+    auto base = make_node(IrKind::VarRef, init_list);
+    base->var_ref = tmp;
+    base->type = ret_t;
+    if (!emit_class_aggregate_assigns(*block, ret_t->class_def, *base,
+                                      init_list)) {
+        // Leave the half-built block behind rather than the local:
+        // the caller emits a Placeholder and nothing reads either.
+        return nullptr;
+    }
+    auto ret = make_node(IrKind::Return, init_list);
+    auto val = make_node(IrKind::VarRef, init_list);
+    val->var_ref = tmp;
+    val->type = ret_t;
+    ret->children.push_back(to_rvalue(std::move(val)));
+    block->children.push_back(std::move(ret));
+    return block;
+}
+
 IrNodePtr Lowerer::lower_return(const Node& n) {
     // Bare Return node. Cleanup for every live local on the way
     // out fires automatically: each enclosing Block runs its
@@ -1509,6 +1561,33 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             // "FieldAccess parent is not a struct value" the collapsed
             // form did — indistinguishable from #958 at the trap.
             if (!expr) {
+                // #959 — the builder declines when an unfilled slot
+                // needs a real default-CONSTRUCTOR call: `Construct`
+                // carries one value per field and cannot express "run
+                // this member's ctor", and the backend's
+                // `assemble_construct` would default that slot with
+                // `default_value`, silently skipping a user-provided
+                // constructor. Declining was right; producing nothing
+                // was not — the null reached the caller as a
+                // non-struct and trapped exactly like #958.
+                //
+                // The LOCAL spelling of the same initialisation
+                // (`Res r = {5};`) has always worked, because
+                // `emit_class_aggregate_assigns` writes the filled
+                // slots and calls `emit_member_ctor_call` for the
+                // rest. It takes an arbitrary base lvalue, so a
+                // return can use it too: materialise a temporary,
+                // run that same statement sequence on it, and return
+                // it. No backend change, and the two spellings now
+                // lower through one path.
+                //
+                // The temp is deliberately NOT `is_temp`: a #630
+                // full-expression temp dies at the end of the
+                // statement that made it, and this one IS the return
+                // value.
+                if (auto blk = build_returned_aggregate(operand, ret_t)) {
+                    return blk;
+                }
                 expr = placeholder(operand,
                                    "return {...}: an unfilled aggregate "
                                    "member needs a constructor call");

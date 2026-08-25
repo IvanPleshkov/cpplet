@@ -1453,6 +1453,7 @@ private:
     // sibling-reading NSDMI slot was supplied or re-emitted, which is
     // what licenses `ctor_init_storage` on the caller's VarDecl.
     bool emit_class_aggregate_assigns(IrNode& block, Class* cls, const IrNode& base_lvalue, const Node& init_list, bool* sibling_covered = nullptr);
+    IrNodePtr build_returned_aggregate(const Node& init_list, TypePtr ret_t);
 
     // #702 — after the supplied elements have been assigned, every OWN
     // slot the list left out keeps the value the enclosing `VarDecl`
