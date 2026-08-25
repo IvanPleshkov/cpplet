@@ -1295,3 +1295,105 @@ probe actually vary?" — not by re-reading the code it pointed at. Three
 of the six issue reports named the wrong subsystem in their title, and
 in each case the title came from where the SYMPTOM surfaced. Read the
 repro, not the title.
+
+## Ladder wave 3 (2026-08-25): #932, #934, #935 — and phase 7's real blocker
+
+Three fixes, each gated (harness self-test, unit, std) and each new test
+verified to FAIL on a binary built from the pre-fix sources.
+
+**#932 — a brace list initialising a class-typed SLOT was not
+list-initialised.** [over.match.list]/1 has two phases: an
+`initializer_list` constructor is considered FIRST, and only if none is
+viable does the rest of the overload set come into play.
+`select_il_ctor` is the predicate that answers phase 1, and its own doc
+block says every spelling of list-initialisation must route through it.
+Two spellings did not.
+
+The SLOT sites — an aggregate's class member, an array element, an
+element of an `initializer_list`'s backing array — gated on
+`class_needs_ctor_call(cls, n_elements)` alone, which is phase 2 asked
+without phase 1. So `std::vector<std::vector<int>> g = {{1,2},{3}}`
+matched each inner list by ARITY: `{1,2}` reached `vector(size_type,
+const T&)` and became a ONE-element vector holding 2, silently, with the
+outer `size()` right. At an element count no ctor accepts (`{1,2,3}`) the
+same question answered false and the list was decomposed POSITIONALLY
+into vector's private pointers, which traps. The three gates now ask one
+predicate, `list_init_needs_call`.
+
+The namespace-scope route declined a nested brace element outright, on a
+premise that turned out to be wrong: #929 recorded that "a ctor CALL
+needs a statement context this route does not have". It does not — the
+`Construct` node the interpreter runs carries its own
+`class_ref`/`callee`/`var_ref` receiver, so a nested element is just
+another `Construct` one level down. Two shapes the issue listed that I
+had not measured were also broken and are also fixed: `vector<P>` for a
+plain aggregate `P` (the decline keyed on "class E", not on "E needs a
+ctor"), and `vector<vector<vector<int>>>`.
+
+**#934 — the arrow chain looked an instance up three ways short.**
+`infer_type`'s #731 arrow-chain re-anchor resolves the pointee class
+from a user `operator->`'s return type. For a `TemplateId` it spelled
+ONE key (leaf-only ARG paths) and did ONE lookup (unqualified, from the
+CALL SITE's scope). The sibling class-instance sites ~350 lines above
+already carry all three of the retries that shape needs, with the rule
+spelled out in a comment — *"the instance class is parked in its primary
+template's owning namespace scope, not at the current call site's
+scope"*. This arm had none of them.
+
+**#935 — a member's return-type alias chain was chased one hop.** The
+#517/#731 splice does one hop, and its rule deliberately leaves a BARE
+NameRef target alone so `using value_type = T;` keeps a stable spelling.
+Together those two mean a chain whose FIRST hop lands on another alias
+stops dead. That is every CONST container iterator: `find(Key) const`
+returns `const_iterator`, which is `using const_iterator = iterator;`
+layered on `using iterator = __umap_iterator<Key, T>;`.
+
+### What this wave cost in wrong turns, and what that teaches
+
+**A minimization can drift off the bug it started from.** #934's issue
+opened by claiming it was what phase 7 dies on. It is not. The phase-7
+trace ends in `__umap_iterator::operator->` followed by
+`variant::operator=`; when I minimized that I replaced the real iterator
+with a hand-written wrapper around `std::pair`, which introduced a
+namespaced-template condition the original never had. The result was a
+real bug with a real test — and phase 7 unchanged afterwards. Correction
+posted on the issue. The check that would have caught it earlier is
+cheap: after minimizing, re-run the ORIGINAL and confirm the fix moves
+it.
+
+**A regression test can silence itself by exercising the working
+sibling of the broken path.** #935's first test checked the two-hop case
+AND a one-hop "must keep working" case in one file. It passed on a
+pre-fix binary: resolving the one-hop `iterator` overload anywhere in the
+same TU makes the const case resolve too. The test now carries a comment
+saying not to add that check back.
+
+**The same rule missing from one of N copies, three waves running.**
+#928 was a predicate hand-written in seven places with the hole in all
+seven; #932 was three gates asking phase 2 without phase 1; #934 was one
+arm missing all three retries its siblings carry. In each case the
+correct rule was already written down elsewhere in the same file.
+
+**Ladder position after this wave.** Phases 1, 2, 3, 5, 6 self-execute.
+Phase 4 is unchanged at rc=52 — a non-empty stream whose macro is not
+expanded exactly once; the verbose probe says the whole stream is ONE
+token, and printing a `std::string` through `operator<<` separately hits
+`unsupported pointer binary op`, so the probe cannot yet show what that
+token is.
+
+Phase 7 MOVED, and its remaining blocker is now named. It gets past the
+keyword lookup and into `variant::operator=`, where the trace shows
+`tget<...>::at` recursing on the SAME instance six frames running —
+`tget<basic_string_view<char, char_traits<char>>, PunctuatorId,
+std::string_view, …>` peeling nothing — until `FieldAccess` runs off the
+end. The alternative list spells `std::string_view` while the sought
+type is spelled `basic_string_view<char, char_traits<char>>`, so the
+peel never matches. That is **#926**, already filed, and it is now the
+one thing standing between the ladder and a self-executing phase 7.
+
+**Also found, not filed:** `std::map`'s iterator alias chain is a
+separate defect from #935 — `iterator` is `pointer` is `typename
+allocator_traits<A>::pointer`, bottoming out in a member-type PATH
+rather than a class, which the splice rule declines by design. It fails
+identically on a NON-const map, so it is not the const-iterator shape at
+all.
