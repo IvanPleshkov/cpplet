@@ -1,0 +1,2 @@
+--execute
+tests/unit/driver/one_past_end_read_traps.in

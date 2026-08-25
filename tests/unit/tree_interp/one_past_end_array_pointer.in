@@ -1,0 +1,66 @@
+// #921 — `&a[N]` on a size-N array is the one-past-the-end pointer, and
+// [expr.add]/4 makes FORMING it well-defined; only reading through it is
+// undefined. The interpreter's array-subscript path bounds-checked the
+// INDEX, which is right for a read and wrong for an address, so the
+// standard `end()` idiom could not be written at all: no container over
+// a raw array could express its own end.
+//
+// The pointer branch of the same path has always allowed the position
+// (`check_ptr_bounds` accepts `off + idx == count`), so this is the
+// array branch catching up. Reading, writing, stepping or naming a
+// member through the place still traps — those cases are covered by
+// `tests/unit/driver/one_past_end_read_traps` (the trap text is the
+// assertion, and it cannot be asserted from inside a program that
+// dies to it).
+template <class T, int N>
+struct Arr {
+    T v[N];
+    T* begin() { return &v[0]; }
+    T* end()   { return &v[N]; }
+};
+
+struct P { int x; int y; };
+
+int main() {
+    int a[3] = {1, 2, 3};
+    int* e = &a[3];
+    int* b = &a[0];
+
+    // The address exists and is the one the standard names.
+    if (e != b + 3) return 50;
+    if (e - b != 3) return 51;
+    if (!(b < e)) return 52;
+
+    // The walk the idiom exists for.
+    int n = 0;
+    for (int* p = b; p != e; ++p) n += *p;
+    if (n != 6) return 53;
+
+    // Same through a hand-written container.
+    Arr<int, 3> c;
+    c.v[0] = 4; c.v[1] = 5; c.v[2] = 6;
+    int m = 0;
+    for (int* p = c.begin(); p != c.end(); ++p) m += *p;
+    if (m != 15) return 54;
+
+    // A non-trivial element type: the one-past address is still
+    // `sizeof(P)` strides from the last element.
+    P q[2];
+    q[0].x = 1; q[1].x = 2;
+    P* qe = &q[2];
+    if (qe != &q[0] + 2) return 55;
+    if (qe - &q[0] != 2) return 56;
+
+    // A row of a 2-D array — the element is itself an array.
+    int g[2][3] = {{1, 2, 3}, {4, 5, 6}};
+    int (*ge)[3] = &g[2];
+    if (ge != &g[0] + 2) return 57;
+
+    // An EMPTY walk: begin() == end() when the range is exhausted.
+    int* mid = &a[1];
+    int k = 0;
+    for (int* p = mid; p != mid; ++p) ++k;
+    if (k != 0) return 58;
+
+    return 42;
+}

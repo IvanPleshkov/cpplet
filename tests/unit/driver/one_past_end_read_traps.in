@@ -1,0 +1,8 @@
+// #921 — forming `&a[N]` is well-defined ([expr.add]/4); READING through
+// it is not, and must still trap. The positive half of the pair lives in
+// tests/unit/tree_interp/one_past_end_array_pointer.in; this half asserts
+// the diagnostic, which a program that dies to it cannot assert itself.
+int main() {
+    int a[3] = {1, 2, 3};
+    return a[3];
+}

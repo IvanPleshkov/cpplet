@@ -44,7 +44,23 @@ struct Place {
     // Null for every ordinary place, where the slot's own type is
     // already the member's type.
     TypePtr view = nullptr;
+    // #921 — `a[N]` on a size-N array. [expr.add]/4 makes FORMING this
+    // place well-defined (it is what `&a[N]`, i.e. `end()`, is written
+    // as); only reading or writing through it is undefined. The slot is
+    // the one-past-the-end host pointer, so `&a[N]` compares equal to
+    // `&a[0] + N` as it must — and every consumer that would touch the
+    // storage traps instead.
+    bool one_past = false;
 };
+
+// #921 — the guard every place-consuming site shares: a one-past-the-end
+// place may only have its ADDRESS taken.
+#define CPPLET_REJECT_ONE_PAST(pl, what)                                  \
+    do {                                                                  \
+        if ((pl).one_past)                                                \
+            boom(std::string(what)                                        \
+                 + " through a one-past-the-end pointer");                \
+    } while (0)
 
 // The anchor a place hands to a subobject reached inside it. Falls back
 // to anchoring at the place's own slot: unanchored or not, that slot is
@@ -2509,6 +2525,7 @@ private:
                     break;
                 }
                 case Ctrl::KLToR: {
+                    CPPLET_REJECT_ONE_PAST(reg_place_, "read");
                     reg_ = read_through(c.node, reg_place_.slot);
                     // #685 — reading a union member reinterprets the
                     // storage the last write left: same object, other
@@ -2590,10 +2607,29 @@ private:
                         const Place base_pl = reg_place_;
                         auto* elems = std::get_if<ValueList>(&base_pl.slot->payload);
                         if (!elems) boom("Subscript base isn't an array value");
-                        if (idx < 0 || static_cast<std::size_t>(idx) >= elems->size())
+                        // #921 — `idx == size` is the one-past-the-end
+                        // position, and [expr.add]/4 makes FORMING it
+                        // well-defined: `&a[N]` is how `end()` is
+                        // spelled, and without it no container over a
+                        // raw array can express its own end. Reading or
+                        // writing through it still traps — see
+                        // `Place::one_past` and the guards at every
+                        // consumer other than `KAddrOf`. The pointer
+                        // branch below has always allowed the same
+                        // position (`check_ptr_bounds` accepts
+                        // `off + idx == count`); this makes the array
+                        // branch agree.
+                        if (idx < 0 || static_cast<std::size_t>(idx) > elems->size())
                             boom("Subscript index out of range");
-                        Value* cell = &(*elems)[static_cast<std::size_t>(idx)];
+                        const bool past_end =
+                            static_cast<std::size_t>(idx) == elems->size();
+                        // `&(*elems)[size]` would be undefined in the
+                        // HOST; `data() + size` is the well-defined
+                        // one-past-the-end pointer.
+                        Value* cell =
+                            elems->data() + static_cast<std::size_t>(idx);
                         reg_place_ = Place{cell, nullptr, 0};
+                        reg_place_.one_past = past_end;
                         // #645 — `a[i]` is `i * sizeof(elem)` bytes into
                         // the array's own position.
                         const Type* at = base_pl.slot->type;
@@ -2632,6 +2668,7 @@ private:
                     reg_place_ = place_at(*p, reg_); break;
                 }
                 case Ctrl::KReadPlace:
+                    CPPLET_REJECT_ONE_PAST(reg_place_, "read");
                     reg_ = read_through(c.node, reg_place_.slot);
                     break;
                 case Ctrl::KConstructArg: {
@@ -2835,9 +2872,11 @@ private:
                     reg_ = apply_unary_op(c.unop, reg_, c.type, fail);
                     break;
                 case Ctrl::KIncDec:
+                    CPPLET_REJECT_ONE_PAST(reg_place_, "increment/decrement");
                     reg_ = inc_dec(c.unop, reg_place_, c.type);
                     break;
                 case Ctrl::KAssignDest: {
+                    CPPLET_REJECT_ONE_PAST(reg_place_, "assignment");
                     // reg_place_ now holds the dest; capture it, then eval
                     // rhs and store. `c.type` is the destination's declared
                     // type, carried through to the store (#247).
@@ -3432,6 +3471,9 @@ private:
     // the last write left there. Without this a write through one
     // member is invisible through every other one (#685).
     void enter_field_place(const IrNode& fn, std::size_t index) {
+        // #921 — `a[N].f` names a member of an object that does not
+        // exist; only the address of `a[N]` itself is well-defined.
+        CPPLET_REJECT_ONE_PAST(reg_place_, "member access");
         TypePtr view = nullptr;
         if (Class* dc = fn.class_ref;
             dc && index < dc->field_union_rep.size()) {
