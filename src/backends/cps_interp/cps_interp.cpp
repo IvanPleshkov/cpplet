@@ -22,8 +22,32 @@
 namespace ir {
 namespace {
 
+// #957 — where the machine was when a trap fired. Every one of this
+// file's `boom()` calls used to throw a BARE message: no file, no
+// line, nothing. That is the same defect #950 fixed for the three
+// "kind not yet supported" traps, and it costs the same thing — under
+// the self-interpretation ladder, locating a runtime trap meant a
+// second 15-minute run with `CPPLET_TRACE_CALLS=1` instead of reading
+// the first one's message.
+//
+// `boom` is a free function in this anonymous namespace and cannot
+// reach interpreter state, so the trampoline parks the node it is
+// about to execute here. The wording is deliberately WEAKER than
+// `loc_suffix`'s: this is the last node the machine STEPPED ON, which
+// for a trap raised inside a continuation's helper is the node that
+// scheduled it rather than the exact one that failed. A site holding
+// its own `IrNode` should append `loc_suffix(n)` instead and say
+// "at" — `boom` leaves any message that already carries a location
+// alone.
+const IrNode* g_step_node = nullptr;
+
 [[noreturn]] void boom(const std::string& m) {
-    throw std::runtime_error("cps-interp: " + m);
+    std::string s = "cps-interp: " + m;
+    if (g_step_node && m.find(" (at ") == std::string::npos) {
+        s += " (near " + std::to_string(g_step_node->start_loc.line) + ":"
+           + std::to_string(g_step_node->start_loc.column) + ")";
+    }
+    throw std::runtime_error(s);
 }
 
 // An lvalue: the cell it designates, plus (issue #645) where that cell
@@ -2451,6 +2475,11 @@ private:
             if (unwinding_) { unwind_one(); continue; }
             Ctrl c = std::move(ctrl_.back());
             ctrl_.pop_back();
+            // #957 — park the node so a trap raised anywhere below can
+            // name it. Only node-carrying tags update it: a
+            // continuation without one keeps the node that scheduled
+            // it, which is the honest answer to "where were we".
+            if (c.node) g_step_node = c.node;
             switch (c.tag) {
                 case Ctrl::EvalRV:   eval_rv(*c.node); break;
                 case Ctrl::EvalPlace: eval_place(*c.node); break;
@@ -3507,7 +3536,7 @@ private:
 
     void enter_field_slot(const IrNode& fn, std::size_t index) {
         Value* parent = reg_place_.slot;
-        if (!parent) boom("FieldAccess on null place");
+        if (!parent) boom("FieldAccess on null place" + loc_suffix(fn));
         // #645 — the subobject's byte position is the
         // parent's plus the field's offset in the parent's
         // layout. `sub_place` walks it one step at a time
@@ -3531,7 +3560,10 @@ private:
             return out;
         };
         auto* fields = std::get_if<ValueList>(&parent->payload);
-        if (!fields) boom("FieldAccess parent is not a struct value");
+        if (!fields) {
+            boom("FieldAccess parent is not a struct value"
+                 + loc_suffix(fn));
+        }
         
         Class* stat = fn.class_ref;
         Class* dyn = (parent->type
@@ -3582,7 +3614,8 @@ private:
                     auto* f = std::get_if<ValueList>(
                         &cur_pl.slot->payload);
                     if (!f || step >= f->size())
-                        boom("FieldAccess: runtime path out of range");
+                        boom("FieldAccess: runtime path out of range"
+                             + loc_suffix(fn));
                     cur_pl = sub_place(cur_pl, step, &(*f)[step]);
                 }
                 Value* cur = cur_pl.slot;
@@ -3597,7 +3630,7 @@ private:
             }
         }
         if (index >= fields->size())
-            boom("FieldAccess index out of range");
+            boom("FieldAccess index out of range" + loc_suffix(fn));
         Value* slot = &(*fields)[index];
         const Place slot_pl =
             sub_place(parent_pl, index, slot);

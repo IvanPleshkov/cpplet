@@ -1,1 +1,1 @@
-<unknown>:11:1: error: static_assert could not be evaluated: cps-interp: null pointer deref
+<unknown>:11:1: error: static_assert could not be evaluated: cps-interp: null pointer deref (near 10:39)
