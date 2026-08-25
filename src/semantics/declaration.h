@@ -56,6 +56,16 @@ struct Declaration {
     // filter stands down (single-TU runs never set it at all).
     std::uint32_t tu_local_index = 0;
 
+    // #956 — this Declaration came from a pure `extern T g;`, i.e. a
+    // declaration that is NOT a definition ([basic.def]/1). Set only
+    // at namespace / global scope, and cleared the moment the
+    // matching definition is seen: `register_var_decl` re-points this
+    // same Declaration's `ast_node` at the defining VarDecl instead
+    // of registering a second one, because the two spellings name ONE
+    // entity ([basic.link]/6). Without the merge every reference
+    // found two candidates and lowered to a Placeholder.
+    bool is_extern_decl = false;
+
     // --- Module-aware placeholders. ---
     // Defaults give the legacy "non-module" behaviour; lookup ignores them
     // until step 8 wires module visibility into the dispatch.

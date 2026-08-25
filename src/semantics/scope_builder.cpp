@@ -952,9 +952,77 @@ void register_var_decl(SymbolTable& st, const Node& vd, Scope* parent,
     const std::string_view nm = name_of(name_slot, st);
     if (nm.empty()) return;
 
+    // #956 — `extern T g;` and the matching `T g = …;` declare ONE
+    // entity ([basic.def]/1, [basic.link]/6). Registering a second
+    // `Declaration` for the second spelling made every reference find
+    // two candidates and lower to a Placeholder — the unqualified
+    // path reported "ambiguous or unresolved name", the qualified one
+    // "qualified-name: unresolved" — with nothing diagnosed until the
+    // program trapped at the first use. This is the same merge the
+    // out-of-line static-member path at the top of this function
+    // performs (find the existing Declaration, re-point its
+    // `ast_node`), one declaration shape over.
+    //
+    // Namespace / global scope only, and `static` is excluded: at
+    // namespace scope it means INTERNAL linkage, so two TUs' `static
+    // g` are different entities and merging them is the #798 bug in
+    // reverse. Block-scope `extern` never reaches here (its scope is
+    // a Function / Block).
+    const bool at_namespace_scope =
+        parent && (parent->kind == ScopeKind::Global
+                    || parent->kind == ScopeKind::Namespace);
+    bool mod_extern = false;
+    bool mod_static = false;
+    for (const Node* m = mods;
+         m && m->kind == NodeKind::DeclModifierList
+            && !m->children.empty();
+         m = m->children.back().get()) {
+        for (const auto& kw : m->children) {
+            if (!kw || kw->kind != NodeKind::TokenKw) continue;
+            if (kw->keyword_id == KeywordId::Extern) mod_extern = true;
+            if (kw->keyword_id == KeywordId::Static) mod_static = true;
+        }
+    }
+    // `extern T g = 0;` IS a definition ([dcl.stc]/6) — only the
+    // initializer-less form is a pure declaration.
+    const bool has_init = vd.children.size() >= 3 && vd.children[2];
+    const bool is_pure_extern_decl = mod_extern && !has_init;
+    if (at_namespace_scope && !mod_static) {
+        Declaration* prev = nullptr;
+        if (const auto* bucket = parent->find_direct(nm)) {
+            for (Declaration* d : *bucket) {
+                if (!d || d->kind != DeclKind::Variable) continue;
+                if (d->tu_local_index != 0
+                    && d->tu_local_index != vd.tu_index) continue;
+                prev = d;
+                break;
+            }
+        }
+        if (prev) {
+            if (is_pure_extern_decl) {
+                // Re-declaring what is already declared adds nothing.
+                return;
+            }
+            if (prev->is_extern_decl) {
+                // This is the DEFINITION of the entity the earlier
+                // `extern` declared. Re-point so downstream lowering
+                // reads the initializer from here, exactly as the
+                // out-of-line static-member path does.
+                prev->ast_node = &vd;
+                prev->location = vd.start_loc;
+                prev->is_extern_decl = false;
+                if (vd.children.size() >= 3) {
+                    visit(st, *vd.children[2], parent);
+                }
+                return;
+            }
+        }
+    }
+
     Declaration* decl = st.make_declaration(nm, DeclKind::Variable,
                                             parent, &vd);
     decl->location = vd.start_loc;
+    decl->is_extern_decl = at_namespace_scope && is_pure_extern_decl;
     // The initializer may carry scope-introducing forms (LambdaExpr,
     // future generic lambdas, …). Walk it so those get their own
     // scope binding.

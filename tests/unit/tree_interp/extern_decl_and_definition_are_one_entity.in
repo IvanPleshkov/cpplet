@@ -1,0 +1,79 @@
+// #956 — `extern T g;` and the matching `T g = …;` declare ONE entity
+// ([basic.def]/1, [basic.link]/6). `register_var_decl` registered a
+// SECOND `Declaration` for the second spelling, so every reference
+// found two candidates and lowered to a Placeholder: the unqualified
+// path reported "ambiguous or unresolved name", the qualified one
+// "qualified-name: unresolved". Nothing was diagnosed — the program
+// simply trapped at the first use.
+//
+// It was the parser rung's blocker on the self-interpretation ladder:
+// src/parser/skeleton.cpp includes skeleton_internal.h (`extern
+// std::size_t g_matches;`) and defines the counters at the top of the
+// same file, so `skel::g_matches = 0;` in `run_skeleton_pass` was a
+// Placeholder.
+//
+// Every row below returned 1 with a trap before the fix; clang
+// returns 42.
+
+// 1. extern declaration, then the definition — the header shape.
+namespace ns { extern unsigned long g; }
+namespace ns { unsigned long g = 0; }
+
+// 2. The reverse order.
+namespace rev { int v = 1; }
+namespace rev { extern int v; }
+
+// 3. Global namespace, no `namespace` at all.
+extern int top;
+int top = 2;
+
+// 4. Several `extern` declarations before the definition.
+namespace many { extern int m; }
+namespace many { extern int m; }
+namespace many { int m = 3; }
+
+// 5. `extern T g = …;` IS a definition ([dcl.stc]/6), not a
+//    declaration — it must not be swallowed as a re-declaration.
+namespace withinit { extern int w; }
+namespace withinit { extern int w = 4; }
+
+// 6. An unqualified write from inside the namespace reaches the same
+//    entity the qualified write does.
+namespace ns { void set(unsigned long n) { g = n; } }
+
+// 7. `static` at namespace scope is INTERNAL linkage (#798) and is a
+//    different entity rule — it must keep working untouched.
+namespace priv { static int s = 5; int get() { return s; } }
+
+int main() {
+    // Qualified write and read through the extern-declared name.
+    ns::g = 7;
+    if (ns::g != 7) return 50;
+
+    // Unqualified write from inside the namespace hits the same cell.
+    ns::set(11);
+    if (ns::g != 11) return 51;
+
+    // Reverse declaration order.
+    if (rev::v != 1) return 52;
+    rev::v = 12;
+    if (rev::v != 12) return 53;
+
+    // Global namespace.
+    if (top != 2) return 54;
+    top = 13;
+    if (top != 13) return 55;
+
+    // Repeated extern declarations.
+    if (many::m != 3) return 56;
+    many::m = 14;
+    if (many::m != 14) return 57;
+
+    // `extern int w = 4;` really did initialize.
+    if (withinit::w != 4) return 58;
+
+    // The namespace-scope static is untouched.
+    if (priv::get() != 5) return 59;
+
+    return 42;
+}

@@ -1,0 +1,29 @@
+// #956 — the shape `extern` exists for: the declaration is visible in
+// this TU, the DEFINITION lives in another one
+// (aux_extern_var_def.cpp, listed in `.args` so it is TU 1). Both
+// TUs' namespace-scope declarations merge into one scope tree under
+// `--program`, so the entity has to survive that merge as ONE
+// Declaration — the single-TU half is covered by
+// tree_interp/extern_decl_and_definition_are_one_entity.
+namespace ns { extern unsigned long counter; void bump(); }
+extern int top;
+
+int main() {
+    ns::bump();
+    ns::bump();
+    ns::bump();
+    if (ns::counter != 3) return 50;
+
+    // A write from THIS TU must reach the cell the other TU defined.
+    ns::counter = 9;
+    if (ns::counter != 9) return 51;
+    ns::bump();
+    if (ns::counter != 10) return 52;
+
+    // The same across the global namespace.
+    if (top != 100) return 53;
+    top = 101;
+    if (top != 101) return 54;
+
+    return 42;
+}
