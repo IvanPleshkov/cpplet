@@ -1474,21 +1474,21 @@
     (Body
       (Block
         (Return
-          (null)))))
+          (Construct task<int>)))))
   (Function promise_type::initial_suspend
     (Returns (Struct suspend_never))
     (Param this (Pointer (Struct promise_type)))
     (Body
       (Block
         (Return
-          (null)))))
+          (Construct suspend_never)))))
   (Function promise_type::final_suspend
     (Returns (Struct suspend_never))
     (Param this (Pointer (Struct promise_type)))
     (Body
       (Block
         (Return
-          (null)))))
+          (Construct suspend_never)))))
   (Function promise_type::return_void
     (Returns (Void))
     (Param this (Pointer (Struct promise_type)))

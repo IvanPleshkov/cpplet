@@ -1471,19 +1471,48 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
     auto out = make_node(IrKind::Return, n);
     if (!n.children.empty() && n.children[0]) {
         // Brace-elided return: `return {a, b};` against a function
-        // returning a class type T is aggregate-init of T. The
-        // generic InitList lowering can't reach the return type,
-        // so route through `lower_class_construct` with the
-        // function's class return type when the operand is a
-        // multi-element InitList.
+        // returning a class type T is copy-list-initialisation of T
+        // ([stmt.return]/2). The generic InitList lowering can't reach
+        // the return type, so route through `lower_class_construct`
+        // with the function's class return type.
+        //
+        // #958 — this used to require `size() >= 2`. A one- or
+        // zero-element list fell through to the generic `lower_expr`,
+        // which collapses `{i}` to `i` and `{}` to nothing: the
+        // function then RETURNED AN INT where its caller expected a
+        // struct, and the caller's first field read trapped with
+        // "FieldAccess parent is not a struct value" — the very
+        // symptom the `<=>` arm below this one exists to prevent, from
+        // a different source. `return A{i};` (type named) and
+        // `return {i, j};` (two elements) both worked, which is what
+        // kept it out of the corpus.
+        //
+        // The arity was never the discriminator: `lower_class_construct`
+        // is the same builder `T t{…}` uses, it already implements
+        // [dcl.init.list]/3.2's single-element whole-object case and
+        // #882's sole-constructor case, and its own comment lists "a
+        // `return {…}`" among the six call sites it was written for.
         TypePtr ret_t = current_fn_ ? current_fn_->return_type : nullptr;
         const Node& operand = *n.children[0];
         IrNodePtr expr;
         if (operand.kind == NodeKind::InitList
-            && operand.children.size() >= 2
             && ret_t && ret_t->kind == TypeKind::Struct
             && ret_t->class_def) {
             expr = lower_class_construct(operand, ret_t->class_def, ret_t);
+            // #959 — the builder DECLINES (null) when an unfilled slot
+            // needs a real default-constructor call: `Construct`'s
+            // per-field children cannot express "run this member's
+            // ctor", and the backend's `assemble_construct` defaults
+            // such a slot with `default_value` instead. Say so rather
+            // than returning a null expression, which reaches the
+            // caller as a non-struct and trapped with the same
+            // "FieldAccess parent is not a struct value" the collapsed
+            // form did — indistinguishable from #958 at the trap.
+            if (!expr) {
+                expr = placeholder(operand,
+                                   "return {...}: an unfilled aggregate "
+                                   "member needs a constructor call");
+            }
         } else {
             // #690 — the return type is the [over.over] target, so
             // `return f;` from a fn-pointer-returning function picks

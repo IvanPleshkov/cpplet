@@ -1,0 +1,85 @@
+// #958 — `return {…}` against a class return type is
+// copy-list-initialisation of that class ([stmt.return]/2). The
+// lowerer routed it through `lower_class_construct` only when the
+// list had TWO OR MORE elements; a one- or zero-element list fell
+// through to the generic `lower_expr`, which collapses `{i}` to `i`
+// and `{}` to nothing. The function then RETURNED AN INT where its
+// caller expected a struct, and the caller's first field read
+// trapped with "FieldAccess parent is not a struct value".
+//
+// `return A{i};` (type named) and `return {i, j};` (two elements)
+// both worked, which is what kept it out of the corpus.
+//
+// NOT covered here: an unfilled member whose class needs a real
+// default-CONSTRUCTOR call. `Construct` cannot express that and the
+// builder declines; since this fix it declines with a named,
+// located Placeholder instead of a silent null. That is #959, and it
+// is what src/parser's `return {consumed, std::move(rep)};` needs.
+
+struct A { int a = 0; int b = 0; };
+struct Wide { unsigned long a = 0; int b = 0; int c = 0; };
+struct One { int a = 0; };
+struct Nested { A inner; int tail = 0; };
+struct Def { int a = 7; int b = 9; };
+
+static A one(int i)    { return {i}; }              // 1 of 2
+static A none()        { return {}; }               // 0 of 2
+static A both(int i)   { return {i, i * 2}; }       // 2 of 2 — always worked
+static A named(int i)  { return A{i}; }             // type named — always worked
+static One single(int i) { return {i}; }            // 1 of 1
+static Wide wide(int i)  { return {(unsigned long)i}; }
+static Nested nest(int i) { return {{i, i + 1}}; }  // nested braced element
+static Def defaults()  { return {}; }               // NSDMIs must win
+static Def partial(int i) { return {i}; }           // NSDMI for the unfilled one
+
+// The whole-object case: a single element already of the class's own
+// type initialises the WHOLE object ([dcl.init.list]/3.2), never
+// member 0.
+static A whole(A src) { return {src}; }
+
+int main() {
+    A x = one(5);
+    if (x.a != 5) return 50;
+    if (x.b != 0) return 51;
+
+    A e = none();
+    if (e.a != 0 || e.b != 0) return 52;
+
+    A b = both(5);
+    if (b.a != 5 || b.b != 10) return 53;
+
+    A n = named(5);
+    if (n.a != 5 || n.b != 0) return 54;
+
+    One s = single(6);
+    if (s.a != 6) return 55;
+
+    Wide w = wide(7);
+    if (w.a != 7) return 56;
+    if (w.b != 0 || w.c != 0) return 57;
+
+    Nested nn = nest(3);
+    if (nn.inner.a != 3) return 58;
+    if (nn.inner.b != 4) return 59;
+    if (nn.tail != 0) return 60;
+
+    // A default member initializer beats value-initialisation
+    // ([dcl.init.aggr]/5.1) — an empty list must not zero them.
+    Def d = defaults();
+    if (d.a != 7 || d.b != 9) return 61;
+
+    Def p = partial(1);
+    if (p.a != 1) return 62;
+    if (p.b != 9) return 63;
+
+    A src{11, 12};
+    A wcopy = whole(src);
+    if (wcopy.a != 11 || wcopy.b != 12) return 64;
+
+    // A returned aggregate must be a real value, not a view of a
+    // dead frame: mutating the caller's copy leaves the source alone.
+    wcopy.a = 99;
+    if (src.a != 11) return 65;
+
+    return 42;
+}
