@@ -1,0 +1,67 @@
+// #936 — an lvalue REFERENCE source at an overloaded assignment.
+// `lower_overloaded_bin_op`'s CB-183.d block inserts the converting
+// ctor when the picked `operator=(const T&)` overload's parameter class
+// differs from the RHS class, but its gate read the RHS class off
+// `rhs_ir->type` WITHOUT peeling a Reference. So a reference-typed
+// source declined the gate and the raw referent was bound as the
+// parameter: `variant::operator=` then read variant's fields off an
+// `IV`. No diagnostic — it traps only at the first read of the
+// garbage, and where two layouts happen to agree it is silently wrong.
+//
+// `p = v;` (no reference) always worked, which is what made this look
+// like a variant bug rather than an assignment one.
+#include <variant>
+#include <optional>
+
+struct IV {
+    unsigned long long value = 0;
+};
+
+std::optional<IV> parse() {
+    IV v;
+    v.value = 12;
+    return v;
+}
+
+int main() {
+    IV v;
+    v.value = 12;
+
+    // The reported shape.
+    std::variant<int, IV> a;
+    IV& r = v;
+    a = r;
+    if (a.index() != 1) return 50;
+    if (std::get<IV>(a).value != 12) return 51;
+
+    // A const reference is the same lvalue category.
+    std::variant<int, IV> b;
+    const IV& cr = v;
+    b = cr;
+    if (b.index() != 1) return 52;
+    if (std::get<IV>(b).value != 12) return 53;
+
+    // What phase 7 actually writes: assign from a DEREFERENCED
+    // optional, which is an lvalue reference too.
+    std::variant<int, IV> c;
+    if (auto o = parse()) {
+        c = *o;
+    }
+    if (c.index() != 1) return 54;
+    if (std::get<IV>(c).value != 12) return 55;
+
+    // The shapes that already worked must keep working: a plain
+    // lvalue, and a raw pointer dereference.
+    std::variant<int, IV> d;
+    d = v;
+    if (d.index() != 1) return 56;
+    if (std::get<IV>(d).value != 12) return 57;
+
+    std::variant<int, IV> e;
+    IV* q = &v;
+    e = *q;
+    if (e.index() != 1) return 58;
+    if (std::get<IV>(e).value != 12) return 59;
+
+    return 42;
+}

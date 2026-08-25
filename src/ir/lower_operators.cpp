@@ -241,16 +241,33 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         //     ExprStmt(Call(ctor, &__tmp, rhs)),
         //     Call(op=, &lhs, &__tmp)
         //   )
+        //
+        // #936 — the RHS class must be read through any REFERENCE
+        // wrapper. This gate used to test `rhs_ir->type->kind ==
+        // Struct` directly, so an lvalue REFERENCE source declined it
+        // and the raw referent was bound as the `const T&` argument:
+        // `IV v; IV& r = v; variant<int, IV> p; p = r;` skipped the
+        // converting ctor entirely while `p = v;` ran it. That is the
+        // shape phase 7 of cpplet-on-cpplet hits as
+        // `token.payload = *integer` off an `optional<IntegerValue>` —
+        // a dereference is an lvalue too. The peel is on the TEST only;
+        // the ctor call below already binds or decays `rhs_ir`
+        // according to the ctor's own parameter.
+        TypePtr rhs_class_t = rhs_ir ? rhs_ir->type : TypePtr{};
+        while (rhs_class_t && rhs_class_t->kind == TypeKind::Reference
+               && rhs_class_t->pointee) {
+            rhs_class_t = rhs_class_t->pointee;
+        }
         if (target->params.size() >= 2
             && target->params[1]->type
             && target->params[1]->type->kind == TypeKind::Reference
             && target->params[1]->type->pointee
             && target->params[1]->type->pointee->kind == TypeKind::Struct
             && target->params[1]->type->pointee->class_def
-            && rhs_ir && rhs_ir->type
-            && rhs_ir->type->kind == TypeKind::Struct
-            && rhs_ir->type->class_def
-            && rhs_ir->type->class_def
+            && rhs_class_t
+            && rhs_class_t->kind == TypeKind::Struct
+            && rhs_class_t->class_def
+            && rhs_class_t->class_def
                  != target->params[1]->type->pointee->class_def) {
             Class* tgt_cls =
                 target->params[1]->type->pointee->class_def;
