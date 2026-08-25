@@ -1144,3 +1144,90 @@ disproves it immediately. And when a trace names a function, read the
 Placeholder's `@line:col` out of the IR dump instead of guessing which
 statement inside it is unbuilt: four probe rounds went into guessing
 `_reset_cell`'s placement-new before the dump named its first line.
+
+## Ladder wave 2 (2026-08-25): #930, and what it was really about
+
+**#930 is not about `unique_ptr`, or about `Node`.** The wave-1 note
+above ends by concluding "the trigger is specific to `Node` as the
+pointee, not to `unique_ptr` elements generally". That was wrong, and
+wrong in the expensive direction: it aimed the next session at the
+parser's AST types when the actual trigger is one line of any program.
+
+    template<class T> struct Box { T v; };
+    using BI = Box<int>;
+    std::vector<BI> v; v.push_back(BI{7}); v.clear();   // Placeholder
+
+Thirteen lines, no ownership, no cpplet sources. The trigger is a
+namespace-scope **alias to a class-template specialisation**, plus any
+vector operation that routes through `_reset_cell` — `clear()` or
+`pop_back()`. `NodePtr` in the parser is `using NodePtr =
+std::unique_ptr<Node>;`; every neighbour I ruled out in wave 1 spelled
+its element type OUT, which is exactly the half of the shape that
+works. Five negative probes agreed with each other and all missed the
+variable that mattered.
+
+Two things about the shape are worth carrying forward.
+
+The alias has to reach the **allocator** argument, not the element
+argument. `vector<A, allocator<Written<Out>>>` is fine. `std::vector<A>`
+supplies the bad spelling itself, through the default template argument
+`Allocator = allocator<T>` substituted with a `T` that is still the
+alias — so the failing form is the one nobody writes deliberately.
+
+And a vector that is only pushed to and read never calls `destroy` at
+all. That is why 1728 unit tests and 858 std tests never hit this: the
+corpus builds containers and reads them, and comparatively rarely
+clears them.
+
+Cause and fix in the commit for #930 — `spell_tid_canonical`'s
+namespace-scope alias peel had a second gate requiring the alias TARGET
+to be a declarator shape, which put the two spellers back into
+disagreement whenever the target was nominal. Owning scope was the whole
+gate all along.
+
+## Ladder wave 2: the phase-4 blocker was collection order, not `--program`
+
+#928's own text blames "something specific to this constructor or to the
+whole-program merge", and lists six shapes tried without reproducing.
+Every one of those six was tried with the definition ABOVE `main` — the
+ordering that works. The minimization was sound; the control was not.
+
+    struct P { P(int k); int v; };
+    int main() { P p(6); return p.v == 7 ? 42 : 50; }   // 50, silently
+    P::P(int k) : v(k + 1) {}
+
+Single TU. Move the definition up and the same program returns 42.
+`--program` is not required — it only makes this the common case,
+because "members declared in a header, defined in a .cpp that is not the
+first input" is how essentially all C++ is written.
+
+The predicate at fault — *is this Function callable at runtime* — was
+spelled inline in **seven** places. An out-of-line definition satisfies
+none of them until the body queue catches up: `ast_back` stays the
+in-class `CtorDecl` and `body` is still null. Same shape as #924: one
+question, N copies, and a fix to one invisible to the rest. This is now
+the third wave in a row where the actual defect was a predicate
+duplicated across files rather than a missing feature.
+
+**Sibling found on the way (#931).** An out-of-line DESTRUCTOR body is
+dropped, silently, as soon as the class declares any constructor —
+because the qualifier's `P` then resolves to the ctor, the non-Type pin
+is discarded, and the recovery lookup needs a `current_scope_` that is
+null at namespace scope. `collect_out_of_line_constructor` fixed exactly
+this for itself in #548 and its destructor sibling never got the port.
+Worth stating plainly: `struct P { ~P(); };` worked and
+`struct P { P(){} ~P(); };` did not, so the trigger was the class being
+ORDINARY.
+
+**Ladder position after wave 2.** Phases 1, 2, 3, 5, 6 self-execute on
+the real sources. Phase 4 moves from "silently empty token stream" to
+"stream non-empty, macro still not expanded exactly once" — the
+constructor now runs; the residue is separate and not yet characterized.
+The parser rung now calls `allocator_traits<allocator<uint8_t>>::destroy`
+for real and dies further in, past `array<uint32_t,128>::fill`.
+
+**Method note.** The probes are session-local and the negative results
+are the ones worth writing down, because a negative probe is only as
+good as the variable it varied. Wave 1 recorded five negatives for #930
+and a conclusion drawn from them; the conclusion was the part that was
+wrong. Record what a probe VARIED, not just what it showed.
