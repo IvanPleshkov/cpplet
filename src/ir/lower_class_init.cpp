@@ -1047,6 +1047,13 @@ Variable* Lowerer::emit_il_backing_array(IrNode& container,
     arr_var_owned->name = st_.intern(name);
     arr_var_owned->type = arr_type;
     arr_var_owned->start_loc = loc_ast.start_loc;
+    // #929 — this array and the IL object below are compiler
+    // temporaries of the initialiser, not declared objects. Saying so
+    // is what lets `wrap_static_local_once` tell them apart from the
+    // variable the user wrote: they are emitted BEFORE it, so a scan
+    // for "the declared object" picked the backing array and built the
+    // once-guard around the wrong thing.
+    arr_var_owned->is_temp = true;
     Variable* arr_var = arr_var_owned.get();
     current_fn_->locals.push_back(std::move(arr_var_owned));
     {
@@ -1486,6 +1493,7 @@ IrNodePtr Lowerer::build_il_ctor_call_block(const Node& var_decl_ast,
     il_var_owned->name = st_.intern("__il_obj");
     il_var_owned->type = il_type;
     il_var_owned->start_loc = var_decl_ast.start_loc;
+    il_var_owned->is_temp = true;   // #929, see emit_il_backing_array
     Variable* il_var = il_var_owned.get();
     current_fn_->locals.push_back(std::move(il_var_owned));
     {

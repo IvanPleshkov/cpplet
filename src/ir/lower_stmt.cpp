@@ -2267,6 +2267,39 @@ IrNodePtr Lowerer::emit_local_dtor_call(Variable* local, const Node& src) {
     return d;
 }
 
+// The declared object of a lowered declaration: the first non-temp
+// `VarDecl` in it, in emission order. Temps around it belong to the
+// initialiser's full-expression and are `is_temp`.
+//
+// #929 — this used to peek exactly one Block level down, which is
+// where the object sits for `static S s(3);`. An initialiser that
+// materialises a CLASS temporary (`static S s(1, E{2});`, and every
+// `static std::vector<int> v(3, 7);` — the allocator argument alone
+// is one) adds a scope for that temp's cleanup, so the object's
+// `VarDecl` sits one Block FURTHER down. The one-level scan found
+// nothing, `wrap_static_local_once` returned the declaration
+// UNGUARDED, and the consequences compounded: the constructor re-ran
+// on every call, the object never got static storage, and an escaping
+// address (`return &s;` / `return s;` from a `const T&` accessor —
+// the `keyword_table()` idiom) then read a cell that had gone away.
+// The visible symptom was a trap far from here, on the first field
+// read through the returned reference.
+//
+// Only Blocks are descended, so this still cannot reach a `VarDecl`
+// belonging to any other statement.
+static Variable* declared_object_of(const IrNode& node) {
+    if (node.kind == IrKind::VarDecl) {
+        return (node.var_ref && !node.var_ref->is_temp) ? node.var_ref
+                                                        : nullptr;
+    }
+    if (node.kind != IrKind::Block) return nullptr;
+    for (const auto& c : node.children) {
+        if (!c) continue;
+        if (Variable* v = declared_object_of(*c)) return v;
+    }
+    return nullptr;
+}
+
 // [stmt.dcl]/4 + [basic.start.term]/1 (#640) — a block-scope variable
 // with static storage duration is initialised the FIRST time control
 // passes through its declaration and destroyed at program exit.
@@ -2314,23 +2347,7 @@ IrNodePtr Lowerer::wrap_static_local_once(IrNodePtr decl,
                                           bool has_static,
                                           bool has_thread_local) {
     if (!decl || !current_fn_) return decl;
-    // The declared object is the first non-temp `VarDecl` the
-    // declaration emitted; the temps around it belong to the
-    // initialiser's full-expression.
-    Variable* obj = nullptr;
-    auto probe = [&](const IrNode& node) {
-        if (!obj && node.kind == IrKind::VarDecl && node.var_ref
-            && !node.var_ref->is_temp) {
-            obj = node.var_ref;
-        }
-    };
-    probe(*decl);
-    if (!obj && decl->kind == IrKind::Block) {
-        for (const auto& c : decl->children) {
-            if (c) probe(*c);
-            if (obj) break;
-        }
-    }
+    Variable* obj = declared_object_of(*decl);
     if (!obj) return decl;
     if (has_static) obj->is_static = true;
     if (has_thread_local) obj->is_thread_local = true;

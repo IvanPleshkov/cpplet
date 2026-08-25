@@ -1,0 +1,138 @@
+// #929B — a function-static whose initializer materializes a CLASS
+// temporary lost its static storage entirely, silently.
+//
+//     static S s(1, E{2});
+//
+// [stmt.dcl]/4 says this is initialized once, on first pass. cpplet
+// re-ran the constructor on EVERY call and gave the object automatic
+// storage, so the classic accessor idiom
+//
+//     const std::vector<int>& table() {
+//         static const std::vector<int> t(3, 7);
+//         return t;
+//     }
+//
+// returned a reference to a cell that had gone away. The visible
+// symptom was a trap far from the declaration — "FieldAccess parent is
+// not a struct value" on the first field read through the returned
+// reference — which is why this was mis-filed under containers.
+//
+// Cause is one line of `wrap_static_local_once`. It finds the declared
+// object as the first non-temp `VarDecl` the declaration emitted, and
+// used to peek exactly ONE Block level down. That is where the object
+// sits for `static S s(3);`. An initializer that materializes a class
+// temporary adds a scope for that temp's cleanup, so the object's
+// `VarDecl` sits one Block FURTHER down; the scan found nothing and
+// the function returned the declaration UNGUARDED. No guard means no
+// once-semantics and no promotion to static storage — the two travel
+// together.
+//
+// Note how ordinary the trigger is. `std::vector<int> v(3, 7)` needs
+// no user-written temporary at all: the defaulted allocator argument
+// alone materializes one. A by-value or scalar argument does not, so
+// `static S s(3)` was always fine and this looked like a container
+// bug.
+//
+// The IL spelling (`static std::vector<int> v = {1,2};`) needed a
+// second half: `build_il_ctor_call_block` emits its backing array and
+// IL object as VarDecls BEFORE the user's, and they were not marked
+// `is_temp`, so the scan picked the backing array and built the guard
+// around the wrong object.
+//
+// Exit codes follow the #901 convention: 42 = ran to the end and
+// passed, 50+ = the numbered check that failed.
+
+#include <string>
+#include <vector>
+
+struct E { int x; };
+struct S {
+    int a;
+    S(int k, const E& e) : a(k + e.x) {}
+};
+
+// --- the reduced shape, no std ------------------------------------
+static int bump_temp_arg() {
+    static S s(1, E{2});
+    s.a++;
+    return s.a;
+}
+static S* addr_temp_arg() {
+    static S s(1, E{2});
+    return &s;
+}
+// A by-value argument materializes nothing; this always worked and is
+// here so a future narrowing can't trade one for the other.
+struct P { int a; P(int k) : a(k) {} };
+static int bump_plain_arg() {
+    static P p(3);
+    p.a++;
+    return p.a;
+}
+
+// --- the idiom the ladder actually died on ------------------------
+static const std::vector<int>& paren_table() {
+    static const std::vector<int> t(3, 7);
+    return t;
+}
+static const std::vector<int>& brace_table() {
+    static const std::vector<int> t = {4, 5, 6};
+    return t;
+}
+static const std::string& string_table() {
+    static const std::string s(3, 'a');
+    return s;
+}
+static std::vector<int>& growing_table() {
+    static std::vector<int> t = {1, 2};
+    t.push_back(9);
+    return t;
+}
+
+int main() {
+    // Once-only initialization: `s.a` starts at 1 + 2 == 3, so three
+    // calls must count 4,5,6 — not reset to 4 every time.
+    if (bump_temp_arg() != 4) return 50;
+    if (bump_temp_arg() != 5) return 51;
+    if (bump_temp_arg() != 6) return 52;
+
+    if (bump_plain_arg() != 4) return 53;
+    if (bump_plain_arg() != 5) return 54;
+
+    // Static storage: the address is stable AND still readable after
+    // the call returns.
+    S* q = addr_temp_arg();
+    S* r = addr_temp_arg();
+    if (q != r) return 55;
+    if (q->a != 3) return 56;
+
+    // The accessor idiom, through a returned const reference.
+    const std::vector<int>& pt = paren_table();
+    if (pt.size() != 3) return 57;
+    if (pt[0] != 7) return 58;
+    if (pt[2] != 7) return 59;
+
+    const std::vector<int>& bt = brace_table();
+    if (bt.size() != 3) return 60;
+    if (bt[1] != 5) return 61;
+    if (bt[2] != 6) return 62;
+
+    const std::string& st = string_table();
+    if (st.size() != 3) return 63;
+    if (st[0] != 'a') return 64;
+
+    // The container must survive being mutated across calls, which a
+    // re-running constructor would undo.
+    growing_table();
+    growing_table();
+    std::vector<int>& gt = growing_table();
+    if (gt.size() != 5) return 65;
+    if (gt[4] != 9) return 66;
+
+    // A local (non-static) IL vector must be unaffected.
+    std::vector<int> local = {1, 2, 3};
+    if (local.size() != 3) return 67;
+    if (local[2] != 3) return 68;
+
+    return 42;
+}
