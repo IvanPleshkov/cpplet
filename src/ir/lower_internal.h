@@ -1292,6 +1292,30 @@ private:
     IrNodePtr build_global_il_init(GlobalVar& gv, const Node& init_list,
                                    std::vector<std::unique_ptr<GlobalVar>>& pending_globals);
 
+    // The `Construct il_cls{&arr[0], N}` expression alone, with the
+    // backing array parked as a hidden global. Shared by
+    // `build_global_il_init` (whose global IS the IL object) and by
+    // `build_global_il_ctor_construct` (#929), which needs the same
+    // object as an ARGUMENT.
+    IrNodePtr build_global_il_object(Class* il_cls, const Node& init_list,
+                                     std::vector<std::unique_ptr<GlobalVar>>& pending_globals);
+
+    // #929 — namespace-scope `std::vector<int> g = {1, 2, 3};`. The
+    // block-scope route (`select_il_ctor` -> `build_il_ctor_call_block`)
+    // parks its backing array and IL object in the enclosing
+    // function's locals and so refuses outright when `current_fn_` is
+    // null, which at namespace scope it always is. Without a route of
+    // its own the initializer fell through to the POSITIONAL
+    // aggregate path and wrote the brace elements into the
+    // container's own fields — `{1,2,3}` became `_data = 1`,
+    // `_size = &tmp`, silently. Same shape as
+    // `build_global_ctor_construct`, but the single argument is a
+    // hidden IL object rather than the brace elements themselves.
+    IrNodePtr build_global_il_ctor_construct(
+        GlobalVar& gv, const Node& init_list, Function* il_ctor,
+        Class* il_cls,
+        std::vector<std::unique_ptr<GlobalVar>>& pending_globals);
+
     // Block-scope IL constant (`constexpr auto a = {1, 2};`, #495):
     // `a.begin()` / `a.end()` inside a `static_assert`. The condition
     // was folded by `substitute_constexpr_locals`, so the receiver is

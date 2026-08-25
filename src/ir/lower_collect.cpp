@@ -2396,6 +2396,64 @@ void Lowerer::lower_global_initializers() {
                 continue;
             }
         }
+        // #929 — a namespace-scope container with an
+        // `initializer_list` constructor: `std::vector<int> g =
+        // {1,2,3};`. [over.match.list]/1 gives the IL ctor first
+        // refusal on ANY brace list, and nothing below can express
+        // that: `build_global_ctor_construct` asks
+        // `pick_constructor` with the three elements as three
+        // positional args, no vector ctor takes three ints, and the
+        // aggregate fallback then writes them into the container's
+        // OWN fields — `_data = 1`, `_size = &tmp` — with no
+        // diagnostic and no trap. The block-scope route exists but
+        // gates on `current_fn_`, since every one of its builders
+        // parks the backing array and the IL object in the enclosing
+        // function's locals; at namespace scope there is none, so
+        // this route parks both as hidden GLOBALS instead, exactly as
+        // the #495 IL-global path already does.
+        if (gv->type && gv->type->kind == TypeKind::Struct
+            && gv->type->class_def
+            && vd.children.size() >= 3 && vd.children[2]
+            && vd.children[2]->kind == NodeKind::InitList
+            && !vd.children[2]->children.empty()) {
+            const Node& il = *vd.children[2];
+            // Designated init keeps aggregate semantics
+            // ([dcl.init.aggr]/3) and is never list-initialisation.
+            bool designated = false;
+            for (const auto& c : il.children) {
+                if (c && c->kind == NodeKind::DesignatedInit) {
+                    designated = true;
+                    break;
+                }
+            }
+            Class* il_cls = nullptr;
+            Function* il_ctor =
+                designated ? nullptr
+                           : pick_il_constructor(gv->type->class_def, il_cls);
+            if (il_ctor && il_cls && il_ctor->body) {
+                // Same element check the block-scope route runs
+                // (`select_il_ctor`): a list whose elements don't
+                // convert to E is NOT an IL initialisation and must
+                // keep falling through to the paths below.
+                std::vector<TypePtr> probed;
+                for (const auto& c : il.children) {
+                    if (!c) continue;
+                    if (c->kind == NodeKind::InitList) {
+                        probed.push_back(nullptr);
+                        continue;
+                    }
+                    IrNodePtr probe_ir = lower_expr(*c);
+                    probed.push_back(probe_ir ? probe_ir->type : nullptr);
+                }
+                if (il_elems_convertible(il, probed, il_cls)) {
+                    if (auto out = build_global_il_ctor_construct(
+                            *gv, il, il_ctor, il_cls, pending_il_globals)) {
+                        gv->init = std::move(out);
+                        continue;
+                    }
+                }
+            }
+        }
         // Class-typed globals get first refusal on the ctor path —
         // including the no-initializer form, which the generic
         // paths below skip entirely (`S g;` used to leave a

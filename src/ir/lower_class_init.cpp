@@ -1176,6 +1176,16 @@ IrNodePtr Lowerer::build_global_il_init(
         GlobalVar& gv, const Node& init_list,
         std::vector<std::unique_ptr<GlobalVar>>& pending_globals) {
     Class* il_cls = gv.type ? gv.type->class_def : nullptr;
+    IrNodePtr out = build_global_il_object(il_cls, init_list,
+                                           pending_globals);
+    if (out) out->type = gv.type;
+    return out;
+}
+
+// See declaration in lower_internal.h.
+IrNodePtr Lowerer::build_global_il_object(
+        Class* il_cls, const Node& init_list,
+        std::vector<std::unique_ptr<GlobalVar>>& pending_globals) {
     IlFields f;
     if (!resolve_il_fields(il_cls, f)) return nullptr;
     // The `Construct` below is positional, so unlike the statement
@@ -1188,8 +1198,31 @@ IrNodePtr Lowerer::build_global_il_init(
     std::uint32_t n = 0;
     for (const auto& e : init_list.children) {
         if (!e) continue;
-        auto rhs = to_rvalue(lower_expr(*e));
+        // A nested brace element against a class E needs a real ctor
+        // CALL, which this route has no statement context to emit —
+        // the block-scope sibling `emit_il_backing_elem` reaches
+        // `emit_member_ctor_call` for exactly this. Decline instead
+        // of storing a positional decomposition: the caller falls
+        // through to the paths that were already taken before #929,
+        // so the shape is left no worse than it was rather than made
+        // silently wrong in a new way.
+        if (e->kind == NodeKind::InitList
+            && elem && elem->kind == TypeKind::Struct
+            && elem->class_def) {
+            return nullptr;
+        }
+        auto rhs = to_rvalue(lower_aggregate_element(*e, elem));
         if (!rhs || rhs->kind == IrKind::Placeholder) return nullptr;
+        // #801 family — the element still has to BECOME an E.
+        // `std::vector<std::string> g = {"ab", "cde"};` at namespace
+        // scope stored the `const char*` RAW into the backing array's
+        // `basic_string` slot, and every later read of it trapped
+        // "FieldAccess parent is not a struct value". Same one-sided
+        // helper `emit_il_backing_elem` uses one scope down.
+        if (elem && elem->kind == TypeKind::Struct && elem->class_def) {
+            maybe_convert_arg_via_ctor(rhs, elem, *e,
+                                       /*bind_reference=*/false);
+        }
         arr_init->children.push_back(std::move(rhs));
         ++n;
     }
@@ -1228,10 +1261,48 @@ IrNodePtr Lowerer::build_global_il_init(
 
     auto out = make_node(IrKind::Construct, init_list);
     out->class_ref = il_cls;
-    out->type = gv.type;
+    out->type = module_->types.struct_of(il_cls);
     out->children.push_back(std::move(addr));
     out->children.push_back(std::move(n_const));
     return out;
+}
+
+// See declaration in lower_internal.h.
+IrNodePtr Lowerer::build_global_il_ctor_construct(
+        GlobalVar& gv, const Node& init_list, Function* il_ctor,
+        Class* il_cls,
+        std::vector<std::unique_ptr<GlobalVar>>& pending_globals) {
+    if (!il_ctor || !il_cls || !gv.type || !gv.type->class_def) {
+        return nullptr;
+    }
+    IrNodePtr il_obj = build_global_il_object(il_cls, init_list,
+                                              pending_globals);
+    if (!il_obj) return nullptr;
+    // The init temp is what the interpreter constructs into before
+    // the value lands in the global — same contract as
+    // `build_global_ctor_construct`, whose `Construct` shape this
+    // mirrors exactly (class_ref + callee + var_ref + args).
+    auto var = std::make_unique<Variable>();
+    std::string nm = "__ginit_";
+    nm.append(std::to_string(temp_counter_++));
+    var->name = st_.intern(nm);
+    var->type = gv.type;
+    var->start_loc = init_list.start_loc;
+    var->ast_back = &init_list;
+    Variable* tmp = var.get();
+    module_->init_temps.push_back(std::move(var));
+
+    auto cn = make_node(IrKind::Construct, init_list);
+    cn->class_ref = gv.type->class_def;
+    cn->callee = il_ctor;
+    cn->var_ref = tmp;
+    cn->type = gv.type;
+    // `pick_il_constructor` only ever accepts a BY-VALUE
+    // `initializer_list<E>` param, so `to_rvalue` is always the right
+    // binding — same as `build_il_ctor_call_block`'s Call.
+    cn->children.push_back(to_rvalue(std::move(il_obj)));
+    append_ctor_default_args(*cn, *il_ctor, 1);
+    return cn;
 }
 
 // Block-scope sibling of `build_global_il_init` (#495). A

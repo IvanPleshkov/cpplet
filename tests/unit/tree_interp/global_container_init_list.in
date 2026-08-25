@@ -1,0 +1,79 @@
+// #929A — a namespace-scope container built from a brace list was
+// silently never built. `static std::vector<int> g = {1,2,3};` left
+// `g.size()` at 0, with no diagnostic and no trap.
+//
+// [over.match.list]/1 gives an `initializer_list` constructor first
+// refusal on any brace list, and nothing on the global path could
+// express that. `build_global_ctor_construct` asked `pick_constructor`
+// with the three elements as three POSITIONAL arguments; no vector
+// constructor takes three ints; and the aggregate fallback then wrote
+// them into the container's OWN fields — `_data = 1`, `_size = &tmp`.
+// The block-scope route exists and is correct, but gates on
+// `current_fn_`, because every one of its builders parks the backing
+// array and the IL object in the enclosing function's locals. At
+// namespace scope there is none.
+//
+// The fix parks both as hidden GLOBALS instead, which is exactly what
+// the #495 `constexpr auto a = {1,2};` path already did for the IL
+// object itself. Elements convert through the same one-sided helper
+// the block-scope backing array uses (#801): without it
+// `vector<string>` stored the `const char*` raw into a `basic_string`
+// slot and every later read trapped.
+//
+// STILL NOT COVERED, deliberately: a nested brace element against a
+// class element type — `vector<vector<int>> g = {{1,2},{3}}`, and
+// `map<int,int> g = {{1,10}}` — needs a real ctor CALL per element,
+// and the global route has no statement context to emit one into. It
+// DECLINES those and falls through to the pre-#929 lowering, so they
+// are left exactly as wrong as they were rather than made wrong in a
+// new way. See #929 for that residue.
+//
+// Exit codes follow the #901 convention: 42 = ran to the end and
+// passed, 50+ = the numbered check that failed.
+
+#include <string>
+#include <vector>
+
+static std::vector<int> ints = {1, 2, 3};
+std::vector<int> non_static = {5, 6};
+static std::vector<double> reals = {1.5, 2.5};
+// The element needs a converting constructor from `const char*`.
+static std::vector<std::string> strs = {"ab", "cde"};
+static std::vector<int> empty_list = {};
+
+// An AGGREGATE must keep taking the positional path — the brace list
+// means field-by-field here, and the IL route must not claim it.
+struct Agg { int x; int y; };
+static Agg agg = {3, 4};
+static Agg desig = {.x = 7, .y = 8};
+
+int main() {
+    if (ints.size() != 3) return 50;
+    if (ints[0] != 1) return 51;
+    if (ints[2] != 3) return 52;
+    // Mutating it proves the container really owns its storage rather
+    // than pointing at the backing array.
+    ints.push_back(4);
+    if (ints.size() != 4) return 53;
+    if (ints[3] != 4) return 54;
+
+    if (non_static.size() != 2) return 55;
+    if (non_static[1] != 6) return 56;
+
+    if (reals.size() != 2) return 57;
+    if (reals[1] < 2.4 || reals[1] > 2.6) return 58;
+
+    if (strs.size() != 2) return 59;
+    if (strs[0].size() != 2) return 60;
+    if (strs[1].size() != 3) return 61;
+    if (strs[1][0] != 'c') return 62;
+
+    if (empty_list.size() != 0) return 63;
+
+    if (agg.x != 3) return 64;
+    if (agg.y != 4) return 65;
+    if (desig.x != 7) return 66;
+    if (desig.y != 8) return 67;
+
+    return 42;
+}
