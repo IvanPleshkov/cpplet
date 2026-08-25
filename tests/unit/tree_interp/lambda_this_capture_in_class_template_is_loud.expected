@@ -1,1 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder
+cpplet: cps-interp: expression kind not yet supported: Placeholder "member-access on non-class type" (at 35:37)

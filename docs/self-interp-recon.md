@@ -1663,3 +1663,145 @@ decode. Trigger: exactly one parameter, and NAMED.
 Three of the six issues touched this wave were already-fixed or
 mis-attributed. Re-running an open issue's own repro before reading any
 code cost seconds and closed two of them.
+
+## Ladder wave 7 (2026-08-25): the parser rung's blocker, and six neighbours
+
+Seven fixes — #902, #909, #921, #946, #947, #948, #949 — plus two issues
+closed without new code. Phase 4's last difference from the host is gone
+(wave 6); this wave went after the rung above it.
+
+### None of the seven was architectural
+
+That is the wave's most useful observation, and it holds for every one
+of them. Each was a **missing leg in a mechanism that already worked**:
+
+* `same_type_shape` compared four identity fields out of five, so
+  `long int` and `int` were the same parameter type (#909).
+* `is_vexing_param_paren_expr` named one of the two silhouettes a
+  single-parameter declarator collapses into — and `func-param-rescue`
+  already knew how to decode the second (#947).
+* Of the three canonical spellers, two apply #657's enclosing-class
+  qualification to a nested type and the third did not (#946).
+* `infer_type`'s BinaryOp ladder runs `peel_arith_operand_type` on both
+  operands; the UnaryOp arm one line above it ran nothing (#902).
+* The #729 alias chase peels everything but replaces the base only when
+  it lands on a `TemplateId` (#948).
+* `[temp.deduct.call]/2` was applied by testing for a `ReferenceType`
+  NODE, so a reference spelled through an alias was invisible (#949).
+* The array branch of `KSubBase` bounds-checked the index; its own
+  pointer-branch neighbour has always accepted one-past-the-end (#921).
+
+Nothing needed redesign. That is not a guarantee about the rungs above,
+but it is the best available signal that the machinery is in place and
+the holes are at its edges.
+
+### #948 — the parser rung's blocker
+
+The trace named it precisely. `CPPLET_TRACE_CALLS=1` on the rung ended
+with `ChildList::clear()`'s own last statement
+(`kind_present_[0] = kind_present_[1] = 0`), so the Placeholder was the
+NEXT line — parser.cpp:772:
+
+```cpp
+root.children.clear();
+root.children = std::move(stack.front().children);
+```
+
+`vector::front()` returns `reference`, i.e. `using reference =
+value_type&;` (std/vector:26). Reduced to four lines with no `std/`:
+
+```cpp
+struct Frame { int n = 5; };
+struct Holder { using reference = Frame&; Frame f; reference get() { return f; } };
+template <class U> U id(U x) { return x; }
+int main() { Holder h; h.f.n = 7; return id(h.get().n) == 7 ? 42 : 50; }
+```
+
+`using iterator = __wrap_iter<T>;` always worked because its target IS
+a TemplateId; `stack[0].children` works because the subscript path does
+not go through that branch. Fixed as a RETRY rather than a replacement,
+so `base` still spells the key every attempt below it needs and cb105's
+contract (instance member keys use the ALIAS name) is untouched.
+
+### Two issues closed by re-running their own repro
+
+* **#912** — a duplicate of #940, filed independently from the same
+  ladder; its repro has returned 42 since b827a1e6.
+* **#875** — fixed by #943, because `DeclKind::Type` covers a class-scope
+  `using` alias as well as a nested class. The issue's note that
+  "#861's fix deliberately does not transfer" pointed at the wrong
+  mechanism: the fix is in the qualification pass that runs when the
+  closure leaves the class, not in lookup.
+
+Two of the six issues touched this wave needed no code. Re-running an
+open issue's repro before reading anything cost seconds.
+
+### Method note: an A/B by file swap can silently measure nothing
+
+`cp baseline.cpp src/x.cpp && make` is the cheap alternative to a
+worktree baseline, and it is unreliable. `cp` stamps the current time,
+and when the object file was written in the SAME second make prints
+"Nothing to be done" and the OLD binary gets measured as the new one.
+This wave it reported a FIXED binary still failing; `touch` on the
+swapped file turned the same run into a pass. Always `touch` before
+`make`, and check the direction — the pre-fix run MUST fail — before
+believing either number.
+
+### #949 was found by writing #948's test, not by testing #948
+
+The regression test for #948 asserted `by_value(h.get())` — deducing
+from the WHOLE aliased reference rather than from a member of it. It
+failed, and A/B against a pre-#948 binary showed it failing there too:
+a separate and older defect. `adjust_arg_for_param` applied
+[temp.deduct.call]/2 by looking for a `ReferenceType` node, so `U`
+deduced as `Frame&` and a by-value parameter silently became a
+reference aliasing the caller's object. It was loud only because the
+P2748 validator then rejected `return x;` in the instantiated body — a
+correct complaint about an incorrectly deduced instance.
+
+### The instrument, fixed one wave too late
+
+The rung's blocker was located the expensive way: run (~15 min) →
+`expression kind not yet supported: Placeholder` → **re-run** under
+`CPPLET_TRACE_CALLS=1` (~15 min) → read the last function entered →
+guess which statement after the last traced call is the one. That is
+how #948 was found: the trace ended inside `ChildList::clear()`, so the
+Placeholder had to be the next line.
+
+The message was throwing away what the node already knew.
+`IrNodePayload` carries `placeholder_reason` — stamped by the lowerer
+for exactly this purpose, and printed by `--dump-tree-ir` — and
+`start_loc`; the three "kind not yet supported" traps printed neither,
+and `loc_suffix(const IrNode&)` had been sitting in the same file since
+#645. Fixed as #950:
+
+```
+cpplet: cps-interp: expression kind not yet supported:
+    Placeholder "call target unresolved" (at 259:13)
+```
+
+Six goldens moved, all of them tests that assert a trap deliberately;
+each new golden points at the exact line its test is about, which makes
+them stricter assertions than before.
+
+It paid for itself on the next run. With #948 in, the parser rung
+reaches `ChildList::operator=` — which before never dispatched at all —
+and dies at std/vector:259, inside the ITERATOR-PAIR `assign`. That
+names the defect without a second run: `kinds_.assign(data_.size(),
+0xFF)` on a `vector<uint8_t>` picks the constrained template that
+`requires (!is_integral_v<InputIt>)` exists to exclude. Filed as #952.
+
+Wave 4's method note said the cheapest thing in that wave was fixing
+the instrument (#752). This wave repeated the lesson by ignoring it
+first.
+
+`@line:col` still does not name a FILE — `SourceLocation` restarts per
+included file and `IrNodePayload` has no `tu_index`, though the AST's
+`NodePayload` has carried one since #798. Filed as #951.
+
+### Ladder position after this wave
+
+Phases 1–7 self-execute; phase 4 is byte-identical to the host build.
+The parser rung moved from "the assignment never dispatched" to "the
+assignment dispatches and the wrong `assign` overload is picked" — one
+named defect further in, with the blocker filed rather than guessed.

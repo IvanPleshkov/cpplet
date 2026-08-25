@@ -112,6 +112,24 @@ std::string loc_suffix(const IrNode& n) {
          + std::to_string(n.start_loc.column) + ")";
 }
 
+// #950 — the message for a node the interpreter cannot execute. A
+// `Placeholder` is the one kind that exists to CARRY the reason it
+// could not be lowered (`placeholder_reason`, stamped by the lowerer
+// and printed by `--dump-tree-ir`), and the three "kind not yet
+// supported" traps used to throw both that and `start_loc` away — so
+// the ladder's blockers had to be located with a second, traced run
+// instead of being named by the first.
+std::string unsupported_kind_msg(const IrNode& n, const char* what) {
+    std::string m = std::string(what) + " kind not yet supported: "
+                  + ir_kind_name(n.kind);
+    if (n.kind == IrKind::Placeholder && !n.placeholder_reason.empty()) {
+        m += " \"";
+        m.append(n.placeholder_reason.data(), n.placeholder_reason.size());
+        m += "\"";
+    }
+    return m + loc_suffix(n);
+}
+
 // Is `base` reachable from `derived` through PUBLIC base edges only?
 // [except.handle]/3 lets a handler match a base of the thrown type
 // only when that base is public and unambiguous, so `catch (const B&)`
@@ -3984,8 +4002,7 @@ private:
                 break;
             }
             default:
-                boom(std::string("statement kind not yet supported: ")
-                     + ir_kind_name(n.kind));
+                boom(unsupported_kind_msg(n, "statement"));
         }
     }
 
@@ -4215,8 +4232,7 @@ private:
                 return;
             }
             default:
-                boom(std::string("expression kind not yet supported: ")
-                     + ir_kind_name(n.kind));
+                boom(unsupported_kind_msg(n, "expression"));
         }
     }
 
@@ -4310,8 +4326,7 @@ private:
                 return;
             }
             default:
-                boom(std::string("lvalue kind not yet supported: ")
-                     + ir_kind_name(n.kind));
+                boom(unsupported_kind_msg(n, "lvalue"));
         }
     }
 };
