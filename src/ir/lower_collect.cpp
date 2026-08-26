@@ -2761,6 +2761,17 @@ bool ctor_param_is_selfref(const Variable& pv, const Class* cls) {
     return false;
 }
 
+// [except.ctor]/3 (#764) — record that the statement just appended to
+// a constructor body completes the construction of the subobject at
+// flattened slot `slot`. `wrap_ctors_for_subobject_unwind` reads the
+// stamps to place its cleanup-ladder boundaries; the mirror stamping
+// for user-written ctors lives in `build_ctor_mem_init_prologue`.
+void stamp_inits_slot(IrNode& body, std::size_t slot) {
+    if (slot == SIZE_MAX) return;
+    if (body.children.empty() || !body.children.back()) return;
+    body.children.back()->ctor_inits_slot = static_cast<int>(slot);
+}
+
 }  // namespace
 
 void Lowerer::synthesize_implicit_constructors() {
@@ -3026,6 +3037,11 @@ void Lowerer::synthesize_implicit_constructors() {
                     if_stmt->children.push_back(std::move(cond));
                     if_stmt->children.push_back(std::move(vb_block));
                     body->children.push_back(std::move(if_stmt));
+                    // #764 — one shared boundary for the virtual
+                    // bases, keyed on the first one's slot; see the
+                    // mirror stamp in `build_ctor_mem_init_prologue`.
+                    stamp_inits_slot(*body, base_slot_of(
+                        c, c->virtual_subobjects.front()));
                     any_call = true;
                 }
             }
@@ -3039,6 +3055,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     std::size_t islot = base_slot_of(c, b);
                     if (islot == SIZE_MAX) continue;
                     body->children.push_back((*inh_call)(islot));
+                    stamp_inits_slot(*body, islot);
                     any_call = true;
                     continue;
                 }
@@ -3053,6 +3070,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 body->children.push_back(call_stmt(
                     bc, slot_addr(this_v, c, slot, bt, *anchor),
                     std::move(src_addr), /*subobject=*/true, *anchor));
+                stamp_inits_slot(*body, slot);
                 any_call = true;
             }
             // Own class-typed fields, declaration order.
@@ -3074,6 +3092,7 @@ void Lowerer::synthesize_implicit_constructors() {
                     ni->field_index = static_cast<std::uint32_t>(i);
                     ni->var_ref = this_v;
                     body->children.push_back(std::move(ni));
+                    stamp_inits_slot(*body, i);
                     continue;
                 }
                 TypePtr ft = c->fields[i].type;
@@ -3088,6 +3107,7 @@ void Lowerer::synthesize_implicit_constructors() {
                 body->children.push_back(call_stmt(
                     fc, slot_addr(this_v, c, i, ft, *anchor),
                     std::move(src_addr), /*subobject=*/false, *anchor));
+                stamp_inits_slot(*body, i);
                 any_call = true;
             }
             if (!any_call) return nullptr;
@@ -3879,6 +3899,268 @@ void Lowerer::append_member_destruction_to_dtors() {
             fn->body->children.push_back(
                 emit_base_dtor_call(this_var, cls, base, base_dtor));
         }
+    }
+}
+
+namespace {
+
+// The local a `cleanup` destructor statement destroys — the same
+// first-child descent the interpreter's `cleanup_target` performs.
+Variable* cleanup_stmt_target(const IrNode* c) {
+    const IrNode* cur = c;
+    while (cur && cur->kind != IrKind::VarRef && !cur->children.empty())
+        cur = cur->children[0].get();
+    return (cur && cur->kind == IrKind::VarRef) ? cur->var_ref : nullptr;
+}
+
+// Does this statement subtree introduce `v`'s storage? `VarDecl` for a
+// named local, `Materialize` for a full-expression temp — the two
+// shapes a `cleanup` entry can be paired with.
+bool subtree_declares(const IrNode& n, const Variable* v) {
+    if ((n.kind == IrKind::VarDecl || n.kind == IrKind::Materialize)
+        && n.var_ref == v) return true;
+    for (const auto& c : n.children)
+        if (c && subtree_declares(*c, v)) return true;
+    for (const auto& c : n.cleanup)
+        if (c && subtree_declares(*c, v)) return true;
+    return false;
+}
+
+}  // namespace
+
+// [except.ctor]/3 (#764) — when a constructor exits by an exception,
+// the base classes and non-static data members it had already fully
+// constructed are destroyed, in reverse construction order. Nothing
+// else destroys them: the complete object's own destructor never runs
+// (the object never came into being — that is [except.ctor]/2, which
+// `ctor_progress_*` already implements at the declaration site), so
+// without this pass every RAII member of a class whose ctor can throw
+// leaks.
+//
+// The shape emitted is the cleanup LADDER a real ABI unwinder builds,
+// expressed purely in existing IR — `Try` / wildcard `Catch` / operand-
+// less `Throw` (a rethrow) — so the interpreter needs no new machinery
+// and, more importantly, no runtime progress bookkeeping: WHICH
+// subobjects are live is encoded in WHERE the throw came from.
+//
+//     Block {                      // outermost
+//       <stmts up to subobject 0's init, inclusive>
+//       Try { Block {
+//         <stmts up to subobject 1's init, inclusive>
+//         Try { Block { <the rest, incl. the ctor body> } }
+//         Catch(...) { ~sub1(); throw; }
+//       } }
+//       Catch(...) { ~sub0(); throw; }
+//     }
+//
+// A throw from the ctor body unwinds through every handler, giving
+// ~sub1, ~sub0 — reverse construction order. A throw from subobject
+// 1's own constructor is raised BEFORE the inner Try is entered, so
+// only ~sub0 runs: a subobject whose constructor threw is not
+// destroyed, and neither is one the sequence never reached. Both
+// [except.ctor]/3 rules fall out of the nesting.
+//
+// Boundaries come from the `ctor_inits_slot` stamps the two prologue
+// builders leave (`build_ctor_mem_init_prologue` for user-written
+// ctors, `build_body` for synthesized ones). A destructible subobject
+// with NO stamped statement — a class with a destructor but no
+// reachable constructor — is constructed as soon as storage exists, so
+// its boundary is the position of the preceding subobject's, which
+// makes its handler cover everything that follows.
+//
+// A shared VIRTUAL base is in scope, but its handler entry is wrapped
+// in `if (__most_derived)` — the same runtime flag that gates its
+// initialisation — because an intermediate ctor entered as a base
+// subobject never built it. All virtual bases share ONE boundary (the
+// Phase-1 guard block's stamp): a throw from inside that block
+// destroys none of them, the conservative direction (a leak, never a
+// double-free). See docs/maps/lowerer.md.
+void Lowerer::wrap_ctors_for_subobject_unwind() {
+    struct Sub { std::size_t slot; Class* base; Function* dtor; bool virt; };
+    for (const auto& fn : module_->functions) {
+        if (!fn || !fn->is_constructor || !fn->body) continue;
+        if (fn->body->kind != IrKind::Block) continue;
+        Class* cls = fn->owning_class;
+        if (!cls) continue;
+        Variable* this_var = fn->params.empty()
+                                 ? nullptr : fn->params.front().get();
+        if (!this_var) continue;
+
+        // Destructible subobjects in CONSTRUCTION order.
+        // `cls->fields` is laid out [virtual bases][direct non-virtual
+        // bases][own members], which IS [class.base.init]/13 order.
+        std::vector<Sub> subs;
+        for (std::size_t i = 0; i < cls->fields.size(); ++i) {
+            Class* origin = i < cls->field_origin.size()
+                                ? cls->field_origin[i] : nullptr;
+            if (!origin) continue;
+            if (origin == cls) {
+                TypePtr ft = cls->fields[i].type;
+                if (!ft || ft->kind != TypeKind::Struct
+                    || !ft->class_def) continue;
+                if (Function* d = find_dtor(ft->class_def))
+                    subs.push_back({i, nullptr, d, false});
+                continue;
+            }
+            // A SHARED virtual base subobject: only the most-derived
+            // constructor built it ([class.base.init]/13), so only the
+            // most-derived one may destroy it — hence the runtime
+            // `__most_derived` guard, and hence the skip when this
+            // ctor has no such local to read.
+            bool is_vbase = false;
+            for (Class* vb : cls->virtual_subobjects)
+                if (vb == origin) { is_vbase = true; break; }
+            if (is_vbase) {
+                if (!fn->most_derived_local) continue;
+                if (Function* d = find_dtor(origin))
+                    subs.push_back({i, origin, d, true});
+                continue;
+            }
+            // A base subobject slot. Only a DIRECT NON-VIRTUAL base
+            // is this constructor's to destroy.
+            bool direct_nv = false;
+            for (std::size_t bi = 0; bi < cls->bases.size(); ++bi) {
+                if (cls->bases[bi] != origin) continue;
+                direct_nv = !(bi < cls->base_is_virtual.size()
+                              && cls->base_is_virtual[bi]);
+                break;
+            }
+            if (!direct_nv) continue;
+            if (Function* d = find_dtor(origin))
+                subs.push_back({i, origin, d, false});
+        }
+        if (subs.empty()) continue;
+
+        // A constructor function-try-block already wraps the whole
+        // body; [except.handle]/14 puts the subobject destruction
+        // BEFORE its handler runs, so the ladder belongs inside the
+        // try body, not around it.
+        IrNode* target = fn->body.get();
+        if (target->children.size() == 1 && target->children[0]
+            && target->children[0]->kind == IrKind::Try
+            && !target->children[0]->children.empty()
+            && target->children[0]->children[0]
+            && target->children[0]->children[0]->kind == IrKind::Block) {
+            target = target->children[0]->children[0].get();
+        }
+
+        // Where each subobject becomes constructed, as an index INTO
+        // the statement list (the boundary sits just after it).
+        const std::size_t nstmt = target->children.size();
+        std::vector<std::size_t> cut(subs.size(), 0);
+        std::size_t scan = 0;
+        for (std::size_t k = 0; k < subs.size(); ++k) {
+            std::size_t found = SIZE_MAX;
+            bool all = false;
+            for (std::size_t j = scan; j < nstmt; ++j) {
+                const IrNode* s = target->children[j].get();
+                if (!s) continue;
+                if (s->ctor_inits_slot == kCtorInitsAllSlots) {
+                    found = j; all = true; break;
+                }
+                if (s->ctor_inits_slot >= 0
+                    && static_cast<std::size_t>(s->ctor_inits_slot)
+                           == subs[k].slot) { found = j; break; }
+            }
+            if (found == SIZE_MAX) { cut[k] = scan; continue; }
+            cut[k] = found + 1;
+            // A delegating call is the boundary for EVERY remaining
+            // subobject, so leave the scan sitting on it.
+            scan = all ? found : found + 1;
+        }
+
+        // Group subobjects that share a boundary; `cut` is
+        // non-decreasing, so consecutive runs are the groups.
+        std::vector<std::pair<std::size_t, std::vector<Sub>>> levels;
+        for (std::size_t k = 0; k < subs.size(); ++k) {
+            if (levels.empty() || levels.back().first != cut[k])
+                levels.push_back({cut[k], {}});
+            levels.back().second.push_back(subs[k]);
+        }
+
+        const Node* src = fn->ast_back ? fn->ast_back : cls->ast_back;
+        if (!src) continue;
+
+        std::vector<IrNodePtr> stmts = std::move(target->children);
+        std::vector<IrNodePtr> saved_cleanup = std::move(target->cleanup);
+        target->children.clear();
+        target->cleanup.clear();
+
+        // Route each scope-exit dtor to the nesting level that ends up
+        // holding its variable's declaration, so a ctor-body RAII local
+        // still dies BEFORE the members (its level is inside theirs) and
+        // a temp built by an early mem-initializer still dies at all.
+        // Level i covers statements [start_i, cut_i); the last level
+        // (index levels.size()) covers the tail.
+        const std::size_t nlevels = levels.size() + 1;
+        std::vector<std::vector<IrNodePtr>> level_cleanup(nlevels);
+        for (auto& cl : saved_cleanup) {
+            if (!cl) continue;
+            std::size_t lvl = nlevels - 1;
+            if (Variable* v = cleanup_stmt_target(cl.get())) {
+                for (std::size_t j = 0; j < stmts.size(); ++j) {
+                    if (!stmts[j] || !subtree_declares(*stmts[j], v)) continue;
+                    for (std::size_t li = 0; li < levels.size(); ++li)
+                        if (j < levels[li].first) { lvl = li; break; }
+                    break;
+                }
+            }
+            level_cleanup[lvl].push_back(std::move(cl));
+        }
+
+        // Assemble innermost-out.
+        auto inner = make_node(IrKind::Block, *src);
+        for (std::size_t j = levels.back().first; j < stmts.size(); ++j)
+            if (stmts[j]) inner->children.push_back(std::move(stmts[j]));
+        inner->cleanup = std::move(level_cleanup[nlevels - 1]);
+        for (std::size_t li = levels.size(); li > 0; --li) {
+            const std::size_t i = li - 1;
+            auto handler_body = make_node(IrKind::Block, *src);
+            const auto& group = levels[i].second;
+            for (std::size_t g = group.size(); g > 0; --g) {
+                const Sub& s = group[g - 1];
+                IrNodePtr d = s.base
+                    ? emit_base_dtor_call(this_var, cls, s.base, s.dtor)
+                    : emit_member_dtor_call(this_var, cls, s.slot, s.dtor);
+                if (!d) continue;
+                if (s.virt) {
+                    // `if (__most_derived) { ~V(); }` — an
+                    // intermediate ctor invoked as a base subobject
+                    // never built the shared virtual base and must
+                    // not tear it down.
+                    auto cond = make_node(IrKind::VarRef, *src);
+                    cond->var_ref = fn->most_derived_local;
+                    cond->type = fn->most_derived_local->type;
+                    auto guard_body = make_node(IrKind::Block, *src);
+                    guard_body->children.push_back(std::move(d));
+                    auto if_stmt = make_node(IrKind::If, *src);
+                    if_stmt->children.push_back(std::move(cond));
+                    if_stmt->children.push_back(std::move(guard_body));
+                    d = std::move(if_stmt);
+                }
+                handler_body->children.push_back(std::move(d));
+            }
+            // Operand-less Throw = rethrow: the next handler out sees
+            // the same exception and adds its own subobjects.
+            handler_body->children.push_back(make_node(IrKind::Throw, *src));
+            // `type` / `class_ref` / `var_ref` all null is the
+            // wildcard `catch (...)`.
+            auto handler = make_node(IrKind::Catch, *src);
+            handler->children.push_back(std::move(handler_body));
+            auto guarded = make_node(IrKind::Try, *src);
+            guarded->children.push_back(std::move(inner));
+            guarded->children.push_back(std::move(handler));
+
+            auto outer = make_node(IrKind::Block, *src);
+            const std::size_t from = (i == 0) ? 0 : levels[i - 1].first;
+            for (std::size_t j = from; j < levels[i].first; ++j)
+                if (stmts[j]) outer->children.push_back(std::move(stmts[j]));
+            outer->children.push_back(std::move(guarded));
+            outer->cleanup = std::move(level_cleanup[i]);
+            inner = std::move(outer);
+        }
+        target->children = std::move(inner->children);
+        target->cleanup = std::move(inner->cleanup);
     }
 }
 

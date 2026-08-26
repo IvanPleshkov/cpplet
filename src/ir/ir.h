@@ -549,6 +549,12 @@ enum class UnOp {
 // call site is `Lowerer::clone_lvalue_ir`, which re-stamps
 // `start_loc`/`ast_back` to the CLONE's source context after the
 // blanket copy.
+// Sentinel for `IrNodePayload::ctor_inits_slot` (#764): the statement
+// is a DELEGATING constructor call, so per [class.base.init]/6 it
+// initialises the complete object — every subobject is constructed
+// once it returns, and none of them before.
+inline constexpr int kCtorInitsAllSlots = -2;
+
 struct IrNodePayload {
     IrKind kind = IrKind::Placeholder;
     // Every value-producing node carries its type. Statement nodes
@@ -618,6 +624,18 @@ struct IrNodePayload {
     Variable* ctor_progress_var = nullptr;
     int       ctor_progress_index = -1;
     bool      ctor_progress_guard = false;
+    // [except.ctor]/3 (#764) — this constructor-prologue STATEMENT
+    // completes the construction of the owning class's subobject at
+    // flattened slot `ctor_inits_slot` of `Class::fields` (base
+    // subobjects and own members share that one index space, laid out
+    // in [class.base.init]/13 construction order). -1 means "this
+    // statement finishes no subobject"; `kCtorInitsAllSlots` marks a
+    // DELEGATING constructor call, which finishes the complete object
+    // in one step. Read only by
+    // `Lowerer::wrap_ctors_for_subobject_unwind`, which turns the
+    // stamps into the nested try/cleanup ladder that destroys what was
+    // already built when a later step throws.
+    int       ctor_inits_slot = -1;
     // #704 — this `VarDecl` materialises bare storage for an object
     // that a constructor call (or the aggregate-init assign sequence)
     // emitted in the SAME block initialises next. A backend's default

@@ -328,6 +328,23 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     if (!this_param) return nullptr;
     auto block = make_node(IrKind::Block, mem_init_list);
 
+    // [except.ctor]/3 (#764) — stamp the LAST statement a subobject's
+    // init emits with that subobject's `cls->fields` slot, so
+    // `wrap_ctors_for_subobject_unwind` knows exactly where the
+    // subobject becomes constructed. Scope-guard rather than a
+    // trailing call because both init loops below leave their body
+    // through several `continue`s; an iteration that emitted nothing
+    // stamps nothing.
+    struct SlotStamp {
+        IrNode* blk;
+        std::size_t before;
+        int slot;
+        ~SlotStamp() {
+            if (blk->children.size() > before && blk->children.back())
+                blk->children.back()->ctor_inits_slot = slot;
+        }
+    };
+
     // ---- Base-init pass --------------------------------------
     // For each direct base of `cls`, find a matching MemInit by
     // name. If found, dispatch through `pick_constructor`. If not
@@ -675,6 +692,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 }
                 auto stmt = make_node(IrKind::ExprStmt, *delegating_mi);
                 stmt->children.push_back(std::move(call));
+                // The delegated-to ctor builds the complete object
+                // ([class.base.init]/6), so this one statement is the
+                // construction boundary for every subobject (#764).
+                stmt->ctor_inits_slot = kCtorInitsAllSlots;
                 block->children.push_back(std::move(stmt));
             }
         }
@@ -690,6 +711,20 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     // the tree-interp's IfStmt evaluator reads the bool and runs
     // (or skips) the inner Block.
     if (!cls->virtual_subobjects.empty() && fn.most_derived_local) {
+        // One stamp for the whole guarded block, keyed on the FIRST
+        // virtual base's slot (#764). The individual calls live one
+        // Block deeper than the statement list the ladder scans, so
+        // the boundary they share is "after the guard block" — the
+        // conservative direction: a throw from inside it destroys no
+        // virtual base at all, never one that was never built.
+        SlotStamp vb_stamp{block.get(), block->children.size(), -1};
+        for (std::size_t vi = 0; vi < cls->fields.size(); ++vi) {
+            if (vi < cls->field_origin.size()
+                && cls->field_origin[vi] == cls->virtual_subobjects.front()) {
+                vb_stamp.slot = static_cast<int>(vi);
+                break;
+            }
+        }
         auto vb_block = make_node(IrKind::Block, mem_init_list);
         for (Class* vb : cls->virtual_subobjects) {
             if (!vb) continue;
@@ -728,6 +763,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         // Skip virtual bases — Phase 1 handles them.
         if (bi < cls->base_is_virtual.size()
             && cls->base_is_virtual[bi]) continue;
+        const std::size_t base_stamp_slot = find_base_slot(base);
+        SlotStamp stamp{block.get(), block->children.size(),
+                        base_stamp_slot == SIZE_MAX
+                            ? -1 : static_cast<int>(base_stamp_slot)};
         const Node* mem_init = find_meminit_for(base->name);
         std::vector<IrNodePtr> arg_irs;
         std::vector<TypePtr>   arg_types;
@@ -845,6 +884,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     for (std::size_t fi = 0; fi < cls->fields.size(); ++fi) {
         if (fi < cls->field_origin.size()
             && cls->field_origin[fi] != cls) continue;
+        SlotStamp stamp{block.get(), block->children.size(),
+                        static_cast<int>(fi)};
         // The mem-initializer naming this field, if any. Only a
         // plain NameRef can name a member; a target that spells a
         // direct base was already consumed by Phase 1/2 (asked

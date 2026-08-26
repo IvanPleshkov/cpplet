@@ -1,0 +1,88 @@
+// #764 — [except.ctor]/3: when a constructor exits by an exception,
+// the non-static data members it already fully constructed are
+// destroyed, in reverse construction order. Before the fix nothing
+// destroyed them: the complete object's own destructor is correctly
+// suppressed (that is [except.ctor]/2, #696), and no other cleanup
+// covered the subobjects — so every RAII member of a class whose ctor
+// can throw leaked.
+//
+// `trace` is built digit by digit so one integer pins both WHICH
+// destructors ran and in WHAT ORDER.
+
+int trace = 0;
+static void note(int v) { trace = trace * 10 + v; }
+
+struct R {
+    int id;
+    R(int i) : id(i) { note(i); }
+    ~R() { note(id + 5); }
+};
+
+// One member, throw from the ctor body.
+struct One {
+    R r{1};
+    One() { throw 7; }
+};
+
+// Two members, throw from the ctor body: reverse order.
+struct Two {
+    R a{1};
+    R b{2};
+    Two() { throw 7; }
+};
+
+// A member whose OWN constructor throws is not destroyed, and neither
+// is any member declared after it; the ones before it are.
+struct Boom { Boom(int) { note(9); throw 7; } ~Boom() { note(4); } };
+struct Partial {
+    R a{1};
+    R b{2};
+    Boom c;
+    R d{3};
+    Partial() : c(0) {}
+};
+
+// A ctor-body RAII local dies BEFORE the members ([stmt.dcl] scope
+// exit happens inside the constructor's own frame).
+struct WithLocal {
+    R m{1};
+    WithLocal() { R local(2); throw 7; }
+};
+
+// Control: nothing throws, so each member is destroyed exactly once,
+// at the complete object's scope exit.
+struct Ok {
+    R a{1};
+    R b{2};
+    Ok() {}
+};
+
+int main() {
+    // 1 — one member: constructed (1), then destroyed (6).
+    trace = 0;
+    try { One o; } catch (int v) { if (v != 7) return 50; }
+    if (trace != 16) return 51;
+
+    // 2 — two members: 1, 2 built, then ~b (7), ~a (6).
+    trace = 0;
+    try { Two t; } catch (int v) { if (v != 7) return 52; }
+    if (trace != 1276) return 53;
+
+    // 3 — the third member's ctor throws (9): b and a are destroyed
+    //     (7, 6), c is not (it never completed), d never began.
+    trace = 0;
+    try { Partial p; } catch (int v) { if (v != 7) return 54; }
+    if (trace != 12976) return 55;
+
+    // 4 — the body's local (2) dies first (7), then the member (6).
+    trace = 0;
+    try { WithLocal w; } catch (int v) { if (v != 7) return 56; }
+    if (trace != 1276) return 57;
+
+    // 5 — control: 1, 2 built; ~b (7), ~a (6) at scope exit, once each.
+    trace = 0;
+    { Ok ok; }
+    if (trace != 1276) return 58;
+
+    return 42;
+}

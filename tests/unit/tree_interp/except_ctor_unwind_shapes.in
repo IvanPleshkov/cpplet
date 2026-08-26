@@ -1,0 +1,73 @@
+// #764 — the constructor shapes whose subobject cleanup does NOT come
+// from a plain mem-initializer prologue: a delegating constructor, a
+// constructor function-try-block, a heap object, and an array element.
+// Each reaches the [except.ctor]/3 ladder by a different route.
+
+int trace = 0;
+static void note(int v) { trace = trace * 10 + v; }
+
+struct R {
+    int id;
+    R(int i) : id(i) {}
+    ~R() { note(id); }
+};
+
+// Delegating: the target ctor builds the complete object, so a throw
+// in the delegating ctor's BODY destroys every member.
+struct Deleg {
+    R a{1};
+    R b;
+    Deleg(int) : b(2) {}
+    Deleg() : Deleg(0) { throw 7; }
+};
+
+// A delegating ctor whose TARGET throws leaves nothing to destroy at
+// the delegating level -- the target's own ladder already ran.
+struct DelegThrows {
+    R a{1};
+    DelegThrows(int) { note(8); throw 7; }
+    DelegThrows() : DelegThrows(0) {}
+};
+
+// Function-try-block: [except.handle]/14 destroys the members BEFORE
+// the handler is entered; flowing off the handler rethrows.
+struct FnTry {
+    R a{1};
+    FnTry() try { throw 7; } catch (int) { note(8); }
+};
+
+// Heap and array routes.
+struct Heap { R a{1}; R b{2}; Heap() { throw 7; } };
+
+int main() {
+    // 1 — delegating ctor, throw in the body: ~b (2), ~a (1).
+    trace = 0;
+    try { Deleg d; } catch (int v) { if (v != 7) return 50; }
+    if (trace != 21) return 51;
+
+    // 2 — the delegated-to ctor throws after noting 8; its own ladder
+    //     destroys `a` (1), and the delegating level adds nothing.
+    trace = 0;
+    try { DelegThrows d; } catch (int v) { if (v != 7) return 52; }
+    if (trace != 81) return 53;
+
+    // 3 — function-try-block: ~a (1) runs, THEN the handler (8), then
+    //     the implicit rethrow reaches main.
+    trace = 0;
+    try { FnTry f; } catch (int v) { if (v != 7) return 54; }
+    if (trace != 18) return 55;
+
+    // 4 — new-expression: the same cleanup runs on the heap object.
+    trace = 0;
+    try { new Heap(); } catch (int v) { if (v != 7) return 56; }
+    if (trace != 21) return 57;
+
+    // 5 — array: element 0's subobjects are destroyed by its own ctor
+    //     ladder; element 0 itself never completed, so [except.ctor]/2
+    //     keeps ~Heap off it and element 1 was never begun.
+    trace = 0;
+    try { Heap h[2]; } catch (int v) { if (v != 7) return 58; }
+    if (trace != 21) return 59;
+
+    return 42;
+}

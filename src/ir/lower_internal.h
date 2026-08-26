@@ -288,6 +288,15 @@ public:
                                                // statements have already
                                                // been wired with their
                                                // local-cleanup tails.
+        wrap_ctors_for_subobject_unwind();     // [except.ctor]/3 (#764) —
+                                               // give every ctor the
+                                               // cleanup ladder that
+                                               // destroys already-built
+                                               // bases/members when a
+                                               // later step throws. After
+                                               // the pass above: it reuses
+                                               // the same dtor-call
+                                               // builders.
         // Static asserts last: their conditions may reference
         // functions / classes the earlier phases just populated.
         collect_static_asserts(root, &st_.root());
@@ -627,6 +636,15 @@ private:
     // sits ahead of the member-destruction tail. Reverse order matches
     // the C++ rule from [class.dtor].
     void append_member_destruction_to_dtors();
+
+    // [except.ctor]/3 (#764) — rebuild every constructor body as the
+    // nested try/rethrow cleanup ladder that destroys the bases and
+    // members already constructed when a later step throws. Reads the
+    // `IrNodePayload::ctor_inits_slot` stamps the two prologue
+    // builders leave. Must run AFTER `append_member_destruction_to_
+    // dtors` (it reuses that pass's per-subobject dtor-call builders)
+    // and after body lowering (the ladder rewrites the finished body).
+    void wrap_ctors_for_subobject_unwind();
 
     // Build `Call(~Base, &this->base_subobject)`. The base subobject
     // lives at the slot in `derived->fields` whose origin == base;

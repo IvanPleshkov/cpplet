@@ -1,0 +1,96 @@
+// #764 — [except.ctor]/3, base-class half: a constructor that exits
+// by an exception destroys the base subobjects it already fully
+// constructed, after its own members and in reverse construction
+// order. A base with a destructor but no constructor is "constructed"
+// as soon as storage exists, so it counts too — that shape emits no
+// constructor call at all and was the one the first cut of the fix
+// would have missed.
+//
+// The complement, [except.ctor]/2, is pinned by
+// except_ctor_partial_construction.in and must keep holding: a base
+// whose OWN ctor throws is not destroyed, and members declared after
+// it were never begun.
+
+int trace = 0;
+static void note(int v) { trace = trace * 10 + v; }
+
+struct M { int id; M(int i) : id(i) {} ~M() { note(id); } };
+
+// Base with a destructor and no user constructor.
+struct Plain { ~Plain() { note(9); } };
+struct DerivedPlain : Plain { DerivedPlain() { throw 7; } };
+
+// Base with a real constructor, plus an own member: member first,
+// then the base.
+struct Counted { Counted() { note(1); } ~Counted() { note(3); } };
+struct DerivedBoth : Counted {
+    M m{4};
+    DerivedBoth() { throw 7; }
+};
+
+// Two bases: reverse declaration order.
+struct B1 { ~B1() { note(1); } };
+struct B2 { ~B2() { note(2); } };
+struct TwoBases : B1, B2 { TwoBases() { throw 7; } };
+
+// The base's ctor throws: the base's OWN member dies (the base's
+// constructor owns that cleanup), but neither the base subobject nor
+// the derived member is destroyed.
+struct ThrowingBase { M bm{1}; ThrowingBase() { throw 7; } ~ThrowingBase() { note(8); } };
+struct DerivedOverThrowing : ThrowingBase {
+    M dm{2};
+    DerivedOverThrowing() {}
+};
+
+// A SHARED virtual base is built by the most-derived constructor
+// ([class.base.init]/13), so only that one may destroy it on the way
+// out — the ladder's virtual-base cleanup is guarded by the same
+// runtime `__most_derived` flag its initialisation is.
+struct V { ~V() { note(1); } };
+struct Mid : virtual V { ~Mid() { note(2); } };
+struct Most : Mid { Most() { throw 7; } };
+
+// The INTERMEDIATE constructor throws. It was entered as a base
+// subobject, so it must NOT tear down the shared V; the most-derived
+// constructor built V and is the one that destroys it — exactly once.
+struct Mid2 : virtual V { Mid2() { throw 7; } ~Mid2() { note(3); } };
+struct Most2 : Mid2 { Most2() {} };
+
+int main() {
+    // 1 — dtor-only base is destroyed.
+    trace = 0;
+    try { DerivedPlain d; } catch (int v) { if (v != 7) return 50; }
+    if (trace != 9) return 51;
+
+    // 2 — base built (1); on the throw the member goes first (4),
+    //     then the base (3).
+    trace = 0;
+    try { DerivedBoth d; } catch (int v) { if (v != 7) return 52; }
+    if (trace != 143) return 53;
+
+    // 3 — two bases, reverse declaration order: ~B2 (2), ~B1 (1).
+    trace = 0;
+    try { TwoBases t; } catch (int v) { if (v != 7) return 54; }
+    if (trace != 21) return 55;
+
+    // 4 — the base ctor throws after building its own member: only
+    //     that member (1) is destroyed.
+    trace = 0;
+    try { DerivedOverThrowing d; } catch (int v) { if (v != 7) return 56; }
+    if (trace != 1) return 57;
+
+    // 5 — most-derived body throws: ~Mid (2), then the virtual base
+    //     ~V (1) last, since it was constructed first.
+    trace = 0;
+    try { Most m; } catch (int v) { if (v != 7) return 58; }
+    if (trace != 21) return 59;
+
+    // 6 — the intermediate ctor throws: it is not destroyed (its own
+    //     ctor never completed) and it does not touch V; the
+    //     most-derived level destroys V once.
+    trace = 0;
+    try { Most2 m; } catch (int v) { if (v != 7) return 60; }
+    if (trace != 1) return 61;
+
+    return 42;
+}
