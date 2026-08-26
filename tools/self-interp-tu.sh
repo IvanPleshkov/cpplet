@@ -40,13 +40,21 @@ fi
 grep -o '(Placeholder "[^"]*" @[^) ]*' "$out" | sed -E 's/^\(Placeholder //' | sort > "$dir/cur.sites"
 n=$(grep -c . "$dir/cur.sites")
 [ -z "$vs" ] && [ -f "$dir/last.sites" ] && vs=last
+# The delta keys on the COORDINATE (a multiset: template instances repeat
+# one site), not on the reason text — a reason that merely got reworded
+# (#979) is not a site that got fixed. The reason is printed alongside.
+locs() { sed -E 's/^"[^"]*" @//' "$1" | sort; }
 if [ -n "$vs" ] && [ -f "$dir/$vs.sites" ]; then
     m=$(grep -c . "$dir/$vs.sites")
-    added=$(comm -13 "$dir/$vs.sites" "$dir/cur.sites"); removed=$(comm -23 "$dir/$vs.sites" "$dir/cur.sites")
+    locs "$dir/$vs.sites" > "$dir/.base.locs"; locs "$dir/cur.sites" > "$dir/.cur.locs"
+    added=$(comm -13 "$dir/.base.locs" "$dir/.cur.locs"); removed=$(comm -23 "$dir/.base.locs" "$dir/.cur.locs")
     na=$(printf '%s\n' "$added" | grep -c .); nr=$(printf '%s\n' "$removed" | grep -c .)
-    echo "tu=$tu rc=0 secs=$secs placeholders=$n (baseline '$vs': $m, +$na -$nr)"
-    [ $nr -gt 0 ] && { echo "--- removed (fixed) sites:"; printf '%s\n' "$removed" | head -20; }
-    [ $na -gt 0 ] && { echo "--- ADDED sites:"; printf '%s\n' "$added" | head -20; }
+    echo "tu=$tu rc=0 secs=$secs placeholders=$n (baseline '$vs': $m, +$na -$nr sites by coordinate)"
+    show() { sort -u | head -20 | while IFS= read -r loc; do
+                 r=$(grep -m1 -F "@$loc" "$1" | sed -E 's/^"([^"]*)".*/\1/')
+                 printf '    @%s  %s\n' "$loc" "$r"; done; }
+    [ $nr -gt 0 ] && { echo "--- removed (fixed) sites:"; printf '%s\n' "$removed" | show "$dir/$vs.sites"; }
+    [ $na -gt 0 ] && { echo "--- ADDED sites:"; printf '%s\n' "$added" | show "$dir/cur.sites"; }
 else
     echo "tu=$tu rc=0 secs=$secs placeholders=$n (no baseline)"
 fi
