@@ -81,10 +81,41 @@ public:
                 return {};
             }
         }
-        // Skip `void` — `void(x)` value-discard cast goes through
-        // `cast-unary-ambig` / the existing void-cast handling
-        // path, not as a functional-cast CallExpr.
-        if (!is_decltype && type_node->keyword_id == KeywordId::Void) return {};
+        // `void(x)` — the value-discard functional cast. The comment
+        // this replaces claimed `cast-unary-ambig` / "the existing
+        // void-cast handling path" covered it; nothing did (#746).
+        // `KeywordId::Void` appears in exactly one place in
+        // src/parser/rules — the line below — so `void(&T::go)` left a
+        // loose `BuiltinType void` beside its ParenExpr, which in turn
+        // kept `decltype(void(&T::go))` from folding (decltype-expr
+        // wants a ONE-child operand group) and, in a partial-spec head,
+        // kept the whole `struct H<…> {…}` run unfolded.
+        //
+        // `void` is the one destination type that is ALSO the most
+        // common declaration head, so this leg is the narrowest of the
+        // three: exactly one parenthesised expression operand, and no
+        // paren immediately after it. That second guard is what keeps
+        // the function-pointer declarator `void (*fp)(int)` out — its
+        // `(*fp)` looks like a parenthesised unary-`*` expression and
+        // is only told apart by the parameter list that follows.
+        // `void()` (a valid prvalue of type void) is left alone: the
+        // empty-ParenGroup form is indistinguishable here from the
+        // `void ()` of a function declarator.
+        if (!is_decltype && type_node->keyword_id == KeywordId::Void) {
+            if (tail->kind != NodeKind::ParenExpr
+                || tail->children.size() != 1
+                || !tail->children[0]
+                || !is_expr_kind(tail->children[0]->kind)) {
+                return {};
+            }
+            const Node* after = peek(p, i, 2);
+            if (after
+                && (after->kind == NodeKind::ParenExpr
+                    || after->kind == NodeKind::ParenGroup
+                    || after->kind == NodeKind::ParamList)) {
+                return {};
+            }
+        }
 
         // Tail must be ParenExpr (single arg) or ParenGroup{ArgList}
         // (multi-arg) or empty ParenGroup (value-init).

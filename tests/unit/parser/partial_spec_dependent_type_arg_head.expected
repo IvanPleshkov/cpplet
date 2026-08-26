@@ -1,0 +1,81 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateTypeParam class
+        (NameRef U)))
+    (ClassDecl struct
+      (NameRef S)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef S)
+        (TemplateArgList
+          (NameRef T)
+          (QualifiedName
+            (NameRef T)
+            (NameRef tag))))
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateTypeParam class
+        (NameRef U)))
+    (ClassDecl struct
+      (NameRef HasGo)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef HasGo)
+        (TemplateArgList
+          (NameRef T)
+          (DecltypeExpr
+            (CallExpr
+              (BuiltinType void)
+              (ArgList
+                (UnaryOp &
+                  (QualifiedName
+                    (NameRef T)
+                    (NameRef go))))))))
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class pack))
+    (UsingAliasDecl
+      (NameRef void_t)
+      (BuiltinType void)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T))
+      (TemplateTypeParam class
+        (NameRef U)))
+    (ClassDecl struct
+      (NameRef HasType)
+      (ClassBody struct)))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (ClassDecl struct
+      (TemplateId
+        (NameRef HasType)
+        (TemplateArgList
+          (NameRef T)
+          (TemplateId
+            (NameRef void_t)
+            (TemplateArgList
+              (QualifiedName
+                (NameRef T)
+                (NameRef type))))))
+      (ClassBody struct))))

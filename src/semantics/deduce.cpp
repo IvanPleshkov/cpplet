@@ -4822,6 +4822,25 @@ bool deduce_pattern(const Node& pattern,
             && pinned_leaf_decl(pattern) != nullptr;
         if (!concrete) return true;
     }
+    // #746 — a `decltype-specifier` is a non-deduced context by the
+    // same [temp.deduct.type]/5 bullet as the qualified name above,
+    // and the detection idiom is written with it:
+    //   template<class T> struct HasGo<T, decltype(void(&T::go))> {};
+    // Deduction binds nothing inside the parentheses, so the position
+    // has to be accepted as a wildcard — falling through to the
+    // structural checks compared a `DecltypeExpr` pattern against the
+    // `void` the caller actually wrote and rejected the spec outright,
+    // which is why the trait was constant-FALSE rather than merely
+    // over-eager. Only when the operand is dependent: a concrete
+    // `decltype(e)` pattern names one fixed type and keeps its
+    // structural comparison (#893's `K<decltype(y)>` rows).
+    // What stops this wildcard from matching everything is the
+    // post-match gate in specialize.cpp: the members the operand
+    // spells off a deduced binding must exist.
+    if (pattern.kind == NodeKind::DecltypeExpr
+        && qualified_pattern_is_dependent(pattern, type_param_names)) {
+        return true;
+    }
     // Non-template-param NameRef pattern that names a `using` /
     // `typedef` alias to a structural type — peel the alias and
     // recurse so e.g. a class-scope `using It = T*;` declared

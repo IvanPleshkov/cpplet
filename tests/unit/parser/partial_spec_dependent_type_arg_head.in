@@ -1,0 +1,21 @@
+// #746 — a partial-specialisation HEAD whose argument list contains a
+// dependent type must fold. `typename-prefix` used to stand down in
+// this exact context, so the raw `typename` keyword sat in the
+// argument slot; `template-id-typed`'s arg-slot loop rejects any node
+// that is neither type- nor expr-shaped, so the TemplateId never
+// committed and `template<class T> struct S < ... > { ... } ;` stayed
+// as loose sibling tokens under Root — no ClassDecl, no TemplateDecl,
+// and therefore no specialisation registered at all.
+//
+// Pins all three spellings, plus the `void(expr)` fold that
+// `decltype(void(&T::go))` depends on (nothing in src/parser/rules
+// handled `void(...)` before #746).
+template <class T, class U> struct S { };
+template <class T> struct S<T, typename T::tag> { };
+
+template <class T, class U> struct HasGo { };
+template <class T> struct HasGo<T, decltype(void(&T::go))> { };
+
+template <class...> using void_t = void;
+template <class T, class U> struct HasType { };
+template <class T> struct HasType<T, void_t<typename T::type>> { };

@@ -242,6 +242,84 @@ public:
             return nm && nm->kind == NodeKind::NameRef
                 && is_kw(us, KeywordId::Using);
         }();
+        // #746 — the argument list of a PARTIAL-SPECIALISATION HEAD:
+        //   template <class T> struct S<T, typename T::tag> { … };
+        //   template <class T> struct H<T, void_t<typename T::type>> { … };
+        // This is the one context `in_unfolded_targs` above explicitly
+        // walks INTO and then refuses (its `=` requirement is what
+        // rules it out), because stripping the keyword here makes the
+        // head fold — `template-id-typed`'s arg-slot loop rejects any
+        // slot node that is neither type- nor expr-shaped, and a raw
+        // `TokenKw typename` is neither, so the whole
+        // `struct S < … > { … }` run stayed as loose sibling tokens
+        // under Root and scope_builder registered NO specialisation at
+        // all. Same reason `func-type-template-arg` has to fold
+        // `int(int)` before template-id-typed runs (#661).
+        //
+        // The historical reason for standing down was downstream, not
+        // syntactic: a spec that finally PARSES also becomes eligible,
+        // and the picker used to accept a dependent `T::member` pattern
+        // vacuously (it is a non-deduced context, so deduction binds
+        // nothing), so every detection-idiom spec matched everything.
+        // That hole is now closed in `specialize.cpp` — the substituted
+        // pattern's member must exist AND, for a bare `typename T::m`
+        // argument, must name the requested type ([temp.deduct]/5).
+        //
+        // Recognised by walking back to the `<` this slot belongs to
+        // and requiring the exact head silhouette
+        // `[TemplateParamList, class|struct|union, Name] <`. Nested
+        // arg-lists (`void_t<…>` inside the head's list) hop out
+        // through their own opener, bounded to 4 hops; a statement
+        // boundary stands the rule down.
+        const bool in_spec_head_targs = [&]() -> bool {
+            int depth = 0;
+            int hops = 0;
+            for (long k = static_cast<long>(i) - 1; k >= 0; --k) {
+                const Node* prev = peek(p, static_cast<std::size_t>(k));
+                if (!prev) continue;
+                if (is_punct(prev, PunctuatorId::Greater)) { ++depth; continue; }
+                if (is_punct(prev, PunctuatorId::RightShift)) { depth += 2; continue; }
+                if (is_punct(prev, PunctuatorId::Less)) {
+                    if (depth > 0) { --depth; continue; }
+                    if (++hops > 4) return false;
+                    long j = k - 1;
+                    while (j >= 0 && !peek(p, static_cast<std::size_t>(j))) --j;
+                    const Node* head =
+                        j < 0 ? nullptr : peek(p, static_cast<std::size_t>(j));
+                    if (!head
+                        || (head->kind != NodeKind::NameRef
+                            && head->kind != NodeKind::QualifiedName)) {
+                        return false;
+                    }
+                    long m = j - 1;
+                    while (m >= 0 && !peek(p, static_cast<std::size_t>(m))) --m;
+                    const Node* kw =
+                        m < 0 ? nullptr : peek(p, static_cast<std::size_t>(m));
+                    if (is_kw(kw, KeywordId::Class)
+                        || is_kw(kw, KeywordId::Struct)
+                        || is_kw(kw, KeywordId::Union)) {
+                        long q = m - 1;
+                        while (q >= 0
+                               && !peek(p, static_cast<std::size_t>(q))) --q;
+                        const Node* th = q < 0
+                            ? nullptr
+                            : peek(p, static_cast<std::size_t>(q));
+                        return th
+                            && th->kind == NodeKind::TemplateParamList;
+                    }
+                    // Not a class head — hop out of this arg list and
+                    // keep classifying from ITS context.
+                    k = j;
+                    continue;
+                }
+                if (is_punct(prev, PunctuatorId::Semicolon)
+                    || is_punct(prev, PunctuatorId::LeftBrace)
+                    || is_punct(prev, PunctuatorId::RightBrace)) {
+                    return false;
+                }
+            }
+            return false;
+        }();
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && p.kind != NodeKind::ArgList
@@ -250,7 +328,8 @@ public:
             && !in_unfolded_targs
             && !in_block_targs
             && !after_template_head
-            && !in_using_target) {
+            && !in_using_target
+            && !in_spec_head_targs) {
             return {};
         }
         if (i > 0 && !in_block_var_decl) {

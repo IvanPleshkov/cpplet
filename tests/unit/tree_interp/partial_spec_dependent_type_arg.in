@@ -1,0 +1,115 @@
+// #746 — a partial specialization whose template ARGUMENT is a
+// dependent type (`typename T::tag`, `decltype(...)`,
+// `void_t<typename T::type>`) never matched: the primary was used
+// instead, silently, so every detection idiom was constant-false.
+//
+// Three defects, one symptom:
+//   1. PARSER — `typename-prefix` stood down inside a partial-spec
+//      head's argument list, so the raw `typename` keyword blocked
+//      `template-id-typed`'s arg-slot loop and the whole
+//      `struct S<...> { ... }` run stayed as loose sibling tokens
+//      under Root. scope_builder then registered NO specialization.
+//   2. PARSER — `void(expr)` never folded at all (nothing in
+//      src/parser/rules handled it), so `decltype(void(&T::go))`
+//      could not fold either.
+//   3. SEMANTICS — a dependent argument is a NON-DEDUCED context
+//      ([temp.deduct.type]/5), so deduction binds nothing there.
+//      A `typename T::m` pattern was therefore a pure WILDCARD that
+//      matched any argument, and a `decltype(...)` pattern was
+//      compared structurally and matched nothing. Both halves of
+//      [temp.deduct]/5 were missing: the substituted member must
+//      EXIST, and for a bare `typename T::m` argument it must name
+//      the requested type.
+//
+// clang 16 / g++ 13, -std=c++20: 42.
+//
+// Exit: 42 = all checks passed; 50.. = the numbered check failed.
+
+template <class T, class U> struct S { static constexpr int v = 0; };
+template <class T> struct S<T, typename T::tag> { static constexpr int v = 1; };
+
+struct X { using tag = int; void go(); };
+struct Z { using tag = char; };
+struct W { };
+
+template <class T, class U> struct HasGo { static constexpr int v = 0; };
+template <class T> struct HasGo<T, decltype(void(&T::go))> {
+    static constexpr int v = 1;
+};
+
+template <class...> using void_t = void;
+template <class T, class U = void> struct HasType { static constexpr int v = 0; };
+template <class T> struct HasType<T, void_t<typename T::type>> {
+    static constexpr int v = 1;
+};
+
+struct HasIt { using type = int; };
+struct HasNot { };
+
+// The non-dependent argument pattern that always worked — pinned so a
+// regression cannot "pass" by breaking every row equally.
+template <class T, class U> struct H { static constexpr int v = 0; };
+template <class T> struct H<T, void> { static constexpr int v = 1; };
+
+// The binding is a NAMESPACE-QUALIFIED class-template INSTANCE. This is
+// the shape std/memory is written in (`alloc_pointer<A, void_t<typename
+// A::pointer>>` asked about `A = std::allocator<int>`), and it needs its
+// own row because the resolver pins a qualified head on the
+// `QualifiedName` NODE and leaves the trailing `NameRef` unpinned — a
+// gate that peels to the last child and reads `resolved_decl` there sees
+// null, declines, and lets the spec match VACUOUSLY.
+namespace ns {
+template <class N> struct Box { using value_type = N; };
+template <class N> struct BoxP { using value_type = N; using ptr = N*; };
+}
+template <class A, class = void> struct Trait { static constexpr int v = 0; };
+template <class A> struct Trait<A, void_t<typename A::ptr>> {
+    static constexpr int v = 1;
+};
+
+int main() {
+    // 50 — the issue's first repro: `typename X::tag` is `int`, so
+    //      `S<X, int>` must select the partial spec.
+    if (S<X, int>::v != 1) return 50;
+    // 51 — [temp.deduct]/5 consistency: the substituted pattern must
+    //      be the SAME type as the argument. `X::tag` is `int`, not
+    //      `char`, so this one falls back to the primary.
+    if (S<X, char>::v != 0) return 51;
+    // 52 — the same spec matching a different binding.
+    if (S<Z, char>::v != 1) return 52;
+    if (S<Z, int>::v != 0) return 53;
+    // 54 — substitution failure: `W` has no `tag` at all.
+    if (S<W, int>::v != 0) return 54;
+    // 55 — a binding that cannot have members at all (the pre-existing
+    //      impossible-member oracle's territory) still rejects.
+    if (S<int, int>::v != 0) return 55;
+
+    // 56 — the issue's second repro: the `decltype` detection idiom.
+    //      `decltype(void(&X::go))` is `void`, and `X` has `go`.
+    if (HasGo<X, void>::v != 1) return 56;
+    // 57 — `W` has no `go`, so the spec must drop out.
+    if (HasGo<W, void>::v != 0) return 57;
+    // 64 — `decltype(void(expr))` is `void` whatever `expr` is, so the
+    //      pattern names ONE type even though it is dependent. `int`
+    //      is not it, and deduction treats a dependent `decltype` as a
+    //      wildcard, so this row pins the void-cast agreement check.
+    if (HasGo<X, int>::v != 0) return 64;
+
+    // 58 — the `void_t` detection shape, reached through the
+    //      default-filled second argument (#735).
+    if (HasType<HasIt>::v != 1) return 58;
+    if (HasType<HasNot>::v != 0) return 59;
+
+    // 60 — the non-dependent pattern that always worked.
+    if (H<X, void>::v != 1) return 60;
+    if (H<X, int>::v != 0) return 61;
+
+    // 62 — a namespace-qualified template INSTANCE binding that lacks
+    //      the member must fall back to the primary. Without the
+    //      qualified-head pin this matched vacuously.
+    if (Trait<ns::Box<int>>::v != 0) return 62;
+    // 63 — the same binding shape that HAS the member still matches.
+    if (Trait<ns::BoxP<int>>::v != 1) return 63;
+
+    return 42;
+}

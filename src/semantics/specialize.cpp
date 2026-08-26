@@ -7,7 +7,14 @@
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/fold_constants.h"
+#include "semantics/scope.h"
 #include "semantics/symbol_table.h"
+
+// The scope holding a class's members (object_class.h). Redeclared
+// here rather than included so this file keeps `struct Scope` /
+// `struct Declaration` — object_class.h spells both `class` and the
+// mismatched tags warn.
+const Scope* class_scope_of(const Declaration& cls);
 
 namespace {
 
@@ -166,9 +173,62 @@ bool is_definitely_memberless(const Node& n) {
 // substitution failure and the detection spec must not match. Class
 // templates, classes with bases and unpinned names all stay "maybe"
 // and fall through to the old behaviour.
-bool binding_provably_lacks_member(const Node& bound, std::string_view member) {
+// #746: the same certainty for a class-template INSTANCE binding.
+// `alloc_pointer<A, void_t<typename A::pointer>>` is asked about
+// `A = allocator<N>` — a TemplateId, which the NameRef arm above
+// cannot judge, so the spec matched vacuously and
+// `allocator_traits<allocator<N>>::pointer` resolved to a member
+// that does not exist. Whether a member is DECLARED does not depend
+// on the template arguments, so the primary template's own member
+// scope answers it — provided nothing can substitute a different
+// body: no specialisations registered against the primary, and no
+// bases (same conservatism as the NameRef arm). Needs the
+// SymbolTable for the specialisation check; a null one declines.
+const Declaration* pinned_decl(const Node& n);
+
+bool template_instance_lacks_member(const Node& bound,
+                                    std::string_view member,
+                                    const SymbolTable* st) {
+    if (!st || bound.kind != NodeKind::TemplateId) return false;
+    if (bound.children.empty() || !bound.children[0]) return false;
+    // The template NAME of the instance. Must go through
+    // `pinned_decl`: for a QUALIFIED head the resolver pins the
+    // `QualifiedName` node ITSELF, leaving its trailing `NameRef`
+    // unpinned — `(QualifiedName -> allocator@54:1 (NameRef std)
+    // (NameRef allocator))`. Peeling to the last child and reading
+    // its `resolved_decl` therefore yielded null for every
+    // namespace-qualified instance, so the gate declined and
+    // `alloc_pointer<A, void_t<typename A::pointer>>` matched
+    // `A = std::allocator<int>` vacuously — giving
+    // `allocator_traits<...>::pointer` a member that does not exist.
+    const Declaration* d = pinned_decl(*bound.children[0]);
+    if (!d || d->kind != DeclKind::Type || !d->is_template
+        || !d->bases.empty()) {
+        return false;
+    }
+    if (!st->specializations_of(d).empty()) return false;
+    const Scope* sc = class_scope_of(*d);
+    if (!sc || sc->kind != ScopeKind::Class) return false;
+    const auto* hit = sc->find_direct(member);
+    return !hit || hit->empty();
+}
+
+// Follow `using` / `typedef` hops off a deduced binding. A binding
+// arrives spelled the way the CALLER wrote it — `vector<N>::iterator`,
+// not the `N*` it is a synonym for — and both the memberless test and
+// the member lookup need the type it actually denotes
+// ([dcl.typedef]/2).
+const Node* peel_binding_aliases(const Node* n);
+
+bool binding_provably_lacks_member(const Node& bound0,
+                                   std::string_view member,
+                                   const SymbolTable* st) {
+    const Node* peeled = peel_binding_aliases(&bound0);
+    const Node& bound = peeled ? *peeled : bound0;
     if (is_definitely_memberless(bound)) return true;
-    if (bound.kind != NodeKind::NameRef || member.empty()) return false;
+    if (member.empty()) return false;
+    if (template_instance_lacks_member(bound, member, st)) return true;
+    if (bound.kind != NodeKind::NameRef) return false;
     const Declaration* d = bound.resolved_decl;
     if (!d || d->kind != DeclKind::Type || d->is_template
         || !d->introduced_scope || !d->bases.empty()) {
@@ -183,7 +243,8 @@ bool binding_provably_lacks_member(const Node& bound, std::string_view member) {
 bool pattern_needs_impossible_member(
         const Node& pattern,
         const std::unordered_set<std::string_view>& spec_tp,
-        const SubstitutionMap& mapping) {
+        const SubstitutionMap& mapping,
+        const SymbolTable* st) {
     if (pattern.kind == NodeKind::QualifiedName
         && pattern.children.size() >= 2
         && pattern.children[0]
@@ -196,7 +257,7 @@ bool pattern_needs_impossible_member(
              && leaf->kind == NodeKind::NameRef) ? leaf->text
                                                   : std::string_view{};
         if (it != mapping.end() && it->second
-            && binding_provably_lacks_member(*it->second, member)) {
+            && binding_provably_lacks_member(*it->second, member, st)) {
             if (g_dbg_spec) {
                 std::fprintf(stderr, "spec-match: impossible member ::%s on binding kind=%d\n",
                              std::string(member).c_str(), (int)it->second->kind);
@@ -205,11 +266,127 @@ bool pattern_needs_impossible_member(
         }
     }
     for (const auto& c : pattern.children) {
-        if (c && pattern_needs_impossible_member(*c, spec_tp, mapping)) {
+        if (c && pattern_needs_impossible_member(*c, spec_tp, mapping, st)) {
             return true;
         }
     }
     return false;
+}
+
+// ---- Substituted-pattern verification for a non-deduced context ----
+//
+// [temp.deduct]/5: a `typename P::member` pattern in a partial-spec
+// argument is a NON-DEDUCED context — deduction binds nothing there.
+// The pattern is not thereby satisfied: once every other position has
+// deduced P, the pattern is SUBSTITUTED and the result must (a) be a
+// valid type and (b) be the same type as the corresponding argument.
+// `deduce_pattern` implements only the first half (bind nothing), so
+// the pattern behaved as a WILDCARD and every detection-idiom spec
+// matched every argument. `pattern_needs_impossible_member` above
+// closed the narrow half of the hole — a binding that provably has no
+// members at all — and the two below close the rest:
+//
+//   Missing member  `S<T, typename T::tag>` must not match `S<W,int>`
+//                   when `W` is a class WITHOUT a `tag`.
+//   Wrong type      `S<T, typename T::tag>` must not match `S<X,char>`
+//                   when `X::tag` is `int`.
+//
+// Deliberately one-sided, like the oracle it extends: a verdict is
+// only reached when the binding resolves to a class DEFINITION whose
+// member scope can be read. Anything else stays Unknown and the spec
+// keeps its pre-existing (permissive) treatment.
+enum class MemberProbe { Found, Missing, Unknown };
+
+// The Declaration a type-shape leaf was pinned to by the resolver.
+const Declaration* pinned_decl(const Node& n) {
+    if (n.kind == NodeKind::NameRef) return n.resolved_decl;
+    if (n.kind == NodeKind::QualifiedName) {
+        if (n.resolved_decl) return n.resolved_decl;
+        if (!n.children.empty() && n.children.back()) {
+            return n.children.back()->resolved_decl;
+        }
+    }
+    return nullptr;
+}
+
+// Does `binding` have a member named `member`, and if it is a member
+// TYPE, what does it name? `*out` is left null when the member exists
+// but is not a type alias (a member function, say — the shape
+// `decltype(&T::go)` keys on).
+// Follow `using` / `typedef` hops off a deduced binding. A binding
+// arrives spelled the way the CALLER wrote it — `vector<N>::iterator`,
+// not the `N*` it is a synonym for — and both the memberless test and
+// the member lookup below need the type it actually denotes
+// ([dcl.typedef]/2). Without this the whole gate reads Unknown for
+// every aliased iterator in std/ and the detection-idiom spec matched
+// raw pointers vacuously.
+const Node* peel_binding_aliases(const Node* n) {
+    for (int i = 0; n && i < 8; ++i) {
+        const Declaration* d = pinned_decl(*n);
+        if (!d || !d->ast_node) return n;
+        const Node& ad = *d->ast_node;
+        const Node* target = nullptr;
+        if (ad.kind == NodeKind::UsingAliasDecl && ad.children.size() >= 2) {
+            target = ad.children[1].get();
+        } else if (ad.kind == NodeKind::TypedefDecl && !ad.children.empty()) {
+            target = ad.children[0].get();
+        }
+        if (!target || target == n) return n;
+        n = target;
+    }
+    return n;
+}
+
+MemberProbe probe_member(const Node& binding0, std::string_view member,
+                         const Node** out) {
+    if (out) *out = nullptr;
+    const Node* peeled = peel_binding_aliases(&binding0);
+    const Node& binding = peeled ? *peeled : binding0;
+    if (is_definitely_memberless(binding)) return MemberProbe::Missing;
+    const Declaration* d = pinned_decl(binding);
+    if (!d || !d->ast_node) return MemberProbe::Unknown;
+    // Only a class DEFINITION can answer; a template, a forward
+    // declaration or an alias leaves the question open.
+    if (d->is_template) return MemberProbe::Unknown;
+    const Scope* cs = class_scope_of(*d);
+    if (!cs) return MemberProbe::Unknown;
+    const auto* hit = cs->find_direct(member);
+    if (!hit || hit->empty()) return MemberProbe::Missing;
+    if (out) {
+        for (const Declaration* md : *hit) {
+            if (!md || !md->ast_node) continue;
+            const Node& ad = *md->ast_node;
+            if (ad.kind == NodeKind::UsingAliasDecl
+                && ad.children.size() >= 2 && ad.children[1]) {
+                *out = ad.children[1].get();
+                break;
+            }
+            if (ad.kind == NodeKind::TypedefDecl
+                && !ad.children.empty() && ad.children[0]) {
+                *out = ad.children[0].get();
+                break;
+            }
+        }
+    }
+    return MemberProbe::Found;
+}
+
+// `P::member` where P is one of the spec's own template params.
+const Node* dependent_member_root(const Node& n,
+                                  const std::unordered_set<std::string_view>& spec_tp,
+                                  std::string_view* member_out) {
+    if (n.kind != NodeKind::QualifiedName || n.children.size() != 2) {
+        return nullptr;
+    }
+    const Node* head = n.children[0].get();
+    const Node* leaf = n.children[1].get();
+    if (!head || !leaf) return nullptr;
+    if (head->kind != NodeKind::NameRef || leaf->kind != NodeKind::NameRef) {
+        return nullptr;
+    }
+    if (!spec_tp.count(head->text)) return nullptr;
+    if (member_out) *member_out = leaf->text;
+    return head;
 }
 
 // Try to match a single spec against the requested arg list. On
@@ -223,7 +400,8 @@ bool pattern_needs_impossible_member(
 // tail fixed-positions match user args at the end; the pack absorbs
 // the middle. Multiple PackExpansion entries in the same spec arg-
 // list are ill-formed.
-bool try_match_spec(const Declaration& spec,
+bool try_match_spec(const SymbolTable& st,
+                    const Declaration& spec,
                     const std::vector<const Node*>& requested_args,
                     SpecMatch& out) {
     if (!spec.specialization_args) return false;
@@ -546,8 +724,85 @@ bool try_match_spec(const Declaration& spec,
     // has none. See `pattern_needs_impossible_member`.
     for (const auto& sa : spec_args.children) {
         if (sa && pattern_needs_impossible_member(*sa, spec_tp,
-                                                   out.spec_mapping)) {
+                                                   out.spec_mapping, &st)) {
             return false;
+        }
+    }
+    // #746 — [temp.deduct]/5 consistency for a TOP-LEVEL argument
+    // spelled exactly `typename P::m`. Deduction skipped it (a
+    // non-deduced context binds nothing), so without this the pattern
+    // is a wildcard that matches any argument in that slot:
+    // `S<T, typename T::tag>` matched `S<X, char>` as happily as
+    // `S<X, int>`. Once P is bound the pattern names ONE type; it must
+    // be the argument's. Only fires when the member resolves to a type
+    // alias off a class definition — every other shape stays Unknown
+    // and keeps the permissive behaviour.
+    auto dependent_arg_agrees = [&](const Node& pattern,
+                                    const Node& arg) -> bool {
+        // `decltype(void(expr))` — the value-discard cast's type is
+        // `void` no matter WHAT `expr` is, so this one dependent
+        // pattern names a known type without substituting anything.
+        // The detection idiom writes exactly this shape
+        // (`HasGo<T, decltype(void(&T::go))>`), and deduce.cpp treats
+        // a dependent `decltype` as a non-deduced WILDCARD, so
+        // without this row `HasGo<X, int>` matched the spec as
+        // happily as `HasGo<X, void>`. Every other `decltype`
+        // operand still needs an expression typer this matcher does
+        // not have, and stays permissive.
+        if (pattern.kind == NodeKind::DecltypeExpr
+            && pattern.children.size() == 1 && pattern.children[0]
+            && pattern.children[0]->kind == NodeKind::CallExpr
+            && !pattern.children[0]->children.empty()
+            && pattern.children[0]->children[0]
+            && pattern.children[0]->children[0]->kind
+                   == NodeKind::BuiltinType
+            && pattern.children[0]->children[0]->keyword_id
+                   == KeywordId::Void) {
+            const Node* cur = &arg;
+            for (int depth = 0; depth < 5; ++depth) {
+                if (cur->kind == NodeKind::BuiltinType
+                    && cur->keyword_id == KeywordId::Void) {
+                    return true;
+                }
+                const Node* reduced = reduce_arg_once(*cur);
+                if (!reduced || reduced == cur) break;
+                cur = reduced;
+            }
+            return false;
+        }
+        std::string_view member;
+        const Node* head = dependent_member_root(pattern, spec_tp, &member);
+        if (!head) return true;
+        auto it = out.spec_mapping.find(head->text);
+        if (it == out.spec_mapping.end() || !it->second) return true;
+        const Node* target = nullptr;
+        if (probe_member(*it->second, member, &target) != MemberProbe::Found) {
+            return true;  // Missing is handled above; Unknown stays open.
+        }
+        if (!target) return true;  // Member exists but is not a type.
+        const Node* cur = &arg;
+        for (int depth = 0; depth < 5; ++depth) {
+            if (types_equal(*target, *cur)) return true;
+            if (same_decl(*target, *cur)) return true;
+            const Node* reduced = reduce_arg_once(*cur);
+            if (!reduced || reduced == cur) break;
+            cur = reduced;
+        }
+        return false;
+    };
+    for (std::size_t i = 0; i < head_count; ++i) {
+        if (!dependent_arg_agrees(*spec_args.children[i],
+                                  *requested_args[i])) {
+            return false;
+        }
+    }
+    if (tail_count > 0) {
+        const std::size_t tail_base = requested_args.size() - tail_count;
+        for (std::size_t k = 0; k < tail_count; ++k) {
+            if (!dependent_arg_agrees(*spec_args.children[pack_pos + 1 + k],
+                                      *requested_args[tail_base + k])) {
+                return false;
+            }
         }
     }
     return true;
@@ -574,7 +829,7 @@ SpecMatch select_specialization(const SymbolTable& st,
     for (Declaration* spec : specs) {
         Candidate cand;
         cand.spec = spec;
-        if (try_match_spec(*spec, requested_args, cand.match)) {
+        if (try_match_spec(st, *spec, requested_args, cand.match)) {
             matches.push_back(std::move(cand));
         }
     }
