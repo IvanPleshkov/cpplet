@@ -651,9 +651,14 @@ public:
             //     comparison reading is impossible. Required for
             //     `static_cast<vector<int>>(x)` and CB-60's
             //     `static_cast<underlying_type_t<Enum>>(e)`.
-            // Head lookup is HeadLookup::Raw — a tombstone right in
-            // front of the enclosing `<` silently drops the signal
-            // (D4 in angle_disambig.h). Preserved as-is here.
+            // Head lookup is HeadLookup::Alive (#978). It was Raw,
+            // which read a TOMBSTONE in front of the enclosing `<`
+            // as "no head" (D4 in angle_disambig.h) — and
+            // `qualified-name` leaves exactly that: folding
+            // `ns :: vector` keeps one slot and tombstones two, so
+            // `ns::vector<ns::vector<ns::vector<Sub>>>` at block
+            // scope lost this signal at every inner `<` and
+            // `binary-op` folded the head as a comparison.
             const angle::Enclosing enclosing = angle::find_enclosing_angle(
                 p, i, angle::kBackTemplateIdLeading);
             if (enclosing.found

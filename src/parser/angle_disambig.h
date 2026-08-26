@@ -117,9 +117,9 @@
 //  stops at `}`  | NO           | NO        | yes       | yes       | NO
 //  `>` seen      | ++depth      | ++depth   | ++depth   | ++depth   | ++depth
 //  `>>` seen     | IGNORED      | IGNORED   | depth+=2  | depth+=2  | IGNORED
-//  head lookup   | RAW k-1      | alive     | alive     | alive     | none —
-//                | (null on a   | (pk loop) | (peek     | (j loop)  | any
-//                |  tombstone)  |           |  k-1,-1)  |           | unmatched
+//  head lookup   | alive        | alive     | alive     | alive     | none —
+//                | (#978; was   | (pk loop) | (peek     | (j loop)  | any
+//                |  RAW k-1)    |           |  k-1,-1)  |           | unmatched
 //                |              |           |           |           | `<` counts
 //  head kinds    | NameRef,     | NameRef,  | NameRef,  | NameRef,  | (n/a)
 //   accepted     | QualifiedName| Qualified | Qualified | Qualified |
@@ -148,12 +148,21 @@
 //        more often. Both are conservative in the direction their
 //        site wants, which is why nothing caught it. Keep the flag,
 //        note the asymmetry.
-//  → POLICY HeadLookup::Raw (W1): `peek(p, k - 1)` — 2-arg form on a
-//        computed index, i.e. the documented tombstone hazard
-//        (rule_helpers.h:239). A prior firing immediately left of the
-//        enclosing `<` silently drops the nested-template-id signal.
-//        This is the single most likely cause of "the same source
-//        parses differently depending on what fired earlier".
+//  → POLICY HeadLookup::Alive (W1) — FIXED in #978. It used to be
+//        `HeadLookup::Raw`, `peek(p, k - 1)` on a computed index,
+//        i.e. the documented tombstone hazard (rule_helpers.h:239):
+//        a prior firing immediately left of the enclosing `<`
+//        silently dropped the nested-template-id signal. That is
+//        exactly what `ns::vector<ns::vector<ns::vector<Sub>>>` at
+//        BLOCK scope hit — `qualified-name` folds `ns :: vector`
+//        into one slot and TOMBSTONES the other two, so the head in
+//        front of every inner `<` read as nullptr, `unambig_leading`
+//        stayed false, and `binary-op` claimed the `<` as a
+//        comparison. The unqualified spelling (no tombstone) and the
+//        two-deep nest (a NameRef declarator right after the close,
+//        which is its own trailing signal) both parsed, which is why
+//        this looked depth- and qualification-specific. The alive
+//        read makes the signal independent of what fired earlier.
 //  → POLICY W3's `for (k = i; k > 0; --k) peek(p, k, -1)`: mixing a
 //        RAW loop counter with an ALIVE-relative read. With a
 //        tombstone at k-1 the same alive node is visited twice, so a
@@ -279,8 +288,9 @@
 //      SpliceExpr, `template` and the named-cast keywords, so a
 //      nested template-id inside `static_cast<vector<int>>` is
 //      "unambiguous" to S1 and invisible to S2/S3/S4.
-//  D4  Tombstone discipline differs: W1 raw, W3 mixed (double-counts),
-//      W2/W4 alive-aware, F3's after-close read raw.
+//  D4  Tombstone discipline differs: W3 mixed (double-counts),
+//      W1/W2/W4 alive-aware (W1 was raw until #978), F3's
+//      after-close read raw.
 //  D5  Only W4 has a parent-kind gate; only S5 has a lookback cap.
 //  D6  S1 is the only site that ever COMMITS. The other four only
 //      defer, which is why every unsound signal in Table C is
@@ -300,12 +310,14 @@
 //      template-id: the C4(b) veto is keyed on the leading keyword,
 //      and there is none inside the paren. The comma predicate does
 //      not apply (no comma).
-//  R3  D2/D4 are still live: three backward walks don't count `>>`
-//      (Shift::Ignore), template-id-typed's head lookup is raw, and
-//      binary-op's closer walk can double-count a `>` through a
-//      tombstone (Step::PrevAlive). All are preserved deliberately —
-//      each is load-bearing for some passing test, and none has a
-//      known repro of its own.
+//  R3  D2/D4 are still PARTLY live: three backward walks don't count
+//      `>>` (Shift::Ignore) and binary-op's closer walk can
+//      double-count a `>` through a tombstone (Step::PrevAlive).
+//      Those two are preserved deliberately — each is load-bearing
+//      for some passing test, and neither has a known repro of its
+//      own. The third, template-id-typed's raw head lookup, DID get
+//      a repro (#978: a qualified template-id nested three deep at
+//      block scope) and is now HeadLookup::Alive.
 //  R4  prefold's decl silhouette declines a paren carrying a default
 //      argument (see close_frame). Lifting that makes std/regex's
 //      four-parameter `regex_replace` overloads fold for the first
@@ -359,8 +371,8 @@ enum class Step {
 // How the node in front of the located `<` is fetched (D4).
 enum class HeadLookup {
     None,   // don't look                                    (W5)
-    Raw,    // `peek(p, k - 1)` — nullptr on a tombstone      (W1)
-    Alive,  // nearest alive predecessor                      (W2, W3, W4)
+    Raw,    // `peek(p, k - 1)` — nullptr on a tombstone      (unused)
+    Alive,  // nearest alive predecessor                (W1 (#978), W2–W4)
 };
 
 // Which node kinds in front of a `<` count as a template-name head (D3).
@@ -401,9 +413,11 @@ inline constexpr FwdPolicy kFwdBinaryOpScopeAhead{Boundary::FullStmt,
 inline constexpr FwdPolicy kFwdBinaryOpArgList{Boundary::FullStmt,
                                                Shift::Close};
 
-// W1 — template-id-typed's `unambig_leading` walk.
+// W1 — template-id-typed's `unambig_leading` walk. The head read is
+// `Alive` since #978: a tombstone left by an earlier fold (notably
+// `qualified-name` on `ns :: vector`) is not a "missing head".
 inline constexpr BackPolicy kBackTemplateIdLeading{
-    0, Boundary::OpenStmt, Shift::Ignore, Step::Raw, HeadLookup::Raw};
+    0, Boundary::OpenStmt, Shift::Ignore, Step::Raw, HeadLookup::Alive};
 // W2 — binary-op's higher-precedence-defer escape hatch.
 inline constexpr BackPolicy kBackBinaryOpPrecedence{
     0, Boundary::OpenStmt, Shift::Ignore, Step::Raw, HeadLookup::Alive};

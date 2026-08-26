@@ -1,0 +1,14 @@
+// #978 — pins the AST SHAPE the fix restores: the block-scope declaration
+// folds into VarDecl(TemplateId(QualifiedName …)) three deep, instead of
+// the `BinaryOp <` chain plus orphaned `>>` / `>` / name tokens the raw
+// tombstone read produced.
+namespace ns {
+template <class T>
+struct vector {};
+}  // namespace ns
+
+struct Sub {};
+
+void f() {
+    ns::vector<ns::vector<ns::vector<Sub>>> levels;
+}

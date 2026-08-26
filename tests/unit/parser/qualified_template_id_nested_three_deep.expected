@@ -1,0 +1,37 @@
+(Root
+  (NamespaceDecl
+    (NameRef ns)
+    (NamespaceBody
+      (TemplateDecl
+        (TemplateParamList
+          (TemplateTypeParam class
+            (NameRef T)))
+        (ClassDecl struct
+          (NameRef vector)
+          (ClassBody struct)))))
+  (ClassDecl struct
+    (NameRef Sub)
+    (ClassBody struct))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList)
+    (Block
+      (VarDecl
+        (TemplateId
+          (QualifiedName
+            (NameRef ns)
+            (NameRef vector))
+          (TemplateArgList
+            (TemplateId
+              (QualifiedName
+                (NameRef ns)
+                (NameRef vector))
+              (TemplateArgList
+                (TemplateId
+                  (QualifiedName
+                    (NameRef ns)
+                    (NameRef vector))
+                  (TemplateArgList
+                    (NameRef Sub)))))))
+        (NameRef levels)))))

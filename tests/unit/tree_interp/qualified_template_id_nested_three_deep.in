@@ -1,0 +1,59 @@
+// #978 — a `ns::`-qualified template-id nested three or more deep at BLOCK
+// scope was folded as a `<` comparison: `qualified-name` tombstones the
+// `ns` / `::` slots, and template-id-typed's `unambig_leading` walk (W1)
+// fetched the head in front of the enclosing `<` with a RAW index, so the
+// tombstone read as "no head" and the nested-template-id signal was lost.
+// Two deep and the unqualified spelling both had another signal and worked.
+namespace ns {
+template <class T>
+struct vector {
+    int n = 0;
+};
+template <class T, class U = T>
+struct pair {
+    int m = 1;
+};
+}  // namespace ns
+
+template <class T>
+struct box {
+    int b = 2;
+};
+
+struct Sub {
+    int a;
+};
+
+// The same spelling at NAMESPACE scope already worked; keep it pinned.
+ns::vector<ns::vector<ns::vector<Sub>>> g_levels;
+
+int main() {
+    // 1. the issue's own spelling: three deep, qualified, `>>>` closers.
+    ns::vector<ns::vector<ns::vector<Sub>>> levels;
+    if (levels.n != 0) return 50;
+
+    // 2. same nest with the closers spaced out — not a `>>`-split problem.
+    ns::vector<ns::vector<ns::vector<Sub> > > spaced;
+    if (spaced.n != 0) return 51;
+
+    // 3. an inner template with a DEFAULT template argument.
+    ns::vector<ns::pair<ns::vector<Sub>>> defaulted;
+    if (defaulted.n != 0) return 52;
+
+    // 4. two explicit arguments in the middle level.
+    ns::vector<ns::pair<ns::vector<Sub>, Sub>> two_args;
+    if (two_args.n != 0) return 53;
+
+    // 5. four deep.
+    ns::vector<ns::vector<ns::vector<ns::vector<Sub>>>> deeper;
+    if (deeper.n != 0) return 54;
+
+    // 6. mixing qualified and unqualified heads in one nest.
+    box<ns::vector<box<Sub>>> mixed;
+    if (mixed.b != 2) return 55;
+
+    // 7. the namespace-scope spelling still lowers and runs.
+    if (g_levels.n != 0) return 56;
+
+    return 42;
+}
