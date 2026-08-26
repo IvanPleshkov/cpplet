@@ -78,7 +78,10 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp
 
 -include $(DEPS)
 
-clean:
+# The coverage build (#981) is cleaned too: a stale build-cov/ next to a
+# fresh build/ is exactly the state that makes the coverage map lie about
+# which lines a test executed.
+clean: coverage-clean
 	rm -rf $(BUILD_DIR) $(TARGET) $(PROBE) $(HARNESS)
 
 # clangd/LSP compilation database. Regenerate after adding/removing a
@@ -93,3 +96,65 @@ compdb:
 	done; \
 	printf '\n]\n'; } > compile_commands.json
 	@echo "compile_commands.json: $$(grep -c '"file"' compile_commands.json) entries"
+
+# ---- coverage build (#981) -------------------------------------------------
+# A SECOND, instrumented copy of the same sources in build-cov/, used only by
+# tools/coverage-map.sh to record which tests execute which src/ lines. It is
+# never the compiler under test: goldens are always produced by ./cpplet.
+#
+# Requires a clang (`-fprofile-instr-generate -fcoverage-mapping` are clang
+# spellings; g++ has none). Override COV_CXX when the default `clang++` is not
+# the right one -- e.g. `make coverage COV_CXX=clang++-18` on the Linux box.
+# The matching llvm-profdata/llvm-cov are found by tools/coverage-map.sh via
+# $LLVM_BIN, then $PATH, then `xcrun`.
+COV_BUILD_DIR := build-cov
+COV_TARGET    := cpplet-cov
+COV_PROBE     := rule-probe-cov
+COV_CXX       ?= clang++
+# -O1 (not -O2): keeps the instrumented build near the measured 29 s while
+# still giving usable line mappings.
+COV_CXXFLAGS  ?= -std=c++17 -O1 -fprofile-instr-generate -fcoverage-mapping
+COV_OBJS      := $(patsubst $(SRC_DIR)/%.cpp,$(COV_BUILD_DIR)/%.o,$(SRCS))
+COV_PROBE_OBJ := $(COV_BUILD_DIR)/tools/rule-probe.o
+COV_DEPS      := $(COV_OBJS:.o=.d) $(COV_PROBE_OBJ:.o=.d)
+
+.PHONY: coverage
+# rule-probe too: tests/unit/rule_probe/ runs the probe, not cpplet, and a
+# test that produces no .profraw would silently contribute nothing to the map.
+coverage: $(COV_TARGET) $(COV_PROBE) $(COV_BUILD_DIR)/commit.txt
+
+# The provenance stamp. A coverage map's line numbers are only meaningful in
+# the coordinates of the commit the INSTRUMENTED BINARY was built from, and
+# a `git pull` between `make coverage` and `tools/coverage-map.sh` leaves no
+# other trace. `-dirty` is part of the stamp because a map built from an
+# uncommitted tree matches no commit at all. Written last (order-only on the
+# binaries) so a failed build never leaves a stamp claiming success.
+$(COV_BUILD_DIR)/commit.txt: $(COV_TARGET) $(COV_PROBE)
+	@mkdir -p $(dir $@)
+	@printf '%s%s\n' "$$(git rev-parse HEAD)" \
+	  "$$(git diff --quiet HEAD -- src/ tools/ || echo -dirty)" > $@
+	@echo "  STAMP $@ = $$(cat $@)"
+
+$(COV_TARGET): $(COV_OBJS)
+	@echo "  LINK $@"
+	$(Q)$(COV_CXX) $(LDFLAGS) -fprofile-instr-generate -o $@ $^
+
+$(COV_PROBE): $(COV_PROBE_OBJ) $(filter-out $(COV_BUILD_DIR)/main.o,$(COV_OBJS))
+	@echo "  LINK $@"
+	$(Q)$(COV_CXX) $(LDFLAGS) -fprofile-instr-generate -o $@ $^
+
+$(COV_BUILD_DIR)/tools/%.o: tools/%.cpp
+	@mkdir -p $(dir $@)
+	@echo "  CXX  [cov] $<"
+	$(Q)$(COV_CXX) $(CPPFLAGS) $(COV_CXXFLAGS) -MMD -MP -c -o $@ $<
+
+$(COV_BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp
+	@mkdir -p $(dir $@)
+	@echo "  CXX  [cov] $<"
+	$(Q)$(COV_CXX) $(CPPFLAGS) $(COV_CXXFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(COV_DEPS)
+
+.PHONY: coverage-clean
+coverage-clean:
+	rm -rf $(COV_BUILD_DIR) $(COV_TARGET) $(COV_PROBE)

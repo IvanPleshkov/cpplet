@@ -868,9 +868,32 @@ int default_jobs() {
 
 }  // namespace
 
+// An explicit test list (`--list <file>`, #981): one path per line, `#`
+// comments and blank lines ignored. This is what tools/affected-tests.py
+// --run hands over -- a coverage-selected subset is neither a directory nor
+// a single test, and re-running the whole suite to reach it would defeat
+// the point. Semantics are suite mode's: progress, discovery-order report,
+// per-verdict counts.
+std::vector<fs::path> read_list(const fs::path& file) {
+    std::ifstream in(file);
+    if (!in) die("cannot read list file: " + file.string());
+    std::vector<fs::path> found;
+    std::string line;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+            line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        if (!fs::exists(line)) die("no such test in --list: " + line);
+        found.push_back(line);
+    }
+    std::sort(found.begin(), found.end());
+    return found;
+}
+
 int main(int argc, char** argv) {
     std::string query;
     std::string suite_dir;
+    std::string list_file;
     bool do_bless = false, do_cmd = false;
     int jobs = 0;
 
@@ -880,6 +903,8 @@ int main(int argc, char** argv) {
         else if (a == "--cmd") do_cmd = true;
         else if (a == "--suite" && i + 1 < argc) suite_dir = argv[++i];
         else if (a.rfind("--suite=", 0) == 0) suite_dir = a.substr(8);
+        else if (a == "--list" && i + 1 < argc) list_file = argv[++i];
+        else if (a.rfind("--list=", 0) == 0) list_file = a.substr(7);
         else if (a == "-j" && i + 1 < argc) jobs = std::atoi(argv[++i]);
         else if (a.rfind("-j", 0) == 0 && a.size() > 2) jobs = std::atoi(a.c_str() + 2);
         else if (a[0] == '-') die("unknown option " + a);
@@ -887,16 +912,30 @@ int main(int argc, char** argv) {
         else die("unexpected argument " + a);
     }
 
-    if (query.empty() && suite_dir.empty()) {
+    if (!suite_dir.empty() && !list_file.empty())
+        die("--suite and --list are alternatives, not a pair");
+    // A bare test name alongside --suite/--list used to be parsed into
+    // `query` and then silently ignored, so `--list f x` ran f and never
+    // said x had been dropped. Refuse instead: a test the caller believes
+    // ran and did not is the whole failure mode this harness exists for.
+    if (!query.empty() && !suite_dir.empty())
+        die("--suite runs a directory; drop the extra argument '" + query + "'");
+    if (!query.empty() && !list_file.empty())
+        die("--list runs the tests named in the file; drop the extra argument '"
+            + query + "'");
+
+    if (query.empty() && suite_dir.empty() && list_file.empty()) {
         std::cerr <<
             "usage: cpplet-test <test> [--bless|--cmd]\n"
             "       cpplet-test --suite <dir> [-j N]\n"
+            "       cpplet-test --list <file> [-j N]\n"
             "\n"
             "Runs cpplet tests in forked children, taking each verdict from\n"
             "interpreter state rather than from a process exit code (#906/#907;\n"
             "design in #901). <test> is a path to a .in file or a bare name;\n"
             "<dir> is a suite root (tests/unit) or one kind (tests/std/vector).\n"
             "\n"
+            "  --list F  run the tests named in F (one path per line)\n"
             "  --bless   overwrite .expected/.exit from the actual run\n"
             "  --cmd     print the command the test would run\n"
             "  -j N      concurrent tests (default: online CPUs)\n"
@@ -905,9 +944,9 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    const bool suite_mode = !suite_dir.empty();
+    const bool suite_mode = !suite_dir.empty() || !list_file.empty();
     if (suite_mode && (do_bless || do_cmd))
-        die("--bless and --cmd take a single test, not --suite");
+        die("--bless and --cmd take a single test, not --suite/--list");
 
     int timeout_seconds = suite_mode ? 60 : 20;
     if (const char* t = std::getenv("TIMEOUT")) {
@@ -942,8 +981,11 @@ int main(int argc, char** argv) {
     }
 
     // ---- suite -------------------------------------------------------------
-    const std::vector<fs::path> inputs = discover(suite_dir);
-    if (inputs.empty()) die("no .in files under " + suite_dir);
+    const std::vector<fs::path> inputs =
+        list_file.empty() ? discover(suite_dir) : read_list(list_file);
+    if (inputs.empty())
+        die(list_file.empty() ? "no .in files under " + suite_dir
+                              : "no tests listed in " + list_file);
 
     std::vector<TestSpec> specs;
     std::vector<fs::path> skipped_tests;

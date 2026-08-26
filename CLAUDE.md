@@ -80,6 +80,37 @@ FAILs with `(TIMEOUT after Ns)` and its process group is SIGKILLed, so
 one infinite loop can neither stall the suite nor leak an orphan). The
 wrapper is shared: `tests/lib/timeout.sh`.
 
+**Coverage-based selection (#981)** answers "which tests could possibly
+notice this diff": `tools/affected-tests.py` maps the old-side lines of
+`git diff -U0 <map commit> -- src/` through `run/cov/map.pickle`
+(test -> executed src/ lines) and prints the tests that execute them;
+`--run [-j N]` hands the list to `./cpplet-test --list`. The map is built
+by `make coverage && tools/coverage-map.sh [-j N] [dir…]` (clang-only;
+`$LLVM_BIN` names the matching llvm-profdata/llvm-cov; 2665 tests in
+648 s at `-j8` on the Linux box, 24 MB) and refreshed by the nightly or
+by hand after a big merge. `make coverage` stamps `build-cov/commit.txt`
+and `coverage-map.sh` REFUSES to map with a binary from another commit.
+
+Its **blind spots are large and are the reason it never replaces a suite
+run**: llvm-cov only records lines that carry executable code in a TU it
+compiled, so `src/*.h` is nearly absent (73 of 96 tracked headers have no
+line at all), and data-only lines — a `constexpr` policy constant, a
+table entry, a folded initialiser — are absent everywhere. #978 is the
+worked example: it changed one constant in `src/parser/angle_disambig.h`,
+altering every `<` parse, and an exact-hit lookup selected 0 of 2665
+tests. `std/` headers are guest source and outside the map entirely; new,
+deleted and untracked files have no old side; and a fix that makes a NEW
+path reachable executes lines no test covered before. So the tool falls
+back rather than answering zero: a changed line with no bit but whose
+FILE has coverage selects every test touching that file (warned, with the
+lines named); a file with no coverage at all is warned about and, under
+`--run`, the FULL unit suite runs instead of nothing. It prints how many
+tests came from exact hits versus fallback, and never exits 0 under
+`--run` having run nothing. Treat it as a way to run MORE tests cheaply
+(a minute of std instead of a night), never as licence to skip the house
+rule: the changed kind's directory plus the unit suite before every
+commit.
+
 Prefer `run-one.sh` / a single directory over full suites. The std suite is
 expensive because every test re-lexes and re-instantiates std/ headers.
 CI (GitHub Actions): harness self-test, then the unit suite through

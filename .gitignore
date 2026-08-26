@@ -7,6 +7,9 @@
 cpplet
 cpplet-stage1
 cpplet-stage2
+# A/B baseline copy every fix agent makes before its first edit
+# (docs/agent-briefs/fix.md).
+cpplet.prefix
 # Per-rule parser probe (#322), built by `make` next to cpplet.
 rule-probe
 # Linked test harness (#906), built by `make` next to cpplet. The source
@@ -16,6 +19,7 @@ cpplet-test
 # build-cov/, binary cpplet-cov, per-test line maps under run/cov/.
 /build-cov/
 cpplet-cov
+rule-probe-cov
 /run/
 .DS_Store
 
