@@ -1,0 +1,44 @@
+// #734 — a built-in-spelled binary operator inside a requires-expression
+// (`a * n`) was never checked: the simple-requirement walker only knew
+// member access, so a class with no `operator*` at all satisfied
+// `requires (T a, int n) { a * n; }` and the MORE constrained overload
+// won for a type that cannot be multiplied — 22 instead of 12, silently.
+// The check stays one-sided: it rejects only when no candidate can
+// exist (concrete class, no bases, no member operator, no conversion
+// function, no free operator of that name anywhere lookup or ADL would
+// search). Every "could still be found" shape below must stay satisfied.
+template <class T> concept Addable  = requires (T a, T b) { a + b; };
+template <class T> concept Scalable = Addable<T> && requires (T a, int n) { a * n; };
+template <class T> concept HasMul   = requires (T a, int n) { a * n; };
+
+struct A { int v; A operator+(A o) const { return A{v + o.v}; } };
+struct B { int v; B operator+(B o) const { return B{v + o.v}; } B operator*(int n) const { return B{v * n}; } };
+static_assert(HasMul<B>);
+static_assert(HasMul<A> == false);
+
+template <Addable T> int f(T t) { return 1; }
+template <Scalable T> int f(T t) { return 2; }
+
+// Free operator: found by lookup / ADL, must satisfy.
+struct F { int v; };
+F operator*(F a, int n) { return F{a.v * n}; }
+static_assert(HasMul<F>);
+// Conversion function: the built-in `int * int` candidate applies.
+struct C { int v; operator int() const { return v; } };
+static_assert(HasMul<C>);
+// Inherited member operator: a base may supply it — never rejected.
+struct D : B {};
+static_assert(HasMul<D>);
+// Class template operand: not introspected, stays permissive.
+template <class U> struct W { int v; W operator*(int n) const { return W{v * n}; } };
+static_assert(HasMul<W<int>>);
+// Free operator in a namespace, reached by ADL through the operand.
+namespace ns { struct N { int v; }; N operator*(N a, int n) { return N{a.v * n}; } }
+static_assert(HasMul<ns::N>);
+
+int main() {
+    if (f(A{1}) * 10 + f(B{1}) != 12) return 50;
+    if (!HasMul<B> || HasMul<A>) return 51;
+    if (!HasMul<F> || !HasMul<C> || !HasMul<D> || !HasMul<W<int>> || !HasMul<ns::N>) return 52;
+    return 42;
+}

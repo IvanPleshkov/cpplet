@@ -1026,6 +1026,205 @@ ConstraintResult eval_requires_expr(const Node& re,
             if (c && !well_formed(*c)) return false;
         }
         // Member-access shape: `recv.field` (or `recv->field`).
+        // #734 — a built-in-spelled BINARY OPERATOR on a class operand
+        // (`a * n`, `a + b`). Overload resolution would look for a
+        // member `operator*` on the left operand's class, a free
+        // `operator*` by unqualified lookup and ADL, or a conversion
+        // of the class operand to something the built-in operator
+        // takes. The requirement is PROVABLY unsatisfied when none of
+        // those can exist: the operand's class is concrete (no bases
+        // that could inherit one), declares no member operator of that
+        // name and no conversion function, and no function of that
+        // name is declared anywhere on the scope chains lookup / ADL
+        // would search. Anything else — a template class, a base, a
+        // free operator somewhere, an operand we cannot type — keeps
+        // the permissive default. Arithmetic / bitwise / shift only:
+        // comparisons have rewritten candidates and assignment is
+        // always available for a class; shifts are left out with them
+        // (`os << x` streams are the classic ADL case).
+        if (e.kind == NodeKind::BinaryOp && e.children.size() == 2
+            && e.children[0] && e.children[1]) {
+            static const PunctuatorId kProbed[] = {
+                PunctuatorId::Plus,    PunctuatorId::Minus,
+                PunctuatorId::Star,    PunctuatorId::Slash,
+                PunctuatorId::Percent, PunctuatorId::Amp,
+                PunctuatorId::Pipe,    PunctuatorId::Caret,
+            };
+            bool probed = false;
+            for (PunctuatorId pid : kProbed) probed = probed || pid == e.punct_id;
+            if (probed) {
+                const std::string key =
+                    "operator" + std::string(punct_spelling(e.punct_id));
+                // Could this parameter type take an object of class
+                // `cls`? Yes for `cls` itself, for anything we cannot
+                // resolve, for templates, and for a concrete class
+                // whose constructors might take `cls` (one user-defined
+                // conversion). No for builtins, pointers and arrays —
+                // `cls` has no conversion function (checked by the
+                // caller), so nothing of its could reach them.
+                auto param_may_take = [&](const Node* pt,
+                                          const Declaration* cls) -> bool {
+                    const Node* b = peel_ref_cv(pt);
+                    if (!b) return true;
+                    switch (b->kind) {
+                        case NodeKind::BuiltinType:
+                        case NodeKind::PointerType:
+                        case NodeKind::ArrayType:
+                        case NodeKind::MemberPointerType:
+                        case NodeKind::FunctionType:
+                            return false;
+                        case NodeKind::NameRef:
+                        case NodeKind::QualifiedName:
+                            break;
+                        default:
+                            return true;      // TemplateId, decltype, …
+                    }
+                    const Declaration* other =
+                        resolve_class_decl_for_concept(*b, st, eval_scope);
+                    if (!other || other == cls) return true;
+                    if (other->kind != DeclKind::Type || other->is_template
+                        || !other->introduced_scope
+                        || other->introduced_scope->kind != ScopeKind::Class
+                        || !other->bases.empty()) {
+                        return true;
+                    }
+                    const auto* ctors =
+                        other->introduced_scope->find_direct(other->name);
+                    if (!ctors) return false;
+                    for (const Declaration* c : *ctors) {
+                        if (!c || !c->ast_node) return true;
+                        if (c->is_template) return true;
+                        const Node& cn = *c->ast_node;
+                        if (cn.children.size() < 2) return true;
+                        const Node* pl = nullptr;
+                        for (const auto& ch : cn.children) {
+                            if (ch && ch->kind == NodeKind::ParamList) {
+                                pl = ch.get();
+                                break;
+                            }
+                        }
+                        if (!pl || pl->children.empty()) continue;
+                        const Node& first = *pl->children[0];
+                        if (first.kind != NodeKind::ParamDecl
+                            || first.children.empty() || !first.children[0]) {
+                            return true;
+                        }
+                        const Node* fb = peel_ref_cv(first.children[0].get());
+                        if (!fb) return true;
+                        if (fb->kind == NodeKind::NameRef
+                            || fb->kind == NodeKind::QualifiedName) {
+                            const Declaration* fd =
+                                resolve_class_decl_for_concept(*fb, st,
+                                                               eval_scope);
+                            if (!fd || fd == cls) return true;
+                            continue;   // a ctor from another class
+                        }
+                        if (fb->kind == NodeKind::BuiltinType
+                            || fb->kind == NodeKind::PointerType) continue;
+                        return true;
+                    }
+                    return false;
+                };
+                // A free `operator<op>` on the scope chain that could
+                // take `cls` on either side.
+                auto free_operator_may_accept = [&](const Scope* from,
+                                                    const Declaration* cls) {
+                    auto bucket_may_accept =
+                        [&](const std::vector<Declaration*>* hit) {
+                        if (!hit) return false;
+                        for (const Declaration* d : *hit) {
+                            if (!d || !d->ast_node || d->is_template) return true;
+                            const Node& fn = *d->ast_node;
+                            const Node* pl = nullptr;
+                            for (const auto& ch : fn.children) {
+                                if (ch && ch->kind == NodeKind::ParamList) {
+                                    pl = ch.get();
+                                    break;
+                                }
+                            }
+                            if (!pl) return true;
+                            for (const auto& pd : pl->children) {
+                                if (!pd || pd->kind != NodeKind::ParamDecl
+                                    || pd->children.empty()
+                                    || !pd->children[0]) return true;
+                                if (param_may_take(pd->children[0].get(), cls)) {
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    };
+                    for (const Scope* sc = from; sc; sc = sc->parent) {
+                        if (bucket_may_accept(sc->find_direct(key))) return true;
+                        for (const Scope* u : sc->using_directives) {
+                            if (u && bucket_may_accept(u->find_direct(key))) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                };
+                auto has_conversion_function = [](const Scope& cs) {
+                    for (const auto& kv : cs.by_name) {
+                        // Conversion functions key as `operator <type>`
+                        // (a space after the keyword); punctuation
+                        // operators do not.
+                        if (kv.first.size() > 9
+                            && kv.first.substr(0, 9) == "operator "
+                            && !kv.second.empty()) return true;
+                    }
+                    return false;
+                };
+                for (int side = 0; side < 2; ++side) {
+                    NodePtr ty = infer_type(*e.children[side], st, eval_scope);
+                    if (!ty) continue;                       // can't type — permissive
+                    const Node* base = peel_ref_cv(ty.get());
+                    if (!base || (base->kind != NodeKind::NameRef
+                                  && base->kind != NodeKind::QualifiedName)) {
+                        continue;                            // builtin / template / unknown
+                    }
+                    const Declaration* cls =
+                        resolve_class_decl_for_concept(*base, st, eval_scope);
+                    if (!cls || cls->kind != DeclKind::Type || cls->is_template
+                        || !cls->introduced_scope
+                        || cls->introduced_scope->kind != ScopeKind::Class) {
+                        continue;
+                    }
+                    const Scope* cs = cls->introduced_scope;
+                    if (bases_may_hide_member(cs)) continue;
+                    if (const auto* hit = cs->find_direct(key);
+                        hit && !hit->empty()) continue;      // member operator
+                    if (has_conversion_function(*cs)) continue;
+                    // Hidden friends (`friend I operator-(I, I)` defined
+                    // in-class) are not in the class scope's buckets;
+                    // ADL finds them through EITHER operand's class.
+                    bool hidden = false;
+                    for (int other = 0; other < 2 && !hidden; ++other) {
+                        NodePtr oty = infer_type(*e.children[other], st, eval_scope);
+                        const Node* ob = oty ? peel_ref_cv(oty.get()) : nullptr;
+                        if (!ob || (ob->kind != NodeKind::NameRef
+                                    && ob->kind != NodeKind::QualifiedName)) {
+                            continue;
+                        }
+                        const Declaration* oc =
+                            resolve_class_decl_for_concept(*ob, st, eval_scope);
+                        if (!oc) continue;
+                        for (const Declaration* hf : oc->hidden_friends) {
+                            if (hf && hf->name == key) { hidden = true; break; }
+                        }
+                    }
+                    if (hidden) continue;
+                    if (free_operator_may_accept(eval_scope, cls)) continue;
+                    if (free_operator_may_accept(cls->owning_scope, cls)) continue;
+                    if (std::getenv("CPPLET_DBG_SFINAE")) {
+                        std::fprintf(stderr, "requires-op: REJECT %s on class %s (side %d) at %u:%u\n",
+                                     key.c_str(), std::string(cls->name).c_str(), side,
+                                     e.start_loc.line, e.start_loc.column);
+                    }
+                    return false;                            // provably no candidate
+                }
+            }
+        }
         if (e.kind == NodeKind::MemberAccess
             && e.children.size() == 2
             && e.children[1]
