@@ -5,7 +5,7 @@
 # line:col differences cluster together). Output: TSV to stdout.
 #   <tu> <first-bad-stage|ALL> <exit|0> <signature|clean>
 # Exit codes: 124 = timeout (hang), anything else verbatim.
-cd /Users/pleshkov/github/cpplet || exit 1
+cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 source tests/lib/timeout.sh   # macOS has no coreutils `timeout`
 BIN=./cpplet
 STAGES=(--dump-ast --dump-symbols --dump-resolved-ast --dump-tree-ir)

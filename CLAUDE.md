@@ -59,6 +59,13 @@ tests/run-std.sh         # ~820 std tests     (~40 core-min! avoid full runs;
                          # silently ignored and the FULL suite runs)
 ```
 
+Self-interpretation ("does cpplet compile and RUN cpplet") is measured by
+three separate instruments, NOT by the suites: `tools/self-interp-sweep.sh`
+(per-TU compile-clean), `tools/self-interp-ladder.sh` (whole-program Tree IR
++ Placeholder count) and `tools/self-interp-rung.sh <p1..p7|parser>`
+(`--execute` a module under cpplet itself). Status, method and history:
+**docs/self-interp-recon.md** — read §3 before trusting any number from them.
+
 Both suites also honour `TIMEOUT=N` (default 60s per test; a hung test
 FAILs with `(TIMEOUT after Ns)` and its process group is SIGKILLed, so
 one infinite loop can neither stall the suite nor leak an orphan). The

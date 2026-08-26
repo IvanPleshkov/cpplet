@@ -1,0 +1,67 @@
+#!/bin/bash
+# self-interp-ladder.sh [outdir]
+#
+# Whole-program ladder: lower ALL of cpplet's own sources to Tree IR in ONE
+# process and report how much of the program the lowerer could not build.
+#
+#     ./cpplet --program --dump-tree-ir -I std -I src $(find src -name '*.cpp' | sort)
+#
+# Metric, in this order of usefulness:
+#   rc            0 = the whole corpus reached Tree IR; 1 = a diagnostic
+#                 rejected it and there is NO IR to count (see errbytes)
+#   placeholders  count of `(Placeholder …)` nodes — code the lowerer gave up
+#                 on.  An UPPER BOUND on remaining work, NOT a distance to
+#                 self-interpretation and NOT a correctness measure: a silent
+#                 wrong answer removes a Placeholder exactly like a fix does.
+#   histogram     Placeholders by message kind (@line:col stripped)
+#   functions     how many IR functions carry at least one Placeholder — the
+#                 cut that separates "our own code" from unreached std/
+#                 templates, which silence alone cannot
+#
+# CORPUS CONFOUND: a patch changes both the compiler AND this corpus, so a
+# count diff across two trees attributes nothing.  A/B two BINARIES on ONE
+# corpus, and compare SITES, not counts.  Re-run after every wave that
+# touches src/ — a fix's own new lines are corpus (2026-08-26: #764's own
+# new line took the ladder to rc=1).
+#
+# ~21 min / 72 MB of IR at the first full measurement (2026-08-22); 137 s to
+# the rc=1 rejection today.  Run on an IDLE machine.
+
+set -u
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root" || exit 1
+
+outdir=${1:-${TMPDIR:-/tmp}/self-interp-ladder}
+[ -x ./cpplet ] || { echo "no ./cpplet — run make first" >&2; exit 2; }
+mkdir -p "$outdir" || exit 1
+
+find src -name '*.cpp' | sort > "$outdir/tu-list.txt"
+
+t0=$(date +%s)
+# shellcheck disable=SC2046  # the TU list is deliberately word-split
+./cpplet --program --dump-tree-ir -I std -I src $(cat "$outdir/tu-list.txt") \
+    > "$outdir/ir.out" 2> "$outdir/ir.err"
+rc=$?
+t1=$(date +%s)
+
+echo "rc=$rc secs=$((t1 - t0)) tus=$(wc -l < "$outdir/tu-list.txt" | tr -d ' ')" \
+     "placeholders=$(grep -c '(Placeholder' "$outdir/ir.out")" \
+     "errbytes=$(wc -c < "$outdir/ir.err" | tr -d ' ')" \
+     "outdir=$outdir"
+
+if [ "$rc" -ne 0 ]; then
+    echo "--- stderr (first 20 lines) ---"
+    head -20 "$outdir/ir.err"
+    exit $rc
+fi
+
+echo "--- Placeholder histogram (top 12) ---"
+grep -o '(Placeholder[^)]*)' "$outdir/ir.out" \
+    | sed 's/@[0-9:]*//' | sort | uniq -c | sort -rn | head -12
+
+# The dump indents nested functions, so match the token, not a line start.
+echo "--- functions ---"
+awk '/\(Function /   { fn++; hit = 0 }
+     /\(Placeholder/ { if (fn && !hit) { withph++; hit = 1 } }
+     END             { printf "total=%d with_placeholders=%d\n", fn, withph }' \
+    "$outdir/ir.out"

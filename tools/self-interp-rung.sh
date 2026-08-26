@@ -1,0 +1,80 @@
+#!/bin/bash
+# self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser> [outdir]
+#
+# Execution ladder: run ONE of cpplet's own modules under cpplet's own CPS
+# interpreter.  Each rung is a small driver program (tools/self-interp/probes/)
+# that calls the module's real public entry point on in-memory data, merged
+# with that module's real source TUs:
+#
+#     ./cpplet --program --execute -I std -I src <probe> <module TUs...>
+#
+# Exit-code convention (#901): 42 = the probe ran to the end and every assert
+# held; 50,51,... = a numbered assert failed; 1 = a cpplet diagnostic or an
+# interpreter trap.  Every probe is first built and run on the HOST so its
+# expected value is established independently of cpplet.
+#
+# Env pass-through worth knowing: CPPLET_TRACE_CALLS=1 prints every entered
+# function to stderr — keep the log, an earlier trap line can be an ADVANCE
+# (count `try_apply_at` entries against the previous run).
+#
+# Times on an idle machine, 2026-08-26: p1/p2 ~1s, p3/p6/p7 ~7-8s,
+# p4/p5 ~18-20s, parser ~270s (traced or not).
+
+set -u
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root" || exit 1
+
+rung=${1:-}
+outdir=${2:-${TMPDIR:-/tmp}/self-interp-rung}
+probes=tools/self-interp/probes
+
+case "$rung" in
+p1)     probe=$probes/p1_source_character_mapper.cpp
+        tus=(src/lexer/source_character_mapper.cpp) ;;
+p2)     probe=$probes/p2_line_splicer.cpp
+        tus=(src/lexer/line_splicer.cpp) ;;
+p3)     probe=$probes/p3_preprocessing_token_lexer.cpp
+        tus=(src/lexer/preprocessing_token_lexer.cpp
+             src/diagnostics/diagnostics.cpp) ;;
+p4)     probe=$probes/p4_preprocessor.cpp
+        tus=(src/preprocessor/preprocessor.cpp
+             src/preprocessor/expression_evaluator.cpp
+             src/lexer/source_character_mapper.cpp
+             src/lexer/line_splicer.cpp
+             src/lexer/preprocessing_token_lexer.cpp
+             src/diagnostics/diagnostics.cpp) ;;
+p5)     probe=$probes/p5_literal_escape_resolver.cpp
+        tus=(src/lexer/literal_escape_resolver.cpp
+             src/lexer/named_character_table.cpp
+             src/lexer/named_character_table_data.cpp
+             src/diagnostics/diagnostics.cpp) ;;
+p6)     probe=$probes/p6_string_literal_concatenator.cpp
+        tus=(src/lexer/string_literal_concatenator.cpp
+             src/diagnostics/diagnostics.cpp) ;;
+p7)     probe=$probes/p7_token_lexer.cpp
+        tus=(src/lexer/token_lexer.cpp
+             src/diagnostics/diagnostics.cpp) ;;
+parser) probe=$probes/parser_rule_fixpoint.cpp
+        tus=(src/parser/*.cpp
+             src/parser/rules/*.cpp
+             src/semantics/scope.cpp
+             src/diagnostics/diagnostics.cpp
+             src/lexer/named_character_table.cpp
+             src/lexer/named_character_table_data.cpp) ;;
+*)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser> [outdir]" >&2; exit 2 ;;
+esac
+
+[ -x ./cpplet ] || { echo "no ./cpplet — run make first" >&2; exit 2; }
+mkdir -p "$outdir" || exit 1
+
+t0=$(date +%s)
+./cpplet --program --execute -I std -I src "$probe" "${tus[@]}" \
+    > "$outdir/$rung.out" 2> "$outdir/$rung.err"
+rc=$?
+t1=$(date +%s)
+
+echo "rung=$rung rc=$rc secs=$((t1 - t0)) tus=${#tus[@]} outdir=$outdir  (42 = passed)"
+# Skip CPPLET_TRACE_CALLS noise so the real last line is visible either way.
+last=$(grep -v '^\[call\]' "$outdir/$rung.err" | tail -1)
+[ -n "$last" ] && echo "last stderr: $last"
+exit $rc
