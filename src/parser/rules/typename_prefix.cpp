@@ -16,6 +16,18 @@ namespace {
 // a `ParenGroup` (function-call arg), `ArgList` (already-folded
 // arg list), `BracketGroup`, or after a punct that opens a new
 // expression slot (`,` / `=` / `(` / `[`).
+// Does a (partially folded) type node already carry a nested-name on
+// its spine? Used by the named-cast context below to tell a ripe slot
+// from a half-folded one. Depth-bounded; type spines are shallow.
+bool subtree_has_qualified_name(const Node* n, int depth) {
+    if (!n || depth > 6) return false;
+    if (n->kind == NodeKind::QualifiedName) return true;
+    for (const auto& c : n->children) {
+        if (subtree_has_qualified_name(c.get(), depth + 1)) return true;
+    }
+    return false;
+}
+
 class TypenamePrefixRule : public Rule {
 public:
     std::string_view name() const override { return "typename-prefix"; }
@@ -320,6 +332,62 @@ public:
             }
             return false;
         }();
+        // #903 — the type operand of a named cast:
+        //   `static_cast<typename rr<T>::type&&>(x)` (the hand-written
+        //   `std::move` shape). The `<` right after `static_cast` /
+        //   `const_cast` / `dynamic_cast` / `reinterpret_cast` is
+        //   always the cast's type-slot opener (the keyword can never
+        //   be an expression, so it is never a relational `<`), so a
+        //   `typename` in that slot can only be the disambiguator —
+        //   in ANY parent, statement position included.
+        //   None of the contexts above reach it: `outer_lt` requires
+        //   the `<`'s head to be a NameRef/QualifiedName, and a cast
+        //   keyword is a TokenKw, so `in_block_targs` /
+        //   `in_unfolded_targs` both bail out at -1. Left un-stripped
+        //   the keyword sits between `<` and the type, `named-cast`'s
+        //   fixed 5-slot window never matches, and the whole
+        //   `return static_cast<…>(x);` run stays as loose tokens in
+        //   the Block — lowered as `Placeholder "unsupported statement
+        //   kind: TokenKw"`, i.e. a run-time trap.
+        //   A cv-qualifier run may sit between the `<` and the
+        //   `typename` — `static_cast<const typename B<T>::x&>(r)`,
+        //   which is exactly the shape of `std/tuple:160`'s
+        //   `get<I>(const tuple&&)`. Skip it the way `in_using_target`
+        //   below already skips `const`/`volatile`; the `ok_prev`
+        //   check further down accepts a cv keyword as `prev`, so the
+        //   only thing that was missing is this context.
+        //   One ordering guard is needed here that the other contexts
+        //   get for free from their parent kinds: this slot is still
+        //   a raw token run, so `typename` may become strippable
+        //   while the type is only HALF folded — after `B<T>` has
+        //   become a TemplateId but before `qualified-name` has
+        //   joined it to `::x`. Stripping then lets
+        //   `qualified-type-const` fold `const` onto the TemplateId
+        //   and the `::x` tail is stranded for good. Stand down while
+        //   a `::` still follows the type node; the fixpoint retries
+        //   once the QualifiedName is complete.
+        const bool in_named_cast_type = [&]() -> bool {
+            if (i == 0) return false;
+            // The disambiguator always precedes a nested-name
+            // ([temp.res]/5), so the slot is only ripe once a
+            // QualifiedName has actually formed on the type's spine.
+            if (!subtree_has_qualified_name(t, 0)) return false;
+            int off = -1;
+            const Node* prev = peek(p, i, off);
+            while (prev
+                   && (is_kw(prev, KeywordId::Const)
+                       || is_kw(prev, KeywordId::Volatile))) {
+                --off;
+                prev = peek(p, i, off);
+            }
+            if (!is_punct(prev, PunctuatorId::Less)) return false;
+            const Node* kw = peek(p, i, off - 1);
+            return kw && kw->kind == NodeKind::TokenKw
+                && (kw->keyword_id == KeywordId::StaticCast
+                    || kw->keyword_id == KeywordId::DynamicCast
+                    || kw->keyword_id == KeywordId::ConstCast
+                    || kw->keyword_id == KeywordId::ReinterpretCast);
+        }();
         if (p.kind != NodeKind::ParenGroup
             && p.kind != NodeKind::BracketGroup
             && p.kind != NodeKind::ArgList
@@ -329,7 +397,8 @@ public:
             && !in_block_targs
             && !after_template_head
             && !in_using_target
-            && !in_spec_head_targs) {
+            && !in_spec_head_targs
+            && !in_named_cast_type) {
             return {};
         }
         if (i > 0 && !in_block_var_decl) {

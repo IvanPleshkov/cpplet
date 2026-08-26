@@ -1,0 +1,45 @@
+// std::get<I>(tuple&&) — [tuple.elem]/3, the rvalue overload.
+// Regression test for #903: its body is
+//   `return static_cast<typename tuple_element<...>::type&&>(...)`,
+// a cast whose target type is a dependent qualified name. The parser
+// left the `typename` keyword as a loose token between `<` and the
+// type, `named-cast` never folded, and the whole return statement
+// lowered to `Placeholder "unsupported statement kind: TokenKw"` —
+// so ANY call of this overload trapped at run time.
+// 42 = ran to the end and passed; failures numbered from 50.
+#include <tuple>
+
+struct M {
+    int tag;
+    M() : tag(0) {}
+    M(const M&) : tag(1) {}
+    M(M&&) : tag(2) {}
+};
+
+int main() {
+    using T2 = std::tuple<int, int>;
+
+    // 50-51: the rvalue overload yields the element values.
+    T2 t(7, 35);
+    int a = std::get<0>(static_cast<T2&&>(t));
+    int b = std::get<1>(static_cast<T2&&>(t));
+    if (a != 7) return 50;
+    if (b != 35) return 51;
+
+    // 52: same overload reached through a prvalue temporary.
+    if (std::get<1>(T2(1, 41)) != 41) return 52;
+
+    // 53: the cast must PRESERVE rvalue-ness — `get<I>(tuple&&)` returns
+    // `type&&`, so copy-initialising from it selects the MOVE constructor.
+    // (The `const tuple&&` overload at std/tuple:160 is deliberately NOT
+    // exercised: cpplet's overload resolution never selects it — see the
+    // #903 report's "Other bugs seen".)
+    std::tuple<M, int> tm;
+    M moved = std::get<0>(static_cast<std::tuple<M, int>&&>(tm));
+    if (moved.tag != 2) return 53;
+
+    // 54: the lvalue overloads still agree.
+    if (std::get<0>(t) + std::get<1>(t) != 42) return 54;
+
+    return 42;
+}

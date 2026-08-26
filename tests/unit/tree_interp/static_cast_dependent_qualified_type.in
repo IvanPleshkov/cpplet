@@ -1,0 +1,68 @@
+// #903 — `static_cast` whose TARGET TYPE is a dependent qualified name
+// (`typename rr<T>::type&&`) must lower inside a function template.
+// This is the hand-written `std::move` shape; before the fix the
+// `typename` keyword stayed a loose TokenKw between `<` and the type,
+// `named-cast` never folded, and the whole statement lowered to
+// `Placeholder "unsupported statement kind: TokenKw"` (run-time trap).
+
+template <typename T> struct rr      { using type = T; };
+template <typename T> struct rr<T&>  { using type = T; };
+template <typename T> struct rr<T&&> { using type = T; };
+
+struct N { int v; };
+
+// rvalue-reference target (the std::move spelling)
+template <typename T>
+typename rr<T>::type&& mv(T&& x) {
+    return static_cast<typename rr<T>::type&&>(x);
+}
+
+// lvalue-reference target — `&` vs `&&` was never the issue
+template <typename T>
+typename rr<T>::type& lv(T&& x) {
+    return static_cast<typename rr<T>::type&>(x);
+}
+
+// non-reference target: a plain dependent qualified name
+template <typename T>
+typename rr<T>::type copy_of(T&& x) {
+    return static_cast<typename rr<T>::type>(x);
+}
+
+// cv-QUALIFIED target: `static_cast<const typename ...&>` — the `const`
+// between `<` and `typename` hid the slot from the first version of the
+// fix, and it is the shape of `std/tuple:160`'s `get<I>(const tuple&&)`.
+template <typename T>
+const typename rr<T>::type& cvref(T& r) {
+    return static_cast<const typename rr<T>::type&>(r);
+}
+
+// the same shape under `const_cast` (a second cast keyword)
+template <typename T>
+T& unconst(const T& x) {
+    return const_cast<typename rr<T>::type&>(x);
+}
+
+int main() {
+    N a; a.v = 42;
+
+    N b = mv(a);
+    if (b.v != 42) return 50;          // 50: static_cast<...::type&&>
+
+    N& r = lv(a);
+    r.v = 7;
+    if (a.v != 7) return 51;           // 51: static_cast<...::type&> aliases
+    a.v = 42;
+
+    N c = copy_of(a);
+    if (c.v != 42) return 52;          // 52: static_cast<...::type>
+
+    N& u = unconst(a);
+    u.v = 13;
+    if (a.v != 13) return 53;          // 53: const_cast<...::type&>
+
+    const N& cr = cvref(a);
+    if (cr.v != 13) return 54;         // 54: static_cast<const ...::type&>
+
+    return 42;
+}
