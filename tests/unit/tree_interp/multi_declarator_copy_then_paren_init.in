@@ -1,0 +1,110 @@
+// #779 — a PAREN-initialised declarator following a COPY-initialised one
+// (`int a = 1, b(2);`) dropped the whole declaration: func-call folded
+// `b(2)` into a CallExpr before multi-decl could split the declarator
+// list, so every name in the declaration ended up undeclared.
+//
+// func-call's multi-declarator guard used to walk back over `, Name (init)`
+// groups, which only recognised a run of DIRECT-initialised declarators.
+// It now looks for the declaration silhouette `Type Name` at the head of
+// the statement instead, so the shape of the PRECEDING declarator's
+// initialiser no longer matters — which is what makes `= 1` (still a run
+// of raw tokens when func-call runs, since func-call outranks binary-op)
+// work.
+//
+// Success is 42; failing checks are numbered from 50.
+
+struct S {
+    int v;
+    S() : v(0) {}
+    S(int x) : v(x) {}
+};
+
+int id(int x) { return x; }
+
+int main() {
+    // 50 — THE reported shape: copy-init, then paren-init.
+    int a = 1, b(2);
+    if (a + b != 3) return 50;
+
+    // 51..55 — every other combination from the issue's table, so none
+    // of them regresses on the way past.
+    int c = 1, d = 2;
+    if (c + d != 3) return 51;
+    int e(1), f(2);
+    if (e + f != 3) return 52;
+    int g(1), h = 2;
+    if (g + h != 3) return 53;
+    int i = 1, j{2};
+    if (i + j != 3) return 54;
+    int k{1}, l = 2;
+    if (k + l != 3) return 55;
+
+    // 56 — copy-init then an UNINITIALISED declarator.
+    int m = 7, n;
+    n = 1;
+    if (m + n != 8) return 56;
+
+    // 57 — uninitialised declarator then paren-init (same root cause: the
+    // old guard needed a paren/brace initialiser to its immediate left).
+    int o, q(2);
+    o = 1;
+    if (o + q != 3) return 57;
+
+    // 58 — an uninitialised declarator in the MIDDLE of the chain.
+    int r = 1, s, t(3);
+    s = 2;
+    if (r + s + t != 6) return 58;
+
+    // 59 — three declarators, paren-init sandwiched between copy-inits.
+    int u = 1, v(2), w = 3;
+    if (u + v + w != 6) return 59;
+
+    // 60 — a multi-token expression initialiser before the paren-init.
+    int base = 5;
+    int x1 = base + 1, x2(2);
+    if (x1 + x2 != 8) return 60;
+
+    // 61 — a CALL as the preceding initialiser: `id(1)` is a real call,
+    // `x4(2)` is a declarator, in the same declaration.
+    int x3 = id(1), x4(2);
+    if (x3 + x4 != 3) return 61;
+
+    // 62 — declaration modifiers must still be replayed onto the split.
+    static int y1 = 1, y2(2);
+    if (y1 + y2 != 3) return 62;
+
+    // 63/64 — class type, both orders.
+    S s1 = 1, s2(2);
+    if (s1.v + s2.v != 3) return 63;
+    S s3(1), s4 = 2;
+    if (s3.v + s4.v != 3) return 64;
+
+    // 65 — class type with a brace-init in the chain.
+    S s5 = 1, s6(2), s7{3};
+    if (s5.v + s6.v + s7.v != 6) return 65;
+
+    // --- negative controls: none of the above may turn a real call or a
+    // comma expression into a declarator.
+
+    // 66 — a genuine two-argument call whose arguments are themselves
+    // calls, in a statement that begins with a declaration-shaped name.
+    if (id(id(1)) + id(id(2)) != 3) return 66;
+
+    // 67 — comma operator in an expression statement, after a `Name =`.
+    int z = 0;
+    z = id(1), z = id(2);
+    if (z != 2) return 67;
+
+    // 68 — a comma expression whose left operand is a subscript, so the
+    // statement head is name-shaped but is not a declaration.
+    int arr[2];
+    arr[0] = 1;
+    arr[0], z = id(3);
+    if (z != 3) return 68;
+
+    // 69 — an argument list at Block scope really is an argument list.
+    int sum = id(1) + id(2);
+    if (sum != 3) return 69;
+
+    return 42;
+}

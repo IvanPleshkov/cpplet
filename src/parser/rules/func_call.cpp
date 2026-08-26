@@ -302,43 +302,60 @@ public:
                 return {};
             }
         }
-        // Multi-declarator direct-init: `Type a(…), b(…), c(…);` — the
-        // post-comma `b(…)` / `c(…)` are declarators, not calls. func-call
-        // would otherwise fold each into a bare CallExpr, stranding the
-        // comma so `multi-decl` (which needs a NameRef after the comma)
-        // never splits the declaration. Walk back over the
-        // `, Name (init)` groups; if the chain bottoms out at a type, it
-        // is a declaration. Restricted to declaration-scope parents so a
+        // Multi-declarator list: `Type a<init>, b(…), c(…);` — a
+        // post-comma `b(…)` / `c(…)` is a DECLARATOR, not a call.
+        // func-call would otherwise fold each into a bare CallExpr,
+        // stranding the comma so `multi-decl` (which needs a NameRef
+        // after the comma) never splits the declaration, and the whole
+        // declaration is then dropped — every name in it undeclared.
+        //
+        // The test is on the DECLARATION as a whole, not on the shape of
+        // the declarator to our immediate left: walk left from the comma
+        // to the start of the statement and look for the declaration
+        // silhouette `Type Name` — a type-shaped node whose right-hand
+        // neighbour is the first declarator's NameRef. Earlier this
+        // walked back over `, Name (init)` groups instead, which only
+        // recognised a run of DIRECT-initialised declarators, so
+        // `int a = 1, b(2);` (copy-init then paren-init) and
+        // `int a, b(2);` (no init then paren-init) both lost the whole
+        // declaration while every other combination worked (#779). The
+        // preceding initialiser is often still a run of RAW tokens at
+        // this point — func-call outranks binary-op, so the `= 1` has
+        // not folded yet — which is exactly why no shape test on it can
+        // be made to work.
+        //
+        // Stops at `;` / `{` / `}` (the previous statement) or at the
+        // container start, and requires the NameRef right of the type so
+        // an expression statement that merely BEGINS with a name-shaped
+        // node (`a = b, f(1);`, `x[i], f(2);`) is not mistaken for a
+        // declaration. Restricted to declaration-scope parents so a
         // genuine `f(a(1), b(2))` argument list (parent ParenGroup /
         // ArgList) is unaffected.
-        if (i >= 4
+        if (i >= 3
             && is_punct(peek(p, i, -1), PunctuatorId::Comma)
             && (p.kind == NodeKind::Block
                 || p.kind == NodeKind::Root
                 || p.kind == NodeKind::NamespaceBody
                 || p.kind == NodeKind::ClassBody)) {
             bool decl_chain = false;
-            long off = 2;
-            for (;;) {
-                const Node* prev_init = peek(p, i, -off);
-                if (!prev_init
-                    || (prev_init->kind != NodeKind::ParenGroup
-                        && prev_init->kind != NodeKind::ParenExpr
-                        && prev_init->kind != NodeKind::InitList)) {
-                    break;
+            // The node we last stepped over, i.e. the one immediately
+            // RIGHT of `c`. Seeded with the comma, which is alive by the
+            // is_punct test above.
+            const Node* right = peek(p, i, -1);
+            for (long off = 2; ; ++off) {
+                const Node* c = peek(p, i, -off);
+                if (!c) break;                       // container start
+                if (is_punct(c, PunctuatorId::Semicolon)
+                    || is_punct(c, PunctuatorId::LeftBrace)
+                    || is_punct(c, PunctuatorId::RightBrace)) {
+                    break;                           // previous statement
                 }
-                const Node* prev_name = peek(p, i, -(off + 1));
-                if (!prev_name || prev_name->kind != NodeKind::NameRef) break;
-                const Node* before = peek(p, i, -(off + 2));
-                if (before && is_type_kind(before->kind)) {
+                if (is_type_kind(c->kind)
+                    && right->kind == NodeKind::NameRef) {
                     decl_chain = true;
                     break;
                 }
-                if (before && is_punct(before, PunctuatorId::Comma)) {
-                    off += 3;   // another `, Name (init)` group to the left
-                    continue;
-                }
-                break;
+                right = c;
             }
             if (decl_chain) return {};
         }

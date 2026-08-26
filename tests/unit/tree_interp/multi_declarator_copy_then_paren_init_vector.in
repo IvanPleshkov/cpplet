@@ -1,0 +1,36 @@
+// #779, the class-type half of the issue: `std::vector<int> a = {1,2},
+// out(2);` — the same "copy-init then paren-init" declaration, with a
+// template class type and a brace initialiser on the left declarator.
+// Before the fix the declaration was dropped and the surviving statement
+// trapped at run time with `cps-interp: statement kind not yet supported:
+// Placeholder`. This is the shape that made three unrelated repros look
+// like std::set_union / std::merge / std::transform bugs.
+//
+// Kept separate from `multi_declarator_copy_then_paren_init` so the
+// parse-level coverage stays free of std/ headers.
+//
+// Success is 42; failing checks are numbered from 50.
+#include <vector>
+
+int main() {
+    // 50 — the issue's exact repro.
+    std::vector<int> a = {1, 2}, out(2);
+    if ((int)(a.size() + out.size()) != 4) return 50;
+
+    // 51 — the paren-initialised declarator really was constructed with
+    // its argument, not default-constructed.
+    if (out.size() != 2) return 51;
+
+    // 52 — values survive the split.
+    if (a[0] != 1 || a[1] != 2) return 52;
+
+    // 53 — copy-init from a call, then a paren-init declarator.
+    std::vector<int> b = a, c(3);
+    if ((int)(b.size() + c.size()) != 5) return 53;
+
+    // 54 — three declarators, mixed initialiser forms.
+    std::vector<int> d = {1}, e(2), f{3, 4, 5};
+    if ((int)(d.size() + e.size() + f.size()) != 6) return 54;
+
+    return 42;
+}

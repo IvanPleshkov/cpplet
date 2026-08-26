@@ -1,0 +1,26 @@
+// #779 — the declarator SPLIT, pinned at the AST.
+// A paren-initialised declarator after a copy-initialised one used to
+// leave the declaration unfolded: `int` survived as a bare BuiltinType,
+// `a = 1` as a BinaryOp, the comma as a raw TokenPunct, and `b(2)` as an
+// ExprStmt(CallExpr) — the multi-decl rule never got to split it because
+// func-call had already claimed `b(2)`.
+// Every declaration below must fold into one VarDecl per declarator; a
+// bare BuiltinType / TokenPunct `,` / CallExpr anywhere in this golden is
+// the regression.
+void f() {
+    int a = 1, b(2);
+    int c, d(2);
+    int e = 1, g, h(3);
+    int i = 1, j(2), k = 3;
+    static int m = 1, n(2);
+}
+
+// The negative control: after the comma this really is a call, and the
+// statement must stay an ExprStmt(CallExpr) — the guard keys on the
+// `Type Name` head of the statement, which an expression statement has
+// no reason to grow.
+int id(int x);
+void g2() {
+    int z = 0;
+    z = id(1), z = id(2);
+}
