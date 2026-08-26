@@ -1,0 +1,62 @@
+// #751, the std-facing half. Every shape below is `{}` reaching a
+// std class through one of the four sites the same issue fixed:
+// a call argument, an assignment through a user `operator=`, a
+// member-call argument at a SCALAR parameter, and a return.
+//
+// Before the fix `f({})` at a `vector<int>` parameter, `v = {}`,
+// `s = {}` and `v.push_back({})` all died with "use of uninitialised
+// reference" inside the callee — the argument child was a bare
+// nullptr, so the parameter reference had nothing to bind to.
+// `return {}` (the issue's headline, via std::optional) already
+// worked after #958 and is kept here as the control.
+
+#include <optional>
+#include <string>
+#include <vector>
+
+static int count_of(const std::vector<int>& v) { return (int)v.size(); }
+static int size_of(std::string s)              { return (int)s.size(); }
+
+// The issue's own downstream repro.
+static std::optional<int> half(int n) {
+    if (n % 2) return {};
+    return n / 2;
+}
+
+int main() {
+    // 1 — control: `return {}` for a class return type (#958).
+    if (half(7).has_value()) return 50;
+    if (half(8).value_or(0) != 4) return 51;
+
+    // 2 — `{}` at a `const vector<int>&` parameter is an empty vector.
+    if (count_of({}) != 0) return 52;
+
+    // 3 — `{}` at a by-value `std::string` parameter.
+    if (size_of({}) != 0) return 53;
+
+    // 4 — assignment through vector's user `operator=`.
+    std::vector<int> v{1, 2, 3};
+    if (v.size() != 3) return 54;
+    v = {};
+    if (v.size() != 0) return 55;
+
+    // 5 — the same for basic_string.
+    std::string s = "abc";
+    s = {};
+    if (s.size() != 0) return 56;
+
+    // 6 — `{}` at a member call whose parameter is a SCALAR
+    // reference: `push_back(const int&)` / `push_back(int&&)`.
+    std::vector<int> w;
+    w.push_back({});
+    w.push_back(7);
+    if (w.size() != 2) return 57;
+    if (w[0] != 0) return 58;
+    if (w[1] != 7) return 59;
+
+    // 7 — `{}` at an optional parameter.
+    std::optional<int> o = {};
+    if (o.has_value()) return 60;
+
+    return 42;
+}

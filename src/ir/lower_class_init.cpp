@@ -2137,8 +2137,23 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     for (const auto& c : args_holder.children) {
         if (!c) continue;
         IrNodePtr ir = lower_expr(*c);
-        if (!ir) return nullptr;
-        arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
+        // #751 — an EMPTY braced argument (`C c({});`) has no type of
+        // its own: `{}` value-initialises whatever the chosen
+        // parameter turns out to be ([dcl.init.list]/3.4), so it
+        // cannot be lowered before the ctor is picked and
+        // `lower_expr` correctly answers null for it. Bailing on that
+        // null dropped the whole ctor route and left the caller's
+        // aggregate fallback to write the empty list into FIELD 0 —
+        // `C c({})` on a class with a user ctor zero-filled `C::v`
+        // and never ran a constructor at all. Carry an untyped slot
+        // instead (the pickers score a null arg type as a
+        // conservative accept) and build the argument from the picked
+        // parameter's type in the binding loop below.
+        const bool empty_braced_arg =
+            !ir && c->kind == NodeKind::InitList && c->children.empty();
+        if (!ir && !empty_braced_arg) return nullptr;
+        arg_types.push_back(ir ? ctor_pick_arg_type(*c, ir->type)
+                               : nullptr);
         arg_asts.push_back(c.get());
         arg_irs.push_back(std::move(ir));
     }
@@ -2318,6 +2333,39 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
                     ref_type = p->type;
                 }
             }
+        }
+        // #751 — the deferred empty-braced argument: now that the
+        // ctor is known, `{}` value-initialises THIS parameter's
+        // type. A class parameter goes through the same builder
+        // `C c(S{})` uses (default ctor, or aggregate value-init when
+        // the class has none); a scalar one gets its zero.
+        if (!arg_irs[i] && arg_asts[i]
+            && arg_asts[i]->kind == NodeKind::InitList
+            && arg_asts[i]->children.empty()) {
+            TypePtr vt = param_type;
+            if (vt && vt->kind == TypeKind::Reference && vt->pointee) {
+                vt = vt->pointee;
+            }
+            if (vt && vt->kind == TypeKind::Struct && vt->class_def) {
+                arg_irs[i] = build_class_init_prvalue(
+                    *arg_asts[i], *arg_asts[i], vt);
+            } else if (vt && (vt->kind == TypeKind::Int
+                              || vt->kind == TypeKind::Pointer
+                              || vt->kind == TypeKind::Bool
+                              || vt->kind == TypeKind::Float)) {
+                auto z = make_node(vt->kind == TypeKind::Float
+                                       ? IrKind::FloatConst
+                                       : (vt->kind == TypeKind::Bool
+                                              ? IrKind::BoolConst
+                                              : IrKind::IntConst),
+                                   *arg_asts[i]);
+                z->int_value = 0;
+                z->float_value = 0.0;
+                z->bool_value = false;
+                z->type = vt;
+                arg_irs[i] = std::move(z);
+            }
+            if (!arg_irs[i]) return nullptr;
         }
         // #544 — run the parameter class's converting ctor into a
         // temp when that is how this candidate was crowned.

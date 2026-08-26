@@ -224,6 +224,42 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         // (the RHS). The implicit `this` already sits at param 0,
         // so the explicit RHS binds to param index 1.
         IrNodePtr rhs_ir = lower_expr(rhs_n);
+        // #751 — an EMPTY braced RHS (`v = {};`, `s = {};`) has no
+        // type of its own, so `lower_expr` answers null and every
+        // binder below would hand that null to `bind_ref`; the callee
+        // then died on "use of uninitialised reference" at its first
+        // read of the parameter. The picked operator's parameter IS
+        // the target type: value-initialise it ([dcl.init.list]/3.4)
+        // exactly as the plain-Assign arm and `lower_call_args` do.
+        // Only the class LHS reaches here — a class with no user
+        // `operator=` has no `target` at all and takes the plain
+        // arm's own rescue.
+        if (!rhs_ir && rhs_n.kind == NodeKind::InitList
+            && rhs_n.children.empty() && target->params.size() >= 2) {
+            TypePtr vt = target->params[1]->type;
+            if (vt && vt->kind == TypeKind::Reference && vt->pointee) {
+                vt = vt->pointee;
+            }
+            if (vt && vt->kind == TypeKind::Struct && vt->class_def) {
+                rhs_ir = build_class_init_prvalue(rhs_n, rhs_n, vt);
+            } else if (vt && (vt->kind == TypeKind::Int
+                              || vt->kind == TypeKind::Pointer
+                              || vt->kind == TypeKind::Bool
+                              || vt->kind == TypeKind::Float)) {
+                auto z = make_node(vt->kind == TypeKind::Float
+                                       ? IrKind::FloatConst
+                                   : vt->kind == TypeKind::Bool
+                                       ? IrKind::BoolConst
+                                       : IrKind::IntConst,
+                                   rhs_n);
+                z->int_value = 0;
+                z->float_value = 0.0;
+                z->bool_value = false;
+                z->type = vt;
+                rhs_ir = std::move(z);
+            }
+            if (!rhs_ir) return nullptr;
+        }
         // CB-183.d — converting-ctor insertion for class-typed
         // assignment when the RHS is not the LHS class. The picker
         // resolved to a `operator=(const T&)` / `operator=(T&&)`
@@ -674,6 +710,18 @@ IrNodePtr Lowerer::lower_binary_op(const Node& n) {
                 z->int_value = 0;
                 z->type = target;
                 rhs_rv = std::move(z);
+            } else if (target && target->kind == TypeKind::Struct
+                       && target->class_def) {
+                // #751 — the CLASS arm of the same hole. `s = {};` is
+                // `s = S{}` ([dcl.init.list]/3.4 value-initialises the
+                // RHS temporary), so the class's default constructor
+                // must run. Only the four scalar kinds above were
+                // covered, so a class LHS kept the null child and
+                // SIGSEGV'd exactly as CB-206 describes — the crash
+                // just needed a struct instead of an int to reach.
+                // Same builder the named spelling `s = S{};` uses.
+                rhs_rv = to_rvalue(build_class_init_prvalue(
+                    *n.children[1], *n.children[1], target));
             }
         }
         // #823 — converting assignment to a class that has NO

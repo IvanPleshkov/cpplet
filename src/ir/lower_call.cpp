@@ -4078,10 +4078,27 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             // functional-cast spelling `f(P{2, 3})` uses, so a
             // user ctor runs when one matches and aggregate init
             // fills the fields otherwise.
+            // #751 — the EMPTY list `f({})` belongs here too. It is
+            // value-initialisation of the parameter
+            // ([dcl.init.list]/3.4), which for a class means its
+            // default constructor runs. This arm used to require a
+            // non-empty list, so `{}` fell through to the generic
+            // path where `lower_expr(InitList)` answers a bare
+            // nullptr — the Call kept a NULL argument child and the
+            // callee's parameter slot was never constructed (no ctor
+            // call at all for a by-value param; "use of uninitialised
+            // reference" for a `const T&` / `T&&` one).
+            // `build_class_init_prvalue` already handles an empty
+            // argument list: `select_il_ctor` declines it by spelling
+            // ([dcl.init.list]/3.4 again — `T{}` is not
+            // list-initialisation from an initializer_list),
+            // `pick_constructor` picks the default ctor, and a class
+            // with no reachable ctor falls back to the aggregate
+            // value-init `Construct`. That is the same route the
+            // named spelling `f(T{})` has always taken.
             if (!is_il_param && param_t
                 && param_t->kind == TypeKind::Struct
-                && param_t->class_def
-                && !a->children.empty()) {
+                && param_t->class_def) {
                 // [dcl.init.list]/3.2 — a single element that is
                 // already a `P` copy-initialises the parameter;
                 // it is NOT field 0's value. Leave that shape to
@@ -4175,6 +4192,38 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                         continue;
                     }
                 }
+            }
+            // #751 — `f({})` at a SCALAR parameter. Value-initialising
+            // one is a zero ([dcl.init]/8.4), and a BY-VALUE slot
+            // survives the null child by accident (the interpreter
+            // reads an absent argument as zero), but a `const int&` /
+            // `int&&` slot hands the null to `bind_ref` and the
+            // callee dies on "use of uninitialised reference" —
+            // `v.push_back({})` on a `vector<int>` is the everyday
+            // spelling of it. Materialise the zero so the reference
+            // has something to bind.
+            if (!is_il_param && a->children.empty() && param_t
+                && (param_t->kind == TypeKind::Int
+                    || param_t->kind == TypeKind::Float
+                    || param_t->kind == TypeKind::Bool
+                    || param_t->kind == TypeKind::Pointer)) {
+                auto z = make_node(
+                    param_t->kind == TypeKind::Float ? IrKind::FloatConst
+                    : param_t->kind == TypeKind::Bool ? IrKind::BoolConst
+                                                      : IrKind::IntConst,
+                    *a);
+                z->int_value = 0;
+                z->float_value = 0.0;
+                z->bool_value = false;
+                z->type = param_t;
+                if (ref_type) {
+                    call_out.children.push_back(
+                        bind_ref(std::move(z), ref_type, *a));
+                } else {
+                    call_out.children.push_back(to_rvalue(std::move(z)));
+                }
+                ++i;
+                continue;
             }
         }
         // #690 — the parameter type is the [over.over] target, so an

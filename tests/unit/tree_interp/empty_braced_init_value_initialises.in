@@ -1,0 +1,168 @@
+// #751 — an EMPTY braced-init-list `{}` against a class type is
+// value-initialisation ([dcl.init.list]/3.4), so the class's default
+// constructor runs. `lower_expr(InitList)` answers a bare nullptr for
+// `{}` — it has no type of its own until a target supplies one — and
+// three sites accepted that null instead of building against their
+// own target type:
+//
+//   * `lower_call_args`' #112 class-parameter arm required a NON-empty
+//     list, so `f({})` left a NULL argument child in the Call. A
+//     by-value class parameter was then never constructed (no ctor
+//     call at all, the NSDMIs stood in for it); a `const T&` / `T&&`
+//     one trapped "use of uninitialised reference".
+//   * the same arm passed the null on to `bind_ref` for a SCALAR
+//     reference parameter (`f(const int&)`, `vector<int>::push_back`),
+//     which the callee met as "use of uninitialised reference". A
+//     by-value scalar slot survived by accident — the interpreter
+//     reads an absent argument as zero — which is why this half hid
+//     behind the class half.
+//   * the plain-assign arm's CB-206 null rescue covered Int / Float /
+//     Bool / Pointer targets but not Struct, so `s = {};` kept the
+//     null child and SIGSEGV'd in the interpreter's rvalue(); the
+//     overloaded-`operator=` twin in `lower_overloaded_bin_op` had
+//     no rescue at all (the #266/#823 drift the lowerer map warns
+//     about — every conversion `lower_call_args` performs has to be
+//     repeated there).
+//   * `build_class_ctor_call_block` bailed on the null, dropping the
+//     whole ctor route: `C c({});` aggregate-initialised FIELD 0 from
+//     the empty list and ran no constructor.
+//
+// `return {};` (the issue's headline) was the fourth and was fixed
+// separately by #958; it is kept here as a control.
+//
+// NOT covered here: a NON-empty braced argument whose parameter is
+// chosen among several same-arity overloads — `map<K,V>::insert({k,
+// v})` still loses the pick to `insert(node_type&&)`. That is the
+// member-call scorer's untyped-InitList blind spot, a different root;
+// see the "#797, NOT taken" note in callable_select.cpp.
+
+int calls = 0;
+
+struct S {
+    int a = 7;
+    S() { ++calls; a = 3; }
+};
+
+struct Agg { int x; int y; };          // no ctor — value-init zeroes
+
+struct Holder {
+    int v;
+    Holder(S s) : v(s.a) {}
+};
+
+struct Widget {
+    int seen;
+    Widget(int n, S s) : seen(n * 100 + s.a) {}
+};
+
+static int by_value(S s)        { return s.a; }
+static int by_const_ref(const S& s) { return s.a; }
+static int by_rref(S&& s)       { return s.a; }
+static int second_arg(int k, S s) { return k + s.a; }
+static int scalar_param(int n)  { return n; }
+static int agg_param(Agg a)     { return a.x * 10 + a.y; }
+
+struct Recv {
+    int take(S s) { return s.a; }
+};
+
+struct Logged {
+    int n = 5;
+    int assigns = 0;
+    Logged& operator=(const Logged& o) {
+        n = o.n;
+        assigns = o.assigns + 1;
+        return *this;
+    }
+};
+
+static int const_ref_int(const int& n)  { return n; }
+static int rref_int(int&& n)            { return n; }
+static int const_ref_double(const double& d) { return (int)d; }
+
+static S make() { return {}; }
+
+int main() {
+    // 1 — control: `return {};` builds the class (#958).
+    calls = 0;
+    S r = make();
+    if (r.a != 3) return 50;
+    if (calls != 1) return 51;
+
+    // 2 — by-value class parameter: the default ctor must run.
+    calls = 0;
+    if (by_value({}) != 3) return 52;
+    if (calls != 1) return 53;
+
+    // 3 — `const T&` parameter binds to the value-initialised temp.
+    calls = 0;
+    if (by_const_ref({}) != 3) return 54;
+    if (calls != 1) return 55;
+
+    // 4 — `T&&` parameter: the temp is a prvalue, so it binds.
+    calls = 0;
+    if (by_rref({}) != 3) return 56;
+    if (calls != 1) return 57;
+
+    // 5 — the braced argument is not always the first one.
+    calls = 0;
+    if (second_arg(10, {}) != 13) return 58;
+    if (calls != 1) return 59;
+
+    // 6 — same through a member call.
+    calls = 0;
+    Recv rc;
+    if (rc.take({}) != 3) return 60;
+    if (calls != 1) return 61;
+
+    // 7 — `{}` as a CONSTRUCTOR argument in a declaration.
+    calls = 0;
+    Holder h({});
+    if (h.v != 3) return 62;
+    if (calls != 1) return 63;
+
+    // 8 — the same, one slot in.
+    calls = 0;
+    Widget w(2, {});
+    if (w.seen != 203) return 64;
+    if (calls != 1) return 65;
+
+    // 9 — assignment: `s = {}` copy-assigns a value-initialised temp.
+    calls = 0;
+    S s;              // one ctor call
+    s.a = 99;
+    s = {};           // a second one, into the temp
+    if (s.a != 3) return 66;
+    if (calls != 2) return 67;
+
+    // 10 — `{}` at a SCALAR parameter stays value-init 0; the class
+    // route must not swallow it.
+    if (scalar_param({}) != 0) return 68;
+
+    // 11 — a class with no constructor value-initialises to zeroes
+    // ([dcl.init]/8.2), it does not read indeterminate storage.
+    if (agg_param({}) != 0) return 69;
+
+    // 12 — a named local still behaves the same way.
+    calls = 0;
+    S local = {};
+    if (local.a != 3) return 70;
+    if (calls != 1) return 71;
+
+    // 13 — a SCALAR reference parameter needs a materialised zero to
+    // bind to; the by-value form (check 10) hid this half.
+    if (const_ref_int({}) != 0) return 72;
+    if (rref_int({}) != 0) return 73;
+    if (const_ref_double({}) != 0) return 74;
+
+    // 14 — assignment through a USER `operator=`: a different binder
+    // from check 9's implicit one.
+    calls = 0;
+    Logged lg;
+    lg.n = 99;
+    lg = {};
+    if (lg.n != 5) return 75;
+    if (lg.assigns != 1) return 76;
+
+    return 42;
+}
