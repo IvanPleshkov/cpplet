@@ -1074,6 +1074,33 @@ NodePtr try_inline_class_member(
     } else if (!build_mapping(*primary_tdecl, head, mapping, &pack_map)) {
         return nullptr;
     }
+    // #745 — a MEMBER class template of a class template:
+    // `Outer<6>::Inner<7>::v`. `head` is `Inner<7>` and the mapping
+    // above binds only Inner's own `M`; the member's initialiser
+    // (`N * M`) also names the ENCLOSING template's `N`, which the
+    // qualifier `Outer<6>` supplies. Bind the qualifier's arguments
+    // too (the inner binding wins on a clash). Without this the fold
+    // produced `N * 7` with `N` still dependent, and the use lowered
+    // to "ambiguous or unresolved name".
+    if (head.children[0] && head.children[0]->kind == NodeKind::QualifiedName
+        && !head.children[0]->children.empty()
+        && head.children[0]->children[0]
+        && head.children[0]->children[0]->kind == NodeKind::TemplateId) {
+        const Node& outer_tid = *head.children[0]->children[0];
+        std::string_view outer_nm = template_id_name(outer_tid);
+        auto oit = outer_nm.empty() ? maps.class_templates.end()
+                                    : maps.class_templates.find(outer_nm);
+        if (oit != maps.class_templates.end()
+            && !(outer_tid.children.size() >= 2 && outer_tid.children[1]
+                 && any_dependent_name_ref(*outer_tid.children[1]))) {
+            SubstitutionMap outer_map;
+            SubstitutionPackMap outer_pack;
+            if (build_mapping(*oit->second, outer_tid, outer_map, &outer_pack)) {
+                for (const auto& kv : outer_map) mapping.insert(kv);
+                for (const auto& kv : outer_pack) pack_map.insert(kv);
+            }
+        }
+    }
     SubstitutionResult sub = substitute(*init, mapping, pack_map);
     if (!sub.ok || !sub.tree) return nullptr;
     // In-class type aliases: `struct radd { using type = rat<…>;

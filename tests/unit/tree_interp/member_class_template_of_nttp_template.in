@@ -1,0 +1,20 @@
+// #745 — `Outer<6>::Inner<7>::v` (a member class template of a class
+// template) lowered to a Placeholder: the static-member fold bound only
+// the inner template's `M` and left the enclosing `N` dependent (`N * 7`),
+// so the use resolved to nothing. The fold now also binds the
+// qualifier's arguments (`Outer<6>` → N = 6); the inner binding wins
+// on a clash.
+template <int N> struct Outer {
+  template <int M> struct Inner { static constexpr int v = N * M; static constexpr int w = M + 1; };
+  template <class T> struct Box { static constexpr int size = sizeof(T) * N; };
+};
+template <class T> struct O2 { template <int K> struct I2 { static constexpr int v = sizeof(T) * K; }; };
+int main() {
+    if (Outer<6>::Inner<7>::v != 42) return 50;
+    if (Outer<6>::Inner<7>::w != 8) return 51;
+    if (Outer<3>::Box<int>::size != 12) return 52;
+    if (O2<char>::I2<5>::v != 5) return 53;
+    constexpr int k = Outer<2>::Inner<21>::v;
+    if (k != 42) return 54;
+    return 42;
+}
