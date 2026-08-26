@@ -1147,7 +1147,17 @@ NodePtr try_inline_class_member(
                 && !arg->children.empty()
                 && arg->children[0]
                 && arg->children[0]->kind == NodeKind::IntegerLit);
-        if (is_lit) {
+        // #741: only a functional CAST may be peeled to its operand.
+        // After substitution the callee can be a real function —
+        // `static constexpr int v = N` with `N = sq(5)` lands here as
+        // `CallExpr(NameRef sq -> Function, ArgList(5))` — and peeling
+        // that returned the ARGUMENT as the member's value (`Box<sq(5)>
+        // ::v` == 5). A callee pinned to a function keeps its call.
+        const Node& callee = *sub.tree->children[0];
+        const bool callee_is_function =
+            callee.resolved_decl
+            && callee.resolved_decl->kind == DeclKind::Function;
+        if (is_lit && !callee_is_function) {
             NodePtr lit_owned =
                 std::move(sub.tree->children[1]->children[0]);
             lit_owned->start_loc = qname.start_loc;

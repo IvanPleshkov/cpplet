@@ -1,0 +1,29 @@
+// #741 — a ONE-argument constexpr call used directly as a template
+// argument folded to its ARGUMENT: the static-member fold substituted
+// `N = sq(5)` into `static constexpr int v = N` and then ran the CB-32
+// literal-init unwrap, which peels `CallExpr(callee, ArgList(literal))`
+// to the literal on the assumption that the callee is a functional
+// cast (`size_type(-1)`). With a callee pinned to a FUNCTION that is
+// a real call, and peeling it made `Box<sq(5)>::v` read 5, silently.
+// Zero- and two-argument calls never took the peel and were right.
+constexpr int five(int x) { return 5; }        // ignores x on purpose
+constexpr int sq(int x) { return x * x; }
+constexpr int mix(int a, int b) { return a * 10 + b; }
+constexpr int zero() { return 7; }
+template <int N> struct Box { static constexpr int v = N; };
+struct W { using size_type = unsigned; static constexpr size_type npos = size_type(-1); };
+
+int main() {
+    if (Box<five(9)>::v != 5) return 50;
+    if (Box<sq(5)>::v != 25) return 51;
+    if (Box<mix(3, 4)>::v != 34) return 52;
+    if (Box<zero()>::v != 7) return 53;
+    constexpr int k = sq(5);
+    if (Box<k>::v != 25) return 54;
+    if (Box<sq(5) + 0>::v != 25) return 55;
+    // The shape the unwrap exists for must keep working: a class-scope
+    // alias used as a functional cast in a static member's init.
+    if (W::npos != 4294967295u) return 56;
+    if (Box<sq(sq(2))>::v != 16) return 57;
+    return 42;
+}
