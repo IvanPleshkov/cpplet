@@ -26,7 +26,17 @@ while [ $# -gt 0 ]; do
 done
 if [ -f github-token.txt ]; then GH_TOKEN=$(tr -d '[:space:]' < github-token.txt); export GH_TOKEN; fi
 if [ ! -s "$ISSUES/$issue.md" ] || [ $refresh = 1 ]; then
-    gh issue view "$issue" --comments > "$ISSUES/$issue.md"
+    # `gh issue view --comments` prints NOTHING when the issue has no
+    # comments (gh 2.92) — the JSON form is the reliable one.
+    gh issue view "$issue" --json number,title,labels,state,body,comments \
+        --template '#{{.number}} {{.title}}  [{{.state}}; labels: {{range .labels}}{{.name}} {{end}}]
+
+{{.body}}
+{{range .comments}}
+--- comment by {{.author.login}} ({{.createdAt}}):
+{{.body}}
+{{end}}' > "$ISSUES/$issue.md"
+    [ -s "$ISSUES/$issue.md" ] || { echo "issue #$issue: empty fetch" >&2; exit 1; }
 fi
 fill() { sed -e "s#@ISSUE@#$issue#g" -e "s#@RUN@#$RUN#g" -e "s#@ROOT@#$ROOT#g" "$1"; }
 case "$kind" in
