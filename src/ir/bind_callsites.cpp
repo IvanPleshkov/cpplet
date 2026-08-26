@@ -497,6 +497,32 @@ Function* Lowerer::resolve_binary_op_target(const Node& n) {
                         if (pick && !pick_ambig) target = pick;
                     }
                 }
+                // #788 — a SAME-CLASS right operand that no user-declared
+                // `operator=` takes (the exact-match pass above found
+                // nothing) gets the IMPLICIT copy / move assignment —
+                // a memberwise `Assign`, which the caller emits when
+                // there is no target. `find_method` below would hand
+                // back the only user operator regardless of its
+                // parameter type: `operator=(int)` was taken for
+                // `a = b`, and for `a = (b = 5)`, whose right operand
+                // is the `S&` the inner call returns — so the chain
+                // silently assigned nothing to `a`. The right operand's
+                // type is recovered by speculative lowering when
+                // `infer_type` had no answer (an unpinned inner
+                // assignment), the same trick #225 uses below.
+                if (!target && op_name == "operator=") {
+                    TypePtr same_t = rhs_t;
+                    if (!same_t) {
+                        IrNodePtr probe_rhs = lower_expr(*n.children[1]);
+                        same_t = probe_rhs ? probe_rhs->type : TypePtr{};
+                        while (same_t && same_t->kind == TypeKind::Reference)
+                            same_t = same_t->pointee;
+                    }
+                    if (same_t && same_t->kind == TypeKind::Struct
+                        && same_t->class_def == recv_cls) {
+                        return nullptr;
+                    }
+                }
                 bool ambig = false;
                 if (!target)
                     target = find_method(recv_cls, op_name, ambig,

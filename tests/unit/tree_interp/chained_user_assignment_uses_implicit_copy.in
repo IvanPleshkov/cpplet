@@ -1,0 +1,37 @@
+// #788 — `a = b = 5` through a user-defined `operator=(int)` assigned
+// nothing to `a`: the lowerer's member-operator fallback, finding no
+// user `operator=` whose parameter type matched the right operand
+// (the `S&` the inner call returns), handed back the ONLY user
+// operator regardless of its parameter type — `operator=(int)` with an
+// S argument — and `a.v` stayed 0, silently. Even the plain `a = b`
+// took that route. A same-class right operand that no user-declared
+// operator= takes now gets the implicit copy assignment (memberwise).
+struct S { int v = 0; S& operator=(int x) { v = x; return *this; } };
+struct U { int v = 0; U& operator=(int x) { v = x; return *this; }
+           U& operator=(const U& o) { v = o.v + 100; return *this; } };
+struct C { int v = 0; C& operator+=(int x) { v += x; return *this; } };
+
+int main() {
+    S a, b;
+    a = b = 5;
+    if (a.v != 5 || b.v != 5) return 50;
+    S c, d, e;
+    c = d = e = 7;
+    if (c.v != 7 || d.v != 7 || e.v != 7) return 51;
+    S f, g;
+    g = 9;
+    f = g;                                  // plain copy with a user operator=(int) present
+    if (f.v != 9) return 52;
+    S& r = (b = 11);
+    if (&r != &b || b.v != 11) return 53;
+    U u1, u2;
+    u1 = u2 = 3;                            // user copy-assign must still win
+    if (u2.v != 3 || u1.v != 103) return 54;
+    C k;
+    k += 4; k += 5;
+    if (k.v != 9) return 55;
+    int x, y, z;
+    x = y = z = 6;
+    if (x != 6 || y != 6 || z != 6) return 56;
+    return 42;
+}
