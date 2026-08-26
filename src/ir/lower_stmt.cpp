@@ -1599,6 +1599,24 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             TargetTypeScope tts(*this, ret_t);
             expr = lower_expr(operand);
         }
+        // #790 — `return b;` in a function returning a scalar / pointer
+        // when `b` is class-typed is a copy-initialisation of the return
+        // value ([stmt.return]/2), so a user conversion operator applies
+        // exactly as it does in `int x = b;` and in by-value argument
+        // binding. Both of those call `apply_user_conversion`; this
+        // site never did, and the class value fell through to the
+        // scalar Convert below, which read it as 0. The helper returns
+        // `expr` untouched when nothing matches.
+        if (ret_t && ret_t->kind != TypeKind::Struct
+            && ret_t->kind != TypeKind::Void
+            && ret_t->kind != TypeKind::Reference
+            && expr && expr->type) {
+            TypePtr et = expr->type;
+            while (et && et->kind == TypeKind::Reference) et = et->pointee;
+            if (et && et->kind == TypeKind::Struct) {
+                expr = apply_user_conversion(std::move(expr), ret_t, operand);
+            }
+        }
         // `a <=> b` on arithmetic operands lowers to a plain int
         // (-1 / 0 / 1) — cpplet doesn't model the ordering classes in
         // the IR. That value reads fine against `< 0` / `== 0`, but a

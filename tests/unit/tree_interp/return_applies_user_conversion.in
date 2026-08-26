@@ -1,0 +1,28 @@
+// #790 — `return b;` in a function returning a scalar or pointer, with
+// `b` class-typed, is a copy-initialisation of the return value
+// ([stmt.return]/2), so the class's conversion operator applies exactly
+// as in `int x = b;` and in by-value argument binding. `lower_return`
+// never called `apply_user_conversion`, so the class value fell through
+// to the scalar Convert and every such function silently returned 0.
+struct B { operator int() const { return 3; } };
+struct D { operator double() const { return 2.5; } };
+struct T { bool ok; operator bool() const { return ok; } };
+struct P { int v = 7; operator const int*() const { return &v; } };
+
+int byvalue() { B b; return b; }
+int byref(const B& b) { return b; }
+double asdouble() { D d; return d; }
+bool astruth(bool x) { T t{x}; return t; }
+const int* asptr(const P& p) { return p; }
+int passthrough(int x) { return x; }
+
+int main() {
+    if (byvalue() != 3) return 50;
+    if (byref(B{}) != 3) return 51;
+    if (asdouble() != 2.5) return 52;
+    if (!astruth(true) || astruth(false)) return 53;
+    P p;
+    if (*asptr(p) != 7) return 54;
+    if (passthrough(9) != 9) return 55;
+    return 42;
+}
