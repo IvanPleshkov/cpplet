@@ -2053,8 +2053,10 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
     // `span<T>(It, End)` for a `(ptr, count)` call instead of the
     // picker returning neither. CB-143.
     auto ctor_meta = [](const Node* member,
+                        std::size_t& out_required,
                         std::size_t& out_arity,
                         bool& out_has_pack) -> bool {
+        out_required = 0;
         out_arity = 0;
         out_has_pack = false;
         const Node* w = template_wrapped_decl(*member);
@@ -2062,6 +2064,7 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
                    && w->kind != NodeKind::CtorDecl)) return false;
         const auto win = callable_select::arity_window(w);
         if (!win) return false;
+        out_required = win->required;
         out_arity = win->total;
         out_has_pack = win->has_pack;
         return true;
@@ -2069,11 +2072,21 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
     std::vector<const Node*> viable;   // TemplateDecl nodes
     for (const auto& member : class_body->children) {
         if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        std::size_t req = 0;
         std::size_t a = 0;
         bool has_pack = false;
-        if (!ctor_meta(member.get(), a, has_pack)) continue;
-        if (!has_pack && a != call_arity) continue;
-        if (has_pack && call_arity + 1 < a) continue;  // need ≥ head params
+        if (!ctor_meta(member.get(), req, a, has_pack)) continue;
+        // #774: the call may omit trailing DEFAULTED parameters —
+        // `vector(InputIt first, InputIt last, const Allocator& a =
+        // Allocator())` is viable for a two-argument call. Gate on
+        // the arity WINDOW, not the total: `a != call_arity` rejected
+        // every range constructor spelled with an allocator default,
+        // and pass 1 above had already skipped it (a `constexpr`
+        // ctor sits inside a DeclModifierList, where only the CB-72 /
+        // CB-103 shapes are taken), so `std::vector<int> v(p, q)`
+        // lowered to a Placeholder.
+        if (!has_pack && (call_arity < req || call_arity > a)) continue;
+        if (has_pack && call_arity + 1 < req) continue;  // need ≥ head params
         mark_dependent_names(st_, const_cast<Node&>(*member));
         SubstitutionMap m;
         SubstitutionPackMap pm;

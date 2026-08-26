@@ -1,0 +1,42 @@
+// #774 — the iterator-range constructors of vector / string produced a
+// garbage size (and later a Placeholder): `template<class InputIt>
+// constexpr vector(InputIt first, InputIt last, const Allocator& a =
+// Allocator())` was never instantiated for a TWO-argument call. The
+// lowerer's ctor-template fallback compared the call's arity with the
+// template's TOTAL parameter count (3, the defaulted allocator
+// included) instead of its arity window, and its first pass had
+// already skipped the ctor because a `constexpr` ctor sits inside a
+// DeclModifierList, where only two narrower shapes are taken.
+#include <vector>
+#include <string>
+
+struct Alloc { int tag = 0; };
+template <class T, class A = Alloc> struct W {
+    int n = 0; int mode = 0; int tag = 0;
+    constexpr W() = default;
+    // (count, value) must still win for a (size, value) call.
+    constexpr W(unsigned long c, const T& v, const A& a = A()) : n((int)c), mode(1), tag(a.tag) {}
+    template <class It>
+    constexpr W(It first, It last, const A& a = A()) : mode(2), tag(a.tag) {
+        while (first != last) { ++n; ++first; }
+    }
+};
+
+int main() {
+    int a[3] = {1, 2, 3};
+    std::vector<int> v(a, a + 3);
+    if (v.size() != 3) return 50;
+    if (v[0] != 1 || v[2] != 3) return 51;
+    char buf[4] = {65, 66, 67, 0};
+    std::string s(buf, buf + 3);
+    if (s.size() != 3) return 52;
+    if (s[1] != 'B') return 53;
+    W<int> w(a, a + 3);
+    if (w.n != 3 || w.mode != 2) return 54;
+    W<int> c(3ul, 7);
+    if (c.n != 3 || c.mode != 1) return 55;
+    Alloc al; al.tag = 9;
+    W<int> e(a, a + 2, al);
+    if (e.n != 2 || e.mode != 2 || e.tag != 9) return 56;
+    return 42;
+}
