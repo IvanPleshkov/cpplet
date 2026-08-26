@@ -2445,6 +2445,30 @@ NodePtr infer_type(const Node& expr,
             }
             if (expr.kind == NodeKind::BinaryOp
                 && expr.children.size() == 2) {
+                // #756 — a comparison or a logical operator yields `bool`
+                // ([expr.eq]/[expr.rel]/[expr.log.and]), whatever its
+                // operands are. The arithmetic ladder below answered the
+                // operands' common type instead — `int` for `a == 5`
+                // (harmless by luck) but the ENUM type for `p == B` and
+                // nothing for a class operand — so `std::cout << (p ==
+                // B)` found no `operator<<` and lowered to a builtin
+                // shift over `cout`. A user-declared operator the
+                // resolver pinned on this node was answered above, by
+                // its own return type; this leg covers the built-in
+                // candidates and the rewritten `==`/`<=>` forms.
+                switch (expr.punct_id) {
+                    case PunctuatorId::Equal:
+                    case PunctuatorId::NotEqual:
+                    case PunctuatorId::Less:
+                    case PunctuatorId::Greater:
+                    case PunctuatorId::LessEqual:
+                    case PunctuatorId::GreaterEqual:
+                    case PunctuatorId::LogicalAnd:
+                    case PunctuatorId::LogicalOr:
+                        return make_builtin(KeywordId::Bool, expr);
+                    default:
+                        break;
+                }
                 NodePtr l = infer_type(*expr.children[0], st, scope, registry);
                 NodePtr r = infer_type(*expr.children[1], st, scope, registry);
                 if (!l || !r) return nullptr;

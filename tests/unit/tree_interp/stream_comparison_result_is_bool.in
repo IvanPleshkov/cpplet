@@ -1,0 +1,25 @@
+// #756 — `infer_type` typed a comparison by its operands' common
+// arithmetic type instead of `bool`: `int` for `a == 5` (right by luck)
+// but the ENUM type for `p == B`, so `std::cout << (p == B)` found no
+// `operator<<` and lowered to a builtin shift over `cout` — a runtime
+// trap. Comparisons and logical operators now answer `bool`; the
+// ternary and `sizeof` shapes the issue also listed already worked.
+#include <iostream>
+enum P { A = 1, B = 2 };
+enum class Q { X, Y };
+struct S { int v; bool operator==(const S& o) const { return v == o.v; } };
+int main() {
+    int a = 1;
+    P p = B;
+    Q q = Q::Y;
+    S s{3}, t{3};
+    std::cout << (p == B) << "\n";            // 1
+    std::cout << (p != B) << "\n";            // 0
+    std::cout << (q == Q::X) << "\n";         // 0
+    std::cout << (a < 2 && p == B) << "\n";   // 1
+    std::cout << (a ? 5 : 6) << "\n";         // 5
+    std::cout << sizeof(int) << "\n";         // 4
+    std::cout << (s == t) << "\n";            // 1 (user operator==)
+    std::cout << (a == 1) << (a > 1) << "\n"; // 10
+    return 42;
+}
