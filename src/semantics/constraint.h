@@ -65,6 +65,17 @@ ConstraintResult evaluate_constraint(const Node& expr,
 // concrete; its named parameters are exposed to the walker as ordinary
 // variables so the `-> decltype(t.mem(), int())` spelling (receiver =
 // a function parameter) resolves the same as the `T().mem()` one.
+// Member-existence probes shared with overload.cpp's signature-SFINAE
+// oracle (#742). `bases_may_hide_member`: "not found directly" is not
+// "provably absent" when the class has bases (#681).
+// `resolve_class_decl_for_concept`: the class Declaration a type node
+// names (pinned decl, TemplateId head, QualifiedName leaf, or a scope
+// walk from `eval_scope`), canonicalised; null when it isn't a class.
+bool bases_may_hide_member(const Scope* member_scope);
+const Declaration* resolve_class_decl_for_concept(const Node& base,
+                                                    SymbolTable& st,
+                                                    const Scope* eval_scope);
+
 bool expression_well_formed(const Node& expr, SymbolTable& st,
                              const Scope* scope,
                              const Node* param_list = nullptr);

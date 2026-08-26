@@ -1,4 +1,5 @@
 #include "semantics/instantiate.h"
+#include "semantics/overload.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -185,6 +186,14 @@ std::string_view template_decl_name(const Node& wrapped) {
     return {};
 }
 
+// #742: every FUNCTION template declaration per bare name. `out` in
+// `collect_templates` keeps ONE declaration per name, which is right
+// for class templates but erases function-template overloads; the
+// request scanner consults this index to follow the picker's pin to
+// the arm it actually chose. Rebuilt at the start of every
+// `instantiate_all` alongside `out`.
+std::unordered_map<std::string_view, std::vector<const Node*>> g_fn_overloads;
+
 void collect_templates(const Node& n,
                         std::unordered_map<std::string_view, const Node*>& out) {
     if (n.kind == NodeKind::TemplateDecl && n.children.size() >= 2) {
@@ -195,6 +204,13 @@ void collect_templates(const Node& n,
         }
         const Node& wrapped = *wrapped_p;
         std::string_view nm = template_decl_name(wrapped);
+        if (!nm.empty() && (wrapped.kind == NodeKind::FuncDef
+                            || wrapped.kind == NodeKind::FuncDecl)) {
+            auto& arms = g_fn_overloads[nm];
+            if (std::find(arms.begin(), arms.end(), &n) == arms.end()) {
+                arms.push_back(&n);
+            }
+        }
         // Prefer body-bearing class templates over forward declarations.
         // `template<class T, class A> class deque;` (forward decl)
         // shouldn't beat `template<class T, class A = allocator<T>>
@@ -1252,6 +1268,52 @@ void prefill_nested_arg_defaults(
     build_mapping(*it->second, n, fill_only, fill_only_packs, st);
 }
 
+// #742: the FUNCTION template a resolved use site is pinned to — the
+// TemplateId itself or its head name carries the picker's
+// `resolved_decl`. Null for class templates, unpinned sites, and pins
+// that already point at an instance (an instance Declaration is not
+// `is_template`).
+const Node* pinned_function_template(const Node& tid) {
+    const Declaration* d = tid.resolved_decl;
+    if (!d && !tid.children.empty() && tid.children[0]) {
+        const Node& head = *tid.children[0];
+        if (head.kind == NodeKind::NameRef) {
+            d = head.resolved_decl;
+        } else if (head.kind == NodeKind::QualifiedName
+                   && !head.children.empty() && head.children.back()) {
+            d = head.children.back()->resolved_decl;
+        }
+    }
+    if (!d) return nullptr;
+    // The picker pins a per-use-site specialisation stub whose
+    // `specialization_of` chain leads back to the arm's own
+    // Declaration; walk it to the template.
+    for (int hop = 0; d && hop < 8; ++hop) {
+        if (d->is_template && d->template_decl_node) break;
+        if (!d->specialization_of) break;
+        d = d->specialization_of;
+    }
+    if (!d) return nullptr;
+    if (d->is_template && d->template_decl_node) {
+        const Node* w = template_wrapped_decl(*d->template_decl_node);
+        if (w && (w->kind == NodeKind::FuncDef
+                  || w->kind == NodeKind::FuncDecl)) {
+            return d->template_decl_node;
+        }
+        return nullptr;
+    }
+    if (!d->ast_node || (d->ast_node->kind != NodeKind::FuncDef
+                         && d->ast_node->kind != NodeKind::FuncDecl)) {
+        return nullptr;
+    }
+    auto it = g_fn_overloads.find(template_decl_name(*d->ast_node));
+    if (it == g_fn_overloads.end()) return nullptr;
+    for (const Node* td : it->second) {
+        if (template_wrapped_decl(*td) == d->ast_node) return td;
+    }
+    return nullptr;
+}
+
 void scan_for_requests(const Node& n,
                        const std::unordered_map<std::string_view, const Node*>& templates,
                        int depth,
@@ -1387,7 +1449,63 @@ void scan_for_requests(const Node& n,
                 // name really is ambiguous, follow the qualifier.
                 const Node* picked = pick_namespaced_template(*n.children[0],
                                                                nm);
-                queue.push_back(Request{picked ? picked : it->second, &n,
+                const Node* chosen = picked ? picked : it->second;
+                // #742: `templates` holds ONE declaration per bare
+                // name, so for an overloaded FUNCTION template this
+                // scanner always instantiated the arm collected
+                // first — even after the picker had already pinned
+                // the use site to another arm (`pick<30>()` →
+                // `pick@4:27`, the `N >= 10` overload). Every arm
+                // shares the instance key `pick<30>`, so the wrong
+                // body shadowed the right one and the SFINAE verdict
+                // was silently undone one phase later. When the use
+                // site carries a pin to a DIFFERENT function template
+                // of the same name, follow the pin.
+                bool pinned_arm = false;
+                if (const Node* pinned = pinned_function_template(n)) {
+                    if (template_decl_name(
+                            *template_wrapped_decl(*pinned)) == nm) {
+                        chosen = pinned;
+                        pinned_arm = true;
+                    }
+                }
+                // Not pinned yet (the scanner runs before the first
+                // resolve pass) and the name has several function-
+                // template arms: take the first arm whose signature
+                // SURVIVES substitution of the explicit arguments —
+                // the same [temp.deduct]/8 probe the picker applies —
+                // instead of blindly the first collected. Everything
+                // the probe cannot introspect keeps today's order.
+                if (!pinned_arm) {
+                    auto oit = g_fn_overloads.find(nm);
+                    // The index is by BARE name, so `operator()` holds
+                    // every class's call operator: only arms declared
+                    // in the same scope as the collected one are its
+                    // overloads.
+                    const Scope* home = st.scope_for(chosen);
+                    const Scope* home_parent = home ? home->parent : nullptr;
+                    if (oit != g_fn_overloads.end() && oit->second.size() >= 2
+                        && args_are_concrete(*n.children[1])) {
+                        for (const Node* arm : oit->second) {
+                            const Scope* as = st.scope_for(arm);
+                            if (!as || !home_parent || as->parent != home_parent) {
+                                continue;
+                            }
+                            SubstitutionMap m;
+                            SubstitutionPackMap pm;
+                            if (!build_mapping(*arm, n, m, pm, st)) continue;
+                            const Scope* sc = st.scope_for(arm);
+                            if (!sc) sc = &st.root();
+                            if (function_template_signature_prunes(*arm, m, pm,
+                                                                   st, sc)) {
+                                continue;
+                            }
+                            chosen = arm;
+                            break;
+                        }
+                    }
+                }
+                queue.push_back(Request{chosen, &n,
                                          nullptr, depth, outer_use_site});
             }
         } else if (alias_templates) {
@@ -4187,6 +4305,7 @@ int instantiate_all(SymbolTable& st,
     // this each round as more args become concrete.
     reduce_member_alias_args_walk(root, st, /*in_static_assert=*/false);
     std::unordered_map<std::string_view, const Node*> templates;
+    g_fn_overloads.clear();  // #742
     collect_templates(root, templates);
     // #357 — the namespace-aware view of the same declarations. Owned
     // here; `g_ns_templates` points at it for the duration of the pass.

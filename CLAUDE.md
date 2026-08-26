@@ -181,6 +181,11 @@ category / pre-lowered IR-type kind (`irtype=-1` = untyped, the blind
 spot the scoring arms exist to cover) and every candidate's total —
 the go-to tool for the "ambiguous member … multiple subobjects"
 #530/#763 family, callable_select.cpp) ·
+`CPPLET_DBG_SFINAE=1` (signature-SFINAE probe trace: one line per
+qualified-member probe — leg, member, what the qualifier was bound to,
+`PRUNE`/`keep` — the go-to tool when an `enable_if` / `typename T::x`
+overload picks the wrong arm or resolves to nothing, overload.cpp
+`qualified_member_provably_missing`, #742) ·
 `CPPLET_TRACE=1` (write `<input>.trace` parser step-trace next to the
 input; off by default) · `CPPLET_HEAP_POISON=1` (mark freed heap cells
 indeterminate so a guest use-after-free READ traps loudly with node kind

@@ -1,0 +1,18 @@
+// #742 — the std spellings of the same idiom: `std::enable_if_t` in
+// the return type (an alias template that unfolds to
+// `typename enable_if<B, T>::type`), `std::is_integral_v` as the
+// predicate, and the long-hand `typename std::enable_if<…>::type`.
+// Before the fix every pair collapsed to its first arm (11), silently.
+#include <type_traits>
+template <class T> std::enable_if_t<sizeof(T) == 1, int> f(T) { return 1; }
+template <class T> std::enable_if_t<sizeof(T) != 1, int> f(T) { return 2; }
+template <class T> std::enable_if_t<std::is_integral_v<T>, int> g(T) { return 1; }
+template <class T> std::enable_if_t<!std::is_integral_v<T>, int> g(T) { return 2; }
+template <class T> typename std::enable_if<std::is_integral<T>::value, int>::type h(T) { return 1; }
+template <class T> typename std::enable_if<!std::is_integral<T>::value, int>::type h(T) { return 2; }
+int main() {
+    if (f((char)0) * 10 + f(0) != 12) return 50;
+    if (g(1) * 10 + g(1.5) != 12) return 51;
+    if (h(1) * 10 + h(1.5) != 12) return 52;
+    return 42;
+}

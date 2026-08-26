@@ -60,6 +60,7 @@ const Declaration* canonical_class_decl(const Declaration* d) {
 // classes may inherit the probed name — "not found directly" is not
 // "provably absent" there, and the one-sided oracle must pass, not
 // reject. Shared by the four member-existence probes below.
+}  // namespace  (#742: the two probes below are shared with overload.cpp)
 bool bases_may_hide_member(const Scope* member_scope) {
     return member_scope
         && member_scope->kind == ScopeKind::Class
@@ -126,6 +127,7 @@ const Declaration* resolve_class_decl_for_concept(const Node& base,
     }
     return canonical_class_decl(cls);
 }
+namespace {
 
 // Structural equality on AST subtrees. Compares the kind plus all
 // payload fields that matter for atomic constraints (text for

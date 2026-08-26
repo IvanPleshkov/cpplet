@@ -2733,6 +2733,295 @@ bool explicit_arg_names_type(const Node& arg) {
 // then call `conversion_rank` against the inferred arg-type. The
 // hypothetical concrete signature lives only on the stack — we never
 // register it in the symbol table.
+// #742: unfold an alias-template id ONE step — `enable_if_t<X, int>`
+// → the alias body `typename enable_if<X, int>::type` with the alias's
+// own parameters bound positionally (defaults fill the tail). The
+// registry-level reducer (`try_reduce_alias_template_id`) is the
+// wrong tool here: it reduces all the way to the member's TYPE and
+// returns null whenever the underlying class instance is not yet
+// materialised — which at overload-ranking time is always. Null when
+// the head is not an alias template or the arguments do not bind.
+NodePtr unfold_alias_template_once(const Node& tid, SymbolTable& st,
+                                   const Scope* scope) {
+    if (tid.kind != NodeKind::TemplateId || tid.children.size() < 2
+        || !tid.children[0] || !tid.children[1]
+        || tid.children[1]->kind != NodeKind::TemplateArgList) {
+        return nullptr;
+    }
+    const Node& head = *tid.children[0];
+    const Declaration* d = head.resolved_decl;
+    if (!d && head.kind == NodeKind::QualifiedName && !head.children.empty()
+        && head.children.back()) {
+        d = head.children.back()->resolved_decl;
+    }
+    if (!d) {
+        LookupRequest req;
+        if (head.kind == NodeKind::NameRef) {
+            req.path = {head.text};
+        } else if (head.kind == NodeKind::QualifiedName) {
+            for (const auto& c : head.children) {
+                if (!c || c->kind != NodeKind::NameRef) return nullptr;
+                req.path.push_back(c->text);
+            }
+        } else {
+            return nullptr;
+        }
+        req.from_scope = const_cast<Scope*>(scope);
+        req.kind = LookupKind::TypeOnly;
+        LookupResult res = lookup(st, req);
+        for (const Declaration* c : res.candidates) {
+            if (c && c->is_template && c->template_decl_node
+                && (c->kind == DeclKind::Type
+                    || c->kind == DeclKind::TypeAlias)) {
+                const Node* w = template_wrapped_decl(*c->template_decl_node);
+                if (w && w->kind == NodeKind::UsingAliasDecl) {
+                    d = c;
+                    break;
+                }
+            }
+        }
+    }
+    // An alias template registers as `DeclKind::Type` (scope_builder
+    // files typedef / using-alias under Type); the wrapped-node shape
+    // below is the real discriminator.
+    if (!d || (d->kind != DeclKind::Type && d->kind != DeclKind::TypeAlias)
+        || !d->is_template || !d->template_decl_node) {
+        return nullptr;
+    }
+    const Node& tdecl = *d->template_decl_node;
+    const Node* wrapped = template_wrapped_decl(tdecl);
+    if (!wrapped || wrapped->kind != NodeKind::UsingAliasDecl
+        || wrapped->children.size() < 2 || !wrapped->children[1]
+        || tdecl.children.empty() || !tdecl.children[0]
+        || tdecl.children[0]->kind != NodeKind::TemplateParamList) {
+        return nullptr;
+    }
+    const Node& params = *tdecl.children[0];
+    const Node& args = *tid.children[1];
+    SubstitutionMap m;
+    for (std::size_t i = 0; i < params.children.size(); ++i) {
+        const Node* tp = params.children[i].get();
+        if (!tp || tp->is_pack) return nullptr;
+        const Node* name = nullptr;
+        const Node* dflt = nullptr;
+        if (tp->kind == NodeKind::TemplateTypeParam) {
+            if (!tp->children.empty() && tp->children[0]
+                && tp->children[0]->kind == NodeKind::NameRef) {
+                name = tp->children[0].get();
+                if (tp->children.size() >= 2) dflt = tp->children[1].get();
+            }
+        } else if (tp->kind == NodeKind::TemplateNonTypeParam) {
+            if (tp->children.size() >= 2 && tp->children[1]
+                && tp->children[1]->kind == NodeKind::NameRef) {
+                name = tp->children[1].get();
+                if (tp->children.size() >= 3) dflt = tp->children[2].get();
+            }
+        }
+        if (!name) return nullptr;
+        const Node* value = i < args.children.size() ? args.children[i].get()
+                                                     : dflt;
+        if (!value) return nullptr;
+        m[name->text] = value;
+    }
+    SubstitutionResult sub = substitute(*wrapped->children[1], m,
+                                        SubstitutionPackMap{});
+    if (!sub.ok || !sub.tree) return nullptr;
+    return std::move(sub.tree);
+}
+
+// #742: [temp.deduct]/8 — a substitution failure in the candidate's
+// SIGNATURE (return type, parameter types, template-parameter types)
+// REMOVES the candidate from the overload set, silently. The failure
+// shape covered here is a qualified name whose member PROVABLY does not
+// exist once the deduced arguments are bound:
+//   typename enable_if<false, int>::type   (primary declares no `type`)
+//   typename Plain::value_type             (concrete class, no member)
+//   int::value_type                        (not a class at all)
+// One-sided by construction: every shape the probe cannot introspect
+// passes, so it can only ever drop a candidate that a conforming
+// compiler drops too. The first leg is the former #606 gate, which
+// used to run on NTTP types only.
+bool qualified_member_provably_missing(const Node& qn,
+                                       const SubstitutionMap& mapping,
+                                       const SubstitutionPackMap& pack_mapping,
+                                       SymbolTable& st,
+                                       const Scope* scope) {
+    if (qn.kind != NodeKind::QualifiedName || qn.children.size() != 2) {
+        return false;
+    }
+    const Node* qual = qn.children[0].get();
+    const Node* leaf = qn.children[1].get();
+    if (!qual || !leaf || leaf->kind != NodeKind::NameRef) return false;
+    // CPPLET_DBG_SFINAE=1: one line per probe — what the qualifier is,
+    // what the deduction bound it to, and the verdict.
+    static const bool dbg = std::getenv("CPPLET_DBG_SFINAE") != nullptr;
+    auto verdict = [&](const char* leg, const Node* bound, bool missing) {
+        if (dbg) {
+            std::fprintf(stderr,
+                         "sfinae-probe %s ::%s qual=%d bound=%d -> %s\n", leg,
+                         std::string(leaf->text).c_str(),
+                         static_cast<int>(qual->kind),
+                         bound ? static_cast<int>(bound->kind) : -1,
+                         missing ? "PRUNE" : "keep");
+        }
+        return missing;
+    };
+
+    // Leg 1 — `Tmpl<A, …>::leaf` where the PRIMARY of `Tmpl` declares
+    // no `leaf`: the member can only come from a specialisation, and
+    // the leading argument is the selector (`enable_if<B, T>`).
+    // Evaluate it through the constraint evaluator, which fails OPEN
+    // on shapes it can't fold, so an unrecognised selector never
+    // rejects.
+    auto template_id_lacks_member = [&](const Node& tid) -> bool {
+        if (tid.kind != NodeKind::TemplateId
+            || tid.children.size() < 2 || !tid.children[0]
+            || !tid.children[1]) return false;
+        const Node& args_list = *tid.children[1];
+        if (args_list.kind != NodeKind::TemplateArgList
+            || args_list.children.empty()
+            || !args_list.children[0]) return false;
+        const Node* hn = tid.children[0].get();
+        if (hn->kind == NodeKind::QualifiedName
+            && !hn->children.empty() && hn->children.back()) {
+            hn = hn->children.back().get();
+        }
+        if (!hn || hn->kind != NodeKind::NameRef) return false;
+        const Declaration* prim = hn->resolved_decl;
+        if (!prim) {
+            // Qualified heads (`std::enable_if<…>`) resolve through the
+            // concept-side resolver, which walks the qualifier path.
+            prim = resolve_class_decl_for_concept(*tid.children[0], st,
+                                                  scope);
+        }
+        if (!prim) {
+            LookupRequest req;
+            req.path = {hn->text};
+            req.from_scope = const_cast<Scope*>(scope);
+            req.kind = LookupKind::TypeOnly;
+            LookupResult res = lookup(st, req);
+            for (const Declaration* d : res.candidates) {
+                if (d && d->kind == DeclKind::Type) { prim = d; break; }
+            }
+        }
+        if (!prim || !prim->is_template || !prim->introduced_scope) {
+            return false;
+        }
+        const Scope* member_scope = prim->introduced_scope;
+        if (member_scope->kind == ScopeKind::TemplateParams) {
+            for (Scope* c : member_scope->children) {
+                if (c && c->kind == ScopeKind::Class) {
+                    member_scope = c;
+                    break;
+                }
+            }
+        }
+        if (member_scope->kind != ScopeKind::Class) return false;
+        const auto* hit = member_scope->find_direct(leaf->text);
+        if (hit && !hit->empty()) return false;
+        if (bases_may_hide_member(member_scope)) return false;
+        // No specialisation at all: nothing can supply the member,
+        // whatever the arguments are (`Box2<int>::missing`).
+        if (st.specializations_of(prim).empty()) {
+            if (dbg) {
+                std::fprintf(stderr, "sfinae-probe   no-spec prim=%s is_template=%d\n",
+                             std::string(prim->name).c_str(), (int)prim->is_template);
+            }
+            return true;
+        }
+        ConstraintResult cr = evaluate_constraint(*args_list.children[0],
+                                                  mapping, pack_mapping,
+                                                  st, scope);
+        return !cr.satisfied;
+    };
+    if (qual->kind == NodeKind::TemplateId) {
+        return verdict("tid", nullptr, template_id_lacks_member(*qual));
+    }
+
+    // Leg 2 — `T::leaf` where `T` is a template parameter: look the
+    // member up on what the deduction bound `T` to.
+    if (qual->kind != NodeKind::NameRef) return false;
+    // A head that is not a template parameter of this candidate is
+    // already concrete (the caller substituted first, or the source
+    // spelled a concrete class): probe it as itself.
+    auto it = mapping.find(qual->text);
+    const Node* bound = (it != mapping.end() && it->second) ? it->second
+                                                             : qual;
+    while (bound
+           && (bound->kind == NodeKind::QualifiedType
+               || bound->kind == NodeKind::ReferenceType)
+           && !bound->children.empty()) {
+        bound = bound->children[0].get();
+    }
+    if (!bound) return false;
+    switch (bound->kind) {
+        case NodeKind::BuiltinType:
+        case NodeKind::PointerType:
+        case NodeKind::ArrayType:
+        case NodeKind::MemberPointerType:
+            // `int::leaf` — nothing that can hold a member.
+            return verdict("scalar", bound, true);
+        case NodeKind::TemplateId:
+            return verdict("bound-tid", bound, template_id_lacks_member(*bound));
+        case NodeKind::NameRef:
+        case NodeKind::QualifiedName:
+            break;
+        default:
+            return verdict("other", bound, false);
+    }
+    const Declaration* cls = resolve_class_decl_for_concept(*bound, st, scope);
+    if (!cls || cls->kind != DeclKind::Type || cls->is_template
+        || !cls->introduced_scope) {
+        return verdict("no-class", bound, false);
+    }
+    const Scope* member_scope = cls->introduced_scope;
+    if (member_scope->kind != ScopeKind::Class) return verdict("no-scope", bound, false);
+    const auto* hit = member_scope->find_direct(leaf->text);
+    if (hit && !hit->empty()) return verdict("found", bound, false);
+    return verdict("class", bound, !bases_may_hide_member(member_scope));
+}
+
+// Walk a signature TYPE down through its wrappers (`const`, `*`, `&`,
+// `[]`, `C::*`) to the qualified name at its core and ask the probe.
+// Never descends into expressions — `decltype(...)` and array bounds
+// are expression SFINAE, another oracle's job.
+bool signature_type_prunes(const Node& t,
+                           const SubstitutionMap& mapping,
+                           const SubstitutionPackMap& pack_mapping,
+                           SymbolTable& st,
+                           const Scope* scope) {
+    switch (t.kind) {
+        case NodeKind::QualifiedName:
+            return qualified_member_provably_missing(t, mapping, pack_mapping,
+                                                     st, scope);
+        case NodeKind::PointerType:
+        case NodeKind::ReferenceType:
+        case NodeKind::QualifiedType:
+        case NodeKind::ArrayType:
+        case NodeKind::MemberPointerType:
+            return !t.children.empty() && t.children[0]
+                && signature_type_prunes(*t.children[0], mapping, pack_mapping,
+                                         st, scope);
+        case NodeKind::TemplateId: {
+            // The alias-template spelling: `std::enable_if_t<P, int>`
+            // is `typename enable_if<P, int>::type` behind an alias.
+            // Substitute the deduced arguments in, unfold the alias
+            // one step, and probe what it names. Everything already
+            // substituted: the recursive probe gets an empty mapping.
+            SubstitutionResult sub = substitute(t, mapping, pack_mapping);
+            if (!sub.ok || !sub.tree) return false;
+            NodePtr unfolded = unfold_alias_template_once(*sub.tree, st, scope);
+            if (!unfolded) return false;
+            // The alias body may itself be a wrapped type or another
+            // alias; recurse with an empty mapping (all substituted).
+            return signature_type_prunes(*unfolded, SubstitutionMap{},
+                                         SubstitutionPackMap{}, st, scope);
+        }
+        default:
+            return false;
+    }
+}
+
 int rank_template_candidate(const Declaration& cand,
                              const std::vector<const Node*>& args,
                              SymbolTable& st,
@@ -2958,73 +3247,37 @@ int rank_template_candidate(const Declaration& cand,
     // Substituting the bound `T` yields `enable_if<false, int>::type`,
     // which selects the EMPTY primary; [temp.deduct] makes that missing
     // member a substitution failure that REMOVES the candidate, not a
-    // hard error. Nothing downstream notices — the qualifier is never
-    // instantiated — so the disabled arm survived and won on
-    // declaration order. #606.
-    //
-    // Gate: only fires when the qualifier's PRIMARY template provably
-    // declares no member of that name, i.e. the member can only come
-    // from a specialisation that the arguments select. A qualifier
-    // whose primary does declare it (`typename Traits<T>::size_type`),
-    // a non-template qualifier, or an unresolvable head are all left
-    // alone.
+    // hard error (#606). The probe is `qualified_member_provably_missing`
+    // above; #742 made it the one oracle for the whole signature.
     {
         const Node& tps = *template_decl.children[0];
         for (const auto& tp : tps.children) {
             if (!tp || tp->kind != NodeKind::TemplateNonTypeParam) continue;
             if (tp->children.empty() || !tp->children[0]) continue;
-            const Node& ptype = *tp->children[0];
-            if (ptype.kind != NodeKind::QualifiedName
-                || ptype.children.size() != 2) continue;
-            const Node* qual = ptype.children[0].get();
-            const Node* leaf = ptype.children[1].get();
-            if (!qual || !leaf || leaf->kind != NodeKind::NameRef) continue;
-            if (qual->kind != NodeKind::TemplateId
-                || qual->children.size() < 2 || !qual->children[0]
-                || !qual->children[1]) continue;
-            const Node& args_list = *qual->children[1];
-            if (args_list.kind != NodeKind::TemplateArgList
-                || args_list.children.empty()
-                || !args_list.children[0]) continue;
-            const Node* hn = qual->children[0].get();
-            if (hn->kind == NodeKind::QualifiedName
-                && !hn->children.empty() && hn->children.back()) {
-                hn = hn->children.back().get();
+            if (signature_type_prunes(*tp->children[0], out_mapping,
+                                      out_pack_mapping, st, scope)) {
+                return kRankIncompat;
             }
-            if (!hn || hn->kind != NodeKind::NameRef) continue;
-            const Declaration* prim = hn->resolved_decl;
-            if (!prim) {
-                LookupRequest req;
-                req.path = {hn->text};
-                req.from_scope = const_cast<Scope*>(scope);
-                req.kind = LookupKind::TypeOnly;
-                LookupResult res = lookup(st, req);
-                for (const Declaration* d : res.candidates) {
-                    if (d && d->kind == DeclKind::Type) { prim = d; break; }
-                }
-            }
-            if (!prim || !prim->is_template || !prim->introduced_scope) continue;
-            const Scope* member_scope = prim->introduced_scope;
-            if (member_scope->kind == ScopeKind::TemplateParams) {
-                for (Scope* c : member_scope->children) {
-                    if (c && c->kind == ScopeKind::Class) {
-                        member_scope = c;
-                        break;
-                    }
-                }
-            }
-            const auto* hit = member_scope->find_direct(leaf->text);
-            if (hit && !hit->empty()) continue;
-            // The member lives only in a specialisation, so the leading
-            // template argument is the selector. Evaluate it through the
-            // constraint evaluator — the same folding path the block
-            // above uses, which fails OPEN on shapes it can't
-            // introspect, so an unrecognised selector never rejects.
-            ConstraintResult cr = evaluate_constraint(*args_list.children[0],
-                                                      out_mapping,
-                                                      out_pack_mapping,
-                                                      st, scope);
-            if (!cr.satisfied) return kRankIncompat;
+        }
+    }
+    // #742: the same failure in the RETURN TYPE and the PARAMETER
+    // TYPES — `typename enable_if<P<T>, int>::type f(T)`,
+    // `int f(T, typename T::value_type* = nullptr)`,
+    // `typename T::value_type f(T)`. Before this, only the NTTP
+    // spelling above and the trailing-decltype spelling below were
+    // inspected, so the disabled arm won on declaration order and a
+    // call whose ONLY candidate is disabled was accepted and run.
+    if (!wrapped.children.empty() && wrapped.children[0]
+        && signature_type_prunes(*wrapped.children[0], out_mapping,
+                                 out_pack_mapping, st, scope)) {
+        return kRankIncompat;
+    }
+    for (const auto& c : param_list.children) {
+        if (!c || c->kind != NodeKind::ParamDecl
+            || c->children.empty() || !c->children[0]) continue;
+        if (signature_type_prunes(*c->children[0], out_mapping,
+                                  out_pack_mapping, st, scope)) {
+            return kRankIncompat;
         }
     }
 
@@ -3809,6 +4062,55 @@ bool function_param_lists_equal(const Declaration* a, const Declaration* b) {
                                                  *xb->children[0], ma, mb)) {
                     return false;
                 }
+            }
+        }
+    }
+    // [temp.over.link]/6 once more: the RETURN TYPE is part of a
+    // function TEMPLATE's signature (unlike a plain function's). Two
+    // `f(T)` templates returning `typename enable_if<P, int>::type`
+    // and `typename enable_if<!P, int>::type` are distinct overloads;
+    // collapsing them as a redeclaration pair dropped the second arm
+    // before SFINAE could ever prune the first, which is why the
+    // return-type spelling of `enable_if` always picked the arm
+    // declared first. #742.
+    //
+    // Only when BOTH are definitions: a declaration and its
+    // out-of-line definition legitimately spell one return type two
+    // ways (`size_type` in-class, `typename basic_string<C, T, A>::
+    // size_type` outside), and a structural compare cannot prove them
+    // equivalent — treating that pair as two overloads left the
+    // body-less declaration in the candidate set and `s->size()`
+    // answered 0. Two DEFINITIONS with one parameter list and two
+    // return-type spellings cannot be a redeclaration pair in valid
+    // code (that would be a redefinition), so there the difference is
+    // decisive.
+    {
+        auto is_definition = [](const Node& n) {
+            return n.kind == NodeKind::FuncDef && !n.children.empty()
+                && n.children.back()
+                && n.children.back()->kind == NodeKind::Block;
+        };
+        // A const / non-const method pair (`iterator begin()` /
+        // `const_iterator begin() const`) is exempt: the picker has
+        // no receiver-constness ranking on that path and has always
+        // leaned on this dedupe collapsing the pair to its first
+        // member — splitting it turned every `begin()` in a
+        // range-for into an ambiguous call. Pre-existing, out of
+        // scope here.
+        if (a->is_const_method == b->is_const_method
+            && is_definition(*a->ast_node) && is_definition(*b->ast_node)) {
+            const Node* ra = a->ast_node->children[0].get();
+            const Node* rb = b->ast_node->children[0].get();
+            if ((ra == nullptr) != (rb == nullptr)) return false;
+            if (ra && rb && !types_equal_modulo_tparams(*ra, *rb, ma, mb)) {
+                if (std::getenv("CPPLET_DBG_SFINAE")) {
+                    std::fprintf(stderr, "ret-split %s @%u:%u vs @%u:%u ra=%d rb=%d\n",
+                                 std::string(a->name).c_str(),
+                                 a->location.line, a->location.column,
+                                 b->location.line, b->location.column,
+                                 (int)ra->kind, (int)rb->kind);
+                }
+                return false;
             }
         }
     }
@@ -6901,6 +7203,48 @@ bool probe_assign(const Node& target_type,
 }
 
 }  // namespace
+
+bool function_template_signature_prunes(const Node& template_decl,
+                                        const SubstitutionMap& mapping,
+                                        const SubstitutionPackMap& pack_mapping,
+                                        SymbolTable& st,
+                                        const Scope* scope) {
+    if (template_decl.kind != NodeKind::TemplateDecl
+        || template_decl.children.size() < 2 || !template_decl.children[0]) {
+        return false;
+    }
+    const Node& tps = *template_decl.children[0];
+    for (const auto& tp : tps.children) {
+        if (!tp || tp->kind != NodeKind::TemplateNonTypeParam) continue;
+        if (tp->children.empty() || !tp->children[0]) continue;
+        if (signature_type_prunes(*tp->children[0], mapping, pack_mapping,
+                                  st, scope)) {
+            return true;
+        }
+    }
+    const Node* wrapped = template_wrapped_decl(template_decl);
+    if (!wrapped || (wrapped->kind != NodeKind::FuncDef
+                     && wrapped->kind != NodeKind::FuncDecl)) {
+        return false;
+    }
+    if (!wrapped->children.empty() && wrapped->children[0]
+        && signature_type_prunes(*wrapped->children[0], mapping,
+                                 pack_mapping, st, scope)) {
+        return true;
+    }
+    if (wrapped->children.size() >= 3 && wrapped->children[2]
+        && wrapped->children[2]->kind == NodeKind::ParamList) {
+        for (const auto& c : wrapped->children[2]->children) {
+            if (!c || c->kind != NodeKind::ParamDecl
+                || c->children.empty() || !c->children[0]) continue;
+            if (signature_type_prunes(*c->children[0], mapping,
+                                      pack_mapping, st, scope)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 bool can_construct_type(const Node& target_type,
                         const std::vector<const Node*>& arg_types,

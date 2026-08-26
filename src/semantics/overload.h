@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "semantics/substitute.h"
+
 class SymbolTable;
 class InstanceRegistry;
 class Diagnostics;
@@ -135,3 +137,17 @@ bool can_assign_type(const Node& target_type,
 // after the as-written spellings missed.
 bool spell_receiver_key_fill_defaults(const Node& receiver_tid,
                                       std::string& out);
+
+// #742: [temp.deduct]/8 signature probe, shared with the instantiation
+// scanner. True when substituting `mapping` into `template_decl`'s
+// SIGNATURE (return type, parameter types, non-type template-parameter
+// types) provably fails — a qualified member that does not exist
+// (`typename enable_if<false, int>::type`, `typename Plain::value_type`,
+// `int::value_type`). One-sided: every shape it cannot introspect
+// passes. `scope` is where unresolved names in the signature are looked
+// up; the template's own scope or the root.
+bool function_template_signature_prunes(const Node& template_decl,
+                                        const SubstitutionMap& mapping,
+                                        const SubstitutionPackMap& pack_mapping,
+                                        SymbolTable& st,
+                                        const Scope* scope);

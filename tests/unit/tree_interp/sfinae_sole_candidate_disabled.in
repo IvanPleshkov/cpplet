@@ -1,0 +1,11 @@
+// #742, second half — a call whose ONLY candidate is disabled by a
+// substitution failure must not be accepted: `enable_if<false, int>`
+// is the empty primary, so `::type` does not exist and the candidate
+// is removed, leaving no viable function. clang/gcc reject this at
+// compile time ("no matching function"); cpplet has no validator for
+// an empty overload set yet, so the call reaches the interpreter as
+// an unresolved target and traps — exit 1 either way, never 7.
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { using type = T; };
+template <class T> typename enable_if<sizeof(T) == 1, int>::type only_small(T) { return 7; }
+int main() { return only_small(0); }
