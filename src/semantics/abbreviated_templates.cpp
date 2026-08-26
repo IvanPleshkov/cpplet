@@ -62,10 +62,17 @@ NodePtr make_name_ref(std::string_view text, const Node& src) {
     return n;
 }
 
-NodePtr make_type_param(std::string_view text, const Node& src) {
+NodePtr make_type_param(std::string_view text, const Node& src,
+                        bool is_pack = false) {
     auto n = std::make_unique<Node>();
     n->kind = NodeKind::TemplateTypeParam;
     n->keyword_id = KeywordId::Typename;
+    // #737 — `auto... xs` invents a template parameter PACK
+    // (`template<class... __auto_N>`), the same `is_pack` mark the
+    // parser puts on `class... Ts`. Without it the closure's
+    // `operator()` deduced ONE type against three arguments and the
+    // call stayed unresolved.
+    n->is_pack = is_pack;
     n->start_loc = src.start_loc;
     n->end_loc = src.end_loc;
     auto name = std::make_unique<Node>();
@@ -171,7 +178,8 @@ AbbrevHarvest harvest_auto_params(Node& fn, SynthNamePool& pool) {
                 out.extra_constraint = std::move(atom);
             }
         }
-        out.new_type_params.push_back(make_type_param(synth, type_slot));
+        out.new_type_params.push_back(
+            make_type_param(synth, type_slot, pd.is_pack));
         // Build the replacement before the assignment: it reads
         // locations out of the node the assignment destroys.
         NodePtr replacement = make_name_ref(synth, type_slot);
