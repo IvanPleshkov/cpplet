@@ -244,6 +244,17 @@ RuleSet build_rules() {
     // the following ParenGroup; body is the trailing Block.
     rs.add(make_lambda_expr_rule());
 
+    // #747/#748 — `param-pointer-type` is `pointer-type` re-registered
+    // for the main fixpoint, fenced to a `ParenGroup` carrying the
+    // prefold declarator silhouette (`is_pack`). It sits immediately
+    // ahead of `param-list` because it exists purely to feed it: a
+    // parameter whose TYPE only folds in this fixpoint (`decltype(&T::
+    // foo)*`, `typename E<sizeof(T)==1>::type*`) reaches the skeleton's
+    // composer pass too late for the real `pointer-type` to claim its
+    // `*`. It must also outrank `unary-prefix` (which would read the
+    // `*` as a deref) and `binary-op` (which would read it as a
+    // multiply). See rules/pointer_type.cpp.
+    rs.add(make_param_pointer_type_rule());
     rs.add(make_param_list_rule());
     rs.add(make_arg_list_rule());
 

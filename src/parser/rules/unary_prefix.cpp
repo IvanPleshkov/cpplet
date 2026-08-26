@@ -53,6 +53,26 @@ public:
         // An unfolded postfix `a++` to our left is an Expr in waiting —
         // `a++ * 2` is a multiplication, not a dereference (#668).
         if (left_is_pending_postfix(p, i)) return {};
+        // #747 — an unfolded `decltype ( … )` to our left is a TYPE in
+        // waiting, so `decltype(x) * p` / `decltype(x) & r` is always a
+        // declarator, never a deref. `decltype-expr` sits at priority
+        // 302, well below us, so on the first sweep the specifier is
+        // still the two siblings `[TokenKw decltype, ParenGroup]` and
+        // the generic "left is an Expr" guard above misses it (a raw
+        // `ParenGroup` is not `is_expr_kind`). Firing here fused `* p`
+        // into a `UnaryOp` before the `DecltypeExpr` existed, and the
+        // `*` was then gone for good: nothing can re-split it, so
+        // `param-list` refused the slot and the whole function
+        // template stayed unfolded.
+        if (i >= 2) {
+            const Node* lparen = peek(p, i, -1);
+            if (lparen
+                && (lparen->kind == NodeKind::ParenGroup
+                    || lparen->kind == NodeKind::ParenExpr)
+                && is_kw(peek(p, i, -2), KeywordId::Decltype)) {
+                return {};
+            }
+        }
         if (i > 0) {
             const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) {

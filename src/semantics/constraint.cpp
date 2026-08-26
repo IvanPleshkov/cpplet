@@ -1225,6 +1225,27 @@ ConstraintResult eval_requires_expr(const Node& re,
                 }
             }
         }
+        // #747 — a qualified member id `Cls::m` (as in `&T::foo` after
+        // substitution) is ill-formed when `Cls` is a CONCRETE class
+        // (resolver-pinned, not a template) with no bases and no
+        // direct member `m`. Class templates, classes with bases and
+        // unresolvable names keep the permissive default.
+        if (e.kind == NodeKind::QualifiedName && e.children.size() == 2
+            && e.children[0] && e.children[1]
+            && e.children[1]->kind == NodeKind::NameRef
+            && (e.children[0]->kind == NodeKind::NameRef
+                || e.children[0]->kind == NodeKind::QualifiedName)) {
+            const Declaration* cls =
+                resolve_class_decl_for_concept(*e.children[0], st, eval_scope);
+            if (cls && cls->kind == DeclKind::Type && !cls->is_template
+                && cls->introduced_scope
+                && cls->introduced_scope->kind == ScopeKind::Class
+                && !bases_may_hide_member(cls->introduced_scope)) {
+                const auto* hit =
+                    cls->introduced_scope->find_direct(e.children[1]->text);
+                if (!hit || hit->empty()) return false;
+            }
+        }
         if (e.kind == NodeKind::MemberAccess
             && e.children.size() == 2
             && e.children[1]

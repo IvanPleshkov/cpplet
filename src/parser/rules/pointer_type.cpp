@@ -189,6 +189,23 @@ public:
                 if (i > 0) {
                     const Node* prev = peek(p, i, -1);
                     if (prev && is_expr_kind(prev->kind)) return {};
+                    // #748 — the same still-unfolded-qualified-name
+                    // defer the NAMED branch below already makes:
+                    // `E<…> :: type *` must let `qualified-name` join
+                    // the head and the member first, or we fold
+                    // `PointerType(type)` and the `E<…>::` prefix is
+                    // stranded as loose siblings — the parameter, and
+                    // with it the whole function template, never
+                    // folds. Unreachable from the skeleton composer
+                    // (`qualified-name` is ordered ahead of us there
+                    // and always wins the restart), but the main
+                    // fixpoint reaches this branch with the `::`
+                    // still live: the head only becomes a
+                    // `TemplateId` at priority 221, i.e. AFTER
+                    // qualified-name's 146 has had its turn.
+                    if (is_punct(prev, PunctuatorId::ScopeResolution)) {
+                        return {};
+                    }
                 }
                 auto rep = fresh(NodeKind::PointerType, *t, *star);
                 rep->children.push_back(std::move(p.children[i]));
@@ -239,6 +256,13 @@ public:
             if (i > 0) {
                 const Node* prev = peek(p, i, -1);
                 if (prev && is_expr_kind(prev->kind)) return {};
+                // #748 — the same `E<…> :: type *` defer as the two
+                // branches below: an unnamed, undefaulted parameter
+                // (`q(typename E<…>::type*)`) lands here, and folding
+                // `PointerType(type)` now strands the `E<…>::` prefix.
+                if (is_punct(prev, PunctuatorId::ScopeResolution)) {
+                    return {};
+                }
             }
             auto rep = fresh(NodeKind::PointerType, *t, *star);
             rep->children.push_back(std::move(p.children[i]));
@@ -252,6 +276,11 @@ public:
         // expr-stmt rule claims `q = &z;` as an assignment to an
         // undeclared name (#520).
         if (is_kw(name, KeywordId::Const) || is_kw(name, KeywordId::Volatile)) {
+            // #748 — see above: `E<…> :: type * const p` must wait for
+            // `qualified-name` too.
+            if (i > 0 && is_punct(peek(p, i, -1), PunctuatorId::ScopeResolution)) {
+                return {};
+            }
             auto ptr = fresh(NodeKind::PointerType, *t, *star);
             ptr->children.push_back(std::move(p.children[i]));
             auto qt = fresh(NodeKind::QualifiedType, *t, *name);
@@ -550,6 +579,57 @@ public:
     }
 };
 
+// #747 / #748 — the SAME rule, re-registered in the MAIN fixpoint but
+// fenced to a declarator-silhouette `ParenGroup` (the `is_pack` marker
+// prefold stamps on a function-declarator's parameter list, CB-178 /
+// CB-194 / #484).
+//
+// `pointer-type` is `skeleton_only`: it runs once, in the skeleton's
+// `compose_types_at_scope`, and never again. That is fine for every
+// type the skeleton can already compose, but a parameter type that
+// only becomes type-shaped DURING the main fixpoint can never get its
+// `*` attached — nothing is left to claim it:
+//
+//   template <class T> int f(decltype(&T::foo)* = nullptr);
+//   template <class T> int g(typename E<sizeof(T) == 1>::type* = nullptr);
+//
+// `decltype-expr` (priority 302) and the `<…>` fold both live in the
+// main fixpoint, so at skeleton time the first is still `[TokenKw
+// decltype, ParenGroup]` and the second still an unfolded angle span.
+// By the time they ARE types the composer pass is long gone, the `*`
+// stays a loose `TokenPunct`, `param-list` refuses the slot, and the
+// whole function template stays as loose siblings under `Root` — no
+// declaration at all (#747 repro 2 Placeholders, #748 reports `use of
+// undeclared identifier`). This is the same class of failure #661
+// documents for `const fn<int(int)>&`, solved there by folding the
+// type EARLIER; a `decltype(&T::foo)` operand cannot fold earlier
+// (its `&T::foo` needs `unary-prefix`, main-fixpoint only), so the
+// composer has to run LATER instead.
+//
+// Why this is safe: the gate is the prefold silhouette, i.e. the one
+// piece of evidence that says "these parens are a parameter list, not
+// an expression". Inside it `Type * Name` has no multiplication
+// reading. And the delegate is `PointerTypeRule::apply` verbatim —
+// every guard it grew (#230, #533, #713's lone-param refusal, #813's
+// call-argument proof, the op-precedence left guard) still decides,
+// so this rule can only fire where the skeleton's own pointer-type
+// WOULD have fired had the type been composed in time.
+class ParamPointerTypeRule : public PointerTypeRule {
+public:
+    std::string_view name() const override { return "param-pointer-type"; }
+    bool accepts_parent_kind(NodeKind k) const override {
+        return k == NodeKind::ParenGroup;
+    }
+    RuleResult apply(Node& p, std::size_t i) const override {
+        if (p.kind != NodeKind::ParenGroup || !p.is_pack) return {};
+        return PointerTypeRule::apply(p, i);
+    }
+};
+
 }  // namespace
 
 RulePtr make_pointer_type_rule() { return std::make_unique<PointerTypeRule>(); }
+
+RulePtr make_param_pointer_type_rule() {
+    return std::make_unique<ParamPointerTypeRule>();
+}

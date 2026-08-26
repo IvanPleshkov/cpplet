@@ -1,0 +1,98 @@
+// #747 / #748 — a function template whose parameter type is a
+// dependent `decltype(...)` or `typename Tmpl<expr>::type` followed by
+// a `*` (and usually a `= nullptr` default): the pre-concepts detection
+// idiom. Before the fix none of these PARSED — the parameter list
+// stayed a raw ParenGroup and the whole template was never declared —
+// and once it parsed, the disabled arm was still viable.
+//
+// Exit 42 = every check passed. Failing checks are numbered from 50.
+
+template <bool B, class U = void> struct E {};
+template <class U> struct E<true, U> { using type = U; };
+
+struct X { void foo(); };
+struct Y {};
+
+struct Yes { char c[1]; };
+struct No { char c[2]; };
+
+// #747 repro 1 — unnamed + defaulted decltype param, against a `long`
+// fallback: the decltype candidate is valid for X, so int-vs-long
+// ranking must pick it.
+template <class T> int probe1(int, decltype(&T::foo)* = nullptr) { return 1; }
+template <class T> int probe1(long) { return 2; }
+
+// #747 repro 2 — the decltype param is the ONLY parameter.
+template <class T> int probe2(decltype(&T::foo)* = nullptr) { return 1; }
+
+// #747 downstream shape — the sizeof rank probe.
+template <class T> Yes probe3(int, decltype(&T::foo)* = nullptr);
+template <class T> No  probe3(long, ...);
+
+// #747 — the same parameter, NAMED and NOT defaulted.
+template <class T> int probe4(decltype(&T::foo)* p) { return 3; }
+
+// #747 — named WITH a default, after an ordinary leading parameter.
+template <class T> int probe5(int, decltype(&T::foo)* p = nullptr) { return 4; }
+
+// #748 repro — two arms selected by an `enable_if`-style qualifier in
+// PARAMETER position. `E<false>` has no `type`, so exactly one arm is
+// viable for any T.
+template <class T> int f748(T, typename E<sizeof(T) == 1>::type* = nullptr) { return 1; }
+template <class T> int f748(T, typename E<sizeof(T) != 1>::type* = nullptr) { return 2; }
+
+// #748 — the same qualifier as the ONLY parameter.
+template <class T> int q_only(typename E<sizeof(T) == 1>::type* = nullptr) { return 5; }
+
+// #748 — NAMED, and NOT defaulted. Called with a real pointer rather
+// than `nullptr`: ranking a `nullptr` against a still-qualified
+// dependent pointer parameter is a separate, pre-existing gap (see the
+// note at the end of this file), and it is not what these two issues
+// are about.
+int g;
+template <class T> int q_named(T, typename E<sizeof(T) == 1>::type* p) { return 6; }
+
+struct NoM {};
+template <class T> int pt_probe(T t, decltype(t.m)* = nullptr) { return 7; }
+template <class T> int pt_probe(T, ...) { return 8; }
+template <class T> int q_unnamed(typename E<sizeof(T) == 1>::type*) { return 1; }
+template <class T> int q_unnamed(...) { return 2; }
+
+int main() {
+    // 1 — #747 repro 1: want 1 (the decltype arm), not the `long` arm.
+    if (probe1<X>(0) != 1) return 50;
+    // 2 — #747 repro 2: the only candidate, called with no arguments.
+    if (probe2<X>() != 1) return 51;
+    // 3 — #747 sizeof probe: X HAS foo, so the `Yes` arm is viable.
+    if (sizeof(probe3<X>(0)) != 1) return 52;
+    // 4 — ...and Y does not, so only the `No` arm survives.
+    if (sizeof(probe3<Y>(0)) != 2) return 53;
+    // 5 — named, non-defaulted decltype parameter.
+    if (probe4<X>(nullptr) != 3) return 54;
+    // 6 — named decltype parameter WITH a default, argument omitted.
+    if (probe5<X>(0) != 4) return 55;
+    // 7 — #748 repro, first half: `char` selects the `sizeof == 1` arm.
+    if (f748((char)0) != 1) return 56;
+    // 8 — #748 repro, second half: `int` selects the `sizeof != 1` arm.
+    if (f748(0) != 2) return 57;
+    // 9 — #748 qualifier as the only parameter.
+    if (q_only<char>() != 5) return 58;
+    // 10 — #748 qualifier named and non-defaulted.
+    if (q_named((char)0, &g) != 6) return 59;
+    // 11 — the decltype operand names the function's own PARAMETER
+    //      (`decltype(t.m)`): the oracle must be able to type `t`, or a
+    //      viable arm is dropped (review of #747).
+    if (pt_probe(NoM{}) != 8) return 60;
+    // 12 — an unnamed, undefaulted `E<…>::type*` parameter folds too.
+    if (q_unnamed<char>((void*)0) * 10 + q_unnamed<int>(0) != 12) return 62;
+    return 42;
+}
+
+// Pre-existing gap, deliberately NOT exercised above: passing a literal
+// `nullptr` to a parameter whose type is still spelled `typename
+// E<…>::type*` traps with "call target unresolved" — the conversion
+// ranker does not peel the dependent qualifier down to the aliased type
+// before ranking `nullptr_t` against it. A real pointer argument (and a
+// `= nullptr` DEFAULT, which is never ranked) both work, and the same
+// call against a plain `void*` parameter works too, so it is a ranking
+// gap, not a parse or SFINAE one.

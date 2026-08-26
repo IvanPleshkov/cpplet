@@ -1,0 +1,35 @@
+// #747 / #748 — a parameter whose TYPE only becomes type-shaped during
+// the main rule fixpoint (`decltype(...)`, a template-id with an
+// expression argument) must still get its `*` declarator and fold into
+// a ParamList. Before the fix every ParenGroup below stayed raw and the
+// enclosing function template never folded at all: `TemplateParamList`,
+// the return type, the name and the `Block` sat as loose siblings under
+// `Root`, so nothing was declared.
+//
+// The golden pins the folded shape: every one of these is a ParamList
+// of ParamDecls whose type is a PointerType.
+
+template <bool B, class U = void> struct E { using type = U; };
+
+struct X { void foo(); };
+
+// #747 — `decltype(&T::foo)*`: unnamed + defaulted, named, and as the
+// ONLY parameter.
+template <class T> int d_unnamed_default(int, decltype(&T::foo)* = nullptr) { return 1; }
+template <class T> int d_named(int, decltype(&T::foo)* p) { return 1; }
+template <class T> int d_only(decltype(&T::foo)* = nullptr) { return 1; }
+template <class T> int d_named_nodefault(decltype(&T::foo)* p) { return 1; }
+
+// #748 — `typename E<expr>::type*`: the `<` here opens a template-arg
+// list even though its single argument is a comparison expression, and
+// the proof is the `::` after the closing `>`.
+template <class T> int q_unnamed_default(T, typename E<sizeof(T) == 1>::type* = nullptr) { return 1; }
+template <class T> int q_named(T, typename E<sizeof(T) == 1>::type* p) { return 1; }
+template <class T> int q_only(typename E<sizeof(T) == 1>::type* = nullptr) { return 1; }
+template <class T> int q_named_nodefault(typename E<sizeof(T) != 1>::type* p) { return 1; }
+
+// Control: the shapes that already folded before the fix must be
+// unchanged — a plain `decltype` parameter with no `*`, and a
+// template-id whose argument is a bare value.
+template <class T> int plain_decltype(decltype(&T::foo) p) { return 1; }
+template <class T> int plain_targ(typename E<true>::type* p) { return 1; }

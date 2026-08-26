@@ -26,6 +26,10 @@ RulePtr make_block_rule();
 RulePtr make_constrained_auto_rule();
 RulePtr make_qualified_type_const_rule();
 RulePtr make_pointer_type_rule();
+// #747/#748 — `pointer-type` again, in the MAIN fixpoint, fenced to a
+// declarator-silhouette ParenGroup. See the comment on
+// `ParamPointerTypeRule` (rules/pointer_type.cpp).
+RulePtr make_param_pointer_type_rule();
 RulePtr make_reference_type_rule();
 RulePtr make_array_type_rule();
 RulePtr make_init_list_rule();

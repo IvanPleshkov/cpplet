@@ -2983,13 +2983,17 @@ bool qualified_member_provably_missing(const Node& qn,
 
 // Walk a signature TYPE down through its wrappers (`const`, `*`, `&`,
 // `[]`, `C::*`) to the qualified name at its core and ask the probe.
-// Never descends into expressions — `decltype(...)` and array bounds
-// are expression SFINAE, another oracle's job.
+// A `decltype(...)` core is expression SFINAE and goes to
+// `expression_well_formed` with the candidate's (substituted)
+// parameter list, so an operand naming a parameter (`decltype(t.m)`)
+// can be typed — `param_list` is the candidate's ParamList, null when
+// the caller has none. Array bounds are not probed.
 bool signature_type_prunes(const Node& t,
                            const SubstitutionMap& mapping,
                            const SubstitutionPackMap& pack_mapping,
                            SymbolTable& st,
-                           const Scope* scope) {
+                           const Scope* scope,
+                           const Node* param_list = nullptr) {
     switch (t.kind) {
         case NodeKind::QualifiedName:
             return qualified_member_provably_missing(t, mapping, pack_mapping,
@@ -3001,7 +3005,33 @@ bool signature_type_prunes(const Node& t,
         case NodeKind::MemberPointerType:
             return !t.children.empty() && t.children[0]
                 && signature_type_prunes(*t.children[0], mapping, pack_mapping,
-                                         st, scope);
+                                         st, scope, param_list);
+        case NodeKind::DecltypeExpr: {
+            // #747 — expression SFINAE in a PARAMETER type:
+            // `decltype(&T::foo)* = nullptr`, the detection idiom's
+            // probe parameter. Substitute the deduced arguments into
+            // the operand and ask the same one-sided oracle the
+            // trailing-decltype leg (#681) uses; it passes every shape
+            // it cannot introspect.
+            if (t.children.size() != 1 || !t.children[0]) return false;
+            SubstitutionResult sub =
+                substitute(*t.children[0], mapping, pack_mapping);
+            if (!sub.ok || !sub.tree) return true;
+            // The operand may name the function's own parameters
+            // (`decltype(t.m)`); hand the oracle the substituted
+            // parameter list so it can type them — exactly what the
+            // trailing-decltype leg (#681) does. Without it the
+            // oracle cannot type `t`, judges the access ill-formed,
+            // and a VIABLE arm is dropped.
+            SubstitutionResult subbed_params;
+            if (param_list) {
+                subbed_params = substitute(*param_list, mapping, pack_mapping);
+            }
+            return !expression_well_formed(
+                *sub.tree, st, scope,
+                (param_list && subbed_params.ok) ? subbed_params.tree.get()
+                                                  : nullptr);
+        }
         case NodeKind::TemplateId: {
             // The alias-template spelling: `std::enable_if_t<P, int>`
             // is `typename enable_if<P, int>::type` behind an alias.
@@ -3015,7 +3045,8 @@ bool signature_type_prunes(const Node& t,
             // The alias body may itself be a wrapped type or another
             // alias; recurse with an empty mapping (all substituted).
             return signature_type_prunes(*unfolded, SubstitutionMap{},
-                                         SubstitutionPackMap{}, st, scope);
+                                         SubstitutionPackMap{}, st, scope,
+                                         param_list);
         }
         default:
             return false;
@@ -3255,7 +3286,8 @@ int rank_template_candidate(const Declaration& cand,
             if (!tp || tp->kind != NodeKind::TemplateNonTypeParam) continue;
             if (tp->children.empty() || !tp->children[0]) continue;
             if (signature_type_prunes(*tp->children[0], out_mapping,
-                                      out_pack_mapping, st, scope)) {
+                                      out_pack_mapping, st, scope,
+                                      &param_list)) {
                 return kRankIncompat;
             }
         }
@@ -3269,14 +3301,14 @@ int rank_template_candidate(const Declaration& cand,
     // call whose ONLY candidate is disabled was accepted and run.
     if (!wrapped.children.empty() && wrapped.children[0]
         && signature_type_prunes(*wrapped.children[0], out_mapping,
-                                 out_pack_mapping, st, scope)) {
+                                 out_pack_mapping, st, scope, &param_list)) {
         return kRankIncompat;
     }
     for (const auto& c : param_list.children) {
         if (!c || c->kind != NodeKind::ParamDecl
             || c->children.empty() || !c->children[0]) continue;
         if (signature_type_prunes(*c->children[0], out_mapping,
-                                  out_pack_mapping, st, scope)) {
+                                  out_pack_mapping, st, scope, &param_list)) {
             return kRankIncompat;
         }
     }
@@ -7234,32 +7266,35 @@ bool function_template_signature_prunes(const Node& template_decl,
         || template_decl.children.size() < 2 || !template_decl.children[0]) {
         return false;
     }
+    const Node* wrapped = template_wrapped_decl(template_decl);
+    const Node* pl = (wrapped && wrapped->children.size() >= 3
+                      && wrapped->children[2]
+                      && wrapped->children[2]->kind == NodeKind::ParamList)
+                         ? wrapped->children[2].get() : nullptr;
     const Node& tps = *template_decl.children[0];
     for (const auto& tp : tps.children) {
         if (!tp || tp->kind != NodeKind::TemplateNonTypeParam) continue;
         if (tp->children.empty() || !tp->children[0]) continue;
         if (signature_type_prunes(*tp->children[0], mapping, pack_mapping,
-                                  st, scope)) {
+                                  st, scope, pl)) {
             return true;
         }
     }
-    const Node* wrapped = template_wrapped_decl(template_decl);
     if (!wrapped || (wrapped->kind != NodeKind::FuncDef
                      && wrapped->kind != NodeKind::FuncDecl)) {
         return false;
     }
     if (!wrapped->children.empty() && wrapped->children[0]
         && signature_type_prunes(*wrapped->children[0], mapping,
-                                 pack_mapping, st, scope)) {
+                                 pack_mapping, st, scope, pl)) {
         return true;
     }
-    if (wrapped->children.size() >= 3 && wrapped->children[2]
-        && wrapped->children[2]->kind == NodeKind::ParamList) {
-        for (const auto& c : wrapped->children[2]->children) {
+    if (pl) {
+        for (const auto& c : pl->children) {
             if (!c || c->kind != NodeKind::ParamDecl
                 || c->children.empty() || !c->children[0]) continue;
             if (signature_type_prunes(*c->children[0], mapping,
-                                      pack_mapping, st, scope)) {
+                                      pack_mapping, st, scope, pl)) {
                 return true;
             }
         }

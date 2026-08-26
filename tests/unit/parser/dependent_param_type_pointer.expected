@@ -1,0 +1,240 @@
+(Root
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateNonTypeParam
+        (BuiltinType bool)
+        (NameRef B))
+      (TemplateTypeParam class
+        (NameRef U)
+        (BuiltinType void)))
+    (ClassDecl struct
+      (NameRef E)
+      (ClassBody struct
+        (UsingAliasDecl
+          (NameRef type)
+          (NameRef U)))))
+  (ClassDecl struct
+    (NameRef X)
+    (ClassBody struct
+      (FuncDecl
+        (BuiltinType void)
+        (NameRef foo)
+        (ParamList))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef d_unnamed_default)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int))
+        (ParamDecl
+          (PointerType
+            (DecltypeExpr
+              (UnaryOp &
+                (QualifiedName
+                  (NameRef T)
+                  (NameRef foo)))))
+          (NameRef )
+          (NullPtrLit)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef d_named)
+      (ParamList
+        (ParamDecl
+          (BuiltinType int))
+        (ParamDecl
+          (PointerType
+            (DecltypeExpr
+              (UnaryOp &
+                (QualifiedName
+                  (NameRef T)
+                  (NameRef foo)))))
+          (NameRef p)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef d_only)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (DecltypeExpr
+              (UnaryOp &
+                (QualifiedName
+                  (NameRef T)
+                  (NameRef foo)))))
+          (NameRef )
+          (NullPtrLit)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef d_named_nodefault)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (DecltypeExpr
+              (UnaryOp &
+                (QualifiedName
+                  (NameRef T)
+                  (NameRef foo)))))
+          (NameRef p)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef q_unnamed_default)
+      (ParamList
+        (ParamDecl
+          (NameRef T))
+        (ParamDecl
+          (PointerType
+            (QualifiedName
+              (TemplateId
+                (NameRef E)
+                (TemplateArgList
+                  (BinaryOp ==
+                    (SizeofExpr
+                      (NameRef T))
+                    (IntegerLit 1))))
+              (NameRef type)))
+          (NameRef )
+          (NullPtrLit)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef q_named)
+      (ParamList
+        (ParamDecl
+          (NameRef T))
+        (ParamDecl
+          (PointerType
+            (QualifiedName
+              (TemplateId
+                (NameRef E)
+                (TemplateArgList
+                  (BinaryOp ==
+                    (SizeofExpr
+                      (NameRef T))
+                    (IntegerLit 1))))
+              (NameRef type)))
+          (NameRef p)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef q_only)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (QualifiedName
+              (TemplateId
+                (NameRef E)
+                (TemplateArgList
+                  (BinaryOp ==
+                    (SizeofExpr
+                      (NameRef T))
+                    (IntegerLit 1))))
+              (NameRef type)))
+          (NameRef )
+          (NullPtrLit)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef q_named_nodefault)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (QualifiedName
+              (TemplateId
+                (NameRef E)
+                (TemplateArgList
+                  (BinaryOp !=
+                    (SizeofExpr
+                      (NameRef T))
+                    (IntegerLit 1))))
+              (NameRef type)))
+          (NameRef p)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef plain_decltype)
+      (ParamList
+        (ParamDecl
+          (DecltypeExpr
+            (UnaryOp &
+              (QualifiedName
+                (NameRef T)
+                (NameRef foo))))
+          (NameRef p)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1)))))
+  (TemplateDecl
+    (TemplateParamList
+      (TemplateTypeParam class
+        (NameRef T)))
+    (FuncDef
+      (BuiltinType int)
+      (NameRef plain_targ)
+      (ParamList
+        (ParamDecl
+          (PointerType
+            (QualifiedName
+              (TemplateId
+                (NameRef E)
+                (TemplateArgList
+                  (BoolLit true)))
+              (NameRef type)))
+          (NameRef p)))
+      (Block
+        (ReturnStmt
+          (IntegerLit 1))))))

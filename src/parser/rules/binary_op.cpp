@@ -336,6 +336,29 @@ public:
                          || after->kind == NodeKind::ParenExpr)) {
                     return {};
                 }
+                // #748 — `Name < … > ::` is a template-id followed by a
+                // nested-name-specifier, the SFINAE spelling
+                // `typename enable_if<sizeof(T) == 1>::type`. Same
+                // shape, same reason as the `(` case above, and the
+                // same site pairing as the `>::` look-ahead higher up
+                // (matcher F2): `template-id-typed`'s own trailing
+                // signal already COMMITS on a `::` after the closing
+                // `>`, but it can only see the argument once the
+                // argument has folded — and its arg loop rejects a raw
+                // `TokenPunct`, so `< sizeof(T) == 1 >` stays three
+                // siblings. Whoever gets the `<` first wins for good;
+                // without this defer binary-op took it as a comparison
+                // and the enclosing parameter (and with it the whole
+                // function template) never folded.
+                //
+                // The comparison reading `a < b > ::c` — `(a < b)`
+                // compared against a global-scope `::c` — is grammatical
+                // but never typechecks (a `bool` against a name), the
+                // same "aggressive defer is safe in practice" trade the
+                // `(` branch above already makes.
+                if (is_punct(after, PunctuatorId::ScopeResolution)) {
+                    return {};
+                }
             }
         }
         // Template-call closer: `>` with ParenExpr / ParenGroup as
