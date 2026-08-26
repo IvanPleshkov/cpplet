@@ -1,0 +1,41 @@
+// #735 — a template argument filled in from a DEFAULT must take part
+// in partial-specialisation matching. The static-member fold padded
+// the requested list with the primary's defaults, but (a) an unnamed
+// defaulted type parameter (`class = void`) parses as a one-child
+// TemplateTypeParam and read as "no default", so padding stopped —
+// every void_t detection trait matched the primary — and (b) a
+// default naming an EARLIER parameter (`bool Small = (N < 10)`) was
+// pushed unsubstituted, so it never equalled the spec's `false`.
+// Both silent: the primary's member value was simply used.
+template <class T, class = void> struct H { static constexpr int v = 0; };
+template <class T> struct H<T, void> { static constexpr int v = 1; };
+struct X {};
+
+template <int N, bool Small = (N < 10)> struct Pick { static constexpr int v = 1; };
+template <int N> struct Pick<N, false> { static constexpr int v = 2; };
+
+// A default computed from an earlier NON-TYPE parameter.
+template <int N, int M = N * 2> struct S2 { static constexpr int v = 1; };
+template <int N> struct S2<N, 6> { static constexpr int v = 2; };
+
+// The detection idiom this was reported through. `HasFoo<Y>` is the
+// other half: `decltype(&Y::foo)` is a substitution failure, and a
+// concrete class with no bases and no such member is PROVABLY one,
+// so the spec must not match (the matcher used to accept it).
+template <class...> using void_t = void;
+template <class T, class = void> struct HasFoo { static constexpr bool value = false; };
+template <class T> struct HasFoo<T, void_t<decltype(&T::foo)>> { static constexpr bool value = true; };
+struct Foo { void foo(); };
+struct Y {};
+struct Base { void foo(); };
+struct Der : Base {};
+
+int main() {
+    if (H<X>::v != 1) return 50;
+    if (H<X, void>::v != 1) return 51;
+    if (Pick<3>::v * 10 + Pick<30>::v != 12) return 52;
+    if (S2<3>::v != 2) return 53;
+    if (S2<4>::v != 1) return 54;
+    if (HasFoo<Foo>::value * 10 + HasFoo<Y>::value != 10) return 55;
+    return 42;
+}

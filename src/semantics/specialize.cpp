@@ -1,5 +1,8 @@
 #include "semantics/specialize.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 #include "parser/ast.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
@@ -17,6 +20,11 @@ namespace {
 // fall-through to the primary. Mirrors `instantiate.cpp`'s
 // `spells_placeholder`, which guards the registry-key side of the
 // same reduction.
+// CPPLET_DBG_SFINAE=1 also traces this matcher: one line per
+// `select_specialization` (spec count, requested arity), per direct
+// pattern miss, and per #735 impossible-member rejection.
+const bool g_dbg_spec = std::getenv("CPPLET_DBG_SFINAE") != nullptr;
+
 bool spells_auto_placeholder(const Node& t) {
     if (t.kind == NodeKind::BuiltinType && t.keyword_id == KeywordId::Auto) {
         return true;
@@ -151,6 +159,27 @@ bool is_definitely_memberless(const Node& n) {
 // (builtins, pointers, references, arrays, function types) reject.
 // A class binding that happens to lack the member is left to the
 // existing machinery rather than risking a false rejection here.
+// #735: the class half of the same certainty. A binding that names a
+// CONCRETE class (resolver-pinned, not a template) with no bases and
+// no direct member of that name cannot acquire one later — so
+// `decltype(&T::foo)` / `typename T::type` with `T = Y` is a
+// substitution failure and the detection spec must not match. Class
+// templates, classes with bases and unpinned names all stay "maybe"
+// and fall through to the old behaviour.
+bool binding_provably_lacks_member(const Node& bound, std::string_view member) {
+    if (is_definitely_memberless(bound)) return true;
+    if (bound.kind != NodeKind::NameRef || member.empty()) return false;
+    const Declaration* d = bound.resolved_decl;
+    if (!d || d->kind != DeclKind::Type || d->is_template
+        || !d->introduced_scope || !d->bases.empty()) {
+        return false;
+    }
+    const Scope* sc = d->introduced_scope;
+    if (sc->kind != ScopeKind::Class) return false;
+    const auto* hit = sc->find_direct(member);
+    return !hit || hit->empty();
+}
+
 bool pattern_needs_impossible_member(
         const Node& pattern,
         const std::unordered_set<std::string_view>& spec_tp,
@@ -161,8 +190,17 @@ bool pattern_needs_impossible_member(
         && pattern.children[0]->kind == NodeKind::NameRef
         && spec_tp.count(pattern.children[0]->text)) {
         auto it = mapping.find(pattern.children[0]->text);
+        const Node* leaf = pattern.children[1].get();
+        const std::string_view member =
+            (pattern.children.size() == 2 && leaf
+             && leaf->kind == NodeKind::NameRef) ? leaf->text
+                                                  : std::string_view{};
         if (it != mapping.end() && it->second
-            && is_definitely_memberless(*it->second)) {
+            && binding_provably_lacks_member(*it->second, member)) {
+            if (g_dbg_spec) {
+                std::fprintf(stderr, "spec-match: impossible member ::%s on binding kind=%d\n",
+                             std::string(member).c_str(), (int)it->second->kind);
+            }
             return true;
         }
     }
@@ -382,6 +420,10 @@ bool try_match_spec(const Declaration& spec,
     };
     auto match_at = [&](const Node& pattern, const Node& arg) -> bool {
         if (match_once(pattern, arg)) return true;
+        if (g_dbg_spec) {
+            std::fprintf(stderr, "spec-match: direct miss pattern kind=%d arg kind=%d\n",
+                         (int)pattern.kind, (int)arg.kind);
+        }
         const Node* cur = &arg;
         for (int depth = 0; depth < 4; ++depth) {
             const Node* reduced = reduce_arg_once(*cur);
@@ -518,6 +560,10 @@ SpecMatch select_specialization(const SymbolTable& st,
                                  const std::vector<const Node*>& requested_args) {
     SpecMatch none;
     const auto& specs = st.specializations_of(&primary);
+    if (g_dbg_spec) {
+        std::fprintf(stderr, "spec-match: select for %s: %zu specs, %zu requested\n",
+                     std::string(primary.name).c_str(), specs.size(), requested_args.size());
+    }
     if (specs.empty()) return none;
 
     struct Candidate {

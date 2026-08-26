@@ -239,7 +239,8 @@ std::string_view class_decl_name(const Node& class_decl) {
 // primary's `value = 0` wins. CB-50.
 void pad_requested_with_primary_defaults(
         std::vector<const Node*>& requested,
-        const Node* primary_tdecl) {
+        const Node* primary_tdecl,
+        std::vector<NodePtr>& storage) {
     if (!primary_tdecl
         || primary_tdecl->kind != NodeKind::TemplateDecl
         || primary_tdecl->children.empty()
@@ -249,6 +250,16 @@ void pad_requested_with_primary_defaults(
         return;
     }
     const Node& tpl = *primary_tdecl->children[0];
+    // #735: a default may name an EARLIER parameter (`bool Small =
+    // (N < 10)`), so bind the parameters already covered by
+    // `requested` and substitute them into each default before it is
+    // matched — then fold, so `(30 < 10)` meets the specialisation's
+    // `false` as a literal. The unnamed defaulted type parameter
+    // (`class = void`) parses as a one-child TemplateTypeParam whose
+    // only child is the default; it used to read as "no default" and
+    // stop the padding, which is why every `void_t` detection trait
+    // matched the primary.
+    SubstitutionMap bound;
     std::size_t ti = 0;
     for (const auto& pp : tpl.children) {
         if (!pp) continue;
@@ -256,19 +267,49 @@ void pad_requested_with_primary_defaults(
             && pp->kind != NodeKind::TemplateNonTypeParam) {
             continue;
         }
-        if (ti >= requested.size()) {
-            const Node* def = nullptr;
-            if (pp->kind == NodeKind::TemplateNonTypeParam
-                && pp->children.size() >= 3
-                && pp->children[2]) {
-                def = pp->children[2].get();
-            } else if (pp->kind == NodeKind::TemplateTypeParam
-                       && pp->children.size() >= 2
-                       && pp->children[1]) {
-                def = pp->children[1].get();
+        const Node* name = nullptr;
+        const Node* def = nullptr;
+        if (pp->kind == NodeKind::TemplateNonTypeParam) {
+            // (Type, NameRef [, default])
+            if (pp->children.size() >= 2 && pp->children[1]
+                && pp->children[1]->kind == NodeKind::NameRef) {
+                name = pp->children[1].get();
             }
+            if (pp->children.size() >= 3) def = pp->children[2].get();
+        } else {
+            // [name, default] / [name] / [default] — the name slot is
+            // omitted for an unnamed parameter.
+            if (!pp->children.empty() && pp->children[0]) {
+                if (pp->children[0]->kind == NodeKind::NameRef) {
+                    name = pp->children[0].get();
+                    if (pp->children.size() >= 2) def = pp->children[1].get();
+                } else {
+                    def = pp->children[0].get();
+                }
+            }
+        }
+        if (ti < requested.size()) {
+            if (name && requested[ti]) bound[name->text] = requested[ti];
+        } else {
             if (!def) break;
-            requested.push_back(def);
+            const Node* value = def;
+            if (!bound.empty()) {
+                SubstitutionResult sub =
+                    substitute(*def, bound, SubstitutionPackMap{});
+                if (sub.ok && sub.tree) {
+                    if (NodePtr folded = semantics::try_fold_constant(*sub.tree)) {
+                        storage.push_back(std::move(folded));
+                    } else {
+                        storage.push_back(std::move(sub.tree));
+                    }
+                    value = storage.back().get();
+                }
+            } else if (NodePtr folded = semantics::try_fold_constant(*def)) {
+                storage.push_back(std::move(folded));
+                value = storage.back().get();
+            }
+            requested.push_back(value);
+            if (name) bound[name->text] = value;
         }
         ++ti;
     }
@@ -784,6 +825,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
     // through the `substitute` call below.
     const Node* body_tdecl = primary_tdecl;
     SpecMatch spec_match;
+    std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults
     bool used_spec = false;
     if (maps.st) {
         Declaration* primary =
@@ -795,7 +837,7 @@ NodePtr inline_value_alias_expr(const Node& head, const Node& loc_from,
             for (const auto& c : head.children[1]->children) {
                 requested.push_back(c.get());
             }
-            pad_requested_with_primary_defaults(requested, primary_tdecl);
+            pad_requested_with_primary_defaults(requested, primary_tdecl, pad_storage);
             spec_match = select_specialization(*maps.st, *primary, requested);
             if (spec_match.spec && spec_match.spec->ast_node) {
                 body_tdecl = spec_match.spec->ast_node;
@@ -968,6 +1010,7 @@ NodePtr try_inline_class_member(
     const Node* primary_tdecl = it->second;
     const Node* body_tdecl = primary_tdecl;
     SpecMatch spec_match;
+    std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults
     if (maps.st) {
         Declaration* primary =
             maps.st->primary_for_template_decl(primary_tdecl);
@@ -978,7 +1021,7 @@ NodePtr try_inline_class_member(
             for (const auto& c : head.children[1]->children) {
                 requested.push_back(c.get());
             }
-            pad_requested_with_primary_defaults(requested, primary_tdecl);
+            pad_requested_with_primary_defaults(requested, primary_tdecl, pad_storage);
             spec_match = select_specialization(*maps.st, *primary, requested);
             if (spec_match.spec && spec_match.spec->ast_node) {
                 body_tdecl = spec_match.spec->ast_node;
@@ -1201,6 +1244,7 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     }
     const Node* body_tdecl = primary_tdecl;
     SpecMatch spec_match;
+    std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults
     bool used_spec = false;
     if (maps.st) {
         Declaration* primary =
@@ -1212,7 +1256,7 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
             for (const auto& c : head.children[1]->children) {
                 requested.push_back(c.get());
             }
-            pad_requested_with_primary_defaults(requested, primary_tdecl);
+            pad_requested_with_primary_defaults(requested, primary_tdecl, pad_storage);
             spec_match = select_specialization(*maps.st, *primary, requested);
             if (spec_match.spec && spec_match.spec->ast_node) {
                 body_tdecl = spec_match.spec->ast_node;
@@ -1537,13 +1581,14 @@ NodePtr try_inline_var_template(const Node& tid, const TargetMaps& maps,
     // partial spec; fall back to the primary when none matches.
     const Node* body_vd = nullptr;
     SpecMatch spec_match;
+    std::vector<NodePtr> pad_storage;   // #735: owns substituted defaults
     bool used_spec = false;
     if (has_specs) {
         std::vector<const Node*> requested;
         for (const auto& c : use_tid->children[1]->children) {
             requested.push_back(c.get());
         }
-        pad_requested_with_primary_defaults(requested, primary_tdecl);
+        pad_requested_with_primary_defaults(requested, primary_tdecl, pad_storage);
         spec_match = select_specialization(*maps.st, *primary, requested);
         if (spec_match.spec && spec_match.spec->ast_node) {
             body_vd = var_decl_from_spec_node(*spec_match.spec->ast_node);
