@@ -70,8 +70,11 @@ protocol instead of adding debug prints.
 
 ## Deliverable
 
-1. Patch, with NEW files included: `git add -N <each new file> && git diff >
-   @RUN@/@ISSUE@.patch`. Do not commit.
+1. Patch, with NEW files included — this is MANDATORY, the orchestrator
+   applies it from a clean main and never from your worktree:
+   `git add -A && git diff HEAD > @RUN@/@ISSUE@.patch` (that captures new
+   files as full additions and re-blessed goldens alike). Verify it is
+   non-empty (`wc -l`) before you finish. Do not commit.
 2. Report `@RUN@/@ISSUE@-report.md`, **at most 60 lines**, exactly these
    headings; your FINAL message is this file verbatim:
    - `VERDICT: FIXED | PARTIAL | NOT-REPRODUCED`
