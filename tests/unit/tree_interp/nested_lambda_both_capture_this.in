@@ -1,0 +1,16 @@
+// #784 — a lambda nested in a lambda where both capture `this` was
+// reported as lowering to a Placeholder. By the time the issue was picked
+// up the shape already passed (on the pre-session main 60534f38 too);
+// an earlier fix closed it without a test, so this pins it, plus the
+// captured local and a call through the returned closure.
+struct S {
+  int v = 5;
+  auto f() {
+    int k = 2;
+    return [this, k]() {
+      auto inner = [this, k]() { return v * k; };
+      return inner();
+    };
+  }
+};
+int main() { S s; auto g = s.f(); int r = g(); if (r != 10) return 50; return 42; }
