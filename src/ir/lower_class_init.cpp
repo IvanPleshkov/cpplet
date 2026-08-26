@@ -2862,7 +2862,11 @@ bool Lowerer::emit_unsupplied_sibling_nsdmi(
         if (!ft || ft->kind == TypeKind::Struct
             || ft->kind == TypeKind::Array
             || ft->kind == TypeKind::Reference) continue;
-        if (!reads_class_member(*init)) continue;
+        // #910 — this route (an aggregate that needs per-member
+        // constructor calls, so no `Construct` node) applies EVERY
+        // unsupplied scalar default member initialiser here, not only
+        // the sibling-reading ones: nothing else does. `U u{1}` with
+        // `struct U { int a; C c; int b = 7; }` left `b` at 0.
         if (!cls->ast_back) { covered = false; continue; }
 
         // Lower the initializer the way `lower_member_initializers`

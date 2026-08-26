@@ -1,0 +1,28 @@
+// #910 — an aggregate containing a class member that needs a
+// constructor call takes the per-member route (no `Construct` node),
+// and that route applied only the SIBLING-READING default member
+// initialisers of the unsupplied members — a plain `int b = 7` was
+// left at 0, silently. Every unsupplied scalar NSDMI is now emitted
+// there; the `Construct` route (no ctor-needing member) is unchanged.
+struct C { int v; C() : v(9) {} };
+struct Plain { int p; };
+struct U { int a; C c; int b = 7; };
+struct V { int b = 7; C c; int a; double d = 2.5; };
+struct W { int a; C c; int twice = a * 2; };          // sibling-reading NSDMI (already handled)
+struct X { int a; int c2; int b = 7; };               // no ctor member: Construct route unchanged
+struct Y { int a; Plain c; int b = 7; };
+int main() {
+    U u{1};
+    if (u.a != 1 || u.c.v != 9 || u.b != 7) return 50;
+    V v{};
+    if (v.b != 7 || v.c.v != 9 || v.a != 0 || v.d != 2.5) return 51;
+    W w{4};
+    if (w.twice != 8 || w.c.v != 9) return 52;
+    X x{1};
+    if (x.b != 7 || x.c2 != 0) return 53;
+    Y y{1};
+    if (y.b != 7 || y.c.p != 0) return 54;
+    U u2{1, C{}, 3};
+    if (u2.b != 3) return 55;
+    return 42;
+}
