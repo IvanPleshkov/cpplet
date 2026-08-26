@@ -1,0 +1,28 @@
+// #743 — a NEGATIVE explicit template argument to a function template
+// (`f<-3>()`) never folded: the ambiguous template-id rule accepted only
+// a bare name or a bare literal as the single argument, so
+// `f < UnaryOp > ()` stayed a raw token run and lowered to a
+// Placeholder, while the class-template spelling `B<-3>::v` worked.
+// The rule now peels `+`/`-`/`~`/`!` and one level of parentheses down
+// to the literal.
+template <int N> constexpr int f() { return N; }
+template <int N> constexpr int g(int x) { return N * x; }
+template <bool B> constexpr int h() { return B ? 1 : 2; }
+template <int N> struct Box { static constexpr int v = N; };
+template <int M, int S> struct Q { int v; };
+template <int P, int M, int S> Q<M * P, S * P> pow_(Q<M, S> a) { return Q<M * P, S * P>{a.v}; }
+int main() {
+    if (f<-3>() + 10 != 7) return 50;
+    if (f<(-3)>() + 10 != 7) return 51;
+    if (f<+4>() != 4) return 52;
+    if (g<-2>(5) != -10) return 53;
+    if (h<!false>() != 1) return 54;
+    if (Box<-3>::v + 10 != 7) return 55;            // the class form kept working
+    Q<2, 3> q{9};
+    auto r = pow_<-1>(q);                             // one explicit NTTP, two deduced
+    if (r.v != 9) return 56;
+    int a = 1, b = 5, c = 2;
+    if ((a < -b) > c) return 57;                      // a comparison chain must stay one
+    if (f<3>() != 3) return 58;
+    return 42;
+}

@@ -44,12 +44,44 @@ public:
         // `Name < BoolLit > ParenGroup` token run, which downstream
         // reads as a comparison chain and silently answers 0.
         if (!arg) return {};
-        if (arg->kind != NodeKind::NameRef
-            && arg->kind != NodeKind::IntegerLit
-            && arg->kind != NodeKind::BoolLit
-            && arg->kind != NodeKind::CharLit
-            && arg->kind != NodeKind::FloatLit
-            && arg->kind != NodeKind::NullPtrLit) return {};
+        // #743 — a NEGATIVE (or parenthesised) literal is the same
+        // non-type-argument shape: `f<-3>()` / `f<(-3)>()` were left
+        // as a raw `Name < UnaryOp > ParenGroup` run and lowered to a
+        // Placeholder, while the class-template spelling `B<-3>::v`
+        // already folded. Peel `+`/`-`/`~`/`!` and one level of
+        // parentheses down to the literal before judging the shape.
+        auto literal_core = [](const Node* a) -> const Node* {
+            for (int hops = 0; a && hops < 3; ++hops) {
+                if (a->kind == NodeKind::UnaryOp
+                    && a->children.size() == 1 && a->children[0]
+                    && (a->punct_id == PunctuatorId::Minus
+                        || a->punct_id == PunctuatorId::Plus
+                        || a->punct_id == PunctuatorId::Tilde
+                        || a->punct_id == PunctuatorId::LogicalNot)) {
+                    a = a->children[0].get();
+                    continue;
+                }
+                if (a->kind == NodeKind::ParenExpr
+                    && a->children.size() == 1 && a->children[0]) {
+                    a = a->children[0].get();
+                    continue;
+                }
+                break;
+            }
+            return a;
+        };
+        const Node* core = arg->kind == NodeKind::NameRef ? arg
+                                                          : literal_core(arg);
+        if (!core) return {};
+        if (core->kind != NodeKind::NameRef
+            && core->kind != NodeKind::IntegerLit
+            && core->kind != NodeKind::BoolLit
+            && core->kind != NodeKind::CharLit
+            && core->kind != NodeKind::FloatLit
+            && core->kind != NodeKind::NullPtrLit) return {};
+        // A NameRef only as the BARE argument (`f<a>(b)`): `f<-a>(b)`
+        // is as likely a comparison chain, keep today's reading.
+        if (core != arg && core->kind == NodeKind::NameRef) return {};
         if (!is_punct(gt, PunctuatorId::Greater)) return {};
         if (!tail) return {};
         if (tail->kind != NodeKind::ParenGroup
