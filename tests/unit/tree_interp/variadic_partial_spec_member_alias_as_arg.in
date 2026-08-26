@@ -1,0 +1,31 @@
+// #736 — a member alias defined inside a VARIADIC partial specialisation
+// could not be used as a template argument: the static-member fold
+// reduced `Id<L<int,char>>::type` through the spec's alias target
+// `L<Ts...>` with the single-value mapping only, so the pack expansion
+// stayed dependent and the reduced argument lowered to
+// "qualified-name: unresolved". The spec's PACK mapping is now carried
+// into the substitution.
+template <class...> struct L {};
+template <class P> struct Id;
+template <class... Ts> struct Id<L<Ts...>> { using type = L<Ts...>; };
+template <class P, class T> struct Push;
+template <class... Ts, class T> struct Push<L<Ts...>, T> { using type = L<Ts..., T>; };
+template <class P, class T> struct Pre;
+template <class... Ts, class T> struct Pre<L<Ts...>, T> { using type = L<T, Ts...>; };
+template <class A, class B> struct Cat;
+template <class... As, class... Bs> struct Cat<L<As...>, L<Bs...>> { using type = L<As..., Bs...>; };
+template <class X> struct N;
+template <class... Ts> struct N<L<Ts...>> { static constexpr int v = sizeof...(Ts); };
+template <class X> struct First;
+template <class T, class... Ts> struct First<L<T, Ts...>> { using type = T; };
+
+int main() {
+    if (N<Id<L<int, char>>::type>::v != 2) return 50;
+    if (N<Push<L<int, char>, double>::type>::v != 3) return 51;
+    if (N<Pre<L<int, char>, double>::type>::v != 3) return 52;
+    if (N<Cat<L<int>, L<char, double>>::type>::v != 3) return 53;
+    if (N<Id<L<>>::type>::v != 0) return 54;
+    if (N<Push<Id<L<int>>::type, char>::type>::v != 2) return 55;   // nested
+    if (sizeof(First<Pre<L<int>, double>::type>::type) != sizeof(double)) return 56;
+    return 42;
+}

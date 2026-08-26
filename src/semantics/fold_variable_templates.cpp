@@ -1279,12 +1279,19 @@ NodePtr inline_type_alias_target(const Node& head, const Node& loc_from,
     const Node* target = extract_type_alias_target(*cd);
     if (!target) return nullptr;
     SubstitutionMap mapping;
+    // #736 — a VARIADIC partial specialisation (`Id<L<Ts...>>`) binds
+    // `Ts` in the spec's PACK mapping; substituting the alias target
+    // (`L<Ts...>`) with the single-value mapping alone left the pack
+    // expansion dependent, and the reduced argument lowered to
+    // "qualified-name: unresolved". Carry the pack mapping too.
+    SubstitutionPackMap pack_mapping;
     if (used_spec) {
         mapping = std::move(spec_match.spec_mapping);
+        pack_mapping = std::move(spec_match.spec_pack_mapping);
     } else {
         if (!build_mapping(*primary_tdecl, head, mapping)) return nullptr;
     }
-    SubstitutionResult sub = substitute(*target, mapping);
+    SubstitutionResult sub = substitute(*target, mapping, pack_mapping);
     if (!sub.ok || !sub.tree) return nullptr;
     sub.tree->start_loc = loc_from.start_loc;
     sub.tree->end_loc = loc_from.end_loc;
