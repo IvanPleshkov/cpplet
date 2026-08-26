@@ -12,6 +12,11 @@ rule-probe
 # Linked test harness (#906), built by `make` next to cpplet. The source
 # is tools/cpplet-test.cpp and IS tracked; only the binary is ignored.
 cpplet-test
+# Coverage-instrumented build (tools/coverage-map.sh): objects under
+# build-cov/, binary cpplet-cov, per-test line maps under run/cov/.
+/build-cov/
+cpplet-cov
+/run/
 .DS_Store
 
 # Per-input parser hotspot trace, written by `Compiler::dump_*` /

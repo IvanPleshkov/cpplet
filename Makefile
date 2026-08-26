@@ -4,6 +4,12 @@ CPPFLAGS += -Isrc
 LDFLAGS  ?=
 
 BUILD_DIR := build
+
+# Quiet recipes: one `CXX file` / `LINK bin` line each instead of the full
+# command. The link line alone is ~8 KB (every object file spelled out), and
+# an agent tailing `make` output pays for it three times per build. `make V=1`
+# shows the full commands.
+Q := $(if $(V),,@)
 SRC_DIR   := src
 TARGET    := cpplet
 # Per-rule parser probe (#322) — a second front end over the same
@@ -38,32 +44,37 @@ bench: $(TARGET)
 	bench/run.sh
 
 $(TARGET): $(OBJS)
-	$(CXX) $(LDFLAGS) -o $@ $^
+	@echo "  LINK $@"
+	$(Q)$(CXX) $(LDFLAGS) -o $@ $^
 
 # The probe brings its own main(), so it links every compiler object
 # EXCEPT main.o. Linking the real objects (rather than a private mini
 # parser) is the point: a harness whose parser can drift from the
 # shipped one asserts nothing.
 $(PROBE): $(PROBE_OBJ) $(filter-out $(BUILD_DIR)/main.o,$(OBJS))
-	$(CXX) $(LDFLAGS) -o $@ $^
+	@echo "  LINK $@"
+	$(Q)$(CXX) $(LDFLAGS) -o $@ $^
 
 # Same shape as the probe, and for the same reason: the harness links the
 # REAL driver (driver::parse_command_line / driver::run) so a test's .args
 # mean in the harness exactly what they mean in production. A harness with
 # its own option parser asserts against a command line cpplet never runs.
 $(HARNESS): $(HARNESS_OBJ) $(filter-out $(BUILD_DIR)/main.o,$(OBJS))
-	$(CXX) $(LDFLAGS) -o $@ $^
+	@echo "  LINK $@"
+	$(Q)$(CXX) $(LDFLAGS) -o $@ $^
 
 $(BUILD_DIR)/tools/%.o: tools/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c -o $@ $<
+	@echo "  CXX  $<"
+	$(Q)$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c -o $@ $<
 
 # -MMD writes a .d file listing this .cpp's header dependencies (excluding
 # system headers). -MP adds phony targets for each header so deleting one
 # doesn't break the build.
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c -o $@ $<
+	@echo "  CXX  $<"
+	$(Q)$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c -o $@ $<
 
 -include $(DEPS)
 

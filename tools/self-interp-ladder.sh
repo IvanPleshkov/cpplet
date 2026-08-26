@@ -55,13 +55,5 @@ if [ "$rc" -ne 0 ]; then
     exit $rc
 fi
 
-echo "--- Placeholder histogram (top 12) ---"
-grep -o '(Placeholder[^)]*)' "$outdir/ir.out" \
-    | sed 's/@[0-9:]*//' | sort | uniq -c | sort -rn | head -12
-
-# The dump indents nested functions, so match the token, not a line start.
-echo "--- functions ---"
-awk '/\(Function /   { fn++; hit = 0 }
-     /\(Placeholder/ { if (fn && !hit) { withph++; hit = 1 } }
-     END             { printf "total=%d with_placeholders=%d\n", fn, withph }' \
-    "$outdir/ir.out"
+echo "--- Placeholder census (tools/placeholder-census.sh) ---"
+tools/placeholder-census.sh "$outdir/ir.out" -n 12

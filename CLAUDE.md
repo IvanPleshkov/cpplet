@@ -16,6 +16,8 @@ make -j8                 # full build, ~24s clean, incremental via -MMD;
                          # builds THREE binaries: cpplet, rule-probe
                          # (the per-rule parser probe, #322 — see below)
                          # and cpplet-test (the linked harness, #906)
+                         # recipes are quiet (one CXX/LINK line each);
+                         # `make V=1` shows the full commands
 tests/run-one.sh <name>  # ONE test by name/path; --bless regenerates golden;
                          # --cmd prints the underlying cpplet command;
                          # TIMEOUT=N (default 20s), exit 124 on hang
@@ -60,11 +62,18 @@ tests/run-std.sh         # ~820 std tests     (~40 core-min! avoid full runs;
 ```
 
 Self-interpretation ("does cpplet compile and RUN cpplet") is measured by
-three separate instruments, NOT by the suites: `tools/self-interp-sweep.sh`
-(per-TU compile-clean), `tools/self-interp-ladder.sh` (whole-program Tree IR
-+ Placeholder count) and `tools/self-interp-rung.sh <p1..p7|parser>`
-(`--execute` a module under cpplet itself). Status, method and history:
-**docs/self-interp-recon.md** — read §3 before trusting any number from them.
+three separate instruments, NOT by the suites: `tools/self-interp-sweep.sh
+[-j N] [tu…]` (per-TU compile-clean; runs `--dump-tree-ir` first and the
+earlier stages only on failure; ≈6 min at `-j4`), `tools/self-interp-ladder.sh`
+(whole-program Tree IR + Placeholder census; 20 min, 6 GB — once per
+wave, orchestrator only) and `tools/self-interp-rung.sh <p1..p7|parser>`
+(`--execute` a module under cpplet itself). The INNER loop of a
+self-interp fix is `tools/self-interp-tu.sh <tu>` — one TU in seconds,
+prints the Placeholder delta against the previous run of the same TU —
+and `tools/placeholder-census.sh <dump>` clusters any dump's sites by
+reason and by file so a wave is ordered by impact, not by first sighting.
+Status, method and history: **docs/self-interp-recon.md** — read §3
+before trusting any number from them.
 
 Both suites also honour `TIMEOUT=N` (default 60s per test; a hung test
 FAILs with `(TIMEOUT after Ns)` and its process group is SIGKILLed, so
@@ -336,6 +345,13 @@ Delegate to cheap models: issue triage (`/issue-scan`), repro minimization
 regeneration (`/golden-bless` — read every diff it returns), doc-vs-code
 sync (`/doc-sync`), suite runs + failure clustering (`/test-triage`).
 Reserve the expensive model for semantic fixes and cross-phase reasoning.
+Fix/review agents are briefed by `tools/agent-brief.sh fix|review <issue>`
+(rules in docs/agent-briefs/*.md, issue text cached in run/issues/,
+patch + ≤60-line report in run/local/ — all gitignored, shared by every
+agent, and they survive the session unlike the scratchpad);
+`tools/gh-close.sh <issue> <commit>` closes an issue with the hash
+resolved BEFORE the comment is built; `tools/token-audit.py` says where a
+wave's tokens went (by model, by tool-result category).
 
 ## Parallel agents in worktrees
 
