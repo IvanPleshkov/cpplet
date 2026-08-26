@@ -2068,3 +2068,46 @@ something the machine rejects.
 `@line:col` still does not name a FILE (#951), so the site above was
 attributed by scanning line 122 of every candidate TU for a member
 access at column 10.
+
+## Measurement 2026-08-26 (5c401f0b, after the 27-commit bug run)
+
+The day's run (28 issues, none ladder-selected) was re-measured on the
+same two instruments, with the prior logs kept for the diff:
+
+| instrument | 6d65bb9c / 960 log | 5c401f0b |
+|---|---|---|
+| parser rung (`sx-parse2.cpp` + parser TUs, traced) | trap at skeleton.cpp:114:34, `try_apply_at` ×2, 4578 trace lines | **same trap, same line**, `try_apply_at` ×2, 5149 lines |
+| whole-program `--dump-tree-ir`, 191 TUs | rc=0, 1387 Placeholders, stderr empty | **rc=1 after 137 s, no IR** — 13× `undeclared identifier 'levels'` |
+
+Both verdicts were then attributed rather than assumed:
+
+* The rung's extra 571 trace lines are #755 alone (`push_back` now
+  routes through `allocator_traits::construct`; 111 constructs replace
+  110 `operator=`/`reset` pairs). No rung movement — expected, since
+  nothing in the run targeted it.
+* The ladder's rc=1 is the **corpus confound** the 08-24 method note
+  predicted: `lower_collect.cpp:4074` (`std::vector<std::pair<
+  std::size_t, std::vector<Sub>>> levels;`) was added TODAY by #764,
+  and the session-start binary fails that TU identically. Filed as
+  **#978** — a `ns::`-qualified template-id nested three deep at block
+  scope is folded by `binary-op` before the composer reaches it (two
+  deep, or the same spelling at namespace scope, is fine; `rule-probe`
+  attribution, 3-line repro). Until it lands the ladder metric is
+  blocked, so **re-run the ladder after every wave that touches src/**:
+  a fix's own new lines are corpus.
+* **#964's mechanism is now in a 15-line repro — #977.** The saved trace
+  already contained it: 110 × `default_delete<Rule>::operator()` →
+  `~Rule` right after `make_unique<RuleFixpointPhase, …>` and BEFORE
+  the first `try_apply_at`, with neither the `RuleFixpointPhase` nor
+  the `TreeRewriter` constructor anywhere in the log. A by-value
+  parameter whose type is a class-template INSTANCE, initialised from an
+  xvalue, is raw-copied — no move ctor — so every caller-side vector
+  keeps owning the rules and destroys them. Non-template classes,
+  prvalue arguments, direct move-construction and `return
+  std::move(member)` all pass; through std/ it is every
+  `f(std::move(unique_ptr))` / `f(std::move(vector<unique_ptr>))` sink.
+  Rung position after the fix is unverified until the next run.
+
+Baseline for the next sweep: 63 625 functions in the 6d65bb9c IR, 611
+of them carrying the 1387 Placeholders (1021 in own code, 366 in std/
+instances); phases 1–7 self-execute; the parser rung is on #977.
