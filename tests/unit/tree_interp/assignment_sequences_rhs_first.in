@@ -1,0 +1,47 @@
+// #789 — C++17 [expr.ass]/1: in an assignment the RIGHT operand is
+// sequenced before the left. The interpreter evaluated the destination
+// place first (the pre-C++17 unspecified order), so `arr[f(1)] = f(2)`
+// ran f(1) before f(2) and `v[i++] = g(i)` wrote the wrong element —
+// silently. The store itself is unchanged: narrowing (#247) and
+// reference destinations still behave.
+int trace = 0;
+int f(int id) { trace = trace * 10 + id; return id; }
+int arr[3];
+
+struct Table {
+    int cells[4] = {0, 0, 0, 0};
+    int last = -1;
+    int& operator[](int i) { last = i; return cells[i]; }
+};
+int key() { trace = trace * 10 + 7; return 2; }
+int compute() { trace = trace * 10 + 8; return 40; }
+
+int main() {
+    arr[f(1)] = f(2);
+    if (trace != 21) return 50;
+    // The idiom: the right side reads `i` AFTER the left side's i++ would
+    // have incremented it under the old order.
+    int v[4] = {0, 0, 0, 0};
+    int i = 1;
+    v[i++] = i * 10;            // rhs first: i is still 1 → v[1] = 10
+    if (v[1] != 10 || v[2] != 0 || i != 2) return 51;
+    // A user operator[] on the left: still an assignment expression.
+    trace = 0;
+    Table t;
+    t[key()] = compute();
+    if (trace != 87) return 52;   // compute() (8) before key() (7)
+    if (t.cells[2] != 40 || t.last != 2) return 53;
+    // Narrowing store (#247) survives the reordering.
+    signed char c = 127;
+    c = c + 1;
+    if (c != -128) return 54;
+    // Reference destination.
+    int x = 0; int& rx = x;
+    rx = f(3);
+    if (x != 3) return 55;
+    // Chained assignment: right-to-left, innermost first.
+    int a = 0, b = 0;
+    a = b = f(4);
+    if (a != 4 || b != 4) return 56;
+    return 42;
+}

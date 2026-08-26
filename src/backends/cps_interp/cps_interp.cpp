@@ -403,7 +403,7 @@ struct Ctrl {
         // expression continuations
         KConvert, KDynCast, KTypeId, KLToR, KBinRhs, KBinComb, KAndRhs,
         KOrRhs, KUnaryVal,
-        KIncDec, KAddrOf, KDeref, KAssignDest, KAssignStore, KTernary,
+        KIncDec, KAddrOf, KDeref, KAssignLhs, KAssignStore, KTernary,
         KTernaryPlace, KCallArg,
         KFieldBase, KMemPtrIdx, KMemPtrBase,
         KSubIndex, KSubBase, KMaterialize, KDerefPlace, KReadPlace,
@@ -2982,20 +2982,25 @@ private:
                     CPPLET_REJECT_ONE_PAST(reg_place_, "increment/decrement");
                     reg_ = inc_dec(c.unop, reg_place_, c.type);
                     break;
-                case Ctrl::KAssignDest: {
-                    CPPLET_REJECT_ONE_PAST(reg_place_, "assignment");
-                    // reg_place_ now holds the dest; capture it, then eval
-                    // rhs and store. `c.type` is the destination's declared
-                    // type, carried through to the store (#247).
+                case Ctrl::KAssignLhs: {
+                    // reg_ holds the rhs VALUE; park it in `held`, then
+                    // evaluate the destination place and store. `c.type`
+                    // is the destination's declared type, carried through
+                    // to the store (#247).
                     Ctrl store = mk(Ctrl::KAssignStore);
-                    store.place = reg_place_;
+                    store.held = reg_;
                     store.type = c.type;
                     push(std::move(store));
-                    push(ev(c.node));   // c.node is the rhs
+                    push(evp(c.node));   // c.node is the lhs
                     break;
                 }
                 case Ctrl::KAssignStore: {
-                    Value v = reg_; Value* dst = c.place.slot;
+                    CPPLET_REJECT_ONE_PAST(reg_place_, "assignment");
+                    // The destination place arrives in reg_place_ (the lhs
+                    // was evaluated last); keep the WHOLE place — its
+                    // `view` drives the union-member punning below.
+                    c.place = reg_place_;
+                    Value v = c.held; Value* dst = c.place.slot;
                     if (v.type && v.type->kind == TypeKind::Reference
                         && (!dst->type || dst->type->kind != TypeKind::Reference)) {
                         if (auto* t = std::get_if<Value*>(&v.payload); t && *t)
@@ -4239,20 +4244,25 @@ private:
                 }
             }
             case IrKind::Assign: {
-                // Eval dest place → (KAssignDest captures it) → eval rhs →
-                // (KAssignStore writes). `node` carries the rhs.
-                Ctrl dest = mk(Ctrl::KAssignDest);
-                dest.node = n.children[1].get();
+                // C++17 [expr.ass]/1: the RIGHT operand is sequenced
+                // before the left. Eval rhs → (KAssignLhs captures the
+                // value) → eval dest place → (KAssignStore writes). Before
+                // #789 the dest place was evaluated first, so
+                // `arr[f(1)] = f(2)` ran f(1) before f(2) — the
+                // pre-C++17 unspecified order, and the wrong element for
+                // the `v[i++] = g(i)` idiom. `node` carries the lhs.
+                Ctrl lhs = mk(Ctrl::KAssignLhs);
+                lhs.node = n.children[0].get();
                 // Destination's declared type, for the narrowing store
                 // (#247). A reference destination narrows to its referent.
-                if (const IrNode* lhs = n.children[0].get()) {
-                    TypePtr dt = lhs->type;
+                if (const IrNode* l = n.children[0].get()) {
+                    TypePtr dt = l->type;
                     while (dt && dt->kind == TypeKind::Reference)
                         dt = dt->pointee;
-                    dest.type = dt;
+                    lhs.type = dt;
                 }
-                push(std::move(dest));
-                push(evp(n.children[0].get()));
+                push(std::move(lhs));
+                push(ev(n.children[1].get()));
                 return;
             }
             case IrKind::Ternary: {
