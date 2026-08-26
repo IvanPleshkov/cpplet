@@ -1,0 +1,18 @@
+// Issue #980 — a trap names its site (#951) but, before this fix, not the
+// guest call chain that reached it. Three nested calls so the golden below
+// pins three `FActivation` frames with their own call-site coordinates,
+// innermost first, ending at the entry frame ("<entry>", no guest caller).
+void level_c(int* p) {
+    *p = 1;                     // the null deref that traps
+}
+void level_b(int* p) {
+    level_c(p);
+}
+void level_a(int* p) {
+    level_b(p);
+}
+int main() {
+    int* p = nullptr;
+    level_a(p);
+    return 0;
+}

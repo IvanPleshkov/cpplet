@@ -1,1 +1,3 @@
 cpplet: cps-interp: division by zero (near tests/unit/driver/trap_names_its_own_tu.in:9:16)
+  #0 divide called from tests/unit/driver/trap_names_its_own_tu.in:13:12
+  #1 main called from <entry>

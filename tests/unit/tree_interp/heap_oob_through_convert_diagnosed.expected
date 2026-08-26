@@ -1,1 +1,2 @@
 cpplet: cps-interp: Subscript: index 100 is out of bounds for a block of 3 elements (near 11:12)
+  #0 main called from <entry>

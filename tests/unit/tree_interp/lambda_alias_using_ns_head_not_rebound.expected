@@ -1,1 +1,3 @@
 cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: Clock::now (0 args)" (at 37:27)
+  #0 operator() (owner=__lambda_0) called from 38:12
+  #1 main called from <entry>

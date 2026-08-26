@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <functional>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -48,11 +49,20 @@ const IrNode* g_step_node = nullptr;
 // falls back to the bare `line:col` a single-TU run already prints.
 const Module* g_loc_module = nullptr;
 
+// #980 — same story as the two globals above: `boom` cannot reach
+// `ctrl_` to walk the call chain itself, so the Machine currently
+// stepping parks a callback here (set/restored around each
+// `trampoline()` run, so a nested Machine — global initialiser, dtor,
+// contract handler — sees its OWN frames while it runs and the outer
+// one's come back after). Null only before any Machine has started.
+std::function<std::string()> g_frame_dump;
+
 [[noreturn]] void boom(const std::string& m) {
     std::string s = "cps-interp: " + m;
     if (g_step_node && m.find(" (at ") == std::string::npos) {
         s += " (near " + format_ir_loc(*g_step_node, g_loc_module) + ")";
     }
+    if (g_frame_dump) s += g_frame_dump();
     throw std::runtime_error(s);
 }
 
@@ -577,7 +587,10 @@ public:
     // Push the entry activation but DO NOT run the trampoline. Pairs with
     // resume() so the scheduler can drive multiple Machines cooperatively.
     void prepare(const Function& fn, const std::vector<Value>& args) {
-        enter_function(fn, args);
+        // #980 — the true guest entry (main, or a spawned thread's start
+        // function): no call site to park, so force "<entry>" rather
+        // than trust whatever `g_step_node` last held.
+        enter_function(fn, args, /*most_derived=*/true, /*is_entry=*/true);
     }
     void resume() { suspended_ = false; trampoline(); }
     bool finished_ok() const { return ctrl_.empty() && !suspended_; }
@@ -890,15 +903,11 @@ private:
                     msg += std::string(" [node=") + ir_kind_name(src->kind);
                     msg += "]";
                 }
-                int depth_left = 6;
-                for (auto it2 = ctrl_.rbegin();
-                     it2 != ctrl_.rend() && depth_left > 0; ++it2) {
-                    if (it2->tag == Ctrl::FActivation && it2->callee) {
-                        msg += std::string(" [fn=")
-                             + std::string(it2->callee->name) + "]";
-                        --depth_left;
-                    }
-                }
+                // #980 — was its own hand-rolled ctrl_ walk (6 frames,
+                // "[fn=name]" tags, no call site); now the same shared
+                // backtrace boom() prints, from the hook this Machine's
+                // own trampoline() parked.
+                if (g_frame_dump) msg += g_frame_dump();
             }
             throw std::runtime_error(msg);
         }
@@ -1909,8 +1918,16 @@ private:
     // only the most-derived ctor initialises the virtual bases). Every
     // other entry (complete-object construction, ordinary calls) is
     // most-derived, hence the `true` default.
+    // #980 — `is_entry` marks the handful of call sites (`prepare`, for
+    // the scheduler's per-thread entry) that start a Machine with NO
+    // guest call site at all: `g_step_node` there is leftover from
+    // whatever this global last stepped (a previous Machine's run, or
+    // stale from compile-time evaluation), not this call's caller, so
+    // trusting it would print a bogus "called from". Every other
+    // caller IS mid-step in an already-running trampoline, where
+    // `g_step_node` is exactly the call being made.
     void enter_function(const Function& fn, const std::vector<Value>& args,
-                        bool most_derived = true) {
+                        bool most_derived = true, bool is_entry = false) {
         // Debug aid (paired with CPPLET_HEAP_POISON): print every
         // entered function so the call sequence leading to a
         // poison trap is visible. Noisy by design; off by default.
@@ -1949,6 +1966,7 @@ private:
         act.type = fn.return_type;
         act.flag = fn.is_noexcept;   // a throw escaping a noexcept fn terminates
         act.callee = &fn;            // carried for noexcept-violation diagnostics
+        act.node = is_entry ? nullptr : g_step_node;  // #980 — call-site, for a backtrace
         push(act);
         push(xs(fn.body.get()));
     }
@@ -2520,8 +2538,44 @@ private:
         Ctrl c; c.tag = t; c.node = n; return c;
     }
 
+    // #980 — up to 8 activation frames, innermost first. Each
+    // `FActivation` records the callee (`callee`, for the name and
+    // owning class — same spelling `CPPLET_TRACE_CALLS` prints) and,
+    // since `enter_function` below parks it there, the CALL-SITE node:
+    // `g_step_node` at the moment the call happened, which is a node in
+    // the CALLER's own body. A null node means there was no guest call
+    // — the entry activation (`enter_function`'s `is_entry`) — so that
+    // frame reads "<entry>" instead of a stale or bogus location.
+    std::string format_backtrace() const {
+        std::string out;
+        int shown = 0;
+        for (auto it = ctrl_.rbegin(); it != ctrl_.rend() && shown < 8; ++it) {
+            if (it->tag != Ctrl::FActivation || !it->callee) continue;
+            out += "\n  #" + std::to_string(shown) + ' ';
+            out += std::string(it->callee->name);
+            if (it->callee->owning_class)
+                out += " (owner=" + std::string(it->callee->owning_class->name) + ')';
+            out += " called from ";
+            out += it->node ? format_ir_loc(*it->node, g_loc_module)
+                             : std::string("<entry>");
+            ++shown;
+        }
+        return out;
+    }
+
     // ---- the trampoline ----
     void trampoline() {
+        // #980 — this Machine is the one stepping for as long as this
+        // call lasts, so it owns `g_frame_dump` for that span; restoring
+        // the PREVIOUS value (not just clearing it) on the way out is
+        // what makes a nested Machine (global initialiser, dtor,
+        // contract handler, `eval_standalone`) correctly hand the hook
+        // back to whichever Machine resumes stepping after it returns.
+        struct DumpGuard {
+            std::function<std::string()> prev;
+            ~DumpGuard() { g_frame_dump = std::move(prev); }
+        } dump_guard{std::move(g_frame_dump)};
+        g_frame_dump = [this] { return format_backtrace(); };
         // Each iteration honours `suspended_` — a sync-intrinsic (yield /
         // join) sets it and the loop exits; the scheduler can then schedule
         // another thread or resume this one later.
