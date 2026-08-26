@@ -1067,6 +1067,16 @@ int Compiler::run_pipeline(Stage stop) {
             timed(("fold_intrinsics#chain" + suffix).c_str(), [&] {
                 semantics::fold_intrinsics(*root, st, input_path_, &registry, &diagnostics_);
             });
+            // #772 — an instance born in THIS round still carries both
+            // arms of every `if constexpr` in its body; `auto` return
+            // deduction over `if constexpr (…) return sentinel; else
+            // return iterator{…};` then sees two conflicting returns and
+            // gives up, and every `auto x = r.end()` downstream stays
+            // untyped. The one-shot `evaluate_if_constexpr` pass above
+            // ran before this loop, so late instances never got it.
+            timed(("evaluate_if_constexpr#chain" + suffix).c_str(), [&] {
+                semantics::evaluate_if_constexpr_with_instances(*root, registry, &st);
+            });
             bool ro_progress = false;
             timed(("resolve_overloads#chain3" + suffix).c_str(), [&] {
                 ro_progress = resolve_overloads(st, registry, diagnostics_, *root);

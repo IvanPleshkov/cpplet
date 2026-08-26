@@ -5174,6 +5174,12 @@ void resolve_member_call(SymbolTable& st,
         spell_tid_canonical(base, instance_canon);
         const Instance* inst = nullptr;
         if (!instance_canon.empty()) inst = registry.find(instance_canon);
+        static const bool dbg_pick = std::getenv("CPPLET_DBG_PICK") != nullptr;
+        if (dbg_pick) {
+            std::fprintf(stderr, "[member-call] receiver tid canon=%s inst=%p method=%s\n",
+                         instance_canon.c_str(), (const void*)inst,
+                         std::string(method_name_node->text).c_str());
+        }
         if (!inst && !base.children.empty() && base.children[0]
             && base.children[0]->kind == NodeKind::QualifiedName
             && !base.children[0]->children.empty()
@@ -5204,6 +5210,21 @@ void resolve_member_call(SymbolTable& st,
             if (inst_scope->kind == ScopeKind::Class) {
                 class_scope = inst_scope;
             }
+        } else if (!inst && base.children.size() >= 2 && base.children[1]
+                   && !tree_has_dependent_name_ref(*base.children[1])) {
+            // #772 — the receiver names a CONCRETE instance that the
+            // registry does not hold YET (`auto r = mk(1, 5)` where
+            // `mk`'s body spells `iota_view<W, B>(w, b)`: the instance
+            // is born when that body is instantiated, one round after
+            // this call site is first visited). Falling through pinned
+            // `r.end()` to the PRIMARY's `end` — a method whose return
+            // type is the dependent `iterator` / an `auto` over the
+            // primary's `if constexpr` — and pins are sticky, so no
+            // later round ever re-targeted it: `auto e = r.end()`
+            // stayed untyped and `*e` dereferenced garbage. Leave the
+            // site unpinned instead; the chain's next resolve round,
+            // after `instantiate_all`, finds the instance above.
+            return;
         }
     }
 

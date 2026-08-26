@@ -1,0 +1,64 @@
+// #772 — `views::iota(1, 5)` iterated ZERO times. The CPO's body spells
+// `iota_view<W, B>(w, b)`, so the class instance is born only when that
+// body is instantiated — one chain round AFTER the caller's `r.end()`
+// was first visited. Two sticky decisions then went wrong: (1) the
+// member-call resolver, finding no registry instance yet, pinned
+// `r.end()` to the PRIMARY's `end` (return type: the dependent
+// `iterator` / an `auto` over the primary's `if constexpr`) and pins are
+// never revisited; (2) an instance born inside the chain loop still
+// carried both arms of `if constexpr` in `end()`'s body, so `auto`
+// return deduction saw two conflicting returns and `auto e = r.end()`
+// stayed untyped. Now a concrete receiver without an instance yet is
+// left unpinned for the next round, and the chain loop evaluates
+// `if constexpr` on the instances it just created.
+#include <ranges>
+#include <type_traits>
+
+// The std-free shape, verbatim from std/ranges' iota_view.
+struct unreachable_t {};
+inline constexpr unreachable_t unreachable{};
+template <class D> struct view_base { constexpr bool empty() const { return false; } };
+template <class W, class Bound = unreachable_t>
+class Iota : public view_base<Iota<W, Bound>> {
+    W value_; Bound bound_;
+public:
+    Iota() = default;
+    constexpr explicit Iota(W v) : value_(v), bound_() {}
+    constexpr Iota(W v, Bound b) : value_(v), bound_(b) {}
+    class iterator {
+        W cur_;
+    public:
+        constexpr iterator() = default;
+        constexpr explicit iterator(W v) : cur_(v) {}
+        constexpr W operator*() const noexcept { return cur_; }
+        constexpr iterator& operator++() { ++cur_; return *this; }
+        friend constexpr bool operator==(const iterator&, const iterator&) = default;
+    };
+    constexpr iterator begin() const { return iterator{value_}; }
+    constexpr auto end() const {
+        if constexpr (std::is_same_v<Bound, unreachable_t>) return unreachable;
+        else return iterator{bound_};
+    }
+};
+template <class W, class B> constexpr auto make_iota(W w, B b) { return Iota<W, B>(w, b); }
+
+int main() {
+    int t = 0;
+    for (int x : std::views::iota(1, 5)) t += x;
+    if (t != 10) return 50;
+    auto r = make_iota(1, 5);
+    auto e = r.end();
+    auto b = r.begin();
+    if (*e != 5) return 51;
+    if (*b != 1) return 52;
+    if (b == e) return 53;
+    if (!(b != e)) return 54;
+    int u = 0;
+    for (auto it = r.begin(); it != r.end(); ++it) u += *it;
+    if (u != 10) return 55;
+    std::ranges::iota_view<int, int> d(1, 5);
+    int w = 0;
+    for (int x : d) w += x;
+    if (w != 10) return 56;
+    return 42;
+}

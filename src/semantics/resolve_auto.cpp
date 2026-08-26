@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <cstdlib>
 #include "semantics/resolve_auto.h"
 
 #include "parser/ast.h"
@@ -351,6 +353,15 @@ bool resolve_var_decl(Node& vd, SymbolTable& st, const Scope* scope,
     if (!contains_auto_anchor(type)) return false;
     const Node& init = *vd.children[2];
     NodePtr inferred = infer_type(init, st, scope, reg);
+    static const bool dbg = std::getenv("CPPLET_DBG_PICK") != nullptr;
+    if (dbg) {
+        const Node* nm = vd.children.size() > 1 ? vd.children[1].get() : nullptr;
+        std::fprintf(stderr, "[resolve-auto] var %s @%u: inferred=%d dep=%d anchor=%d\n",
+                     nm && nm->kind == NodeKind::NameRef ? std::string(nm->text).c_str() : "?",
+                     vd.start_loc.line, inferred ? (int)inferred->kind : -1,
+                     inferred ? (int)mentions_dependent_name(*inferred) : -1,
+                     inferred ? (int)contains_auto_anchor(*inferred) : -1);
+    }
     if (!inferred) return false;
     if (mentions_dependent_name(*inferred)) return false;
     // #577 — an inferred type that still contains an `auto` anchor is
