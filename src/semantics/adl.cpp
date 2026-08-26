@@ -286,12 +286,13 @@ void collect_from_type(const Node& t,
 AdlAssociated associated_entities(
     const std::vector<const Node*>& args,
     SymbolTable& st,
-    const Scope* call_scope) {
+    const Scope* call_scope,
+    const InstanceRegistry* registry) {
     AdlAssociated out;
     std::unordered_set<const Declaration*> seen_decls;
     for (const Node* arg : args) {
         if (!arg) continue;
-        NodePtr ty = infer_type(*arg, st, call_scope);
+        NodePtr ty = infer_type(*arg, st, call_scope, registry);
         if (!ty) continue;
         collect_from_type(*ty, st, call_scope,
                            out.namespaces, out.classes, seen_decls);

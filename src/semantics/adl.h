@@ -3,6 +3,7 @@
 #include <string_view>
 #include <vector>
 
+class InstanceRegistry;
 class SymbolTable;
 struct Declaration;
 struct Node;
@@ -46,10 +47,18 @@ struct AdlAssociated {
 
 // Compute the associated-namespace + associated-class set for a list
 // of argument expressions.
+// `registry` is optional but load-bearing for arguments whose type
+// only the instance registry can name — a member call on a
+// class-template INSTANCE (`r.begin()`), whose receiver class is found
+// by the structural registry match inside `infer_type`. Without it the
+// argument types come back null, the associated set is empty, and a
+// hidden friend (`friend bool operator==(const iterator&, const
+// iterator&) = default;`) is unreachable (#971).
 AdlAssociated associated_entities(
     const std::vector<const Node*>& args,
     SymbolTable& st,
-    const Scope* call_scope);
+    const Scope* call_scope,
+    const InstanceRegistry* registry = nullptr);
 
 // Legacy entry point — returns only the namespace half. Kept for
 // callers that don't (yet) consume the class half.

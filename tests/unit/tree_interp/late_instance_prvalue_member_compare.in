@@ -1,0 +1,47 @@
+// #971 — residual of #772. Comparing two PRVALUE member-call results
+// of a LATE class-template instance (`r.begin() == r.end()`) silently
+// answered "equal" while the same comparison through locals answered
+// correctly.
+//
+// `std::views::iota(1, 5)` builds `iota_view<int,int>` inside the CPO's
+// body, so the class instance is born in the chain loop. Only the
+// InstanceRegistry can name the receiver class of a member call on such
+// an instance, and `resolve_operator`'s free-operator/ADL/picker path
+// used to call `infer_type` WITHOUT it: the two `CallExpr` operands
+// came back untyped, no associated class was collected, the hidden
+// friend `operator==(const iterator&, const iterator&) = default` was
+// never a candidate, and the site degraded to a built-in struct
+// comparison that reports "equal" for any two iterators. A local
+// (`auto b = r.begin();`) escaped it because its deduced type is
+// written back into the VarDecl's slot, which needs no registry to
+// read. Silent-wrong, never a trap — every check below compares
+// against a hand-computed answer.
+#include <ranges>
+
+int main() {
+    auto r = std::views::iota(1, 5);
+
+    // Through locals — this half already worked before the fix.
+    auto b = r.begin();
+    auto e = r.end();
+    if (b == e) return 50;              // 1 != 5
+    if (!(b != e)) return 51;
+
+    // The prvalue forms — the #971 regression.
+    if (r.begin() == r.end()) return 52;
+    if (!(r.begin() != r.end())) return 53;
+    if (!(r.begin() == r.begin())) return 54;
+    if (r.end() != r.end()) return 55;
+
+    // The comparison must still drive a real loop.
+    int sum = 0;
+    for (auto it = r.begin(); it != r.end(); ++it) sum += *it;
+    if (sum != 10) return 56;           // 1+2+3+4
+
+    // A prvalue receiver on ONE side only.
+    if (r.begin() == e) return 57;
+    if (b == r.end()) return 58;
+    if (!(r.begin() == b)) return 59;
+
+    return 42;
+}

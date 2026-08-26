@@ -3622,7 +3622,8 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
                       const std::vector<const Node*>& args,
                       SymbolTable& st,
                       const Scope* scope,
-                      const Node* explicit_template_args = nullptr) {
+                      const Node* explicit_template_args = nullptr,
+                      const InstanceRegistry* registry = nullptr) {
     PickResult none;
     if (functions.empty()) return none;
     const int n_args = static_cast<int>(args.size());
@@ -3635,7 +3636,11 @@ PickResult pick_best(const std::vector<const Declaration*>& functions,
     std::vector<NodePtr> cached_arg_types;
     cached_arg_types.reserve(args.size());
     for (const Node* a : args) {
-        cached_arg_types.push_back(a ? infer_type(*a, st, scope)
+        // #971 — the registry is what names the receiver class of a
+        // member call on a class-template INSTANCE, so a prvalue
+        // argument (`r.begin()`) gets a real type instead of null and
+        // the candidate can actually be ranked against it.
+        cached_arg_types.push_back(a ? infer_type(*a, st, scope, registry)
                                       : nullptr);
     }
 
@@ -5562,9 +5567,17 @@ std::string_view op_name_for_punct(PunctuatorId p) {
 // than a builtin? Used by the C++20 `!=` rewrite to skip the
 // `operator==` retry for `int != int` and other builtin pairs
 // where the standard's rewrite doesn't apply.
+// `registry` is optional but load-bearing for an operand that is a
+// member call on a class-template INSTANCE (`r.begin()`): only the
+// structural registry match inside `infer_type` can name the receiver
+// class, so without it the inferred type is null, the operand reads as
+// non-class, and every user-defined / rewritten candidate path below is
+// skipped — `r.begin() == r.end()` silently degraded to a built-in
+// struct comparison (#971).
 bool operand_is_class_typed(const Node& expr, SymbolTable& st,
-                             const Scope* scope) {
-    NodePtr t = infer_type(expr, st, scope);
+                             const Scope* scope,
+                             const InstanceRegistry* registry) {
+    NodePtr t = infer_type(expr, st, scope, registry);
     if (!t) return false;
     const Node* probe = t.get();
     // Peel `ReferenceType` / `QualifiedType` wrappers to reach
@@ -5666,7 +5679,11 @@ const Declaration* try_member_operator(SymbolTable& st,
                                         InstanceRegistry* registry = nullptr,
                                         Diagnostics* diagnostics = nullptr) {
     if (args.empty()) return nullptr;
-    NodePtr lhs_type = infer_type(*args[0], st, scope);
+    // #971 — the registry is what lets `infer_type` name the receiver
+    // class of a member call on a class-template INSTANCE, so a
+    // prvalue receiver (`r.begin() == …`) reaches its class scope here
+    // the same way an lvalue one does.
+    NodePtr lhs_type = infer_type(*args[0], st, scope, registry);
     if (!lhs_type) return nullptr;
     // Peel one ReferenceType / QualifiedType wrapper — `v = u` where
     // `v` is `vector<int>&` (an lvalue param) should still find
@@ -5924,7 +5941,7 @@ const Declaration* try_member_operator(SymbolTable& st,
     // historical anchor case (`any = static_cast<any&&>(x)` picking
     // move-assign over a templated forwarding overload) still wins
     // through the tier partition.
-    PickResult pick = pick_best(member_fns, explicit_args, st, scope);
+    PickResult pick = pick_best(member_fns, explicit_args, st, scope, nullptr, registry);
     // A const / non-const overload PAIR (`reference operator[](size_type);
     // const_reference operator[](size_type) const;` — the shape every std
     // container has) is invisible to `pick_best`: it scores only the
@@ -5944,7 +5961,7 @@ const Declaration* try_member_operator(SymbolTable& st,
         const std::vector<const Declaration*>& narrowed =
             !matched.empty() ? matched : fallback;
         if (!narrowed.empty() && narrowed.size() < member_fns.size()) {
-            pick = pick_best(narrowed, explicit_args, st, scope);
+            pick = pick_best(narrowed, explicit_args, st, scope, nullptr, registry);
         }
     }
     // #805 — the walk above starts at the PRIMARY template, so a member
@@ -5967,7 +5984,7 @@ const Declaration* try_member_operator(SymbolTable& st,
         collect_member_fns(retry_root, from_inst);
         if (!from_inst.empty()) {
             PickResult inst_pick =
-                pick_best(from_inst, explicit_args, st, scope);
+                pick_best(from_inst, explicit_args, st, scope, nullptr, registry);
             if (!inst_pick.concrete && !inst_pick.template_decl
                 && from_inst.size() > 1) {
                 // Same const/non-const tie-break as above — the
@@ -5981,7 +5998,7 @@ const Declaration* try_member_operator(SymbolTable& st,
                 const std::vector<const Declaration*>& narrowed =
                     !matched.empty() ? matched : fallback;
                 if (!narrowed.empty() && narrowed.size() < from_inst.size()) {
-                    inst_pick = pick_best(narrowed, explicit_args, st, scope);
+                    inst_pick = pick_best(narrowed, explicit_args, st, scope, nullptr, registry);
                 }
             }
             if (inst_pick.concrete || inst_pick.template_decl) {
@@ -6035,7 +6052,8 @@ const Declaration* better_free_operator(SymbolTable& st,
                                          const Declaration& member,
                                          const std::vector<const Node*>& args,
                                          const Scope* scope,
-                                         std::string_view name) {
+                                         std::string_view name,
+                                         const InstanceRegistry* registry) {
     if (args.size() < 2) return nullptr;
     if (member.is_template) return nullptr;
 
@@ -6066,7 +6084,7 @@ const Declaration* better_free_operator(SymbolTable& st,
             }),
         functions.end());
     if (adl_allowed(res)) {
-        auto assoc = associated_entities(args, st, scope);
+        auto assoc = associated_entities(args, st, scope, registry);
         auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
         if (!adl.empty()) {
             functions = dedupe_by_ast_node(functions, adl);
@@ -6075,7 +6093,7 @@ const Declaration* better_free_operator(SymbolTable& st,
     }
     if (functions.empty()) return nullptr;
 
-    PickResult pick = pick_best(functions, args, st, scope);
+    PickResult pick = pick_best(functions, args, st, scope, nullptr, registry);
     if (!pick.concrete) return nullptr;
     std::vector<int> free_ranks;
     if (rank_args_vec(*pick.concrete, args, st, scope, &free_ranks)
@@ -6114,7 +6132,7 @@ void resolve_operator(SymbolTable& st,
     if (const Declaration* m = try_member_operator(st, args, scope, name,
                                                       &registry, &diagnostics)) {
         const Declaration* freer =
-            better_free_operator(st, *m, args, scope, name);
+            better_free_operator(st, *m, args, scope, name, &registry);
         op_node.resolved_decl = freer ? freer : m;
         // An in-order candidate beats any reversed one; clear a mark a
         // previous resolve round may have left behind (#404).
@@ -6164,7 +6182,7 @@ void resolve_operator(SymbolTable& st,
     {
         bool any_class_operand = false;
         for (const Node* a : args) {
-            if (a && operand_is_class_typed(*a, st, scope)) {
+            if (a && operand_is_class_typed(*a, st, scope, &registry)) {
                 any_class_operand = true;
                 break;
             }
@@ -6183,7 +6201,7 @@ void resolve_operator(SymbolTable& st,
     // call site (no `ns::operator+` syntax), so the qualification-
     // suppression check used by resolve_callee doesn't apply here.
     if (adl_allowed(res)) {
-        auto assoc = associated_entities(args, st, scope);
+        auto assoc = associated_entities(args, st, scope, &registry);
         auto adl = adl_lookup_functions(name, assoc.namespaces, assoc.classes);
         if (!adl.empty()) {
             functions = dedupe_by_ast_node(functions, adl);
@@ -6226,7 +6244,7 @@ void resolve_operator(SymbolTable& st,
         LookupResult eq_res = lookup(st, eq_req);
         auto eq_fns = filter_functions(eq_res);
         if (adl_allowed(eq_res)) {
-            auto assoc = associated_entities(eq_args, st, scope);
+            auto assoc = associated_entities(eq_args, st, scope, &registry);
             auto adl = adl_lookup_functions("operator==",
                                              assoc.namespaces,
                                              assoc.classes);
@@ -6236,14 +6254,14 @@ void resolve_operator(SymbolTable& st,
             }
         }
         if (eq_fns.empty()) return nullptr;
-        PickResult eq_pick = pick_best(eq_fns, eq_args, st, scope);
+        PickResult eq_pick = pick_best(eq_fns, eq_args, st, scope, nullptr, &registry);
         return materialise_pick(eq_pick, st, registry, diagnostics);
     };
 
     auto try_ne_rewrite = [&]() -> bool {
         if (op_node.punct_id != PunctuatorId::NotEqual) return false;
         if (args.size() != 2) return false;
-        if (!operand_is_class_typed(*args[0], st, scope)) return false;
+        if (!operand_is_class_typed(*args[0], st, scope, &registry)) return false;
         if (const Declaration* picked = find_eq_target(args)) {
             op_node.resolved_decl = picked;
             op_node.is_rewritten_eq = true;
@@ -6272,7 +6290,7 @@ void resolve_operator(SymbolTable& st,
         // The reversed candidate only exists when the RIGHT operand is
         // the class-typed one; a class-typed left operand was already
         // offered to the in-order search above.
-        if (!operand_is_class_typed(*args[1], st, scope)) return false;
+        if (!operand_is_class_typed(*args[1], st, scope, &registry)) return false;
         std::vector<const Node*> rev = {args[1], args[0]};
         if (const Declaration* picked = find_eq_target(rev)) {
             op_node.resolved_decl = picked;
@@ -6294,8 +6312,8 @@ void resolve_operator(SymbolTable& st,
             && p != PunctuatorId::LessEqual
             && p != PunctuatorId::GreaterEqual) return false;
         if (args.size() != 2) return false;
-        if (!operand_is_class_typed(*args[0], st, scope)
-            && !operand_is_class_typed(*args[1], st, scope)) return false;
+        if (!operand_is_class_typed(*args[0], st, scope, &registry)
+            && !operand_is_class_typed(*args[1], st, scope, &registry)) return false;
         if (const Declaration* mem_cmp =
                 try_member_operator(st, args, scope, "operator<=>",
                                       &registry, &diagnostics)) {
@@ -6310,7 +6328,7 @@ void resolve_operator(SymbolTable& st,
         LookupResult cmp_res = lookup(st, cmp_req);
         auto cmp_fns = filter_functions(cmp_res);
         if (adl_allowed(cmp_res)) {
-            auto assoc = associated_entities(args, st, scope);
+            auto assoc = associated_entities(args, st, scope, &registry);
             auto adl = adl_lookup_functions("operator<=>",
                                              assoc.namespaces,
                                              assoc.classes);
@@ -6320,7 +6338,7 @@ void resolve_operator(SymbolTable& st,
             }
         }
         if (cmp_fns.empty()) return false;
-        PickResult cmp_pick = pick_best(cmp_fns, args, st, scope);
+        PickResult cmp_pick = pick_best(cmp_fns, args, st, scope, nullptr, &registry);
         if (const Declaration* picked = materialise_pick(
                 cmp_pick, st, registry, diagnostics)) {
             op_node.resolved_decl = picked;
@@ -6334,7 +6352,7 @@ void resolve_operator(SymbolTable& st,
         if (!try_ne_rewrite() && !try_reversed_eq()) try_relational_rewrite();
         return;
     }
-    PickResult pick = pick_best(functions, args, st, scope);
+    PickResult pick = pick_best(functions, args, st, scope, nullptr, &registry);
     if (const Declaration* picked = materialise_pick(pick, st, registry, diagnostics)) {
         op_node.resolved_decl = picked;
         op_node.is_reversed_operands = false;  // in-order wins (#404)
