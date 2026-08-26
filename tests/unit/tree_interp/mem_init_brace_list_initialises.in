@@ -1,0 +1,35 @@
+// #872 — a brace mem-initialiser `S() : h{1, 2, 3} {}` ran NO
+// constructor: the mem-init parser rule flattened the braces into an
+// argument list, the lowerer picked a ctor by arity, found none for
+// three arguments and silently left the member default-initialised.
+// The braces now survive as an InitList and a class-typed member goes
+// through list-initialisation (initializer_list ctor first, then
+// ordinary ctors, then aggregate); bases, delegating ctors and scalar
+// members read the elements as before.
+#include <initializer_list>
+struct Holder {
+    Holder(std::initializer_list<int> il) : count((int)il.size()) { for (auto vv : il) sum += vv; }
+    Holder(int a, int b) : count(2), sum(a + b) {}
+    int count = -1; int sum = -1;
+};
+struct Pair { int a; int b; Pair(int x, int y) : a(x), b(y) {} };
+struct Base { int q; Base(int v) : q(v) {} };
+struct Agg { int x; int y; };
+struct S : Base {
+    Holder h; Holder g; Pair p; int n; Agg ag; double d;
+    S() : Base{3}, h{1, 2, 3}, g{4, 5}, p{7, 8}, n{9}, ag{1, 2}, d{2.5} {}
+};
+struct D { int v; D(int x) : v(x) {} D() : D{6} {} };
+int main() {
+    S s;
+    if (s.h.count != 3 || s.h.sum != 5) return 50;          // il ctor: count 3, sum -1+6
+    if (s.g.count != 2 || s.g.sum != 8) return 51;          // il ctor preferred over (int,int): sum -1+9 = 8
+    if (s.p.a != 7 || s.p.b != 8) return 52;                // ordinary ctor through braces
+    if (s.n != 9) return 53;                                // scalar brace mem-init
+    if (s.ag.x != 1 || s.ag.y != 2) return 54;              // aggregate member through braces
+    if (s.d != 2.5) return 55;
+    if (s.q != 3) return 56;                                // base brace mem-init
+    D dd;
+    if (dd.v != 6) return 57;                               // delegating brace mem-init
+    return 42;
+}

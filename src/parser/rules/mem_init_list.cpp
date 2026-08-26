@@ -151,15 +151,22 @@ public:
                             *p.children[s.name], *p.children[s.args]);
             mi->children.push_back(std::move(p.children[s.name]));
             Node& wrap = *p.children[s.args];
+            // #872 — brace-init keeps its InitList as the MemInit's
+            // initialiser: `h{1, 2, 3}` is list-initialisation
+            // ([class.base.init]/7 → [dcl.init.list]), which prefers an
+            // initializer_list constructor; flattening it into an
+            // ArgList made the lowerer pick by arity and run NO ctor.
+            // Consumers that only need the elements (base and
+            // delegating mem-inits, scalar members) read the
+            // InitList's children exactly as they read an ArgList's.
+            if (wrap.kind == NodeKind::InitList) {
+                mi->children.push_back(std::move(p.children[s.args]));
+                rep->children.push_back(std::move(mi));
+                continue;
+            }
             auto args_list = fresh(NodeKind::ArgList, wrap, wrap);
             if (wrap.kind == NodeKind::ParenExpr) {
                 args_list->children.push_back(std::move(wrap.children[0]));
-            } else if (wrap.kind == NodeKind::InitList) {
-                // Brace-init: each direct child is an Expr (commas
-                // were consumed during the InitList fold).
-                for (auto& a : wrap.children) {
-                    args_list->children.push_back(std::move(a));
-                }
             } else if (wrap.children.size() == 1
                        && wrap.children[0]->kind == NodeKind::ArgList) {
                 for (auto& a : wrap.children[0]->children) {

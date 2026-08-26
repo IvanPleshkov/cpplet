@@ -446,7 +446,10 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                                      std::vector<TypePtr>& arg_types) -> bool {
         if (!mem_init || mem_init->children.size() < 2) return true;
         const Node& args_n = *mem_init->children[1];
-        if (args_n.kind != NodeKind::ArgList) return true;
+        // #872 — a brace mem-init arrives as an InitList; its children
+        // are the elements, read exactly like an ArgList's.
+        if (args_n.kind != NodeKind::ArgList
+            && args_n.kind != NodeKind::InitList) return true;
         for (const auto& ac : args_n.children) {
             if (!ac) continue;
             IrNodePtr ir = lower_expr(*ac);
@@ -931,7 +934,8 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         const Node& args_n = *mi->children[1];
         const std::uint32_t field_idx = static_cast<std::uint32_t>(fi);
         TypePtr field_type = cls->fields[fi].type;
-        if (args_n.kind != NodeKind::ArgList) continue;
+        if (args_n.kind != NodeKind::ArgList
+            && args_n.kind != NodeKind::InitList) continue;
         // CB-126: when the field is class-typed and the mem-init
         // names a ctor argument list, route through the field's
         // ctor instead of bit-copying with a plain Assign.
@@ -950,6 +954,38 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         Class* field_cls = (field_type
                               && field_type->kind == TypeKind::Struct)
                                 ? field_type->class_def : nullptr;
+        // #872 — `: h{1, 2, 3}` on a class-typed member is LIST-
+        // initialisation: route it through the same brace-init
+        // member path the aggregate lowering uses
+        // (`emit_member_ctor_call` → initializer_list ctor first,
+        // then ordinary ctors, then aggregate). Before, the braces
+        // were flattened to an argument list and a class with only an
+        // initializer_list ctor and an (int, int) ctor got NO
+        // constructor call for three elements.
+        if (field_cls && args_n.kind == NodeKind::InitList) {
+            auto this_ref = make_node(IrKind::VarRef, *c);
+            this_ref->var_ref = this_param;
+            this_ref->type = this_param->type;
+            auto deref = make_node(IrKind::UnaryOp, *c);
+            deref->un_op = UnOp::Deref;
+            deref->type = module_->types.struct_of(cls);
+            deref->children.push_back(std::move(this_ref));
+            auto fa = make_node(IrKind::FieldAccess, *c);
+            fa->class_ref = cls;
+            fa->field_index = field_idx;
+            fa->type = field_type;
+            fa->children.push_back(std::move(deref));
+            if (emit_member_ctor_call(*block, field_cls, *fa, args_n)) {
+                continue;
+            }
+            // An AGGREGATE member (`Agg ag{1, 2}` with no ctor): the
+            // positional decomposition the aggregate lowering uses.
+            if (!class_needs_ctor_call(field_cls, args_n.children.size())
+                && emit_class_aggregate_assigns(*block, field_cls, *fa,
+                                                args_n)) {
+                continue;
+            }
+        }
         if (field_cls) {
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;
