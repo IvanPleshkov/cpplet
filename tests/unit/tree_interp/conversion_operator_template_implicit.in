@@ -1,0 +1,35 @@
+// #783 — `template <class T> operator T() const` never produced a
+// concrete conversion operator until instantiated for a target, so
+// `int i = a;` found nothing in the class's method list and the class
+// value fell through to the scalar Convert: 0, silently. The lowerer's
+// user-conversion step now finds the conversion-operator template
+// whose target IS its own type parameter, binds that parameter to the
+// destination type and instantiates it through the same late route the
+// constructor-template fallback uses (drain / resolve / collect).
+struct Any { int v = 42; template <class T> operator T() const { return (T)v; } };
+struct Half { double d = 2.5; template <class U> operator U() const { return (U)(d * 2); } };
+int take(int x) { return x; }
+double takes(double x) { return x; }
+
+int main() {
+    Any a;
+    int i = a;
+    if (i != 42) return 50;
+    long l = a;
+    if (l != 42) return 51;
+    double d = a;
+    if (d != 42.0) return 52;
+    bool b = a;
+    if (!b) return 53;
+    char c = a;
+    if (c != 42) return 54;
+    if (take(a) != 42) return 55;           // by-value argument binding
+    const Any& ra = a;
+    int j = ra;                             // through a reference
+    if (j != 42) return 56;
+    Half h;
+    int hi = h;
+    if (hi != 5) return 57;
+    if (takes(h) != 5.0) return 58;
+    return 42;
+}

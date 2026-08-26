@@ -1456,6 +1456,15 @@ private:
     // `instantiate_on_demand`. Returns the resulting concrete ctor
     // Function on success, nullptr when no match. CB-72.
     Function* try_instantiate_ctor_template(Class* cls, const Node& args_holder, const Node& loc_src);
+    // Deduction-free half of the above (shared with #783): instantiate
+    // `member` under `mapping`, drain/resolve/collect, return the method.
+    Function* instantiate_member_template_late(
+        const Node& member, const SubstitutionMap& mapping,
+        const SubstitutionPackMap& pack_mapping, Class* cls,
+        const Declaration* outer_inst, const Node& loc_src);
+    // #783 — `template<class T> operator T()` instantiated for `dst`.
+    Function* try_instantiate_conversion_template(Class* cls, TypePtr dst,
+                                                  const Node& loc_src);
 
     IrNodePtr build_class_ctor_call_block(const Node& var_decl_ast, Variable* v_ptr, const Node& args_holder);
 
@@ -2426,6 +2435,9 @@ private:
         Function* op_fn = nullptr;
         if (is_scalar_kind(dst)) {
             op_fn = find_scalar_conversion_op(cls, dst);
+            // #783 — a conversion-operator TEMPLATE has no concrete
+            // method until it is instantiated for this target.
+            if (!op_fn) op_fn = try_instantiate_conversion_template(cls, dst, src);
         } else if (dst->kind == TypeKind::Struct && dst->class_def
                    && dst->class_def != cls) {
             // Same class is a plain copy; base/derived slicing and

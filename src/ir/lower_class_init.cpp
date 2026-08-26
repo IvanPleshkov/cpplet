@@ -1663,6 +1663,375 @@ IrNodePtr Lowerer::build_il_new_block(const Node& n, IrNodePtr& new_node,
     return setup;
 }
 
+// Deduction-free half of the member-template instantiation the ctor
+// fallback performs: materialise `member` (a TemplateDecl of `cls`)
+// under `mapping`, drain / resolve / collect what that created, and
+// hand back the resulting concrete method. Shared with the conversion-
+// operator template route (#783).
+Function* Lowerer::instantiate_member_template_late(
+        const Node& member, const SubstitutionMap& mapping,
+        const SubstitutionPackMap& pack_mapping, Class* cls,
+        const Declaration* outer_inst, const Node& loc_src) {
+    // #855 — everything appended to the registry from here on is
+    // an instance born AFTER run_pipeline's resolve fixpoint, so
+    // nothing has pinned the call sites in its body yet. Remember
+    // where the tail starts; the drain below is followed by the
+    // resolve pass those instances missed.
+    const std::size_t pre_inst_entries = reg_.entries().size();
+    Declaration* inst_decl = outer_inst
+        ? instantiate_on_demand(member, mapping, pack_mapping,
+                                 outer_inst, st_, reg_, diag_)
+        : instantiate_on_demand(member, mapping, pack_mapping,
+                                 st_, reg_, diag_);
+    static const bool dbg_late = std::getenv("CPPLET_DBG_PICK") != nullptr;
+    if (dbg_late) {
+        std::fprintf(stderr, "[late-inst] inst_decl=%p ast=%p\n",
+                     (const void*)inst_decl,
+                     inst_decl ? (const void*)inst_decl->ast_node : nullptr);
+    }
+    if (!inst_decl || !inst_decl->ast_node) return nullptr;
+    // CB-183.c — the freshly-substituted ctor body may carry
+    // nested explicit TemplateIds like `new __fn_holder<R, F,
+    // Args...>(f)` whose primaries weren't reached by the
+    // batch `instantiate_all` pass (R/F/Args were dependent
+    // then; F is bound now). Drain those nested requests
+    // inline so the `new` sees a real
+    // `__fn_holder<int, fn-ptr, int>` instance to back its
+    // lowering. Then IR-collect any class instance not yet
+    // mapped in `class_ast_to_ir_` so downstream `lower_type`
+    // resolves the matching ir::Class.
+    // CB-190 — if the new ctor instance's tree contains a per-
+    // instance closure ClassDecl synthesized by
+    // `synthesize_pack_capture_closures` (any ClassDecl among
+    // the CtorDef's children — the synth pushes them there), the
+    // closure's local VarDecl has been retyped to the new class.
+    // Re-run overload resolution on the body so any CallExpr
+    // whose deduction depends on the closure's type re-deduces
+    // against the per-instance class and pins the right
+    // function-template instance (`runner<__lambda_0_0>` instead
+    // of the primary's `runner<__lambda_0>` instance). Skipping
+    // this re-resolve in the no-closure-synth case avoids
+    // disturbing already-correct sites that re-resolution might
+    // re-pin differently.
+    bool has_synth_closure = false;
+    if (inst_decl->ast_node) {
+        for (const auto& ch : inst_decl->ast_node->children) {
+            if (ch && ch->kind == NodeKind::ClassDecl) {
+                has_synth_closure = true;
+                break;
+            }
+        }
+    }
+    if (has_synth_closure) {
+        resolve_overloads(st_, reg_, diag_,
+                          const_cast<Node&>(*inst_decl->ast_node));
+    }
+    // #855 — DRAIN and RESOLVE to a fixpoint, not once each.
+    //
+    // The completion step the phase-time path gives every instance
+    // and this one used to skip: `run_pipeline`'s resolve fixpoint
+    // walks the whole registry, so an instance created BEFORE it
+    // has `resolved_decl` pinned on the call sites in its body;
+    // the ctor instance above and everything the drain
+    // materialises for it were created after, and arrive at the
+    // lowerer unpinned. `resolve_call_target_free` then falls back
+    // to UNQUALIFIED lookup of the callee's leaf name from the
+    // enclosing scope, which for a recursive static walker
+    // (`tget<U, Head, Tail...>::at` calling `tget<U, Tail...>::at`
+    // in std/variant) finds the enclosing class's OWN `at` and
+    // self-recurses until the storage chain runs out
+    // ("FieldAccess index out of range").
+    //
+    // The two halves feed each other, so ONE of each is not
+    // enough: the drain materialises instances the resolve pass
+    // must then walk, and the resolve pass' picker can itself
+    // instantiate — and THOSE were never drained, so their own
+    // nested TemplateIds stayed unmaterialised. Alternate until a
+    // resolve round adds nothing. The resolve half is restricted
+    // to the registry TAIL each round so no pre-existing,
+    // already-correct pin is re-derived — the same caution the
+    // `has_synth_closure` gate above encodes.
+    //
+    // Bounded like run_pipeline's two resolve fixpoints (#446):
+    // real input settles in one round (the very first resolve adds
+    // nothing), so exhausting the cap means the loop is not
+    // converging, and per #446 that is a HARD ERROR rather than a
+    // silent hand-off of a half-resolved tree to the lowerer. The
+    // cap mirrors `--max-resolve-rounds`' default of 8; it is a
+    // constant rather than a flag because nothing can reach it
+    // without a compiler bug.
+    constexpr int kMaxLateInstanceRounds = 8;
+    std::size_t walked_upto = pre_inst_entries;
+    // #856 — remember where the registry stood before the loop, so
+    // the CB-190 FuncDef-collection gate below can tell whether the
+    // loop actually minted anything (see the comment there).
+    const std::size_t pre_drain_entries = reg_.entries().size();
+    bool converged = false;
+    for (int round = 0; round < kMaxLateInstanceRounds; ++round) {
+        drain_pending_instances(st_, reg_, diag_);
+        const std::size_t before_resolve = reg_.entries().size();
+        resolve_overloads_in_new_instances(st_, reg_, diag_,
+                                            walked_upto);
+        const std::size_t after_resolve = reg_.entries().size();
+        // The walk's own index loop ran to the registry's end, so
+        // everything below `after_resolve` is resolved; the next
+        // round only has to look past it.
+        walked_upto = after_resolve;
+        if (after_resolve == before_resolve) {
+            converged = true;
+            break;
+        }
+    }
+    if (!converged) {
+        DiagnosticLocation eloc;
+        eloc.line =
+            static_cast<std::uint32_t>(loc_src.start_loc.line);
+        eloc.column =
+            static_cast<std::uint32_t>(loc_src.start_loc.column);
+        diag_.error(eloc,
+            "late template instantiation did not converge after "
+            + std::to_string(kMaxLateInstanceRounds)
+            + " drain/resolve rounds while instantiating a"
+              " constructor template; refusing to lower a"
+              " half-resolved instance");
+        return nullptr;
+    }
+    const bool late_resolved =
+        reg_.entries().size() != pre_drain_entries;
+    std::vector<const Node*> new_class_trees;
+    // Snapshot the pre-collection class set so we can detect
+    // closures synthesized into FuncDef/CtorDef instances below.
+    const std::size_t pre_class_count = module_->classes.size();
+    for (const auto& entry : reg_.entries()) {
+        if (!entry || entry->pruned || !entry->tree) continue;
+        if (entry->tree->kind != NodeKind::ClassDecl) continue;
+        if (class_ast_to_ir_.count(NodeKey{entry->tree.get()})) continue;
+        collect_classes(*entry->tree);
+        new_class_trees.push_back(entry->tree.get());
+    }
+    // CB-190 — also walk FuncDef/CtorDef instances for
+    // per-instance closure ClassDecls that `synthesize_pack_
+    // capture_closures` dropped into the function body's tree.
+    // The loop above filters to `kind == ClassDecl` entries, so
+    // a templated ctor instantiated on demand here (e.g. a
+    // `template<class F, class... Args> C(F, Args...)` with a
+    // pack-capture closure inside) misses the synth ClassDecls
+    // unless we recurse through its CtorDef/FuncDef explicitly.
+    // collect_classes' FuncDef + CtorDef cases recurse into
+    // children, so a single call per instance picks up the
+    // trailing synth ClassDecls.
+    for (const auto& entry : reg_.entries()) {
+        if (!entry || entry->pruned || !entry->tree) continue;
+        const NodeKind k = entry->tree->kind;
+        if (k != NodeKind::FuncDef && k != NodeKind::CtorDef) continue;
+        collect_classes(*entry->tree);
+    }
+    // Any new ir::Class added by the FuncDef/CtorDef walk above
+    // needs the standard flatten + collect_functions pass too.
+    for (std::size_t ci = pre_class_count; ci < module_->classes.size(); ++ci) {
+        Class* cls_p = module_->classes[ci].get();
+        if (!cls_p || !cls_p->ast_back) continue;
+        // Skip if already in new_class_trees (the first loop
+        // covered it via direct ClassDecl entry).
+        bool already = false;
+        for (const Node* t : new_class_trees) {
+            if (t == cls_p->ast_back) { already = true; break; }
+        }
+        if (already) continue;
+        new_class_trees.push_back(cls_p->ast_back);
+    }
+    // CB-190 — also collect any FuncDef instance added by the
+    // resolve_overloads-driven instantiate_on_demand above
+    // (e.g. `runner<__lambda_0_0>` requested fresh because the
+    // ctor's body now references a per-instance closure type).
+    // Without this, lower_call's `resolve_call_target_free`
+    // can't find the new Function in `fn_ast_to_ir_` and falls
+    // back to the previously-created primary-typed instance.
+    // Gated by `has_synth_closure` for the same reason as the
+    // resolve_overloads call above — plus `late_resolved` (#856):
+    // #855's drain/resolve fixpoint PINS the call sites inside the
+    // instances it mints, but nothing collects the FuncDef
+    // instances those pins point AT. A body that calls through a
+    // value (`f(args...)`) does not care — the lowerer resolves
+    // callable-object calls itself — but a body that DELEGATES to
+    // another template (`__fn_invoker<R, F>::call(f, args...)`, the
+    // shape [func.invoke]'s member-pointer arm needs) has no
+    // `ir::Function` to point at and lowers to
+    // `Placeholder "call target unresolved"`.
+    if (has_synth_closure || late_resolved) {
+        for (const auto& entry : reg_.entries()) {
+            if (!entry || entry->pruned || !entry->tree) continue;
+            const NodeKind ek = entry->tree->kind;
+            if (ek != NodeKind::FuncDef && ek != NodeKind::FuncDecl) continue;
+            if (fn_ast_to_ir_.count(NodeKey{entry->tree.get()})) continue;
+            Class* fn_owning = nullptr;
+            const bool fn_is_static_member =
+                entry->decl
+                && entry->decl->specialization_of
+                && entry->decl->specialization_of->is_static_member;
+            if (!fn_is_static_member
+                && entry->decl && entry->decl->owning_scope
+                && entry->decl->owning_scope->kind == ScopeKind::Class
+                && entry->decl->owning_scope->owning_decl
+                && entry->decl->owning_scope->owning_decl->ast_node) {
+                auto it = class_ast_to_ir_.find(NodeKey{entry->decl->owning_scope->owning_decl->ast_node});
+                if (it != class_ast_to_ir_.end()) {
+                    fn_owning = it->second;
+                }
+            }
+            collect_one_function(*entry->tree, fn_owning, {});
+        }
+    }
+    if (!new_class_trees.empty()) {
+        resolve_class_bases();
+        for (const Node* tree : new_class_trees) {
+            flatten_class_fields(*tree);
+            collect_functions(*tree);
+        }
+        // CB-183.d — vtable for the new classes. Inherit
+        // methods from bases first (`flatten_class_methods`)
+        // then build the per-class vtable so virtual dispatch
+        // through `__fn_base<R, Args...>* p_` lands on
+        // `__fn_holder<R, F, Args...>::invoke`. Both helpers
+        // walk `module_->classes` from the start; their internal
+        // idempotency (vtable populated only when empty;
+        // flatten guard skips already-flattened classes) keeps
+        // pre-existing classes untouched.
+        flatten_class_methods();
+        build_vtables();
+    }
+    // The instance Function may not yet be in `fn_ast_to_ir_`
+    // because the IR-collection pass ran before this on-demand
+    // instantiation. Register it now as a method of `cls`.
+    auto it = fn_ast_to_ir_.find(NodeKey{inst_decl->ast_node});
+    if (it == fn_ast_to_ir_.end()) {
+        const Node& inst_ast = *inst_decl->ast_node;
+        if (inst_ast.kind == NodeKind::CtorDef
+            || inst_ast.kind == NodeKind::CtorDecl) {
+            collect_one_constructor(inst_ast, cls, {});
+        } else {
+            collect_one_function(inst_ast, cls, {});
+        }
+        it = fn_ast_to_ir_.find(NodeKey{inst_decl->ast_node});
+    }
+    if (dbg_late) {
+        std::fprintf(stderr, "[late-inst] ir lookup found=%d owning_ok=%d\n",
+                     (int)(it != fn_ast_to_ir_.end()),
+                     (int)(it != fn_ast_to_ir_.end() && it->second
+                           && it->second->owning_class == cls));
+    }
+    // Any method of `cls` qualifies — the ctor route only ever passes
+    // constructor templates, the #783 route passes conversion
+    // operators.
+    if (it != fn_ast_to_ir_.end() && it->second
+        && it->second->owning_class == cls) {
+        // CB-155 — mark so the picker doesn't reuse this per-T
+        // instance for an arg of a different concrete type (e.g.
+        // `any(int)` instance picked up for `any(double)` and
+        // baking `sizeof(int)` into the discriminator).
+        it->second->is_template_instance = true;
+        return it->second;
+    }
+    return nullptr;
+}
+
+// #783 — `template<class T> operator T() const`: no concrete conversion
+// operator exists until the template is instantiated for the target,
+// so `int i = a;` found nothing and the class value fell through to
+// the scalar Convert (0). Find the conversion-operator template in the
+// class body whose target IS its own type parameter, bind that
+// parameter to `dst`, and instantiate through the same late route the
+// ctor-template fallback uses. Builtin integral / floating / bool
+// targets only; everything else keeps the old (no-op) answer.
+Function* Lowerer::try_instantiate_conversion_template(Class* cls, TypePtr dst,
+                                                       const Node& loc_src) {
+    static const bool dbg = std::getenv("CPPLET_DBG_PICK") != nullptr;
+    if (dbg) std::fprintf(stderr, "[conv-tmpl] cls=%s ast=%p dst=%d\n",
+                          cls ? std::string(cls->name).c_str() : "?", cls ? (const void*)cls->ast_back : nullptr,
+                          dst ? (int)dst->kind : -1);
+    if (!cls || !cls->ast_back || !dst) return nullptr;
+    NodePtr target = std::make_unique<Node>();
+    target->kind = NodeKind::BuiltinType;
+    target->start_loc = loc_src.start_loc;
+    target->end_loc = loc_src.end_loc;
+    switch (dst->kind) {
+        case TypeKind::Bool: target->keyword_id = KeywordId::Bool; break;
+        case TypeKind::Int:
+            switch (dst->int_.bits) {
+                case 8:  target->keyword_id = KeywordId::Char; break;
+                case 16: target->keyword_id = KeywordId::Short; break;
+                case 32: target->keyword_id = KeywordId::Int; break;
+                case 64: target->keyword_id = KeywordId::Long; break;
+                default: return nullptr;
+            }
+            if (!dst->int_.sgn) target->type_modifiers |= kTypeModUnsigned;
+            break;
+        case TypeKind::Float:
+            target->keyword_id = dst->float_.bits == 32 ? KeywordId::Float
+                                                        : KeywordId::Double;
+            break;
+        default: return nullptr;
+    }
+    const Node* class_body = nullptr;
+    for (const auto& c : cls->ast_back->children) {
+        if (c && c->kind == NodeKind::ClassBody) { class_body = c.get(); break; }
+    }
+    if (!class_body) return nullptr;
+    const Declaration* outer_inst = nullptr;
+    if (Scope* class_scope = st_.scope_for(cls->ast_back)) {
+        outer_inst = class_scope->owning_decl;
+    }
+    for (const auto& member : class_body->children) {
+        if (!member || member->kind != NodeKind::TemplateDecl) continue;
+        const Node* w = template_wrapped_decl(*member);
+        if (dbg) std::fprintf(stderr, "[conv-tmpl]   member tdecl wrapped kind=%d children=%zu\n",
+                              w ? (int)w->kind : -1, w ? w->children.size() : 0);
+        if (!w || w->kind != NodeKind::FuncDef || w->children.size() < 2) continue;
+        const Node& nm = *w->children[1];
+        if (dbg) std::fprintf(stderr, "[conv-tmpl]   name kind=%d nchildren=%zu text=%s\n",
+                              (int)nm.kind, nm.children.size(), std::string(nm.text).c_str());
+        if (nm.kind != NodeKind::OperatorName) continue;
+        // The conversion target: the OperatorName's child when the
+        // parser attached one, else the FuncDef's return-type slot
+        // (`operator T()` parses as `(FuncDef (NameRef T)
+        // (OperatorName operator T) …)`), else the name's own text.
+        std::string_view conv_target;
+        if (!nm.children.empty() && nm.children[0]
+            && nm.children[0]->kind == NodeKind::NameRef) {
+            conv_target = nm.children[0]->text;
+        } else if (w->children[0]
+                   && w->children[0]->kind == NodeKind::NameRef) {
+            conv_target = w->children[0]->text;
+        } else {
+            conv_target = nm.text;
+        }
+        // Exactly one TYPE parameter, and the conversion target names it.
+        if (member->children.empty() || !member->children[0]
+            || member->children[0]->kind != NodeKind::TemplateParamList
+            || member->children[0]->children.size() != 1
+            || !member->children[0]->children[0]
+            || member->children[0]->children[0]->kind != NodeKind::TemplateTypeParam
+            || member->children[0]->children[0]->children.empty()
+            || !member->children[0]->children[0]->children[0]
+            || member->children[0]->children[0]->children[0]->kind != NodeKind::NameRef) {
+            continue;
+        }
+        const std::string_view tparam =
+            member->children[0]->children[0]->children[0]->text;
+        if (conv_target != tparam) continue;
+        mark_dependent_names(st_, const_cast<Node&>(*member));
+        SubstitutionMap mapping;
+        mapping[tparam] = target.get();
+        SubstitutionPackMap pack_mapping;
+        Function* f = instantiate_member_template_late(
+                *member, mapping, pack_mapping, cls, outer_inst, loc_src);
+        if (dbg) std::fprintf(stderr, "[conv-tmpl]   instantiated -> %p\n", (const void*)f);
+        if (f) return f;
+    }
+    return nullptr;
+}
+
+
 // Member-template ctor instantiation fallback. Walks the class
 // body for `template<class U…> Cls(…params…)` ctors, deduces the
 // template args from the call's arg expressions, and triggers
@@ -1723,253 +2092,8 @@ Function* Lowerer::try_instantiate_ctor_template(Class* cls,
                                    pack_mapping, owned_storage)) {
             return nullptr;
         }
-        // #855 — everything appended to the registry from here on is
-        // an instance born AFTER run_pipeline's resolve fixpoint, so
-        // nothing has pinned the call sites in its body yet. Remember
-        // where the tail starts; the drain below is followed by the
-        // resolve pass those instances missed.
-        const std::size_t pre_inst_entries = reg_.entries().size();
-        Declaration* inst_decl = outer_inst
-            ? instantiate_on_demand(member, mapping, pack_mapping,
-                                     outer_inst, st_, reg_, diag_)
-            : instantiate_on_demand(member, mapping, pack_mapping,
-                                     st_, reg_, diag_);
-        if (!inst_decl || !inst_decl->ast_node) return nullptr;
-        // CB-183.c — the freshly-substituted ctor body may carry
-        // nested explicit TemplateIds like `new __fn_holder<R, F,
-        // Args...>(f)` whose primaries weren't reached by the
-        // batch `instantiate_all` pass (R/F/Args were dependent
-        // then; F is bound now). Drain those nested requests
-        // inline so the `new` sees a real
-        // `__fn_holder<int, fn-ptr, int>` instance to back its
-        // lowering. Then IR-collect any class instance not yet
-        // mapped in `class_ast_to_ir_` so downstream `lower_type`
-        // resolves the matching ir::Class.
-        // CB-190 — if the new ctor instance's tree contains a per-
-        // instance closure ClassDecl synthesized by
-        // `synthesize_pack_capture_closures` (any ClassDecl among
-        // the CtorDef's children — the synth pushes them there), the
-        // closure's local VarDecl has been retyped to the new class.
-        // Re-run overload resolution on the body so any CallExpr
-        // whose deduction depends on the closure's type re-deduces
-        // against the per-instance class and pins the right
-        // function-template instance (`runner<__lambda_0_0>` instead
-        // of the primary's `runner<__lambda_0>` instance). Skipping
-        // this re-resolve in the no-closure-synth case avoids
-        // disturbing already-correct sites that re-resolution might
-        // re-pin differently.
-        bool has_synth_closure = false;
-        if (inst_decl->ast_node) {
-            for (const auto& ch : inst_decl->ast_node->children) {
-                if (ch && ch->kind == NodeKind::ClassDecl) {
-                    has_synth_closure = true;
-                    break;
-                }
-            }
-        }
-        if (has_synth_closure) {
-            resolve_overloads(st_, reg_, diag_,
-                              const_cast<Node&>(*inst_decl->ast_node));
-        }
-        // #855 — DRAIN and RESOLVE to a fixpoint, not once each.
-        //
-        // The completion step the phase-time path gives every instance
-        // and this one used to skip: `run_pipeline`'s resolve fixpoint
-        // walks the whole registry, so an instance created BEFORE it
-        // has `resolved_decl` pinned on the call sites in its body;
-        // the ctor instance above and everything the drain
-        // materialises for it were created after, and arrive at the
-        // lowerer unpinned. `resolve_call_target_free` then falls back
-        // to UNQUALIFIED lookup of the callee's leaf name from the
-        // enclosing scope, which for a recursive static walker
-        // (`tget<U, Head, Tail...>::at` calling `tget<U, Tail...>::at`
-        // in std/variant) finds the enclosing class's OWN `at` and
-        // self-recurses until the storage chain runs out
-        // ("FieldAccess index out of range").
-        //
-        // The two halves feed each other, so ONE of each is not
-        // enough: the drain materialises instances the resolve pass
-        // must then walk, and the resolve pass' picker can itself
-        // instantiate — and THOSE were never drained, so their own
-        // nested TemplateIds stayed unmaterialised. Alternate until a
-        // resolve round adds nothing. The resolve half is restricted
-        // to the registry TAIL each round so no pre-existing,
-        // already-correct pin is re-derived — the same caution the
-        // `has_synth_closure` gate above encodes.
-        //
-        // Bounded like run_pipeline's two resolve fixpoints (#446):
-        // real input settles in one round (the very first resolve adds
-        // nothing), so exhausting the cap means the loop is not
-        // converging, and per #446 that is a HARD ERROR rather than a
-        // silent hand-off of a half-resolved tree to the lowerer. The
-        // cap mirrors `--max-resolve-rounds`' default of 8; it is a
-        // constant rather than a flag because nothing can reach it
-        // without a compiler bug.
-        constexpr int kMaxLateInstanceRounds = 8;
-        std::size_t walked_upto = pre_inst_entries;
-        // #856 — remember where the registry stood before the loop, so
-        // the CB-190 FuncDef-collection gate below can tell whether the
-        // loop actually minted anything (see the comment there).
-        const std::size_t pre_drain_entries = reg_.entries().size();
-        bool converged = false;
-        for (int round = 0; round < kMaxLateInstanceRounds; ++round) {
-            drain_pending_instances(st_, reg_, diag_);
-            const std::size_t before_resolve = reg_.entries().size();
-            resolve_overloads_in_new_instances(st_, reg_, diag_,
-                                                walked_upto);
-            const std::size_t after_resolve = reg_.entries().size();
-            // The walk's own index loop ran to the registry's end, so
-            // everything below `after_resolve` is resolved; the next
-            // round only has to look past it.
-            walked_upto = after_resolve;
-            if (after_resolve == before_resolve) {
-                converged = true;
-                break;
-            }
-        }
-        if (!converged) {
-            DiagnosticLocation eloc;
-            eloc.line =
-                static_cast<std::uint32_t>(loc_src.start_loc.line);
-            eloc.column =
-                static_cast<std::uint32_t>(loc_src.start_loc.column);
-            diag_.error(eloc,
-                "late template instantiation did not converge after "
-                + std::to_string(kMaxLateInstanceRounds)
-                + " drain/resolve rounds while instantiating a"
-                  " constructor template; refusing to lower a"
-                  " half-resolved instance");
-            return nullptr;
-        }
-        const bool late_resolved =
-            reg_.entries().size() != pre_drain_entries;
-        std::vector<const Node*> new_class_trees;
-        // Snapshot the pre-collection class set so we can detect
-        // closures synthesized into FuncDef/CtorDef instances below.
-        const std::size_t pre_class_count = module_->classes.size();
-        for (const auto& entry : reg_.entries()) {
-            if (!entry || entry->pruned || !entry->tree) continue;
-            if (entry->tree->kind != NodeKind::ClassDecl) continue;
-            if (class_ast_to_ir_.count(NodeKey{entry->tree.get()})) continue;
-            collect_classes(*entry->tree);
-            new_class_trees.push_back(entry->tree.get());
-        }
-        // CB-190 — also walk FuncDef/CtorDef instances for
-        // per-instance closure ClassDecls that `synthesize_pack_
-        // capture_closures` dropped into the function body's tree.
-        // The loop above filters to `kind == ClassDecl` entries, so
-        // a templated ctor instantiated on demand here (e.g. a
-        // `template<class F, class... Args> C(F, Args...)` with a
-        // pack-capture closure inside) misses the synth ClassDecls
-        // unless we recurse through its CtorDef/FuncDef explicitly.
-        // collect_classes' FuncDef + CtorDef cases recurse into
-        // children, so a single call per instance picks up the
-        // trailing synth ClassDecls.
-        for (const auto& entry : reg_.entries()) {
-            if (!entry || entry->pruned || !entry->tree) continue;
-            const NodeKind k = entry->tree->kind;
-            if (k != NodeKind::FuncDef && k != NodeKind::CtorDef) continue;
-            collect_classes(*entry->tree);
-        }
-        // Any new ir::Class added by the FuncDef/CtorDef walk above
-        // needs the standard flatten + collect_functions pass too.
-        for (std::size_t ci = pre_class_count; ci < module_->classes.size(); ++ci) {
-            Class* cls_p = module_->classes[ci].get();
-            if (!cls_p || !cls_p->ast_back) continue;
-            // Skip if already in new_class_trees (the first loop
-            // covered it via direct ClassDecl entry).
-            bool already = false;
-            for (const Node* t : new_class_trees) {
-                if (t == cls_p->ast_back) { already = true; break; }
-            }
-            if (already) continue;
-            new_class_trees.push_back(cls_p->ast_back);
-        }
-        // CB-190 — also collect any FuncDef instance added by the
-        // resolve_overloads-driven instantiate_on_demand above
-        // (e.g. `runner<__lambda_0_0>` requested fresh because the
-        // ctor's body now references a per-instance closure type).
-        // Without this, lower_call's `resolve_call_target_free`
-        // can't find the new Function in `fn_ast_to_ir_` and falls
-        // back to the previously-created primary-typed instance.
-        // Gated by `has_synth_closure` for the same reason as the
-        // resolve_overloads call above — plus `late_resolved` (#856):
-        // #855's drain/resolve fixpoint PINS the call sites inside the
-        // instances it mints, but nothing collects the FuncDef
-        // instances those pins point AT. A body that calls through a
-        // value (`f(args...)`) does not care — the lowerer resolves
-        // callable-object calls itself — but a body that DELEGATES to
-        // another template (`__fn_invoker<R, F>::call(f, args...)`, the
-        // shape [func.invoke]'s member-pointer arm needs) has no
-        // `ir::Function` to point at and lowers to
-        // `Placeholder "call target unresolved"`.
-        if (has_synth_closure || late_resolved) {
-            for (const auto& entry : reg_.entries()) {
-                if (!entry || entry->pruned || !entry->tree) continue;
-                const NodeKind ek = entry->tree->kind;
-                if (ek != NodeKind::FuncDef && ek != NodeKind::FuncDecl) continue;
-                if (fn_ast_to_ir_.count(NodeKey{entry->tree.get()})) continue;
-                Class* fn_owning = nullptr;
-                const bool fn_is_static_member =
-                    entry->decl
-                    && entry->decl->specialization_of
-                    && entry->decl->specialization_of->is_static_member;
-                if (!fn_is_static_member
-                    && entry->decl && entry->decl->owning_scope
-                    && entry->decl->owning_scope->kind == ScopeKind::Class
-                    && entry->decl->owning_scope->owning_decl
-                    && entry->decl->owning_scope->owning_decl->ast_node) {
-                    auto it = class_ast_to_ir_.find(NodeKey{entry->decl->owning_scope->owning_decl->ast_node});
-                    if (it != class_ast_to_ir_.end()) {
-                        fn_owning = it->second;
-                    }
-                }
-                collect_one_function(*entry->tree, fn_owning, {});
-            }
-        }
-        if (!new_class_trees.empty()) {
-            resolve_class_bases();
-            for (const Node* tree : new_class_trees) {
-                flatten_class_fields(*tree);
-                collect_functions(*tree);
-            }
-            // CB-183.d — vtable for the new classes. Inherit
-            // methods from bases first (`flatten_class_methods`)
-            // then build the per-class vtable so virtual dispatch
-            // through `__fn_base<R, Args...>* p_` lands on
-            // `__fn_holder<R, F, Args...>::invoke`. Both helpers
-            // walk `module_->classes` from the start; their internal
-            // idempotency (vtable populated only when empty;
-            // flatten guard skips already-flattened classes) keeps
-            // pre-existing classes untouched.
-            flatten_class_methods();
-            build_vtables();
-        }
-        // The instance Function may not yet be in `fn_ast_to_ir_`
-        // because the IR-collection pass ran before this on-demand
-        // instantiation. Register it now as a method of `cls`.
-        auto it = fn_ast_to_ir_.find(NodeKey{inst_decl->ast_node});
-        if (it == fn_ast_to_ir_.end()) {
-            const Node& inst_ast = *inst_decl->ast_node;
-            if (inst_ast.kind == NodeKind::CtorDef
-                || inst_ast.kind == NodeKind::CtorDecl) {
-                collect_one_constructor(inst_ast, cls, {});
-            } else {
-                collect_one_function(inst_ast, cls, {});
-            }
-            it = fn_ast_to_ir_.find(NodeKey{inst_decl->ast_node});
-        }
-        if (it != fn_ast_to_ir_.end() && it->second
-            && it->second->is_constructor
-            && it->second->owning_class == cls) {
-            // CB-155 — mark so the picker doesn't reuse this per-T
-            // instance for an arg of a different concrete type (e.g.
-            // `any(int)` instance picked up for `any(double)` and
-            // baking `sizeof(int)` into the discriminator).
-            it->second->is_template_instance = true;
-            return it->second;
-        }
-        return nullptr;
+        return instantiate_member_template_late(member, mapping, pack_mapping,
+                                                cls, outer_inst, loc_src);
     };
 
     // Pass 1 — gated body-order pick. Restricted to two shapes where
