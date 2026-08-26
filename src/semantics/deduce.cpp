@@ -1427,6 +1427,66 @@ void bind_injected_class_name(Node& n, std::string_view cls,
     }
 }
 
+// #987 — a member's return type that NAMES A CLASS NESTED IN THE
+// PRIMARY (`iterator find();` inside `template <class V> struct Map`)
+// is invariant under substitution: the nested name mentions no
+// template param, so `substitute` hands it straight back and the copy
+// keeps the PRIMARY's nested class as its `resolved_decl`. Two things
+// then go wrong for a caller asking what `auto it = m.find();` is:
+// the primary's nested class still spells its members in `V`, and the
+// BARE name `iterator` is not reachable by ordinary lookup from the
+// call site at all — so `it->v` inferred nothing and the range-for
+// over it lowered to `Placeholder "(Reference ?).begin"`.
+// Re-pin such names to the RECEIVER INSTANCE's own nested class,
+// whose members are already substituted.
+//
+// Deliberately narrow: only a NameRef whose text names a direct TYPE
+// member of the PRIMARY's class scope is touched, and only when the
+// receiver instance has a nested type of the same name. The node's
+// spelling is untouched — this moves a pin, never a name, so the two
+// canonical-spelling contracts stay where they are.
+void rebind_nested_class_names(Node& n,
+                               const Scope& primary_class_scope,
+                               const Scope& instance_class_scope) {
+    auto nested_type = [](const std::vector<Declaration*>* v)
+                           -> const Declaration* {
+        if (!v) return nullptr;
+        for (Declaration* d : *v) {
+            if (d && d->kind == DeclKind::Type && d->introduced_scope) {
+                return d;
+            }
+        }
+        return nullptr;
+    };
+    if (n.kind == NodeKind::NameRef && !n.text.empty()
+        && nested_type(primary_class_scope.find_direct(n.text))) {
+        if (const Declaration* inst =
+                nested_type(instance_class_scope.find_direct(n.text))) {
+            n.resolved_decl = inst;
+        }
+    }
+    for (auto& c : n.children) {
+        if (c) {
+            rebind_nested_class_names(*c, primary_class_scope,
+                                      instance_class_scope);
+        }
+    }
+}
+
+// The Class scope of a class Declaration: for a class TEMPLATE the
+// `introduced_scope` is the TemplateParams wrapper and the members
+// live one level down; for an instantiated spec it IS the Class
+// scope. Same walk the member-access branch of `infer_type` does.
+const Scope* class_member_scope(const Declaration* d) {
+    if (!d || !d->introduced_scope) return nullptr;
+    const Scope* s = d->introduced_scope;
+    if (s->kind == ScopeKind::Class) return s;
+    for (const Scope* c : s->children) {
+        if (c && c->kind == ScopeKind::Class) return c;
+    }
+    return nullptr;
+}
+
 // CB-72: a method / member operator picked on a class TEMPLATE spells
 // its return type in the PRIMARY's template params (`T&`), even when
 // the receiver is a concrete instance. Substitute those params from the
@@ -1438,7 +1498,8 @@ NodePtr substitute_member_ret(const Declaration& member,
                                const Node& receiver,
                                const Node& ret,
                                SymbolTable& st,
-                               const Scope* scope) {
+                               const Scope* scope,
+                               const InstanceRegistry* registry = nullptr) {
     if (!member.owning_scope
         || member.owning_scope->kind != ScopeKind::Class
         || !member.owning_scope->owning_decl
@@ -1499,6 +1560,16 @@ NodePtr substitute_member_ret(const Declaration& member,
             return deep_copy(*base_t);
         }
         bind_injected_class_name(*sr.tree, cls_name, *base_t);
+    }
+    // #987 — re-pin any nested-class name the substitution left alone
+    // to the receiver instance's own nested class (see the comment on
+    // `rebind_nested_class_names`).
+    if (const Scope* inst_scope = class_member_scope(
+            resolve_class_decl_for_type(base_t, st, scope, registry))) {
+        if (inst_scope != member.owning_scope) {
+            rebind_nested_class_names(*sr.tree, *member.owning_scope,
+                                      *inst_scope);
+        }
     }
     return std::move(sr.tree);
 }
@@ -2086,7 +2157,7 @@ NodePtr infer_type(const Node& expr,
                         && expr.children[0]) {
                         if (NodePtr subst = substitute_member_ret(
                                 *expr.resolved_decl, *expr.children[0],
-                                *ret, st, scope)) {
+                                *ret, st, scope, registry)) {
                             return subst;
                         }
                     }
@@ -2766,7 +2837,7 @@ NodePtr infer_type(const Node& expr,
                     NodePtr ret_copy = deep_copy(*fn.children[0]);
                     if (NodePtr subst = substitute_member_ret(
                             *method.resolved_decl, *expr.children[0],
-                            *ret_copy, st, scope)) {
+                            *ret_copy, st, scope, registry)) {
                         if (!type_contains_auto_anchor(*subst)) {
                             return subst;
                         }
@@ -3312,6 +3383,35 @@ NodePtr infer_type(const Node& expr,
                             }
                         }
                     }
+                }
+            }
+            // #987 — every attempt above asks a NAME-based question,
+            // and a class NESTED IN A CLASS-TEMPLATE INSTANCE has no
+            // answer to it: it is filed inside the instance's own
+            // scope under its BARE name (`iterator`), unreachable from
+            // the call site. The receiver's type node carries the pin
+            // instead (`substitute_member_ret` re-points it at the
+            // instance's nested class), so trust it as a LAST resort —
+            // after every existing lookup has failed to reach a class
+            // scope, which keeps the cb105 spelling contract intact.
+            if ((base->kind == NodeKind::NameRef
+                 || base->kind == NodeKind::QualifiedName)
+                && base->resolved_decl
+                && base->resolved_decl->kind == DeclKind::Type
+                && base->resolved_decl->introduced_scope) {
+                bool have_scope = false;
+                if (res.found_any() && !res.is_ambiguous) {
+                    for (const Declaration* d : res.candidates) {
+                        if (d && d->kind == DeclKind::Type
+                            && d->introduced_scope) {
+                            have_scope = true;
+                            break;
+                        }
+                    }
+                }
+                if (!have_scope) {
+                    res = LookupResult{};
+                    res.candidates.push_back(base->resolved_decl);
                 }
             }
             if (!res.found_any() || res.is_ambiguous) return nullptr;

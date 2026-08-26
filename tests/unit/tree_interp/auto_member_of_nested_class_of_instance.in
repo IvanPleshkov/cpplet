@@ -1,0 +1,65 @@
+// #987 — `auto` must deduce a member reached through an object whose class is
+// NESTED inside a class-template instance (`Map<Node>::iterator`).  The nested
+// class is filed inside the instance's own scope under its BARE name, so the
+// name-based receiver lookup in `infer_type` never reached it: `auto& r =
+// it->v;` stayed untyped and the range-for over it lowered to
+// Placeholder "member-call on non-class type: (Reference ?).begin"/".end".
+template <class T>
+struct Vec {
+    T d[3];
+    T* begin() { return d; }
+    T* end() { return d + 3; }
+};
+
+struct E { int x; };
+
+template <class V>
+struct Map {
+    struct iterator {          // nested in a class template
+        V* p;
+        V* operator->() const { return p; }
+    };
+    V storage;
+    iterator find() { return iterator{&storage}; }
+};
+
+struct Node { Vec<E> v; };
+
+// `it` is a `Map<Node>::iterator`; `auto& r` must land on `Vec<E>&`.
+int through_arrow(Map<Node>& m) {
+    auto it = m.find();
+    auto& r = it->v;
+    int s = 0;
+    for (const E& e : r) s += e.x;
+    return s;
+}
+
+// The user `operator->` is not the trigger — a plain deref of the nested
+// class's pointer member has to work the same way.
+int through_deref(Map<Node>& m) {
+    auto it = m.find();
+    auto& r = (*it.p).v;
+    int s = 0;
+    for (const E& e : r) s += e.x;
+    return s;
+}
+
+// Control: the same `auto&` on a member of a plain struct always worked.
+int plain(Map<Node>& m) {
+    Node& n = m.storage;
+    auto& r = n.v;
+    int s = 0;
+    for (const E& e : r) s += e.x;
+    return s;
+}
+
+int main() {
+    Map<Node> m;
+    m.storage.v.d[0] = E{1};
+    m.storage.v.d[1] = E{2};
+    m.storage.v.d[2] = E{3};
+    if (plain(m) != 6) return 50;         // 50: control regressed
+    if (through_arrow(m) != 6) return 51;  // 51: `auto` through `it->v`
+    if (through_deref(m) != 6) return 52;  // 52: `auto` through `(*it.p).v`
+    return 42;
+}
