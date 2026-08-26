@@ -1,0 +1,56 @@
+// #759 — a virtual overridden with a COVARIANT return type must
+// register as an override. `D::clone` returns `D*` where `A::clone`
+// returns `A*`; before the fix `matches_override` demanded identical
+// return types, so `A::clone` stayed in the slot and `a->clone()`
+// silently produced a base-class object (every later virtual call on
+// it was then wrong too — here `id()` answered 1 instead of 2).
+
+struct A {
+    int a;
+    A() : a(11) {}
+    virtual A* clone() { return new A(); }
+    virtual A& self() { return *this; }
+    virtual int id() { return 1; }
+    virtual int sum() { return a; }
+    virtual ~A() {}
+};
+
+struct D : A {
+    int d;
+    D() : d(22) {}
+    D* clone() override { return new D(); }
+    D& self() override { return *this; }
+    int id() override { return 2; }
+    int sum() override { return a + d; }
+};
+
+int main() {
+    D obj;
+    A* p = &obj;
+
+    // 1. the covariant `clone` dispatches to D::clone, so the
+    //    returned object is a D and its own virtuals answer.
+    A* c = p->clone();
+    if (c->id() != 2) return 50;
+
+    // 2. the clone really is a full D — a virtual reading BOTH
+    //    subobjects sees 11 + 22.
+    if (c->sum() != 33) return 51;
+
+    // 3. and the inherited data member is readable through the
+    //    base pointer.
+    if (c->a != 11) return 52;
+    delete c;
+
+    // 4. covariant REFERENCE returns override the same way.
+    if (p->self().id() != 2) return 53;
+
+    // 5. called through the DERIVED static type the call still
+    //    yields the derived type, so `D*` binds without a cast.
+    D* dc = obj.clone();
+    if (dc->id() != 2) return 54;
+    if (dc->d != 22) return 55;
+    delete dc;
+
+    return 42;
+}

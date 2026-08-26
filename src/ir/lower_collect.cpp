@@ -3,6 +3,7 @@
 #include "semantics/aggregate.h"
 #include "semantics/fold_constants.h"
 
+#include <algorithm>
 #include <map>
 
 // Phase A/B collection + post-collection setup.
@@ -619,11 +620,71 @@ void Lowerer::flatten_class_methods() {
     }
 }
 
+namespace {
+
+// Is `base` a (direct or indirect, virtual or not) base class of
+// `derived`?  A local BFS: the covariant-return test below only
+// needs the yes/no, and it runs while vtables are being built —
+// before `flatten_class_fields` results can be trusted for every
+// class in the module — so it walks the CLASS graph (`bases` /
+// `virtual_subobjects`) rather than the field layout the Lowerer's
+// `path_to_subobject` indexes.
+bool return_class_derives_from(const Class* derived, const Class* base) {
+    if (!derived || !base || derived == base) return false;
+    std::vector<const Class*> work{derived};
+    std::vector<const Class*> seen;
+    while (!work.empty()) {
+        const Class* c = work.back();
+        work.pop_back();
+        if (!c) continue;
+        if (std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
+        seen.push_back(c);
+        if (seen.size() > 256) return false;  // malformed-graph backstop
+        for (const Class* b : c->bases) {
+            if (b == base) return true;
+            work.push_back(b);
+        }
+        for (const Class* vb : c->virtual_subobjects) {
+            if (vb == base) return true;
+            work.push_back(vb);
+        }
+    }
+    return false;
+}
+
+// [class.virtual]/8 — covariant return types. `D::f` overrides
+// `B::f` even with a DIFFERENT return type, provided both returns
+// are pointers to classes (or both references to classes, of the
+// same form), and the class `D::f` returns is derived from the one
+// `B::f` returns. cv-qualification is not part of the check here
+// because the IR type system carries no cv bit at all.
+bool is_covariant_return(TypePtr base_ret, TypePtr derived_ret) {
+    if (!base_ret || !derived_ret) return false;
+    if (base_ret->kind != derived_ret->kind) return false;
+    if (base_ret->kind == TypeKind::Reference
+        && base_ret->ref_is_rvalue != derived_ret->ref_is_rvalue) {
+        return false;
+    }
+    if (base_ret->kind != TypeKind::Pointer
+        && base_ret->kind != TypeKind::Reference) {
+        return false;
+    }
+    TypePtr b = base_ret->pointee;
+    TypePtr d = derived_ret->pointee;
+    if (!b || !d) return false;
+    if (b->kind != TypeKind::Struct || d->kind != TypeKind::Struct) {
+        return false;
+    }
+    return return_class_derives_from(d->class_def, b->class_def);
+}
+
+}  // namespace
+
 // Two virtuals match for "override" purposes if they share a
 // name, take the same param-type sequence (excluding the
-// implicit `this`, which is `Base*` vs `Derived*`), and have the
-// same return type. Covariant returns and `const` qualifiers are
-// ignored for V1 — extend when a real program needs them.
+// implicit `this`, which is `Base*` vs `Derived*`), and have
+// return types that are either identical or COVARIANT (#759).
+// `const` qualifiers are still ignored — the IR carries no cv bit.
 bool Lowerer::matches_override(Function* base, Function* derived) {
     if (!base || !derived) return false;
     // Destructors override across differing names — `~Base` and
@@ -640,7 +701,10 @@ bool Lowerer::matches_override(Function* base, Function* derived) {
             return false;
         }
     }
-    if (base->return_type != derived->return_type) return false;
+    if (base->return_type != derived->return_type
+        && !is_covariant_return(base->return_type, derived->return_type)) {
+        return false;
+    }
     return true;
 }
 

@@ -337,9 +337,11 @@ private:
 
     // Two virtuals match for "override" purposes if they share a
     // name, take the same param-type sequence (excluding the
-    // implicit `this`, which is `Base*` vs `Derived*`), and have the
-    // same return type. Covariant returns and `const` qualifiers are
-    // ignored for V1 — extend when a real program needs them.
+    // implicit `this`, which is `Base*` vs `Derived*`), and have
+    // return types that are either identical or COVARIANT per
+    // [class.virtual]/8 (#759 — the clone/prototype idiom).
+    // `const` qualifiers are still ignored: the IR type system
+    // carries no cv bit to compare.
     static bool matches_override(Function* base, Function* derived);
 
     // #646 — a member OPERATOR reached through a base reference must

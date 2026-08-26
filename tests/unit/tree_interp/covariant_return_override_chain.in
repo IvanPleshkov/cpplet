@@ -1,0 +1,71 @@
+// #759, second half — the covariance rule must stay ONE-SIDED.
+// A three-level chain (A <- B <- C) re-covaries at every level, and
+// each level's slot must hold the most-derived override. The `U`
+// arm is the control: a member that merely LOOKS covariant (a
+// pointer return, one argument fewer in common with nothing) but has a
+// DIFFERENT NAME must not take over `A::clone`'s slot. (The genuinely
+// ill-formed shape — same name, same parameters, UNRELATED return
+// class — is rejected by a conforming compiler and so cannot be a
+// runnable test; cpplet accepts it silently and leaves `A::clone` in
+// the slot, verified by hand in the #759 review.)
+
+struct Other { int z; };
+
+struct A {
+    virtual A* clone() { return new A(); }
+    virtual int id() { return 1; }
+    virtual ~A() {}
+};
+
+struct B : A {
+    B* clone() override { return new B(); }
+    int id() override { return 2; }
+};
+
+struct C : B {
+    C* clone() override { return new C(); }
+    int id() override { return 3; }
+};
+
+struct U : A {
+    // Different NAME, unrelated return type -> not an override of
+    // A::clone (a separate, non-virtual member).
+    Other* clone2() { return 0; }
+    int id() override { return 9; }
+};
+
+int main() {
+    // 1. three levels deep: the C override wins.
+    C cobj;
+    A* pc = &cobj;
+    A* c1 = pc->clone();
+    if (c1->id() != 3) return 50;
+    delete c1;
+
+    // 2. the middle level is an override of A AND overridden by C,
+    //    and dispatching a B object still lands on B::clone.
+    B bobj;
+    A* pb = &bobj;
+    A* c2 = pb->clone();
+    if (c2->id() != 2) return 51;
+    delete c2;
+
+    // 3. a B* static receiver gets a B* back (covariant at the
+    //    static type too).
+    B* c3 = bobj.clone();
+    if (c3->id() != 2) return 52;
+    delete c3;
+
+    // 4. control: U declares no `clone` of its own, so A::clone stays
+    //    in the slot and cloning a U yields a plain A.
+    U uobj;
+    A* pu = &uobj;
+    A* c4 = pu->clone();
+    if (c4->id() != 1) return 53;
+    delete c4;
+
+    // 5. ...while U's ordinary same-signature override still works.
+    if (pu->id() != 9) return 54;
+
+    return 42;
+}

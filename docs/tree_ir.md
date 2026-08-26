@@ -230,8 +230,12 @@ Tests: `tests/unit/tree_ir/` — `minimal_main`, `free_functions_call`,
   `virtual_multi_derived` (three subclasses), `virtual_no_override`
   (inheritance falls back to base implementation). 533/533
   (release + debug-with-asserts).
+- Covariant returns register as overrides since #759
+  (`is_covariant_return` in
+  [src/ir/lower_collect.cpp](../src/ir/lower_collect.cpp); tests
+  `covariant_return_override`, `covariant_return_override_chain`).
 - **Deferred**: real vtable construction (single combined table
-  per class, slot assignment, covariant returns), virtual
+  per class, slot assignment), virtual
   inheritance (Phase 5e), `override` / `final` keyword checks.
 
 ### Phase 5e — Virtual inheritance
