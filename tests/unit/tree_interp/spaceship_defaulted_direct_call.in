@@ -1,0 +1,32 @@
+// #760 — a defaulted `operator<=>` had NO body: the pass that derives
+// the relational operators from it compared the fields directly and
+// never gave the `<=>` itself a definition, so a direct `a <=> b`
+// reached the interpreter as a call to a body-less function. The pass
+// now synthesises the memberwise body ([class.spaceship]/3), names the
+// parameters like its siblings, and pins an `auto` return type to the
+// comparison category (partial_ordering with a floating member).
+#include <compare>
+struct P { int x; auto operator<=>(const P&) const = default; };
+struct Q { int a; int b; auto operator<=>(const Q&) const = default; bool operator==(const Q&) const = default; };
+struct F { double d; auto operator<=>(const F&) const = default; };
+struct G { int v; friend auto operator<=>(const G&, const G&) = default; };
+struct H { int v; std::strong_ordering operator<=>(const H&) const = default; };
+int main() {
+    P a{1}, b{2}, c{1};
+    auto r = a <=> b;
+    if (!(r < 0)) return 50;
+    if (!((b <=> a) > 0)) return 51;
+    if (!((a <=> c) == 0)) return 52;
+    if (!std::is_lt(a <=> b) || !std::is_eq(a <=> c) || !std::is_gt(b <=> a)) return 53;
+    Q q1{1, 5}, q2{1, 7}, q3{2, 0};
+    if (!((q1 <=> q2) < 0) || !((q3 <=> q2) > 0) || !((q1 <=> q1) == 0)) return 54;
+    F f1{1.5}, f2{2.5};
+    if (!((f1 <=> f2) < 0) || !((f2 <=> f1) > 0) || !((f1 <=> f1) == 0)) return 55;
+    G g1{3}, g2{4};
+    if (!((g1 <=> g2) < 0) || !((g2 <=> g1) > 0)) return 56;
+    H h1{9}, h2{8};
+    std::strong_ordering so = h1 <=> h2;
+    if (so != std::strong_ordering::greater) return 57;
+    if (!(a < b) || (a > b) || !(a <= c) || !(b >= a)) return 58;   // derived relops still fine
+    return 42;
+}

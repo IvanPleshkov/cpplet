@@ -3,7 +3,14 @@
     (Scope Class
       (Decl Variable x)
       (Decl Variable y)
-      (Decl Function operator<=>)
+      (Decl Function operator<=>
+        (Scope Function
+          (Decl Variable __rhs)
+          (Scope Block
+            (Scope Block)
+            (Scope Block)
+            (Scope Block)
+            (Scope Block))))
       (Decl Function operator<
         (Scope Function
           (Decl Variable __rhs)

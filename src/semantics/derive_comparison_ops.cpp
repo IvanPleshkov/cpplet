@@ -1,3 +1,4 @@
+#include <functional>
 #include "semantics/derive_comparison_ops.h"
 
 #include "parser/ast.h"
@@ -347,6 +348,90 @@ NodePtr build_equality_body(bool is_eq,
 // `__rhs`. For friend form (two source params), produces two
 // ParamDecls named `__lhs` and `__rhs`. The types are copied from the
 // source params verbatim.
+// `std::<cat>::<member>` as a QualifiedName (three NameRef slots).
+NodePtr make_std_ordering(std::string_view cat, std::string_view member,
+                          const Node& src) {
+    auto qn = std::make_unique<Node>();
+    qn->kind = NodeKind::QualifiedName;
+    qn->start_loc = src.start_loc;
+    qn->end_loc = src.end_loc;
+    qn->children.push_back(make_name_ref("std", src));
+    qn->children.push_back(make_name_ref(cat, src));
+    qn->children.push_back(make_name_ref(member, src));
+    return qn;
+}
+
+// `if (cond) return <expr>;` — `make_if_return` with the bool literal
+// swapped for an arbitrary expression (the shape stays whatever that
+// helper builds).
+NodePtr make_if_return_expr(NodePtr cond, NodePtr expr, const Node& src) {
+    NodePtr ifs = make_if_return(std::move(cond), true, src);
+    std::function<bool(Node&)> swap_ret;
+    swap_ret = [&](Node& n) -> bool {
+        if (n.kind == NodeKind::ReturnStmt && !n.children.empty()) {
+            n.children[0] = std::move(expr);
+            return true;
+        }
+        for (auto& c : n.children) {
+            if (c && swap_ret(*c)) return true;
+        }
+        return false;
+    };
+    swap_ret(*ifs);
+    return ifs;
+}
+
+// True when any data member is a floating-point builtin — the
+// defaulted `<=>` then yields `std::partial_ordering`
+// ([class.spaceship]/4: the common comparison category).
+bool class_has_floating_field(const Node& body) {
+    for (const auto& c : body.children) {
+        if (!c || c->kind != NodeKind::VarDecl) continue;
+        if (c->children.empty() || !c->children[0]) continue;
+        const Node* t = c->children[0].get();
+        while (t && t->kind == NodeKind::QualifiedType && !t->children.empty()) {
+            t = t->children[0].get();
+        }
+        if (t && t->kind == NodeKind::BuiltinType
+            && (t->keyword_id == KeywordId::Float
+                || t->keyword_id == KeywordId::Double)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// #760 — the BODY of a defaulted `operator<=>` itself. The relational
+// siblings never needed it (they compare the fields directly, see
+// `build_relational_body`), so a direct `a <=> b` reached the
+// interpreter as a call to a body-less function. [class.spaceship]/3:
+// compare the members in declaration order, return the first
+// non-equivalent result, `equivalent` when all agree. Spelled through
+// `<` so that class-typed members work the same way the siblings do.
+NodePtr build_spaceship_body(const std::vector<std::string_view>& fields,
+                             const Node& src, bool friend_form,
+                             std::string_view cat) {
+    auto blk = std::make_unique<Node>();
+    blk->kind = NodeKind::Block;
+    blk->start_loc = src.start_loc;
+    blk->end_loc = src.end_loc;
+    for (auto field : fields) {
+        blk->children.push_back(make_if_return_expr(
+            make_binary_op(PunctuatorId::Less,
+                           lhs_access(friend_form, field, src),
+                           rhs_dot(field, src), src),
+            make_std_ordering(cat, "less", src), src));
+        blk->children.push_back(make_if_return_expr(
+            make_binary_op(PunctuatorId::Less,
+                           rhs_dot(field, src),
+                           lhs_access(friend_form, field, src), src),
+            make_std_ordering(cat, "greater", src), src));
+    }
+    blk->children.push_back(
+        make_return(make_std_ordering(cat, "equivalent", src), src));
+    return blk;
+}
+
 NodePtr build_synth_param_list(const Node& source_paramlist,
                                bool friend_form, const Node& src) {
     auto pl = std::make_unique<Node>();
@@ -581,6 +666,46 @@ void process_class_body(Node& body) {
             }
             body.children.insert(body.children.begin() + pos + 1 + i,
                                  std::move(to_insert));
+        }
+        // #760 — the defaulted `<=>` itself: turn the declaration into
+        // a definition with the memberwise body, name its parameters
+        // the way the siblings' bodies expect (`__rhs` / `__lhs`), and
+        // pin an `auto` return type to the comparison category.
+        Node* mut_outer = body.children[pos].get();
+        Node* mut_src = mut_outer;
+        if (mut_src && mut_src->kind == NodeKind::DeclModifierList) {
+            mut_src = nullptr;
+            for (auto& c : mut_outer->children) {
+                if (c && (c->kind == NodeKind::FuncDecl
+                          || c->kind == NodeKind::FuncDef)) {
+                    mut_src = c.get();
+                }
+            }
+        }
+        if (mut_src && mut_src->is_defaulted
+            && mut_src->children.size() >= 3 && mut_src->children[2]
+            && mut_src->children[2]->kind == NodeKind::ParamList) {
+            const std::string_view cat =
+                class_has_floating_field(body) ? "partial_ordering"
+                                               : "strong_ordering";
+            mut_src->children[2] = build_synth_param_list(
+                *mut_src->children[2], friend_form, *mut_src);
+            if (mut_src->children[0]
+                && mut_src->children[0]->kind == NodeKind::BuiltinType
+                && mut_src->children[0]->keyword_id == KeywordId::Auto) {
+                auto ret = std::make_unique<Node>();
+                ret->kind = NodeKind::QualifiedName;
+                ret->start_loc = mut_src->start_loc;
+                ret->end_loc = mut_src->end_loc;
+                ret->children.push_back(make_name_ref("std", *mut_src));
+                ret->children.push_back(make_name_ref(cat, *mut_src));
+                mut_src->children[0] = std::move(ret);
+            }
+            while (mut_src->children.size() > 3) mut_src->children.pop_back();
+            mut_src->children.push_back(
+                build_spaceship_body(fields, *mut_src, friend_form, cat));
+            mut_src->kind = NodeKind::FuncDef;
+            mut_src->is_defaulted = false;
         }
     }
 
