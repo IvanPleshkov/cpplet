@@ -1,0 +1,46 @@
+// #975 — a `nullptr` ARGUMENT against a still-dependent qualified
+// pointer parameter (`typename E<...>::type* p`, `decltype(&T::foo)* p`).
+// The pointee is a non-deduced context ([temp.deduct.type]/5), so the
+// whole `P*` binds no template parameter; deduction must simply skip it.
+// Before the fix `deduce_pattern`'s `T*` leg demanded a PointerType
+// argument, and `nullptr` infers as `BuiltinType(Nullptr)` — so the ONLY
+// candidate was dropped at deduction and the call lowered to a
+// Placeholder "call target unresolved". A real pointer argument, a
+// `= nullptr` DEFAULT (never ranked) and an explicit `q<char>(...)` all
+// worked, which is what made this look like a ranking gap.
+//
+// Exit 42 = every check passed. Failing checks are numbered from 50.
+
+template <bool B, class T = void> struct E {};
+template <class T> struct E<true, T> { using type = T; };
+
+struct X { void foo(); };
+int g;
+
+// The #975 repro itself, with a body that PROVES which value arrived.
+template <class T> int q(T, typename E<sizeof(T) == 1>::type* p) {
+    return p ? 1 : 2;
+}
+// The decltype spelling of the same non-deduced pointee.
+template <class T> int dq(T, decltype(&T::foo)* p) { return p ? 3 : 4; }
+
+// The wildcard must NOT defeat SFINAE: `E<false>` has no `type`, so for
+// `T = int` the first arm has to disappear and the ellipsis arm win.
+template <class T> int amb(typename E<sizeof(T) == 1>::type*) { return 5; }
+template <class T> int amb(...) { return 6; }
+
+int main() {
+    // 1 — the issue's repro: nullptr, T deduced from the first argument.
+    if (q((char)0, nullptr) != 2) return 50;
+    // 2 — a real pointer still takes the structural pointer leg.
+    if (q((char)0, &g) != 1) return 51;
+    // 3 — a cast null pointer (already worked; pins it).
+    if (q((char)0, (void*)0) != 2) return 52;
+    // 4 — the decltype spelling of the non-deduced pointee.
+    if (dq(X{}, nullptr) != 4) return 53;
+    // 5 — SFINAE still selects the qualified arm when `E<true>` has one.
+    if (amb<char>(nullptr) != 5) return 54;
+    // 6 — ...and drops it when `E<false>` does not.
+    if (amb<int>(nullptr) != 6) return 55;
+    return 42;
+}

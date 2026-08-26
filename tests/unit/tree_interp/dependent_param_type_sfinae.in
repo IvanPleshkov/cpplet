@@ -44,11 +44,11 @@ template <class T> int f748(T, typename E<sizeof(T) != 1>::type* = nullptr) { re
 // #748 — the same qualifier as the ONLY parameter.
 template <class T> int q_only(typename E<sizeof(T) == 1>::type* = nullptr) { return 5; }
 
-// #748 — NAMED, and NOT defaulted. Called with a real pointer rather
-// than `nullptr`: ranking a `nullptr` against a still-qualified
-// dependent pointer parameter is a separate, pre-existing gap (see the
-// note at the end of this file), and it is not what these two issues
-// are about.
+// #748 — NAMED, and NOT defaulted. Called with a real pointer AND with
+// `nullptr`; the `nullptr` half was a separate gap fixed by #975 (the
+// non-deduced pointee made `deduce_pattern`'s `T*` leg demand a
+// PointerType argument), pinned in full by
+// tests/unit/tree_interp/nullptr_vs_dependent_pointer_param.in.
 int g;
 template <class T> int q_named(T, typename E<sizeof(T) == 1>::type* p) { return 6; }
 
@@ -77,7 +77,13 @@ int main() {
     if (f748(0) != 2) return 57;
     // 9 — #748 qualifier as the only parameter.
     if (q_only<char>() != 5) return 58;
-    // 10 — #748 qualifier named and non-defaulted.
+    // 10 — #748 qualifier named and non-defaulted, called with a literal
+    //      `nullptr` (#975 — the standalone A/B for that gap lives in
+    //      tests/unit/tree_interp/nullptr_vs_dependent_pointer_param.in;
+    //      here the T=char instance already exists, so this row only
+    //      guards against a future regression of the resolved path).
+    if (q_named((char)0, nullptr) != 6) return 61;
+    // 10a — ...and with a real pointer.
     if (q_named((char)0, &g) != 6) return 59;
     // 11 — the decltype operand names the function's own PARAMETER
     //      (`decltype(t.m)`): the oracle must be able to type `t`, or a
@@ -87,12 +93,3 @@ int main() {
     if (q_unnamed<char>((void*)0) * 10 + q_unnamed<int>(0) != 12) return 62;
     return 42;
 }
-
-// Pre-existing gap, deliberately NOT exercised above: passing a literal
-// `nullptr` to a parameter whose type is still spelled `typename
-// E<…>::type*` traps with "call target unresolved" — the conversion
-// ranker does not peel the dependent qualifier down to the aliased type
-// before ranking `nullptr_t` against it. A real pointer argument (and a
-// `= nullptr` DEFAULT, which is never ranked) both work, and the same
-// call against a plain `void*` parameter works too, so it is a ranking
-// gap, not a parse or SFINAE one.

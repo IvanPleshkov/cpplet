@@ -4074,6 +4074,30 @@ bool qualified_pattern_is_dependent(
     return false;
 }
 
+// True when `n` occupies a NON-DEDUCED context per [temp.deduct.type]/5
+// and therefore binds no template parameter: a dependent qualified name
+// (`typename E<sizeof(T) == 1>::type` — the nested-name-specifier bullet)
+// or a dependent decltype-specifier. Peels leading cv so `const typename
+// E<...>::type` answers the same. This is the SAME wildcard test the two
+// legs at the bottom of `deduce_pattern` apply to a bare pattern; it is
+// factored out here so a DECORATED pattern (`P*`) can ask about its
+// pointee. #975.
+bool is_non_deduced_context(
+    const Node& n,
+    const std::unordered_set<std::string_view>& type_param_names) {
+    const Node* probe = &n;
+    while (probe && probe->kind == NodeKind::QualifiedType
+           && !probe->children.empty() && probe->children[0]) {
+        probe = probe->children[0].get();
+    }
+    if (!probe) return false;
+    if (probe->kind != NodeKind::QualifiedName
+        && probe->kind != NodeKind::DecltypeExpr) {
+        return false;
+    }
+    return qualified_pattern_is_dependent(*probe, type_param_names);
+}
+
 // Recursively match a parameter-type *pattern* against an inferred
 // argument type, populating `mapping` whenever a template parameter
 // appears in the pattern. Supported shapes:
@@ -4222,6 +4246,27 @@ bool deduce_pattern(const Node& pattern,
             && pattern.children[0]->kind == NodeKind::FunctionType) {
             return deduce_pattern(*pattern.children[0], arg,
                                    type_param_names, mapping, owned_storage);
+        }
+        // #975 — the pointee is a NON-DEDUCED context
+        // (`typename E<sizeof(T) == 1>::type*`, `decltype(&T::foo)*`),
+        // so this whole `P*` binds no template parameter and cannot
+        // constrain deduction at all ([temp.deduct.type]/5). The bare
+        // QualifiedName / DecltypeExpr patterns are already accepted as
+        // wildcards further down for exactly that reason; the same
+        // position wearing a `*` must be too. Without this a `nullptr`
+        // argument — whose `infer_type` is `BuiltinType(Nullptr)`, not a
+        // PointerType — failed the shape check above and the ONLY
+        // candidate was dropped BEFORE the conversion ranker (which
+        // ranks `nullptr` → `T*` fine) ever saw it, leaving the call a
+        // "call target unresolved" Placeholder. A real pointer / array /
+        // function argument still takes the structural legs above, so
+        // this only ever fires where the shape was going to be rejected.
+        // Call-side only: partial-ordering and partial-spec selection
+        // compare literal shapes and must keep failing.
+        if (!strict_partial_spec
+            && is_non_deduced_context(*pattern.children[0],
+                                       type_param_names)) {
+            return true;
         }
         return false;
     }
