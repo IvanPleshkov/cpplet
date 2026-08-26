@@ -453,26 +453,36 @@ public:
     // `x` may refer into this vector (`v.push_back(v[0])`), and
     // `_grow_storage` frees the buffer it points into — copy it out
     // first on the reallocating path (#332).
+    // #755 — the element is CONSTRUCTED into the new slot (copy /
+    // move ctor), never assigned: `_data[_size] = x` ran the copy
+    // ASSIGNMENT into raw storage, so an element type whose copy ctor
+    // does real work (a counter, an owning pointer, string's buffer)
+    // landed unconstructed after `reserve()`. The former "direct
+    // assign" was a workaround for a compiler bug in the
+    // copy-init-from-temp path (CB-116) that no longer reproduces.
     constexpr void push_back(const T& x) {
         if (_size == _cap) {
             T tmp = x;
             _grow_storage(_cap == 0 ? 1 : _cap * 2);
-            _data[_size] = tmp;
+            allocator_traits<Allocator>::construct(_alloc, _data + _size,
+                                                   static_cast<T&&>(tmp));
             ++_size;
             return;
         }
-        _data[_size] = x;
+        allocator_traits<Allocator>::construct(_alloc, _data + _size, x);
         ++_size;
     }
     constexpr void push_back(T&& x) {
         if (_size == _cap) {
             T tmp = static_cast<T&&>(x);
             _grow_storage(_cap == 0 ? 1 : _cap * 2);
-            _data[_size] = static_cast<T&&>(tmp);
+            allocator_traits<Allocator>::construct(_alloc, _data + _size,
+                                                   static_cast<T&&>(tmp));
             ++_size;
             return;
         }
-        _data[_size] = static_cast<T&&>(x);
+        allocator_traits<Allocator>::construct(_alloc, _data + _size,
+                                               static_cast<T&&>(x));
         ++_size;
     }
     // https://en.cppreference.com/w/cpp/container/vector/append_range

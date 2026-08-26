@@ -1,0 +1,41 @@
+// #755 — `vector::reserve()` + `push_back()` skipped the element's
+// copy / move constructor: the header assigned into the raw slot
+// (`_data[_size] = x`, a CB-116-era workaround), so an element whose
+// constructor does real work landed unconstructed — silently. The
+// no-reserve path only worked because its reallocating branch copies
+// into a temporary first. push_back now constructs the element
+// through `allocator_traits::construct`, like emplace_back.
+#include <vector>
+struct M {
+    int v;
+    static int copies;
+    static int moves;
+    M(int x) : v(x) {}
+    M(const M& o) : v(o.v + 100) { ++copies; }
+    M(M&& o) : v(o.v + 1000) { ++moves; }
+    M& operator=(const M&) = default;
+    M& operator=(M&&) = default;
+};
+int M::copies = 0;
+int M::moves = 0;
+
+int main() {
+    std::vector<M> v;
+    v.reserve(4);
+    M m(1);
+    v.push_back(m);                       // copy ctor after reserve
+    if (v[0].v != 101) return 50;
+    if (M::copies != 1) return 51;
+    v.push_back(M(2));                    // move ctor after reserve
+    if (v[1].v != 1002) return 52;
+    if (M::moves != 1) return 53;
+    v.push_back(v[0]);                    // self-reference, no reallocation
+    if (v[2].v != 201) return 54;
+    std::vector<M> w;
+    w.push_back(m);                       // reallocating path (unchanged)
+    if (w[0].v < 101) return 55;
+    w.push_back(w[0]);                    // self-reference WITH reallocation (#332)
+    if (w[1].v < 201) return 56;
+    if ((int)v.size() != 3 || (int)w.size() != 2) return 57;
+    return 42;
+}
