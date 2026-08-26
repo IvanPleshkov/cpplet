@@ -18,12 +18,15 @@ the place to look for the reasoning behind any row below:
 ### 1.1 Per-TU sweep — `tools/self-interp-sweep.sh`
 
 ```
-./tools/self-interp-sweep.sh > sweep.tsv          # 15-30 min, idle machine only
+./tools/self-interp-sweep.sh -j4 > sweep.tsv      # ≈6 min at -j4, ≈20 min at -j1
+./tools/self-interp-sweep.sh src/ir/lower_call.cpp  # one or more TUs
 ```
 
-For every `src/**/*.cpp`, runs the dump stages in pipeline order
-(`--dump-ast` → `--dump-symbols` → `--dump-resolved-ast` → `--dump-tree-ir`,
-`-I std -I src`) and records the FIRST failing stage. One TSV line per TU:
+For every `src/**/*.cpp` (or the TUs given), runs `--dump-tree-ir`
+(`-I std -I src`); a TU that lowers has passed every earlier stage, so
+only a FAILING TU is re-run through `--dump-ast` → `--dump-symbols` →
+`--dump-resolved-ast` to name the first failing stage (since 0f91e175;
+the four-stages-always version took 28 min). One TSV line per TU, sorted:
 
 ```
 <tu>    <first-bad-stage|ALL>    <exit|0>    <signature|clean>
@@ -38,6 +41,27 @@ reports `clean` can still lower to Placeholders, and a misparse can register a
 function in the symbol table as a Variable without any diagnostic. Audit the
 TU's own functions in `--dump-tree-ir` (a bare `#include <vector>` baseline
 already carries ~322 Placeholders of std/ background noise).
+
+### 1.1a Inner loop — `tools/self-interp-tu.sh`, `tools/placeholder-census.sh`
+
+```
+./tools/self-interp-tu.sh src/parser/skeleton.cpp            # 5–15 s
+./tools/self-interp-tu.sh src/parser/skeleton.cpp --save pre # name a baseline
+./tools/placeholder-census.sh run/local/ladder/ir.out -n 20  # any dump
+```
+
+`self-interp-tu.sh` lowers ONE TU, saves its Placeholder site list under
+`run/local/ph/<tu-slug>/<tag>.sites` and prints the count plus the exact
+sites added/removed against the previous run (`--vs <tag>` picks another
+baseline). It is the confirmation step of a self-interp fix: seconds,
+not the 20-minute whole-program run — which stays the once-per-wave
+measurement (§1.2). Sites are `@line:col` in the TU, so compare runs on
+the same source text (§3, "attribute deltas on one corpus").
+
+`placeholder-census.sh` clusters the sites of any `--dump-tree-ir` dump
+by reason, by reason+file, and prints example coordinates per reason;
+the ladder prints it too. With #979 the reasons carry the callee /
+receiver type / statement kind, so a cluster names the construct to fix.
 
 ### 1.2 Whole-program ladder — `tools/self-interp-ladder.sh`
 
