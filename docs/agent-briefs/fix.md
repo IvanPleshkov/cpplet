@@ -8,8 +8,10 @@ protocol instead of adding debug prints.
 
 ## Non-negotiable
 
-- You are in an isolated git worktree. First run `git rev-parse --show-toplevel`,
-  `git log --oneline -1` and `git status --short`; the tree must be clean.
+- You are in an isolated git worktree that may have been cut from an OLDER
+  commit than main's head. First run `git status --short` (must be clean),
+  then `git merge --ff-only main` so you build on the current tools and
+  Makefile, then `git log --oneline -1` and quote that hash in the report.
   Never `git stash` (one global stack shared by every worktree — it destroys
   other agents' work). Never touch anything outside this worktree except the
   scratch directory named below. No `gh`, no network — everything about the
@@ -73,6 +75,7 @@ protocol instead of adding debug prints.
 2. Report `@RUN@/@ISSUE@-report.md`, **at most 60 lines**, exactly these
    headings; your FINAL message is this file verbatim:
    - `VERDICT: FIXED | PARTIAL | NOT-REPRODUCED`
+   - `Base:` the commit hash your worktree is on after the ff-merge
    - `Root cause:` file:line and the wrong code path, two sentences
    - `Change:` files touched, tests added (names)
    - `A/B:` new test exit codes on cpplet.prefix / fixed / clang

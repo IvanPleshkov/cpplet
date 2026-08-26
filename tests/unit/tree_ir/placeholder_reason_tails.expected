@@ -1,0 +1,43 @@
+(Module
+  (Function f
+    (Returns (Void))
+    (Param  (Int 32 signed))
+    (Body
+      (Block)))
+  (Function f
+    (Returns (Void))
+    (Param  (Float 64))
+    (Body
+      (Block)))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local a (Int 32 signed))
+    (Local b (Int 32 signed))
+    (Local n (Int 32 signed))
+    (Local r ?)
+    (Local y (Int 32 signed))
+    (Local g ?)
+    (Body
+      (Block
+        (ExprStmt
+          (Placeholder "call target unresolved: NS::ghost (2 args: <IntegerLit>, <IntegerLit>)" @20:5))
+        (VarDecl a
+          (IntConst 5))
+        (ExprStmt
+          (Placeholder "member-call on non-class type: (Int 32 signed).foo" @24:5))
+        (VarDecl b
+          (Placeholder "member-access on non-class type: (Int 32 signed).n" @27:13))
+        (ExprStmt
+          (Placeholder "subscript: base has no type: a.foo(...)" @31:5))
+        (Placeholder "unsupported statement kind: AsmStmt" @34:5)
+        (VarDecl n
+          (IntConst 42))
+        (VarDecl r
+          (IntConst 1))
+        (VarDecl y
+          (Placeholder "unsupported expression kind: SpliceExpr" @40:13))
+        (VarDecl g
+          (Placeholder "ambiguous or unresolved name: f (2 candidates)" @44:14))
+        (Return
+          (IntConst 0)))))
+  (Entry main))

@@ -1488,7 +1488,9 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     "pack expansion");
                 return placeholder(n, "mismatched argument pack lengths");
             }
-            return placeholder(n, "unsupported expression kind");
+            // #979 — name the AST NodeKind instead of a bare bucket.
+            return placeholder(n, "unsupported expression kind: "
+                + std::string(node_kind_name(n.kind)));
     }
 }
 
@@ -2114,7 +2116,15 @@ IrNodePtr Lowerer::lower_name_ref(const Node& n) {
     if (auto picked = select_overload_by_target(n, res.candidates)) {
         return picked;
     }
-    return placeholder(n, "ambiguous or unresolved name");
+    // #979 — name the identifier and whether lookup found candidates
+    // it couldn't pick between, or nothing at all, instead of a bare
+    // bucket.
+    std::string cand_desc = res.candidates.empty()
+        ? std::string("no decl")
+        : (std::to_string(res.candidates.size()) + " candidate"
+           + (res.candidates.size() == 1 ? "" : "s"));
+    return placeholder(n, "ambiguous or unresolved name: "
+        + std::string(n.text) + " (" + cand_desc + ")");
 }
 
 // [over.over] — narrow an overload set with the destination type.

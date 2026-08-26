@@ -2091,7 +2091,29 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     }
                 }
             }
-            return placeholder(n, "call target unresolved");
+            {
+                // #979 — name the callee and the argument shapes so a
+                // whole-program ladder histograms this bucket by
+                // WHICH callee, instead of clumping every unresolved
+                // call target under one string.
+                std::string tail = spell_ast_expr(callee);
+                std::size_t argc = 0;
+                std::string arg_kinds;
+                if (n.children.size() >= 2 && n.children[1]) {
+                    const Node& args = *n.children[1];
+                    argc = args.children.size();
+                    for (std::size_t i = 0; i < argc; ++i) {
+                        if (i) arg_kinds += ", ";
+                        arg_kinds += args.children[i]
+                            ? spell_ast_expr(*args.children[i])
+                            : std::string("?");
+                    }
+                }
+                tail += " (" + std::to_string(argc) + " args"
+                        + (argc ? ": " + arg_kinds : std::string())
+                        + ")";
+                return placeholder(n, "call target unresolved: " + tail);
+            }
         }
         // Callable-object dispatch via NameRef-pinned method: the
         // semantic phase resolved a primary class-template's
@@ -3092,7 +3114,11 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 noop->type = module_->types.void_t();
                 return noop;
             }
-            return placeholder(n, "member-call on non-class type");
+            // #979 — name the receiver's IR type and the method being
+            // called instead of a bare bucket.
+            return placeholder(n, "member-call on non-class type: "
+                + spell_ir_type_for_reason(obj_ir->type) + "."
+                + std::string(method_ast.text));
         }
 
         // #812 — the class the METHOD NAME is looked up in. Normally

@@ -1,1 +1,1 @@
-cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved" (at 11:21)
+cpplet: cps-interp: expression kind not yet supported: Placeholder "call target unresolved: only_small (1 args: <IntegerLit>)" (at 11:21)

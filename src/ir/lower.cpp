@@ -1,4 +1,7 @@
 #include "ir/lower_internal.h"
+#include "ir/dump.h"
+
+#include <sstream>
 
 // Lowerer — AST -> Tree IR.
 //
@@ -83,6 +86,71 @@ bool is_glvalue_ternary(const IrNode& n) {
         && arm_is_glvalue(n.children[2].get())
         && n.children[1]->type
         && n.children[1]->type == n.children[2]->type;
+}
+
+// #979 — see the declaration in lower_internal.h. Deliberately NOT
+// routed through `canonical::spell` / `spell_tid_canonical`: those
+// two spell TYPE IDENTITY / SCOPE-WALK PATHS for the instance
+// registry and must never be repurposed for a diagnostic tail (the
+// registry-key and scope-walk spelling contracts are landmines in
+// their own right — see CLAUDE.md). This is a separate, bounded,
+// best-effort spelling with its own job: name what a Placeholder was
+// looking at, not identify a template instance.
+std::string spell_ast_expr(const Node& n) {
+    std::string out;
+    switch (n.kind) {
+        case NodeKind::NameRef:
+            out = n.text.empty() ? std::string("<name>")
+                                  : std::string(n.text);
+            break;
+        case NodeKind::QualifiedName:
+            for (std::size_t i = 0; i < n.children.size(); ++i) {
+                if (i) out += "::";
+                out += n.children[i] ? spell_ast_expr(*n.children[i])
+                                      : std::string("?");
+            }
+            if (out.empty()) out = "<qualified-name>";
+            break;
+        case NodeKind::MemberAccess: {
+            std::string base = (!n.children.empty() && n.children[0])
+                ? spell_ast_expr(*n.children[0]) : std::string("?");
+            std::string field = (n.children.size() > 1 && n.children[1])
+                ? spell_ast_expr(*n.children[1]) : std::string("?");
+            out = base + std::string(punct_spelling(n.punct_id)) + field;
+            break;
+        }
+        case NodeKind::TemplateId:
+            out = (!n.children.empty() && n.children[0])
+                ? spell_ast_expr(*n.children[0]) + "<...>"
+                : std::string("<...>");
+            break;
+        case NodeKind::CallExpr:
+            out = (!n.children.empty() && n.children[0])
+                ? spell_ast_expr(*n.children[0]) + "(...)"
+                : std::string("(...)");
+            break;
+        default:
+            out = std::string("<") + std::string(node_kind_name(n.kind))
+                  + ">";
+            break;
+    }
+    // Bounded: a Placeholder reason clusters on the FULL string
+    // (tools/placeholder-census.sh), so a long expression must not
+    // blow the tail up — truncate with a stable marker instead of
+    // letting an arbitrarily deep member-access chain through.
+    constexpr std::size_t kCap = 60;
+    if (out.size() > kCap) {
+        out.resize(kCap - 3);
+        out += "...";
+    }
+    return out;
+}
+
+std::string spell_ir_type_for_reason(TypePtr t) {
+    if (!t) return "<untyped>";
+    std::ostringstream oss;
+    dump_type(oss, *t);
+    return oss.str();
 }
 
 }  // namespace detail

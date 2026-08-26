@@ -339,7 +339,9 @@ IrNodePtr Lowerer::lower_stmt(const Node& n) {
             break;
         }
         default:
-            out = placeholder(n, "unsupported statement kind");
+            // #979 — name the AST NodeKind instead of a bare bucket.
+            out = placeholder(n, "unsupported statement kind: "
+                + std::string(node_kind_name(n.kind)));
             break;
     }
     current_scope_ = saved;

@@ -1963,7 +1963,13 @@ IrNodePtr Lowerer::lower_member_access(const Node& n) {
         obj_ir = std::move(deref);
     }
     Class* cls = class_of(*obj_ir);
-    if (!cls) return placeholder(n, "member-access on non-class type");
+    if (!cls) {
+        // #979 — name the receiver's IR type and the field being
+        // accessed instead of a bare bucket.
+        return placeholder(n, "member-access on non-class type: "
+            + spell_ir_type_for_reason(obj_ir->type) + "."
+            + spell_ast_expr(*leaf));
+    }
 
     // A class-typed prvalue (e.g. a call returning `T` by value)
     // needs an addressable identity before we can index a field
@@ -2303,7 +2309,14 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
     }
     IrNodePtr idx = to_rvalue(std::move(raw_idx));
     if (!base || !idx) return placeholder(n, "subscript: child didn't lower");
-    if (!base->type) return placeholder(n, "subscript: base has no type");
+    if (!base->type) {
+        // #979 — name the (AST, pre-#612-swap) base expression instead
+        // of a bare bucket.
+        std::string base_spelling = (!n.children.empty() && n.children[0])
+            ? spell_ast_expr(*n.children[0]) : std::string("?");
+        return placeholder(n, "subscript: base has no type: "
+            + base_spelling);
+    }
     TypePtr elem_type = nullptr;
     // Auto-deref a Reference-to-array. `int (&a)[N]` parameters,
     // alias-bound references etc. — the receiver Value is the

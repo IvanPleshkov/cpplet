@@ -1,0 +1,47 @@
+// #979 — a Placeholder reason names a bucket, not a clue, unless it
+// carries a specific tail. Pin the enriched tail at each of the seven
+// sites the issue calls out, one construct per site, so a golden
+// diff catches a regression to the bare bucket string:
+//   1. lower_call.cpp      "call target unresolved"
+//   2. lower_call.cpp      "member-call on non-class type"
+//   3. lower_operators.cpp "member-access on non-class type"
+//   4. lower_operators.cpp "subscript: base has no type"
+//   5. lower_stmt.cpp      "unsupported statement kind"
+//   6. lower_expr.cpp      "unsupported expression kind"
+//   7. lower_expr.cpp      "ambiguous or unresolved name"
+
+namespace NS {}
+
+void f(int) {}
+void f(double) {}
+
+int main() {
+    // 1) an unresolved qualified call — never declared anywhere.
+    NS::ghost(1, 2);
+
+    // 2) a method call on a scalar (non-class) receiver.
+    int a = 5;
+    a.foo();
+
+    // 3) a field access on a scalar (non-class) receiver.
+    int b = a.n;
+
+    // 4) a subscript whose base is itself a dead end (2), so it
+    // never gets an IR type.
+    a.foo()[0];
+
+    // 5) a statement kind lowering doesn't cover at all.
+    asm("nop");
+
+    // 6) an expression kind lowering doesn't cover at all: a
+    // reflection splice used as a value.
+    constexpr int n = 42;
+    constexpr auto r = ^^n;
+    int y = [:r:];
+
+    // 7) an overloaded name used as a plain value, with no
+    // function-pointer target type to disambiguate it.
+    auto g = f;
+
+    return 0;
+}

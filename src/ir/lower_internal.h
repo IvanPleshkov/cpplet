@@ -92,6 +92,22 @@ Function* sole_ctor_for_arity(Class* c, std::size_t argc);
 // (lower_class_init.cpp).
 bool reads_class_member(const Node& n);
 
+// #979 — deterministic, bounded spelling for a Placeholder reason's
+// tail: what the emission site was looking at when it gave up. Named
+// forms (NameRef / QualifiedName / MemberAccess / TemplateId head /
+// CallExpr callee) get their natural text; anything else falls back
+// to its bare AST NodeKind name (`node_kind_name`). Never prints a
+// pointer or serial — `tools/placeholder-census.sh` clusters on the
+// full reason string, so this has to stay stable run to run. Capped
+// at ~60 chars so one runaway expression can't blow up the reason.
+std::string spell_ast_expr(const Node& n);
+
+// #979 — short spelling of an IR type for the same reason tails.
+// Reuses `dump.cpp`'s existing `dump_type` S-expression form (NOT a
+// new spelling engine) rather than inventing a compact one. Null ->
+// "<untyped>".
+std::string spell_ir_type_for_reason(TypePtr t);
+
 // Element width/signedness of a character or string literal, taken
 // from the source-level encoding prefix the lexer stashed on
 // `keyword_id` (`wrap_token_as_node`). Bare `'a'` / `"a"` and the
