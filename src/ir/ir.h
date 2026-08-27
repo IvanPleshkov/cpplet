@@ -805,6 +805,22 @@ struct Class {
     // without running one of those ctors (no ctor at all, an
     // aggregate, a ctor whose body the lowerer never filled).
     bool nsdmi_ctor_owned = false;
+    // By-value parameter convention for this class
+    // (docs/design/by-value-param-ownership.md, D2). -1 = never asked;
+    // 0 = a by-value parameter of this class is a plain `Value` copy
+    // (trivial copy/move and trivial destructor — the copy IS the
+    // semantics); 1 = "non-trivial for the purposes of calls": the
+    // CALLER constructs the parameter object as a temporary of the
+    // full-expression and passes its ADDRESS, the callee's parameter
+    // slot holds that `Value*`, and the caller destroys the object at
+    // the end of the full-expression. Stamped once by
+    // `Lowerer::class_passed_by_address` — the only writer, asked by
+    // every argument site the lowerer emits, so the call side and the
+    // callee's own reads agree by construction. The interpreter only
+    // READS it (the two `VarRef` arms): a Struct-typed slot whose
+    // payload is a `Value*` is dereferenced exactly like a reference
+    // cell. It decides nothing about who constructs or destroys.
+    signed char passed_by_address = -1;
     // Parallel to `fields`. [class.union]/1: all members of a union
     // share ONE storage, so every member of the same union maps to a
     // single slot — the index of the first member of that union (its

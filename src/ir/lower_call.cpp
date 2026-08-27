@@ -335,6 +335,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                      && args_holder->children.empty());
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;
+            // D3 — each argument's own AST node, for `pass_arg`'s
+            // value-category read.
+            std::vector<const Node*> arg_asts;
             bool ok = true;
             if (!empty_init && args_holder
                 && (args_holder->kind == NodeKind::ArgList
@@ -344,6 +347,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     IrNodePtr ir = lower_expr(*c);
                     if (!ir) { ok = false; break; }
                     arg_types.push_back(ir->type);
+                    arg_asts.push_back(c.get());
                     arg_irs.push_back(std::move(ir));
                 }
             } else if (!empty_init && args_holder) {
@@ -351,6 +355,7 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 if (!ir) ok = false;
                 else {
                     arg_types.push_back(ir->type);
+                    arg_asts.push_back(args_holder);
                     arg_irs.push_back(std::move(ir));
                 }
             }
@@ -512,24 +517,20 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 out->int_value = 4;  // placement-class marker
                 out->children.push_back(std::move(place_ir));
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-                    TypePtr ref_type = nullptr;
+                    TypePtr pt = nullptr;
                     const std::size_t pidx = i + 1;  // skip `this`
                     if (pidx < ctor->params.size()) {
                         const Variable* p = ctor->params[pidx].get();
-                        if (p && p->type
-                            && p->type->kind == TypeKind::Reference) {
-                            ref_type = p->type;
-                        }
+                        if (p) pt = p->type;
                     }
-                    if (ref_type) {
-                        out->children.push_back(
-                            bind_ref(std::move(arg_irs[i]),
-                                      ref_type, n));
-                    } else {
+                    if (!pt || pt->kind != TypeKind::Reference) {
                         // #127 — same lvalue exemption the implicit-
                         // copy fallback above already carries (#602):
                         // only a Reference-typed *rvalue* needs
                         // peeling. See `reference_rvalue_needs_deref`.
+                        // KEPT as a preamble: `pass_arg` peels only the
+                        // `AddrOf` forwarding shape, not a call that
+                        // returned `T&`.
                         if (arg_irs[i]->type
                             && arg_irs[i]->type->kind
                                     == TypeKind::Reference
@@ -542,9 +543,16 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                                 std::move(arg_irs[i]));
                             arg_irs[i] = std::move(deref);
                         }
-                        out->children.push_back(
-                            to_rvalue(std::move(arg_irs[i])));
                     }
+                    // D3 (lower_byval.cpp) — one funnel: the
+                    // `bind_ref` / `to_rvalue` fork is gone and a
+                    // by-value class ctor parameter gets its D2
+                    // caller-owned temp passed by address.
+                    const Node& asrc =
+                        i < arg_asts.size() && arg_asts[i]
+                            ? *arg_asts[i] : n;
+                    out->children.push_back(
+                        pass_arg(std::move(arg_irs[i]), pt, asrc));
                 }
                 // #859 residual — the ctor's TRAILING defaulted
                 // params were never materialised here, so
@@ -847,12 +855,16 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
         if (args_holder && !args_holder->children.empty()) {
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;
+            // D3 — the per-argument AST `pass_arg` reads the value
+            // category from.
+            std::vector<const Node*> arg_asts;
             bool ok = true;
             for (const auto& c : args_holder->children) {
                 if (!c) continue;
                 IrNodePtr ir = lower_expr(*c);
                 if (!ir) { ok = false; break; }
                 arg_types.push_back(ir->type);
+                arg_asts.push_back(c.get());
                 arg_irs.push_back(std::move(ir));
             }
             Function* ctor = ok
@@ -955,20 +967,13 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 out->int_value = 3;       // class-with-ctor marker
                 out->callee = ctor;
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-                    TypePtr ref_type = nullptr;
+                    TypePtr pt = nullptr;
                     const std::size_t pidx = i + 1;  // skip `this`
                     if (pidx < ctor->params.size()) {
                         const Variable* p = ctor->params[pidx].get();
-                        if (p && p->type
-                            && p->type->kind == TypeKind::Reference) {
-                            ref_type = p->type;
-                        }
+                        if (p) pt = p->type;
                     }
-                    if (ref_type) {
-                        out->children.push_back(
-                            bind_ref(std::move(arg_irs[i]),
-                                      ref_type, n));
-                    } else {
+                    if (!pt || pt->kind != TypeKind::Reference) {
                         // Same scalar-pack-forwarding deref as
                         // above: a Reference-typed rvalue from
                         // `static_cast<Args&&>(arg)` must be
@@ -976,7 +981,9 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                         // value, otherwise the ctor reads a
                         // `Value*` payload as an int. #127 — an
                         // lvalue reference arg must NOT be peeled;
-                        // see `reference_rvalue_needs_deref`.
+                        // see `reference_rvalue_needs_deref`. KEPT
+                        // as a preamble: `pass_arg` peels only the
+                        // `AddrOf` forwarding shape.
                         if (arg_irs[i]->type
                             && arg_irs[i]->type->kind
                                     == TypeKind::Reference
@@ -989,9 +996,17 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                                 std::move(arg_irs[i]));
                             arg_irs[i] = std::move(deref);
                         }
-                        out->children.push_back(
-                            to_rvalue(std::move(arg_irs[i])));
                     }
+                    // D3 (lower_byval.cpp) — one funnel; the
+                    // `bind_ref` / `to_rvalue` fork is gone and a
+                    // by-value class ctor parameter of a
+                    // new-expression now gets the D2 caller-owned
+                    // temp, passed by address.
+                    const Node& asrc =
+                        i < arg_asts.size() && arg_asts[i]
+                            ? *arg_asts[i] : n;
+                    out->children.push_back(
+                        pass_arg(std::move(arg_irs[i]), pt, asrc));
                 }
                 // #859 residual, twin of the placement site above:
                 // without the trailing default fill
@@ -1078,12 +1093,18 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
     if (!has_designated) {
         std::vector<IrNodePtr> arg_irs;
         std::vector<TypePtr>   arg_types;
+        // D3 — `pass_arg` reads each argument's VALUE CATEGORY off its
+        // own AST node ([expr.call]/7: lvalue → copy, xvalue → move),
+        // so the element nodes are kept alongside the lowered IR
+        // instead of handing the whole `args` node to every slot.
+        std::vector<const Node*> arg_asts;
         bool args_ok = true;
         for (const auto& c : args.children) {
             if (!c) continue;
             IrNodePtr ir = lower_expr(*c);
             if (!ir) { args_ok = false; break; }
             arg_types.push_back(ir->type);
+            arg_asts.push_back(c.get());
             arg_irs.push_back(std::move(ir));
         }
         if (args_ok && allow_il_ctor) {
@@ -1245,7 +1266,6 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                 cn->type = cls_type;
                 for (std::size_t i = 0;
                       i < arg_irs.size(); ++i) {
-                    TypePtr ref_type = nullptr;
                     TypePtr param_type = nullptr;
                     const std::size_t pidx = i + 1;
                     if (pidx < ctor->params.size()) {
@@ -1253,66 +1273,31 @@ IrNodePtr Lowerer::build_class_init_prvalue(const Node& n,
                             ctor->params[pidx].get();
                         if (pv && pv->type) {
                             param_type = pv->type;
-                            if (pv->type->kind
-                                == TypeKind::Reference) {
-                                ref_type = pv->type;
-                            }
                         }
                     }
+                    const Node& asrc =
+                        i < arg_asts.size() && arg_asts[i]
+                            ? *arg_asts[i] : n;
                     // #544 — run the parameter class's
                     // converting ctor into a temp when
                     // that is how this candidate was
-                    // crowned.
-                    if (needs_conversion
-                        && maybe_convert_arg_via_ctor(
-                               arg_irs[i], param_type, n,
-                               /*bind_reference=*/true)) {
-                        cn->children.push_back(
-                            std::move(arg_irs[i]));
-                        continue;
+                    // crowned. The converted temp is a
+                    // prvalue this lowering owns, so it
+                    // still goes through the funnel below.
+                    if (needs_conversion) {
+                        maybe_convert_arg_via_ctor(
+                            arg_irs[i], param_type, n,
+                            /*bind_reference=*/true);
                     }
-                    if (ref_type) {
-                        cn->children.push_back(
-                            bind_ref(std::move(arg_irs[i]),
-                                      ref_type, n));
-                    } else {
-                        // Non-reference ctor param: read
-                        // the arg as a value. If the
-                        // lowered arg is a Reference
-                        // (e.g. forwarded via
-                        // `static_cast<T&&>(t)`), the
-                        // standard ref-binding lvalue-
-                        // to-rvalue must peel one
-                        // Reference layer; existing
-                        // `to_rvalue` only fires for
-                        // structural lvalue kinds and
-                        // would leave the
-                        // `AddrOf(VarRef)` Reference
-                        // shape unwrapped, so the int
-                        // ctor param would receive a
-                        // `Value*` payload. Wrap with
-                        // LValueToRValue + an inner
-                        // Deref so the interp reads the
-                        // referent's value.
-                        IrNodePtr arg = std::move(arg_irs[i]);
-                        if (arg && arg->type
-                            && arg->type->kind
-                                == TypeKind::Reference
-                            && arg->kind == IrKind::UnaryOp
-                            && arg->un_op == UnOp::AddrOf) {
-                            // `AddrOf(lvalue)` carrying
-                            // a Reference type — peel
-                            // by reading the inner
-                            // lvalue directly.
-                            if (!arg->children.empty()
-                                && arg->children[0]) {
-                                arg = std::move(
-                                    arg->children[0]);
-                            }
-                        }
-                        cn->children.push_back(
-                            to_rvalue(std::move(arg)));
-                    }
+                    // D3 (lower_byval.cpp) — the one funnel. The old
+                    // `if (ref_type) bind_ref else peel-AddrOf +
+                    // to_rvalue` tail lived here; `pass_arg` does all
+                    // three, and a by-value CLASS parameter now also
+                    // gets its D2 caller-owned temp instead of a raw
+                    // aliasing `Value` copy.
+                    cn->children.push_back(
+                        pass_arg(std::move(arg_irs[i]),
+                                 param_type, asrc));
                 }
                 // #544 — a prvalue `T(args)` is a hand-built ctor
                 // invocation just like the VarDecl `T v(args)`
@@ -2326,14 +2311,19 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                 const Node& args = *n.children[1];
                 std::vector<IrNodePtr> arg_irs;
                 std::vector<TypePtr> arg_types;
+                // D3 — the argument's own AST is what `pass_arg`
+                // reads the value category from.
+                std::vector<const Node*> arg_asts;
                 arg_irs.reserve(args.children.size());
                 arg_types.reserve(args.children.size());
+                arg_asts.reserve(args.children.size());
                 bool args_ok = true;
                 for (const auto& c : args.children) {
                     if (!c) continue;
                     IrNodePtr ir = lower_expr(*c);
                     if (!ir) { args_ok = false; break; }
                     arg_types.push_back(ir->type);
+                    arg_asts.push_back(c.get());
                     arg_irs.push_back(std::move(ir));
                 }
                 Function* picked = nullptr;
@@ -2379,22 +2369,21 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
                     cn->var_ref = tmp;
                     cn->type = tcls_t;
                     for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-                        TypePtr ref_t = nullptr;
+                        TypePtr pt;
                         const std::size_t pidx = i + 1;
                         if (pidx < picked->params.size()) {
                             const Variable* pv = picked->params[pidx].get();
-                            if (pv && pv->type
-                                && pv->type->kind == TypeKind::Reference) {
-                                ref_t = pv->type;
-                            }
+                            if (pv) pt = pv->type;
                         }
-                        if (ref_t) {
-                            cn->children.push_back(
-                                bind_ref(std::move(arg_irs[i]), ref_t, n));
-                        } else {
-                            cn->children.push_back(
-                                to_rvalue(std::move(arg_irs[i])));
-                        }
+                        // D3 (lower_byval.cpp): the `if (ref_t)
+                        // bind_ref else to_rvalue` tail is `pass_arg`,
+                        // which also builds the D2 caller-owned temp
+                        // for a by-value class parameter.
+                        const Node& asrc =
+                            i < arg_asts.size() && arg_asts[i]
+                                ? *arg_asts[i] : n;
+                        cn->children.push_back(
+                            pass_arg(std::move(arg_irs[i]), pt, asrc));
                     }
                     // #544 — same trailing-default fill as every
                     // other hand-built ctor invocation.
@@ -3664,110 +3653,6 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
     return placeholder(n, "call callee shape not yet lowered");
 }
 
-// #469 — `f(P q)` called with a `P` lvalue used to bind the callee's
-// parameter to a raw `Value` copy of the caller's object: every
-// heap-owned member was shared, so `*q.s.p = 99` inside the callee
-// was visible through the caller's `a`. Materialise a temp, run the
-// copy/move ctor into it (user-written or the memberwise one #466
-// synthesizes), and pass the temp.
-//
-// Deliberately narrow:
-//   - only when the argument is an lvalue of exactly the parameter's
-//     class. A prvalue argument (`f(P{1,2})`, `f(make_p())`) already
-//     initialises the parameter directly — copying it would be an
-//     extra copy C++17 forbids — and a different-class argument is a
-//     converting-ctor / user-conversion case the paths above own.
-//   - only when a concrete copy ctor with a BODY is picked; a
-//     declared-only ctor would trip "function has no body" in the
-//     interp, so those keep the old raw-copy behaviour.
-// The temp joins the enclosing block's locals, so it is destroyed
-// exactly once, by the caller — by-value params are not destroyed in
-// the callee today.
-bool Lowerer::copy_construct_by_value_arg(IrNodePtr& arg, TypePtr param_t,
-                                          const Node& src) {
-    if (!arg || !arg->type || !param_t || !current_fn_) return false;
-    if (param_t->kind != TypeKind::Struct || !param_t->class_def) return false;
-    if (arg->type->kind != TypeKind::Struct
-        || arg->type->class_def != param_t->class_def) return false;
-    switch (arg->kind) {
-        case IrKind::VarRef:
-        case IrKind::GlobalRef:
-        case IrKind::FieldAccess:
-        case IrKind::MemberPtrAccess:
-        case IrKind::Subscript:
-            break;
-        case IrKind::UnaryOp:
-            if (arg->un_op != UnOp::Deref) return false;
-            break;
-        default:
-            return false;
-    }
-    Class* cls = param_t->class_def;
-    // `pick_constructor`'s value-category convention: a bare Struct
-    // arg type reads as an lvalue (→ `C(const C&)`), a Reference one
-    // as an xvalue (→ `C(C&&)`). `ctor_pick_arg_type` applies that
-    // mapping from the argument AST, so `f(a)` copies while
-    // `f(static_cast<C&&>(a))` moves.
-    std::vector<TypePtr> probe_args{
-        ctor_pick_arg_type(src,
-                           module_->types.reference_to(param_t,
-                                                       RefKind::RValue))};
-    Function* ctor = pick_constructor(cls, probe_args);
-    if (!ctor || !ctor->ast_back || !ctor->body) return false;
-
-    auto var = std::make_unique<Variable>();
-    std::string nm = "__tmp_";
-    nm.append(std::to_string(temp_counter_++));
-    var->name = st_.intern(nm);
-    var->type = param_t;
-    var->start_loc = src.start_loc;
-    var->ast_back = &src;
-    var->is_temp = true;  // #630 — dies with the full-expression
-    Variable* tmp = var.get();
-    current_fn_->locals.push_back(std::move(var));
-
-    auto block = make_node(IrKind::ExprBlock, src);
-    block->type = param_t;
-    auto vd = make_node(IrKind::VarDecl, src);
-    vd->var_ref = tmp;
-    block->children.push_back(std::move(vd));
-
-    auto tmp_ref = make_node(IrKind::VarRef, src);
-    tmp_ref->var_ref = tmp;
-    tmp_ref->type = param_t;
-    auto this_addr = make_node(IrKind::UnaryOp, src);
-    this_addr->un_op = UnOp::AddrOf;
-    this_addr->type = module_->types.pointer_to(param_t);
-    this_addr->children.push_back(std::move(tmp_ref));
-    auto call = make_node(IrKind::Call, src);
-    call->callee = ctor;
-    call->type = ctor->return_type;
-    call->children.push_back(std::move(this_addr));
-    TypePtr ctor_param_t = ctor->params.size() > 1 && ctor->params[1]
-                               ? ctor->params[1]->type
-                               : TypePtr{};
-    if (ctor_param_t && ctor_param_t->kind == TypeKind::Reference) {
-        call->children.push_back(
-            bind_ref(std::move(arg), ctor_param_t, src));
-    } else {
-        call->children.push_back(to_rvalue(std::move(arg)));
-    }
-    auto stmt = make_node(IrKind::ExprStmt, src);
-    stmt->children.push_back(std::move(call));
-    block->children.push_back(std::move(stmt));
-
-    // Only now is the temp really constructed — register it for
-    // scope-exit destruction after the ctor call is committed.
-    if (!block_locals_.empty()) block_locals_.back().push_back(tmp);
-
-    auto result = make_node(IrKind::VarRef, src);
-    result->var_ref = tmp;
-    result->type = param_t;
-    block->children.push_back(std::move(result));
-    arg = std::move(block);
-    return true;
-}
-
 // #267 — `std::unordered_map<std::string, int> m; m["a"] = 7;` died
 // with "FieldAccess parent is not a struct value". `operator[](Key k)`
 // takes the key BY VALUE, and the `const char*` literal reached the
@@ -3818,24 +3703,41 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             probe_t = module_->types.pointer_to(probe_t->array.elem);
             break;
         case TypeKind::Struct:
+        case TypeKind::Reference: {
             // #516 — class → class converting ctor. Only for a class
             // UNRELATED to the parameter's: same class is a copy, and
             // a base/derived pair (either direction) belongs to
             // `slice_to_base_subobject` / the up-cast paths, which
             // must keep seeing the un-rewritten argument.
-            if (!probe_t->class_def) return false;
-            if (probe_t->class_def == class_t->class_def) return false;
+            //
+            // A REFERENCE-typed argument is a glvalue of some class — a
+            // `T&&`-returning call (`std::move(x)`), the
+            // `static_cast<U&&>(x)` a forwarding pack spells — and used
+            // to fall into `default: return false`, so
+            // `set.add(std::move(up_derived))` at a `unique_ptr<Base>`
+            // by-value parameter reached the callee as a bitwise image
+            // of the caller's object: moved from inside, still owned
+            // outside, freed twice (the parser rung's `~Rule` storm,
+            // #964/#983). Gate on the referent's class; keep the
+            // Reference as the probe so the picker reads the argument
+            // as an xvalue and lands on `UP(UP<U>&&)`.
+            TypePtr cls_t = probe_t->kind == TypeKind::Reference
+                                ? probe_t->pointee : probe_t;
+            if (!cls_t || cls_t->kind != TypeKind::Struct
+                || !cls_t->class_def) return false;
+            if (cls_t->class_def == class_t->class_def) return false;
             {
                 std::vector<std::size_t> path;
                 bool ambig = false;
-                if (path_to_subobject(probe_t->class_def,
+                if (path_to_subobject(cls_t->class_def,
                                       class_t->class_def, path, ambig)
                     || ambig) return false;
                 if (path_to_subobject(class_t->class_def,
-                                      probe_t->class_def, path, ambig)
+                                      cls_t->class_def, path, ambig)
                     || ambig) return false;
             }
             break;
+        }
         default:
             return false;
     }
@@ -3958,11 +3860,13 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     call->callee = ctor;
     call->type = ctor->return_type;
     call->children.push_back(std::move(this_addr));
-    if (ctor_param_t && ctor_param_t->kind == TypeKind::Reference) {
-        call->children.push_back(bind_ref(std::move(arg), ctor_param_t, src));
-    } else {
-        call->children.push_back(to_rvalue(std::move(arg)));
-    }
+    // D3 (lower_byval.cpp): the converting ctor's own parameter may be a
+    // by-value CLASS (`H(T v)` reached from a `T` lvalue) — the one
+    // funnel copies/moves it into a full-expression temp and passes the
+    // address; the pre-D3 `bind_ref`/`to_rvalue` split handed the ctor a
+    // bitwise image of the caller's live object, which its mem-init
+    // then moved out of (#965 review 1, probe u03).
+    call->children.push_back(pass_arg(std::move(arg), ctor_param_t, src));
     // `basic_string(const CharT*, const Allocator& = Allocator())` is
     // the shape that motivated this: the picker accepts it for a
     // one-argument conversion, so the allocator slot must be filled.
@@ -4081,13 +3985,8 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
             if (is_il_param) {
                 if (auto eb = build_il_call_arg_block(
                         *a, param_t)) {
-                    if (ref_type) {
-                        call_out.children.push_back(
-                            bind_ref(std::move(eb), ref_type, *a));
-                    } else {
-                        call_out.children.push_back(
-                            to_rvalue(std::move(eb)));
-                    }
+                    call_out.children.push_back(
+                        pass_arg(std::move(eb), pt, *a));
                     ++i;
                     continue;
                 }
@@ -4193,13 +4092,8 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                         vr->var_ref = tmp;
                         vr->type = param_t;
                         eb->children.push_back(std::move(vr));
-                        if (ref_type) {
-                            call_out.children.push_back(
-                                bind_ref(std::move(eb), ref_type, *a));
-                        } else {
-                            call_out.children.push_back(
-                                to_rvalue(std::move(eb)));
-                        }
+                        call_out.children.push_back(
+                            pass_arg(std::move(eb), pt, *a));
                         ++i;
                         continue;
                     }
@@ -4207,13 +4101,8 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                 if (!copy_init_single && !il_ctor) {
                     if (auto built = build_class_init_prvalue(
                             *a, *a, param_t)) {
-                        if (ref_type) {
-                            call_out.children.push_back(
-                                bind_ref(std::move(built), ref_type, *a));
-                        } else {
-                            call_out.children.push_back(
-                                to_rvalue(std::move(built)));
-                        }
+                        call_out.children.push_back(
+                            pass_arg(std::move(built), pt, *a));
                         ++i;
                         continue;
                     }
@@ -4242,12 +4131,7 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
                 z->float_value = 0.0;
                 z->bool_value = false;
                 z->type = param_t;
-                if (ref_type) {
-                    call_out.children.push_back(
-                        bind_ref(std::move(z), ref_type, *a));
-                } else {
-                    call_out.children.push_back(to_rvalue(std::move(z)));
-                }
+                call_out.children.push_back(pass_arg(std::move(z), pt, *a));
                 ++i;
                 continue;
             }
@@ -4318,38 +4202,21 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         if (maybe_convert_arg_via_ctor(lowered, pt, *a,
                                         /*bind_reference=*/true,
                                         /*allow_class_arg=*/true)) {
-            call_out.children.push_back(std::move(lowered));
+            // The converted temp is a prvalue this lowering owns; at a
+            // by-value class parameter it IS the parameter object and
+            // `pass_arg` hands over its address. (A reference
+            // parameter already received `&temp` from the converter;
+            // `pass_arg` returns that unchanged.)
+            call_out.children.push_back(pass_arg(std::move(lowered), pt, *a));
             ++i;
             continue;
         }
-        if (ref_type) {
-            call_out.children.push_back(
-                bind_ref(std::move(lowered), ref_type, *a));
-        } else {
-            // CB-183 / CB-175 — perfect-forwarding pack expansion
-            // emits `static_cast<T&&>(args_i)` which lowers to
-            // `AddrOf(VarRef args_i)` typed Reference(T). Used at a
-            // non-reference param position the raw AddrOf would pass
-            // a `Value*` payload (an address) where the callee
-            // expects the referent's value. Peel the AddrOf so the
-            // inner lvalue runs through `to_rvalue` normally.
-            if (lowered && lowered->type
-                && lowered->type->kind == TypeKind::Reference
-                && lowered->kind == IrKind::UnaryOp
-                && lowered->un_op == UnOp::AddrOf
-                && !lowered->children.empty()
-                && lowered->children[0]) {
-                lowered = std::move(lowered->children[0]);
-            }
-            // #475 — a `D` argument at a `B` by-value parameter slices
-            // to the base subobject FIRST, so the copy below sees a
-            // real `B` (and `copy_construct_by_value_arg` picks B's
-            // copy ctor against a same-class operand).
-            slice_to_base_subobject(lowered, pt, *a);
-            // #469 — class-typed by-value parameter: copy-construct.
-            copy_construct_by_value_arg(lowered, pt, *a);
-            call_out.children.push_back(to_rvalue(std::move(lowered)));
-        }
+        // The one funnel (D3, lower_byval.cpp): a reference parameter
+        // binds, a by-value class parameter is constructed as the
+        // full-expression's temporary and passed by address (D2, with
+        // the CB-183 AddrOf peel, the #475 base slice and the #469
+        // copy/move construction inside), anything else decays.
+        call_out.children.push_back(pass_arg(std::move(lowered), pt, *a));
         ++i;
     }
     // Fill in trailing default arguments: the picker has already
@@ -4385,22 +4252,18 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         if (!init) return;
         const Node& init_ast = *init;
         const std::size_t pidx = param_base + k;
-        TypePtr ref_type = nullptr;
+        TypePtr p_type = nullptr;
         if (pidx < callee->params.size()) {
             const Variable* p = callee->params[pidx].get();
-            if (p && p->type
-                && p->type->kind == TypeKind::Reference) {
-                ref_type = p->type;
-            }
+            if (p) p_type = p->type;
         }
         auto lowered = lower_expr(init_ast);
         if (!lowered) return;
-        if (ref_type) {
-            call_out.children.push_back(
-                bind_ref(std::move(lowered), ref_type, init_ast));
-        } else {
-            call_out.children.push_back(to_rvalue(std::move(lowered)));
-        }
+        // A default argument is evaluated in the CALLER's
+        // full-expression ([intro.execution]/5), so its temporaries —
+        // including a by-value class parameter's object — belong to
+        // the frame the call sits in; the same funnel as above.
+        call_out.children.push_back(pass_arg(std::move(lowered), p_type, init_ast));
     }
 }
 

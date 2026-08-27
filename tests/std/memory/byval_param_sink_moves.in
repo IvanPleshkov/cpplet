@@ -1,0 +1,30 @@
+// #977 — a by-value parameter of a class-template INSTANCE type,
+// initialised from an xvalue, must be MOVE-constructed. Through std/
+// this is every sink function: the argument was raw-copied, so the
+// caller's smart pointer / container kept ownership of the same
+// buffer and both ends freed it.
+
+#include <memory>
+#include <vector>
+
+static int take(std::unique_ptr<int> p) { return p ? *p : -1; }
+
+static std::size_t sink(std::vector<std::unique_ptr<int>> v) {
+    return v.size();
+}
+
+int main() {
+    // A unique_ptr sink: the source must be null afterwards.
+    std::unique_ptr<int> p(new int(9));
+    if (take(std::move(p)) != 9) return 50;   // 50: value did not reach the sink
+    if (p) return 51;                          // 51: source still owns -> double delete
+
+    // A vector-of-unique_ptr sink: the source must be emptied.
+    std::vector<std::unique_ptr<int>> v;
+    v.push_back(std::unique_ptr<int>(new int(1)));
+    v.push_back(std::unique_ptr<int>(new int(2)));
+    if (sink(std::move(v)) != 2) return 52;    // 52: elements did not reach the sink
+    if (v.size() != 0) return 53;              // 53: caller's vector still holds them
+
+    return 42;
+}

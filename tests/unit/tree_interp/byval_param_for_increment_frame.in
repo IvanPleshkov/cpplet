@@ -1,0 +1,15 @@
+// docs/design/by-value-param-ownership.md D4 — the for-statement's
+// iteration-expression is a full-expression of its own: a by-value
+// argument's temporary dies at the end of EACH round, not once at exit.
+static int g_dtor = 0, g_copy = 0;
+struct T { int* p; T(int x) : p(new int(x)) {} T(const T& o) : p(new int(*o.p)) { ++g_copy; } ~T() { delete p; ++g_dtor; } };
+static int consume(T t) { return *t.p; }
+int main() {
+    T a(1);
+    int sum = 0;
+    for (int i = 0; i < 3; consume(a), ++i) sum += i;
+    if (sum != 3) return 50;
+    if (g_copy != 3) return 51;
+    if (g_dtor != 3) return 52;    // each round's copy destroyed at the end of that round
+    return 42;
+}

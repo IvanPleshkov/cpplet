@@ -349,18 +349,15 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
                     ctor_call->callee = ctor;
                     ctor_call->type = ctor->return_type;
                     ctor_call->children.push_back(std::move(addr_tmp));
-                    if (ctor->params.size() >= 2
-                        && ctor->params[1]->type
-                        && ctor->params[1]->type->kind
-                              == TypeKind::Reference) {
-                        ctor_call->children.push_back(
-                            bind_ref(std::move(rhs_ir),
-                                      ctor->params[1]->type,
-                                      rhs_n));
-                    } else {
-                        ctor_call->children.push_back(
-                            to_rvalue(std::move(rhs_ir)));
-                    }
+                    // D3 (lower_byval.cpp) — one funnel for this
+                    // hand-built converting-ctor call too; the
+                    // `bind_ref` / `to_rvalue` fork is inside it.
+                    ctor_call->children.push_back(
+                        pass_arg(std::move(rhs_ir),
+                                 ctor->params.size() >= 2
+                                     ? ctor->params[1]->type
+                                     : TypePtr{},
+                                 rhs_n));
                     auto stmt = make_node(IrKind::ExprStmt, n);
                     stmt->children.push_back(std::move(ctor_call));
                     eb->children.push_back(std::move(stmt));
@@ -408,25 +405,16 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         // `maybe_convert_arg_via_ctor` yields an ExprBlock already typed
         // as the parameter (reference-bound when the param is a
         // reference), so it must not be re-bound / re-decayed below.
-        if (maybe_convert_arg_via_ctor(rhs_ir, rhs_pt, rhs_n,
-                                       /*bind_reference=*/true,
-                                       /*allow_class_arg=*/true)) {
-            call->children.push_back(std::move(rhs_ir));
-            return call;
-        }
-        if (rhs_by_ref) {
-            rhs_ir = bind_ref(std::move(rhs_ir), rhs_pt, rhs_n);
-        } else {
-            // #643 — a BY-VALUE class parameter on a member operator
-            // (`Buf& operator=(Buf o)`, the copy-and-swap idiom) is
-            // initialised from the RHS lvalue, so the copy ctor must
-            // run here exactly as it does at an ordinary call
-            // argument (`lower_call_args`, #469/#475).
-            slice_to_base_subobject(rhs_ir, rhs_pt, rhs_n);
-            copy_construct_by_value_arg(rhs_ir, rhs_pt, rhs_n);
-            rhs_ir = to_rvalue(std::move(rhs_ir));
-        }
-        call->children.push_back(std::move(rhs_ir));
+        maybe_convert_arg_via_ctor(rhs_ir, rhs_pt, rhs_n,
+                                   /*bind_reference=*/true,
+                                   /*allow_class_arg=*/true);
+        // D3 (lower_byval.cpp) — one funnel. The `bind_ref` /
+        // `slice_to_base_subobject` + `copy_construct_by_value_arg` +
+        // `to_rvalue` fork (#643/#469/#475) is `pass_arg`; a by-value
+        // class parameter of a member operator (`Buf& operator=(Buf
+        // o)`, copy-and-swap) now gets the D2 caller-owned temp
+        // passed by address, so the callee may move out of it.
+        call->children.push_back(pass_arg(std::move(rhs_ir), rhs_pt, rhs_n));
         return call;
     }
     // Free operator: both operands as call args.
@@ -447,22 +435,14 @@ IrNodePtr Lowerer::lower_overloaded_bin_op(const Node& n, Function* target) {
         }
         // #266 — converting-ctor materialisation, as in the member
         // branch above.
-        if (maybe_convert_arg_via_ctor(arg, pt, arg_n,
-                                       /*bind_reference=*/true,
-                                       /*allow_class_arg=*/true)) {
-            call->children.push_back(std::move(arg));
-            continue;
-        }
-        if (by_ref) {
-            arg = bind_ref(std::move(arg), pt, arg_n);
-        } else {
-            // #643 — same rule for a free operator's by-value class
-            // parameters (`Q operator+(Q a, Q b)`).
-            slice_to_base_subobject(arg, pt, arg_n);
-            copy_construct_by_value_arg(arg, pt, arg_n);
-            arg = to_rvalue(std::move(arg));
-        }
-        call->children.push_back(std::move(arg));
+        maybe_convert_arg_via_ctor(arg, pt, arg_n,
+                                   /*bind_reference=*/true,
+                                   /*allow_class_arg=*/true);
+        // D3 (lower_byval.cpp) — one funnel; the `bind_ref` /
+        // slice + `copy_construct_by_value_arg` + `to_rvalue` fork
+        // (#643) lives inside it, and a free operator's by-value
+        // class parameter (`Q operator+(Q a, Q b)`) gets its D2 temp.
+        call->children.push_back(pass_arg(std::move(arg), pt, arg_n));
     }
     return call;
 }
@@ -1357,12 +1337,12 @@ IrNodePtr Lowerer::lower_unary_op(const Node& n) {
             if (!target->params.empty() && target->params[0]) {
                 param_t = target->params[0]->type;
             }
-            if (param_t && param_t->kind == TypeKind::Reference) {
-                call->children.push_back(
-                    bind_ref(get_operand(), param_t, *n.children[0]));
-            } else {
-                call->children.push_back(to_rvalue(get_operand()));
-            }
+            // D3 (lower_byval.cpp) — one funnel: the `bind_ref` /
+            // `to_rvalue` fork is inside `pass_arg`, which also gives
+            // a by-value class operand (`T operator++(T)`) its D2
+            // caller-owned temp instead of an aliasing value copy.
+            call->children.push_back(
+                pass_arg(get_operand(), param_t, *n.children[0]));
             return call;
         }
     }
@@ -2190,7 +2170,7 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         std::vector<IrNodePtr> args;
         args.reserve(idx_ast.size());
         for (std::size_t k = 0; k < idx_ast.size(); ++k) {
-            IrNodePtr arg = to_rvalue(lower_expr(*idx_ast[k]));
+            IrNodePtr arg = lower_expr(*idx_ast[k]);
             if (!arg) return placeholder(n, "subscript: child didn't lower");
             // #267 — same converting-ctor rule the single-index path
             // applies, one parameter per index.
@@ -2200,7 +2180,13 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                              : nullptr;
             maybe_convert_arg_via_ctor(arg, pt, *idx_ast[k],
                                        /*bind_reference=*/false);
-            args.push_back(std::move(arg));
+            // D3 (lower_byval.cpp) — the index is a call ARGUMENT like
+            // any other: `pass_arg` does the `to_rvalue` this line used
+            // to do eagerly, binds a reference parameter, and builds
+            // the D2 caller-owned temp for a by-value class index.
+            // Lowering un-decayed is what lets it see the value
+            // category at all.
+            args.push_back(pass_arg(std::move(arg), pt, *idx_ast[k]));
         }
         if (multi->is_static) {
             return emit_static_subscript(*multi, std::move(recv),
@@ -2239,21 +2225,21 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
     }
     if (method) {
         IrNodePtr recv = lower_expr(*n.children[0]);
-        IrNodePtr arg  = to_rvalue(lower_expr(*n.children[1]));
+        // D3 — lowered UN-decayed: `pass_arg` below does the
+        // `to_rvalue` and needs the value category intact.
+        IrNodePtr arg  = lower_expr(*n.children[1]);
         if (!recv || !arg) {
             return placeholder(n, "subscript: child didn't lower");
         }
         // #692 — a static `operator[]` starts its own parameters at
         // `params[0]`; there is no `this` slot to skip.
         if (method->is_static) {
-            maybe_convert_arg_via_ctor(
-                arg,
-                (!method->params.empty() && method->params[0])
-                    ? method->params[0]->type : nullptr,
-                *n.children[1],
-                /*bind_reference=*/false);
+            TypePtr spt = (!method->params.empty() && method->params[0])
+                              ? method->params[0]->type : TypePtr{};
+            maybe_convert_arg_via_ctor(arg, spt, *n.children[1],
+                                       /*bind_reference=*/false);
             std::vector<IrNodePtr> one;
-            one.push_back(std::move(arg));
+            one.push_back(pass_arg(std::move(arg), spt, *n.children[1]));
             return emit_static_subscript(*method, std::move(recv),
                                          std::move(one));
         }
@@ -2263,9 +2249,13 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
         // `lower_call_args` applies to an ordinary by-value argument.
         // Without it the callee's key parameter holds a raw `const
         // char*` and any member call on it reads a field off a scalar.
-        maybe_convert_arg_via_ctor(arg, subscript_index_param_type(*method),
-                                    *n.children[1],
+        const TypePtr idx_pt = subscript_index_param_type(*method);
+        maybe_convert_arg_via_ctor(arg, idx_pt, *n.children[1],
                                     /*bind_reference=*/false);
+        // D3 (lower_byval.cpp) — one funnel: this site used to push the
+        // index RAW, so a by-value class key (`operator[](Key k)` on
+        // every map) was handed an aliasing `Value` copy.
+        arg = pass_arg(std::move(arg), idx_pt, *n.children[1]);
         auto this_addr = make_node(IrKind::UnaryOp, n);
         this_addr->un_op = UnOp::AddrOf;
         if (recv->type) {
@@ -2348,23 +2338,28 @@ IrNodePtr Lowerer::lower_subscript_expr(const Node& n) {
                              operand_receiver_is_const(n))) {
             // #692 — see the static branch on the resolved-target path.
             if (method->is_static) {
-                maybe_convert_arg_via_ctor(
-                    idx,
-                    (!method->params.empty() && method->params[0])
-                        ? method->params[0]->type : nullptr,
-                    *n.children[1],
-                    /*bind_reference=*/false);
+                TypePtr spt = (!method->params.empty() && method->params[0])
+                                  ? method->params[0]->type : TypePtr{};
+                maybe_convert_arg_via_ctor(idx, spt, *n.children[1],
+                                           /*bind_reference=*/false);
                 std::vector<IrNodePtr> one;
-                one.push_back(std::move(idx));
+                one.push_back(pass_arg(std::move(idx), spt,
+                                       *n.children[1]));
                 return emit_static_subscript(*method, std::move(base),
                                              std::move(one));
             }
             base = materialize_if_class_prvalue(std::move(base), n);
             // #267 — see the resolved-target path above.
-            maybe_convert_arg_via_ctor(idx,
-                                        subscript_index_param_type(*method),
-                                        *n.children[1],
+            const TypePtr idx_pt2 = subscript_index_param_type(*method);
+            maybe_convert_arg_via_ctor(idx, idx_pt2, *n.children[1],
                                         /*bind_reference=*/false);
+            // D3 (lower_byval.cpp) — one funnel, as on the pinned
+            // path above. `idx` reached here already `to_rvalue`d
+            // (the built-in array/pointer form below shares it), so a
+            // class index is an alias IMAGE and `init_by_value_param`
+            // COPIES it — never a move, which is what an image
+            // deserves.
+            idx = pass_arg(std::move(idx), idx_pt2, *n.children[1]);
             auto this_addr = make_node(IrKind::UnaryOp, n);
             this_addr->un_op = UnOp::AddrOf;
             if (base->type) {

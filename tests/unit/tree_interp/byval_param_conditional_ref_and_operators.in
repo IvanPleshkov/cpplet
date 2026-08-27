@@ -1,0 +1,127 @@
+// docs/design/by-value-param-ownership.md — the #965 review's shapes:
+//   * a REFERENCE-typed conditional at a by-value class parameter:
+//     `c ? r1() : r2()` (lvalue -> copy) and `c ? move(a) : move(b)`
+//     (xvalue -> move), which used to hard-trap "use of uninitialised
+//     reference" inside the copy ctor;
+//   * a by-value CLASS argument at `operator[]` and at `operator()`, which
+//     the subscript/call-operator paths never constructed, so the callee
+//     saw an alias of the caller's live object.
+static int made = 0, copied = 0, moved = 0, gone = 0;
+
+struct C {
+    int* p;
+    explicit C(int v) : p(new int(v)) { ++made; }
+    C(const C& o) : p(o.p ? new int(*o.p) : nullptr) { ++copied; }
+    C(C&& o) noexcept : p(o.p) { o.p = nullptr; ++moved; }
+    ~C() { ++gone; delete p; p = nullptr; }
+    int get() const { return p ? *p : -1; }
+};
+static void rst() { made = copied = moved = gone = 0; }
+
+static C g1(1), g2(2);
+static C& r1() { return g1; }
+static C& r2() { return g2; }
+static C  mk(int v) { return C(v); }
+static int sink(C c) { return c.get(); }
+
+struct K  { int operator[](C k) const { return k.get() * 10; } };
+struct KS { static int operator[](C k) { return k.get() * 20; } };
+struct Q  { int operator()(C k) const { return k.get() * 100; } };
+struct H  { int v; explicit H(C c) : v(c.get()) {} };
+
+int main() {
+    // 1) reference-typed conditional, both arms `C&`: an LVALUE, so the
+    //    parameter is COPIED and both globals stay intact.
+    rst();
+    if (sink(true ? r1() : r2()) != 1) return 50;
+    if (copied != 1 || moved != 0) return 51;
+    if (gone != 1) return 52;
+    if (g1.get() != 1 || g2.get() != 2) return 53;
+    rst();
+    if (sink(false ? r1() : r2()) != 2) return 54;
+    if (copied != 1 || moved != 0) return 55;
+    if (g1.get() != 1 || g2.get() != 2) return 56;
+
+    // 2) xvalue conditional: `static_cast<C&&>` on both arms MOVES.
+    rst();
+    {
+        C a(7); C b(8);
+        if (sink(true ? static_cast<C&&>(a) : static_cast<C&&>(b)) != 7) return 57;
+        if (copied != 0 || moved != 1) return 58;
+        if (a.get() != -1 || b.get() != 8) return 59;   // `a` moved from
+    }
+    rst();
+    {
+        C a(7); C b(8);
+        if (sink(false ? static_cast<C&&>(a) : static_cast<C&&>(b)) != 8) return 60;
+        if (copied != 0 || moved != 1) return 61;
+        if (a.get() != 7 || b.get() != -1) return 62;
+    }
+
+    // 3) one reference arm, one prvalue arm: the caller's object survives.
+    rst();
+    {
+        if (sink(true ? r1() : mk(5)) != 1) return 63;
+        if (moved != 0) return 64;
+        if (g1.get() != 1) return 65;
+    }
+    rst();
+    {
+        if (sink(false ? r1() : mk(5)) != 5) return 66;
+        if (g1.get() != 1) return 67;
+    }
+
+    // 4) by-value class argument at a MEMBER `operator[]`: one copy for
+    //    the parameter, two destructions for two objects, source intact.
+    rst();
+    {
+        K k; C a(3);
+        if (k[a] != 30) return 68;
+        if (a.get() != 3) return 69;
+        if (copied != 1 || moved != 0) return 70;
+        if (gone != 1) return 71;             // the parameter only
+    }
+    if (gone != 2) return 72;
+
+    // 5) the same at a STATIC `operator[]` (C++23 P1169).
+    rst();
+    {
+        KS ks; C a(4);
+        if (ks[a] != 80) return 73;
+        if (a.get() != 4) return 74;
+        if (copied != 1) return 75;
+        if (gone != 1) return 76;
+    }
+
+    // 6) a PRVALUE index: one ctor, no copy, one destruction.
+    rst();
+    {
+        K k;
+        if (k[C(6)] != 60) return 77;
+        if (made != 1 || copied != 0 || moved != 0) return 78;
+        if (gone != 1) return 79;
+    }
+
+    // 7) a NEW-expression's constructor argument at a by-value class
+    //    parameter: the ctor owns it, the caller's object survives.
+    rst();
+    {
+        C a(8);
+        H* h = new H(a);
+        if (h->v != 8) return 83;
+        if (a.get() != 8) return 84;
+        if (copied != 1) return 85;
+        if (gone != 1) return 86;             // the parameter only
+        delete h;
+    }
+
+    // 8) by-value class argument at `operator()`.
+    rst();
+    {
+        Q q; C a(3);
+        if (q(a) != 300) return 80;
+        if (a.get() != 3) return 81;
+        if (copied != 1 || gone != 1) return 82;
+    }
+    return 42;
+}

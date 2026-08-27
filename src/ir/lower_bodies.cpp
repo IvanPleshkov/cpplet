@@ -404,6 +404,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     };
     auto emit_base_ctor_call = [&](Class* base, Function* base_ctor,
                                     std::vector<IrNodePtr>&& arg_irs,
+                                    const std::vector<const Node*>& arg_asts,
                                     const Node& src) -> IrNodePtr {
         if (!ctor_callable(base_ctor)) return nullptr;
         std::size_t base_slot = find_base_slot(base);
@@ -419,31 +420,35 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         call->ctor_subobject_call = true;
         call->children.push_back(build_base_addr(base, base_slot, src));
         for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-            TypePtr ref_type = nullptr;
+            TypePtr pt;
             const std::size_t pidx = i + 1;
             if (pidx < base_ctor->params.size()) {
                 const Variable* pv = base_ctor->params[pidx].get();
-                if (pv && pv->type
-                    && pv->type->kind == TypeKind::Reference) {
-                    ref_type = pv->type;
-                }
+                if (pv) pt = pv->type;
             }
-            if (ref_type) {
-                call->children.push_back(
-                    bind_ref(std::move(arg_irs[i]), ref_type, src));
-            } else {
-                call->children.push_back(
-                    to_rvalue(std::move(arg_irs[i])));
-            }
+            // D3 (lower_byval.cpp) — one funnel; the `bind_ref` /
+            // `to_rvalue` fork is inside `pass_arg`, which also builds
+            // a by-value class parameter's D2 temp. NOTE: this
+            // prologue runs with `block_locals_` empty (#1001), so
+            // that temp is not destroyed yet — a leak, not a
+            // use-after-free.
+            call->children.push_back(
+                pass_arg(std::move(arg_irs[i]), pt,
+                         i < arg_asts.size() && arg_asts[i]
+                             ? *arg_asts[i] : src));
         }
         auto stmt = make_node(IrKind::ExprStmt, src);
         stmt->children.push_back(std::move(call));
         return stmt;
     };
 
+    // D3 — `arg_asts` carries each argument's own AST node, the only
+    // place `pass_arg` can read its value category from.
     auto collect_meminit_args = [&](const Node* mem_init,
                                      std::vector<IrNodePtr>& arg_irs,
-                                     std::vector<TypePtr>& arg_types) -> bool {
+                                     std::vector<TypePtr>& arg_types,
+                                     std::vector<const Node*>& arg_asts)
+                                    -> bool {
         if (!mem_init || mem_init->children.size() < 2) return true;
         const Node& args_n = *mem_init->children[1];
         // #872 — a brace mem-init arrives as an InitList; its children
@@ -455,6 +460,7 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             IrNodePtr ir = lower_expr(*ac);
             if (!ir) return false;
             arg_types.push_back(ir->type);
+            arg_asts.push_back(ac.get());
             arg_irs.push_back(std::move(ir));
         }
         return true;
@@ -644,7 +650,9 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     if (delegating_mi) {
         std::vector<IrNodePtr> arg_irs;
         std::vector<TypePtr>   arg_types;
-        if (collect_meminit_args(delegating_mi, arg_irs, arg_types)) {
+        std::vector<const Node*> arg_asts;
+        if (collect_meminit_args(delegating_mi, arg_irs, arg_types,
+                                 arg_asts)) {
             Function* target = pick_constructor(cls, arg_types);
             // Self-delegation is UB and would loop forever; a
             // declared-only / defaulted target has no body for the
@@ -675,23 +683,20 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 this_ref->type = this_param->type;
                 call->children.push_back(std::move(this_ref));
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-                    TypePtr ref_type = nullptr;
+                    TypePtr pt;
                     const std::size_t pidx = i + 1;
                     if (pidx < target->params.size()) {
                         const Variable* pv = target->params[pidx].get();
-                        if (pv && pv->type
-                            && pv->type->kind == TypeKind::Reference) {
-                            ref_type = pv->type;
-                        }
+                        if (pv) pt = pv->type;
                     }
-                    if (ref_type) {
-                        call->children.push_back(
-                            bind_ref(std::move(arg_irs[i]), ref_type,
-                                      *delegating_mi));
-                    } else {
-                        call->children.push_back(
-                            to_rvalue(std::move(arg_irs[i])));
-                    }
+                    // D3 (lower_byval.cpp) — one funnel, replacing the
+                    // `bind_ref` / `to_rvalue` fork; a by-value class
+                    // parameter of the delegated-to ctor now gets its
+                    // D2 temp (undestroyed here — #1001).
+                    call->children.push_back(
+                        pass_arg(std::move(arg_irs[i]), pt,
+                                 i < arg_asts.size() && arg_asts[i]
+                                     ? *arg_asts[i] : *delegating_mi));
                 }
                 auto stmt = make_node(IrKind::ExprStmt, *delegating_mi);
                 stmt->children.push_back(std::move(call));
@@ -734,11 +739,14 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
             const Node* mi = find_meminit_for(vb->name);
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;
-            if (!collect_meminit_args(mi, arg_irs, arg_types)) continue;
+            std::vector<const Node*> arg_asts;
+            if (!collect_meminit_args(mi, arg_irs, arg_types, arg_asts)) {
+                continue;
+            }
             Function* fc = pick_base_ctor(vb, arg_types);
             const Node* src = mi ? mi : &mem_init_list;
             if (auto stmt = emit_base_ctor_call(
-                    vb, fc, std::move(arg_irs), *src)) {
+                    vb, fc, std::move(arg_irs), arg_asts, *src)) {
                 vb_block->children.push_back(std::move(stmt));
             }
         }
@@ -773,11 +781,15 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         const Node* mem_init = find_meminit_for(base->name);
         std::vector<IrNodePtr> arg_irs;
         std::vector<TypePtr>   arg_types;
+        std::vector<const Node*> arg_asts;
         const Node* src_for_call = mem_init ? mem_init : &mem_init_list;
-        if (!collect_meminit_args(mem_init, arg_irs, arg_types)) continue;
+        if (!collect_meminit_args(mem_init, arg_irs, arg_types, arg_asts)) {
+            continue;
+        }
         Function* base_ctor = pick_base_ctor(base, arg_types);
         if (auto stmt = emit_base_ctor_call(
-                base, base_ctor, std::move(arg_irs), *src_for_call)) {
+                base, base_ctor, std::move(arg_irs), arg_asts,
+                *src_for_call)) {
             block->children.push_back(std::move(stmt));
         }
     }
@@ -989,12 +1001,15 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
         if (field_cls) {
             std::vector<IrNodePtr> arg_irs;
             std::vector<TypePtr>   arg_types;
+            // D3 — the per-argument AST for `pass_arg`.
+            std::vector<const Node*> arg_asts;
             bool args_ok = true;
             for (const auto& ac : args_n.children) {
                 if (!ac) continue;
                 IrNodePtr ir = lower_expr(*ac);
                 if (!ir) { args_ok = false; break; }
                 arg_types.push_back(ctor_pick_arg_type(*ac, ir->type));
+                arg_asts.push_back(ac.get());
                 arg_irs.push_back(std::move(ir));
             }
             Function* fctor = args_ok
@@ -1068,23 +1083,20 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
                 call->type = module_->types.void_t();
                 call->children.push_back(build_field_addr());
                 for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-                    TypePtr ref_type = nullptr;
+                    TypePtr pt;
                     const std::size_t pidx = i + 1;
                     if (pidx < fctor->params.size()) {
                         const Variable* pv = fctor->params[pidx].get();
-                        if (pv && pv->type
-                            && pv->type->kind == TypeKind::Reference) {
-                            ref_type = pv->type;
-                        }
+                        if (pv) pt = pv->type;
                     }
-                    if (ref_type) {
-                        call->children.push_back(
-                            bind_ref(std::move(arg_irs[i]),
-                                      ref_type, *c));
-                    } else {
-                        call->children.push_back(
-                            to_rvalue(std::move(arg_irs[i])));
-                    }
+                    // D3 (lower_byval.cpp) — one funnel replacing the
+                    // `bind_ref` / `to_rvalue` fork; the member ctor's
+                    // by-value class parameter gets its D2 temp
+                    // (undestroyed in this prologue — #1001).
+                    call->children.push_back(
+                        pass_arg(std::move(arg_irs[i]), pt,
+                                 i < arg_asts.size() && arg_asts[i]
+                                     ? *arg_asts[i] : *c));
                 }
                 // Trailing default arguments. `pick_constructor`
                 // accepts a ctor with more params than supplied args

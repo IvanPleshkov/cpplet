@@ -62,6 +62,15 @@ bool to_rvalue_wraps(const IrNode& n);
 // land in the chosen operand.
 bool is_glvalue_ternary(const IrNode& n);
 
+// #965 — can the Value this node produces still ALIAS a live object?
+// `LValueToRValue` of a glvalue yields a bitwise copy of the object's
+// Value, heap pointers included; a `Ternary` does so if either result
+// arm does; a block does so if its tail does. A real prvalue —
+// `Construct`, a by-value call result, an arithmetic temporary — never
+// does. `make_materialize` refuses such an image a destructor and
+// `init_by_value_param` copies from it instead of adopting it.
+bool value_aliases_glvalue(const IrNode& n);
+
 // A brace list initialising a class-typed slot picks a real
 // constructor when the class has a user-declared ctor the list's
 // element count can reach ([dcl.init.aggr]/4.2); otherwise the slot
@@ -313,6 +322,11 @@ public:
                                                // the pass above: it reuses
                                                // the same dtor-call
                                                // builders.
+        verify_by_value_args();                // CPPLET_DBG_OWNERSHIP=1 —
+                                               // D3 completeness: every
+                                               // by-address class
+                                               // argument is an address
+                                               // (lower_byval.cpp).
         // Static asserts last: their conditions may reference
         // functions / classes the earlier phases just populated.
         collect_static_asserts(root, &st_.root());
@@ -1909,15 +1923,46 @@ private:
 
     void lower_call_args(const Node& call_ast, IrNode& call_out, IrNodePtr this_arg);
 
-    // #469 — by-value class parameter: copy-construct a temp from the
-    // argument lvalue and pass that, instead of handing the callee a
-    // raw `Value` copy of the caller's object (which aliases every
-    // heap-owned member, so a mutation inside the callee leaks back).
-    // Returns true when it rewrote `arg` into an `ExprBlock` yielding
-    // the freshly copy-constructed temp; false leaves `arg` untouched
-    // and the caller keeps the existing `to_rvalue` behaviour.
-    bool copy_construct_by_value_arg(IrNodePtr& arg, TypePtr param_t,
-                                     const Node& src);
+
+    // ---- by-value class parameters (lower_byval.cpp) ---------------
+    // docs/design/by-value-param-ownership.md. D2: a by-value parameter
+    // of a class that is "non-trivial for the purposes of calls" is
+    // constructed by the CALLER as a temporary of the full-expression,
+    // passed BY ADDRESS, and destroyed by the caller at the end of that
+    // full-expression. D3: `pass_arg` is the one funnel every argument
+    // child of a `Call` / `VirtualCall` / ctor `Construct` / `New`
+    // ctor leg goes through — reference parameters bind, by-value
+    // class parameters go through `init_by_value_param`, everything
+    // else decays to an rvalue.
+    bool class_needs_destruction(const Class* c);
+    bool class_has_nontrivial_copy_or_move(const Class* c, int depth = 0);
+    // The D2 predicate, memoised on `Class::passed_by_address` (the
+    // one writer; the interpreter reads the stamp).
+    bool class_passed_by_address(Class* cls);
+    // Final binding of one lowered argument to the parameter type it
+    // initialises. `src` is the argument's AST — its value category
+    // ([expr.call]/7: lvalue → copy, xvalue → move) is read there.
+    IrNodePtr pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src);
+    // The D2 table for a class-typed by-value parameter: elision for a
+    // prvalue, copy/move construction into a fresh full-expression
+    // temp for a glvalue, a copy for an aliasing value image; yields
+    // the parameter object's ADDRESS for a by-address class and the
+    // plain rvalue otherwise.
+    IrNodePtr init_by_value_param(IrNodePtr arg, TypePtr param_t,
+                                  const Node& src);
+    // `static_cast<T&&>(x)` from a forwarding pack lowers to
+    // `AddrOf(VarRef x)` typed Reference; at a non-reference parameter
+    // the lvalue inside is what is wanted (CB-183 / CB-175).
+    void peel_forwarded_addrof(IrNodePtr& arg);
+    // A fresh `is_temp` slot of type `t`, owned by the current
+    // function (or `Module::init_temps` at namespace scope) and, when
+    // `reg` is set, registered with the innermost full-expression
+    // frame so its destructor runs at the end of that full-expression.
+    Variable* mint_temp(TypePtr t, const Node& src, bool reg);
+    // CPPLET_DBG_OWNERSHIP=1 — walk every lowered body and report each
+    // argument at a by-address class parameter that is NOT an address
+    // (an unmigrated site): the structural completeness check for D3.
+    void verify_by_value_args();
 
     // #267 — converting constructor at a class-typed parameter:
     // `f(S s)` / `f(const S& s)` called with a non-class argument the
@@ -2279,6 +2324,30 @@ private:
                     return expr;
                 }
             }
+            // #965 — the COMMA operator. `lower_expr` lowers `(b, a)`
+            // to `ExprBlock(ExprStmt b, <a>)`, and [expr.comma]/1 says
+            // the result IS the right operand, value category
+            // included: `(b, a)` is an LVALUE designating `a`. The
+            // block declares nothing, so the `owned` test above says
+            // no and the Materialize fallback below minted a temp
+            // holding a bitwise copy of `a` — which the caller then
+            // destroyed while `a` was still live, freeing `a`'s
+            // buffers. Bind the tail instead, exactly as the
+            // glvalue-ternary case distributes into its arms.
+            if (tail && (is_lvalue_kind(tail->kind)
+                         || (tail->kind == IrKind::UnaryOp
+                             && tail->un_op == UnOp::Deref)
+                         || tail->kind == IrKind::Ternary
+                         || tail->kind == IrKind::ExprBlock)) {
+                IrNodePtr bound = bind_ref(std::move(tail), ref_type, src);
+                const bool is_addr = bound && bound->type
+                    && bound->type->kind == TypeKind::Reference;
+                tail = std::move(bound);
+                if (is_addr) {
+                    expr->type = ref_type;
+                    return expr;
+                }
+            }
         }
         // Prvalue of an addressable type — materialise it.
         TypePtr underlying = ref_type ? ref_type->pointee : expr->type;
@@ -2603,8 +2672,24 @@ private:
         Variable* var_ptr = var.get();
         current_fn_->locals.push_back(std::move(var));
 
+        // #965 — a Materialize whose operand is an `LValueToRValue` of
+        // a glvalue is an ALIAS, not an object: the slot receives a
+        // bitwise copy of a LIVE object's Value, heap pointers
+        // included. Registering it for scope-exit destruction makes
+        // the caller destroy somebody else's data (the use-after-free
+        // the #965 review hit on `sink(c ? a : T(9))`, where the
+        // mixed-arm conditional bound through here). The slot still
+        // exists (an addressable identity is what the caller asked
+        // for); only its cleanup entry is refused. A real prvalue — a
+        // `Construct`, a by-value call result, an arithmetic temporary
+        // — keeps its dtor. `init_by_value_param` (lower_byval.cpp)
+        // asks the same predicate to decide that such an image must be
+        // copy-constructed from, never passed as the parameter object.
+        const bool aliases_a_glvalue =
+            rvalue && value_aliases_glvalue(*rvalue);
         if (underlying->kind == TypeKind::Struct
             && underlying->class_def
+            && !aliases_a_glvalue
             && !block_locals_.empty()) {
             block_locals_.back().push_back(var_ptr);
         }

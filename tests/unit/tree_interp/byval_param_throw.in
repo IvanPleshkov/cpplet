@@ -1,0 +1,59 @@
+// docs/design/by-value-param-ownership.md — by-value parameters and
+// exceptions. (e) the callee throws after receiving its parameter: the
+// caller's temporary is destroyed once, by the unwind, and the caller's
+// own object stays intact.
+static int made = 0, copied = 0, gone = 0;
+static int m_made = 0, m_gone = 0;
+
+struct M {                       // an RAII member
+    int* p;
+    M() : p(new int(1)) { ++m_made; }
+    M(const M&) : p(new int(1)) { ++m_made; }
+    ~M() { ++m_gone; delete p; }
+};
+
+struct R {                       // the by-value parameter's class
+    int* p;
+    explicit R(int i) : p(new int(i)) { ++made; }
+    R(const R& o) : p(o.p ? new int(*o.p) : nullptr) { ++copied; }
+    ~R() { ++gone; delete p; }
+};
+
+// (f) a class whose OWN construction throws after a member is built.
+struct Boom {
+    M a;
+    M b;
+    Boom() { throw 1; }          // both members are built, then throws
+    Boom(const Boom&) : a(), b() { throw 2; }
+};
+
+static void sink_throws(R r) { throw static_cast<int>(*r.p); }
+static void take_boom(Boom) { }
+
+int main() {
+    // (e) the callee throws after taking a by-value parameter: the
+    // parameter is destroyed exactly once, by the unwind.
+    {
+        R x(7);
+        int caught = 0;
+        try { sink_throws(x); } catch (int e) { caught = e; }
+        if (caught != 7) return 50;
+        if (copied != 1) return 51;
+        if (gone != 1) return 52;          // the parameter only
+        if (!x.p || *x.p != 7) return 53;  // caller's object intact
+    }
+    if (gone != 2) return 54;
+
+    // (f) the argument's own constructor throws: the object never
+    // existed, so NO destructor for it runs — only the members it had
+    // already built are unwound ([except.ctor]/2 and /3).
+    m_made = m_gone = 0;
+    {
+        int caught = 0;
+        try { take_boom(Boom()); } catch (int e) { caught = e; }
+        if (caught != 1) return 55;
+        if (m_made != 2) return 56;        // a and b were built
+        if (m_gone != 2) return 57;        // and unwound exactly once
+    }
+    return 42;
+}

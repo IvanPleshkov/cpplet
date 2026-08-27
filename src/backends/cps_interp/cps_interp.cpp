@@ -3934,6 +3934,19 @@ private:
             if (c && init_has_call(*c)) return true;
         return false;
     }
+    // D2 (docs/design/by-value-param-ownership.md) — is this variable's
+    // slot allowed to hold the ADDRESS of its object rather than the
+    // object? Only a by-value parameter of a class the lowerer stamped
+    // `passed_by_address` (the caller built the parameter object as a
+    // full-expression temporary and passed `&temp`). The stamp is the
+    // lowerer's; this side only reads it, and a slot that holds a
+    // `ValueList` anyway (a local of that class, or an argument an
+    // unmigrated site still passed as a value) keeps value semantics.
+    static bool var_bound_by_address(const Variable& v) {
+        return v.type && v.type->kind == TypeKind::Struct
+            && v.type->class_def
+            && v.type->class_def->passed_by_address == 1;
+    }
     static bool is_scalar_type(TypePtr t) {
         return t && (t->kind == TypeKind::Int || t->kind == TypeKind::Bool
                      || t->kind == TypeKind::Float);
@@ -4205,7 +4218,8 @@ private:
             case IrKind::VarRef: {
                 Value* slot = var_slot(n.var_ref);
                 if (n.var_ref && n.var_ref->type
-                    && n.var_ref->type->kind == TypeKind::Reference) {
+                    && (n.var_ref->type->kind == TypeKind::Reference
+                        || var_bound_by_address(*n.var_ref))) {
                     auto* tgt = std::get_if<Value*>(&slot->payload);
                     if (tgt && *tgt) { reg_ = **tgt; return; }
                 }
@@ -4431,6 +4445,18 @@ private:
                     // bound it, anchor and all — a reference to `s.b`
                     // keeps naming its position inside `s` (#645).
                     reg_place_ = place_at(*tgt, *slot); return;
+                }
+                // A by-value class PARAMETER of a class passed by
+                // address (`Class::passed_by_address`, D2): the slot
+                // holds the caller's temporary's address, so the place
+                // is that object. A local of the same class — or a
+                // parameter an old-style site still passed as a value
+                // — holds a `ValueList` and stays a place of its own.
+                if (var_bound_by_address(*n.var_ref)) {
+                    if (auto* tgt = std::get_if<Value*>(&slot->payload);
+                        tgt && *tgt) {
+                        reg_place_ = place_at(*tgt, *slot); return;
+                    }
                 }
                 reg_place_ = Place{slot, slot, 0}; return;
             }

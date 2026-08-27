@@ -1142,6 +1142,20 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                 if (arm->kind == IrKind::UnaryOp
                     && arm->un_op == UnOp::Deref) return true;
                 if (arm->kind == IrKind::Ternary) return true;
+                // #965 — a REFERENCE-typed arm is a glvalue too: a
+                // call returning `C&` / `C&&` (`r1()`, `std::move(a)`)
+                // yields the bound storage as a `Value*`. Left out,
+                // `c ? r1() : r2()` fell into the rvalue path below,
+                // which `to_rvalue`s both arms to VALUES while copying
+                // the arm's REFERENCE type onto the conditional — a
+                // node whose static type promises an address and whose
+                // payload is a struct. Every consumer that trusts the
+                // type then misreads it (`bind_ref` returned it
+                // unchanged as an "already a Value*" rvalue and the
+                // copy constructor was handed a struct where it
+                // expected a reference).
+                if (arm->type && arm->type->kind == TypeKind::Reference)
+                    return true;
                 return false;
             };
             const bool then_is_lv =
@@ -1162,6 +1176,23 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             auto then_e = to_rvalue(std::move(then_lv));
             auto else_e = to_rvalue(std::move(else_lv));
             auto out = make_node(IrKind::Ternary, n);
+            // #965 — reaching here means the arms did NOT agree on one
+            // glvalue shape (a `C&` arm next to a prvalue one, say), so
+            // both were converted to VALUES above. The result type must
+            // be a value type to match: `to_rvalue` keeps its operand's
+            // type on the `LValueToRValue` wrapper, so a reference arm
+            // would otherwise hand the conditional a Reference type
+            // over a struct payload. Strip it here — the invariant is
+            // that a reference-typed Ternary carries address-yielding
+            // arms, and this branch has none.
+            auto devalue = [](IrNodePtr& e) {
+                if (e && e->type && e->type->kind == TypeKind::Reference
+                    && e->type->pointee) {
+                    e->type = e->type->pointee;
+                }
+            };
+            devalue(then_e);
+            devalue(else_e);
             // A throw arm has type void and never yields a value, so
             // the other arm names the result type ([expr.cond]/2).
             if (then_throws && !else_throws) {

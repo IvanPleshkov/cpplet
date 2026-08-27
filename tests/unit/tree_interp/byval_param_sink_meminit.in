@@ -1,0 +1,44 @@
+// docs/design/by-value-param-ownership.md — the sink idiom
+// (`X(V v) : m_(std::move(v))`), plain class + class-template instance:
+// the parameter object is the caller's temporary passed by address, so
+// the callee's move empties THAT object and the caller destroys the
+// moved-from shell once. Was #977/#965's double free.
+static int ctor_n = 0, copy_n = 0, move_n = 0, dtor_n = 0;
+struct MO {
+    int* p;
+    explicit MO(int x) : p(new int(x)) { ++ctor_n; }
+    MO(const MO& o) : p(o.p ? new int(*o.p) : nullptr) { ++copy_n; }
+    MO(MO&& o) noexcept : p(o.p) { o.p = nullptr; ++move_n; }
+    ~MO() { ++dtor_n; delete p; }
+};
+struct Holder {
+    MO m;
+    explicit Holder(MO v) : m(static_cast<MO&&>(v)) {}
+};
+template <class T>
+struct THolder {
+    T m;
+    explicit THolder(T v) : m(static_cast<T&&>(v)) {}
+};
+int main() {
+    {
+        MO a(7);
+        Holder h(static_cast<MO&&>(a));     // move into param, move into m
+        if (a.p) return 50;                 // source emptied
+        if (!h.m.p || *h.m.p != 7) return 51;
+        if (ctor_n != 1 || copy_n != 0 || move_n != 2) return 52;
+        if (dtor_n != 1) return 53;         // the param, moved-from
+    }
+    if (dtor_n != 3) return 54;             // + h.m + a
+    ctor_n = copy_n = move_n = dtor_n = 0;
+    {
+        MO b(9);
+        THolder<MO> t(static_cast<MO&&>(b));
+        if (b.p) return 55;
+        if (!t.m.p || *t.m.p != 9) return 56;
+        if (ctor_n != 1 || copy_n != 0 || move_n != 2) return 57;
+        if (dtor_n != 1) return 58;
+    }
+    if (dtor_n != 3) return 59;
+    return 42;
+}

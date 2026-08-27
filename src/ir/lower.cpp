@@ -88,6 +88,23 @@ bool is_glvalue_ternary(const IrNode& n) {
         && n.children[1]->type == n.children[2]->type;
 }
 
+bool value_aliases_glvalue(const IrNode& n) {
+    switch (n.kind) {
+        case IrKind::LValueToRValue:
+            return true;
+        case IrKind::Ternary:
+            if (n.children.size() < 3) return false;
+            return (n.children[1] && value_aliases_glvalue(*n.children[1]))
+                || (n.children[2] && value_aliases_glvalue(*n.children[2]));
+        case IrKind::ExprBlock:
+        case IrKind::Block:
+            return !n.children.empty() && n.children.back()
+                && value_aliases_glvalue(*n.children.back());
+        default:
+            return false;
+    }
+}
+
 // #979 — see the declaration in lower_internal.h. Deliberately NOT
 // routed through `canonical::spell` / `spell_tid_canonical`: those
 // two spell TYPE IDENTITY / SCOPE-WALK PATHS for the instance

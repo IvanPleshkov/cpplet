@@ -1,0 +1,135 @@
+// docs/design/by-value-param-ownership.md — a CONDITIONAL argument at a
+// by-value class parameter, with a destructor that frees a heap cell:
+//   * a prvalue conditional `c ? T(4) : T(5)` is already a distinct object
+//     (the chosen arm's temporary IS the parameter, destroyed once);
+//   * a MIXED conditional `c ? a : T(9)` is [expr.cond]/4 copy-initialisation
+//     from the lvalue arm: the caller's `a` must survive the call intact, and
+//     it must be COPIED, never moved from.
+// Counts are clang-verified except where a deviation is marked.
+static int made = 0, copied = 0, moved = 0, gone = 0;
+
+struct R {
+    int id;
+    int* p;
+    explicit R(int i) : id(i), p(new int(i)) { ++made; }
+    R(const R& o) : id(o.id), p(o.p ? new int(*o.p) : nullptr) { ++copied; }
+    R(R&& o) noexcept : id(o.id), p(o.p) { o.p = nullptr; ++moved; }
+    ~R() { ++gone; delete p; }
+    int get() const { return p ? *p : -1; }
+};
+
+static int sink(R r) { return r.get(); }
+struct Ct { int v; explicit Ct(R r) : v(r.get()) {} };
+struct Acc { int v; Acc() : v(0) {} Acc& operator+=(R r) { v = r.get(); return *this; } };
+
+static void rst() { made = copied = moved = gone = 0; }
+
+int main() {
+    // 1) prvalue conditional, THEN arm: one ctor, one dtor, no copy/move.
+    rst();
+    if (sink(true ? R(4) : R(5)) != 4) return 50;
+    if (made != 1 || copied != 0 || moved != 0) return 51;
+    if (gone != 1) return 52;
+
+    // 2) prvalue conditional, ELSE arm.
+    rst();
+    if (sink(false ? R(4) : R(5)) != 5) return 53;
+    if (made != 1 || copied != 0 || moved != 0) return 54;
+    if (gone != 1) return 55;
+
+    // 3) the same at a CONSTRUCTOR argument.
+    rst();
+    {
+        Ct c1(true ? R(4) : R(5));
+        if (c1.v != 4) return 56;
+        if (made != 1 || gone != 1) return 57;
+    }
+    rst();
+    {
+        Ct c2(false ? R(4) : R(5));
+        if (c2.v != 5) return 58;
+        if (made != 1 || gone != 1) return 59;
+    }
+
+    // 4) MIXED conditional, lvalue arm taken: the caller's `a` is copied,
+    //    survives, and dies at ITS scope end. cpplet copies from the
+    //    conditional treated as an lvalue, which is one extra copy on the
+    //    PRVALUE arm compared with clang — so only the lvalue-arm copy count
+    //    is asserted exactly here.
+    rst();
+    {
+        R a(6);
+        if (sink(true ? a : R(9)) != 6) return 60;
+        if (moved != 0) return 61;            // never steal from `a`
+        if (a.get() != 6) return 62;          // caller's object intact
+        if (gone != 1) return 84;             // the parameter, exactly once
+    }
+
+    // 5) MIXED conditional, prvalue arm taken: `a` still untouched.
+    rst();
+    {
+        R a(6);
+        if (sink(false ? a : R(9)) != 9) return 63;
+        if (moved != 0) return 64;
+        if (a.get() != 6) return 65;
+    }
+
+    // 6) MIXED with the arms the other way round.
+    rst();
+    {
+        R a(6);
+        if (sink(true ? R(9) : a) != 9) return 66;
+        if (a.get() != 6) return 67;
+    }
+    rst();
+    {
+        R a(6);
+        if (sink(false ? R(9) : a) != 6) return 68;
+        if (a.get() != 6) return 69;
+    }
+
+    // 7) MIXED at a constructor argument.
+    rst();
+    {
+        R a(6);
+        Ct c3(true ? a : R(9));
+        if (c3.v != 6) return 70;
+        if (moved != 0) return 71;
+        if (a.get() != 6) return 72;
+        if (gone != 1) return 86;
+    }
+
+    // 8) MIXED at a member-operator argument.
+    rst();
+    {
+        R a(6);
+        Acc acc;
+        acc += true ? a : R(9);
+        if (acc.v != 6) return 73;
+        if (moved != 0) return 74;
+        if (a.get() != 6) return 75;
+        if (gone != 1) return 85;
+    }
+
+    // 9) nested conditional with a glvalue leaf.
+    rst();
+    {
+        R a(6);
+        if (sink(false ? (true ? R(1) : R(2)) : a) != 6) return 76;
+        if (a.get() != 6) return 77;
+        if (moved != 0) return 78;
+    }
+    rst();
+    {
+        R a(6);
+        if (sink(true ? (false ? R(1) : R(2)) : a) != 2) return 79;
+        if (a.get() != 6) return 80;
+    }
+
+    // 10) nested all-prvalue conditional: still one object.
+    rst();
+    if (sink(true ? (false ? R(1) : R(2)) : R(3)) != 2) return 81;
+    if (made != 1 || copied != 0 || moved != 0) return 82;
+    if (gone != 1) return 83;
+    return 42;
+}

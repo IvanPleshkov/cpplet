@@ -386,13 +386,13 @@ IrNodePtr Lowerer::build_forced_ctor_construct(const Node& init_list,
     cn->var_ref = tmp;
     cn->type = cls_type;
     for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-        TypePtr pt = param_type(i);
-        if (pt && pt->kind == TypeKind::Reference) {
-            cn->children.push_back(
-                bind_ref(std::move(arg_irs[i]), pt, init_list));
-        } else {
-            cn->children.push_back(to_rvalue(std::move(arg_irs[i])));
-        }
+        // D3 (lower_byval.cpp) — one funnel: the `bind_ref` /
+        // `to_rvalue` fork is `pass_arg`, which additionally builds a
+        // by-value class parameter's D2 caller-owned temp. `src` is
+        // the ELEMENT's node, not the whole brace list, because the
+        // value category is read there.
+        cn->children.push_back(
+            pass_arg(std::move(arg_irs[i]), param_type(i), *elems[i]));
     }
     append_ctor_default_args(*cn, *ctor, arg_irs.size());
     return cn;
@@ -2446,17 +2446,11 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     call->type = ctor->return_type;
     call->children.push_back(std::move(this_addr));
     for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-        TypePtr ref_type = nullptr;
         TypePtr param_type = nullptr;
         const std::size_t pidx = i + 1;  // +1 for synth `this`
         if (pidx < ctor->params.size()) {
             const Variable* p = ctor->params[pidx].get();
-            if (p && p->type) {
-                param_type = p->type;
-                if (p->type->kind == TypeKind::Reference) {
-                    ref_type = p->type;
-                }
-            }
+            if (p) param_type = p->type;
         }
         // #751 — the deferred empty-braced argument: now that the
         // ctor is known, `{}` value-initialises THIS parameter's
@@ -2492,28 +2486,23 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
             if (!arg_irs[i]) return nullptr;
         }
         // #544 — run the parameter class's converting ctor into a
-        // temp when that is how this candidate was crowned.
-        if (ctor_needs_conversion
-            && maybe_convert_arg_via_ctor(arg_irs[i], param_type,
-                                          var_decl_ast,
-                                          /*bind_reference=*/true)) {
-            call->children.push_back(std::move(arg_irs[i]));
-            continue;
+        // temp when that is how this candidate was crowned. The
+        // converted temp is a prvalue this lowering owns, so it still
+        // goes through the funnel below.
+        if (ctor_needs_conversion) {
+            maybe_convert_arg_via_ctor(arg_irs[i], param_type,
+                                       var_decl_ast,
+                                       /*bind_reference=*/true);
         }
-        if (ref_type) {
-            call->children.push_back(
-                bind_ref(std::move(arg_irs[i]), ref_type,
-                          var_decl_ast));
-        } else {
-            // #643 — a class-typed BY-VALUE ctor parameter (`T(S s)`)
-            // is initialised from the argument, so the copy ctor has
-            // to run, exactly as `lower_call_args` does it for an
-            // ordinary function call (#469/#475).
-            const Node& asrc = *arg_asts[i];
-            slice_to_base_subobject(arg_irs[i], param_type, asrc);
-            copy_construct_by_value_arg(arg_irs[i], param_type, asrc);
-            call->children.push_back(to_rvalue(std::move(arg_irs[i])));
-        }
+        // D3 (lower_byval.cpp) — one funnel. The `bind_ref` /
+        // `slice_to_base_subobject` + `copy_construct_by_value_arg` +
+        // `to_rvalue` fork (#643/#469/#475) all lives inside
+        // `pass_arg` now, and a by-value class parameter gets the D2
+        // caller-owned temp passed BY ADDRESS instead of a `Value`
+        // copy that aliases the argument's heap members.
+        const Node& asrc = arg_asts[i] ? *arg_asts[i] : var_decl_ast;
+        call->children.push_back(
+            pass_arg(std::move(arg_irs[i]), param_type, asrc));
     }
     append_ctor_default_args(*call, *ctor, arg_irs.size());
     auto stmt = make_node(IrKind::ExprStmt, var_decl_ast);
@@ -2576,20 +2565,20 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
         const Node& init_ast = *pd->children[2];
         auto lowered = lower_expr(init_ast);
         if (!lowered) break;
-        TypePtr ref_type = nullptr;
+        TypePtr pt;
         const std::size_t pidx = k + 1;
         if (pidx < ctor.params.size()) {
             const Variable* p = ctor.params[pidx].get();
-            if (p && p->type && p->type->kind == TypeKind::Reference) {
-                ref_type = p->type;
-            }
+            if (p) pt = p->type;
         }
-        if (ref_type) {
-            call.children.push_back(
-                bind_ref(std::move(lowered), ref_type, init_ast));
-        } else {
-            call.children.push_back(to_rvalue(std::move(lowered)));
-        }
+        // D3 (lower_byval.cpp) — one funnel for every argument child.
+        // A default argument is evaluated in the CALLER's
+        // full-expression ([intro.execution]/5), so a by-value class
+        // parameter's D2 temp belongs to the frame the call sits in;
+        // the `if (ref_type) bind_ref else to_rvalue` tail is what
+        // `pass_arg` now does, plus that construction.
+        call.children.push_back(
+            pass_arg(std::move(lowered), pt, init_ast));
     }
 }
 
@@ -2768,36 +2757,24 @@ bool Lowerer::emit_member_ctor_call(IrNode& block, Class* member_cls,
     call->type = ctor->return_type;
     call->children.push_back(std::move(addr));
     for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-        TypePtr ref_type = nullptr;
         TypePtr param_type = nullptr;
         const std::size_t pidx = i + 1;  // +1 for synth `this`
         if (pidx < ctor->params.size()) {
             const Variable* p = ctor->params[pidx].get();
-            if (p && p->type) {
-                param_type = p->type;
-                if (p->type->kind == TypeKind::Reference) {
-                    ref_type = p->type;
-                }
-            }
+            if (p) param_type = p->type;
         }
-        if (ctor_needs_conversion
-            && maybe_convert_arg_via_ctor(arg_irs[i], param_type,
-                                          init_list,
-                                          /*bind_reference=*/true)) {
-            call->children.push_back(std::move(arg_irs[i]));
-            continue;
+        if (ctor_needs_conversion) {
+            maybe_convert_arg_via_ctor(arg_irs[i], param_type,
+                                       init_list,
+                                       /*bind_reference=*/true);
         }
-        if (ref_type) {
-            call->children.push_back(
-                bind_ref(std::move(arg_irs[i]), ref_type, init_list));
-        } else {
-            // #643 — by-value class parameter: copy-construct, as in
-            // `build_class_ctor_call_block` above.
-            const Node& asrc = *arg_asts[i];
-            slice_to_base_subobject(arg_irs[i], param_type, asrc);
-            copy_construct_by_value_arg(arg_irs[i], param_type, asrc);
-            call->children.push_back(to_rvalue(std::move(arg_irs[i])));
-        }
+        // D3 (lower_byval.cpp) — one funnel. `bind_ref` /
+        // `slice_to_base_subobject` + `copy_construct_by_value_arg` +
+        // `to_rvalue` (#643) are all inside `pass_arg`, which also
+        // gives a by-value class parameter its D2 caller-owned temp.
+        const Node& asrc = arg_asts[i] ? *arg_asts[i] : init_list;
+        call->children.push_back(
+            pass_arg(std::move(arg_irs[i]), param_type, asrc));
     }
     append_ctor_default_args(*call, *ctor, arg_irs.size());
 

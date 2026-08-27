@@ -477,23 +477,18 @@ IrNodePtr Lowerer::contextual_to_integral(IrNodePtr subj, const Node& src) {
 // what skips a temp that this evaluation never bound — the untaken arm
 // of `if (c ? T(1) : T(2))` would otherwise destroy an unbound slot.
 //
-// Only temps a `Construct` in THIS condition initialised are shortened.
-// The other kind — a slot `make_materialize` fills with a raw value copy
-// of some class prvalue (a by-value call return, say) — never ran a
-// constructor, and its payload can still alias the object it was copied
-// from; destroying it on time turns an invisible leak into a visible
-// double release. Those keep the block-exit lifetime they have always
-// had, which is the residue #630 deferred.
-static void collect_construct_temps(const IrNode& n,
-                                    std::vector<Variable*>& out) {
-    if (n.kind == IrKind::Construct && n.var_ref) out.push_back(n.var_ref);
-    for (const auto& c : n.children) {
-        if (c) collect_construct_temps(*c, out);
-    }
-    for (const auto& c : n.cleanup) {
-        if (c) collect_construct_temps(*c, out);
-    }
-}
+// Every registered temp of the condition is shortened. Until the D2
+// work (docs/design/by-value-param-ownership.md) this shortened only
+// the temps a `Construct` had initialised, because a slot
+// `make_materialize` fills with a raw value copy of a glvalue (a mixed
+// conditional's lvalue arm, say) aliases the object it was copied
+// from, and destroying it on time turned an invisible leak into a
+// double release. That alias question now lives in ONE place —
+// `make_materialize` refuses such an image a registration at all
+// (`value_aliases_glvalue`) — so a registered temp is always an object
+// of its own, and a by-value call result parked for a by-address
+// parameter (`if (take(make()))`) dies with the condition like any
+// other temporary instead of at block exit (the residue #630 deferred).
 
 // Rewrite every reference to `from` inside `n` to `to`. Used by the
 // #662 elision below to re-point a whole converting-ctor ExprBlock at
@@ -572,16 +567,11 @@ IrNodePtr Lowerer::lower_condition(const Node& cond_ast) {
                                          cond_ast);
     std::vector<Variable*> frame = std::move(block_locals_.back());
     block_locals_.pop_back();
-    std::vector<Variable*> constructed;
-    if (cond) collect_construct_temps(*cond, constructed);
-    // Anything that is not a constructor-initialised full-expression
-    // temp keeps the enclosing frame's lifetime.
+    // Every temp of the full-expression is the condition's own (see
+    // above); a declared object keeps the enclosing frame's lifetime.
     std::vector<Variable*> temps;
     for (Variable* v : frame) {
-        const bool own = v && v->is_temp
-            && std::find(constructed.begin(), constructed.end(), v)
-                != constructed.end();
-        if (own) temps.push_back(v);
+        if (v && v->is_temp) temps.push_back(v);
         else if (!block_locals_.empty()) block_locals_.back().push_back(v);
     }
     auto give_back = [&]() {
@@ -909,19 +899,54 @@ IrNodePtr Lowerer::lower_for(const Node& n) {
         // Block-kinded step slot as a statement, so an empty Block is
         // the no-op form it already understands (CB-232).
         for_node->children.push_back(make_node(IrKind::Block, iter_ast));
-    } else if (iter_ast.kind == NodeKind::CommaExpr) {
-        auto iter_block = make_node(IrKind::Block, iter_ast);
-        for (const auto& e : iter_ast.children) {
-            if (!e) continue;
-            IrNodePtr ir = lower_expr(*e);
-            if (!ir) continue;
-            auto stmt = make_node(IrKind::ExprStmt, *e);
-            stmt->children.push_back(std::move(ir));
-            iter_block->children.push_back(std::move(stmt));
-        }
-        for_node->children.push_back(std::move(iter_block));
     } else {
-        for_node->children.push_back(to_rvalue(lower_expr(iter_ast)));
+        // The iteration-expression is a full-expression of its own,
+        // evaluated once per round ([intro.execution]/5, D4 in
+        // docs/design/by-value-param-ownership.md): its temporaries —
+        // a by-value class argument's object above all — die at the
+        // end of EACH round, on a wrap-Block's cleanup, not once at
+        // the For's exit (which left every round but the last leaked).
+        block_locals_.emplace_back();
+        IrNodePtr step;
+        if (iter_ast.kind == NodeKind::CommaExpr) {
+            auto iter_block = make_node(IrKind::Block, iter_ast);
+            for (const auto& e : iter_ast.children) {
+                if (!e) continue;
+                IrNodePtr ir = lower_expr(*e);
+                if (!ir) continue;
+                auto stmt = make_node(IrKind::ExprStmt, *e);
+                stmt->children.push_back(std::move(ir));
+                iter_block->children.push_back(std::move(stmt));
+            }
+            step = std::move(iter_block);
+        } else {
+            step = to_rvalue(lower_expr(iter_ast));
+        }
+        std::vector<Variable*> frame = std::move(block_locals_.back());
+        block_locals_.pop_back();
+        std::vector<Variable*> temps;
+        for (Variable* v : frame) {
+            if (v && v->is_temp) temps.push_back(v);
+            else block_locals_.back().push_back(v);
+        }
+        if (!temps.empty() && step) {
+            // `KForStep` runs a Block-kinded step slot as a statement.
+            auto wrap = make_node(IrKind::Block, iter_ast);
+            if (step->kind == IrKind::Block) {
+                wrap = std::move(step);
+            } else {
+                auto stmt = make_node(IrKind::ExprStmt, iter_ast);
+                stmt->children.push_back(std::move(step));
+                wrap->children.push_back(std::move(stmt));
+            }
+            for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
+                if (auto dtor = emit_local_dtor_call(*it, iter_ast)) {
+                    wrap->cleanup.push_back(std::move(dtor));
+                }
+            }
+            step = std::move(wrap);
+        }
+        for_node->children.push_back(std::move(step));
     }
     break_ctx_.emplace_back();
     for_node->children.push_back(lower_stmt(*n.children[3]));
@@ -1061,6 +1086,14 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
     Variable* subj_var = nullptr;
     TypePtr subj_t;
     {
+        // The switch condition is a full-expression ([intro.execution]/5,
+        // D4 in docs/design/by-value-param-ownership.md): the class
+        // temporaries it materialises (`switch (make().code())`) die once
+        // the subject is parked in `subj_var`, on a wrap-Block's cleanup
+        // around the subject statement — not at the switch's end (#965
+        // review 1, probe q04). A condition DECLARATION keeps its own
+        // VarDecl frame and leaves this one empty.
+        block_locals_.emplace_back();
         IrNodePtr subj;
         if (cond_decl_ast) {
             // Re-find the variable `lower_var_decl` just created: it
@@ -1076,6 +1109,7 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
                 }
             }
             if (!decl_var) {
+                block_locals_.pop_back();
                 block_locals_.pop_back();
                 return placeholder(n, "switch condition declaration did not lower");
             }
@@ -1100,6 +1134,23 @@ IrNodePtr Lowerer::lower_switch(const Node& n) {
             auto stmt = make_node(IrKind::ExprStmt, subj_src_ast);
             stmt->children.push_back(std::move(mat));
             out->children.push_back(std::move(stmt));
+        }
+        std::vector<Variable*> frame = std::move(block_locals_.back());
+        block_locals_.pop_back();
+        std::vector<Variable*> temps;
+        for (Variable* v : frame) {
+            if (v && v->is_temp) temps.push_back(v);
+            else block_locals_.back().push_back(v);
+        }
+        if (!temps.empty() && !out->children.empty() && out->children.back()) {
+            auto wrap = make_node(IrKind::Block, subj_src_ast);
+            wrap->children.push_back(std::move(out->children.back()));
+            for (auto it = temps.rbegin(); it != temps.rend(); ++it) {
+                if (auto dtor = emit_local_dtor_call(*it, subj_src_ast)) {
+                    wrap->cleanup.push_back(std::move(dtor));
+                }
+            }
+            out->children.back() = std::move(wrap);
         }
     }
     if (!subj_var) {
@@ -2175,16 +2226,28 @@ IrNodePtr Lowerer::wrap_return_with_post_checks(IrNodePtr ret_node,
 
 namespace {
 
-// Did the source spell `~C()` for this class itself? An implicit
-// dtor's `ast_back` is the ClassDecl, so the node kind separates the
-// two.
+// Did the source spell a destructor WITH A BODY for this class
+// itself? An implicit dtor's `ast_back` is the ClassDecl, so the node
+// kind separates the two.
+//
+// `~C() = default;` is spelled but does nothing of its own
+// ([class.dtor]/8: it is trivial unless a base or member makes it
+// non-trivial), so it is NOT a reason on its own — the base/member
+// walk in `class_needs_dtor_call` below still answers for those.
+// std/chrono's `duration` is the worked example: `~duration() =
+// default;` over a single `long long` used to read as "needs
+// destruction", which made every by-value `duration` parameter an
+// object passed by address whose copy constructor (`duration(const
+// duration&) = default;`) has no runtime body — an unconstructible
+// combination that has no honest lowering (#965 review).
 bool class_has_user_dtor(const Class* c) {
     for (const Function* m : c->methods) {
         if (!m || !m->is_destructor || m->owning_class != c) continue;
         const Node* a = m->ast_back;
-        if (a && (a->kind == NodeKind::DtorDef
-                  || a->kind == NodeKind::DtorDecl
-                  || a->kind == NodeKind::OutOfLineDtorDef)) {
+        if (!a || a->is_defaulted) continue;
+        if (a->kind == NodeKind::DtorDef
+            || a->kind == NodeKind::DtorDecl
+            || a->kind == NodeKind::OutOfLineDtorDef) {
             return true;
         }
     }
@@ -2219,6 +2282,82 @@ bool class_needs_dtor_call(const Class* c, int depth = 0) {
 }
 
 }  // namespace
+
+// D2 (docs/design/by-value-param-ownership.md) — the exported face of
+// the two file-local predicates above, for `class_passed_by_address`
+// (lower_byval.cpp): does destroying a `c` object run anything?
+bool Lowerer::class_needs_destruction(const Class* c) {
+    return class_needs_dtor_call(c);
+}
+
+// D2 — is copying or moving a `c` object more than a bitwise copy?
+// [class.copy.ctor]/11 in the terms this IR has: a copy/move ctor
+// SPELLED with a body (not `= default`, whose triviality is its
+// members'), a virtual function or virtual base, or a base / member
+// class for which the same is true. A class whose every copy and move
+// ctor is deleted is also "non-trivial for the purposes of calls"
+// (Itanium §3.1.1): it can only ever be passed as a prvalue, and that
+// prvalue's object is the parameter — which is exactly what passing
+// by address expresses.
+bool Lowerer::class_has_nontrivial_copy_or_move(const Class* c, int depth) {
+    if (!c) return false;
+    if (depth > 8) return true;               // give up conservatively
+    // NOT counted, deliberately: virtual functions. [class.copy.ctor]/11
+    // makes a polymorphic class's copy non-trivial for the sake of the
+    // vptr, but this IR has no vptr — the dynamic class travels inside
+    // the `Value` and a bitwise copy carries it — and the lowerer
+    // synthesizes no copy ctor for a class whose members are all
+    // trivial, so "by address" would have nothing to construct with.
+    // Virtual BASES are covered by `class_needs_destruction`.
+    bool any_copy_or_move = false;
+    bool all_deleted = true;
+    for (const Function* m : c->methods) {
+        if (!m || m->owning_class != c) continue;
+        if (!m->is_constructor || m->params.size() != 2
+            || !m->params[1] || !m->params[1]->type
+            || m->params[1]->type->kind != TypeKind::Reference
+            || !m->params[1]->type->pointee
+            || m->params[1]->type->pointee->kind != TypeKind::Struct
+            || m->params[1]->type->pointee->class_def != c) continue;
+        any_copy_or_move = true;
+        const Node* a = m->ast_back;
+        if (!a) continue;                     // synthesized: memberwise
+        if (a->is_deleted) continue;
+        all_deleted = false;
+        if (a->is_defaulted) continue;        // trivial iff members are
+        // User-provided ([dcl.fct.def.default]/5): spelled in the class
+        // with a body, or declared there and defined out of line (the
+        // #928 shape keeps `ast_back` on the in-class `CtorDecl`).
+        if (a->kind == NodeKind::CtorDef || a->kind == NodeKind::CtorDecl) {
+            return true;
+        }
+    }
+    if (any_copy_or_move && all_deleted) {
+        // Only user-spelled `= delete`s count: a class with NO
+        // copy/move ctor at all is handled by the synthesized ones.
+        bool spelled = false;
+        for (const Function* m : c->methods) {
+            if (m && m->owning_class == c && m->is_constructor
+                && m->ast_back && m->ast_back->is_deleted) {
+                spelled = true;
+                break;
+            }
+        }
+        if (spelled) return true;
+    }
+    for (const Class* b : c->bases) {
+        if (class_has_nontrivial_copy_or_move(b, depth + 1)) return true;
+    }
+    for (const Field& f : c->fields) {
+        TypePtr t = f.type;
+        while (t && t->kind == TypeKind::Array) t = t->array.elem;
+        if (t && t->kind == TypeKind::Struct && t->class_def
+            && class_has_nontrivial_copy_or_move(t->class_def, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 bool Lowerer::array_element_needs_dtor_call(TypePtr arr_type) {
     TypePtr elem = arr_type;

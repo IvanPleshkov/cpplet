@@ -1,0 +1,418 @@
+// lower_byval.cpp — by-value CLASS parameters: who constructs the
+// parameter object, how it reaches the callee, who destroys it.
+// Design: docs/design/by-value-param-ownership.md (D1–D6, decided
+// 2026-08-27). The short version:
+//
+//   D1  the IR is explicit and the interpreter knows no C++ rule —
+//       every construction and destruction is a node emitted here;
+//   D2  the CALLER constructs the parameter object as a temporary of
+//       the full-expression and destroys it at the end of that
+//       full-expression ([expr.call]/7 lets either side; this is the
+//       Itanium convention). A class that is "non-trivial for the
+//       purposes of calls" is passed BY ADDRESS: the argument child is
+//       `&temp`, the callee's parameter slot holds that `Value*`, and
+//       the interpreter's `VarRef` arms dereference it exactly like a
+//       reference cell (`Class::passed_by_address`). So a callee that
+//       moves out of its parameter empties the caller's temporary —
+//       one object, one destruction. A class whose copy, move and
+//       destructor are all trivial keeps the plain `Value` copy: the
+//       bitwise copy IS its semantics;
+//   D3  `pass_arg` is the ONE funnel binding a lowered argument to its
+//       parameter type. A site that appends a child to a `Call` /
+//       `VirtualCall` / ctor `Construct` / `New` ctor leg without it
+//       is what `verify_by_value_args` (CPPLET_DBG_OWNERSHIP=1)
+//       reports, so completeness is measured, not audited.
+//
+// The rejected model — the callee owns and destroys its parameters —
+// was proved through four fix rounds of #965 and rejected each round
+// because one more argument shape (ternary, comma, `operator[]`,
+// `new`-expression ctor args, a converting ctor) reached a by-value
+// parameter without the matching construct/release. With the object
+// passed by address nothing on the callee side changes, and a site
+// this funnel has not reached yet degrades to today's value copy (the
+// callee's by-address arm falls through for a non-pointer payload).
+// That is NOT harmless — it is today's aliasing, and a callee that
+// MOVES out of the image leaves two owners (the #977 double free), now
+// observable sooner because full-expression temps die on time. Which
+// is why completeness is measured (`verify_by_value_args`), not hoped.
+#include "ir/lower_internal.h"
+#include "ir/callable_select.h"
+#include "semantics/value_category.h"
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <string>
+
+namespace ir {
+namespace detail {
+
+bool Lowerer::class_passed_by_address(Class* cls) {
+    if (!cls) return false;
+    if (cls->passed_by_address >= 0) return cls->passed_by_address == 1;
+    // Stamp "no" first: a subobject graph that reaches itself (the
+    // walks below cap at depth 8, conservatively "yes") must not
+    // re-enter this memo forever.
+    cls->passed_by_address = 0;
+    const bool by_addr = class_needs_destruction(cls)
+        || class_has_nontrivial_copy_or_move(cls);
+    cls->passed_by_address = by_addr ? 1 : 0;
+    return by_addr;
+}
+
+void Lowerer::peel_forwarded_addrof(IrNodePtr& arg) {
+    if (arg && arg->type
+        && arg->type->kind == TypeKind::Reference
+        && arg->kind == IrKind::UnaryOp
+        && arg->un_op == UnOp::AddrOf
+        && !arg->children.empty()
+        && arg->children[0]) {
+        arg = std::move(arg->children[0]);
+    }
+}
+
+Variable* Lowerer::mint_temp(TypePtr t, const Node& src, bool reg) {
+    auto var = std::make_unique<Variable>();
+    std::string nm = current_fn_ ? "__tmp_" : "__ginit_";
+    nm.append(std::to_string(temp_counter_++));
+    var->name = st_.intern(nm);
+    var->type = t;
+    var->start_loc = src.start_loc;
+    var->ast_back = &src;
+    var->is_temp = true;
+    Variable* v = var.get();
+    if (current_fn_) {
+        current_fn_->locals.push_back(std::move(var));
+        if (reg && !block_locals_.empty()) block_locals_.back().push_back(v);
+    } else {
+        // A namespace-scope initialiser: the slot lives with the
+        // module. Nothing destroys these today (D5 table, §4).
+        module_->init_temps.push_back(std::move(var));
+    }
+    return v;
+}
+
+IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src) {
+    if (!arg) return arg;
+    if (param_t && param_t->kind == TypeKind::Reference) {
+        return bind_ref(std::move(arg), param_t, src);
+    }
+    if (param_t && param_t->kind == TypeKind::Struct && param_t->class_def) {
+        return init_by_value_param(std::move(arg), param_t, src);
+    }
+    peel_forwarded_addrof(arg);
+    return to_rvalue(std::move(arg));
+}
+
+namespace {
+
+// Does this `ExprBlock` yield a temp it DECLARES itself — the shape
+// the converting-ctor route and the initializer_list builders
+// produce (`bind_ref` recognises the same one, #853)? Such a block is
+// a prvalue this lowering owns, however lvalue-shaped its tail is.
+bool expr_block_owns_tail(const IrNode& n) {
+    if (n.children.empty() || !n.children.back()) return false;
+    const IrNode& tail = *n.children.back();
+    if (tail.kind != IrKind::VarRef || !tail.var_ref) return false;
+    for (std::size_t k = 0; k + 1 < n.children.size(); ++k) {
+        const IrNodePtr& c = n.children[k];
+        if (c && c->kind == IrKind::VarDecl && c->var_ref == tail.var_ref) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The D2 table's row selector. What kind of thing is the lowered
+// argument?
+//   Prvalue    — an object this lowering owns (a `Construct`, a
+//                by-value call result, a materialised temp, an
+//                owned-tail block): it may BE the parameter object
+//                ([class.copy.elision]/1).
+//   Glvalue    — names a live object the caller still owns: the
+//                parameter is a fresh object copy- or move-constructed
+//                from it per the argument's value category.
+//   AliasImage — a VALUE that is a bitwise image of a live object
+//                (`LValueToRValue`, a mixed conditional): a fresh
+//                object COPIED from the image; never a move, because
+//                the image's heap pointers are somebody else's.
+enum class ArgShape { Prvalue, Glvalue, AliasImage };
+
+ArgShape classify_arg(const IrNode& n) {
+    // Reference-typed: a call returning `C&` / `C&&`, an `AddrOf`, a
+    // reference-typed Ternary / block — all yield the object's address.
+    if (n.type && n.type->kind == TypeKind::Reference) return ArgShape::Glvalue;
+    switch (n.kind) {
+        case IrKind::VarRef:
+        case IrKind::GlobalRef:
+        case IrKind::FieldAccess:
+        case IrKind::MemberPtrAccess:
+        case IrKind::Subscript:
+            return ArgShape::Glvalue;
+        case IrKind::UnaryOp:
+            return n.un_op == UnOp::Deref ? ArgShape::Glvalue
+                                          : ArgShape::Prvalue;
+        case IrKind::Materialize:
+            // The slot is an object of its own unless
+            // `make_materialize` filled it with a live object's image
+            // (and then refused it a destructor).
+            return (!n.children.empty() && n.children[0]
+                    && value_aliases_glvalue(*n.children[0]))
+                       ? ArgShape::AliasImage
+                       : ArgShape::Prvalue;
+        case IrKind::LValueToRValue:
+            return ArgShape::AliasImage;
+        case IrKind::Ternary:
+            if (is_glvalue_ternary(n)) return ArgShape::Glvalue;
+            // [expr.cond]/4-6: a prvalue conditional. Both arms prvalues
+            // (`c ? T(1) : T(2)`) — the chosen arm's object is the
+            // parameter; an lvalue arm was read to a value image.
+            return value_aliases_glvalue(n) ? ArgShape::AliasImage
+                                                     : ArgShape::Prvalue;
+        case IrKind::ExprBlock:
+        case IrKind::Block:
+            if (expr_block_owns_tail(n)) return ArgShape::Prvalue;
+            if (!n.children.empty() && n.children.back()) {
+                // [expr.comma]/1: the block IS its tail, value category
+                // included.
+                return classify_arg(*n.children.back());
+            }
+            return ArgShape::Prvalue;
+        default:
+            // `Construct`, a by-value `Call` / `VirtualCall`, `Convert`,
+            // an operator call's result, …
+            return ArgShape::Prvalue;
+    }
+}
+
+}  // namespace
+
+IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
+                                       const Node& src) {
+    if (!arg || !param_t || param_t->kind != TypeKind::Struct
+        || !param_t->class_def) {
+        return to_rvalue(std::move(arg));
+    }
+    if (arg->kind == IrKind::Placeholder) return arg;
+    peel_forwarded_addrof(arg);
+    // #475 — a `D` argument at a `B` by-value parameter slices to the
+    // base subobject FIRST, so the copy below sees a real `B`.
+    slice_to_base_subobject(arg, param_t, src);
+    Class* cls = param_t->class_def;
+    if (!class_passed_by_address(cls)) {
+        // Trivial copy, trivial destructor: the bitwise `Value` copy
+        // is the semantics, and the callee's slot is its own object.
+        return to_rvalue(std::move(arg));
+    }
+    TypePtr arg_t = arg->type;
+    if (arg_t && arg_t->kind == TypeKind::Reference) arg_t = arg_t->pointee;
+    if (!arg_t || arg_t->kind != TypeKind::Struct || arg_t->class_def != cls) {
+        // A value of some other type reaching a class parameter. The
+        // conversions that could have made it a `cls` object
+        // (`maybe_convert_arg_via_ctor`, `apply_user_conversion`) run
+        // BEFORE this funnel and declined; passing the value keeps
+        // today's behaviour — the callee's by-address arm falls
+        // through to value semantics for a non-pointer payload.
+        return to_rvalue(std::move(arg));
+    }
+    TypePtr addr_t = module_->types.reference_to(param_t, RefKind::LValue);
+    const ArgShape shape = classify_arg(*arg);
+    if (shape == ArgShape::Prvalue) {
+        // [class.copy.elision]/1 — the prvalue's result object IS the
+        // parameter object: no constructor runs, and whatever temp the
+        // prvalue lives in is already registered with the enclosing
+        // full-expression frame (or `bind_ref` materialises it into
+        // one now). Pass its address.
+        return bind_ref(std::move(arg), addr_t, src);
+    }
+    // A glvalue, or a value image of one: the parameter is a DISTINCT
+    // object, constructed from the argument. Which constructor is the
+    // argument's value category — read off the AST by
+    // `ctor_pick_arg_type` (lvalue → `C(const C&)`, xvalue →
+    // `C(C&&)`, a const rvalue → the copy, #648/#793) — except for an
+    // image, which is copied from whatever it is an image of: a
+    // mixed conditional `c ? a : T(9)` copy-initialises from the
+    // lvalue arm ([expr.cond]/4), so the caller's `a` must survive.
+    // DEVIATION FROM CLANG, deliberate: on the prvalue arm this costs
+    // one extra copy (clang initialises the parameter from the arm's
+    // temporary directly). Safe beats exact — the alternative is a
+    // per-arm construction into one parameter slot.
+    const bool force_copy = shape == ArgShape::AliasImage;
+    TypePtr probe;
+    if (force_copy) {
+        probe = param_t;
+    } else if (arg->type && arg->type->kind == TypeKind::Reference) {
+        probe = ctor_pick_arg_type(src, arg->type);
+    } else {
+        probe = ctor_pick_arg_type(
+            src, module_->types.reference_to(param_t, RefKind::RValue));
+    }
+    Function* ctor = pick_constructor(cls, std::vector<TypePtr>{probe});
+    if (!ctor || !callable_select::ctor_has_runtime_body(ctor)) {
+        if (!class_has_nontrivial_copy_or_move(cls)) {
+            // The class is passed by address for its DESTRUCTOR only
+            // (`struct D { int v; ~D(); }`): no copy/move ctor is
+            // user-provided anywhere in its subobject graph, so the
+            // lowerer synthesized none (a memberwise body over trivial
+            // members would be a no-op), and the bitwise copy IS the
+            // implicit copy constructor. Park that copy in a fresh
+            // REGISTERED slot — a distinct object with its own
+            // destructor call at the end of the full-expression — and
+            // pass its address. Not `make_materialize`: that refuses an
+            // `LValueToRValue` image a registration, which is right for
+            // an image that merely stands in for a live object, and
+            // wrong for one that IS the copy.
+            Variable* copy = mint_temp(param_t, src, /*reg=*/true);
+            auto mat = make_node(IrKind::Materialize, src);
+            mat->var_ref = copy;
+            mat->type = param_t;
+            mat->children.push_back(to_rvalue(std::move(arg)));
+            return bind_ref(std::move(mat), addr_t, src);
+        }
+        // Loud, never a raw copy: a by-address class whose copy/move
+        // cannot run has no honest value image.
+        std::string reason = "by-value parameter of ";
+        reason.append(cls->name);
+        reason.append(force_copy || value_category::is_lvalue_expr_shape(src)
+                          ? ": no callable copy constructor"
+                          : ": no callable move constructor");
+        return placeholder(src, reason);
+    }
+    if (force_copy) {
+        // Give the image an addressable identity — an UNREGISTERED
+        // slot (`make_materialize` refuses an alias a destructor) —
+        // for the copy constructor's reference to bind.
+        arg = make_materialize(std::move(arg), param_t, src);
+    }
+    Variable* tmp = mint_temp(param_t, src, /*reg=*/true);
+    auto cn = make_node(IrKind::Construct, src);
+    cn->class_ref = cls;
+    cn->callee = ctor;
+    cn->var_ref = tmp;
+    cn->type = param_t;
+    TypePtr ctor_param_t = ctor->params.size() > 1 && ctor->params[1]
+                               ? ctor->params[1]->type
+                               : TypePtr{};
+    cn->children.push_back(pass_arg(std::move(arg), ctor_param_t, src));
+    append_ctor_default_args(*cn, *ctor, /*supplied=*/1);
+    // `Construct` + `var_ref` → `ExprBlock{ ExprStmt(Construct);
+    // &tmp }` (bind_ref's #652 carve-out): the object is built in the
+    // registered slot and its address is the argument.
+    return bind_ref(std::move(cn), addr_t, src);
+}
+
+// ---------------------------------------------------------------------
+// CPPLET_DBG_OWNERSHIP=1 — the D3 completeness check. For every call-
+// shaped node in every lowered body, an argument at a by-address class
+// parameter must be an ADDRESS (reference-typed child) or a
+// Placeholder; anything else is a site that bypassed `pass_arg`.
+// ---------------------------------------------------------------------
+namespace {
+
+struct ByValVerifier {
+    std::function<bool(Class*)> by_address;   // the D2 predicate
+    const Function* fn = nullptr;
+    std::size_t bad = 0;
+    std::size_t checked = 0;
+
+    void check_arg(const IrNode& call, const IrNode* child,
+                   const Variable* param, const char* what) {
+        if (!param || !param->type || !child) return;
+        TypePtr pt = param->type;
+        // Ask the predicate, never the memo: a class reached ONLY by
+        // unmigrated sites has never been stamped, and those sites are
+        // exactly what this walk exists to find (#965 review 1).
+        if (pt->kind != TypeKind::Struct || !pt->class_def
+            || !by_address(pt->class_def)) return;
+        ++checked;
+        if (child->kind == IrKind::Placeholder) return;
+        if (child->type && child->type->kind == TypeKind::Reference) return;
+        ++bad;
+        std::fprintf(stderr,
+                     "[ownership] %s:%u:%u: %s: by-value `%.*s` parameter "
+                     "`%.*s` of `%.*s` passed as a value (child kind %d)\n",
+                     fn && fn->name.data() ? "fn" : "?",
+                     static_cast<unsigned>(call.start_loc.line),
+                     static_cast<unsigned>(call.start_loc.column), what,
+                     static_cast<int>(pt->class_def->name.size()),
+                     pt->class_def->name.data(),
+                     static_cast<int>(param->name.size()), param->name.data(),
+                     static_cast<int>(call.callee ? call.callee->name.size()
+                                                  : 0),
+                     call.callee ? call.callee->name.data() : "",
+                     static_cast<int>(child->kind));
+    }
+
+    void walk(const IrNode& n) {
+        switch (n.kind) {
+            case IrKind::Call:
+                if (n.callee) {
+                    // Direct: children = args, `this` included as
+                    // args[0] for a member.
+                    for (std::size_t i = 0; i < n.children.size(); ++i) {
+                        if (i < n.callee->params.size()) {
+                            check_arg(n, n.children[i].get(),
+                                      n.callee->params[i].get(), "Call");
+                        }
+                    }
+                }
+                break;
+            case IrKind::VirtualCall:
+                if (n.callee) {
+                    for (std::size_t i = 0; i < n.children.size(); ++i) {
+                        if (i < n.callee->params.size()) {
+                            check_arg(n, n.children[i].get(),
+                                      n.callee->params[i].get(),
+                                      "VirtualCall");
+                        }
+                    }
+                }
+                break;
+            case IrKind::Construct:
+                if (n.callee && n.class_ref) {
+                    for (std::size_t i = 0; i < n.children.size(); ++i) {
+                        if (i + 1 < n.callee->params.size()) {
+                            check_arg(n, n.children[i].get(),
+                                      n.callee->params[i + 1].get(),
+                                      "Construct");
+                        }
+                    }
+                }
+                break;
+            case IrKind::New:
+                if (n.callee && (n.int_value == 3 || n.int_value == 4)) {
+                    const std::size_t lead = n.int_value == 4 ? 1 : 0;
+                    for (std::size_t i = lead; i < n.children.size(); ++i) {
+                        const std::size_t pidx = i - lead + 1;
+                        if (pidx < n.callee->params.size()) {
+                            check_arg(n, n.children[i].get(),
+                                      n.callee->params[pidx].get(), "New");
+                        }
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+        for (const auto& c : n.children) if (c) walk(*c);
+        for (const auto& c : n.cleanup) if (c) walk(*c);
+    }
+};
+
+}  // namespace
+
+void Lowerer::verify_by_value_args() {
+    static const bool on = std::getenv("CPPLET_DBG_OWNERSHIP") != nullptr;
+    if (!on || !module_) return;
+    ByValVerifier v;
+    v.by_address = [this](Class* c) { return class_passed_by_address(c); };
+    for (const auto& fn : module_->functions) {
+        if (!fn || !fn->body) continue;
+        v.fn = fn.get();
+        v.walk(*fn->body);
+    }
+    std::fprintf(stderr, "[ownership] %zu by-address arguments checked, "
+                 "%zu passed as values\n", v.checked, v.bad);
+}
+
+}  // namespace detail
+}  // namespace ir

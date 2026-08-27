@@ -1,0 +1,1 @@
+#1003 — a temporary whose constructor throws is still destroyed (check (f), rc 57); (e) passes

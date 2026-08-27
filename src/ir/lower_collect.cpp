@@ -2449,20 +2449,22 @@ IrNodePtr Lowerer::build_global_ctor_construct(
     cn->var_ref = tmp;
     cn->type = type;
     for (std::size_t i = 0; i < arg_irs.size(); ++i) {
-        TypePtr ref_type = nullptr;
+        TypePtr pt;
         const std::size_t pidx = i + 1;   // +1 for the synth `this`
         if (pidx < ctor->params.size()) {
             const Variable* p = ctor->params[pidx].get();
-            if (p && p->type && p->type->kind == TypeKind::Reference) {
-                ref_type = p->type;
-            }
+            if (p) pt = p->type;
         }
-        if (ref_type) {
-            cn->children.push_back(
-                bind_ref(std::move(arg_irs[i]), ref_type, site));
-        } else {
-            cn->children.push_back(to_rvalue(std::move(arg_irs[i])));
-        }
+        // D3 (lower_byval.cpp) — one funnel: the `bind_ref` /
+        // `to_rvalue` fork is `pass_arg`, which also gives a by-value
+        // class parameter its D2 object. `src` is the ARGUMENT's own
+        // node (`args[i]`), the only place the value category is
+        // readable. NOTE: at namespace scope `mint_temp` parks the
+        // temp in `Module::init_temps`, which nothing destroys today
+        // (D5 §4) — a leak, not a use-after-free.
+        cn->children.push_back(
+            pass_arg(std::move(arg_irs[i]), pt,
+                     args[i] ? *args[i] : site));
     }
     append_ctor_default_args(*cn, *ctor, arg_irs.size());
     return cn;

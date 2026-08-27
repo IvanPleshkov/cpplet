@@ -1,0 +1,28 @@
+// docs/design/by-value-param-ownership.md — a prvalue argument (`take(make())`)
+// IS the parameter object: no copy, and the temporary dies at the end of
+// the full-expression — inside an `if` condition too (the #652 residue).
+// An lvalue copies, a `T&`-returning call copies, an xvalue moves.
+static int g_ctor = 0, g_dtor = 0, g_copy = 0, g_move = 0;
+struct T {
+    int v;
+    T(int x) : v(x) { ++g_ctor; }
+    T(const T& o) : v(o.v) { ++g_copy; }
+    T(T&& o) : v(o.v) { ++g_move; o.v = -1; }
+    ~T() { ++g_dtor; }
+};
+static T make() { return T(7); }
+static int take(T t) { return t.v; }
+static T& ref_get(T& t) { return t; }
+int main() {
+    if (take(make()) != 7) return 50;
+    if (g_dtor != 1) return 51;          // prvalue arg: the temp IS the param; destroyed once
+    T a(3);
+    if (take(a) != 3) return 52;
+    if (g_copy != 1) return 53;
+    if (g_dtor != 2) return 54;          // the copy was destroyed at the end of the full-expression
+    if (take(ref_get(a)) != 3) return 55;
+    if (g_copy != 2 || g_dtor != 3) return 56;
+    if (take(static_cast<T&&>(a)) != 3) return 57;
+    if (g_move != 1 || a.v != -1 || g_dtor != 4) return 58;
+    return 42;
+}

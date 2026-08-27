@@ -1,0 +1,32 @@
+// docs/design/by-value-param-ownership.md — what feeds a by-value
+// parameter must be a real object: a by-value call returning a member
+// runs the copy ctor inside the callee, copy-init of a local copies, and
+// a closure with an owning capture passed by value is copied through its
+// synthesized copy ctor.
+static int g_copy = 0, g_move = 0, g_dtor = 0;
+struct T {
+    int* p;
+    T(int x) : p(new int(x)) {}
+    T(const T& o) : p(new int(*o.p)) { ++g_copy; }
+    T(T&& o) : p(o.p) { o.p = nullptr; ++g_move; }
+    ~T() { delete p; ++g_dtor; }
+};
+struct H { T m; H() : m(5) {} T get() { return m; } T& ref() { return m; } };
+static int take(T t) { return *t.p; }
+int main() {
+    H h;
+    // A: by-value call returning a member — the copy ctor must run inside get()
+    if (take(h.get()) != 5) return 50;
+    if (g_copy != 1) return 51;
+    // C: copy-init of a local from an lvalue
+    T loc = h.ref();
+    if (g_copy != 2) return 52;
+    // B: closure with an owning capture passed by value
+    T cap(9);
+    auto f = [cap](int k) { return *cap.p + k; };
+    struct Sink { template<class F> static int run(F fn) { return fn(1); } };
+    int copies_before = g_copy;
+    if (Sink::run(f) != 10) return 53;
+    if (g_copy != copies_before + 1) return 54;   // the closure's copy ctor copied `cap`
+    return 42;
+}

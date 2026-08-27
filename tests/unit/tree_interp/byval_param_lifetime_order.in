@@ -1,0 +1,63 @@
+// docs/design/by-value-param-ownership.md (D2') — lifetime of a by-value
+// class parameter. The CALLER constructs the parameter object as a
+// temporary of the full-expression, passes its address, and destroys it
+// at the end of that full-expression: exactly once, after the callee's
+// own locals, and in reverse argument order.
+static int made = 0, copied = 0, moved = 0, gone = 0;
+static int order[8];
+static int order_n = 0;
+static void note(int tag) { if (order_n < 8) order[order_n++] = tag; }
+
+struct R {
+    int id;
+    int* p;
+    explicit R(int i) : id(i), p(new int(i)) { ++made; }
+    R(const R& o) : id(o.id), p(o.p ? new int(*o.p) : nullptr) { ++copied; }
+    R(R&& o) noexcept : id(o.id), p(o.p) { o.p = nullptr; ++moved; }
+    ~R() { ++gone; note(id); delete p; }
+};
+
+static int by_value(R r) { return r.p ? *r.p : -1; }
+static R    give_back(R r) { return r; }
+static int  two(R a, R b) { return a.id * 10 + b.id; }
+
+int main() {
+    // (b) from an lvalue: the copy ctor runs, the caller's object is
+    // intact and dies at ITS scope end, the parameter dies first.
+    {
+        R x(1);
+        if (by_value(x) != 1) return 50;
+        if (copied != 1 || moved != 0) return 51;
+        if (gone != 1) return 52;          // the parameter, already gone
+        if (!x.p || *x.p != 1) return 53;  // caller's object untouched
+    }
+    if (gone != 2) return 54;
+
+    // (c) from a prvalue: elided — one construction, one destruction.
+    made = copied = moved = gone = 0;
+    if (by_value(R(2)) != 2) return 55;
+    if (made != 1 || copied != 0 || moved != 0) return 56;
+    if (gone != 1) return 57;
+
+    // (d) `return p;` of a by-value parameter: implicit move out, the
+    // buffer survives, the moved-from parameter is still destroyed.
+    made = copied = moved = gone = 0;
+    {
+        R y(3);
+        R z = give_back(static_cast<R&&>(y));
+        if (!z.p || *z.p != 3) return 58;
+        if (made != 1) return 59;
+        // y -> parameter (move), parameter -> return value (move)
+        if (moved != 2 || copied != 0) return 60;
+        if (gone != 1) return 61;          // the parameter only
+    }
+    if (gone != 3) return 62;              // + z + y
+
+    // (g) two by-value parameters are destroyed in reverse order.
+    made = copied = moved = gone = 0;
+    order_n = 0;
+    if (two(R(4), R(5)) != 45) return 63;
+    if (gone != 2) return 64;
+    if (order[0] != 5 || order[1] != 4) return 65;
+    return 42;
+}

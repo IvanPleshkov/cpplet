@@ -1,0 +1,35 @@
+// docs/design/by-value-param-ownership.md — a converting constructor
+// (`UP<Base>(UP<U>&&)`, a template) at a by-value parameter, from a
+// prvalue and from an XVALUE. The xvalue used to be rejected by
+// `convert_arg_via_ctor` (a Reference-typed argument fell into its
+// `default:`) and reached the callee as a bitwise image: moved from
+// inside, still owned outside, freed twice — the parser rung's `~Rule`
+// storm (#964/#983, `RuleSet::add(std::unique_ptr<Rule>)`).
+static int g_del = 0;
+struct Base { int tag; Base(int t) : tag(t) {} virtual ~Base() { ++g_del; } };
+struct Der : Base { Der() : Base(7) {} };
+template<class T> struct UP {
+    T* p;
+    explicit UP(T* q) : p(q) {}
+    UP(UP&& o) : p(o.p) { o.p = nullptr; }
+    template<class U> UP(UP<U>&& o) : p(o.p) { o.p = nullptr; }
+    UP(const UP&) = delete;
+    ~UP() { delete p; }
+};
+struct Set {
+    UP<Base>* slots[4]; int n = 0;
+    void add(UP<Base> r) { slots[n++] = new UP<Base>(static_cast<UP<Base>&&>(r)); }
+    int tag(int i) { return slots[i]->p->tag; }
+};
+int main() {
+    Set s;
+    s.add(UP<Der>(new Der));            // converting ctor UP<Base>(UP<Der>&&) at a by-value param
+    if (g_del != 0) return 50;          // the rule must still be alive
+    if (s.tag(0) != 7) return 51;
+    UP<Der> d(new Der);
+    s.add(static_cast<UP<Der>&&>(d));
+    if (d.p != nullptr) return 52;      // moved from
+    if (g_del != 0) return 53;
+    if (s.tag(1) != 7) return 54;
+    return 42;
+}

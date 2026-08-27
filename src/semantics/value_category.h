@@ -241,6 +241,23 @@ inline bool is_lvalue_expr_shape(const Node& e) {
             // Both node kinds keep the target type in `children[0]`.
             return !e.children.empty()
                 && is_lvalue_ref_type(e.children[0].get());
+        case NodeKind::TernaryExpr:
+            // [expr.cond]/4 — a conditional whose two RESULT arms are
+            // both lvalues of the same type is itself an lvalue; one
+            // prvalue arm makes the whole thing a prvalue. Children are
+            // (cond, then, else). Without this arm `sink(c ? a : b)` at
+            // a by-value class parameter classified as a prvalue and
+            // picked the MOVE constructor, emptying the caller's `a`
+            // (#965).
+            return e.children.size() >= 3 && e.children[1] && e.children[2]
+                && is_lvalue_expr_shape(*e.children[1])
+                && is_lvalue_expr_shape(*e.children[2]);
+        case NodeKind::CommaExpr:
+            // [expr.comma]/1 — the result IS the right operand, value
+            // category included, so `sink((b, a))` copies from the
+            // lvalue `a`.
+            return !e.children.empty() && e.children.back()
+                && is_lvalue_expr_shape(*e.children.back());
         default:
             return false;
     }

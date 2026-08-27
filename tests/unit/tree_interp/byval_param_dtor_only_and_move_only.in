@@ -1,0 +1,24 @@
+// docs/design/by-value-param-ownership.md — a class passed by address for
+// its DESTRUCTOR only (no copy ctor to call: the bitwise copy is parked in
+// a registered slot), a non-copyable class from a prvalue (elision, no
+// ctor needed), and a move-only class from a prvalue and from an xvalue.
+static int g_dtor = 0, g_copy = 0;
+struct D { int v; ~D() { ++g_dtor; } };            // dtor only: implicit copy is memberwise
+struct E { int v; E(int x) : v(x) {} E(const E&) = delete; };   // non-copyable, no move
+struct F { int* p; F(int x) : p(new int(x)) {} F(F&& o) : p(o.p) { o.p = nullptr; } F(const F&) = delete; ~F() { delete p; ++g_dtor; } };
+static int take_d(D d) { return d.v; }
+static int take_e(E e) { return e.v; }
+static int take_f(F f) { return *f.p; }
+int main() {
+    D d{5};
+    if (take_d(d) != 5) return 50;         // implicit copy, then the copy destroyed
+    if (g_dtor != 1) return 51;
+    if (take_e(E(3)) != 3) return 52;      // prvalue: elision, no ctor needed
+    if (take_f(F(4)) != 4) return 53;      // prvalue of a move-only class
+    if (g_dtor != 2) return 54;
+    F f(6);
+    if (take_f(static_cast<F&&>(f)) != 6) return 55;   // move ctor
+    if (f.p) return 56;
+    if (g_dtor != 3) return 57;
+    return 42;
+}

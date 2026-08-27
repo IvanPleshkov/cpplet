@@ -1,0 +1,93 @@
+// #977 — a by-value parameter of a class-template INSTANCE type must be
+// CONSTRUCTED from its argument, not raw-copied. Two independent legs were
+// missing in `copy_construct_by_value_arg` (src/ir/lower_call.cpp):
+//   * the picked ctor's body is lowered from the pending-bodies queue AFTER
+//     the caller, so a template instance's ctor still had a null `body` and
+//     the guard read it as declared-only;
+//   * a `std::move`-style argument is a CALL returning `C&&`, which stays
+//     REFERENCE-typed and never matched the argument gate.
+// Either way the argument was raw-copied and the source kept ownership.
+static int g_moves = 0;
+static int g_copies = 0;
+static int g_new = 0;
+static int g_del = 0;
+
+template<class T> struct MO {
+    T* p;
+    explicit MO(T x) : p(new T(x)) { ++g_new; }
+    MO(MO&& o) noexcept : p(o.p) { o.p = nullptr; ++g_moves; }
+    MO(const MO&) = delete;
+    ~MO() { if (p) { ++g_del; delete p; } }
+};
+
+template<class T> static T&& my_move(T& x) { return static_cast<T&&>(x); }
+
+static int take_c(MO<int> m) { return m.p ? *m.p : -1; }
+template<class T> static int take_t(MO<T> m) { return m.p ? *m.p : -1; }
+
+// A class with BOTH ctors, to pin which one each argument category selects.
+template<class T> struct CM {
+    T v;
+    explicit CM(T x) : v(x) {}
+    CM(CM&& o) noexcept : v(o.v) { o.v = -1; ++g_moves; }
+    CM(const CM& o) : v(o.v) { ++g_copies; }
+    ~CM() {}
+};
+template<class T> static T& my_ref(T& x) { return x; }
+static int take_cm(CM<int> m) { return m.v; }
+
+int main() {
+    // --- xvalue via static_cast: move ctor runs, source emptied.
+    {
+        MO<int> m(9);
+        if (take_c(static_cast<MO<int>&&>(m)) != 9) return 50;
+        if (g_moves != 1) return 51;
+        if (m.p) return 52;
+    }
+    // 53 — nothing was freed twice (a double free would push g_del past g_new).
+    if (g_del > g_new) return 53;
+
+    // --- xvalue via a reference-returning CALL (the `std::move` shape).
+    g_moves = 0;
+    {
+        MO<int> m(8);
+        if (take_c(my_move(m)) != 8) return 54;
+        if (g_moves != 1) return 55;
+        if (m.p) return 56;
+    }
+    if (g_del > g_new) return 57;
+
+    // --- the same through template argument deduction.
+    g_moves = 0;
+    {
+        MO<int> d(7);
+        if (take_t(my_move(d)) != 7) return 58;
+        if (g_moves != 1) return 59;
+        if (d.p) return 60;
+    }
+    if (g_del > g_new) return 61;
+
+    // --- value category must still discriminate ([expr.call]/14).
+    g_moves = 0; g_copies = 0;
+    {
+        CM<int> a(5);
+        if (take_cm(a) != 5) return 62;           // lvalue -> copy
+        if (g_copies != 1 || g_moves != 0) return 63;
+        if (take_cm(my_ref(a)) != 5) return 64;   // call returning C& -> copy
+        if (g_copies != 2 || g_moves != 0) return 65;
+        if (a.v != 5) return 66;                  // source untouched by both
+        if (take_cm(my_move(a)) != 5) return 67;  // call returning C&& -> move
+        if (g_moves != 1 || g_copies != 2) return 68;
+        if (a.v != -1) return 69;                 // source emptied
+    }
+
+    // NOTE: the companion shape `Holder(MO<T> v) : held(move(v))` — a callee
+    // that MOVES OUT of its by-value parameter — is deliberately NOT asserted
+    // here. cpplet copies a by-value struct argument into the callee frame, so
+    // the caller's temp and the callee's parameter are two Values over one
+    // resource, and the caller's temp destructor frees what the callee took.
+    // That is #965, it predates this fix (it reproduces on plain non-template
+    // classes under CPPLET_HEAP_POISON=1), and it is what still breaks
+    // std::ranges::reverse_view.
+    return 42;
+}
