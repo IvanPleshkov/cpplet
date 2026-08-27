@@ -1,0 +1,25 @@
+// #988 rework 2 — an OUT-OF-LINE member definition whose parameter list is
+// entirely unnamed qualified-ids (`int C::m(ns::T, ns::U) { … }`). `close_frame`
+// tested only the immediate left neighbour of the declarator name — a `::` here
+// — so the ParenGroup was never marked a declarator context and `param-list`'s
+// "some slot must carry a name" demand refused the fold: the definition lost
+// its body ("function 'm' has no body"). Covers the plain class, the class
+// TEMPLATE form, and the return-type-less out-of-line constructor.
+namespace ns { using T = int; using U = int; }
+struct C {
+    int m(ns::T, ns::U);
+    C(ns::T, ns::U);
+    int v;
+};
+int C::m(ns::T, ns::U) { return 20; }
+C::C(ns::T a, ns::U b) : v(a + b) {}
+template <class X> struct D { int m(ns::T, ns::U); };
+template <class X> int D<X>::m(ns::T, ns::U) { return 30; }
+int main() {
+    C c(1, 2);
+    if (c.v != 3) return 50;        // 50: out-of-line ctor C::C(ns::T, ns::U)
+    if (c.m(1, 2) != 20) return 51; // 51: out-of-line member, all unnamed
+    D<int> d;
+    if (d.m(1, 2) != 30) return 52; // 52: same, class template D<X>::m
+    return 42;
+}

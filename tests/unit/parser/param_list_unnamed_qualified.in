@@ -1,0 +1,15 @@
+// #988 — a parameter list whose FIRST slot is an unnamed qualified-id is a
+// parameter list as long as SOME slot carries a declarator name. The check
+// used to look only at PRIOR slots, so `(ns::T, void* p)` bailed on slot 1
+// and, wherever `close_frame` had not marked the ParenGroup (here: the
+// declarator head is an `OperatorName`, not a bare name), the whole
+// declaration vanished from the tree. The `g(B::a, B::b)` CALL in `use`
+// must still fold as a CallExpr with an ArgList, not as a ParamList.
+namespace ns { using T = unsigned long; }
+struct B { static constexpr int a = 1; static constexpr int b = 2; };
+
+void* operator new[](ns::T, void* p) noexcept;
+void f(ns::T, int named);
+int g(int x, int y);
+
+int use() { return g(B::a, B::b); }

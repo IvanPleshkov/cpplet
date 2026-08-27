@@ -581,6 +581,151 @@ void close_frame(std::vector<PrefoldFrame>& stack, const Node& closer) {
                     && is_type_shape(pre_prev)) {
                     decl_context = true;
                 }
+                // #988 rework 2 — the OUT-OF-LINE member declarator
+                // head: `Type C::m(`, `Type C<X>::m(`, and the
+                // return-type-less ctor / dtor spellings `C::C(` /
+                // `C::~C(`. CB-194 above tests only the IMMEDIATE left
+                // neighbour of the declarator name, which for these is
+                // the `::`, so the parameter list stayed unmarked; with
+                // an all-unnamed qualified parameter list
+                // (`int C::m(ns::T, ns::U) { … }`) `param-list` then
+                // refused the fold and the definition lost its body.
+                // A call can never wear this head at decl scope: for
+                // `int x = ns::f(a, b);` the walk lands on `=`, which
+                // is neither a type shape nor the class name.
+                if (!decl_context && decl_parent && prev_is_name) {
+                    std::size_t pi = 0;
+                    bool have_pi = false;
+                    for (std::size_t z = sibs.size(); z-- > 0;) {
+                        if (sibs[z] && sibs[z].get() == prev) {
+                            pi = z; have_pi = true; break;
+                        }
+                    }
+                    auto live_before = [&](std::size_t from,
+                                           std::size_t& out) -> const Node* {
+                        for (std::size_t q = from; q-- > 0;) {
+                            if (sibs[q]) { out = q; return sibs[q].get(); }
+                        }
+                        return nullptr;
+                    };
+                    if (have_pi) {
+                        std::size_t z = pi, q = 0;
+                        const Node* b = live_before(z, q);
+                        // `C::~C(` — the dtor's `~` sits between the
+                        // `::` and the name.
+                        if (b && b->kind == NodeKind::TokenPunct
+                            && b->punct_id == PunctuatorId::Tilde) {
+                            z = q; b = live_before(z, q);
+                        }
+                        int hops = 0;
+                        const Node* first_comp = nullptr;
+                        while (b && b->kind == NodeKind::TokenPunct
+                               && b->punct_id
+                                   == PunctuatorId::ScopeResolution) {
+                            z = q; b = live_before(z, q);
+                            // A template-id component (`C<X>::m`) is
+                            // still raw here: skip its `< … >` span.
+                            if (b && b->kind == NodeKind::TokenPunct
+                                && (b->punct_id == PunctuatorId::Greater
+                                     || b->punct_id
+                                         == PunctuatorId::RightShift)) {
+                                const std::size_t lt =
+                                    angle::skip_angle_span_back(sibs, q);
+                                if (lt == static_cast<std::size_t>(-1)) {
+                                    b = nullptr; break;
+                                }
+                                z = lt; b = live_before(z, q);
+                            }
+                            if (!b || (b->kind != NodeKind::TokenId
+                                        && b->kind != NodeKind::NameRef)) {
+                                b = nullptr; break;
+                            }
+                            first_comp = b;
+                            ++hops;
+                            z = q; b = live_before(z, q);
+                        }
+                        if (hops > 0
+                            && (is_type_shape(b)
+                                || (first_comp
+                                    && first_comp->text == prev->text))) {
+                            decl_context = true;
+                        }
+                    }
+                }
+                // #988 — the same silhouette one declarator level in:
+                // `Type ( *Name ) (params)` / `Type ( C::*Name )
+                // (params)` — a function-pointer or pointer-to-member
+                // typedef/declaration. CB-194 above anchors on a bare
+                // declarator NAME to the left of the `(`; here the name
+                // sits inside a POINTER-DECLARATOR paren pair, so
+                // `prev` is a ParenGroup and the silhouette was missed
+                // — the params group stayed unmarked and `param-list`'s
+                // unnamed-type guards (no prior named slot, no default
+                // `=`) refused the fold, so the whole typedef never
+                // formed. An expression call of a parenthesised
+                // pointer (`(*fp)(1, 2)`) is excluded three ways: it
+                // needs no type-shape sibling before the pointer
+                // parens, it lives in a function-body Block (not a
+                // decl parent), and the pointer parens must end in a
+                // plain identifier.
+                auto is_ptr_declarator_paren = [](const Node* n) {
+                    if (!n || n->kind != NodeKind::ParenGroup) return false;
+                    // The `*` must be in DECLARATOR position: either the
+                    // first thing inside the parens (`(*fp)`) or right
+                    // after a `::` (`(C::*mp)`). Accepting a `*` found
+                    // anywhere made `(a * b)` and `(*pb)` — both ordinary
+                    // expressions — look like declarators, so an
+                    // immediately-invoked call at decl scope
+                    // (`int gv = mk(*pb)(c);`) lost its whole
+                    // initialiser. The declarator NAME must still be the
+                    // last thing inside the parens, which also keeps
+                    // `(*this)` and `(x)` out.
+                    bool star_in_declarator_pos = false;
+                    const Node* prev_live = nullptr;
+                    const Node* last = nullptr;
+                    bool first = true;
+                    for (const auto& c : n->children) {
+                        if (!c) continue;
+                        if (c->kind == NodeKind::TokenPunct
+                            && c->punct_id == PunctuatorId::Star
+                            && (first
+                                || (prev_live
+                                    && prev_live->kind == NodeKind::TokenPunct
+                                    && prev_live->punct_id
+                                        == PunctuatorId::ScopeResolution))) {
+                            star_in_declarator_pos = true;
+                        }
+                        prev_live = c.get();
+                        last = c.get();
+                        first = false;
+                    }
+                    if (!star_in_declarator_pos || !last) return false;
+                    return last->kind == NodeKind::TokenId
+                        || last->kind == NodeKind::NameRef;
+                };
+                // `(*fp)` and `(*pb)` are the SAME shape, so the paren
+                // pair alone can never decide: `int gv = mk(*pb)(c);`
+                // is a call of a call. What separates them is the type
+                // slot: a BUILTIN type keyword can never be a callee,
+                // so `int (*fp)(T)` is settled. An identifier head
+                // (`Fn (*fp)(int)`) is deliberately NOT accepted — a
+                // "declaration boundary" scan to its left mis-read a
+                // ternary (`int gv = flag ? alt : mk(*pb)(c);` puts a
+                // `:` right before the type slot), and for an
+                // identifier head the marking is inert anyway: the head
+                // has folded to a CallExpr by then, so those spellings
+                // fail on both binaries for an unrelated, pre-existing
+                // reason.
+                auto is_builtin_type_kw = [&](const Node* n) {
+                    if (!n) return false;
+                    if (n->kind == NodeKind::BuiltinType) return true;
+                    return n->kind == NodeKind::TokenKw && is_type_shape(n);
+                };
+                if (!decl_context && decl_parent
+                    && is_ptr_declarator_paren(prev)
+                    && is_builtin_type_kw(pre_prev)) {
+                    decl_context = true;
+                }
             }
             // #484 — CONSTRUCTOR head `ClassName (` inside a class
             // body. CB-194 above anchors on the return-type slot, and

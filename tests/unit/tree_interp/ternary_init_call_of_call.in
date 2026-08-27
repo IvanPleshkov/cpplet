@@ -1,0 +1,17 @@
+// #988 rework 2 — a ternary in an initialiser puts a `:` immediately before
+// the type slot of `mk(*pb)(c)`, so a "declaration boundary" scan to the left
+// of an identifier type head mis-read `int gv = flag ? alt : mk(*pb)(c);` as a
+// function-pointer declarator and the whole variable vanished. Only a BUILTIN
+// type keyword may head that silhouette now. Namespace scope and block scope.
+struct Fn { int k; int operator()(int z) const { return k + z; } };
+Fn mk(int n) { return Fn{n}; }
+int base = 7, c = 3, alt = 99;
+int* pb = &base;
+bool flag = true;
+int gv = flag ? alt : mk(*pb)(c);
+int blk() { bool f2 = false; int lv = f2 ? alt : mk(*pb)(c); return lv; }
+int main() {
+    if (gv != 99) return 50;   // 50: ternary initialiser, namespace scope
+    if (blk() != 10) return 51;  // 51: same at block scope
+    return 42;
+}

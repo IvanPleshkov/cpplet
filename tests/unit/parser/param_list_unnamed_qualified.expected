@@ -1,0 +1,73 @@
+(Root
+  (NamespaceDecl
+    (NameRef ns)
+    (NamespaceBody
+      (UsingAliasDecl
+        (NameRef T)
+        (BuiltinType unsigned long int))))
+  (ClassDecl struct
+    (NameRef B)
+    (ClassBody struct
+      (DeclModifierList
+        (TokenKw static)
+        (TokenKw constexpr)
+        (VarDecl
+          (BuiltinType int)
+          (NameRef a)
+          (IntegerLit 1)))
+      (DeclModifierList
+        (TokenKw static)
+        (TokenKw constexpr)
+        (VarDecl
+          (BuiltinType int)
+          (NameRef b)
+          (IntegerLit 2)))))
+  (FuncDecl
+    (PointerType
+      (BuiltinType void))
+    (OperatorName operator new[])
+    (ParamList
+      (ParamDecl
+        (QualifiedName
+          (NameRef ns)
+          (NameRef T)))
+      (ParamDecl
+        (PointerType
+          (BuiltinType void))
+        (NameRef p))))
+  (FuncDecl
+    (BuiltinType void)
+    (NameRef f)
+    (ParamList
+      (ParamDecl
+        (QualifiedName
+          (NameRef ns)
+          (NameRef T)))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef named))))
+  (FuncDecl
+    (BuiltinType int)
+    (NameRef g)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef x))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef y))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef use)
+    (ParamList)
+    (Block
+      (ReturnStmt
+        (CallExpr
+          (NameRef g)
+          (ArgList
+            (QualifiedName
+              (NameRef B)
+              (NameRef a))
+            (QualifiedName
+              (NameRef B)
+              (NameRef b))))))))

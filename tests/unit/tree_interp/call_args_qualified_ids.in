@@ -1,0 +1,41 @@
+// #988 — a call whose arguments are two or more qualified-ids
+// (`g(B::a, B::b)`) used to be folded by the `param-list` rule into a
+// ParamList of unnamed ParamDecls, so `func-call` never fired and the
+// enclosing statement stayed raw tokens (Placeholder at lowering).
+// Genuine declarations with unnamed qualified-id parameter types must
+// keep folding.
+struct B {
+    static constexpr int a = 1;
+    static constexpr int b = 2;
+    static constexpr int c = 4;
+};
+namespace N { constexpr int a = 1; constexpr int b = 2; }
+struct S { using T = int; };
+
+int g2(int x, int y) { return x + y; }
+int g3(int x, int y, int z) { return x + y + z; }
+
+// unnamed qualified-id parameter types in a real declaration
+int decl2(S::T, S::T);
+int decl2(S::T x, S::T y) { return x * 10 + y; }
+
+struct C { int m(S::T, S::T); };
+int C::m(S::T x, S::T y) { return x - y; }
+
+// the std/ios shape: a MEMBER call with two qualified-id arguments
+// (`s.setf(ios_base::left, ios_base::adjustfield)`)
+struct Str { int v = 0; void setf(int a, int b) { v = a * 10 + b; } };
+
+int main() {
+    if (g2(B::a, B::b) != 3) return 50;          // 50: two class-qualified args
+    if (g3(B::a, B::b, B::c) != 7) return 51;    // 51: three qualified args
+    if (g3(B::a, 1, N::b) != 4) return 52;       // 52: mixed qualified/plain
+    if (g2(N::a, N::b) != 3) return 53;          // 53: namespace-qualified args
+    if (decl2(3, 4) != 34) return 54;            // 54: unnamed qualified params
+    C c;
+    if (c.m(9, 4) != 5) return 55;               // 55: same, member declaration
+    Str st;
+    st.setf(B::a, B::b);
+    if (st.v != 12) return 56;                   // 56: member call, qualified args
+    return 42;
+}

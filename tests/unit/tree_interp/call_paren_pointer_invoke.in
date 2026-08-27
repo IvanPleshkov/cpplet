@@ -1,0 +1,26 @@
+// #988 review — `mk(*pb)(c)` / `mk(a * b)(c)`: an immediately-invoked call
+// whose FIRST argument list is a parenthesised expression starting with `*`
+// (or containing one) has exactly the silhouette of a function-pointer
+// declarator `Type (*fp)(params)`. The #988 `close_frame` silhouette must not
+// claim it: what separates the two is a declaration BOUNDARY (or a builtin
+// type keyword) before the type slot — an `=` initialiser or a `,`
+// continuation keeps the parens an expression. Namespace scope, class scope
+// (out-of-line static member definition) and block scope are all covered.
+struct Fn { int k; int operator()(int z) const { return k + z; } };
+Fn mk(int n) { return Fn{n}; }
+int base = 7, c = 3, a = 2, b = 4;
+int* pb = &base;
+int gv1 = mk(*pb)(c);
+int gv2 = mk(a * b)(c);
+struct Holder { static int s1; static int s2; };
+int Holder::s1 = mk(*pb)(c);
+int Holder::s2 = mk(a * b)(c);
+int blk() { int l1 = mk(*pb)(c); int l2 = mk(a * b)(c); return l1 + l2; }
+int main() {
+    if (gv1 != 10) return 50;         // 50: `mk(*pb)(c)` at namespace scope
+    if (gv2 != 11) return 51;         // 51: `mk(a * b)(c)`, same scope
+    if (Holder::s1 != 10) return 52;  // 52: static member definition
+    if (Holder::s2 != 11) return 53;  // 53: same, `a * b` form
+    if (blk() != 21) return 54;       // 54: both forms at block scope
+    return 42;
+}

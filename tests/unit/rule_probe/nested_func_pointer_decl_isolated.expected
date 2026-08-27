@@ -1,4 +1,5 @@
 [fire] unary-prefix parent=ParenGroup pos=0 consumed=2 -> UnaryOp
+[fire] param-list parent=ParenGroup pos=0 consumed=1 -> ParamList
 [fire] func-call parent=ParenGroup pos=1 consumed=2 -> CallExpr
 [fire] unary-prefix parent=ParenGroup pos=0 consumed=2 -> UnaryOp
 [fire] func-call parent=ParenGroup pos=1 consumed=2 -> CallExpr

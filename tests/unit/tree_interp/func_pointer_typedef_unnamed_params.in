@@ -1,0 +1,35 @@
+// #988 — a function-pointer / pointer-to-member-function typedef whose
+// parameter types are UNNAMED (`typedef int (C::*MP)(T, U);`). The paren
+// pair after the `( * Name )` pointer declarator was not recognised as a
+// declarator context by `close_frame`, so `param-list`'s unnamed-type
+// guards refused the fold and the typedef never formed ("use of
+// undeclared identifier 'MP'"). Both the plain and the qualified-id
+// spelling of the parameter types must work.
+using T = int;
+using U = int;
+struct C { int m(T, U) { return 7; } };
+typedef int (C::*MP)(T, U);
+int add(T a, U b) { return a + b; }
+typedef int (*FP)(T, U);
+// qualified-id spelling of the same two declarators
+struct Q { using T = int; using U = int; };
+struct D { int m(Q::T, Q::U) { return 7; } };
+typedef int (D::*QMP)(Q::T, Q::U);
+int qadd(Q::T a, Q::U b) { return a + b; }
+typedef int (*QFP)(Q::T, Q::U);
+int qm() {
+    D d; QMP mp = &D::m;
+    if ((d.*mp)(1, 2) != 7) return 0;
+    QFP f = &qadd;
+    if (f(2, 3) != 5) return 0;
+    return 42;
+}
+
+int main() {
+    C c; MP mp = &C::m;
+    if ((c.*mp)(1, 2) != 7) return 50;   // 50: pointer-to-member typedef
+    FP f = &add;
+    if (f(2, 3) != 5) return 51;   // 51: function-pointer typedef
+    if (qm() != 42) return 52;   // 52: same, qualified-id param types
+    return 42;
+}

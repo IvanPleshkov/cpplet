@@ -39,9 +39,13 @@
 //   plain  — the declarator `func-pointer-decl` owns (a bare NameRef
 //            inside the `(*…)` slot, no own parameter list). That rule
 //            is deliberately OUT of the set, so the declaration stays
-//            unfolded: the absence of a firing here is the assertion
-//            that the return-position rule does not poach its sibling's
-//            shape.
+//            unfolded: the absence of a `func-pointer-return-decl`
+//            firing here is the assertion that the return-position rule
+//            does not poach its sibling's shape. Its trailing `(int)`
+//            does fold to a ParamList — #988 taught `close_frame` that
+//            a paren pair after a `( * Name )` pointer declarator is a
+//            parameter list, so `param-list` claims it even with
+//            `func-pointer-decl` absent.
 
 struct S { int v; int get() const; };
 

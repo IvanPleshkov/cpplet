@@ -88,6 +88,10 @@ public:
         constexpr std::size_t kNoName = static_cast<std::size_t>(-1);
         constexpr std::size_t kNoInit = static_cast<std::size_t>(-2);
         std::vector<ParamSlot> slots;
+        // #988 — set when an unnamed bare-NameRef / QualifiedName slot
+        // was accepted only on the promise that SOME slot in the list
+        // carries a declarator name (checked once, after the walk).
+        bool needs_named_slot = false;
         std::size_t j = 0;
         while (j < p.children.size()) {
             // Skip leading `[[ … ]]` attributes for this param —
@@ -252,7 +256,21 @@ public:
                 // into the ParamDecl's name and init children.
                 slot.fuse = j;
                 j += 1;
-            } else if (t->kind == NodeKind::NameRef && !slot.is_pack) {
+            } else if ((t->kind == NodeKind::NameRef
+                        || t->kind == NodeKind::QualifiedName)
+                       && !slot.is_pack) {
+                // #988 — a `QualifiedName` slot with no declarator name
+                // is exactly as ambiguous as the bare-NameRef case
+                // below: `g(B::a, B::b)` (two qualified-id CALL
+                // ARGUMENTS) has the same silhouette as `void g(B::T,
+                // B::U)` (two unnamed qualified-id PARAMETER TYPES).
+                // Before this rule also gated on QualifiedName the
+                // call form was folded into a ParamList, `func-call`
+                // never fired, and the whole statement stayed raw
+                // tokens (Placeholder at lowering). The guards below
+                // — `p.is_pack` (close_frame proved a function-
+                // declarator left-context), a raw `=` default, a prior
+                // NAMED slot — keep every genuine declaration folding.
                 // CB-240 — a bare NameRef immediately followed by `=`
                 // in a single-"param" ParenGroup that is NOT a
                 // function-declarator (`!p.is_pack`) is overwhelmingly a
@@ -338,19 +356,19 @@ public:
                 // prior named slot. Without this, `bool f(O, O)` on
                 // a class-template method dropped the method entirely
                 // because the rule bailed at the first unnamed slot.
+                //
+                // #988 — the check is DEFERRED to after the loop
+                // instead of breaking here. Breaking looked only at
+                // PRIOR slots, so `(unnamed, named)` — e.g. std/new's
+                // `operator new[](std::size_t, void* p)`, whose
+                // `OperatorName` head leaves the ParenGroup without
+                // `is_pack` — bailed on its first slot and the whole
+                // definition vanished from the tree. A name ANYWHERE
+                // in the list proves this is not a call-arg list, so
+                // record the demand and let the walk finish.
                 if (!t_is_template_type_param && !has_default_eq
                     && !p.is_pack) {
-                    bool any_prior_named = false;
-                    for (const ParamSlot& ps : slots) {
-                        // A `fuse`d slot that isn't the CB-194
-                        // type-position shape carries its name inside
-                        // the fused `BinaryOp` — it counts as named.
-                        if (ps.name != kNoName
-                            || (ps.fuse != kNoFuse && !ps.fuse_carries_type)) {
-                            any_prior_named = true; break;
-                        }
-                    }
-                    if (!any_prior_named) break;
+                    needs_named_slot = true;
                 }
                 // Fall through with no name slot — the trailing
                 // unnamed type becomes a slot with `name == kNoName`.
@@ -372,6 +390,23 @@ public:
             skip_tombs(j);
         }
         if (slots.empty()) return {};
+        // #988 — the deferred CB-134 demand: an unnamed bare-NameRef /
+        // QualifiedName slot is indistinguishable from a call argument,
+        // so the list must carry at least one declarator NAME somewhere
+        // to be read as a parameter list at all.
+        if (needs_named_slot) {
+            bool any_named = false;
+            for (const ParamSlot& ps : slots) {
+                // A `fuse`d slot that isn't the CB-194 type-position
+                // shape carries its name inside the fused `BinaryOp`
+                // — it counts as named.
+                if (ps.name != kNoName
+                    || (ps.fuse != kNoFuse && !ps.fuse_carries_type)) {
+                    any_named = true; break;
+                }
+            }
+            if (!any_named) return {};
+        }
         // Disambiguation: `(Type)` with a single unnamed param is
         // syntactically identical to a C-style cast operand
         // (`(int) x`) or a parenthesised type-name. To avoid
