@@ -521,6 +521,30 @@ static void retarget_var(IrNode& n, Variable* from, Variable* to) {
 //                   builds `B` in a temp and yields it.
 // Anything else (a call return, a member read, …) is an existing
 // object, not a prvalue this lowering owns, and must keep its copy.
+// The `ExprBlock{ VarDecl __tmp; …; VarRef __tmp }` shape every
+// class-prvalue *statement* builder in the lowerer emits (the
+// converting-ctor route #649/#544, the initializer_list ctor route,
+// and the #865 `T{…}` brace fallback): the block DECLARES the slot it
+// yields, so it is a prvalue THIS lowering owns rather than a read of
+// somebody else's object. `bind_ref` and lower_byval.cpp's
+// `classify_arg` / `expr_block_owns_tail` recognise the same shape.
+// Returns the owned temp, or null when the block merely yields an
+// existing object.
+static Variable* expr_block_owned_temp(const IrNode& n) {
+    if (n.kind != IrKind::ExprBlock || n.children.empty()) return nullptr;
+    const IrNodePtr& tail = n.children.back();
+    if (!tail || tail->kind != IrKind::VarRef || !tail->var_ref) {
+        return nullptr;
+    }
+    for (std::size_t k = 0; k + 1 < n.children.size(); ++k) {
+        const IrNodePtr& c = n.children[k];
+        if (c && c->kind == IrKind::VarDecl && c->var_ref == tail->var_ref) {
+            return tail->var_ref;
+        }
+    }
+    return nullptr;
+}
+
 static void elide_prvalue_into(IrNode& init, Variable* dst,
                                std::vector<Variable*>& elided) {
     if (init.kind == IrKind::Construct) {
@@ -539,22 +563,13 @@ static void elide_prvalue_into(IrNode& init, Variable* dst,
         }
         return;
     }
-    if (init.kind == IrKind::ExprBlock && !init.children.empty()) {
-        const IrNodePtr& tail = init.children.back();
-        if (!tail || tail->kind != IrKind::VarRef || !tail->var_ref) return;
-        Variable* tmp = tail->var_ref;
-        if (!tmp->is_temp || tmp == dst || tmp->type != dst->type) return;
+    if (init.kind == IrKind::ExprBlock) {
         // Only when THIS block owns the slot — otherwise the block is
         // just yielding somebody else's object and the copy is real.
-        bool owned = false;
-        for (std::size_t k = 0; k + 1 < init.children.size(); ++k) {
-            const IrNodePtr& c = init.children[k];
-            if (c && c->kind == IrKind::VarDecl && c->var_ref == tmp) {
-                owned = true;
-                break;
-            }
+        Variable* tmp = expr_block_owned_temp(init);
+        if (!tmp || !tmp->is_temp || tmp == dst || tmp->type != dst->type) {
+            return;
         }
-        if (!owned) return;
         elided.push_back(tmp);
         retarget_var(init, tmp, dst);
         return;
@@ -1864,6 +1879,42 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 && expr->kind == IrKind::Construct && expr->var_ref
                 && ret_t && ret_t->kind == TypeKind::Struct) {
                 out->var_ref = expr->var_ref;
+            }
+            // #1011 — the same fact one shape further out. When
+            // `lower_class_construct` declines a `T{…}` prvalue (a
+            // member that only a real constructor CALL can fill, an
+            // `initializer_list` ctor, a converting ctor), the builders
+            // fall back to the STATEMENT form: `ExprBlock{ VarDecl
+            // __tmp_N; <field fills>; VarRef __tmp_N }`, with the temp
+            // registered for scope-exit destruction like any other
+            // full-expression temp. As the operand of a `return` that
+            // is wrong twice over: the block's tail is read out as a
+            // bitwise image, and then `~T(&__tmp_N)` runs on the very
+            // object the caller now holds the image of — an owning
+            // member's buffer was freed under the caller's feet
+            // (`return RR{2, std::move(rep)};` handed back a dangling
+            // `unique_ptr`, and the cell was reused). By
+            // [class.copy.elision]/1 the prvalue's temp IS the return
+            // object, so suppress that cleanup with the same stamp the
+            // `Construct` leg above and NRVO (#460) use.
+            //
+            // The brace-elided spelling `return {…};` never had the bug
+            // because it routes through `lower_class_construct` /
+            // `build_returned_aggregate`, whose temp is deliberately
+            // not registered. Only the OUTERMOST temp is the return
+            // object: temps a nested element minted stay registered and
+            // keep their dtors.
+            // The temp must BE the return object: same guards as
+            // `elide_prvalue_into`. A derived prvalue returned as a
+            // base (`B f() { return D{…}; }`) yields a temp of type D
+            // while the return type is B — that temp is not elided,
+            // its `~D` must still run (review of #1011).
+            if (!out->var_ref && expr
+                && ret_t && ret_t->kind == TypeKind::Struct) {
+                if (Variable* owned = expr_block_owned_temp(*expr);
+                    owned && owned->is_temp && owned->type == ret_t) {
+                    out->var_ref = owned;
+                }
             }
             // #469 (return leg) — a by-value class return whose
             // source is an EXISTING object (param, member, deref,
