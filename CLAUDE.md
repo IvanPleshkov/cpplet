@@ -340,6 +340,19 @@ docs/pipeline-inventory.md.
   `lower_lambdas.cpp`, `bind_capture_types.cpp`, and
   `instantiate.cpp` (that last one MEANS `T&` per
   [dcl.type.decltype]/4 and would misread in the collapser).
+- **By-value class parameters are passed BY ADDRESS** (docs/design/
+  by-value-param-ownership.md, D2'): for a class stamped
+  `Class::passed_by_address` the caller builds the parameter object as a
+  full-expression temporary and the `Call`/`Construct`/`New` child is
+  `&temp` (Reference-typed); the callee's slot holds that `Value*` and
+  the interpreter's `VarRef` arms deref it. EVERY argument child must be
+  produced by `Lowerer::pass_arg(arg, FULL param type, ARG ast)`
+  (lower_byval.cpp) — never `if (ref) bind_ref else to_rvalue`. A site
+  that bypasses it silently reverts to a bitwise image the callee may
+  move out of (a double free, #977). `CPPLET_DBG_OWNERSHIP=1
+  --dump-tree-ir` prints every bypass; it must stay at 0. Aggregate
+  `Construct` children (`callee == nullptr`) are field values, not
+  parameters (#1004) — do not route them through `pass_arg`.
 - `substitute()` fires only on NameRefs pre-marked `is_dependent`;
   instantiation **mutates the input AST** (appends default args in place);
   `lookup.cpp`'s internal `walk_chain` hands back a pointer into a
