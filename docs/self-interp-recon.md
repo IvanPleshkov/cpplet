@@ -135,18 +135,19 @@ is — see §3.6. `CPPLET_TRACE_CALLS=1` is inherited; keep the log (§3.5).
 
 | instrument | value | measured |
 |---|---|---|
-| per-TU sweep | **195/195 clean** — first time every TU lowers (#978 fixed the only failure). Measured on the Linux gate box at 6c4ce78a; a later run on 435ad552 concurrent with the ladder showed two 45 s timeouts (fold_constants.cpp, overload.cpp) — the §3.11 phantom, re-run alone: clean | 2026-08-27, `tools/self-interp-sweep.sh -j8` on the 16-core server, ≈4 min |
-| whole-program ladder | **rc=0, 976 Placeholders** (by-value landing, 2026-08-27 17:30: +10 = the new loud `by-value parameter of unique_ptr<Value>: no callable copy constructor` in std/unordered_map's never-called copy ctor, eagerly instantiated; +4 drift); **65 753** IR functions of which **614** carry Placeholders. Before it: 962 at 435ad552, **65 515** / **600**. Night trajectory: rc=1 (no IR) → #978 → 1054 → seven src/-touching fixes → 962 (§3.3 caveat: compiler and corpus move together) | 2026-08-27, 435ad552, `tools/self-interp-ladder.sh` on the server: 47 min, RSS 31 GB (g++ build; the Mac's clang build needed ~6 GB) |
+| per-TU sweep | **196/196 clean** (a 196th TU appeared with #1014's closure work — none failing). Before: 195/195 at 6c4ce78a (#978 fixed the only failure); a run concurrent with the ladder showed two 45 s timeouts (fold_constants.cpp, overload.cpp) — the §3.11 phantom, re-run alone: clean | 2026-08-27 22:00, 61ad168f, `tools/self-interp-sweep.sh -j8` on the 16-core server after the ladder, 3 min 16 s |
+| whole-program ladder | **rc=0, 976 Placeholders**; **65 759** IR functions of which **614** carry Placeholders — the pre-night baseline. #983/#1004 (bare `new`, aggregate element ownership) did not move the count against the by-value landing (976 / 65 753 / 614 at 17:30): they fix silent wrong runs, which the census cannot see (§3). Night trajectory before that: rc=1 (no IR) → #978 → 1054 → seven src/-touching fixes → 962 (435ad552) → 976 (by-value: +10 loud `no callable copy constructor` in std/unordered_map's never-called copy ctor, +4 drift) | 2026-08-27 22:00, 61ad168f, `tools/self-interp-ladder.sh` on the server: 44 min (2645 s), 196 TUs; dump kept at /root/prep-ladder |
 | — previous good run | rc=0, 1387 Placeholders; 63 625 functions / 611 with Placeholders | 6d65bb9c (2026-08-24) |
 | execution ladder p1–p7 | **42** — unchanged | 2026-08-27 evening, Linux gate box, #1004 tree |
 | execution ladder `parser` | **42** — first pass, 2026-08-27 evening (348 s, 116 TUs): the probe's `int long ;` parses to `kids=2 errs=0 kind0=8` under cpplet-in-cpplet. The #964 trap had THREE stacked mechanisms, each masking the next: #977/#965 (by-value class params aliased), #983 (`new T(args)` with a converting argument lowered to a bare allocation — `make_unique<RuleFixpointPhase>(rules, "main-fixpoint")`), and #1004 (an aggregate element from an xvalue stored bitwise — every rule's `return {consumed, std::move(rep)}` left `rep` owning the node the result held; the skeleton pass then read a freed `Node` cell recycled into a composer `Rule`). | 2026-08-27, #1004 tree |
+| execution ladder `scopes` (#1014) | **rc=1** — traps at the SECOND mechanism. Mechanism 1 was #1015 (parser: `if (p) *p = 1;` — cast_unary_ambig claimed the condition parens; fixed 3099c245, five-line repro). Mechanism 2 is #1018: `FieldAccess parent is not a struct value: field #2 (children) of class Node` at skeleton.cpp:261, two `walk_recursive` levels down — a `NodePtr` that passed `if (c)` but whose `*c` is no longer a `Node` (the #964 family: a Node cell owned twice). Host: 42 (`kids=3 decls=23 scopes=5 errs=0`). | 2026-08-27 22:20, server, 978 s, 137 TUs |
 
-Placeholder histogram at 435ad552 (962 total), top 8 — by reason only: the
+Placeholder histogram at 61ad168f (976 total; unchanged in shape since 435ad552 / 962 — only `stderr` grew 144 → 146), top 8 — by reason only: the
 per-file column is unreliable for header-origin nodes until #993 lands:
 
 | n | kind | issue |
 |---:|---|---|
-| 144 | ambiguous or unresolved name: stderr (no decl) | #877 (deferred with the C surface) |
+| 146 | ambiguous or unresolved name: stderr (no decl) | #877 (deferred with the C surface) |
 | 44 | member is not a data field | #989 (instance key ignores the argument's namespace) |
 | 31 | compound-assign: child didn't lower | #991 (mostly downstream of #992) |
 | 55 | member-call on non-class type: (Reference ?).begin / .end | #996 closed 14 of 71; rest #997 + unattributed |
@@ -181,10 +182,14 @@ per-file column is unreliable for header-origin nodes until #993 lands:
 * ~~#1004~~ — closed 2026-08-27; the remaining #964 mechanism (see above).
   Follow-ups #1011 (`return T{…}` destroys the returned object), #1012
   (block-route probe temps / array-member elements never destroyed).
-* **Next rung**: nothing beyond `parser` exists yet — the natural next
-  target is the semantics phase (`build_scopes` on the parsed tree) or a
-  larger token stream through the same probe; the ladder census is the
-  guide.
+* **#1018** — the `scopes` rung's second mechanism (skeleton walk reads a
+  child Node that is not a struct value). The rung itself landed as #1014
+  (9ae4f215): phase 7 → parser → `build_scopes` on `namespace N { int g; }
+  struct S { int m; void f(); }; int fn(int p) { int b; }`, 137 TUs (the
+  HOST link closure of build_scopes). Its first mechanism, #1015, was a
+  parser bug with a five-line repro (3099c245) — the `parser` rung's
+  `int long ;` stream never called `detect_class_head_raw`. Method for
+  #1018 as for #1004: instrument a copy of src/parser, not repro-first.
 * Standing, not on the critical path but visible in the histogram: **#877**
   (unqualified `stderr` — 85 sites, deferred with the FILE\*/C surface),
   **#882** (no aggregate predicate anywhere), **#870**, **#883**, **#884**.
@@ -360,6 +365,7 @@ narrative for any row is in `git show cd53d3da:docs/self-interp-recon.md`.
 | 08-26/27 night | 435ad552 | **195/195** | **rc=0, 1054 → 962** | parser rung unchanged (#964 → #983) | #978 #981 #971 #975 #903 #987 #988 #996 | #983–#999 |
 | 08-27 day | (by-value landing) | 195/195 | rc=0, 962 → 976 (+10 loud dead-code row, +4 drift) | p1–p7 = 42; parser rung unchanged, `RuleFixpointPhase` ctor now runs → #983 is the whole mechanism | #977 #965 (design doc D1–D6 + D2') | #1003–#1006 |
 | 08-27 evening | 14d97a20 + #1004 | — | — | **parser rung = 42** (first pass), p1–p7 = 42; unit 1832/0/2, std 862/0/1 on the gate box | #983 (two review rounds) #1004 (one round, ACCEPT, 49 probes) | #1008–#1012 |
+| 08-27 night-prep | 61ad168f → 3099c245 | 196/196 | rc=0, 976 (65 759 / 614) — pre-night baseline | **`scopes` rung built** (#1014, 9ae4f215): host 42; under cpplet mechanism 1 = #1015 (parser, fixed 3099c245; unit 1834/0/2, std 862/0/1), mechanism 2 = #1018 (open) | #1014 #1015 (Opus fix + Opus review, ACCEPT-WITH-NOTES) | #1016 #1017 #1018 |
 
 **Root-cause families.** Four recur across the whole history, and none of them
 is "a missing feature".
