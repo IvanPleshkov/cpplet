@@ -97,7 +97,7 @@ first full measurement; 138 s to today's rc=1 rejection.
 ### 1.3 Execution ladder — `tools/self-interp-rung.sh`
 
 ```
-./tools/self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser> [outdir]
+./tools/self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|scopes> [outdir]
 ```
 
 Runs ONE of cpplet's modules under cpplet's own CPS interpreter:
@@ -109,7 +109,17 @@ Runs ONE of cpplet's modules under cpplet's own CPS interpreter:
 Each rung is a small driver program in `tools/self-interp/probes/` that calls
 the module's real public entry point on in-memory data; the per-phase TU list
 is encoded in the script. `p1`–`p7` are translation phases 1–7,
-`parser` is the rule-rewriting fixpoint on hand-built tokens.
+`parser` is the rule-rewriting fixpoint on hand-built tokens, and `scopes`
+(#1014) chains phase 7 → parser → `build_scopes` in ONE program and asserts
+on the scope tree (namespace + variable, class + data member + method,
+function + parameter + block local).
+
+A rung's TU list is the HOST **link closure** of its entry point, not a
+curated set: build the probe with `c++ -std=c++17 -I src <probe> <TUs…>` and
+add whatever the linker still calls undefined until it links. That is why
+`scopes` carries most of `src/semantics` — `scope_builder` reaches
+`infer_type` (deduce.cpp), which reaches the constraint evaluator, the
+instantiator and the overload speller.
 
 Exit-code convention (#901): **42** = the probe ran to the end and every
 assert held; **50, 51, …** = a numbered assert failed; **1** = a cpplet

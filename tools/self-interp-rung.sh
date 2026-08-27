@@ -1,5 +1,5 @@
 #!/bin/bash
-# self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser> [outdir]
+# self-interp-rung.sh <p1|p2|p3|p4|p5|p6|p7|parser|scopes> [outdir]
 #
 # Execution ladder: run ONE of cpplet's own modules under cpplet's own CPS
 # interpreter.  Each rung is a small driver program (tools/self-interp/probes/)
@@ -18,7 +18,8 @@
 # (count `try_apply_at` entries against the previous run).
 #
 # Times on an idle machine, 2026-08-26: p1/p2 ~1s, p3/p6/p7 ~7-8s,
-# p4/p5 ~18-20s, parser ~270s (traced or not).
+# p4/p5 ~18-20s, parser ~270s (traced or not); scopes is the parser's TU set
+# plus the semantics front's link closure, so expect several times that.
 
 set -u
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -61,7 +62,39 @@ parser) probe=$probes/parser_rule_fixpoint.cpp
              src/diagnostics/diagnostics.cpp
              src/lexer/named_character_table.cpp
              src/lexer/named_character_table_data.cpp) ;;
-*)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser> [outdir]" >&2; exit 2 ;;
+# The semantics front. The TU list is the LINK closure of build_scopes, not a
+# wish list: every entry was added because the HOST link asked for it (see the
+# probe's header comment). scope_builder reaches infer_type / the constraint
+# evaluator / the instantiator, so the closure is most of src/semantics.
+scopes) probe=$probes/scopes_build.cpp
+        tus=(src/parser/*.cpp
+             src/parser/rules/*.cpp
+             src/semantics/adl.cpp
+             src/semantics/aggregate.cpp
+             src/semantics/canonical_name.cpp
+             src/semantics/constraint.cpp
+             src/semantics/declaration.cpp
+             src/semantics/deduce.cpp
+             src/semantics/fold_constants.cpp
+             src/semantics/fold_variable_templates.cpp
+             src/semantics/instantiate.cpp
+             src/semantics/intrinsics.cpp
+             src/semantics/lookup.cpp
+             src/semantics/merge_out_of_line_template_members.cpp
+             src/semantics/object_class.cpp
+             src/semantics/overload.cpp
+             src/semantics/resolver.cpp
+             src/semantics/scope.cpp
+             src/semantics/scope_builder.cpp
+             src/semantics/specialize.cpp
+             src/semantics/substitute.cpp
+             src/semantics/symbol_table.cpp
+             src/ir/ir.cpp
+             src/diagnostics/diagnostics.cpp
+             src/lexer/token_lexer.cpp
+             src/lexer/named_character_table.cpp
+             src/lexer/named_character_table_data.cpp) ;;
+*)      echo "usage: $0 <p1|p2|p3|p4|p5|p6|p7|parser|scopes> [outdir]" >&2; exit 2 ;;
 esac
 
 [ -x ./cpplet ] || { echo "no ./cpplet — run make first" >&2; exit 2; }
