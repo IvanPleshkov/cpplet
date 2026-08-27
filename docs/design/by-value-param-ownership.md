@@ -99,17 +99,41 @@ temporaries are registered in `block_locals_` and live to the end of
 the block — that deviation is what made the night's "release" step
 necessary, and (a) removes its cause.
 
-**D5 — migrating the 35 `block_locals_` temp registrations.** Which of
-them are genuinely block-scoped (the `__tmp_` a by-value parameter used
-to get — now full-expression; operator operand temps — full-expression;
-`const T& r = f(T())` — [class.temporary]/6 extends the temporary to the
-REFERENCE's scope, so those stay block-scoped BY RULE, not by accident;
-range-for's range temp — the loop's scope). The migration is a table,
-one row per site, with the standard's clause; sites that relied on
-"lives to the end of the block" without a rule are bugs this fixes.
-Decision needed: do the table first (recon, agent-able) or migrate
-the by-value-parameter rows only and leave the rest for a follow-up.
-Recommendation: table first, migrate only rows the table justifies.
+**D5 — migrating the `block_locals_` temp registrations.** The table is
+done (appendix `by-value-param-ownership-d5-table.md`, 2026-08-27) and it
+shrinks the question:
+  - full-expression frames ALREADY exist — `VarDecl` / `ExprStmt`
+    (#460/#630, lower_stmt.cpp:122-139, :2620-2637) and `lower_condition`
+    (#652, :570-589). D4 generalises them to the remaining kinds
+    (`Return`, `for` parts, `do`/`switch` conditions, mem-initialisers,
+    default arguments); it does not invent the mechanism.
+  - of the 35 sites, 23 register DECLARED objects (block by
+    [basic.stc.auto] — not candidates), 12 are frames/consultations, and
+    **10 create real temporaries; all 10 are full-expression by rule**;
+    the D2 rows are 3 of them (lower_call.cpp:3761, :3976 by-value leg,
+    :4182), all safe as written.
+  - the two real risks are not sites but predicates the new frame must
+    carry: (1) **reference extension** ([class.temporary]/6) is a property
+    of the CONSUMER, and today's detector is `ref_decl` at
+    lower_stmt.cpp:133 — the funnel `make_materialize`
+    (lower_internal.h:2609) and `bind_ref` (:2286) cannot tell
+    `f(T())` from `const T& r = f(T())`; (2) **alias safety** — #652's
+    `give_back()` (lower_stmt.cpp:585-589) refuses to shorten a
+    non-`Construct` temp because its payload may alias what it was
+    copied from (:480-486); shortening those turns leaks into
+    use-after-frees. Both predicates move into the one full-expression
+    frame implementation, not into sites.
+  - two leaks found on the way, filed: mem-initialiser prologue temps
+    are never destroyed (`build_ctor_mem_init_prologue` runs after
+    `block_locals_` is cleared — lower_bodies.cpp:183/232/250), and the
+    `__il_arr` backing array of a braced `initializer_list` never
+    destroys its elements (lower_class_init.cpp:1086). Namespace-scope
+    `__ginit_` temps (lower_class_init.cpp:380) are never destroyed —
+    unclear whether any rule makes that right.
+  Decision needed: migration scope — (a) the 3 D2 rows only; (b) all 10
+  full-expression rows in one change; (c) (b) in two commits — D2 rows +
+  the generalised frame first (lands #977), the other 7 rows second.
+  Recommendation: (c).
 
 **D6 — body-less callees.** Intrinsics (`try_intrinsic`) and
 `try_dispatch_meta` callees create no activation. Under D2 nothing
