@@ -2577,6 +2577,15 @@ void Lowerer::append_ctor_default_args(IrNode& call, const Function& ctor,
         // parameter's D2 temp belongs to the frame the call sits in;
         // the `if (ref_type) bind_ref else to_rvalue` tail is what
         // `pass_arg` now does, plus that construction.
+        // #983 — a default initializer is an ARGUMENT like any other:
+        // `string_view n = "rule-fixpoint"` reaches the class-typed
+        // parameter only through its converting ctor, exactly as the
+        // explicit-argument loops run it (#267/#516). Without this the
+        // parameter slot held the raw `const char*` where a struct
+        // belongs and the first member read trapped.
+        maybe_convert_arg_via_ctor(lowered, pt, init_ast,
+                                   /*bind_reference=*/true,
+                                   /*allow_class_arg=*/true);
         call.children.push_back(
             pass_arg(std::move(lowered), pt, init_ast));
     }

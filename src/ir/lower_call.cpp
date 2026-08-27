@@ -1,4 +1,5 @@
 #include "ir/lower_internal.h"
+#include <algorithm>
 #include "ir/callable_select.h"
 
 // Call-site lowering.
@@ -217,6 +218,43 @@ IrNodePtr Lowerer::zero_init_const(const TypePtr& t, const Node& site) {
     return zero;
 }
 
+namespace {
+// #983 — true when NO declared constructor of `cls` can accept
+// `n_args` arguments even with its trailing defaults filled
+// (`callable_select::ctor_trailing_defaults`). This is the only
+// "no matching constructor" verdict the new-expression lowering is
+// allowed to be loud about; a type-level miss stays on the old
+// silent path because the picker is one-sided.
+bool ctor_miss_is_certain(const Class* cls, std::size_t n_args) {
+    if (!cls) return false;
+    bool any_ctor = false;
+    for (const Function* m : cls->methods) {
+        if (!m || !m->is_constructor) continue;
+        any_ctor = true;
+        const std::size_t user_params =
+            m->params.empty() ? 0 : m->params.size() - 1;  // skip `this`
+        if (user_params < n_args) continue;
+        if (user_params - n_args
+            <= callable_select::ctor_trailing_defaults(*m)) {
+            return false;
+        }
+    }
+    if (!any_ctor) return false;
+    // A C-ellipsis ctor (`E(int, ...)`) accepts any longer argument
+    // list; `params` does not carry the ellipsis, so read the
+    // ParamList (`VariadicEllipsis` marker) — review of #983, N1.
+    for (const Function* m : cls->methods) {
+        if (!m || !m->is_constructor || !m->ast_back) continue;
+        const Node& fn = *m->ast_back;
+        if (fn.children.size() < 2 || !fn.children[1]) continue;
+        for (const auto& c : fn.children[1]->children) {
+            if (c && c->kind == NodeKind::VariadicEllipsis) return false;
+        }
+    }
+    return true;
+}
+}  // namespace
+
 IrNodePtr Lowerer::lower_new_expr(const Node& n) {
     if (n.children.empty()) return placeholder(n, "new missing type");
     // Placement-new: `::new ((void*)p) T(args)` — parser flagged
@@ -346,7 +384,14 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     if (!c) continue;
                     IrNodePtr ir = lower_expr(*c);
                     if (!ir) { ok = false; break; }
-                    arg_types.push_back(ir->type);
+                    // #983 — the value-category / array-decay
+                    // adjusted probe every other ctor-pick site feeds
+                    // (`build_class_ctor_call_block`, the ctor
+                    // `Construct` site): a raw `ir->type` reads a
+                    // named `T&&` as an xvalue and an array argument
+                    // as `Array`, which the via-conversion pick
+                    // rejects outright.
+                    arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
                     arg_asts.push_back(c.get());
                     arg_irs.push_back(std::move(ir));
                 }
@@ -354,7 +399,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 IrNodePtr ir = lower_expr(*args_holder);
                 if (!ir) ok = false;
                 else {
-                    arg_types.push_back(ir->type);
+                    arg_types.push_back(
+                        ctor_pick_arg_type(*args_holder, ir->type));
                     arg_asts.push_back(args_holder);
                     arg_irs.push_back(std::move(ir));
                 }
@@ -509,6 +555,20 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                      || args_holder->kind == NodeKind::InitList)) {
                 ctor = try_instantiate_ctor_template(cls, *args_holder, n);
             }
+            // #544 / #983 — last resort, the same one
+            // `build_class_ctor_call_block` and the ctor-`Construct`
+            // site run: a ctor whose class-typed parameter the
+            // argument only reaches through that class's own
+            // converting ctor (`::new (p) Phase(std::move(v),
+            // "name")` — `string_view` param, `const char[N]`
+            // argument). Runs after every direct / deduced pick so
+            // those always win; the arg loop below performs the
+            // conversion.
+            bool needs_conversion = false;
+            if (ok && !ctor && !empty_init && !arg_irs.empty()) {
+                ctor = pick_constructor_via_conversion(cls, arg_types);
+                needs_conversion = ctor != nullptr;
+            }
             if (ok && ctor) {
                 auto out = make_node(IrKind::New, n);
                 out->type = ptr_t;
@@ -551,6 +611,14 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     const Node& asrc =
                         i < arg_asts.size() && arg_asts[i]
                             ? *arg_asts[i] : n;
+                    // #544 / #983 — run the parameter class's
+                    // converting ctor into a temp when that is how
+                    // this candidate was crowned; the converted
+                    // prvalue still goes through the funnel.
+                    if (needs_conversion) {
+                        maybe_convert_arg_via_ctor(arg_irs[i], pt, asrc,
+                                                   /*bind_reference=*/true);
+                    }
                     out->children.push_back(
                         pass_arg(std::move(arg_irs[i]), pt, asrc));
                 }
@@ -863,7 +931,8 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 if (!c) continue;
                 IrNodePtr ir = lower_expr(*c);
                 if (!ir) { ok = false; break; }
-                arg_types.push_back(ir->type);
+                // #983 — see the placement twin above.
+                arg_types.push_back(ctor_pick_arg_type(*c, ir->type));
                 arg_asts.push_back(c.get());
                 arg_irs.push_back(std::move(ir));
             }
@@ -872,6 +941,24 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
             if (!ctor && ok && cls->ast_back) {
                 ctor = try_instantiate_ctor_template(
                     cls, *args_holder, n);
+            }
+            // #544 / #983 — last resort, mirroring
+            // `build_class_ctor_call_block`: a ctor whose class-typed
+            // parameter the argument only reaches through that
+            // class's own converting ctor. This is the
+            // `make_unique<RuleFixpointPhase>(rules, "main-fixpoint")`
+            // shape (`string_view` param, `const char[N]` argument):
+            // before this the pick failed and the whole expression
+            // fell through to a BARE `(New)` — allocation without a
+            // ctor, silently — which is what kept the parser rung
+            // (#964) trapping after #977. Ranked below every direct
+            // or deduced match by running only after both picks
+            // above failed; the arg loop below performs the
+            // conversion.
+            bool needs_conversion = false;
+            if (!ctor && ok) {
+                ctor = pick_constructor_via_conversion(cls, arg_types);
+                needs_conversion = ctor != nullptr;
             }
             // #859 — [over.match.list]/1 for the heap spelling
             // `new T{a, b, …}`. It outranks the per-element ctor
@@ -1005,6 +1092,11 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                     const Node& asrc =
                         i < arg_asts.size() && arg_asts[i]
                             ? *arg_asts[i] : n;
+                    // #544 / #983 — see the placement twin above.
+                    if (needs_conversion) {
+                        maybe_convert_arg_via_ctor(arg_irs[i], pt, asrc,
+                                                   /*bind_reference=*/true);
+                    }
                     out->children.push_back(
                         pass_arg(std::move(arg_irs[i]), pt, asrc));
                 }
@@ -1017,6 +1109,24 @@ IrNodePtr Lowerer::lower_new_expr(const Node& n) {
                 // Allocator())`'s allocator slot unbound and the run
                 // died on "use of uninitialised reference".
                 append_ctor_default_args(*out, *ctor, arg_irs.size());
+            } else if (ok && ctor_miss_is_certain(cls, arg_irs.size())) {
+                // #983 — every fallback declined, the class DOES
+                // declare constructors and none of them can even take
+                // this many arguments, so "no ctor" is a miss, not an
+                // aggregate. A bare mode-0 `New` here allocates and
+                // never constructs — the object's members stay
+                // default-initialised and the caller finds out only
+                // at the first use of one (the #964 parser rung
+                // trapped four calls later). Say so instead. The gate
+                // is by ARITY WINDOW only, deliberately: the
+                // type-scored pick is one-sided (a `char*` /
+                // `const char*` tie, a conversion-operator argument,
+                // a class→class conversion all make it return null
+                // for VALID programs — review of #983), and where it
+                // is wrong the old silent bare New is still the
+                // lesser failure than refusing to run.
+                return placeholder(n, "new: no matching constructor for "
+                                      + std::string(cls->name));
             }
         }
     }
@@ -4263,6 +4373,12 @@ void Lowerer::lower_call_args(const Node& call_ast, IrNode& call_out,
         // full-expression ([intro.execution]/5), so its temporaries —
         // including a by-value class parameter's object — belong to
         // the frame the call sits in; the same funnel as above.
+        // #983 — a default initializer is an argument like any other;
+        // run the class-typed parameter's converting ctor the way the
+        // explicit-argument loop above does (#267/#516).
+        maybe_convert_arg_via_ctor(lowered, p_type, init_ast,
+                                   /*bind_reference=*/true,
+                                   /*allow_class_arg=*/true);
         call_out.children.push_back(pass_arg(std::move(lowered), p_type, init_ast));
     }
 }

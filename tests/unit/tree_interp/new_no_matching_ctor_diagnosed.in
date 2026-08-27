@@ -1,0 +1,14 @@
+// #983 — a class WITH constructors, none of which matches the
+// new-expression's arguments, used to lower to a bare allocation
+// (no ctor run, members default-initialised) and the program found
+// out only at the first member use. Now the lowering says so. The
+// Placeholder refuses to run, so this test asserts the REJECTION:
+// non-zero exit with the reason in the output — exactly like the
+// other `*_diagnosed` tests, it legitimately never executes.
+struct P { int v; explicit P(int a, int b) : v(a + b) {} };
+int main() {
+    P* p = new P(1, 2, 3);   // no 3-arg ctor
+    int r = p->v;
+    delete p;
+    return r;
+}

@@ -1,0 +1,47 @@
+// #983 — the exact `parse_tokens_spike` shape that kept the parser
+// rung (#964) trapping after #977: `make_unique<Phase>(std::move(v),
+// "name")` where the ctor takes the vector BY VALUE and a
+// `string_view` the literal reaches only through its converting
+// ctor. The via-conversion ctor pick never ran for a new-expression,
+// so `new T(static_cast<Args&&>(args)...)` lowered to a bare
+// allocation: no ctor, the caller's vector kept every element, the
+// heap object had none.
+// 42 = ran and passed; 50+ names the failing check.
+// The name checks go through a NAMED view rather than `p->name() ==
+// "lit"` because of #1008 (an `auto`-deduced make_unique result's
+// member compared with a literal skips operator== lookup).
+#include <memory>
+#include <string_view>
+#include <vector>
+struct R { int id; explicit R(int i) : id(i) {} virtual ~R() {} };
+using RPtr = std::unique_ptr<R>;
+struct Phase {
+    virtual ~Phase() = default;
+    virtual std::string_view name() const = 0;
+};
+struct RulePhase : Phase {
+    std::vector<RPtr> rules_;
+    std::string_view name_;
+    explicit RulePhase(std::vector<RPtr> rules,
+                       std::string_view phase_name = "rule-fixpoint")
+        : rules_(std::move(rules)), name_(phase_name) {}
+    std::string_view name() const override { return name_; }
+};
+int main() {
+    std::vector<RPtr> v;
+    v.push_back(RPtr(new R(1)));
+    v.push_back(RPtr(new R(2)));
+    auto p = std::make_unique<RulePhase>(std::move(v), "main-fixpoint");
+    if (v.size() != 0) return 50;
+    if (p->rules_.size() != 2) return 51;
+    if (p->rules_[0]->id != 1 || p->rules_[1]->id != 2) return 52;
+    std::string_view nm = p->name();
+    if (nm.size() != 13 || nm[0] != 'm') return 53;
+    auto d = std::make_unique<RulePhase>(std::vector<RPtr>());
+    std::string_view dn = d->name();
+    if (dn.size() != 13 || dn[0] != 'r') return 54;
+    std::unique_ptr<Phase> base = std::move(p);
+    std::string_view bn = base->name();
+    if (bn.size() != 13 || bn[0] != 'm') return 55;
+    return 42;
+}

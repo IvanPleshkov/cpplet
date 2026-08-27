@@ -1,0 +1,56 @@
+// #983 — `new T(args...)` whose ctor is reachable only through a
+// user-defined conversion on one argument (`const char*` -> `SV`)
+// used to lower to a BARE allocation: `pick_constructor` failed on
+// the exact-type pick and no fallback ran the #544 via-conversion
+// pick, so the ctor never ran and the move-only first argument was
+// never moved from. This is `make_unique<RuleFixpointPhase>(rules,
+// "main-fixpoint")` — the remaining #964 mechanism after #977.
+// Covers the heap spelling, the placement spelling, and the
+// forwarding-pack route (make_unique's `new T(static_cast<A&&>(a)...)`).
+// 42 = ran and passed; 50+ names the failing check.
+struct M {
+    int* p;
+    M(int x) : p(new int(x)) {}
+    M(M&& o) : p(o.p) { o.p = 0; }
+    ~M() { delete p; }
+};
+struct SV {
+    const char* s;
+    SV(const char* c) : s(c) {}
+};
+struct Q {
+    M m;
+    SV n;
+    explicit Q(M v, SV name = "dflt") : m(static_cast<M&&>(v)), n(name) {}
+};
+template <class T, class... A> T* mk(A&&... a) {
+    return new T(static_cast<A&&>(a)...);
+}
+int main() {
+    // heap spelling, literal second argument
+    M m1(7);
+    Q* q1 = new Q(static_cast<M&&>(m1), "main");
+    if (m1.p != 0) return 50;
+    if (!q1->m.p || *q1->m.p != 7) return 51;
+    if (q1->n.s[0] != 'm') return 52;
+    delete q1;
+
+    // forwarding pack, `const char*` lvalue second argument
+    M m2(8);
+    const char* c = "pack";
+    Q* q2 = mk<Q>(static_cast<M&&>(m2), c);
+    if (m2.p != 0) return 53;
+    if (!q2->m.p || *q2->m.p != 8) return 54;
+    if (q2->n.s[0] != 'p') return 55;
+    delete q2;
+
+    // placement spelling
+    alignas(Q) char buf[sizeof(Q)];
+    M m3(9);
+    Q* q3 = ::new (static_cast<void*>(buf)) Q(static_cast<M&&>(m3), "place");
+    if (m3.p != 0) return 56;
+    if (!q3->m.p || *q3->m.p != 9) return 57;
+    if (q3->n.s[0] != 'p') return 58;
+    q3->~Q();
+    return 42;
+}
