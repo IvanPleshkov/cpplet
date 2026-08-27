@@ -1,0 +1,40 @@
+// #989 — a class-template instance key must carry the NAMESPACE of its
+// argument. TU 1 has a global `Token` (kind + payload) and registers
+// `Vec<Token>`; this TU has `driver::Token` (kind + line) and writes
+// `Vec<Token>` from INSIDE `namespace driver`, which used to spell the
+// same bare key and reuse TU 1's instance. Every member access through
+// the result then looked for TU 1's fields: `kind` survived (both
+// classes have it) and `line` lowered to
+// `Placeholder "member is not a data field"` — a trap at run time.
+template <class T>
+struct Vec {
+    T d[2];
+    T& operator[](int i) { return d[i]; }
+};
+
+int tu1_check();
+
+namespace driver {
+
+struct Token {
+    int kind;
+    int line;
+};
+
+// Unqualified `Token` here is `driver::Token`; the instance key must
+// say so.
+int line_of(Vec<Token>& v) { return v[0].line; }
+
+}  // namespace driver
+
+int main() {
+    // The QUALIFIED spelling of the very same type must key against the
+    // same instance as the unqualified one above.
+    Vec<driver::Token> v;
+    v.d[0].kind = 1;
+    v.d[0].line = 7;
+    if (driver::line_of(v) != 7) return 50;   // 50: wrong/absent field
+    if (v.d[0].kind != 1) return 51;          // 51: layout mismatch
+    if (tu1_check() != 11) return 52;         // 52: TU 1's own instance
+    return 42;
+}

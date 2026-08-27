@@ -95,6 +95,16 @@ struct Scope {
     // stamp of the node they were built from, which is what gives an
     // ordinary lookup inside a function body its "asking TU".
     std::uint32_t tu_index = 0;
+    // #989 — for `ScopeKind::Namespace` scopes opened by a NAMED
+    // `namespace N { … }`, the namespace's own name. Empty for the
+    // global scope, for an unnamed namespace, and for every non-
+    // namespace scope kind. Canonical spelling reads it to qualify a
+    // class's registry key with its enclosing namespaces
+    // (`driver::Token`), which is what keeps two same-named classes
+    // from different namespaces out of ONE template instance under
+    // `--program`. Re-opening a namespace reuses the same scope, so
+    // the name is written once and never changes.
+    std::string_view name;
     // Module attachment of this scope (typically inherited from parent).
     ModuleId module{};
 

@@ -305,7 +305,13 @@ docs/pipeline-inventory.md.
   must NOT peel class-scope aliases (instance member keys use the alias
   name; delegating it to the engine regressed cb105, see a09d620).
   Registry keys must go through `alias_reduce_hook`. Never "fix" a
-  spelling in one place.
+  spelling in one place. The split is about ALIASES only: the
+  enclosing-CLASS (#657) and enclosing-NAMESPACE (#989) qualification
+  of a class/enum ARGUMENT is shared by all three spellers through
+  `canonical::spell_owner_class_prefix`, and must stay shared — a key
+  and the scope walk that reaches it have to spell the same string.
+  Position decides it: ARG positions qualify, path components (a
+  TemplateId head, a non-first QualifiedName component) never do.
 - **Node fields split across TWO structs, and the split IS the copy
   contract (#472)**: `NodePayload` (ast.h) holds what every node copy
   must carry — all 4 copy sites share one `copy_node_payload` core, so

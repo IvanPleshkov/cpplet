@@ -41,8 +41,18 @@ namespace {
 // (where the path already spells it). MUST stay byte-identical to
 // canonical_name.cpp's spell_impl on these shapes; both route the
 // prefix through canonical::spell_owner_class_prefix.
+//
+// `allow_ns_prefix` (#989): the same axis one level out — a NameRef
+// naming a class/enum that lives in a NAMESPACE spells with that
+// namespace chain. ARG positions only, exactly as in the engine
+// (canonical_name.cpp's `spell_impl`), because that is where the
+// registry key carries it: `vector<drv::Tok, allocator<drv::Tok>>`.
+// A path component (a top-level component, a TemplateId HEAD, a
+// QualifiedName piece) stays bare — those name a Declaration the
+// scope walk looks up by its own unqualified name.
 bool spell_tid_canonical(const Node& n, std::string& out,
-                          bool allow_owner_prefix = true);
+                          bool allow_owner_prefix = true,
+                          bool allow_ns_prefix = false);
 
 // Recursive companion to `spell_tid_canonical` that strips
 // trailing args the instantiator default-filled
@@ -84,7 +94,8 @@ bool spell_tid_canonical_fill_defaults(const Node& n, std::string& out,
         return true;
     }
     if (n.kind != NodeKind::TemplateId) {
-        return spell_tid_canonical(n, out);
+        return spell_tid_canonical(n, out, /*allow_owner_prefix=*/true,
+                                   /*allow_ns_prefix=*/!top);
     }
     if (n.children.empty() || !n.children[0]) return false;
     // The receiver's own head is keyed bare (no `ns::` prefix);
@@ -174,7 +185,9 @@ bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
     if (n.kind == NodeKind::TemplateId && n.children.size() >= 2
         && n.children[0] && n.children[1]
         && n.children[1]->kind == NodeKind::TemplateArgList) {
-        if (!spell_tid_canonical(*n.children[0], out)) return false;
+        if (!spell_tid_canonical(*n.children[0], out,
+                                 /*allow_owner_prefix=*/true,
+                                 /*allow_ns_prefix=*/false)) return false;
         out += '<';
         const Node& args = *n.children[1];
         bool first = true;
@@ -198,7 +211,11 @@ bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
         }
         return true;
     }
-    return spell_tid_canonical(n, out);
+    // #989 — this companion only ever spells ARG positions (it is
+    // reached from a TemplateId's argument list), so a class/enum
+    // leaf here carries its namespace, like the engine's.
+    return spell_tid_canonical(n, out, /*allow_owner_prefix=*/true,
+                               /*allow_ns_prefix=*/true);
 }
 
 // Spell a TemplateId as one canonical path component, matching what
@@ -216,7 +233,8 @@ bool spell_tid_canonical_arg_strip_filled(const Node& n, std::string& out) {
 // was delegated to the engine). Owning scope is the ONLY thing that
 // separates the two contracts — see the peel below.
 bool spell_tid_canonical(const Node& n, std::string& out,
-                          bool allow_owner_prefix) {
+                          bool allow_owner_prefix,
+                          bool allow_ns_prefix) {
     switch (n.kind) {
         case NodeKind::NameRef:
             // CB-110 / #862 / #930: peel a NAMESPACE-scope alias, so
@@ -280,7 +298,9 @@ bool spell_tid_canonical(const Node& n, std::string& out,
             // Class-scope ALIASES stay bare (cb105).
             if (allow_owner_prefix && n.resolved_decl
                 && n.resolved_decl->kind == DeclKind::Type) {
-                canonical::spell_owner_class_prefix(*n.resolved_decl, out);
+                canonical::spell_owner_class_prefix(
+                    *n.resolved_decl, out,
+                    /*with_namespace=*/allow_ns_prefix);
             }
             out.append(n.text.data(), n.text.size());
             return true;
@@ -289,21 +309,33 @@ bool spell_tid_canonical(const Node& n, std::string& out,
                 if (i) out += "::";
                 if (!n.children[i]
                     || !spell_tid_canonical(*n.children[i], out,
-                                            /*allow_owner_prefix=*/i == 0)) {
+                                            /*allow_owner_prefix=*/i == 0,
+                                            /*allow_ns_prefix=*/false)) {
                     return false;
                 }
             }
             return true;
         case NodeKind::TemplateId: {
+            // #989 — the HEAD names the template and stays bare (the
+            // registry buckets instances under the leaf name); every
+            // ARG carries its namespace, which is what makes
+            // `allocator_traits<allocator<drv::Tok>>` here the same
+            // string the instantiator filed.
             if (n.children.empty()
-                || !spell_tid_canonical(*n.children[0], out)) return false;
+                || !spell_tid_canonical(*n.children[0], out,
+                                        /*allow_owner_prefix=*/true,
+                                        /*allow_ns_prefix=*/false)) return false;
             out += '<';
             if (n.children.size() >= 2) {
                 const Node& args = *n.children[1];
                 for (std::size_t i = 0; i < args.children.size(); ++i) {
                     if (i) out += ", ";
                     if (!args.children[i]
-                        || !spell_tid_canonical(*args.children[i], out)) return false;
+                        || !spell_tid_canonical(*args.children[i], out,
+                                                /*allow_owner_prefix=*/true,
+                                                /*allow_ns_prefix=*/true)) {
+                        return false;
+                    }
                 }
             }
             out += '>';
@@ -316,12 +348,16 @@ bool spell_tid_canonical(const Node& n, std::string& out,
             return canonical::spell(n, out);
         case NodeKind::PointerType:
             if (n.children.empty()
-                || !spell_tid_canonical(*n.children[0], out)) return false;
+                || !spell_tid_canonical(*n.children[0], out,
+                                        /*allow_owner_prefix=*/true,
+                                        allow_ns_prefix)) return false;
             out += '*';
             return true;
         case NodeKind::ReferenceType:
             if (n.children.empty()
-                || !spell_tid_canonical(*n.children[0], out)) return false;
+                || !spell_tid_canonical(*n.children[0], out,
+                                        /*allow_owner_prefix=*/true,
+                                        allow_ns_prefix)) return false;
             out += '&';
             return true;
         case NodeKind::FunctionType: {

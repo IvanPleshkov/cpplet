@@ -89,9 +89,15 @@ struct InstanceKeyStyle {
 // the components of a QualifiedName, which already carry their own
 // path — the same axis, and the same `i == 0` convention, both other
 // spellers use.
+// `allow_ns_prefix` (#989): the enclosing-NAMESPACE chain of a
+// class/enum, spelled in ARG positions only — same axis, same
+// placement and same gate as the other two spellers, so
+// `unordered_map<K, drv::Tok>` here is the string the instantiator
+// filed. Heads and QualifiedName components stay bare.
 bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
                         std::string& out, bool in_head = true,
-                        bool allow_owner_prefix = true) {
+                        bool allow_owner_prefix = true,
+                        bool allow_ns_prefix = false) {
     switch (n.kind) {
         case NodeKind::NameRef:
             // #946 — a NESTED class spelled BARE from inside its
@@ -117,7 +123,9 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
                 && (n.resolved_decl->ast_node->kind == NodeKind::ClassDecl
                      || n.resolved_decl->ast_node->kind
                             == NodeKind::EnumDecl)) {
-                canonical::spell_owner_class_prefix(*n.resolved_decl, out);
+                canonical::spell_owner_class_prefix(
+                    *n.resolved_decl, out,
+                    /*with_namespace=*/allow_ns_prefix);
             }
             out.append(n.text.data(), n.text.size());
             return true;
@@ -136,7 +144,8 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
                 if (!n.children[i]) return false;
                 if (!spell_instance_key(*n.children[i], style, out,
                                         /*in_head=*/false,
-                                        /*allow_owner_prefix=*/i == 0)) {
+                                        /*allow_owner_prefix=*/i == 0,
+                                        /*allow_ns_prefix=*/false)) {
                     return false;
                 }
                 if (i + 1 < n.children.size()) out += "::";
@@ -164,14 +173,18 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
         // overload.cpp's `spell_tid_canonical` byte-for-byte.
         case NodeKind::PointerType:
             if (n.children.empty() || !n.children[0]) return false;
-            if (!spell_instance_key(*n.children[0], style, out, in_head)) {
+            if (!spell_instance_key(*n.children[0], style, out, in_head,
+                                    /*allow_owner_prefix=*/true,
+                                    allow_ns_prefix)) {
                 return false;
             }
             out += '*';
             return true;
         case NodeKind::ReferenceType:
             if (n.children.empty() || !n.children[0]) return false;
-            if (!spell_instance_key(*n.children[0], style, out, in_head)) {
+            if (!spell_instance_key(*n.children[0], style, out, in_head,
+                                    /*allow_owner_prefix=*/true,
+                                    allow_ns_prefix)) {
                 return false;
             }
             out += '&';
@@ -244,7 +257,9 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
             }
         case NodeKind::TemplateId: {
             if (n.children.size() < 2) return false;
-            if (!spell_instance_key(*n.children[0], style, out, in_head)) {
+            if (!spell_instance_key(*n.children[0], style, out, in_head,
+                                    /*allow_owner_prefix=*/true,
+                                    /*allow_ns_prefix=*/false)) {
                 return false;
             }
             out += '<';
@@ -259,7 +274,9 @@ bool spell_instance_key(const Node& n, const InstanceKeyStyle& style,
                 }
                 if (need_comma) out += ", ";
                 if (!spell_instance_key(*args.children[i], style, out,
-                                        /*in_head=*/false)) {
+                                        /*in_head=*/false,
+                                        /*allow_owner_prefix=*/true,
+                                        /*allow_ns_prefix=*/true)) {
                     return false;
                 }
                 need_comma = true;

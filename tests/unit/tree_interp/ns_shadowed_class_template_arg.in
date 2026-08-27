@@ -1,0 +1,79 @@
+// #989 — the class-template instance key must carry the NAMESPACE of
+// its argument. `a::b::P` and the global `P` are different classes with
+// the same name, so `Box<P>` written inside `namespace a::b` and
+// `Box<P>` written at global scope used to spell ONE key `Box<P>` and
+// share ONE instance. The winner's fields are what every member access
+// through the loser then looked for: `x` survives (both classes have
+// it) and `y` lowered to `Placeholder "member is not a data field"`,
+// which traps at run time.
+//
+// Single TU on purpose: `--program` is where the issue was first seen,
+// but nothing about the collision needs two TUs — the namespace of the
+// argument is what the key was dropping.
+//
+// Scope note: this pins DIRECT member access through the instance's
+// fields. A METHOD RETURN type in the same instance (`T& get()`) is
+// still resolved from the wrong class — a separate, still-open defect
+// reported alongside this fix as its own issue (`Box<P>::get()`).
+namespace a {
+namespace b {
+
+struct P {
+    int x;
+    int y;
+};
+
+enum class E { Z = 3 };
+
+}  // namespace b
+}  // namespace a
+
+struct P {
+    int x;
+};
+
+template <class T>
+struct Box {
+    T v;
+};
+
+namespace a {
+namespace b {
+
+// Unqualified `P` here is `a::b::P`, the two-field one.
+int inner() {
+    Box<P> bp;
+    bp.v.x = 1;
+    bp.v.y = 2;
+    return bp.v.y;
+}
+
+// Enums take the same prefix path in the speller as classes.
+int inner_enum() {
+    Box<E> be;
+    be.v = E::Z;
+    return static_cast<int>(be.v);
+}
+
+}  // namespace b
+}  // namespace a
+
+// Unqualified `P` here is the GLOBAL one-field one.
+int outer() {
+    Box<P> bp;
+    bp.v.x = 5;
+    return bp.v.x;
+}
+
+int main() {
+    if (a::b::inner() != 2) return 50;       // 50: a::b::P lost its `y`
+    if (a::b::inner_enum() != 3) return 51;  // 51: a::b::E key collision
+    if (outer() != 5) return 52;             // 52: global P instance
+    // The QUALIFIED spelling must key against the same instance as the
+    // unqualified one inside the namespace.
+    Box<a::b::P> q;
+    q.v.x = 8;
+    q.v.y = 9;
+    if (q.v.y != 9) return 53;               // 53: qualified/unqualified split
+    return 42;
+}

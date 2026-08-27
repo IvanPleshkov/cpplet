@@ -1,0 +1,54 @@
+// #989 (round 2) — the collision half of the same story, through std
+// containers. `a::P` and `b::P` are two DIFFERENT classes with the same
+// name and different layouts; `std::vector<P>` written inside each
+// namespace used to spell one bare key `vector<P, allocator<P>>` and
+// share ONE instance, so the loser's element reads landed on the
+// winner's fields: `b::P::x` (offset 1) was fetched at `a::P::x`'s
+// offset 0 and came back 9 instead of 5.
+//
+// Both halves are needed: the key must SPLIT by namespace (this test)
+// and every by-name reach into the split instance must still find it
+// (ns_class_in_std_container).
+#include <vector>
+
+namespace a {
+struct P {
+    int x;
+    int y;
+};
+}  // namespace a
+
+namespace b {
+struct P {
+    int q;
+    int x;
+};
+}  // namespace b
+
+namespace a {
+int f() {
+    std::vector<P> v;
+    P p;
+    p.x = 1;
+    p.y = 2;
+    v.push_back(p);
+    return v[0].y;
+}
+}  // namespace a
+
+namespace b {
+int g() {
+    std::vector<P> v;
+    P p;
+    p.q = 9;
+    p.x = 5;
+    v.push_back(p);
+    return v[0].x;
+}
+}  // namespace b
+
+int main() {
+    if (a::f() != 2) return 50;  // 50: a::P lost its second field
+    if (b::g() != 5) return 51;  // 51: b::P read through a::P's layout
+    return 42;
+}

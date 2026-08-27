@@ -779,6 +779,11 @@ void register_namespace_decl(SymbolTable& st, const Node& nd, Scope* parent) {
         body_scope = st.make_scope(ScopeKind::Namespace, parent, &nd);
     }
     decl->introduced_scope = body_scope;
+    // #989 — canonical spelling qualifies a class's registry key with
+    // its enclosing namespaces, and the Scope is the only handle it
+    // has. Written here (once per namespace; a re-open reuses the
+    // scope and rewrites the same name).
+    body_scope->name = nm;
     st.bind_node_scope(&nd, body_scope);
     // Mark inline namespace per [namespace.def]/8 — names declared
     // inside fold into the enclosing namespace as if declared

@@ -2309,6 +2309,9 @@ Instance* InstanceRegistry::add(std::string name, NodePtr tree, int depth,
     entry->tree = std::move(tree);
     entry->depth = depth;
     Instance* raw = entry.get();
+    if (std::getenv("CPPLET_DBG_CHAIN")) {
+        std::fprintf(stderr, "[inst-add] depth=%d key=%s\n", depth, raw->name.c_str());
+    }
     // Map key uses the moved-in name's storage — stable for the
     // entry's lifetime.
     std::string_view name_sv(raw->name);

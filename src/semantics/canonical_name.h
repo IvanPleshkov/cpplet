@@ -99,6 +99,28 @@ const Node* peel_alias_target(const Node& head);
 // without it, `Task::promise_type` and `Gen::promise_type` both
 // spelled bare `promise_type` and collapsed to ONE
 // `coroutine_handle<promise_type>` registry instance.
-bool spell_owner_class_prefix(const ::Declaration& d, std::string& out);
+//
+// #989 — `with_namespace` additionally prepends the enclosing
+// NAMESPACE chain (`driver::Token`), for callers that need a class's
+// key to be unique across namespaces. OPT-IN, and off by default,
+// because POSITION decides it, not the caller's identity: an ARG
+// takes the prefix, a PATH COMPONENT never does — the head of a
+// TemplateId (the registry buckets instances under the bare leaf
+// name, and `Lowerer::canonicalize_template_id` rebuilds that head
+// by hand) and every non-first component of a QualifiedName (which
+// already spells its own path).
+//
+// All THREE spellers pass it on the same rule (round 2 of #989):
+// canonical::spell, overload.cpp's `spell_tid_canonical` and
+// deduce.cpp's `spell_instance_key`. They still differ on ALIASES —
+// the #405 / cb105 contract, where a scope-walk key keeps a
+// class-scope alias's bare name — but they may not differ here: the
+// walk has to spell the same string the registry filed, and with
+// only the engine qualifying, `namespace drv { std::vector<Tok> }`
+// lost `allocator_traits<...>::construct` to the mismatch. See the
+// comment on the namespace walk in canonical_name.cpp for the `std`
+// exclusion (a scope limit, with the measured cost of lifting it).
+bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
+                              bool with_namespace = false);
 
 }  // namespace canonical

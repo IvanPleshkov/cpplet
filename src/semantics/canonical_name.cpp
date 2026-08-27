@@ -9,7 +9,8 @@
 
 namespace canonical {
 
-bool spell_owner_class_prefix(const ::Declaration& d, std::string& out) {
+bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
+                              bool with_namespace) {
     // Collect enclosing classes innermost-first, then emit reversed.
     // DELIBERATELY narrow: the prefix applies only when the whole
     // owner chain is concrete NON-TEMPLATE classes (the
@@ -32,11 +33,85 @@ bool spell_owner_class_prefix(const ::Declaration& d, std::string& out) {
         owners.push_back(oc->name);
         s = oc->owning_scope;
     }
+    // #989 — continue up the enclosing NAMESPACE chain. Without it a
+    // class's key is its BARE name, so `driver::Token` and `::Token` —
+    // two different classes in two TUs of one `--program` build —
+    // spell the same `Token`, and a `Vec<Token>` written inside
+    // `namespace driver` reuses the instance the other TU registered
+    // for the global `Token`. Every member access through the result
+    // then misses and lowers to `Placeholder "member is not a data
+    // field"`. It lives HERE, in the one prefix helper the three
+    // spellers share (canonical::spell, overload.cpp's
+    // `spell_tid_canonical`, deduce.cpp's `spell_instance_key`), and
+    // ALL THREE ask for it, in ARG positions only. That is the whole
+    // round-2 correction: with only the engine qualifying, the
+    // registry filed `vector<drv::Tok, allocator<drv::Tok>>` while
+    // the two scope-walk spellers still spelled the qualifier of
+    // `allocator_traits<Allocator>::construct` bare, so the member
+    // template never resolved and a plain `namespace drv {
+    // std::vector<Tok> }` trapped. The `with_namespace` parameter
+    // stays, because the two contracts still differ on ALIASES (the
+    // #405 / cb105 landmine): a class-scope alias keeps its bare
+    // name in a scope-walk key. Namespaces are not an alias axis —
+    // the walk below fires only for a real ClassDecl / EnumDecl —
+    // so this half is safe to share, and MUST be shared: a key and
+    // the walk that reaches it have to spell the same string.
+    //
+    // Three deliberate exclusions:
+    //   * the head of a TemplateId and every non-first component of a
+    //     QualifiedName — the caller passes `with_namespace=false`
+    //     there; see the header and `spell_impl`.
+    //
+    // and, inside the walk itself:
+    //   * `std` and every namespace nested in it. Nothing in cpplet's
+    //     own std/ headers is a same-name-different-namespace
+    //     collision, so the exclusion costs no type identity today,
+    //     and it is a SCOPE LIMIT, not a calibration hiding a drift:
+    //     with the three spellers in sync (round 2 below) lifting it
+    //     leaves exactly THREE unit failures instead of round 1's 41 —
+    //     `tree_ir/coroutine_template_promise` (a pure golden move,
+    //     `coroutine_handle<noop_coroutine_promise>` ->
+    //     `<std::noop_coroutine_promise>`) and the two
+    //     `std::chrono::seconds::zero()` tests
+    //     (`tree_interp/cb_t45_chrono_seconds_zero`,
+    //     `cb110_auto_chrono_static_chain`), where the instance
+    //     registry is byte-identical on both sides — verified by
+    //     diffing `--dump-instance-symbols` — so a FOURTH owner
+    //     spelling on the qualified-static-call path still says
+    //     `duration<...>` where the walk now wants the `std::`-carrying
+    //     form. Lifting the exclusion means finding that one first.
+    //   * transparent namespaces: an unnamed namespace has no name to
+    //     spell (and NO cross-TU separation reaches the key yet:
+    //     two TUs' `namespace { struct Tok; }` still share one
+    //     instance under --program — #1026)
+    //     and an inline namespace's members are visible in the parent
+    //     as if declared there ([namespace.def]/8), so folding one in
+    //     would make `std::__1::x` and `std::x` — one entity — mint
+    //     two keys.
+    const bool is_class_or_enum =
+        with_namespace
+        && d.ast_node
+        && (d.ast_node->kind == NodeKind::ClassDecl
+            || d.ast_node->kind == NodeKind::EnumDecl);
+    std::vector<std::string_view> ns;
+    if (is_class_or_enum) {
+        for (const Scope* p = s; p && p->kind == ScopeKind::Namespace;
+             p = p->parent) {
+            if (p->is_unnamed_namespace || p->is_inline_namespace) continue;
+            if (p->name.empty() || p->name == "std") { ns.clear(); break; }
+            ns.push_back(p->name);
+        }
+    }
+    // Namespaces outermost-first, then the enclosing classes.
+    for (auto it = ns.rbegin(); it != ns.rend(); ++it) {
+        out.append(it->data(), it->size());
+        out += "::";
+    }
     for (auto it = owners.rbegin(); it != owners.rend(); ++it) {
         out.append(it->data(), it->size());
         out += "::";
     }
-    return !owners.empty();
+    return !owners.empty() || !ns.empty();
 }
 
 namespace {
@@ -152,7 +227,8 @@ namespace {
 // `Task::Task::promise_type`).
 bool spell_impl(const Node& n, std::string& out,
                 const PreSpellHook* pre_arg,
-                bool allow_owner_prefix = true);
+                bool allow_owner_prefix = true,
+                bool allow_ns_prefix = true);
 }
 
 bool spell(const Node& n, std::string& out) {
@@ -166,7 +242,8 @@ bool spell(const Node& n, std::string& out, const PreSpellHook& pre_arg) {
 namespace {
 bool spell_impl(const Node& n, std::string& out,
                 const PreSpellHook* pre_arg,
-                bool allow_owner_prefix);
+                bool allow_owner_prefix,
+                bool allow_ns_prefix);
 
 // Spell a single template-arg, consulting `pre_arg` first.
 // Returning the reduced shape's spelling on a successful
@@ -415,7 +492,8 @@ bool eval_const_nttp(const Node& n, std::int64_t& out) {
 
 bool spell_impl(const Node& n, std::string& out,
                 const PreSpellHook* pre_arg,
-                bool allow_owner_prefix) {
+                bool allow_owner_prefix,
+                bool allow_ns_prefix) {
     switch (n.kind) {
         case NodeKind::BuiltinType:
             return spell_builtin_type(n, out);
@@ -443,7 +521,8 @@ bool spell_impl(const Node& n, std::string& out,
             // alias spelling).
             if (allow_owner_prefix && n.resolved_decl
                 && n.resolved_decl->kind == DeclKind::Type) {
-                spell_owner_class_prefix(*n.resolved_decl, out);
+                spell_owner_class_prefix(*n.resolved_decl, out,
+                                         /*with_namespace=*/allow_ns_prefix);
             }
             out.append(n.text.data(), n.text.size());
             return true;
@@ -480,7 +559,8 @@ bool spell_impl(const Node& n, std::string& out,
                 // by the preceding path — suppress the #657 prefix.
                 if (!n.children[i]
                     || !spell_impl(*n.children[i], out, pre_arg,
-                                   /*allow_owner_prefix=*/i == 0)) {
+                                   /*allow_owner_prefix=*/i == 0,
+                                   /*allow_ns_prefix=*/false)) {
                     return false;
                 }
                 if (i + 1 < n.children.size()) out += "::";
@@ -488,8 +568,17 @@ bool spell_impl(const Node& n, std::string& out,
             return true;
         }
         case NodeKind::TemplateId: {
+            // #989 — the HEAD keeps its historical spelling: the
+            // instance registry buckets instances under the bare leaf
+            // name and `Lowerer::canonicalize_template_id` rebuilds
+            // that head by hand, so a namespace prefix here would
+            // split every key in two. Only ARG positions qualify,
+            // which is where the same-name-different-namespace
+            // collision lives.
             if (n.children.empty()
-                || !spell_impl(*n.children[0], out, pre_arg)) return false;
+                || !spell_impl(*n.children[0], out, pre_arg,
+                               /*allow_owner_prefix=*/true,
+                               /*allow_ns_prefix=*/false)) return false;
             out += '<';
             if (n.children.size() >= 2) {
                 const Node& args = *n.children[1];

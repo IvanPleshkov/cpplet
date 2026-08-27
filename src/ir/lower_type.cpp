@@ -2454,6 +2454,48 @@ const Declaration* Lowerer::resolve_class_decl(const Node& name) {
                 || name.resolved_decl->ast_node->kind == NodeKind::TypedefDecl)) {
             return name.resolved_decl;
         }
+        // #989 — the walk above matches by NAME, and under
+        // `--program` a template instance's body is re-rooted at the
+        // GLOBAL scope: `current_scope_` there is the instance's own
+        // class scope whose parent chain is global, so a field type
+        // the resolver already pinned to `driver::Token` loses to a
+        // `Token` some other TU declared at global scope, and the
+        // instance silently takes the other class's fields. Trust the
+        // pin whenever it names a class living in a DIFFERENT scope
+        // from the walk's hit — two scopes means two entities. Same
+        // scope is left to the walk on purpose: that is the
+        // forward-declaration / definition pair `pick_best_class`
+        // exists to coalesce, and the pin may be the body-less half.
+        const auto pin_scope_is_trustworthy = [](const Scope* sc) {
+            return sc && sc->kind != ScopeKind::Class;
+        };
+        if (walk_hit && name.resolved_decl
+            && name.resolved_decl != walk_hit
+            && name.resolved_decl->kind == DeclKind::Type
+            && name.resolved_decl->owning_scope != walk_hit->owning_scope
+            // A pin into a CLASS scope is a different animal and stays
+            // with the walk: inside a template instance the resolver's
+            // pin routinely points at the UN-instantiated template's
+            // member (`vector<bool>`'s nested `class reference`,
+            // std/vector:808) while the walk correctly finds the
+            // INSTANCE's own copy, and preferring the pin there hands
+            // back a Declaration with no ir::Class — the
+            // `reference(_data + i)` call at std/vector:871 then fails
+            // to lower.
+            && pin_scope_is_trustworthy(name.resolved_decl->owning_scope)
+            && name.resolved_decl->ast_node
+            && name.resolved_decl->ast_node->kind == NodeKind::ClassDecl) {
+            // Re-run the forward-vs-body coalescing inside the pinned
+            // declaration's OWN scope, so a pin that landed on
+            // `struct Token;` still yields the defining declaration.
+            if (const auto* sib =
+                    name.resolved_decl->owning_scope->find_direct(nm)) {
+                if (const Declaration* best = pick_best_class(*sib)) {
+                    return best;
+                }
+            }
+            return name.resolved_decl;
+        }
         if (walk_hit) return walk_hit;
         // Scope-chain fallback when the name isn't reachable from
         // the current scope (e.g. `std::strong_ordering` NameRef

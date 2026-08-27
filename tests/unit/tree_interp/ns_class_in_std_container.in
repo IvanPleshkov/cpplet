@@ -1,0 +1,34 @@
+// #989 (round 2) — a class-template instance key carries the NAMESPACE
+// of its argument, and EVERY speller that reaches an instance by name
+// has to say the same thing. `std::vector<Tok>` written inside
+// `namespace drv` keys as `vector<drv::Tok, allocator<drv::Tok>>`; the
+// scope-walk spellers (overload.cpp's `spell_tid_canonical`,
+// deduce.cpp's `spell_instance_key`) must spell the qualifier of
+// `allocator_traits<Allocator>::construct` the same way, or the member
+// template never resolves and `push_back` lowers to
+// `Placeholder "call target unresolved: allocator_traits<...>::construct"`.
+//
+// This is the regression gate for the ARGUMENT-key change: it exercises
+// no collision at all, just one user class in a std container.
+#include <vector>
+
+namespace drv {
+
+struct Tok {
+    int line;
+};
+
+int f() {
+    std::vector<Tok> v;
+    Tok t;
+    t.line = 7;
+    v.push_back(t);
+    return v[0].line;
+}
+
+}  // namespace drv
+
+int main() {
+    if (drv::f() != 7) return 50;  // 50: member template lost its owner
+    return 42;
+}
