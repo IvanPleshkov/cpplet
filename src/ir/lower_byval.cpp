@@ -236,6 +236,37 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
     // one extra copy (clang initialises the parameter from the arm's
     // temporary directly). Safe beats exact — the alternative is a
     // per-arm construction into one parameter slot.
+    IrNodePtr built = copy_or_move_into_slot(std::move(arg), param_t, src,
+                                             static_cast<int>(shape),
+                                             /*reg=*/true,
+                                             "by-value parameter of ");
+    if (!built || built->kind == IrKind::Placeholder) return built;
+    // `Construct` + `var_ref` → `ExprBlock{ ExprStmt(Construct);
+    // &tmp }` (bind_ref's #652 carve-out): the object is built in the
+    // registered slot and its address is the argument. A `Materialize`
+    // (the dtor-only bitwise copy) binds the same way.
+    return bind_ref(std::move(built), addr_t, src);
+}
+
+// The D2 copy/move core shared by `init_by_value_param` (registered
+// slot, address wanted) and `own_aggregate_element` (unregistered slot,
+// value wanted): construct `arg` — a glvalue or an alias image of class
+// `param_t` — into a fresh slot with the constructor its value category
+// selects. Returns the `Construct` (or the `Materialize` of a dtor-only
+// bitwise copy), both carrying `var_ref` = the slot, or a Placeholder
+// prefixed with `what` when the copy/move cannot run.
+IrNodePtr Lowerer::copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
+                                          const Node& src, int shape_i,
+                                          bool reg, const char* what) {
+    Class* cls = param_t->class_def;
+    const ArgShape shape = static_cast<ArgShape>(shape_i);
+    // An image is copied from whatever it is an image of: a mixed
+    // conditional `c ? a : T(9)` copy-initialises from the lvalue arm
+    // ([expr.cond]/4), so the caller's `a` must survive. DEVIATION
+    // FROM CLANG, deliberate: on the prvalue arm this costs one extra
+    // copy (clang initialises from the arm's temporary directly). Safe
+    // beats exact — the alternative is a per-arm construction into one
+    // slot.
     const bool force_copy = shape == ArgShape::AliasImage;
     TypePtr probe;
     if (force_copy) {
@@ -255,22 +286,23 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
             // lowerer synthesized none (a memberwise body over trivial
             // members would be a no-op), and the bitwise copy IS the
             // implicit copy constructor. Park that copy in a fresh
-            // REGISTERED slot — a distinct object with its own
-            // destructor call at the end of the full-expression — and
-            // pass its address. Not `make_materialize`: that refuses an
+            // slot — registered, a distinct object with its own
+            // destructor call at the end of the full-expression, for a
+            // parameter; unregistered for an aggregate element the
+            // field takes over. Not `make_materialize`: that refuses an
             // `LValueToRValue` image a registration, which is right for
             // an image that merely stands in for a live object, and
             // wrong for one that IS the copy.
-            Variable* copy = mint_temp(param_t, src, /*reg=*/true);
+            Variable* copy = mint_temp(param_t, src, reg);
             auto mat = make_node(IrKind::Materialize, src);
             mat->var_ref = copy;
             mat->type = param_t;
             mat->children.push_back(to_rvalue(std::move(arg)));
-            return bind_ref(std::move(mat), addr_t, src);
+            return mat;
         }
         // Loud, never a raw copy: a by-address class whose copy/move
         // cannot run has no honest value image.
-        std::string reason = "by-value parameter of ";
+        std::string reason = what;
         reason.append(cls->name);
         reason.append(force_copy || value_category::is_lvalue_expr_shape(src)
                           ? ": no callable copy constructor"
@@ -283,7 +315,7 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
         // for the copy constructor's reference to bind.
         arg = make_materialize(std::move(arg), param_t, src);
     }
-    Variable* tmp = mint_temp(param_t, src, /*reg=*/true);
+    Variable* tmp = mint_temp(param_t, src, reg);
     auto cn = make_node(IrKind::Construct, src);
     cn->class_ref = cls;
     cn->callee = ctor;
@@ -294,10 +326,62 @@ IrNodePtr Lowerer::init_by_value_param(IrNodePtr arg, TypePtr param_t,
                                : TypePtr{};
     cn->children.push_back(pass_arg(std::move(arg), ctor_param_t, src));
     append_ctor_default_args(*cn, *ctor, /*supplied=*/1);
-    // `Construct` + `var_ref` → `ExprBlock{ ExprStmt(Construct);
-    // &tmp }` (bind_ref's #652 carve-out): the object is built in the
-    // registered slot and its address is the argument.
-    return bind_ref(std::move(cn), addr_t, src);
+    return cn;
+}
+
+// #1004 — see lower_internal.h. The element half of D2: same
+// classification as a by-value parameter, but the object is built in an
+// UNREGISTERED slot and its VALUE is what the aggregate stores, so the
+// field is the one owner and nothing destroys the slot behind it.
+IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
+                                         const Node& src) {
+    // `val` is the RAW lowered expression (not yet `to_rvalue`'d): the
+    // classification below reads the same shapes `init_by_value_param`
+    // sees from a call site. Every pass-through path decays it.
+    if (!val || !target || target->kind != TypeKind::Struct
+        || !target->class_def) {
+        return to_rvalue(std::move(val));
+    }
+    if (val->kind == IrKind::Placeholder) return val;
+    Class* cls = target->class_def;
+    if (!class_passed_by_address(cls)) return to_rvalue(std::move(val));
+    peel_forwarded_addrof(val);
+    TypePtr vt = val->type;
+    if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
+    if (!vt || vt->kind != TypeKind::Struct || vt->class_def != cls) {
+        // Some other type at a class-typed element: the converting
+        // routes run after this call and own the value they build.
+        return to_rvalue(std::move(val));
+    }
+    const ArgShape shape = classify_arg(*val);
+    if (shape == ArgShape::Prvalue) {
+        // [class.copy.elision]/1 — the prvalue's result object IS the
+        // element; whatever slot it lives in is not destroyed behind
+        // the aggregate (the aggregate builders never register one).
+        return to_rvalue(std::move(val));
+    }
+    IrNodePtr built = copy_or_move_into_slot(std::move(val), target, src,
+                                             static_cast<int>(shape),
+                                             /*reg=*/false,
+                                             "aggregate element of ");
+    if (!built || built->kind == IrKind::Placeholder) return built;
+    if (built->kind == IrKind::Materialize) {
+        // `Materialize` stores into the slot and yields the value.
+        return built;
+    }
+    // `ExprBlock{ ExprStmt(Construct); tmp }` — build, then read the
+    // slot back as the element's value.
+    Variable* tmp = built->var_ref;
+    auto stmt = make_node(IrKind::ExprStmt, src);
+    stmt->children.push_back(std::move(built));
+    auto read = make_node(IrKind::VarRef, src);
+    read->var_ref = tmp;
+    read->type = target;
+    auto eb = make_node(IrKind::ExprBlock, src);
+    eb->type = target;
+    eb->children.push_back(std::move(stmt));
+    eb->children.push_back(to_rvalue(std::move(read)));
+    return eb;
 }
 
 // ---------------------------------------------------------------------

@@ -128,8 +128,8 @@ is — see §3.6. `CPPLET_TRACE_CALLS=1` is inherited; keep the log (§3.5).
 | per-TU sweep | **195/195 clean** — first time every TU lowers (#978 fixed the only failure). Measured on the Linux gate box at 6c4ce78a; a later run on 435ad552 concurrent with the ladder showed two 45 s timeouts (fold_constants.cpp, overload.cpp) — the §3.11 phantom, re-run alone: clean | 2026-08-27, `tools/self-interp-sweep.sh -j8` on the 16-core server, ≈4 min |
 | whole-program ladder | **rc=0, 976 Placeholders** (by-value landing, 2026-08-27 17:30: +10 = the new loud `by-value parameter of unique_ptr<Value>: no callable copy constructor` in std/unordered_map's never-called copy ctor, eagerly instantiated; +4 drift); **65 753** IR functions of which **614** carry Placeholders. Before it: 962 at 435ad552, **65 515** / **600**. Night trajectory: rc=1 (no IR) → #978 → 1054 → seven src/-touching fixes → 962 (§3.3 caveat: compiler and corpus move together) | 2026-08-27, 435ad552, `tools/self-interp-ladder.sh` on the server: 47 min, RSS 31 GB (g++ build; the Mac's clang build needed ~6 GB) |
 | — previous good run | rc=0, 1387 Placeholders; 63 625 functions / 611 with Placeholders | 6d65bb9c (2026-08-24) |
-| execution ladder p1–p7 | **42** — unchanged | 2026-08-26 |
-| execution ladder `parser` | trap unchanged: `FieldAccess index out of range … runtime class is Rule (at src/parser/skeleton.cpp:114:34)` — **#964**; #977/#965 landed 2026-08-27 (p1–p7 = 42 on the landed tree, the fixpoint-phase ctors now run in the trace), what remains is **#983** (a by-value class parameter reached through a perfect-forwarding pack, `make_unique<Phase>(std::move(v))`, still raw-copied) | 2026-08-27, re-run four times by the #965 agent after each rework — identical trap |
+| execution ladder p1–p7 | **42** — unchanged | 2026-08-27 evening, Linux gate box, #1004 tree |
+| execution ladder `parser` | **42** — first pass, 2026-08-27 evening (348 s, 116 TUs): the probe's `int long ;` parses to `kids=2 errs=0 kind0=8` under cpplet-in-cpplet. The #964 trap had THREE stacked mechanisms, each masking the next: #977/#965 (by-value class params aliased), #983 (`new T(args)` with a converting argument lowered to a bare allocation — `make_unique<RuleFixpointPhase>(rules, "main-fixpoint")`), and #1004 (an aggregate element from an xvalue stored bitwise — every rule's `return {consumed, std::move(rep)}` left `rep` owning the node the result held; the skeleton pass then read a freed `Node` cell recycled into a composer `Rule`). | 2026-08-27, #1004 tree |
 
 Placeholder histogram at 435ad552 (962 total), top 8 — by reason only: the
 per-file column is unreliable for header-origin nodes until #993 lands:
@@ -148,19 +148,33 @@ per-file column is unreliable for header-origin nodes until #993 lands:
 ### Open blockers
 
 * ~~#978~~ — fixed 2026-08-27 (53611725); the ladder metric is live again.
-* **#964** (ladder) — a live rule object's storage is recycled into a `Node`;
-  the parser rung stops here.
+* ~~#964~~ — the parser rung PASSES as of 2026-08-27 evening. The trap's
+  three stacked mechanisms, in the order they were peeled: #977/#965
+  (by-value class parameters), #983 (bare `new` when an argument needs a
+  converting ctor), #1004 (aggregate element from an xvalue stored as a
+  bitwise image — the `RuleResult` return shape of every rule). Method
+  note: the last one was found by instrumenting a scratch COPY of
+  src/parser (`std::cerr` of node addresses at creation / `~Node` / phase
+  boundaries) and running the rung against it with `-I <copy>/src` —
+  three minimal repros of the suspected shapes had all passed, and
+  `CPPLET_HEAP_POISON` was silent because the freed cell was already
+  re-allocated.
 * ~~#977 + #965~~ — landed 2026-08-27 as docs/design/by-value-param-ownership.md
   (D2': the caller builds the parameter object as a full-expression temp
   and passes it BY ADDRESS; `pass_arg` is the one funnel; census
   `CPPLET_DBG_OWNERSHIP=1` = 0 bypasses over 2040 files). Two review
   rounds, gate unit 1829/0/2 + full std 860/0/1. Follow-ups #1001–#1006.
-* **#983** (ir) — the OTHER half of #964's mechanism: a by-value class
-  parameter reached through a perfect-forwarding pack
-  (`std::make_unique<RuleFixpointPhase>(select_rules(...), …)`). After the
-  by-value landing the traced rung shows the `RuleFixpointPhase` /
-  `TreeRewriter` constructors RUNNING (the night saw none) and the trap
-  unchanged, so this is now the whole remaining mechanism.
+* ~~#983~~ — closed 2026-08-27 (14d97a20). Its headline repro already
+  passed after #977; the real mechanism was the converting SECOND
+  argument (`string_view` ← literal) that made `lower_new_expr` fall
+  through to a bare allocation. Follow-ups #1008–#1010.
+* ~~#1004~~ — closed 2026-08-27; the remaining #964 mechanism (see above).
+  Follow-ups #1011 (`return T{…}` destroys the returned object), #1012
+  (block-route probe temps / array-member elements never destroyed).
+* **Next rung**: nothing beyond `parser` exists yet — the natural next
+  target is the semantics phase (`build_scopes` on the parsed tree) or a
+  larger token stream through the same probe; the ladder census is the
+  guide.
 * Standing, not on the critical path but visible in the histogram: **#877**
   (unqualified `stderr` — 85 sites, deferred with the FILE\*/C surface),
   **#882** (no aggregate predicate anywhere), **#870**, **#883**, **#884**.
@@ -335,6 +349,7 @@ narrative for any row is in `git show cd53d3da:docs/self-interp-recon.md`.
 | 08-26 | 5c401f0b | 194/195 (#978) | **rc=1**, no IR (#978) | same trap, `try_apply_at` ×2, 5149 lines | 27-commit bug run, none ladder-selected | #977 #978 |
 | 08-26/27 night | 435ad552 | **195/195** | **rc=0, 1054 → 962** | parser rung unchanged (#964 → #983) | #978 #981 #971 #975 #903 #987 #988 #996 | #983–#999 |
 | 08-27 day | (by-value landing) | 195/195 | rc=0, 962 → 976 (+10 loud dead-code row, +4 drift) | p1–p7 = 42; parser rung unchanged, `RuleFixpointPhase` ctor now runs → #983 is the whole mechanism | #977 #965 (design doc D1–D6 + D2') | #1003–#1006 |
+| 08-27 evening | 14d97a20 + #1004 | — | — | **parser rung = 42** (first pass), p1–p7 = 42; unit 1832/0/2, std 862/0/1 on the gate box | #983 (two review rounds) #1004 (one round, ACCEPT, 49 probes) | #1008–#1012 |
 
 **Root-cause families.** Four recur across the whole history, and none of them
 is "a missing feature".

@@ -300,7 +300,13 @@ IrNodePtr Lowerer::lower_aggregate_element(const Node& val_ast,
             if (auto zero = zero_init_const(target, val_ast)) return zero;
         }
     }
-    IrNodePtr out = to_rvalue(lower_expr(val_ast));
+    // #1004 — a same-class glvalue / alias image is copy- or move-
+    // CONSTRUCTED into the element, never stored as a bitwise image
+    // (`return {2, std::move(rep)}` left `rep` owning the node the
+    // aggregate now held — the remaining #964 mechanism). Everything
+    // else is decayed by the helper exactly as `to_rvalue` did here.
+    IrNodePtr out = own_aggregate_element(lower_expr(val_ast), target,
+                                          val_ast);
     // #959 — the element may need a CONVERTING constructor to become
     // the field's type: `nullptr` into a `unique_ptr<T>` slot, `"ab"`
     // into a `std::string` one. The block path already runs this exact
@@ -3258,7 +3264,11 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                     }
                     continue;
                 }
-                auto val_ir = to_rvalue(lower_expr(*el));
+                // #1004 — an array-field element is an aggregate
+                // element too: copy/move-constructed when it names a
+                // live object of the element class, decayed otherwise.
+                auto val_ir = own_aggregate_element(lower_expr(*el),
+                                                    arr_elem_type, *el);
                 if (!val_ir) return false;
                 // #924, array-FIELD half. Third and last copy of the
                 // same tail: `struct W { V a[2]; }; W w = {{1, 2}};`
@@ -3343,7 +3353,15 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
             // value.
             value_ir = zero_init_const(field_type, *value_ast);
         } else {
-            value_ir = to_rvalue(lower_expr(*value_ast));
+            // #1004 — a same-class glvalue / alias image element is
+            // copy- or move-constructed into an unregistered slot whose
+            // image the field takes over (`RR r = {2, std::move(rep)}`
+            // bit-copied the pointer and left `rep` to delete it); any
+            // other element is decayed as before. Runs before the #960
+            // `operator=` route, which then sees a fresh prvalue and
+            // lets the plain `Assign` below store it.
+            value_ir = own_aggregate_element(lower_expr(*value_ast),
+                                             field_type, *value_ast);
         }
         if (!value_ir) return false;
         // #924, member half — same gap as `emit_array_assigns`' element

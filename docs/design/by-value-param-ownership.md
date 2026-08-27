@@ -249,6 +249,17 @@ operator/subscript legs, `append_ctor_default_args`, `convert_arg_via_ctor`):
     verifier audits CALL-shaped nodes only — an aggregate `Construct`
     carries no parameter list, so non-call initialisation routes (#1004)
     are outside D3's completeness claim by construction, not by accident;
+  - **#1004 landed the same evening** as the element half of D2:
+    `own_aggregate_element` (lower_byval.cpp) shares the copy/move core
+    with `init_by_value_param` (`copy_or_move_into_slot`), but builds the
+    object in an UNREGISTERED slot and hands the aggregate its VALUE — the
+    field is the one owner, nothing destroys the slot behind it. Applied
+    at the three element sites in lower_class_init.cpp (prvalue route,
+    block route, array-field loop). It was the last of the three stacked
+    #964 mechanisms: every parser rule's `return {consumed,
+    std::move(rep)}` had left `rep` owning the node the result held.
+    Its own D6-style residue is filed: #1011 (`return T{…}` block-route
+    temp destroyed), #1012 (probe-lowering temps / array-member dtors);
   - `convert_arg_via_ctor` now accepts a Reference-typed (glvalue)
     argument — `set.add(std::move(up_derived))` at a `unique_ptr<Base>`
     parameter used to bypass the conversion entirely (type confusion at a

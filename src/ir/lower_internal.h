@@ -1950,6 +1950,25 @@ private:
     // plain rvalue otherwise.
     IrNodePtr init_by_value_param(IrNodePtr arg, TypePtr param_t,
                                   const Node& src);
+    // #1004 — the same D2 table for an AGGREGATE element (`S{a, 1}`,
+    // `return {2, std::move(rep)}`): a class-typed element whose class
+    // is passed by address must be copy/move-CONSTRUCTED, never stored
+    // as a bitwise image of a live object (the image and the object
+    // then both own the same heap; an xvalue's source is never
+    // emptied, and its destructor frees what the aggregate holds).
+    // Yields a plain VALUE: a prvalue element unchanged (elision), a
+    // glvalue / alias image constructed into an UNREGISTERED slot — the
+    // aggregate's field becomes the sole owner of that image — or a
+    // Placeholder when the copy/move cannot run. Non-class targets and
+    // classes copied bitwise (`!class_passed_by_address`) pass through.
+    // Takes the RAW `lower_expr` result and decays it itself.
+    IrNodePtr own_aggregate_element(IrNodePtr val, TypePtr target,
+                                    const Node& src);
+    // The shared copy/move core of the two above (lower_byval.cpp);
+    // `shape_i` is a lower_byval-private `ArgShape` as an int.
+    IrNodePtr copy_or_move_into_slot(IrNodePtr arg, TypePtr param_t,
+                                     const Node& src, int shape_i, bool reg,
+                                     const char* what);
     // `static_cast<T&&>(x)` from a forwarding pack lowers to
     // `AddrOf(VarRef x)` typed Reference; at a non-reference parameter
     // the lvalue inside is what is wanted (CB-183 / CB-175).

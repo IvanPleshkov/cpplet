@@ -1,0 +1,65 @@
+// #1004 — a class-typed aggregate element is copy- or move-CONSTRUCTED,
+// never stored as a bitwise image of a live object. Before: `S{a, 1}`
+// shared `a`'s heap with `s.t` (no copy ctor ran; freed twice at exit)
+// and `return {2, mv(rep)}` left `rep` owning what the aggregate held —
+// the last mechanism behind the parser rung (#964): every parser rule
+// returns its `RuleResult{consumed, replacement}` exactly that way.
+// 42 = ran and passed; 50+ names the failing check.
+static int g_copy = 0, g_move = 0, g_dtor = 0, g_live = 0;
+struct T {
+    int* p;
+    explicit T(int x) : p(new int(x)) { ++g_live; }
+    T(const T& o) : p(new int(*o.p)) { ++g_copy; ++g_live; }
+    T(T&& o) : p(o.p) { o.p = 0; ++g_move; ++g_live; }
+    ~T() { delete p; ++g_dtor; --g_live; }
+};
+template <class X> X&& mv(X& x) { return static_cast<X&&>(x); }
+struct S { T t; int k; };
+struct RR { int consumed; T rep; };
+RR make(int v) {
+    T rep(v);
+    return {2, mv(rep)};             // xvalue element, prvalue route
+}
+struct Pair { T a[2]; };
+int main() {
+    // (a) lvalue element: the copy ctor runs, `a` keeps its own heap
+    T a(5);
+    {
+        S s{a, 1};
+        if (*s.t.p != 5) return 50;
+        if (g_copy != 1) return 51;
+        if (s.t.p == a.p) return 52;
+    }
+    if (*a.p != 5) return 53;
+    if (g_live != 1) return 54;      // s.t destroyed, a alive
+    // (b) xvalue element through the block route
+    {
+        T b(6);
+        S s = {mv(b), 2};
+        if (b.p != 0) return 55;     // moved from
+        if (!s.t.p || *s.t.p != 6) return 56;
+        if (g_move != 1) return 57;
+    }
+    if (g_live != 1) return 58;
+    // (c) xvalue element through the prvalue route (`return {…}`)
+    {
+        RR r = make(7);
+        if (r.consumed != 2) return 59;
+        if (!r.rep.p || *r.rep.p != 7) return 60;
+        T filler[3] = {T(1), T(2), T(3)};     // reuse a freed cell, if any
+        if (*r.rep.p != 7) return 61;
+    }
+    if (g_live != 1) return 62;
+    // (d) array element inside an aggregate
+    {
+        T c(8), d(9);
+        Pair pr{{c, mv(d)}};
+        if (*pr.a[0].p != 8 || *pr.a[1].p != 9) return 63;
+        if (pr.a[0].p == c.p) return 64;
+        if (d.p != 0) return 65;
+    }
+    // No live-count check after (d): the elements of an ARRAY member
+    // are never destroyed by the enclosing class today — #1012, a
+    // separate destructor-accounting bug this test does not pin.
+    return 42;
+}

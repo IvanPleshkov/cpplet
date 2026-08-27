@@ -1,0 +1,37 @@
+// #1004 — `struct RR { size_t consumed; unique_ptr<Node> replacement; }`
+// returned as `{n, std::move(rep)}` — the exact shape of every parser
+// rule's `RuleResult` (src/parser/rules/*.cpp) and the last #964
+// mechanism: the aggregate stored a bitwise image of `rep`, `rep` was
+// never emptied, and its destructor freed the node the result held.
+// 42 = ran and passed; 50+ names the failing check.
+#include <memory>
+#include <vector>
+#include <cstddef>
+struct Node { int kind = 7; std::vector<std::unique_ptr<Node>> children; };
+using NodePtr = std::unique_ptr<Node>;
+struct RR { std::size_t consumed = 0; NodePtr replacement; NodePtr trailing; std::vector<NodePtr> extra; };
+struct Rule { virtual ~Rule() = default; virtual int id() const = 0; };
+struct R1 : Rule { int id() const override { return 1; } };
+RR make(int k) {
+    auto rep = std::make_unique<Node>();
+    rep->kind = k;
+    if (k < 0) return {};
+    return {2, std::move(rep)};
+}
+int main() {
+    RR r = make(9);
+    std::vector<std::unique_ptr<Rule>> rules;          // reuse a freed cell, if any
+    for (int i = 0; i < 16; ++i) rules.push_back(std::make_unique<R1>());
+    if (!r.replacement) return 50;
+    if (r.replacement->kind != 9) return 51;
+    if (r.consumed != 2) return 52;
+    if (r.trailing) return 53;
+    auto rep2 = std::make_unique<Node>();
+    rep2->kind = 4;
+    RR local = {1, std::move(rep2)};
+    if (rep2) return 54;                                // moved from
+    if (!local.replacement || local.replacement->kind != 4) return 55;
+    RR empty = make(-1);
+    if (empty.replacement || empty.consumed != 0) return 56;
+    return 42;
+}
