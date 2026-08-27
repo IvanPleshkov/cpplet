@@ -1,6 +1,6 @@
 # By-value class parameters: who constructs, who destroys
 
-Status: **design, decisions D1–D3 taken 2026-08-27; D4–D6 open.**
+Status: **design, decisions D1–D4 taken 2026-08-27; D5–D6 open.**
 Owner: the expensive model (three subsystems, one invariant — not an
 agent task). Blocks: #964 (parser rung) via #977 → #983; parks #965.
 
@@ -83,24 +83,21 @@ because only the creator of a temp ever destroys it.
 
 ## 4. Open decisions (in order; each is one session item)
 
-**D4 — the IR form of "temporaries of a full-expression".** Today the
-only cleanup scope is `Block::cleanup` (ir.h:662), and temporaries are
-registered in `block_locals_`, so `f(T())` keeps `T` alive to the end of
-the enclosing block — already a deviation, and the reason the night's
-"release" step existed. Options:
-  (a) a `cleanup` vector on the statement-level nodes that own a
-      full-expression — `ExprStmt`, `VarDecl`'s initialiser, `Return`,
-      the conditions of `if`/`while`/`for`/`switch`, mem-initialisers —
-      executed by the interpreter on every exit from that statement,
-      the same code path `Block::cleanup` uses (normal + unwind);
-  (b) a wrapper node `FullExpr { expr; cleanup }` inserted around every
-      full-expression that created a temp.
-  Recommendation: (a). It reuses the one cleanup mechanism, adds no
-  wrapper that shifts every `--dump-tree-ir` golden, and matches the
-  standard's own vocabulary (the statement owns the full-expression).
-  Cost of (a): the interpreter's `ExecStmt` for those kinds must scope
-  a cleanup frame (`FScope`-like) — one case per kind, ~6 kinds.
-  Decision needed: (a) vs (b), and the exact kind list.
+**D4 — the IR form of "temporaries of a full-expression" — DECIDED (a).**
+A `cleanup` vector on the statement-level nodes that own a
+full-expression, executed by the interpreter on every exit from that
+statement through the same path `Block::cleanup` (ir.h:662) uses (normal
+exit + unwind). Kinds, per [intro.execution]/5 "full-expression": an
+expression statement; a `VarDecl` initialiser (each declarator's own);
+`Return`'s operand; each of a `for`'s init / condition / increment; the
+conditions of `if` / `while` / `do` / `switch`; each mem-initialiser of a
+constructor; a default member initialiser when it is evaluated; a
+default argument when it is evaluated. Not chosen: a wrapper node
+`FullExpr { expr; cleanup }` — one more kind that shifts every
+`--dump-tree-ir` golden and every statement-shape match. Today
+temporaries are registered in `block_locals_` and live to the end of
+the block — that deviation is what made the night's "release" step
+necessary, and (a) removes its cause.
 
 **D5 — migrating the 35 `block_locals_` temp registrations.** Which of
 them are genuinely block-scoped (the `__tmp_` a by-value parameter used
@@ -156,7 +153,7 @@ re-proposed.
 
 ## 7. Order of work
 
-D4 → D5 table → prototype `make_call` + `init_by_value_param` +
+D5 table → prototype `make_call` + `init_by_value_param` +
 full-expression cleanup WITHOUT removing old registrations → acceptance
 set under POISON → migrate the by-value rows of D5 → land with #977 →
 #983 (forwarding pack) → parser rung → #1000 (return-site twin).
