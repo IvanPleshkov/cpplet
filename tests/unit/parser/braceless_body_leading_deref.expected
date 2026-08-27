@@ -1,0 +1,94 @@
+(Root
+  (FuncDef
+    (BuiltinType void)
+    (NameRef if_star)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)))
+    (Block
+      (IfStmt
+        (NameRef p)
+        (ExprStmt
+          (BinaryOp =
+            (UnaryOp *
+              (NameRef p))
+            (IntegerLit 1))))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef while_star)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)))
+    (Block
+      (WhileStmt
+        (NameRef p)
+        (ExprStmt
+          (BinaryOp =
+            (UnaryOp *
+              (NameRef p))
+            (IntegerLit 2))))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef if_amp)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef q)))
+    (Block
+      (IfStmt
+        (NameRef p)
+        (ExprStmt
+          (BinaryOp =
+            (UnaryOp *
+              (NameRef p))
+            (BinaryOp &
+              (NameRef q)
+              (IntegerLit 1)))))))
+  (FuncDef
+    (BuiltinType void)
+    (NameRef if_constexpr_star)
+    (ParamList
+      (ParamDecl
+        (PointerType
+          (BuiltinType int))
+        (NameRef p)))
+    (Block
+      (IfStmt
+        (BinaryOp >
+          (SizeofType
+            (BuiltinType int))
+          (IntegerLit 0))
+        (ExprStmt
+          (BinaryOp =
+            (UnaryOp *
+              (NameRef p))
+            (IntegerLit 3))))))
+  (FuncDef
+    (BuiltinType int)
+    (NameRef mul_after_return)
+    (ParamList
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef a))
+      (ParamDecl
+        (BuiltinType int)
+        (NameRef b)))
+    (Block
+      (ReturnStmt
+        (Ambiguous
+          (CastExpr
+            (NameRef a)
+            (UnaryOp *
+              (NameRef b)))
+          (BinaryOp *
+            (ParenExpr
+              (NameRef a))
+            (NameRef b)))))))

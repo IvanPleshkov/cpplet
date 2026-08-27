@@ -1,0 +1,8 @@
+// #1015 — the condition parens of `if`/`while`/`switch` are not a
+// cast/multiply operand, so a braceless body starting with unary
+// `*` (or `&`) must still fold into the control-flow statement.
+void if_star(int* p) { if (p) *p = 1; }
+void while_star(int* p) { while (p) *p = 2; }
+void if_amp(int* p, int q) { if (p) *p = q & 1; }
+void if_constexpr_star(int* p) { if constexpr (sizeof(int) > 0) *p = 3; }
+int mul_after_return(int a, int b) { return (a) * b; }
