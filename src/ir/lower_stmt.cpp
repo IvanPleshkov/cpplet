@@ -2005,10 +2005,18 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                                                           RefKind::RValue)
                             : self};
                     cc = pick_constructor(ret_t->class_def, probe);
-                    if (cc && !cc->body
-                        && !(cc->ast_back
-                             && cc->ast_back->kind == NodeKind::CtorDef
-                             && !cc->ast_back->is_deleted)) {
+                    // "Callable at runtime" is the shared [P6]
+                    // predicate, not a body test: a class-template
+                    // INSTANCE's ctor body is lowered from
+                    // `pending_bodies_` after this function, so
+                    // `!cc->body` here read as "declared-only" and the
+                    // return object became a bitwise IMAGE of the
+                    // operand — `return std::move(build().main)` handed
+                    // back a vector whose buffer the temporary's
+                    // destructor then freed (the parser rung's #964,
+                    // after the by-value parameter landing exposed it;
+                    // same gate #977 fixed at the argument site).
+                    if (!callable_select::ctor_has_runtime_body(cc)) {
                         cc = nullptr;   // not callable
                     }
                 }
