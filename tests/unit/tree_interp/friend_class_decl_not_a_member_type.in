@@ -1,0 +1,275 @@
+// #996 — `friend class X;` must NOT declare a member type `X` inside the
+// befriending class. It used to, and the empty nested `X` then won every
+// unqualified lookup of `X` in that class's own member functions, so any
+// access through an `X*` member lowered to a Placeholder.
+// Success: 42. Failing checks are numbered from 50.
+
+class Cache;
+
+class Owner {
+public:
+    void attach(Cache* c) { cache_ = c; }
+    int total() const;
+    int first_depth() const;
+
+private:
+    friend class Cache;      // must not create Owner::Cache
+    Cache* cache_ = nullptr;
+};
+
+struct Sink;
+
+class Producer {
+public:
+    int feed(Sink* s) const;
+
+private:
+    friend struct Sink;      // the `struct` spelling of the same shape
+};
+
+class Outer {
+public:
+    class Inner {
+    public:
+        int peek(Cache* c) const;
+
+    private:
+        friend class Cache;  // nested class: reroute past BOTH class scopes
+    };
+};
+
+class Cache {
+public:
+    struct Entry {
+        int depth;
+    };
+    Entry entries[3];
+    int count = 0;
+
+    void add(int d) {
+        if (count < 3) {
+            entries[count].depth = d;
+            ++count;
+        }
+    }
+    int sum() const {
+        int s = 0;
+        for (int i = 0; i < count; ++i) s += entries[i].depth;
+        return s;
+    }
+};
+
+struct Sink {
+    int taken = 0;
+};
+
+int Owner::total() const {
+    if (cache_ == nullptr) return -1;
+    // The member call that #996 turned into a Placeholder.
+    return cache_->sum();
+}
+
+int Owner::first_depth() const {
+    // The nested type of the befriended class, named unqualified from a
+    // member function of the befriending class.
+    const Cache::Entry& e = cache_->entries[0];
+    return e.depth;
+}
+
+int Producer::feed(Sink* s) const {
+    s->taken = 7;
+    return s->taken;
+}
+
+int Outer::Inner::peek(Cache* c) const { return c->count; }
+
+// The std/bitset + std/vector shape: a nested class befriends its own
+// ENCLOSING class template. The stray member type used to shadow the
+// injected-class-name, so `b_->data_` had no type.
+template <int N>
+class Bits {
+public:
+    class Ref {
+    public:
+        Ref(Bits* b, int i) : b_(b), i_(i) {}
+        int get() const { return b_->data_[i_]; }
+
+    private:
+        friend class Bits;
+        Bits* b_;
+        int i_;
+    };
+    int data_[N];
+    Ref at(int i) { return Ref(this, i); }
+};
+
+// [basic.lookup.elab] + [namespace.memdef]/3: the elaborated friend name is
+// LOOKED UP first, outward from the befriending class's enclosing scope. On a
+// hit it declares NOTHING — it must not re-declare (and so shadow) a class
+// that already lives further out.
+namespace ns_a {
+class Shared {
+public:
+    int v = 0;
+};
+namespace ns_b {
+class Befriender {
+    friend class Shared;  // hit: ns_a::Shared — declares nothing in ns_b
+};
+int use() {
+    Shared s;             // must still be ns_a::Shared
+    s.v = 3;
+    return s.v;
+}
+}  // namespace ns_b
+}  // namespace ns_a
+
+// Same, with only a FORWARD declaration visible when the friend is seen, and
+// the pointer member spelled inside the befriending class.
+namespace ns_c {
+class Fwd;
+namespace ns_d {
+class Holder {
+public:
+    Fwd* p = nullptr;     // must bind to ns_c::Fwd, not a fresh ns_d::Fwd
+    friend class Fwd;
+};
+}  // namespace ns_d
+class Fwd {
+public:
+    int w = 11;
+};
+int through(ns_d::Holder& h) { return h.p->w; }
+}  // namespace ns_c
+
+// A LOCAL class befriending an outer class must not bury that class in the
+// function's block scope for the rest of the function.
+class Outside {
+public:
+    int k = 6;
+};
+int local_friend() {
+    class Local {
+        friend class Outside;
+    };
+    Local l;
+    (void)l;
+    Outside o;            // must still be ::Outside
+    return o.k;
+}
+
+// A name the friend declaration sees FIRST: the lookup misses, so the name is
+// declared in the innermost enclosing NAMESPACE (not in `Solo`, and not in a
+// block). The later real declaration must coalesce with it rather than become
+// a second, unrelated class.
+class Solo {
+public:
+    friend class Ghost;
+};
+class Ghost {
+public:
+    int z = 8;
+};
+int through_ghost(Ghost* g) { return g->z; }
+
+// The elaborated-friend lookup must be the REAL one, not a raw parent-scope
+// walk: a using-directive, a using-declaration and an inline namespace all
+// make the name visible without it appearing in any enclosing scope's own
+// bucket. Missing that mints an empty `::X` that captures every later use.
+namespace ud_a {
+class Ud {
+public:
+    int v = 5;
+};
+}  // namespace ud_a
+using namespace ud_a;
+class UdFriend {
+    friend class Ud;      // hit through the using-DIRECTIVE
+};
+int ud_use() {
+    Ud u;                 // must still be ud_a::Ud
+    return u.v;
+}
+
+namespace un_a {
+class Un {
+public:
+    int v = 12;
+};
+}  // namespace un_a
+using un_a::Un;
+class UnFriend {
+    friend class Un;      // hit through the using-DECLARATION
+};
+int un_use() {
+    Un u;
+    return u.v;
+}
+
+namespace in_a {
+inline namespace in_b {
+class In {
+public:
+    int v = 13;
+};
+}  // namespace in_b
+class InFriend {
+    friend class In;      // hit through the INLINE namespace
+};
+int in_use() {
+    In i;
+    return i.v;
+}
+}  // namespace in_a
+
+int main() {
+    Cache cache;
+    cache.add(4);
+    cache.add(5);
+    cache.add(6);
+
+    Owner owner;
+    owner.attach(&cache);
+
+    // 1. member call through the befriended class's pointer
+    if (owner.total() != 15) return 50;
+    // 2. nested type of the befriended class named from the friend's scope
+    if (owner.first_depth() != 4) return 51;
+    // 3. the `friend struct` spelling
+    Producer p;
+    Sink sink;
+    if (p.feed(&sink) != 7) return 52;
+    if (sink.taken != 7) return 53;
+    // 4. friend declared in a NESTED class
+    Outer::Inner inner;
+    if (inner.peek(&cache) != 3) return 54;
+    // 5. the real class is still reachable at namespace scope
+    Cache other;
+    other.add(9);
+    if (other.sum() != 9) return 55;
+    // 6. nested class befriending its enclosing class TEMPLATE
+    Bits<4> bits;
+    bits.data_[2] = 9;
+    if (bits.at(2).get() != 9) return 56;
+    // 7. a class visible in an enclosing namespace is not re-declared
+    if (ns_a::ns_b::use() != 3) return 57;
+    // 8. same through a forward declaration + a pointer member
+    ns_c::ns_d::Holder h;
+    ns_c::Fwd f;
+    h.p = &f;
+    if (ns_c::through(h) != 11) return 58;
+    // 9. a local class's friend decl must not bury the outer class
+    if (local_friend() != 6) return 59;
+    // 10. a friend name seen before its real declaration lands in the
+    //     NAMESPACE and coalesces with that later declaration
+    Ghost ghost;
+    if (through_ghost(&ghost) != 8) return 60;
+    // 11. the friend lookup goes through a using-DIRECTIVE
+    if (ud_use() != 5) return 61;
+    // 12. ... a using-DECLARATION
+    if (un_use() != 12) return 62;
+    // 13. ... and an INLINE namespace
+    if (in_a::in_use() != 13) return 63;
+
+    return 42;
+}

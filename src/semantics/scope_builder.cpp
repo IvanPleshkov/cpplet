@@ -2261,7 +2261,87 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
                 // namespace / global scope instead.
                 visit_target = current->parent;
             }
-            if (inner.kind == NodeKind::VarDecl
+            // `friend class X;` / `friend struct X;` — an elaborated-type-
+            // specifier friend declaration ([class.friend]/3,
+            // [basic.lookup.elab], [namespace.memdef]/3). It declares no
+            // MEMBER of the befriending class, and — unlike the function
+            // form above, which always re-registers one level out — it
+            // usually declares NOTHING AT ALL:
+            //   * the name is first looked up, unqualified, starting
+            //     OUTSIDE the befriending class and walking outward. On a
+            //     hit the declaration introduces no name, so `namespace a
+            //     { class X{…}; namespace b { class L{friend class X;};
+            //     … X x; … } }` keeps naming `a::X`.
+            //   * only on a MISS is the name declared, in the innermost
+            //     enclosing NAMESPACE — never in a class and never in a
+            //     block, so a local class befriending a not-yet-declared
+            //     `Q` does not bury `Q` inside the function.
+            // Registering it in the CLASS scope (the pre-#996 behaviour)
+            // minted an EMPTY nested `X` that then won every unqualified
+            // lookup of `X` inside the class's own member functions, so
+            // `X* p; … p->m` saw a class with no members and lowered to a
+            // Placeholder — `Preprocessor` befriends `HeaderTokenCache`
+            // and reads `header_cache_->entries` in a member function,
+            // cascading 14 sites in one function. A body is impossible
+            // here (`friend class X {};` is ill-formed), and a
+            // QualifiedName / TemplateId head (`friend class A::B;`,
+            // `friend class Box<T>;`) can only ever refer to an existing
+            // class, so both fall into the "declares nothing" arm.
+            bool friend_class_has_body = false;
+            for (const auto& c : inner.children) {
+                if (c && c->kind == NodeKind::ClassBody) {
+                    friend_class_has_body = true;
+                    break;
+                }
+            }
+            const bool friend_elaborated_class = has_friend
+                && current && current->kind == ScopeKind::Class
+                && current->parent
+                && inner.kind == NodeKind::ClassDecl
+                && !friend_class_has_body;
+            bool friend_class_declares_nothing = false;
+            if (friend_elaborated_class) {
+                std::string_view fname;
+                if (!inner.children.empty()
+                    && inner.children[0]
+                    && inner.children[0]->kind == NodeKind::NameRef) {
+                    fname = name_of(*inner.children[0], st);
+                }
+                // Go through the real `lookup()` rather than a hand-rolled
+                // `find_direct` walk: only it consults
+                // `Scope::using_directives`, so `namespace a { class X; }
+                // using namespace a; class L { friend class X; };` finds
+                // `a::X` instead of minting an empty `::X` that then
+                // captures every later use of the name.
+                bool found = fname.empty();
+                if (!found) {
+                    LookupRequest req;
+                    req.path.push_back(fname);
+                    req.from_scope = current->parent;
+                    req.kind = LookupKind::TypeOnly;
+                    req.tu = inner.tu_index;
+                    for (const Declaration* d : lookup(st, req).candidates) {
+                        if (d && d->kind == DeclKind::Type) {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (found) {
+                    friend_class_declares_nothing = true;
+                } else {
+                    Scope* ns = current->parent;
+                    while (ns->parent && ns->kind != ScopeKind::Global
+                           && ns->kind != ScopeKind::Namespace) {
+                        ns = ns->parent;
+                    }
+                    visit_target = ns;
+                }
+            }
+            if (friend_class_declares_nothing) {
+                // Nothing to register; the modifier hoists below key off
+                // `inner`'s ast_node and find no Declaration either.
+            } else if (inner.kind == NodeKind::VarDecl
                 || inner.kind == NodeKind::BitFieldDecl) {
                 // Same dispatch `visit` would do, but handing over
                 // this wrapper: an out-of-line static-member
