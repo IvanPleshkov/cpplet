@@ -1,6 +1,6 @@
 # By-value class parameters: who constructs, who destroys
 
-Status: **design, decisions D1–D4 taken 2026-08-27; D5–D6 open.**
+Status: **design complete — D1–D6 decided 2026-08-27. Next: implementation (§7).**
 Owner: the expensive model (three subsystems, one invariant — not an
 agent task). Blocks: #964 (parser rung) via #977 → #983; parks #965.
 
@@ -130,18 +130,22 @@ shrinks the question:
     destroys its elements (lower_class_init.cpp:1086). Namespace-scope
     `__ginit_` temps (lower_class_init.cpp:380) are never destroyed —
     unclear whether any rule makes that right.
-  Decision needed: migration scope — (a) the 3 D2 rows only; (b) all 10
-  full-expression rows in one change; (c) (b) in two commits — D2 rows +
-  the generalised frame first (lands #977), the other 7 rows second.
-  Recommendation: (c).
+  DECIDED (c): two commits — first the generalised full-expression frame
+  carrying both predicates + the 3 D2 rows + `make_call`/
+  `init_by_value_param` (lands with #977); second the other 7 rows plus
+  #1001 (mem-initialiser temps) and #1002 (`__il_arr` elements), each
+  with its own gate.
 
 **D6 — body-less callees.** Intrinsics (`try_intrinsic`) and
 `try_dispatch_meta` callees create no activation. Under D2 nothing
 changes for them: the caller builds and destroys the temp; the only
 requirement is that no intrinsic keeps a received `Value` beyond the
-full-expression. Decision needed: confirm (one grep of intrinsics that
-store a struct `Value` across calls — `RuntimeHost` handles, thread
-payloads) or exempt them from `init_by_value_param` explicitly.
+full-expression. DECIDED: no exemption by default — the caller builds and destroys the
+temp for a body-less callee exactly as for any other. Step 0 of the
+implementation is the grep (intrinsics / `RuntimeHost` handles / thread
+payloads that retain a struct `Value` past the call); any hit becomes
+an explicit, commented exemption in `init_by_value_param`, never an
+implicit one.
 
 ## 5. Acceptance set (exists)
 
@@ -177,7 +181,7 @@ re-proposed.
 
 ## 7. Order of work
 
-D5 table → prototype `make_call` + `init_by_value_param` +
+Step 0: D6 grep → prototype `make_call` + `init_by_value_param` +
 full-expression cleanup WITHOUT removing old registrations → acceptance
 set under POISON → migrate the by-value rows of D5 → land with #977 →
 #983 (forwarding pack) → parser rung → #1000 (return-site twin).
