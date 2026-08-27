@@ -1,0 +1,151 @@
+(Module
+  (Class S
+    (Field a (Int 32 signed))
+    (Field b (Int 32 signed))
+    (Methods S S S ~S))
+  (Class C
+    (Field a (Int 32 signed))
+    (Methods C C ~C))
+  (Function S::S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess S.a
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 1)))
+        (ExprStmt
+          (Assign
+            (FieldAccess S.b
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 2))))))
+  (Function S::S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Param o (RvalueReference (Struct S)))
+    (Local __most_derived (Bool)))
+  (Function S::S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Param  (Reference (Struct S)))
+    (Local __most_derived (Bool)))
+  (Function get
+    (Returns (Struct S))
+    (Param r (Reference (Struct S)))
+    (Body
+      (Block
+        (Return
+          (LValueToRValue
+            (UnaryOp AddrOf
+              (VarRef r)))))))
+  (Function C::C
+    (Returns (Void))
+    (Param this (Pointer (Struct C)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess C.a
+              (UnaryOp Deref
+                (VarRef this)))
+            (IntConst 7))))))
+  (Function C::C
+    (Returns (Void))
+    (Param this (Pointer (Struct C)))
+    (Param o (Reference (Struct C)))
+    (Local __most_derived (Bool))
+    (Body
+      (Block
+        (ExprStmt
+          (Assign
+            (FieldAccess C.a
+              (UnaryOp Deref
+                (VarRef this)))
+            (LValueToRValue
+              (FieldAccess C.a
+                (VarRef o))))))))
+  (Function keep_copy
+    (Returns (Struct C))
+    (Param r (Reference (Struct C)))
+    (Local __retcpy_0 (Struct C))
+    (Body
+      (Block
+        (Return
+          (ExprBlock
+            (VarDecl __retcpy_0)
+            (ExprStmt
+              (Call C
+                (UnaryOp AddrOf
+                  (VarRef __retcpy_0))
+                (UnaryOp AddrOf
+                  (VarRef r))))
+            (LValueToRValue
+              (VarRef __retcpy_0)))))))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local s (Struct S))
+    (Local c (Struct C))
+    (Local __tmp_0 (Struct S))
+    (Local __tmp_1 (Struct C))
+    (Body
+      (Block
+        (Block
+          (VarDecl s)
+          (ExprStmt
+            (Call S
+              (UnaryOp AddrOf
+                (VarRef s)))))
+        (Block
+          (VarDecl c)
+          (ExprStmt
+            (Call C
+              (UnaryOp AddrOf
+                (VarRef c)))))
+        (Return
+          (BinaryOp Add
+            (LValueToRValue
+              (FieldAccess S.b
+                (Materialize
+                  (Call get
+                    (UnaryOp AddrOf
+                      (VarRef s))))))
+            (LValueToRValue
+              (FieldAccess C.a
+                (Materialize
+                  (Call keep_copy
+                    (UnaryOp AddrOf
+                      (VarRef c))))))))
+        (Cleanup
+          (ExprStmt
+            (Call ~C
+              (UnaryOp AddrOf
+                (VarRef __tmp_1))))
+          (ExprStmt
+            (Call ~S
+              (UnaryOp AddrOf
+                (VarRef __tmp_0))))
+          (ExprStmt
+            (Call ~C
+              (UnaryOp AddrOf
+                (VarRef c))))
+          (ExprStmt
+            (Call ~S
+              (UnaryOp AddrOf
+                (VarRef s))))))))
+  (Function S::~S
+    (Returns (Void))
+    (Param this (Pointer (Struct S)))
+    (Body
+      (Block)))
+  (Function C::~C
+    (Returns (Void))
+    (Param this (Pointer (Struct C)))
+    (Body
+      (Block)))
+  (Entry main))

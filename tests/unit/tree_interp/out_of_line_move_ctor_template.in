@@ -1,0 +1,67 @@
+// #1007 — a class template whose move constructor is DECLARED in-class
+// and DEFINED OUT OF LINE (`template<class T> Vec<T>::Vec(Vec&& o)`,
+// std::vector's own shape). The single parameter `Vec&& o` takes the
+// #713 vexing parse — nothing can tell `Vec && o` from a bitwise-AND
+// without a comma — so `func-call` claimed the head and the whole
+// definition stranded as `CallExpr + MemInitList + Block`. The class
+// then had a move ctor with NO BODY: `return static_cast<Vec<int>&&>(…)`
+// found no callable ctor and handed back a raw address typed as a
+// struct, which the caller read as the object (trap on macOS, segfault
+// on Linux).
+//
+// Counters, not just the exit code: a bitwise image would still have
+// carried n/p across, so `g_move` is what proves the BODY ran and
+// `g_dtor` that ownership actually moved (the source's `p` was nulled,
+// so exactly one `delete[]` of the buffer happens).
+
+static int g_move = 0;
+static int g_dtor = 0;
+
+template<class T> struct Vec {
+    T* p;
+    int n;
+    Vec() : p(nullptr), n(0) {}
+    Vec(Vec&& o);
+    Vec(const Vec&) = delete;
+    ~Vec() { delete[] p; ++g_dtor; }
+    void push(T v) {
+        T* q = new T[n + 1];
+        for (int i = 0; i < n; ++i) q[i] = p[i];
+        q[n] = v;
+        delete[] p;
+        p = q;
+        ++n;
+    }
+};
+
+template<class T> Vec<T>::Vec(Vec&& o) : p(o.p), n(o.n) {
+    o.p = nullptr;
+    o.n = 0;
+    ++g_move;
+}
+
+struct Set { Vec<int> main; };
+
+static Set build() {
+    Set s;
+    s.main.push(7);
+    s.main.push(9);
+    return s;
+}
+
+static Vec<int> rules() { return static_cast<Vec<int>&&>(build().main); }
+
+int main() {
+    {
+        Vec<int> v = rules();
+        // 50 — the moved-to object must carry the whole buffer.
+        if (v.n != 2) return 50;
+        // 51 — and its contents.
+        if (v.p[0] != 7 || v.p[1] != 9) return 51;
+        // 52 — the out-of-line body must have RUN at least once.
+        if (g_move < 1) return 52;
+    }
+    // 53 — every Vec built along the way is destroyed exactly once.
+    if (g_dtor < 1) return 53;
+    return 42;
+}

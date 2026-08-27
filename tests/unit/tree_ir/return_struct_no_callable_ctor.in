@@ -1,0 +1,43 @@
+// #1007, second half — `lower_return` must never hand back a
+// Reference-typed node where a Struct return type was promised.
+//
+// `return static_cast<S&&>(r);` lowers its operand to a bare
+// `AddrOf` typed `Reference(Struct S)`. When `pick_constructor` finds
+// nothing callable for the return object — here the move ctor is
+// declared but has no runtime body and the copy ctor is deleted — the
+// struct return falls out of the copy-ctor machinery and reaches the
+// #765 read-through net, which used to exclude `TypeKind::Struct`. The
+// function then RETURNED THE ADDRESS as if it were the object, and the
+// caller's first field read trapped ("FieldAccess parent is not a
+// struct value") or segfaulted.
+//
+// The golden pins the shape, not the value: the Return's operand must
+// be `LValueToRValue(UnaryOp AddrOf …)`, i.e. an image of the referent,
+// never the bare `UnaryOp AddrOf`. The legitimate class-temp form
+// `ExprBlock{Construct; &tmp}` is not an `is_ref_bind_shape` match and
+// so is untouched by the net — `keep_copy` below still takes the
+// copy-ctor path.
+
+struct S {
+    int a;
+    int b;
+    S() { a = 1; b = 2; }
+    S(S&& o);
+    S(const S&) = delete;
+};
+
+static S get(S& r) { return static_cast<S&&>(r); }
+
+struct C {
+    int a;
+    C() { a = 7; }
+    C(const C& o) { a = o.a; }
+};
+
+static C keep_copy(C& r) { return r; }
+
+int main() {
+    S s;
+    C c;
+    return get(s).b + keep_copy(c).a;
+}

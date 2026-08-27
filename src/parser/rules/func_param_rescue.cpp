@@ -276,32 +276,14 @@ public:
         // rule and has to recognise exactly the same silhouette to
         // defer (#713).
         if (!is_vexing_param_paren_expr(pe)) return {};
-        const Node& lhs = *inner.children[0];
-        const Node& rhs = *inner.children[1];
-
         // Synthesise ReferenceType(lhs) / PointerType(lhs). The
         // `&&` form stamps the rvalue-ref marker (`punct_id =
         // LogicalAnd`) so template-deduction's forwarding-ref
-        // special case fires on the resulting pattern.
-        const NodeKind wrap_kind =
-            (inner.punct_id == PunctuatorId::Star)
-                ? NodeKind::PointerType
-                : NodeKind::ReferenceType;
-        auto wrap = fresh(wrap_kind, lhs, lhs);
-        wrap->punct_id = (inner.punct_id == PunctuatorId::LogicalAnd)
-            ? PunctuatorId::LogicalAnd
-            : PunctuatorId::Amp;
-        wrap->children.push_back(deep_copy(lhs));
-
-        auto pd = fresh(NodeKind::ParamDecl, lhs, rhs);
-        pd->children.push_back(std::move(wrap));
-        pd->children.push_back(deep_copy(rhs));
-
-        auto pl = fresh(NodeKind::ParamList, lhs, rhs);
-        pl->children.push_back(std::move(pd));
-
+        // special case fires on the resulting pattern. The decode
+        // lives in `make_vexing_param_list` because `ctor-def` has to
+        // perform exactly the same one on the ArgList spelling (#1007).
         auto pg = fresh(NodeKind::ParenGroup, *pe, *pe);
-        pg->children.push_back(std::move(pl));
+        pg->children.push_back(make_vexing_param_list(inner));
         return {1, std::move(pg)};
     }
 };

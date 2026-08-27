@@ -2106,15 +2106,33 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
             //     the OPERAND's reference type — so every `return f();`
             //     of a `T&`/`T&&`-returning `f` got double-dereferenced.
             //
-            // Deliberately scoped to non-class, non-array returns on
-            // top of that. A struct return reaching this point has
-            // already passed the copy-ctor / NRVO / slicing machinery
-            // above, which owns the decision of how a class value
-            // leaves the frame; second-guessing it here would perturb
-            // #451/#469/#621. An array return (`static_cast<A3&>(arr)`
-            // behind `auto`, which cpplet does not decay yet) has no
-            // meaningful read-through at all, so the net must not have
-            // an opinion about a shape it does not model.
+            // Deliberately scoped to non-array returns on top of that.
+            // An array return (`static_cast<A3&>(arr)` behind `auto`,
+            // which cpplet does not decay yet) has no meaningful
+            // read-through at all, so the net must not have an opinion
+            // about a shape it does not model.
+            //
+            // #1007 — STRUCT returns used to be excluded too, on the
+            // reasoning that the copy-ctor / NRVO / slicing machinery
+            // above owns how a class value leaves the frame. It owns
+            // the decision, but not every outcome: when
+            // `pick_constructor` finds nothing callable (`cc == nullptr`
+            // — a declared-only copy/move ctor, e.g. #1007's out-of-line
+            // move ctor that never reached the instance), the struct
+            // return falls through to HERE with a bare
+            // `AddrOf` typed `Reference(Struct)` and the function then
+            // returned a raw ADDRESS where a struct value was promised.
+            // The caller read the pointer bits as the object and trapped
+            // at its first field ("FieldAccess parent is not a struct
+            // value"), or segfaulted on Linux. Extending the net does
+            // NOT second-guess that machinery: `is_ref_bind_shape`
+            // deliberately does not match the `ExprBlock{Construct;
+            // &tmp}` form every legitimate class temp takes (see its
+            // comment), so the only struct shape that can reach the
+            // read-through is the pathological bare bind. A bitwise
+            // image is still not a copy — the operand's ownership is
+            // not transferred — but it is a value of the promised
+            // TYPE, which the address never was.
             //
             // The read-through is typed with the REFERENT's type, not
             // `ret_t`. Typing it `ret_t` made the node lie about its
@@ -2130,7 +2148,6 @@ IrNodePtr Lowerer::lower_return(const Node& n) {
                 && is_ref_bind_shape(rv.get())
                 && rv->type->pointee
                 && ret_t->kind != TypeKind::Reference
-                && ret_t->kind != TypeKind::Struct
                 && ret_t->kind != TypeKind::Array) {
                 auto rd = make_node(IrKind::LValueToRValue, n);
                 rd->type = rv->type->pointee;

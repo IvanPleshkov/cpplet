@@ -1,0 +1,108 @@
+// #1007 — the whole family the out-of-line move ctor belongs to: an
+// out-of-line CONSTRUCTOR definition whose ONLY parameter is spelled
+// with a bare type name and a `&` / `&&` / `*`. A constructor has no
+// return type, so nothing outranks `func-call` on `A::A(A& o)`, and the
+// definition stranded as loose siblings — leaving the class with a
+// bodiless ctor that every site then degraded around.
+//
+// `func-param-rescue` covers the same silhouette for a normal function
+// (its return type keeps the paren alive) and for an IN-CLASS ctor
+// declaration; only the out-of-line ctor head reached the rules already
+// folded into a CallExpr. Each counter below is what separates "the
+// body ran" from "the fields happen to look right after a bitwise
+// image".
+
+static int g_nt_ref = 0;
+static int g_nt_rref = 0;
+static int g_nt_ptr = 0;
+static int g_t_rref = 0;
+static int g_ns_nullary = 0;
+static int g_ns_rref = 0;
+
+struct P {
+    int x;
+    P() : x(0) {}
+    P(P& o);
+    P(P* q);
+};
+
+P::P(P& o) : x(o.x + 1) { ++g_nt_ref; }
+P::P(P* q) : x(q->x + 2) { ++g_nt_ptr; }
+
+struct M {
+    int x;
+    M() : x(0) {}
+    M(M&& o);
+};
+
+M::M(M&& o) : x(o.x + 3) { ++g_nt_rref; }
+
+template<class T> struct W {
+    T x;
+    W() : x(0) {}
+    W(W&& o);
+};
+
+template<class T> W<T>::W(W&& o) : x(o.x + 4) { ++g_t_rref; }
+
+// The class in a NAMESPACE. `N::Q::Q` is one FLAT QualifiedName with
+// three components, and the folded-head test used to require exactly
+// two — so both the nullary and the vexing form stranded here, while
+// `N::Q::Q(int)` (whose parameter list survives as a real ParenGroup)
+// always worked.
+namespace N {
+struct Q {
+    int x;
+    Q();
+    Q(Q&& o);
+};
+}
+
+N::Q::Q() : x(5) { ++g_ns_nullary; }
+N::Q::Q(Q&& o) : x(o.x + 6) { ++g_ns_rref; }
+
+int main() {
+    P a;
+    a.x = 10;
+    P b(a);
+    // 50 — `P::P(P& o)` body ran with the right operand.
+    if (b.x != 11) return 50;
+    // 51
+    if (g_nt_ref != 1) return 51;
+
+    P c(&a);
+    // 52 — `P::P(P* q)`.
+    if (c.x != 12) return 52;
+    // 53
+    if (g_nt_ptr != 1) return 53;
+
+    M m;
+    m.x = 20;
+    M m2(static_cast<M&&>(m));
+    // 54 — `M::M(M&& o)`.
+    if (m2.x != 23) return 54;
+    // 55
+    if (g_nt_rref != 1) return 55;
+
+    W<int> w;
+    w.x = 30;
+    W<int> w2(static_cast<W<int>&&>(w));
+    // 56 — the class-template instance's out-of-line body.
+    if (w2.x != 34) return 56;
+    // 57
+    if (g_t_rref != 1) return 57;
+
+    N::Q q;
+    // 58 — the namespace-qualified NULLARY out-of-line ctor.
+    if (q.x != 5) return 58;
+    // 59
+    if (g_ns_nullary != 1) return 59;
+
+    N::Q q2(static_cast<N::Q&&>(q));
+    // 60 — the namespace-qualified vexing form.
+    if (q2.x != 11) return 60;
+    // 61
+    if (g_ns_rref != 1) return 61;
+
+    return 42;
+}

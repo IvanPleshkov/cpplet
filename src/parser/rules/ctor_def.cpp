@@ -21,28 +21,65 @@ std::string_view qualifier_name(const Node& q) {
     return {};
 }
 
+// `R::R` / `Arr<T>::Arr` / `N::R::R` — the callee half of an out-of-line
+// ctor head: a nested-name-specifier whose trailing name repeats as the
+// member. Requiring the qualifier and the member name to agree is what
+// makes the silhouette a constructor and nothing else. #548.
+//
+// The QualifiedName is FLAT — `N::A::A` is one node with three NameRef
+// children, not a nested pair — so the test reads the LAST TWO
+// components. It used to require exactly two children, which silently
+// excluded every out-of-line ctor of a class inside a namespace: the
+// nullary `N::A::A() {}` stranded as loose siblings the same way #1007's
+// `Vec<T>::Vec(Vec&&)` did. (`N::A::A(int)` was never affected — its
+// parameter list survives as a real ParenGroup, so the non-folded branch
+// below claims it, and that branch never had an arity limit.)
+bool is_out_of_line_ctor_callee(const Node* callee) {
+    if (!callee || callee->kind != NodeKind::QualifiedName
+        || callee->children.size() < 2) return false;
+    const std::size_t last = callee->children.size() - 1;
+    const Node* q = callee->children[last - 1].get();
+    const Node* m = callee->children[last].get();
+    if (!q || !m || m->kind != NodeKind::NameRef) return false;
+    const std::string_view qn = qualifier_name(*q);
+    return !qn.empty() && qn == m->text;
+}
+
 // `R::R()` / `Arr<T>::Arr()` — an out-of-line constructor head with an
 // EMPTY parameter list. Nothing distinguishes it from a call at parse
 // time, and `func-call` fires first (the member-function form only
 // escapes because its return type lets `func-def` claim the shape
 // earlier), so ctor-def has to accept the already-folded
-// `CallExpr(QualifiedName, ArgList)`. Requiring the qualifier and the
-// member name to agree is what makes the silhouette a constructor and
-// nothing else; a non-empty ArgList is a real call. #548.
+// `CallExpr(QualifiedName, ArgList)`; a non-empty ArgList is a real
+// call — except for the one shape below. #548.
 bool is_folded_nullary_ctor_head(const Node& n) {
     if (n.kind != NodeKind::CallExpr || n.children.size() != 2) return false;
-    const Node* callee = n.children[0].get();
     const Node* args = n.children[1].get();
-    if (!callee || !args) return false;
+    if (!args) return false;
     if (args->kind != NodeKind::ArgList || !args->children.empty()) return false;
-    if (callee->kind != NodeKind::QualifiedName || callee->children.size() != 2) {
-        return false;
-    }
-    const Node* q = callee->children[0].get();
-    const Node* m = callee->children[1].get();
-    if (!q || !m || m->kind != NodeKind::NameRef) return false;
-    const std::string_view qn = qualifier_name(*q);
-    return !qn.empty() && qn == m->text;
+    return is_out_of_line_ctor_callee(n.children[0].get());
+}
+
+// #1007 — the SAME fold, one parameter later. An out-of-line ctor whose
+// only parameter is spelled with a bare type name and a `&` / `&&` / `*`
+// (`Vec<T>::Vec(Vec&& o)`, `A::A(A* p)`) hits the #713 vexing parse:
+// nothing can tell `Vec && o` from a bitwise-AND without a comma, so
+// `param-list` refuses the group, `func-call` claims the head, and the
+// whole definition strands as `CallExpr + MemInitList + Block` — the
+// class then has a MOVE CTOR WITH NO BODY and every copy-init of it
+// degrades to a bitwise image. `func-param-rescue` cannot save it: it
+// needs a surviving ParenExpr, and it only accepts the bodiless ctor
+// silhouette inside a ClassBody. Recognise the folded form here instead,
+// exactly as the nullary case above does, and hand the ArgList's single
+// BinaryOp to the shared decoder. Returns that BinaryOp, or null.
+const Node* folded_vexing_ctor_param(const Node& n) {
+    if (n.kind != NodeKind::CallExpr || n.children.size() != 2) return nullptr;
+    if (!is_out_of_line_ctor_callee(n.children[0].get())) return nullptr;
+    const Node* args = n.children[1].get();
+    if (!args || args->kind != NodeKind::ArgList
+        || args->children.size() != 1) return nullptr;
+    const Node* inner = args->children[0].get();
+    return is_vexing_param_binop(inner) ? inner : nullptr;
 }
 
 std::optional<Match> try_match(Node& p, std::size_t i) {
@@ -66,10 +103,15 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     // The head is one sibling (`R::R()` already folded to a CallExpr)
     // or two (`Name`, `ParenGroup`).
     bool folded = false;
+    const Node* vexing_param = nullptr;
     if (in_class) {
         if (n->kind != NodeKind::NameRef) return std::nullopt;
     } else {
         folded = is_folded_nullary_ctor_head(*n);
+        if (!folded) {
+            vexing_param = folded_vexing_ctor_param(*n);
+            folded = (vexing_param != nullptr);
+        }
         if (!folded && n->kind != NodeKind::QualifiedName) return std::nullopt;
         // Out-of-line ctor has no return type; a leading type-shaped
         // sibling means this is an out-of-line MEMBER FUNCTION, not a
@@ -101,13 +143,16 @@ std::optional<Match> try_match(Node& p, std::size_t i) {
     auto rep = fresh(NodeKind::CtorDef, *n, *b);
     rep->is_noexcept = spec_noexcept;
     if (folded) {
-        // Unfuse the call back into (name, empty ParamList). Only now
-        // that the whole shape has matched — a rule must not mutate
-        // before it commits (#501).
+        // Unfuse the call back into (name, ParamList). Only now that the
+        // whole shape has matched — a rule must not mutate before it
+        // commits (#501). The parameter list is empty for `R::R()` and
+        // the decoded single declarator for the #1007 vexing form.
         NodePtr call = std::move(p.children[i]);
-        NodePtr empty_params = fresh(NodeKind::ParamList, *call, *call);
+        NodePtr params = vexing_param
+            ? make_vexing_param_list(*vexing_param)
+            : fresh(NodeKind::ParamList, *call, *call);
         rep->children.push_back(std::move(call->children[0]));
-        rep->children.push_back(std::move(empty_params));
+        rep->children.push_back(std::move(params));
     } else {
         rep->children.push_back(std::move(p.children[i]));
         rep->children.push_back(

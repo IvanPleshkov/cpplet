@@ -1455,18 +1455,54 @@ inline bool is_func_param_paren(const Node* pg) {
 // ParenExpr as a direct-initialiser and turn the declaration into a
 // variable — can defer to the rescue. [dcl.ambig.res] agrees with the
 // deferral: what can be a declaration IS a declaration.
+//
+// The predicate comes in two layers because the SAME mis-fold reaches
+// the declaration rules inside more than one container: a ParenExpr for
+// the plain declarator, and an ArgList when `func-call` got to the head
+// first (#1007 — an out-of-line ctor has no return type to outrank it).
+// `is_vexing_param_binop` names the shared core.
+inline bool is_vexing_param_binop(const Node* inner) {
+    if (!inner || inner->kind != NodeKind::BinaryOp) return false;
+    if (inner->punct_id != PunctuatorId::Amp
+        && inner->punct_id != PunctuatorId::Star
+        && inner->punct_id != PunctuatorId::LogicalAnd) return false;
+    if (inner->children.size() != 2) return false;
+    if (!inner->children[0] || !inner->children[1]) return false;
+    if (!is_type_kind(inner->children[0]->kind)) return false;
+    return inner->children[1]->kind == NodeKind::NameRef;
+}
+
 inline bool is_vexing_param_paren_expr(const Node* pe) {
     if (!pe || pe->kind != NodeKind::ParenExpr) return false;
     if (pe->children.size() != 1 || !pe->children[0]) return false;
-    const Node& inner = *pe->children[0];
-    if (inner.kind != NodeKind::BinaryOp) return false;
-    if (inner.punct_id != PunctuatorId::Amp
-        && inner.punct_id != PunctuatorId::Star
-        && inner.punct_id != PunctuatorId::LogicalAnd) return false;
-    if (inner.children.size() != 2) return false;
-    if (!inner.children[0] || !inner.children[1]) return false;
-    if (!is_type_kind(inner.children[0]->kind)) return false;
-    return inner.children[1]->kind == NodeKind::NameRef;
+    return is_vexing_param_binop(pe->children[0].get());
+}
+
+// Decode a `is_vexing_param_binop` node back into the one-parameter
+// `ParamList(ParamDecl(Reference|PointerType(X), y))` it was spelled as.
+// The `&&` form MUST stamp `punct_id` on the ReferenceType — an
+// unstamped node is undefined, not defaulted (the two consumers read
+// it opposite ways), and template deduction's forwarding-reference case
+// keys on it.
+inline NodePtr make_vexing_param_list(const Node& binop) {
+    const Node& lhs = *binop.children[0];
+    const Node& rhs = *binop.children[1];
+    const NodeKind wrap_kind = (binop.punct_id == PunctuatorId::Star)
+        ? NodeKind::PointerType
+        : NodeKind::ReferenceType;
+    auto wrap = fresh(wrap_kind, lhs, lhs);
+    wrap->punct_id = (binop.punct_id == PunctuatorId::LogicalAnd)
+        ? PunctuatorId::LogicalAnd
+        : PunctuatorId::Amp;
+    wrap->children.push_back(deep_copy(lhs));
+
+    auto pd = fresh(NodeKind::ParamDecl, lhs, rhs);
+    pd->children.push_back(std::move(wrap));
+    pd->children.push_back(deep_copy(rhs));
+
+    auto pl = fresh(NodeKind::ParamList, lhs, rhs);
+    pl->children.push_back(std::move(pd));
+    return pl;
 }
 
 // #947 — the SECOND silhouette a single-parameter declarator collapses
