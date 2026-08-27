@@ -5,7 +5,7 @@ sources — first "does it compile", then "does it RUN". §1 is the three
 instruments and how to run them, §2 where they stand, §3 the method lessons
 that cost time to learn, §4 a one-row-per-wave history.
 
-Updated: **2026-08-26, tree 75cf5144.**
+Updated: **2026-08-27, tree 435ad552** (night run; the 2026-08-26 daytime state is in the row above the last one in §4).
 This file used to be a chronological log — 2113 lines, one prose section per
 measurement wave since 2026-08-19. That narrative is preserved in git and is
 the place to look for the reasoning behind any row below:
@@ -125,37 +125,46 @@ is — see §3.6. `CPPLET_TRACE_CALLS=1` is inherited; keep the log (§3.5).
 
 | instrument | value | measured |
 |---|---|---|
-| per-TU sweep | **194/195 clean** — the only failure is `src/ir/lower_collect.cpp` (#978). The full run read 193/195: the other failure was a bare `stderr` in constraint.cpp from the same day's #734 (host got `<cstdio>` transitively, our std/ does not), fixed in 75cf5144. The two C-interop-gated TUs were freed by #840/#841 on 2026-08-22 | 2026-08-26, this tree, `tools/self-interp-sweep.sh`, 28 min |
-| whole-program ladder | **rc=1**, no IR, 138 s, 13 × `undeclared identifier 'levels'` — blocked by **#978** | 2026-08-26, this tree, `tools/self-interp-ladder.sh` |
-| — last good run | rc=0, **1387 Placeholders**, stderr empty; **63 625** IR functions of which **611** carry Placeholders (1021 in own code, 366 in std/ instances) | 6d65bb9c |
-| execution ladder p1–p7 | **42** — all seven translation phases self-execute (phase 4's byte-identity with the host build was established 2026-08-25, ladder wave 6, by a dump-comparison probe; the shipped `p4` probe asserts the expansion count) | 2026-08-26, this tree (1 s · 1 s · 7 s · 20 s · 18 s · 7 s · 8 s) |
-| execution ladder `parser` | trap: `FieldAccess index out of range: field #0 (kind) of class NodePayload [28 fields], but the value holds 0 and its runtime class is Rule (at src/parser/skeleton.cpp:114:34)` — **#964**, mechanism **#977** | 2026-08-26, this tree, 274 s over 116 TUs |
+| per-TU sweep | **195/195 clean** — first time every TU lowers (#978 fixed the only failure). Measured on the Linux gate box at 6c4ce78a; a later run on 435ad552 concurrent with the ladder showed two 45 s timeouts (fold_constants.cpp, overload.cpp) — the §3.11 phantom, re-run alone: clean | 2026-08-27, `tools/self-interp-sweep.sh -j8` on the 16-core server, ≈4 min |
+| whole-program ladder | **rc=0, 962 Placeholders**, stderr empty; **65 515** IR functions of which **600** carry Placeholders. Night trajectory: rc=1 (no IR) → #978 → 1054 → seven src/-touching fixes → 962 (§3.3 caveat: compiler and corpus move together) | 2026-08-27, 435ad552, `tools/self-interp-ladder.sh` on the server: 47 min, RSS 31 GB (g++ build; the Mac's clang build needed ~6 GB) |
+| — previous good run | rc=0, 1387 Placeholders; 63 625 functions / 611 with Placeholders | 6d65bb9c (2026-08-24) |
+| execution ladder p1–p7 | **42** — unchanged | 2026-08-26 |
+| execution ladder `parser` | trap unchanged: `FieldAccess index out of range … runtime class is Rule (at src/parser/skeleton.cpp:114:34)` — **#964**; mechanism split: #977 (by-value/xvalue move-construct, patched but NOT landed — see #965) and **#983** (a by-value class parameter reached through a perfect-forwarding pack, `make_unique<Phase>(std::move(v))`, still raw-copied) | 2026-08-27, re-run four times by the #965 agent after each rework — identical trap |
 
-Placeholder histogram of the last good run (6d65bb9c, 1387 total), top 6:
+Placeholder histogram at 435ad552 (962 total), top 8 — by reason only: the
+per-file column is unreliable for header-origin nodes until #993 lands:
 
-| n | kind |
-|---:|---|
-| 473 | call target unresolved |
-| 235 | member-call on non-class type |
-| 225 | ambiguous or unresolved name |
-| 144 | unsupported statement kind |
-| 120 | member-access on non-class type |
-| 41 | subscript: base has no type |
+| n | kind | issue |
+|---:|---|---|
+| 144 | ambiguous or unresolved name: stderr (no decl) | #877 (deferred with the C surface) |
+| 44 | member is not a data field | #989 (instance key ignores the argument's namespace) |
+| 31 | compound-assign: child didn't lower | #991 (mostly downstream of #992) |
+| 55 | member-call on non-class type: (Reference ?).begin / .end | #996 closed 14 of 71; rest #997 + unattributed |
+| 24 | method not found | — |
+| 39 | unsupported statement kind: TokenKw / TokenPunct | std/ios, std/chrono remainder after #988 |
+| 35 | ambiguous or unresolved name: p_ / N | #990 (std/atomic circular bases) + uninstantiated primaries |
+| 24 | call target unresolved: __variant_detail::tget<…>::cat / ::at | #992 (dead second instance) |
 
 ### Open blockers
 
-* **#978** (parser) — a `ns::`-qualified template-id nested THREE deep at
-  block scope folds as a `<` comparison; `lower_collect.cpp:4074`
-  (`std::vector<std::pair<std::size_t, std::vector<Sub>>> levels;`) loses its
-  declaration. Two deep, or the same spelling at namespace scope, is fine.
-  Added by #764's own fix (839bdba6) — see §3.3. **Gates the whole-program
-  ladder metric entirely.**
+* ~~#978~~ — fixed 2026-08-27 (53611725); the ladder metric is live again.
 * **#964** (ladder) — a live rule object's storage is recycled into a `Node`;
   the parser rung stops here.
-* **#977** (ir) — #964's mechanism: a by-value parameter whose type is a
-  class-template INSTANCE, initialised from an xvalue, is raw-copied with no
-  move ctor, so the caller keeps ownership and destroys it. Through std/ this
-  is every `f(std::move(unique_ptr))` / `f(std::move(vector<unique_ptr>))`.
+* **#977** (ir) + **#965** (ownership) — #977's fix alone regresses
+  std/ranges (`reverse_view(V v) : base_(std::move(v))`) because the by-value
+  parameter object had no owner: the interpreter binds it by copying the
+  Value, the caller destroyed the temp, the callee never destroyed the
+  parameter. The night run built the model "callee owns and destroys its
+  by-value class parameters; the caller releases the temp" (patch
+  `run/local/965-full.patch`, 4 fix rounds × 3 review rounds, unit 1824/0/1
+  and full std 860/0/1 on the gate) but every review round found one more
+  argument path without a matching release/construct (ternary, comma,
+  `operator[]`, a reference-typed Ternary) — NOT landed; needs the
+  site-by-site audit of every path that reaches a by-value class parameter.
+* **#983** (ir) — the OTHER half of #964's mechanism: a by-value class
+  parameter reached through a perfect-forwarding pack
+  (`std::make_unique<RuleFixpointPhase>(select_rules(...), …)`) is raw-copied
+  even with #977 applied; the parser rung stops here until both land.
 * Standing, not on the critical path but visible in the histogram: **#877**
   (unqualified `stderr` — 85 sites, deferred with the FILE\*/C surface),
   **#882** (no aggregate predicate anywhere), **#870**, **#883**, **#884**.
@@ -328,6 +337,7 @@ narrative for any row is in `git show cd53d3da:docs/self-interp-recon.md`.
 | 08-25 lw7 | — | — | — | parser rung: `assign` dispatches, dies at std/vector:259 | #902 #909 #921 #946 #947 #948 #949 | #950 #951 #952 |
 | 08-25 lw8 | 6d65bb9c | — | rc=0, **1387** (6d65bb9c, 08-24) | parser rung at skeleton.cpp:114, `try_apply_at` ×2, 4578 trace lines | #952 #956 #957 #958 #959 | #953 #954 #955 #960 |
 | 08-26 | 5c401f0b | 194/195 (#978) | **rc=1**, no IR (#978) | same trap, `try_apply_at` ×2, 5149 lines | 27-commit bug run, none ladder-selected | #977 #978 |
+| 08-26/27 night | 435ad552 | **195/195** | **rc=0, 1054 → 962** | parser rung unchanged (#964 → #983) | #978 #981 #971 #975 #903 #987 #988 #996 | #983–#999 |
 
 **Root-cause families.** Four recur across the whole history, and none of them
 is "a missing feature".
