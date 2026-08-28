@@ -1,0 +1,113 @@
+// #1039 — a C++17 aggregate BASE slot given a SCALAR must not take the
+// brace-elision arm when the base is NOT an aggregate: it is
+// copy-initialised through the base's converting constructor, and the
+// resulting base subobject goes through the ownership funnel.
+// Success = 42; failing checks are numbered from 50.
+
+int ctors = 0;
+int copies = 0;
+int dtors = 0;
+
+// An owning RAII counter — a double free / a bitwise image shows up as
+// a dtor/ctor imbalance, and `p` must survive as long as the object.
+struct T {
+    int* p;
+    T() : p(nullptr) { ++ctors; }
+    T(int v) : p(new int(v)) { ++ctors; }
+    T(const T& o) : p(o.p ? new int(*o.p) : nullptr) { ++copies; }
+    ~T() { delete p; ++dtors; }
+    int get() const { return p ? *p : -1; }
+};
+
+// (1) an AGGREGATE base with a class member — brace elision still fills
+// the base's own elements from the flat list.
+struct BA { int x; T t; };
+struct DA : BA { int y; };
+
+// (3) a NON-aggregate base with a converting ctor — the #1039 shape.
+struct BC {
+    int* p;
+    BC() : p(nullptr) {}
+    BC(int v) : p(new int(v)) { ++ctors; }
+    BC(const BC& o) : p(o.p ? new int(*o.p) : nullptr) { ++copies; }
+    ~BC() { delete p; if (p) ++dtors; else ++dtors; }
+    int get() const { return p ? *p : -1; }
+};
+struct DC : BC { int k; };
+
+// (4) two bases, the second non-aggregate with a converting ctor.
+struct B1 { int a; };
+struct D2 : B1, BC { int z; };
+
+// (5) three levels: a non-aggregate base that itself derives.
+struct Mid : BC { int m; Mid(int v) : BC(v), m(v * 2) {} };
+struct Deep : Mid { int d; };
+
+// prvalue route (`lower_class_construct_with_bases`) — the same base
+// slots reached through a temporary rather than a declaration.
+DC make_dc() { return DC{4, 9}; }
+int sum_da(DA v) { return v.x + v.t.get() + v.y; }
+
+int main() {
+    // (1) elided aggregate base from scalars + a class member
+    {
+        T t0(7);
+        DA da{1, t0, 2};
+        if (da.x != 1) return 50;
+        if (da.t.get() != 7) return 51;
+        if (da.y != 2) return 52;
+        if (da.t.p == t0.p) return 53;   // must be its own copy
+    }
+    // (2) explicit base braces
+    {
+        T t1(9);
+        DA db{{3, t1}, 4};
+        if (db.x != 3) return 54;
+        if (db.t.get() != 9) return 55;
+        if (db.y != 4) return 56;
+        if (db.t.p == t1.p) return 57;
+    }
+    if (ctors + copies != dtors) return 58;   // no leak, no double free
+
+    // (3) the #1039 shape: non-aggregate base, scalar element
+    {
+        DC dc{2, 5};
+        if (dc.p == nullptr) return 59;
+        if (dc.get() != 2) return 60;
+        if (dc.k != 5) return 61;
+    }
+    // (3b) same class, base given explicitly as an object
+    {
+        BC src(11);
+        DC dc2{src, 6};
+        if (dc2.get() != 11) return 62;
+        if (dc2.p == src.p) return 63;       // a copy, not an alias
+        if (dc2.k != 6) return 64;
+    }
+    // (4) two bases; the converting one is the second slot
+    {
+        D2 d2{8, 12, 13};
+        if (d2.a != 8) return 65;
+        if (d2.get() != 12) return 66;
+        if (d2.z != 13) return 67;
+    }
+    // (5) three levels — `Mid` is not an aggregate and takes `Mid(int)`
+    {
+        Deep dp{3, 14};
+        if (dp.get() != 3) return 68;
+        if (dp.m != 6) return 69;
+        if (dp.d != 14) return 70;
+    }
+    // (6) the PRVALUE route: same base slots, no named variable
+    {
+        DC dc3 = make_dc();
+        if (dc3.get() != 4) return 71;
+        if (dc3.k != 9) return 72;
+    }
+    {
+        T t2(5);
+        if (sum_da(DA{2, t2, 3}) != 10) return 73;
+    }
+    if (ctors + copies != dtors) return 74;   // still balanced
+    return 42;
+}

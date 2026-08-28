@@ -749,8 +749,31 @@ IrNodePtr Lowerer::lower_class_construct_with_bases(const Node& init_list,
             // handing a class value to `B`'s first scalar member. A
             // non-class element still decays exactly as before, so the
             // real elision shape `X{5}` is untouched.
+            //
+            // #1039 — unless the base is NOT an aggregate. Brace
+            // elision ([dcl.init.aggr]/15) only ever fills a
+            // SUBAGGREGATE's own elements; a base with a user-provided
+            // constructor is copy-initialised from the element instead
+            // (`struct B { B(int); }; struct DA : B { int k; };
+            // DA{2, 5}` calls `B(int)`), so such a slot takes the
+            // CONVERTING funnel entry (#1042) and the converted
+            // prvalue then matches the same-class test below. The
+            // probe stays NON-converting for an aggregate base — a
+            // scalar must not be turned into a base object there.
+            // Verdict 0 (unstamped) keeps the elision route: unknown
+            // is not a licence to synthesize a constructor call, and
+            // when no converting constructor is viable the funnel
+            // passes the value through unchanged, so the elision arm
+            // below still runs exactly as it did.
+            const bool base_not_aggregate =
+                slot_type && slot_type->class_def
+                && slot_type->class_def->aggregate_verdict >= 2;
             IrNodePtr probe =
-                own_aggregate_element(lower_expr(*elem), slot_type, *elem);
+                base_not_aggregate
+                    ? own_converted_aggregate_element(lower_expr(*elem),
+                                                      slot_type, *elem)
+                    : own_aggregate_element(lower_expr(*elem), slot_type,
+                                            *elem);
             if (probe && probe->type && slot_type
                 && probe->type->kind == TypeKind::Struct
                 && probe->type->class_def == slot_type->class_def) {
@@ -3227,8 +3250,18 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
         // loudly rather than emit a silently mistyped store (#677).
         if (slot_is_base && value_ast->kind != NodeKind::InitList) {
             // #1013, declaration half of the base-slot rule above.
-            IrNodePtr probe = own_aggregate_element(lower_expr(*value_ast),
-                                                    field_type, *value_ast);
+            // #1039, ditto: a NON-aggregate base is copy-initialised
+            // from the element through a converting constructor, never
+            // brace-elided into its own members.
+            const bool base_not_aggregate =
+                field_type && field_type->class_def
+                && field_type->class_def->aggregate_verdict >= 2;
+            IrNodePtr probe =
+                base_not_aggregate
+                    ? own_converted_aggregate_element(lower_expr(*value_ast),
+                                                      field_type, *value_ast)
+                    : own_aggregate_element(lower_expr(*value_ast),
+                                            field_type, *value_ast);
             if (probe && probe->type && field_type
                 && probe->type->kind == TypeKind::Struct
                 && probe->type->class_def == field_type->class_def) {
@@ -3266,7 +3299,20 @@ bool Lowerer::emit_class_aggregate_assigns(IrNode& block, Class* cls,
                 if (!e2) { ++kk; continue; }
                 if (e2->kind == NodeKind::DesignatedInit) break;
                 TypePtr bft = base_cls->fields[f].type;
-                IrNodePtr v = to_rvalue(lower_expr(*e2));
+                // #1039 — the brace-ELIDED base's own elements are
+                // aggregate elements like any other and must go
+                // through the ownership funnel: `to_rvalue` stored a
+                // bitwise IMAGE of a class-typed element into the
+                // base's field (`struct BA { int x; T t; }; struct DA
+                // : BA { int y; }; DA d{1, t0, 2}` left `d.t` aliasing
+                // `t0`'s heap — both destructors then freed it), and it
+                // skipped the converting-constructor tail every other
+                // element site runs. This is the elision half of the
+                // base row in docs/design/consolidation/ownership.md;
+                // the prvalue route's own elision arm already funnels
+                // through `lower_aggregate_element`.
+                IrNodePtr v =
+                    own_converted_aggregate_element(lower_expr(*e2), bft, *e2);
                 if (!v) return false;
                 auto outer_fa = make_node(IrKind::FieldAccess, *e2);
                 outer_fa->class_ref = cls;
