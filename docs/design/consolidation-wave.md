@@ -144,18 +144,24 @@ sessions, delegable steps in the night runs):
    `decltype`, `noexcept`, `requires`) are not a separate bucket because
    they do not survive into Tree IR, and the `va_list` (#877) and
    all-literal exemptions are not encoded yet.
-2. **Hoists that cannot change output** — D1, ~~D2~~, ~~D5~~
+2. **Hoists that cannot change output** — ~~D1~~, ~~D2~~, ~~D5~~
    (`ctor_has_runtime_body`),
    A1 (`Pos`/`Contract` with the engine re-expressed, byte-identical),
    C1 (lift `arg_type_unusable` / `class_of_operand`). Delegable; a moved
-   golden is a bug. **D2 and D5 are DONE** (#1052, 2026-08-28): one
-   `peel_cv` in the new `src/semantics/ast_helpers.h`, one
-   ctor-callability predicate (`ctor_callable` and `spelled_callable`
-   deleted). No golden moved; `--dump-tree-ir` byte-identical over 1313
-   programs. D1 still has the `child_at`/`peel_parens` copies to hoist —
-   `ast_helpers.h` already exists as its landing place, and its
-   `ast_helpers` namespace is what keeps the not-yet-deleted
-   anonymous-namespace `child_at` copies from becoming ADL-ambiguous.
+   golden is a bug. **D1, D2 and D5 are DONE** (#1052, 2026-08-28):
+   `src/semantics/ast_helpers.h` now holds the ONE `child_at`, `peel_cv`,
+   `peel_parens`, `is_auto_builtin` and `is_synthesised_name`; the 8+3+3+2
+   anonymous-namespace copies are `using ast_helpers::…;` lines, the two
+   `is_lvalue_arg` wrappers are gone (their four callers read
+   `value_category::is_lvalue_expr_shape` directly), and ctor-callability
+   is one predicate (`ctor_callable` and `spelled_callable` deleted). No
+   golden moved; for D1 `--dump-symbols` AND `--dump-resolved-ast` are
+   byte-identical over all 1863 unit programs, and five
+   `tests/unit/tree_interp/ast_helpers_*.in` pin one helper each — the
+   first goldens this family has ever had. The `ast_helpers` NAMESPACE is
+   load-bearing and stays: a global `child_at` would be found by ADL on
+   `Node` beside any future local copy and make the unqualified call
+   ambiguous.
 3. **The known bypass/gap fixes as ordinary issues** — #1044, #1045–#1048,
    ~~#1017 (D6)~~, #1042. Delegable with review; they are also the tests
    the later steps must keep green. **D6 is DONE** (#1052, 2026-08-28):

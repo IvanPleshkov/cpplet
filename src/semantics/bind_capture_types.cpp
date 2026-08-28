@@ -1,6 +1,7 @@
 #include "semantics/bind_capture_types.h"
 
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/deduce.h"
 #include "semantics/lookup.h"
@@ -15,10 +16,7 @@
 
 namespace {
 
-bool is_auto_builtin(const Node& n) {
-    return n.kind == NodeKind::BuiltinType
-        && n.keyword_id == KeywordId::Auto;
-}
+using ast_helpers::is_auto_builtin;   // #1052 D1 — one definition
 
 // Look up `name` in the scope chain rooted at `from`, returning the
 // first hit that owns a usable type slot. Used to find the outer

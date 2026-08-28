@@ -14,9 +14,7 @@
 
 namespace {
 
-const Node* child_at(const Node& n, std::size_t i) {
-    return i < n.children.size() ? n.children[i].get() : nullptr;
-}
+using ast_helpers::child_at;   // #1052 D1 — one definition
 
 using ast_helpers::peel_cv;   // #1052 D2 — one definition
 

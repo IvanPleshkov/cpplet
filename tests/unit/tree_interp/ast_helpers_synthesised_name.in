@@ -1,0 +1,53 @@
+// #1052 D1 — `is_synthesised_name` (src/semantics/ast_helpers.h) is the
+// one copy of "does this name start with `__`", read by
+// validate_ambiguous_calls and validate_redefinitions to STAY SILENT on
+// trees the pipeline invented for itself. Both branches are pinned:
+// `__`-prefixed user names must still compile and run (true branch, the
+// diagnostics are skipped), and ordinary names next to them must keep
+// resolving normally (false branch, the checks still run).
+
+struct Holder {
+    int __hidden;
+    int plain;
+
+    int __get() const { return __hidden; }
+    int get() const { return plain; }
+};
+
+int __free(int n) { return n * 2; }
+int _almost(int n) { return n * 3; }   // ONE underscore — not synthesised
+int free_fn(int n) { return n * 4; }
+
+int main() {
+    Holder h;
+    h.__hidden = 5;
+    h.plain = 6;
+
+    // member access + member call on a `__`-prefixed member (true branch)
+    if (h.__hidden != 5) return 50;
+    if (h.__get() != 5) return 51;
+
+    // the ordinary sibling still resolves (false branch)
+    if (h.plain != 6) return 52;
+    if (h.get() != 6) return 53;
+
+    // `__`-prefixed callee
+    if (__free(3) != 6) return 54;
+
+    // names that only LOOK synthesised: one leading underscore, and a
+    // `__` that is not at the front.
+    if (_almost(3) != 9) return 55;
+    if (free_fn(3) != 12) return 56;
+
+    int __local = 7;
+    int a__b = 8;
+    if (__local + a__b != 15) return 57;
+
+    // a `__`-prefixed object as the base of a member access
+    Holder __obj;
+    __obj.__hidden = 1;
+    __obj.plain = 2;
+    if (__obj.__get() + __obj.get() != 3) return 58;
+
+    return 42;
+}

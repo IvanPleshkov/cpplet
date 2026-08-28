@@ -21,13 +21,12 @@ namespace {
 
 // Forwarding-reference deduction needs each argument's value category
 // ([temp.deduct.call]/3: an lvalue argument makes `T&&` deduce `T = U&`).
-// Shared with overload.cpp's reference-binding tie-break — the two used
-// to keep copies that drifted, which is exactly what #347 was. See
+// It reads `value_category::is_lvalue_expr_shape` DIRECTLY, as does
+// overload.cpp's reference-binding tie-break — the two used to keep
+// copies that drifted (#347), then kept identical one-line `is_lvalue_arg`
+// wrappers over the shared predicate until #1052 D1 deleted both. See
 // value_category.h for the rules and for why resolve_auto.cpp's
 // narrower `decltype(auto)` classifier stays separate.
-bool is_lvalue_arg(const Node& e) {
-    return value_category::is_lvalue_expr_shape(e);
-}
 
 NodePtr make_builtin(KeywordId kw, const Node& loc_src) {
     auto n = std::make_unique<Node>();
@@ -2765,7 +2764,7 @@ NodePtr infer_type(const Node& expr,
         case NodeKind::CastExpr: {
             // `static_cast<T>(x)` / `(T)x` — the expression's TYPE is
             // the cast's target type. Without this branch
-            // `is_lvalue_arg(...)` correctly reports a NamedCast as
+            // `value_category::is_lvalue_expr_shape(...)` correctly reports a NamedCast as
             // non-lvalue but `infer_type` returns null, so
             // `rank_args_vec` skips the position entirely and the
             // ref-binding penalty in `conversion_rank` never gets a
@@ -2776,7 +2775,7 @@ NodePtr infer_type(const Node& expr,
             // `static_cast<T&>(x)` and `static_cast<T&&>(x)` produce
             // expressions whose TYPE is `T`; the reference part is
             // encoded in the value category (lvalue / xvalue), which
-            // the picker reads separately via `is_lvalue_arg`. Without
+            // the picker reads separately via `is_lvalue_expr_shape`. Without
             // the peel, the ranker would compare arg type
             // `ReferenceType(T, &&)` against the candidate's param
             // pattern (e.g. `pair<T1,T2>&`) — non-ref-pattern-vs-
@@ -5525,7 +5524,7 @@ bool deduce_template_args(const Node& template_decl,
             *call_args.children[i], std::move(inferred), &param_type,
             st, scope);
         const bool arg_is_lvalue =
-            is_lvalue_arg(*call_args.children[i]);
+            value_category::is_lvalue_expr_shape(*call_args.children[i]);
         if (!deduce_pattern(param_type, *inferred, type_param_names,
                              out_mapping, owned_storage, arg_is_lvalue,
                              /*strict_partial_spec=*/false,
@@ -5643,7 +5642,7 @@ bool deduce_template_args(const Node& template_decl,
                     arg_for_bound = arg_for_bound->children[0].get();
                 }
                 NodePtr bound;
-                if (is_lvalue_arg(call_arg)) {
+                if (value_category::is_lvalue_expr_shape(call_arg)) {
                     auto rt = std::make_unique<Node>();
                     rt->kind = NodeKind::ReferenceType;
                     rt->punct_id = PunctuatorId::Amp;

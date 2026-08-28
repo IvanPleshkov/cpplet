@@ -18,9 +18,7 @@
 
 namespace {
 
-bool is_synthesised_name(std::string_view name) {
-    return name.size() >= 2 && name[0] == '_' && name[1] == '_';
-}
+using ast_helpers::is_synthesised_name;   // #1052 D1 — one definition
 
 DiagnosticLocation loc_of(const Node& n) {
     DiagnosticLocation loc;
@@ -154,13 +152,7 @@ bool classify_arith(const Node* t, Arith& out) {
     }
 }
 
-const Node* peel_parens(const Node* e) {
-    while (e && e->kind == NodeKind::ParenExpr && !e->children.empty()
-           && e->children[0]) {
-        e = e->children[0].get();
-    }
-    return e;
-}
+using ast_helpers::peel_parens;   // #1052 D1 — one definition
 
 // Top-level cv-qualification on a by-value parameter is not part of the
 // function's signature ([dcl.fct]/5), so `const int` ranks as `int`.

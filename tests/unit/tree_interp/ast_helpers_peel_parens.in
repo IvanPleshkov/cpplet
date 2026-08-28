@@ -1,0 +1,43 @@
+// #1052 D1 — `peel_parens` (src/semantics/ast_helpers.h) is the one copy
+// of "strip enclosing (...)" that validate_narrowing / validate_void_usage
+// / validate_ambiguous_calls all read. Each shape below is a parenthesised
+// operand one of those passes has to see THROUGH: if the peel stops early
+// the pass either misses a real diagnostic or (the failure this pins)
+// rejects a valid program.
+
+int side = 0;
+
+int bump(int n) { side += n; return n; }
+
+void nothing() { side += 1; }
+
+struct Pair {
+    int a;
+    int b;
+};
+
+int main() {
+    // (1) narrowing check must see through the parens to the constant.
+    int narrow{(7)};
+    if (narrow != 7) return 50;
+
+    // (2) doubly parenthesised initializer in a brace-init aggregate.
+    Pair p{((3)), (((4)))};
+    if (p.a != 3 || p.b != 4) return 51;
+
+    // (3) void-usage check: a parenthesised call to a void function used
+    //     as a discarded-value expression is legal.
+    (nothing());
+    if (side != 1) return 52;
+
+    // (4) parenthesised call operand inside an expression.
+    int v = (bump(5)) + ((bump(6)));
+    if (v != 11) return 53;
+    if (side != 12) return 54;
+
+    // (5) parenthesised lvalue as an assignment target.
+    (narrow) = (narrow) + 1;
+    if (narrow != 8) return 55;
+
+    return 42;
+}

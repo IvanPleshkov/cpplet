@@ -3,6 +3,7 @@
 #include "diagnostics/diagnostics.h"
 #include "lexer/token.h"
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
@@ -23,9 +24,7 @@ DiagnosticLocation loc_of(const Node& n) {
     return loc;
 }
 
-const Node* child_at(const Node& n, std::size_t i) {
-    return i < n.children.size() ? n.children[i].get() : nullptr;
-}
+using ast_helpers::child_at;   // #1052 D1 — one definition
 
 bool is_assignment(const Node& n) {
     if (n.kind != NodeKind::BinaryOp) return false;

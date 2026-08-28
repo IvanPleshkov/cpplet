@@ -1,5 +1,6 @@
 #include "semantics/merge_program.h"
 
+#include "semantics/ast_helpers.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -107,9 +108,7 @@ std::string_view last_name_ref(const Node& n) {
     return found;
 }
 
-const Node* child_at(const Node& n, std::size_t i) {
-    return i < n.children.size() ? n.children[i].get() : nullptr;
-}
+using ast_helpers::child_at;   // #1052 D1 — one definition
 
 bool has_child_of_kind(const Node& n, NodeKind k) {
     for (const NodePtr& c : n.children) {

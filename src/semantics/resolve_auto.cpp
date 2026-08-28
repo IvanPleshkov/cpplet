@@ -1,5 +1,6 @@
 #include <cstdio>
 #include <cstdlib>
+#include "semantics/ast_helpers.h"
 #include "semantics/resolve_auto.h"
 
 #include "parser/ast.h"
@@ -12,10 +13,7 @@
 
 namespace {
 
-bool is_auto_builtin(const Node& n) {
-    return n.kind == NodeKind::BuiltinType
-        && n.keyword_id == KeywordId::Auto;
-}
+using ast_helpers::is_auto_builtin;   // #1052 D1 — one definition
 
 // `decltype(auto)` shape: DecltypeExpr whose single child is bare auto.
 // Preserves value category per [dcl.spec.auto.deduct]/5.2 —

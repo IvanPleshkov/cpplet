@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/object_class.h"
@@ -24,17 +25,13 @@ DiagnosticLocation loc_of(const Node& n) {
     return loc;
 }
 
-const Node* child_at(const Node& n, std::size_t i) {
-    return i < n.children.size() ? n.children[i].get() : nullptr;
-}
+using ast_helpers::child_at;   // #1052 D1 — one definition
 
 // A name the compiler synthesised rather than the user writing it.
 // `desugar_range_for_loops` / `desugar_tuple_like_bindings` /
 // `synth_coroutine_frames` all inject locals into an existing Block, and
 // their uniqueness is their own business — this pass never judges them.
-bool is_synthesised_name(std::string_view name) {
-    return name.size() >= 2 && name[0] == '_' && name[1] == '_';
-}
+using ast_helpers::is_synthesised_name;   // #1052 D1 — one definition
 
 // ---------------------------------------------------------------------
 // Type spelling for signature comparison

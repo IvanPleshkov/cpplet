@@ -1,6 +1,7 @@
 #include "semantics/abbreviated_templates.h"
 
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/symbol_table.h"
 
 #include <string>
@@ -9,10 +10,7 @@
 
 namespace {
 
-bool is_auto_builtin(const Node& n) {
-    return n.kind == NodeKind::BuiltinType
-        && n.keyword_id == KeywordId::Auto;
-}
+using ast_helpers::is_auto_builtin;   // #1052 D1 — one definition
 
 bool is_constrained_auto(const Node& n) {
     return n.kind == NodeKind::ConstrainedAutoType;

@@ -3,6 +3,7 @@
 #include "diagnostics/diagnostics.h"
 #include "lexer/token.h"
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -114,13 +115,7 @@ std::string spell_builtin(const Node& t) {
     return s;
 }
 
-const Node* peel_parens(const Node* e) {
-    while (e && e->kind == NodeKind::ParenExpr && !e->children.empty()
-           && e->children[0]) {
-        e = e->children[0].get();
-    }
-    return e;
-}
+using ast_helpers::peel_parens;   // #1052 D1 — one definition
 
 // Can every value of `src` be represented in `dst`? Both integral.
 bool integer_range_covers(const Scalar& src, const Scalar& dst) {

@@ -1,0 +1,50 @@
+// #1052 D1 — `is_auto_builtin` (src/semantics/ast_helpers.h) is the one
+// copy of "is this node the BARE `auto` builtin", read by resolve_auto,
+// bind_capture_types (lambda capture slots) and abbreviated_templates
+// (`auto` parameters). It must answer true for `auto` and false for the
+// LOOK-ALIKE type nodes below (`decltype(auto)`, a constrained `auto`),
+// which are different node kinds and take different code paths.
+
+template <class T>
+concept Any = true;
+
+int twice(int n) { return n + n; }
+
+// abbreviated template: `auto` as a parameter type.
+int through(auto v) { return twice(v); }
+
+// constrained `auto` parameter — NOT a BuiltinType node.
+int constrained(Any auto v) { return v + 1; }
+
+decltype(auto) same(int& r) { return (r); }
+
+int main() {
+    auto a = 3;                     // bare auto
+    if (a != 3) return 50;
+
+    const auto b = a + 1;           // auto under a cv wrapper
+    if (b != 4) return 51;
+
+    auto& r = a;                    // auto under a reference wrapper
+    r = 9;
+    if (a != 9) return 52;
+
+    auto* p = &a;                   // auto under a pointer wrapper
+    if (*p != 9) return 53;
+
+    decltype(auto) d = a;           // decltype(auto): NOT is_auto_builtin
+    if (d != 9) return 54;
+
+    int base = 5;
+    decltype(auto) ref = same(base); // decltype(auto) keeps the lvalue ref
+    ref = 6;
+    if (base != 6) return 55;
+
+    if (through(4) != 8) return 56;
+    if (constrained(4) != 5) return 57;
+
+    auto lam = [a](auto x) { return x + a; };   // capture slot + auto param
+    if (lam(1) != 10) return 58;
+
+    return 42;
+}

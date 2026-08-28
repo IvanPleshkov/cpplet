@@ -1,0 +1,52 @@
+// #1052 D1 — the two one-line `is_lvalue_arg` wrappers (deduce.cpp,
+// overload.cpp) over `value_category::is_lvalue_expr_shape` are gone;
+// both callers read the shared predicate directly. The two things that
+// answer depend on are pinned here: forwarding-reference deduction
+// ([temp.deduct.call]/3 — an lvalue argument makes `T&&` deduce `T = U&`)
+// and the reference-binding tie-break between `f(T&)` and `f(T&&)`.
+
+int lvalue_seen = 0;
+int rvalue_seen = 0;
+
+void tag(int&) { lvalue_seen += 1; }
+void tag(int&&) { rvalue_seen += 1; }
+
+template <class T>
+int deduced(T&& v) {
+    // `T` is `int&` for an lvalue argument, plain `int` for an rvalue.
+    tag(static_cast<T&&>(v));
+    return 0;
+}
+
+int give() { return 7; }
+int& keep(int& r) { return r; }
+
+int main() {
+    int x = 1;
+
+    deduced(x);                 // lvalue -> T = int&  -> tag(int&)
+    if (lvalue_seen != 1 || rvalue_seen != 0) return 50;
+
+    deduced(2);                 // prvalue -> T = int   -> tag(int&&)
+    if (lvalue_seen != 1 || rvalue_seen != 1) return 51;
+
+    deduced(give());            // prvalue call result
+    if (rvalue_seen != 2) return 52;
+
+    deduced(keep(x));           // CB-72 shape: `T& f()` result is an LVALUE
+    if (lvalue_seen != 2) return 53;
+
+    deduced(static_cast<int&>(x));   // #404 shape: cast to lvalue ref
+    if (lvalue_seen != 3) return 54;
+
+    deduced(static_cast<int&&>(x));  // cast to rvalue ref -> xvalue
+    if (rvalue_seen != 3) return 55;
+
+    // Direct overload tie-break, no template in the way.
+    tag(x);
+    if (lvalue_seen != 4) return 56;
+    tag(3);
+    if (rvalue_seen != 4) return 57;
+
+    return 42;
+}

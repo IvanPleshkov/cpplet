@@ -763,14 +763,13 @@ constexpr int kSubConvBoolean        = 4;  // `T* / numeric → bool`
 constexpr int kSubCvFnPtrDropNoexcept = 1;
 
 // The reference-binding tie-break needs each argument's value category
-// ([over.ics.rank]). Shared with deduce.cpp's forwarding-reference
-// deduction — see value_category.h. The CallExpr case is CB-72's
+// ([over.ics.rank]); it calls `value_category::is_lvalue_expr_shape`
+// directly (the local `is_lvalue_arg` wrapper over it went away in
+// #1052 D1). Shared with deduce.cpp's forwarding-reference deduction —
+// see value_category.h. The CallExpr case is CB-72's
 // (`cref(t.get())` with `T& get()` must be an lvalue so the deleted
 // `cref(const T&&)` sibling loses) and the cast case is #404's
 // (`static_cast<T&>(x)` must not pick `g(T&&)`).
-bool is_lvalue_arg(const Node& e) {
-    return value_category::is_lvalue_expr_shape(e);
-}
 
 // True iff `t` is an integer-flavoured numeric builtin
 // (Bool / Char / Int / Short / Long / LongLong). Float / Double
@@ -2691,7 +2690,7 @@ int rank_args_vec(const Declaration& cand,
             inferred_local = std::move(undecayed);
             inferred_view = inferred_local.get();
         }
-        const bool lv = is_lvalue_arg(*args[i]);
+        const bool lv = value_category::is_lvalue_expr_shape(*args[i]);
         int r = conversion_rank(*inferred_view, *param_type, st, scope,
                                   param_scope,
                                   /*allow_udc=*/true, lv);
@@ -3480,7 +3479,7 @@ int rank_template_candidate(const Declaration& cand,
         }
         int r = 0;
         if (inferred) {
-            const bool lv = is_lvalue_arg(*args[arg_i]);
+            const bool lv = value_category::is_lvalue_expr_shape(*args[arg_i]);
             r = conversion_rank(*inferred, *sub.tree, st, scope, param_scope,
                                  /*allow_udc=*/true, lv);
             // Trait-member-typed param fallback: substituting

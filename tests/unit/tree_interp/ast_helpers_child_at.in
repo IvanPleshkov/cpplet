@@ -1,0 +1,61 @@
+// #1052 D1 — `child_at` (src/semantics/ast_helpers.h) is the one copy of
+// the bounds-checked `n.children[i]` that eight passes used to re-type:
+// object_class, merge_program and the validate_{const_correctness,
+// member_access, pointer_init, out_of_line_defs, redefinitions,
+// subscript_arity} checks. Every shape below is one those walks index
+// into by position — a declarator with an initializer and one without, a
+// member access, a call's callee/args pair, an out-of-line definition, a
+// subscript — so an off-by-one or a lost bounds check shows up as a
+// spurious rejection (exit 1) rather than a wrong answer.
+
+struct Box {
+    int slot;
+    const int* view;
+
+    int read() const;                 // out-of-line: decl here, def below
+    int at(int i) const;
+    void store(int v) { slot = v; }
+};
+
+int Box::read() const { return slot; }         // out-of-line member def
+int Box::at(int i) const { return slot + i; }  // out-of-line, one param
+
+int add(int a, int b) { return a + b; }
+int add(int a) { return a + 1; }               // overload, differing arity
+
+int main() {
+    // declarator WITHOUT an initializer, then one WITH — the two child
+    // counts the const/pointer-init walks both have to handle.
+    int bare;
+    bare = 4;
+    int init = 5;
+    if (bare + init != 9) return 50;
+
+    const int fixed = 6;
+    const int* p = &fixed;             // pointer init from a const lvalue
+    if (*p != 6) return 51;
+
+    Box b;
+    b.store(7);                        // member call: callee is a member access
+    if (b.slot != 7) return 52;
+    if (b.read() != 7) return 53;      // out-of-line def reached
+    if (b.at(3) != 10) return 54;
+
+    b.view = &fixed;                   // member assign, pointer-typed member
+    if (*b.view != 6) return 55;
+
+    // call with two args, then the one-arg overload
+    if (add(1, 2) != 3) return 56;
+    if (add(1) != 2) return 57;
+
+    int arr[3];
+    arr[0] = 1;
+    arr[1] = 2;
+    arr[2] = 3;
+    if (arr[2] + arr[0] != 4) return 58;   // builtin subscript, one index
+
+    int idx = 1;
+    if (arr[idx] != 2) return 59;
+
+    return 42;
+}

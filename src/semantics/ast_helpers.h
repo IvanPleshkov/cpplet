@@ -3,6 +3,7 @@
 #include "parser/ast.h"
 
 #include <cstddef>
+#include <string_view>
 
 // Small, shape-only AST accessors that several semantics passes had each
 // re-typed by hand (#1052, docs/design/consolidation/dups.md). Nothing
@@ -33,6 +34,32 @@ inline const Node* peel_cv(const Node* type) {
         type = child_at(*type, 0);
     }
     return type;
+}
+
+// Strip every enclosing `(...)` off an expression. A `ParenExpr` with no
+// (or a null) child stops the walk and is returned as-is — callers rely
+// on getting back a non-null node whenever they passed one in.
+inline const Node* peel_parens(const Node* e) {
+    while (e && e->kind == NodeKind::ParenExpr && !e->children.empty()
+           && e->children[0]) {
+        e = e->children[0].get();
+    }
+    return e;
+}
+
+// Is `n` the bare `auto` builtin type node? (`decltype(auto)` and a
+// constrained `Concept auto` are OTHER node kinds and answer false here;
+// the callers that care compose those tests themselves.)
+inline bool is_auto_builtin(const Node& n) {
+    return n.kind == NodeKind::BuiltinType
+        && n.keyword_id == KeywordId::Auto;
+}
+
+// Is `name` compiler-synthesised? Everything the pipeline invents for
+// itself is spelled with a leading `__`, and the validators use that to
+// stay silent on trees the user never wrote.
+inline bool is_synthesised_name(std::string_view name) {
+    return name.size() >= 2 && name[0] == '_' && name[1] == '_';
 }
 
 }  // namespace ast_helpers

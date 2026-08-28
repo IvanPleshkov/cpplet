@@ -2,6 +2,7 @@
 
 #include "diagnostics/diagnostics.h"
 #include "parser/ast.h"
+#include "semantics/ast_helpers.h"
 #include "semantics/declaration.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
@@ -22,9 +23,7 @@ DiagnosticLocation loc_of(const Node& n) {
     return loc;
 }
 
-const Node* child_at(const Node& n, std::size_t i) {
-    return i < n.children.size() ? n.children[i].get() : nullptr;
-}
+using ast_helpers::child_at;   // #1052 D1 — one definition
 
 // Flatten a qualifier into a lookup path. Every component has to be a
 // non-empty `NameRef`: a `TemplateId` (`C<T>::f`), a leading `::` and a
