@@ -193,24 +193,12 @@ public:
         // keyword orphaned for good. `Head ( c ) ;` is never an
         // expression statement under any reading — either empty-stmt or
         // do-stmt owns that `;` — so the defer costs nothing.
-        if (e->kind == NodeKind::ParenExpr && i > 0) {
-            long back = -1;
-            const Node* h = peek(p, i, back);
-            while (h && (h->kind == NodeKind::AttributeList
-                         || is_kw(h, KeywordId::Constexpr))) {
-                h = peek(p, i, --back);
-            }
-            if (h && h->kind == NodeKind::TokenKw) {
-                switch (h->keyword_id) {
-                    case KeywordId::If:
-                    case KeywordId::For:
-                    case KeywordId::Switch:
-                    case KeywordId::While:
-                        return {};
-                    default:
-                        break;
-                }
-            }
+        // The look-behind itself is `condition_keyword_before`
+        // (rule_helpers.h) — one table shared with cast-unary-ambig
+        // and unary-prefix (#1017).
+        if (e->kind == NodeKind::ParenExpr && i > 0
+            && condition_keyword_before(p, i, -1)) {
+            return {};
         }
         auto rep = fresh(NodeKind::ExprStmt, *e, *s);
         rep->children.push_back(std::move(p.children[i]));

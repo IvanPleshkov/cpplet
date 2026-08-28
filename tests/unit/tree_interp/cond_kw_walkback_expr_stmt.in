@@ -1,0 +1,55 @@
+// #1017 — the control-flow CONDITION look-behind of `expr-stmt`
+// (src/parser/rules/expr_stmt.cpp), now the shared helper
+// `condition_keyword_before` in src/parser/rule_helpers.h.
+//
+// Shape: `Head ( cond ) ;` — a head whose braceless body is a NULL
+// statement. `empty-stmt` normally folds that `;` first, but it
+// refuses while a live `do` sits at the same level, and a refusal
+// lasts the whole pass. Without the guard `expr-stmt` walks in behind
+// the refusal and wraps the head's own CONDITION in an ExprStmt,
+// orphaning the keyword for good (#663).
+
+int null_body_if(int* p, int c) {
+    if (c) ;
+    *p = 1;
+    return *p;
+}
+
+int null_body_while(int* p, int c) {
+    while (c) ;   // c is 0 at every call site below
+    *p = 2;
+    return *p;
+}
+
+int null_body_for(int* p, int n) {
+    for (int i = 0; i < n; ++i) ;
+    *p = 3;
+    return *p;
+}
+
+int null_body_if_constexpr(int* p) {
+    if constexpr (sizeof(int) > 2) ;
+    *p = 5;
+    return *p;
+}
+
+// Negative: a parenthesised expression statement of its own is still an
+// ExprStmt — no keyword in front, nothing to defer to.
+int paren_expr_stmt(int* p) {
+    (*p) ;
+    return *p;
+}
+
+int main() {
+    int v = 0;
+    if (null_body_if(&v, 1) != 1) return 50;             // 50: `if (c) ;`
+    v = 0;
+    if (null_body_while(&v, 0) != 2) return 51;          // 51: `while (c) ;`
+    v = 0;
+    if (null_body_for(&v, 2) != 3) return 52;            // 52: `for (…) ;`
+    v = 0;
+    if (null_body_if_constexpr(&v) != 5) return 53;      // 53: `if constexpr (…) ;`
+    v = 8;
+    if (paren_expr_stmt(&v) != 8) return 54;             // 54: `(*p);` stays an ExprStmt
+    return 42;
+}

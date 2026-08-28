@@ -1,0 +1,52 @@
+// #1017 — the control-flow CONDITION look-behind of `unary-prefix`
+// (src/parser/rules/unary_prefix.cpp), now the shared helper
+// `condition_keyword_before` in src/parser/rule_helpers.h.
+//
+// Here the condition is NOT a bare NameRef, so `cast-unary-ambig`
+// declines and `paren-expr` folds the head into a ParenExpr first.
+// `unary-prefix` then sees `ParenExpr * …` — an Expr to its left — and
+// would decline (leaving a binary-mul rule to eat `(a > b) * p`)
+// unless the look-behind recognises the keyword. Its own copy of that
+// look-behind tested `if`/`while`/`switch` only; `for` is the keyword
+// #1017 restored to the shared table.
+
+int if_cmp(int* p, int a, int b) {
+    if (a > b) *p = 1;
+    return *p;
+}
+
+int while_cmp(int* p, int a) {
+    while (a > 0) *p = a--;
+    return *p;
+}
+
+// `if constexpr` pushes the keyword one slot further back — the walk,
+// not a fixed peek, is what finds it (#1015's second half).
+int if_constexpr_deref(int* p) {
+    if constexpr (sizeof(int) > 2) *p = 4;
+    return *p;
+}
+
+int for_deref(int* p, int n) {
+    for (int i = 0; i < n; ++i) *p = i + 1;
+    return *p;
+}
+
+int amp_cmp(int* p, int a, int b, int m) {
+    if (a > b) *p = m & 3;
+    return *p;
+}
+
+int main() {
+    int v = 0;
+    if (if_cmp(&v, 2, 1) != 1) return 50;          // 50: `if (a > b) *p = …`
+    v = 0;
+    if (while_cmp(&v, 1) != 1) return 51;          // 51: `while (a > 0) *p = …`
+    v = 0;
+    if (if_constexpr_deref(&v) != 4) return 52;    // 52: `if constexpr (…) *p = …`
+    v = 0;
+    if (for_deref(&v, 3) != 3) return 53;          // 53: `for (…) *p = …`
+    v = 0;
+    if (amp_cmp(&v, 2, 1, 7) != 3) return 54;      // 54: `&` shares the shape
+    return 42;
+}

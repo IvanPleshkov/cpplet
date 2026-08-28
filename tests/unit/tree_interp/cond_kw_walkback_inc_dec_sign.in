@@ -1,0 +1,72 @@
+// #1017 — the same control-flow CONDITION look-behind at the four
+// sites the issue did not name: `postfix-inc-dec`,
+// `unary-logical-sign`, and rule_helpers.h's `left_is_pending_postfix`
+// / `left_is_pending_prefix_unary`. All four peeked a FIXED slot and
+// tested `while`/`if`/`switch` only, so `if constexpr (c) ++v;` — the
+// `constexpr` pushes the keyword one slot further back — did not find
+// the keyword: `postfix-inc-dec` folded `(c)++` as a POSTFIX increment
+// on the condition, the `if` stranded, lowered to a Placeholder and
+// trapped at run time. Same trap as #1015, one rule family over.
+// They now share `condition_keyword_before` (src/parser/rule_helpers.h).
+
+int if_constexpr_preinc() {
+    int v = 0;
+    if constexpr (sizeof(int) > 2) ++v;
+    return v;
+}
+
+int if_constexpr_predec() {
+    int v = 5;
+    if constexpr (sizeof(int) > 2) --v;
+    return v;
+}
+
+int if_constexpr_neg() {
+    int v = 3;
+    if constexpr (sizeof(int) > 2) -v;   // discarded: v must not change
+    return v;
+}
+
+int if_constexpr_not() {
+    int v = 3;
+    if constexpr (sizeof(int) > 2) !v;   // discarded: v must not change
+    return v;
+}
+
+int while_preinc() {
+    int v = 0;
+    while (v < 3) ++v;
+    return v;
+}
+
+int if_preinc(int c) {
+    int v = 0;
+    if (c) ++v;
+    return v;
+}
+
+int for_preinc(int n) {
+    int v = 0;
+    for (int i = 0; i < n; ++i) ++v;
+    return v;
+}
+
+// Negative: with no condition head in front, `(v)++` IS a postfix
+// increment and must keep folding as one.
+int postfix_no_head() {
+    int v = 1;
+    (v)++;
+    return v;
+}
+
+int main() {
+    if (if_constexpr_preinc() != 1) return 50;   // 50: `if constexpr (…) ++v;`
+    if (if_constexpr_predec() != 4) return 51;   // 51: `if constexpr (…) --v;`
+    if (if_constexpr_neg() != 3) return 52;      // 52: `if constexpr (…) -v;`
+    if (if_constexpr_not() != 3) return 53;      // 53: `if constexpr (…) !v;`
+    if (while_preinc() != 3) return 54;          // 54: `while (…) ++v;`
+    if (if_preinc(1) != 1) return 55;            // 55: `if (c) ++v;`
+    if (for_preinc(4) != 4) return 56;           // 56: `for (…) ++v;`
+    if (postfix_no_head() != 2) return 57;       // 57: `(v)++;` stays postfix
+    return 42;
+}

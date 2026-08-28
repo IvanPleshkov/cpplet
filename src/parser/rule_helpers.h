@@ -368,6 +368,58 @@ inline bool is_kw(const Node* n, KeywordId id) {
     return n && n->kind == NodeKind::TokenKw && n->keyword_id == id;
 }
 
+// ---------------------------------------------------------------------
+// Control-flow CONDITION look-behind (#1015, hoisted for #1017).
+//
+// Three rules — cast-unary-ambig, unary-prefix and expr-stmt — all need
+// the same question answered about a paren node they are about to claim:
+// "is this the CONDITION of a control-flow head?". If it is, it is not
+// an operand of anything, and claiming it strands the keyword (the
+// stranded `TokenKw` then lowers to a Placeholder and traps at run
+// time — #1015). Each rule used to hand-roll the walk, and the three
+// keyword sets had already drifted apart (unary-prefix's omitted `for`,
+// #1017). ONE table, ONE walk, three call sites — do not add a fourth
+// copy.
+//
+// `is_condition_keyword` is the table: exactly the keywords whose
+// parens introduce a condition. `return (a) * b` and `case (a) * b:`
+// ARE multiplies, so `return` / `case` must stay out of it.
+inline bool is_condition_keyword(const Node* n) {
+    if (!n || n->kind != NodeKind::TokenKw) return false;
+    switch (n->keyword_id) {
+        case KeywordId::If:
+        case KeywordId::For:
+        case KeywordId::Switch:
+        case KeywordId::While:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Walk left from slot `i + start` over what may legitimately sit
+// between a control-flow keyword and its condition parens — an
+// `AttributeList`, `constexpr` (`if constexpr (p) …`) or `consteval` —
+// and return the keyword node if the walk lands on one, else nullptr.
+//
+// `start` is the offset of the FIRST slot to inspect, relative to `i`:
+// -1 when `i` itself is the paren node (cast-unary-ambig, expr-stmt),
+// -2 when the paren sits at `i - 1` (unary-prefix, whose `i` is the
+// `*` / `&` operator). A fixed peek instead of this walk is exactly
+// what #1015's `if constexpr` half got wrong.
+inline const Node* condition_keyword_before(const Node& parent,
+                                            std::size_t i,
+                                            long start) {
+    long back = start;
+    const Node* h = peek(parent, i, back);
+    while (h && (h->kind == NodeKind::AttributeList
+                 || is_kw(h, KeywordId::Constexpr)
+                 || is_kw(h, KeywordId::Consteval))) {
+        h = peek(parent, i, --back);
+    }
+    return is_condition_keyword(h) ? h : nullptr;
+}
+
 // Step past an optional trailing exception specification on a
 // function-shape declarator (after `(params)`, after any `const`).
 // Accepts: `noexcept`, `noexcept(expr)` (as bare keyword + paren, or
@@ -805,13 +857,9 @@ inline bool left_is_pending_postfix(const Node& p, std::size_t i) {
     }
     const Node* operand = peek(p, i, -2);
     if (!operand || !is_expr_kind(operand->kind)) return false;
-    if (operand->kind == NodeKind::ParenExpr) {
-        const Node* head = peek(p, i, -3);
-        if (is_kw(head, KeywordId::While)
-            || is_kw(head, KeywordId::If)
-            || is_kw(head, KeywordId::Switch)) {
-            return false;
-        }
+    if (operand->kind == NodeKind::ParenExpr
+        && condition_keyword_before(p, i, -3)) {
+        return false;
     }
     return true;
 }
@@ -878,12 +926,7 @@ inline bool left_is_pending_prefix_unary(const Node& p, std::size_t i) {
     const Node* before = peek(p, i, -2);
     if (before && is_expr_kind(before->kind)) {
         if (before->kind != NodeKind::ParenExpr) return false;
-        const Node* head = peek(p, i, -3);
-        if (!is_kw(head, KeywordId::While)
-            && !is_kw(head, KeywordId::If)
-            && !is_kw(head, KeywordId::Switch)) {
-            return false;
-        }
+        if (!condition_keyword_before(p, i, -3)) return false;
     }
     // A pending postfix `a++` left of `op` makes `op` binary after
     // all (#668) — and both unary rules decline there, so deferring

@@ -73,29 +73,12 @@ public:
             // condition qualify: `return (a) * b` and `case (a) * b:`
             // ARE multiplies and must keep folding.
             //
-            // Same walk-back as expr-stmt's twin guard (expr_stmt.cpp):
-            // `if constexpr (p) *p = 1;` and an attribute-carrying
-            // `[[likely]] if (p) …` put nodes between the keyword and
-            // our ParenGroup.
-            {
-                long back = -1;
-                const Node* h = before;
-                while (h && (h->kind == NodeKind::AttributeList
-                             || is_kw(h, KeywordId::Constexpr))) {
-                    h = peek(p, i, --back);
-                }
-                if (h && h->kind == NodeKind::TokenKw) {
-                    switch (h->keyword_id) {
-                        case KeywordId::If:
-                        case KeywordId::For:
-                        case KeywordId::Switch:
-                        case KeywordId::While:
-                            return {};
-                        default:
-                            break;
-                    }
-                }
-            }
+            // The walk-back lives in `condition_keyword_before`
+            // (rule_helpers.h) — the SAME table and the same skip set
+            // expr-stmt and unary-prefix use (#1017): `if constexpr
+            // (p) *p = 1;` and an attribute-carrying `[[likely]] if
+            // (p) …` put nodes between the keyword and our ParenGroup.
+            if (condition_keyword_before(p, i, -1)) return {};
             // `static_cast<T> (f) & x` — the leading `(f)` is the
             // named-cast's arg wrapper, not a cast-of-unary parens.
             // The trailing `>` (slot i-1) belongs to the named-cast's

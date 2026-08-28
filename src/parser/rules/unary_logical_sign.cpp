@@ -67,17 +67,16 @@ public:
             const Node* left = peek(p, i, -1);
             if (left && is_expr_kind(left->kind)) {
                 // Same `while (cond) ++x;` exception as unary-prefix:
-                // a ParenExpr preceded by `while`/`if`/`switch` is a
-                // control-flow condition, not an Expr operand.
+                // a ParenExpr preceded by a control-flow keyword is a
+                // condition, not an Expr operand. One shared table and
+                // one shared walk (`condition_keyword_before`,
+                // rule_helpers.h, #1017) — this copy used to test a
+                // FIXED slot -2 against `while`/`if`/`switch` only, so
+                // `if constexpr (c) -x;` missed the keyword and the
+                // rule declined.
                 if (left->kind == NodeKind::ParenExpr && i >= 2) {
-                    const Node* prev2 = peek(p, i, -2);
-                    if (is_kw(prev2, KeywordId::While)
-                        || is_kw(prev2, KeywordId::If)
-                        || is_kw(prev2, KeywordId::Switch)) {
-                        // Fall through to fire.
-                    } else {
-                        return {};
-                    }
+                    if (!condition_keyword_before(p, i, -2)) return {};
+                    // Fall through to fire.
                 } else {
                     return {};
                 }

@@ -26,17 +26,15 @@ public:
         // Guard: `while (cond) ++x;` / `if (cond) --y;` — the body's
         // prefix-`++`/`--` would otherwise be eaten as a postfix
         // operator on the `(cond)` ParenExpr. Defer when our operand
-        // is a ParenExpr whose immediate left sibling is `while`/
-        // `if`/`switch` (with optional `else` in front of `if`) —
-        // that pins the ParenExpr as a control-flow condition, not an
-        // expression operand.
-        if (operand->kind == NodeKind::ParenExpr && i > 0) {
-            const Node* prev = peek(p, i, -1);
-            if (is_kw(prev, KeywordId::While)
-                || is_kw(prev, KeywordId::If)
-                || is_kw(prev, KeywordId::Switch)) {
-                return {};
-            }
+        // is a ParenExpr a control-flow keyword sits behind — that
+        // pins it as a condition, not an expression operand. Table and
+        // walk are shared (`condition_keyword_before`, rule_helpers.h,
+        // #1017); this copy used to peek a FIXED slot -1 against
+        // `while`/`if`/`switch` only, so `if constexpr (c) ++x;` folded
+        // `(c)++` as a postfix and stranded the `if`.
+        if (operand->kind == NodeKind::ParenExpr && i > 0
+            && condition_keyword_before(p, i, -1)) {
+            return {};
         }
         auto rep = fresh(NodeKind::PostfixUnaryOp, *operand, *op);
         rep->punct_id = op->punct_id;

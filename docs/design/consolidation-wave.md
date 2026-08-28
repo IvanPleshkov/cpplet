@@ -20,7 +20,7 @@ the same contract:
 | A — instance-key spellers | "spell a type into the registry key" exists 4× (engine, overload walk, deduce, five IR heads) + 6 frame copies + 4 fill / 3 strip impls | #989 (3 rounds) #1040 #1043 #1024 #1027 | #1021 #1025 #1026 #1029 #1030 #1037 |
 | B — ownership funnel | "put a class value into a slot" — the funnel exists (`pass_arg`/`own_*`) but 12 of 24 routes bypass it; 5 classifiers, 5 lifetime mechanisms | #1004 #1006 #1011 #1012 #1013 #1000 #1023 | #1042 #1039 #1035 #1033 #1028 #1019 #1005 #1003 #1002 #1001 #966 + **4 unfiled bypasses found by the research: #1045–#1048** |
 | C — untyped operands | semantics leaves `(Reference ?)`/null types; the lowerer's 51 class-deciding consumers fold "unknown" into "not a class" and fall through silently; the ownership census skips untyped params | #1018 (= #1024 + #1027) #1031 #1023 | #1008 #1032 #1036 #997 #991 #992 #1041 #1044 |
-| D — duplicated predicates | 14 clusters (8× `child_at` … ) incl. 2 proven disagreements | #1007 (the precedent) | #1017 #1044 |
+| D — duplicated predicates | 14 clusters (8× `child_at` … ) incl. 2 proven disagreements | #1007 (the precedent) | ~~#1017~~ (done, D6) #1044 |
 
 Measured footprint (whole-program ladder at 9200749b: 911 Placeholders /
 65 988 functions / 608 with Placeholders; 4-TU probe: 968 Placeholders, 49 %
@@ -157,8 +157,21 @@ sessions, delegable steps in the night runs):
    `ast_helpers` namespace is what keeps the not-yet-deleted
    anonymous-namespace `child_at` copies from becoming ADL-ambiguous.
 3. **The known bypass/gap fixes as ordinary issues** — #1044, #1045–#1048,
-   #1017 (D6), #1042. Delegable with review; they are also the tests the
-   later steps must keep green.
+   ~~#1017 (D6)~~, #1042. Delegable with review; they are also the tests
+   the later steps must keep green. **D6 is DONE** (#1052, 2026-08-28):
+   `is_condition_keyword` (the table) + `condition_keyword_before` (the
+   AttributeList / `constexpr` / `consteval` walk) in
+   `src/parser/rule_helpers.h`; expr_stmt.cpp, cast_unary_ambig.cpp and
+   unary_prefix.cpp deleted their copies, and unary_prefix's missing
+   `for` is gone with them. The inventory undercounted the cluster:
+   the same predicate had SEVEN copies — `postfix_inc_dec.cpp`,
+   `unary_logical_sign.cpp` and rule_helpers.h's own
+   `left_is_pending_postfix` / `left_is_pending_prefix_unary` each
+   peeked a fixed slot with no walk, and that carried a LIVE bug
+   (`if constexpr (c) ++v;` folded `(c)++` as a postfix increment,
+   stranded the `if` and trapped — #1015's shape one rule family over).
+   All seven route through the helper now. No golden moved; four
+   `tests/unit/tree_interp/cond_kw_walkback_*` goldens pin the sites.
 4. **A2** (overload's walk → engine with `scope_walk_path()`; the a09d620
    shape) — **Fable-only**; then A3 (deduce → `as_registered()`, output
    moves: read every golden), A4/A5 (fill/strip + frames), A6 (IR heads,

@@ -78,32 +78,22 @@ public:
             if (left && is_expr_kind(left->kind)) {
                 // Exception: `while (cond) *p++;` — the ParenExpr is
                 // a control-flow condition, not an Expr operand for
-                // unary-prefix to multiply against. Look two slots
-                // back; if it's `while`/`if`/`switch`, allow the
-                // unary-prefix to fire on this `*`/`&`/`++`/`--`.
+                // unary-prefix to multiply against. If a control-flow
+                // keyword sits behind it, allow the unary-prefix to
+                // fire on this `*`/`&`.
+                //
+                // The walk starts at slot -2 because OUR `i` is the
+                // operator, not the paren; `if constexpr (p) *p = 1;`
+                // pushes the `if` out to -3, which the old fixed -2
+                // peek missed — unary-prefix declined and a binary-mul
+                // rule then ate `(p) * p`, the same stranded-keyword
+                // trap as #1015's other half. Table and skip set are
+                // shared with expr-stmt and cast-unary-ambig
+                // (`condition_keyword_before`, rule_helpers.h) — this
+                // site used to omit `for` from its own copy (#1017).
                 if (left->kind == NodeKind::ParenExpr && i >= 2) {
-                    // Walk back over what may sit between the keyword
-                    // and its condition parens: `if constexpr (p) *p
-                    // = 1;` puts the `if` at slot -3, so the fixed -2
-                    // peek missed it, unary-prefix declined, and a
-                    // binary-mul rule then ate `(p) * p` — the same
-                    // stranded-keyword trap as #1015's other half.
-                    // Same walk (and same skip set) as the twin guard
-                    // in expr_stmt.cpp.
-                    long back = -2;
-                    const Node* prev2 = peek(p, i, back);
-                    while (prev2
-                           && (prev2->kind == NodeKind::AttributeList
-                               || is_kw(prev2, KeywordId::Constexpr))) {
-                        prev2 = peek(p, i, --back);
-                    }
-                    if (is_kw(prev2, KeywordId::While)
-                        || is_kw(prev2, KeywordId::If)
-                        || is_kw(prev2, KeywordId::Switch)) {
-                        // Fall through to fire.
-                    } else {
-                        return {};
-                    }
+                    if (!condition_keyword_before(p, i, -2)) return {};
+                    // Fall through to fire.
                 } else {
                     return {};
                 }
