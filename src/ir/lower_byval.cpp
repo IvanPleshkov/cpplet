@@ -384,6 +384,18 @@ IrNodePtr Lowerer::own_conditional_arm(IrNodePtr val, TypePtr target,
     Class* cls = target->class_def;
     if (!class_passed_by_address(cls)) return val;
     peel_forwarded_addrof(val);
+    // #1044 — the third funnel gets #1023's guard. An arm with no
+    // usable type of its own is exactly what the by-value-parameter
+    // and aggregate-element funnels already refuse: `to_rvalue` below
+    // would read it out as a bitwise IMAGE of a by-address class, so
+    // the conditional's result and whatever the arm named would both
+    // own the same heap. There is no honest value image, so this is a
+    // Placeholder — loud at lowering, and a trap with #980's backtrace
+    // if the site is ever reached.
+    if (IrNodePtr ph = require_typed(*this, *val, TypePos::ConditionalArm,
+                                     "conditional operand of ", cls, src)) {
+        return ph;
+    }
     TypePtr vt = val->type;
     if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
     if (!vt || vt->kind != TypeKind::Struct || vt->class_def != cls) {

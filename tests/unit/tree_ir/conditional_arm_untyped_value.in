@@ -1,0 +1,34 @@
+// #1044, the conditional half (#1000's `own_conditional_arm`): an arm with
+// NO IR type at a `passed_by_address` class result is the same unowned
+// bitwise image #1023 already refuses at a by-value parameter and at an
+// aggregate element. It must be a Placeholder, not a silent
+// `(LValueToRValue (VarRef r))` inside the `Ternary`.
+//
+// The arm's target used to come from the arm's OWN type, so an untyped arm
+// left it null and `own_conditional_arm` returned at its first line —
+// the funnel never saw the operand. [expr.cond]/4 gives the composite from
+// the other arm, which is what makes the untyped arm visible here.
+//
+// `Bad<C>` is never defined, so `r`'s declared type stays `(Reference ?)`
+// while its initializer is fine — see byval_param_untyped_arg.in.
+
+struct Box {
+    int* p;
+    ~Box() {}
+};
+
+template <class T> struct Bad;
+
+template <class C>
+Box pick(C& c, bool t) {
+    typename Bad<C>::type& r = c;
+    return t ? r : Box{};
+}
+
+int main() {
+    Box h;
+    h.p = 0;
+    Box b = pick(h, false);
+    (void)b;
+    return 42;
+}

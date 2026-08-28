@@ -1,0 +1,40 @@
+// #1044 — the third ownership funnel. An arm of a conditional with NO IR
+// type, at a `passed_by_address` class result, must lower to a Placeholder
+// and never to a bitwise image (`LValueToRValue (VarRef r)`) of an object
+// the caller still owns — the same rule #1023 already enforces at a
+// by-value parameter and at an aggregate element.
+//
+// `Bad<C>` is never defined, so `typename Bad<C>::type&` does not resolve
+// and `r` gets `(Reference ?)` — while its INITIALIZER is perfectly good,
+// so the declaration lowers and the conditional is reached at run time.
+// Before the fix the arm's target type was taken from the arm's OWN
+// (missing) type, so `own_conditional_arm` returned at its first line and
+// `to_rvalue` read `r` out as an image: the returned `Box` and `h` were two
+// owners of one `p`, and a write through one was visible through the other
+// (measured: run/local/1051-t3.cpp returns 50 on the pre-fix binary, 42 on
+// clang). [expr.cond]/4 gives the composite from the OTHER arm, which is
+// what lets the funnel see the untyped arm at all. THIS program is not
+// well-formed C++ (clang: implicit instantiation of undefined template
+// `Bad<Box>`) — it pins the REJECTION; the well-formed shape that clang
+// accepts and cpplet used to miscompile is 1051-t3 / the sibling test.
+
+struct Box {
+    int* p;
+    ~Box() {}
+};
+
+template <class T> struct Bad;
+
+template <class C>
+Box pick(C& c, bool t) {
+    typename Bad<C>::type& r = c;
+    return t ? r : Box{};
+}
+
+int main() {
+    Box h;
+    h.p = 0;
+    Box b = pick(h, true);
+    (void)b;
+    return 42;
+}

@@ -1,0 +1,29 @@
+// #1044 review finding 1 — the SIBLING of an untyped arm must be copied
+// through the funnel: with the arm target computed inside the call
+// argument list, `std::move(then_lv)` ran before `arm_target(then_lv.get(),
+// …)` on clang, so the target was always the OTHER arm's and the typed
+// sibling was stored as an aliased image (this program returned 50).
+// The SIBLING of an untyped arm. `r` has no type; `other` is a perfectly
+// good Box lvalue. Selecting `other` must COPY it into the result object.
+struct Box {
+    int* p;
+    Box() { p = new int(1); }
+    Box(const Box& o) { p = new int(*o.p); }
+    ~Box() { delete p; }
+};
+template <class T> struct Bad;
+template <class C>
+Box pick(C& c, Box& other, bool t) {
+    typename Bad<C>::type& r = c;
+    return t ? r : other;
+}
+int main() {
+    Box h;
+    Box g;
+    *g.p = 7;
+    Box b = pick(h, g, false);
+    *b.p = 99;
+    if (*g.p != 7) return 50;   // aliased: the write leaked into g
+    if (*b.p != 99) return 51;
+    return 42;
+}

@@ -1,0 +1,65 @@
+(Module
+  (Class Box
+    (Field p (Pointer (Int 32 signed)))
+    (Methods ~Box))
+  (Class Bad<Box>
+    (Methods ~Bad<Box>))
+  (Function Box::~Box
+    (Returns (Void))
+    (Param this (Pointer (Struct Box)))
+    (Body
+      (Block)))
+  (Function main
+    (Returns (Int 32 signed))
+    (Local h (Struct Box))
+    (Local b (Struct Box))
+    (Body
+      (Block
+        (VarDecl h)
+        (ExprStmt
+          (Assign
+            (FieldAccess Box.p
+              (VarRef h))
+            (IntConst 0)))
+        (VarDecl b
+          (Call pick<Box>
+            (UnaryOp AddrOf
+              (VarRef h))
+            (BoolConst false)))
+        (ExprStmt
+          (LValueToRValue
+            (VarRef b)))
+        (Return
+          (IntConst 42))
+        (Cleanup
+          (ExprStmt
+            (Call ~Box
+              (UnaryOp AddrOf
+                (VarRef b))))
+          (ExprStmt
+            (Call ~Box
+              (UnaryOp AddrOf
+                (VarRef h))))))))
+  (Function pick<Box>
+    (Returns (Struct Box))
+    (Param c (Reference (Struct Box)))
+    (Param t (Bool))
+    (Local r (Reference ?))
+    (Body
+      (Block
+        (VarDecl r
+          (UnaryOp AddrOf
+            (VarRef c)))
+        (Return
+          (Ternary
+            (LValueToRValue
+              (VarRef t))
+            (Placeholder "conditional operand of Box: argument has no type (r)" @25:16)
+            (Construct Box
+              (null)))))))
+  (Function Bad<Box>::~Bad<Box>
+    (Returns (Void))
+    (Param this (Pointer (Struct Bad<Box>)))
+    (Body
+      (Block)))
+  (Entry main))

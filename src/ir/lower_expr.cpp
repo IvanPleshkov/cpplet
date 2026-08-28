@@ -1193,17 +1193,43 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
             // ladder below), but a class conditional never reaches it:
             // both arms are the same class type or the composite is
             // not modelled, so each arm's own type is the target.
-            if (!then_throws && !else_throws) {
-                if (then_is_lv) {
-                    TypePtr t = then_lv ? then_lv->type : nullptr;
+            //
+            // #1044 — the arm's OWN type used to be the only source of
+            // the target, so an arm that has no type left `t` null and
+            // `own_conditional_arm` returned at its first line: the
+            // untyped arm fell through to `to_rvalue` as an unowned
+            // image, the one shape #1023 refuses at the other two
+            // ownership funnels. [expr.cond]/4 says a class
+            // conditional's arms share one type, so the OTHER arm is
+            // the composite when this one has none — and with a target
+            // in hand `require_typed` inside the funnel can see that an
+            // untyped arm is reaching a by-address class slot. Nothing
+            // else moves: an arm that has its own type never consults
+            // the other one, and an untyped arm at a class that is NOT
+            // passed by address still passes through.
+            const auto arm_target = [](const IrNode* self,
+                                       const IrNode* other) -> TypePtr {
+                const auto peel = [](TypePtr t) {
                     if (t && t->kind == TypeKind::Reference) t = t->pointee;
-                    then_lv = own_conditional_arm(std::move(then_lv), t,
+                    return t;
+                };
+                if (TypePtr own = peel(self ? self->type : nullptr)) return own;
+                return peel(other ? other->type : nullptr);
+            };
+            if (!then_throws && !else_throws) {
+                // The target is computed BEFORE the call: `std::move(then_lv)`
+                // into the parameter and `arm_target(then_lv.get(), …)` are
+                // indeterminately sequenced as sibling arguments, and on
+                // clang the move ran first — `self` was always null and the
+                // target always the OTHER arm's (#1044 review finding 1).
+                if (then_is_lv) {
+                    TypePtr tt = arm_target(then_lv.get(), else_lv.get());
+                    then_lv = own_conditional_arm(std::move(then_lv), tt,
                                                   *n.children[1]);
                 }
                 if (else_is_lv) {
-                    TypePtr t = else_lv ? else_lv->type : nullptr;
-                    if (t && t->kind == TypeKind::Reference) t = t->pointee;
-                    else_lv = own_conditional_arm(std::move(else_lv), t,
+                    TypePtr et = arm_target(else_lv.get(), then_lv.get());
+                    else_lv = own_conditional_arm(std::move(else_lv), et,
                                                   *n.children[2]);
                 }
             }

@@ -195,8 +195,8 @@ sessions, delegable steps in the night runs):
    row. Zero behaviour change: unit 1868/0/2, tests/std/{memory,vector}
    green, no golden moved, `CPPLET_DBG_UNTYPED`/`_OWNERSHIP` totals over
    the 9 probes byte-identical before/after (`run/local/1051-P-{pre,post}.txt`).
-3. **The known bypass/gap fixes as ordinary issues** — #1044, #1045–#1048,
-   ~~#1017 (D6)~~, #1042. Delegable with review; they are also the tests
+3. **The known bypass/gap fixes as ordinary issues** — ~~#1044~~, #1045,
+   ~~#1046~~, #1047, #1048, ~~#1017 (D6)~~, ~~#1042~~. Delegable with review; they are also the tests
    the later steps must keep green. **D6 is DONE** (#1052, 2026-08-28):
    `is_condition_keyword` (the table) + `condition_keyword_before` (the
    AttributeList / `constexpr` / `consteval` walk) in
@@ -211,6 +211,23 @@ sessions, delegable steps in the night runs):
    stranded the `if` and trapped — #1015's shape one rule family over).
    All seven route through the helper now. No golden moved; four
    `tests/unit/tree_interp/cond_kw_walkback_*` goldens pin the sites.
+   **#1044 is DONE**
+   (2026-08-28, on top of C1): `own_conditional_arm` now calls the shared
+   `require_typed` at `TypePos::ConditionalArm`, and — the half that made
+   the guard reachable — lower_expr.cpp takes the arm's target from the
+   OTHER arm ([expr.cond]/4) when the arm has no type of its own.
+   Previously an untyped arm left the target null, the funnel returned at
+   its first line, and `to_rvalue` produced an image: `run/local/1051-t3.cpp`
+   returns **50** on the pre-fix binary (a write through the conditional's
+   result was visible through the source object) and **42** under clang.
+   New tests `tree_ir/conditional_arm_untyped_value` (the arm was
+   `(LValueToRValue (VarRef r))`, now a Placeholder) and
+   `tree_interp/conditional_arm_untyped_diagnosed` (silently 42 before,
+   a loud trap now). Unit 1870/0/2, tests/std/{memory,vector} green,
+   `tools/affected-tests.py --run` 2439/0/0, and the `CPPLET_DBG_UNTYPED`
+   / `CPPLET_DBG_OWNERSHIP` totals over the 79 ownership tests and the 9
+   probes are unchanged — the funnel fires on no existing corpus, so this
+   is a gap closed, not a behaviour swap.
 4. **A2** (overload's walk → engine with `scope_walk_path()`; the a09d620
    shape) — **Fable-only**; then A3 (deduce → `as_registered()`, output
    moves: read every golden), A4/A5 (fill/strip + frames), A6 (IR heads,
