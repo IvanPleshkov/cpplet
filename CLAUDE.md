@@ -260,7 +260,23 @@ with HEAP_POISON to see the call sequence leading to a trap) ·
 `CPPLET_HEADER_CACHE=1` (L0 header token cache — splice a header's
 phase-4 tokens on re-inclusion instead of re-reading it; off by
 default; `_STATS=1` prints hit counters, `_DEBUG=1` attributes misses
-and uncached spans — docs/build-system.md "Header sharing").
+and uncached spans — docs/build-system.md "Header sharing") ·
+`CPPLET_DBG_OWNERSHIP=1` (the class-value ownership census, #1050 B1 —
+per-`ConsumerKind` `checked=N bad=M` over BOTH invariants: an argument at
+a by-address class parameter must be an ADDRESS, and a by-address class
+value stored into an aggregate `Construct` child / `Assign` RHS /
+`VarDecl` init / `Return` / `New` 2-5 init / `Materialize` must be an
+object this lowering CONSTRUCTED, never a `to_rvalue` image; the value-slot
+arms have a non-zero baseline by design — they measure the bypasses of
+docs/design/consolidation/ownership.md — while `Call`/`VirtualCall`/
+`Construct`/`New` must stay at bad=0; also prints `skipped untyped params`,
+the count the `!param->type` early-out drops, lower_byval.cpp) ·
+`CPPLET_DBG_UNTYPED=1` (the untyped-operand census, #1051 C0 — every
+operand reaching a type-deciding consumer with no type or a half type
+(`(Pointer ?)`/`(Reference ?)`), bucketed by consumer position and split
+exempt (dependent-key body / under a Placeholder / discarded value) vs
+NON-EXEMPT, which is the debt of docs/design/consolidation/untyped.md;
+measurement only, lower_byval.cpp).
 
 ## Pipeline map (phase → code → dump flag)
 
@@ -373,7 +389,12 @@ docs/pipeline-inventory.md.
   (lower_byval.cpp) — never `if (ref) bind_ref else to_rvalue`. A site
   that bypasses it silently reverts to a bitwise image the callee may
   move out of (a double free, #977). `CPPLET_DBG_OWNERSHIP=1
-  --dump-tree-ir` prints every bypass; it must stay at 0. Aggregate
+  --dump-tree-ir` prints every bypass; the PARAMETER kinds
+  (`Call`/`VirtualCall`/`Construct`/`New`) must stay at bad=0. Since
+  #1050 B1 it also walks the VALUE slots (aggregate `Construct` child,
+  `Assign` RHS, `VarDecl` init, `Return`, `New` 2/5, `Materialize`),
+  whose baseline is deliberately non-zero — those are the still-open
+  bypasses, and each B-step drives its kind down. Aggregate
   `Construct` children (`callee == nullptr`) are field values, not
   parameters (#1004) — do not route them through `pass_arg`.
 - `substitute()` fires only on NameRefs pre-marked `is_dependent`;

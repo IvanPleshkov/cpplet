@@ -334,6 +334,9 @@ public:
                                                // by-address class
                                                // argument is an address
                                                // (lower_byval.cpp).
+        verify_typed_operands();               // CPPLET_DBG_UNTYPED=1 —
+                                               // the untyped-operand
+                                               // census (lower_byval.cpp).
         // Static asserts last: their conditions may reference
         // functions / classes the earlier phases just populated.
         collect_static_asserts(root, &st_.root());
@@ -2101,6 +2104,13 @@ private:
     // argument at a by-address class parameter that is NOT an address
     // (an unmigrated site): the structural completeness check for D3.
     void verify_by_value_args();
+
+    // CPPLET_DBG_UNTYPED=1 (#1051 C0) — walk every lowered body and
+    // count the operands that reach a type-deciding consumer with no
+    // type at all or a half type (`(Pointer ?)` / `(Reference ?)`),
+    // bucketed by consumer position and split exempt / non-exempt.
+    // Measurement only; it changes nothing.
+    void verify_typed_operands();
 
     // #267 — converting constructor at a class-typed parameter:
     // `f(S s)` / `f(const S& s)` called with a non-class argument the

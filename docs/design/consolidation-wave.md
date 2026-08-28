@@ -87,6 +87,63 @@ sessions, delegable steps in the night runs):
    allocator<const Variable*> miss` beside `engine spell: allocator<const
    ir::Variable*> HIT` — #1043 named, not bisected. `[key-stat]` reports
    the 449-distinct-key measure directly.
+
+   **B1 + C0 landed** (base 8ca77ba8) (unit 1867/0/2 unchanged, `--dump-tree-ir`
+   byte-identical without the env vars). Recorded baselines — three corpora:
+   **T** = the 79 ownership `tree_interp` tests (`byval*`, `aggregate*`,
+   `copy*`, `dtor*`, `il_ctor*`, `move*`, `temp*`), **P** = the 9
+   `tools/self-interp/probes/*.cpp`, **U** = 4 self-interp TUs
+   (`parser/skeleton.cpp`, `semantics/lookup.cpp`, `ir/lower_stmt.cpp`,
+   `backends/cps_interp/cps_interp.cpp`). Each number is the SUM over the
+   files of the corpus, so the shared `std/` prelude is counted once per file.
+
+   `CPPLET_DBG_OWNERSHIP=1`, checked/bad per `ConsumerKind`:
+
+   | ConsumerKind | T | P | U |
+   |---|---|---|---|
+   | Call / VirtualCall / Construct / New (params) | 67/0 | 56/0 | 422/0 |
+   | AggregateElement | 3/1 | 0/0 | 6/0 |
+   | AssignRhs | 237/**207** | 311/**311** | 369/**360** |
+   | VarDeclInit | 33/**14** | 27/**17** | 429/**84** |
+   | ReturnValue | 168/**52** | 207/**79** | 620/**354** |
+   | MaterializeInit | 160/3 | 7/0 | 534/3 |
+   | NewInit (`New` 2/5) | 0/0 | 0/0 | 0/0 |
+   | skipped untyped params | 304 | 304 | 215 |
+
+   The parameter arm is 0 bad on all three, unchanged from before B1. The
+   value slots are the twelve bypass rows of `consolidation/ownership.md`
+   made countable: `AssignRhs` is dominated by the memberwise field copies
+   of synthesised copy/move constructors (#960/#1042 family) and
+   `ReturnValue` by the `to_rvalue` tail at `lower_stmt.cpp:2296` (#1019).
+   B3/B4/B5/B6 each drive one row down; B8's exit condition is 0 everywhere.
+
+   `CPPLET_DBG_UNTYPED=1`, null/half/NON-exempt per position:
+
+   | position | T | P | U |
+   |---|---|---|---|
+   | value-read | 6051/376/**1315** | 5414/365/**1267** | 3160/577/**1172** |
+   | binary-operand | 3960/127/**1303** | 3598/129/**1270** | 2059/226/**899** |
+   | unary-operand | 2738/494/**1018** | 2549/516/**1071** | 1554/493/**921** |
+   | return | 1076/470/**1083** | 1013/441/**997** | 600/369/**706** |
+   | assign-operand | 1165/413/**439** | 1077/385/**456** | 728/398/**574** |
+   | call-arg | 303/688/**807** | 292/666/**713** | 204/567/**631** |
+   | init | 659/59/**183** | 597/54/**179** | 349/71/**156** |
+   | subscript-base | 0/10/**1** | 0/11/**2** | 0/85/**81** |
+   | condition | 48/0/0 | 42/0/0 | 25/16/**17** |
+   | discarded (also exempt) | 1548/200/0 | 1463/188/0 | 960/221/0 |
+   | exempt: dependent-key body | 12488 | 11194 | 6324 |
+   | exempt: discarded value | 1748 | 1651 | 1181 |
+
+   Caveats the numbers carry: the dependent-key bucket is a PROXY —
+   `tree_has_dependent_name_ref(fn->ast_back)`, i.e. "the body still names
+   a template parameter" — so it catches uninstantiated primaries but NOT
+   the dependent-KEY instances of #991/#992, which is why the exempt share
+   here is ~70-75 % rather than the 93 % `consolidation/untyped.md` measured
+   on driver.ir. Step C4's `Function::key_is_dependent` stamp is what makes
+   the split exact; re-baseline then. Unevaluated operands (`sizeof`,
+   `decltype`, `noexcept`, `requires`) are not a separate bucket because
+   they do not survive into Tree IR, and the `va_list` (#877) and
+   all-literal exemptions are not encoded yet.
 2. **Hoists that cannot change output** — D1, ~~D2~~, ~~D5~~
    (`ctor_has_runtime_body`),
    A1 (`Pos`/`Contract` with the engine re-expressed, byte-identical),
