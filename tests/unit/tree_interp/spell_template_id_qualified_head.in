@@ -1,0 +1,36 @@
+// #1049 A5 — pins the ONE `bare head + '<' + args + '>'` frame at the
+// leg a test can actually reach.
+//
+// `ns::C<app::Tok>::f(t)` parses as
+//     QualifiedName[ TemplateId[ QualifiedName[ns, C], <app::Tok> ], f ]
+// so the TemplateId's HEAD is itself a QualifiedName. That is the leg
+// of overload.cpp's `callee_path` (and of resolver.cpp's path builder)
+// which spells the path component BY HAND — before A5 five sites did,
+// now they all call `canonical::spell_template_id`.
+//
+// It is also the leg whose args go through the scope-walk speller's
+// DEFAULTED `allow_ns_prefix=false`, while its NameRef-head sibling ten
+// lines up passes `true`: the latent #1040 asymmetry. A namespace-
+// qualified ARG (`app::Tok`) is the only thing that makes those two
+// spellings differ, so this test is what would notice if A2 changes it.
+//
+// Exit 42 = ran to the end and passed.
+namespace app { struct Tok { int v; }; }
+
+namespace ns {
+template <class T>
+struct C {
+    static int f(T t) { return t.v; }
+    template <class U>
+    static int g(T t, U u) { return t.v + (int)u; }
+};
+}
+
+int main() {
+    app::Tok t{40};
+    // 50: qualified TemplateId head, static member call
+    if (ns::C<app::Tok>::f(t) != 40) return 50;
+    // 51: qualified TemplateId head, static MEMBER TEMPLATE call
+    if (ns::C<app::Tok>::g(t, 2) != 42) return 51;
+    return 42;
+}

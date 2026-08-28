@@ -109,6 +109,13 @@ void note_hit();
 // asking "already instantiated?", whose miss is the normal answer).
 void report_miss(const InstanceRegistry& reg, std::string_view asked);
 
+// A5 (#1049) review note: a scope-walk spell that FAILED used to reach
+// `report_miss` with its truncated text (`tuple<`, `function<R(`), which
+// is how the A7 explainer surfaced "the scope-walk speller cannot spell
+// this argument list" (a real contract gap A2 inherits). The probe is
+// skipped now; this keeps the observation visible under CPPLET_DBG_KEYS.
+void note_unspellable(std::string_view partial, const char* where);
+
 // The non-engine spellers, exported for the explainer alone — each
 // defined in the TU that owns it, right beside the speller, so the
 // anonymous-namespace originals stay private and the two spelling

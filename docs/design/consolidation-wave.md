@@ -277,8 +277,27 @@ sessions, delegable steps in the night runs):
    is a gap closed, not a behaviour swap.
 4. **A2** (overload's walk → engine with `scope_walk_path()`; the a09d620
    shape) — **Fable-only**; then A3 (deduce → `as_registered()`, output
-   moves: read every golden), A4/A5 (fill/strip + frames), A6 (IR heads,
+   moves: read every golden), A4 (fill/strip), A6 (IR heads,
    #1037). Re-ladder after each.
+   **A5 is DONE** (2026-08-29), out of order — it is a pure hoist that
+   depends on neither A2 nor A4. `canonical::spell_template_id` +
+   `template_id_head_leaf` + `spell_head_verbatim` (canonical_name.h)
+   replace the five hand-rolled `bare head + '<' + args + '>'` frames at
+   `lookup.cpp:307`/`:363`, `resolver.cpp:465`, `overload.cpp:531`/
+   `:4895`. The helper takes its head and arg spellers as function
+   pointers rather than a `Contract`, deliberately: three of the frames
+   are on the registry-key contract and two on the scope-walk one, and
+   merging those is A2's job — so each frame's contract is now VISIBLE
+   in what it passes instead of inherited from a default argument. That
+   includes the `overload.cpp:521` asymmetry (its args spell with
+   `allow_ns_prefix=false` while its own sibling ten lines up uses
+   `true`): preserved byte-for-byte, now explicit and commented as the
+   latent #1040 shape for A2 to decide. Also fixed: the four sites the
+   A7 report found discarding `spell_tid_canonical`'s bool and probing
+   the registry with the truncated text a failed spell leaves behind
+   (`overload.cpp:5288 :5312 :5539 :5578`) — a truncated key can only
+   MISS, so this deletes a wasted probe and a bogus `[key-miss] asked=`,
+   never a hit.
 5. ~~**B2** (`OwnedValue`/`SlotPolicy`, byte-identical)~~ **(done)**, **B3**
    (element/field bypasses), then **B4/B5** (return object, declared object
    — Fable-only), B6, **B7** (one lifetime authority — Fable-only), B8

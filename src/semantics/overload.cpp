@@ -528,17 +528,37 @@ std::vector<std::string_view> callee_path(const Node& callee, SymbolTable& st) {
                     }
                     const Node& head_leaf = *head.children.back();
                     if (head_leaf.kind != NodeKind::NameRef) return {};
-                    buf.append(head_leaf.text.data(), head_leaf.text.size());
-                    buf += '<';
-                    if (c->children.size() >= 2) {
-                        const Node& args = *c->children[1];
-                        for (std::size_t i = 0; i < args.children.size(); ++i) {
-                            if (i) buf += ", ";
-                            if (!args.children[i]
-                                || !spell_tid_canonical(*args.children[i], buf)) return {};
-                        }
+                    // #1049 A5 — the shared `bare head + args` frame.
+                    // SCOPE-WALK contract (`spell_tid_canonical`), and
+                    // this leg keeps the ASYMMETRY it has always had:
+                    // its args go through `allow_ns_prefix=false`,
+                    // while the NameRef-head sibling ten lines up
+                    // spells the same args with the flag ON (the
+                    // TemplateId leg of `spell_tid_canonical`). That
+                    // is the latent #1040 shape. The LEG is reachable
+                    // — `ns::C<app::Tok>::f(t)` parses with a
+                    // QualifiedName head, and
+                    // `tree_interp/spell_template_id_qualified_head`
+                    // pins it — but no corpus shape yet turns the
+                    // asymmetry into a different lookup, which is why
+                    // `spellers-probes/qualhead.in` (whose
+                    // `std::allocator_traits<X>::f` parses FLAT) never
+                    // reproduced it. So A5 makes it EXPLICIT rather
+                    // than silently inherited from a default argument;
+                    // the two contracts are reconciled in A2.
+                    if (!canonical::spell_template_id(
+                            head_leaf,
+                            c->children.size() >= 2 ? c->children[1].get()
+                                                    : nullptr,
+                            canonical::spell_head_verbatim,
+                            [](const Node& n, std::string& o) {
+                                return spell_tid_canonical(
+                                    n, o, /*allow_owner_prefix=*/true,
+                                    /*allow_ns_prefix=*/false);
+                            },
+                            buf)) {
+                        return {};
                     }
-                    buf += '>';
                     parts.push_back(st.intern(buf));
                 } else {
                     return {};
@@ -4876,35 +4896,28 @@ void resolve_callee(SymbolTable& st,
             // `hi_`). CB-140.
             std::string outer_canon;
             if (!rt->children.empty() && rt->children[0]) {
-                const Node& head = *rt->children[0];
-                const Node* bare_head = &head;
-                if (head.kind == NodeKind::QualifiedName
-                    && !head.children.empty()
-                    && head.children.back()) {
-                    bare_head = head.children.back().get();
+                const Node& bare_head =
+                    canonical::template_id_head_leaf(*rt->children[0]);
+                // #1049 A5 — the shared `bare head + args` frame.
+                // SCOPE-WALK contract: the head through
+                // `spell_tid_canonical` at its own defaults, the args
+                // through the strip-default variant so a nested TID
+                // arg (`vector<int>::iterator` whose `vector<int>` got
+                // its allocator default filled in place) re-spells the
+                // way the registry recorded it. CB-135 follow-on.
+                if (!canonical::spell_template_id(
+                        bare_head,
+                        rt->children.size() >= 2 ? rt->children[1].get()
+                                                 : nullptr,
+                        [](const Node& n, std::string& o) {
+                            return spell_tid_canonical(n, o);
+                        },
+                        [](const Node& n, std::string& o) {
+                            return spell_tid_canonical_arg_strip_filled(n, o);
+                        },
+                        outer_canon)) {
+                    continue;
                 }
-                if (!spell_tid_canonical(*bare_head, outer_canon)) continue;
-                outer_canon += '<';
-                if (rt->children.size() >= 2 && rt->children[1]) {
-                    const Node& args = *rt->children[1];
-                    bool ok = true;
-                    for (std::size_t i = 0; i < args.children.size(); ++i) {
-                        if (i) outer_canon += ", ";
-                        // Use the strip-default variant so a nested
-                        // TID arg (`vector<int>::iterator` whose
-                        // `vector<int>` got its allocator default
-                        // filled in place) re-spells the way the
-                        // registry recorded it. CB-135 follow-on.
-                        if (!args.children[i]
-                            || !spell_tid_canonical_arg_strip_filled(
-                                    *args.children[i], outer_canon)) {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if (!ok) continue;
-                }
-                outer_canon += '>';
             } else {
                 continue;
             }
@@ -5278,10 +5291,19 @@ void resolve_member_call(SymbolTable& st,
     // deduce_pattern. CB-106.
     if (base.kind == NodeKind::TemplateId) {
         std::string instance_canon;
-        spell_tid_canonical(base, instance_canon);
+        // #1049 A5/A7 — CHECK the speller's verdict. A failed spell
+        // leaves the partially-appended text behind (`tuple<`,
+        // `function<R(`); probing the registry with it can only ever
+        // MISS (a filed key always closes its `>`), but it charged a
+        // map lookup and reported a bogus `asked=` under
+        // CPPLET_DBG_KEYS. Same at the three sites below.
+        const bool spelled = spell_tid_canonical(base, instance_canon);
+        if (!spelled) keydbg::note_unspellable(instance_canon, "member-call receiver");
         keydbg::Context kctx(&base, &st, "scope-walk (member-call receiver)");
         const Instance* inst = nullptr;
-        if (!instance_canon.empty()) inst = registry.find(instance_canon);
+        if (spelled && !instance_canon.empty()) {
+            inst = registry.find(instance_canon);
+        }
         static const bool dbg_pick = std::getenv("CPPLET_DBG_PICK") != nullptr;
         if (dbg_pick) {
             std::fprintf(stderr, "[member-call] receiver tid canon=%s inst=%p method=%s\n",
@@ -5302,8 +5324,10 @@ void resolve_member_call(SymbolTable& st,
                 bare.children.push_back(deep_copy(*base.children[1]));
             }
             std::string bare_canon;
-            spell_tid_canonical(bare, bare_canon);
-            if (!bare_canon.empty()) inst = registry.find(bare_canon);
+            if (spell_tid_canonical(bare, bare_canon)
+                && !bare_canon.empty()) {
+                inst = registry.find(bare_canon);
+            }
         }
         if (inst && inst->decl && inst->decl->introduced_scope) {
             const Scope* inst_scope = inst->decl->introduced_scope;
@@ -5526,10 +5550,11 @@ void resolve_member_call(SymbolTable& st,
         // peel any leading `ns::` prefix off the head NameRef when
         // the qualified spelling misses.
         std::string outer_canon;
-        spell_tid_canonical(base, outer_canon);
+        const bool spelled = spell_tid_canonical(base, outer_canon);
+        if (!spelled) keydbg::note_unspellable(outer_canon, "member-template outer");
         keydbg::Context kctx(&base, &st, "scope-walk (member-template outer)");
         const Instance* spec = nullptr;
-        if (!outer_canon.empty()) {
+        if (spelled && !outer_canon.empty()) {
             spec = registry.find(outer_canon);
         }
         if (!spec) {
@@ -5563,8 +5588,8 @@ void resolve_member_call(SymbolTable& st,
                 bare.children.push_back(deep_copy(*base.children[1]));
             }
             std::string bare_canon;
-            spell_tid_canonical(bare, bare_canon);
-            if (!bare_canon.empty()) {
+            if (spell_tid_canonical(bare, bare_canon)
+                && !bare_canon.empty()) {
                 spec = registry.find(bare_canon);
             }
         }

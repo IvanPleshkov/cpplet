@@ -462,21 +462,23 @@ void mark_walk(SymbolTable& st, Node& node, Scope* current,
                     if (head_leaf.kind != NodeKind::NameRef) {
                         ok = false; break;
                     }
-                    leaf_spell.append(head_leaf.text.data(),
-                                       head_leaf.text.size());
-                    leaf_spell += '<';
-                    if (c->children.size() >= 2) {
-                        const Node& args = *c->children[1];
-                        for (std::size_t i = 0; i < args.children.size(); ++i) {
-                            if (i) leaf_spell += ", ";
-                            if (!args.children[i]
-                                || !spell_canonical(*args.children[i], leaf_spell)) {
-                                ok = false; break;
-                            }
-                        }
-                        if (!ok) break;
+                    // #1049 A5 — the shared `bare head + args` frame.
+                    // REGISTRY-KEY contract on the args
+                    // (`spell_canonical` is the thin `canonical::spell`
+                    // wrapper); the head leaf is appended VERBATIM —
+                    // it has just been required to be a NameRef and is
+                    // deliberately not re-spelled.
+                    if (!canonical::spell_template_id(
+                            head_leaf,
+                            c->children.size() >= 2 ? c->children[1].get()
+                                                    : nullptr,
+                            canonical::spell_head_verbatim,
+                            [](const Node& n, std::string& o) {
+                                return spell_canonical(n, o);
+                            },
+                            leaf_spell)) {
+                        ok = false; break;
                     }
-                    leaf_spell += '>';
                     req.path.push_back(st.intern(leaf_spell));
                 } else {
                     ok = false; break;

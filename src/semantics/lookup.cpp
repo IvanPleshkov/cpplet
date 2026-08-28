@@ -305,37 +305,31 @@ Scope* alias_target_scope(const Declaration* d) {
     // TemplateId canonically and re-look-up the instance under
     // the primary's owning namespace.
     if (target->kind == NodeKind::TemplateId && tgt_decl->owning_scope) {
-        const Node& head = *target->children[0];
-        const Node* leaf = &head;
-        if (head.kind == NodeKind::QualifiedName
-            && !head.children.empty() && head.children.back()) {
-            leaf = head.children.back().get();
-        }
-        std::string canonical;
-        if (leaf && spell_type_canonical(*leaf, canonical)) {
-            canonical += '<';
-            bool ok = true;
-            if (target->children.size() >= 2) {
-                const Node& args = *target->children[1];
-                for (std::size_t i = 0; i < args.children.size(); ++i) {
-                    if (i) canonical += ", ";
-                    if (!args.children[i]
-                        || !spell_type_canonical(*args.children[i],
-                                                  canonical)) {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
+        // #1049 A5 — the shared `bare head + '<' + args + '>'` frame.
+        // Both legs are on the REGISTRY-KEY contract here:
+        // `spell_type_canonical` is the thin `canonical::spell`
+        // wrapper at the top of this file, on the head leaf and on
+        // every arg alike.
+        const Node& leaf =
+            canonical::template_id_head_leaf(*target->children[0]);
+        auto spell_one = [](const Node& n, std::string& o) {
+            return spell_type_canonical(n, o);
+        };
+        std::string canon;
+        {
+            const bool ok = canonical::spell_template_id(
+                leaf,
+                target->children.size() >= 2 ? target->children[1].get()
+                                             : nullptr,
+                spell_one, spell_one, canon);
             if (ok) {
-                canonical += '>';
                 auto enter_instance = [](Scope* s) -> Scope* {
                     Scope* body =
                         scope_pred::class_body_of_template_params(s);
                     return body ? body : s;
                 };
                 if (const auto* bucket =
-                        tgt_decl->owning_scope->find_direct(canonical)) {
+                        tgt_decl->owning_scope->find_direct(canon)) {
                     for (Declaration* inst : *bucket) {
                         if (inst && inst->introduced_scope) {
                             return enter_instance(inst->introduced_scope);
@@ -360,53 +354,56 @@ Scope* alias_target_scope(const Declaration* d) {
                     const Node& tparams =
                         *tgt_decl->template_decl_node->children[0];
                     if (tparams.kind == NodeKind::TemplateParamList) {
-                        std::string with_defaults;
-                        bool ok2 = leaf
-                            && spell_type_canonical(*leaf, with_defaults);
-                        if (ok2) {
-                            with_defaults += '<';
-                            const std::size_t n_params =
-                                tparams.children.size();
-                            const std::size_t n_args =
-                                target->children.size() >= 2
+                        // #1049 A5 — the SAME frame, over a
+                        // defaults-completed arg list. Registry-key
+                        // contract on the head; the arg speller is
+                        // lookup's default-filling wrapper. Only the
+                        // arg LIST is built here — the fill policy
+                        // itself becomes `Defaults::Fill` in A4.
+                        const std::size_t n_params =
+                            tparams.children.size();
+                        const std::size_t n_args =
+                            target->children.size() >= 2
+                            && target->children[1]
+                            ? target->children[1]->children.size()
+                            : 0;
+                        bool ok2 = n_args <= n_params;
+                        std::vector<const Node*> filled;
+                        filled.reserve(n_params);
+                        for (std::size_t i = 0; ok2 && i < n_params; ++i) {
+                            const Node* arg_n = nullptr;
+                            if (i < n_args
                                 && target->children[1]
-                                ? target->children[1]->children.size()
-                                : 0;
-                            if (n_args > n_params) ok2 = false;
-                            for (std::size_t i = 0;
-                                 ok2 && i < n_params; ++i) {
-                                if (i > 0) with_defaults += ", ";
-                                const Node* arg_n = nullptr;
-                                if (i < n_args
-                                    && target->children[1]
-                                    && target->children[1]
-                                            ->children[i]) {
-                                    arg_n = target->children[1]
-                                            ->children[i].get();
-                                } else {
-                                    const Node* p =
-                                        tparams.children[i].get();
-                                    if (!p) { ok2 = false; break; }
-                                    if (p->kind
-                                            == NodeKind::TemplateTypeParam
-                                        && p->children.size() >= 2) {
-                                        arg_n = p->children[1].get();
-                                    } else if (p->kind
-                                            == NodeKind::TemplateNonTypeParam
-                                        && p->children.size() >= 3) {
-                                        arg_n = p->children[2].get();
-                                    }
-                                }
-                                if (!arg_n
-                                    || !spell_type_canonical_with_defaults(
-                                        *arg_n, with_defaults)) {
-                                    ok2 = false;
-                                    break;
+                                && target->children[1]->children[i]) {
+                                arg_n = target->children[1]
+                                        ->children[i].get();
+                            } else if (const Node* p =
+                                           tparams.children[i].get()) {
+                                if (p->kind == NodeKind::TemplateTypeParam
+                                    && p->children.size() >= 2) {
+                                    arg_n = p->children[1].get();
+                                } else if (p->kind
+                                        == NodeKind::TemplateNonTypeParam
+                                    && p->children.size() >= 3) {
+                                    arg_n = p->children[2].get();
                                 }
                             }
+                            if (!arg_n) { ok2 = false; break; }
+                            filled.push_back(arg_n);
+                        }
+                        std::string with_defaults;
+                        if (ok2) {
+                            auto spell_filled =
+                                [](const Node& n, std::string& o) {
+                                    return
+                                        spell_type_canonical_with_defaults(
+                                            n, o);
+                                };
+                            ok2 = canonical::spell_template_id(
+                                leaf, filled, spell_one, spell_filled,
+                                with_defaults);
                             if (ok2) {
-                                with_defaults += '>';
-                                if (with_defaults != canonical) {
+                                if (with_defaults != canon) {
                                     if (const auto* bucket =
                                             tgt_decl->owning_scope
                                                 ->find_direct(

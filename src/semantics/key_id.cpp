@@ -244,6 +244,12 @@ void note_hit() {
     if (!g_frames.empty()) g_frames.back().resolved = true;
 }
 
+void note_unspellable(std::string_view partial, const char* where) {
+    if (!enabled()) return;
+    std::fprintf(stderr, "[key-miss] scope-walk cannot spell (%s): `%.*s…`\n",
+                 where, static_cast<int>(partial.size()), partial.data());
+}
+
 void report_miss(const InstanceRegistry& reg, std::string_view asked) {
     if (g_reporting || asked.empty()) return;
     if (g_frames.empty()) {

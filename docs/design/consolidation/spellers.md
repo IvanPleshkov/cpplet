@@ -157,9 +157,56 @@ moves; `self-interp-tu.sh` on 3 TUs; ladder + rungs after steps 2, 3, 6.
    `ir/lower_type.cpp:2159`/`:2306`/`:2359`) into `Defaults::{Fill,Strip}`. Pins
    `tree_interp/cb_t45_chrono_seconds_zero`, `cb110_auto_chrono_static_chain`,
    the searcher/#125 tests.
-5. **Collapse the 5 inline frames** (`lookup.cpp:314`, `:371`, `resolver.cpp:465`,
-   `overload.cpp:521`, `:4877`) into `spell_template_id` — closes the `:521`
-   asymmetry.
+5. ~~**Collapse the 5 inline frames**~~ — **DONE 2026-08-29** (A5).
+   `canonical::spell_template_id(head_leaf, args, spell_head, spell_arg,
+   out)` (canonical_name.h:224, .cpp:817) owns the frame — the head, `<`,
+   the `", "` join, the bail-on-the-first-unspellable-arg discipline and
+   `>` — with `template_id_head_leaf()` (the QualifiedName→leaf reduction
+   4 of the 5 sites hand-rolled) and `spell_head_verbatim()` (the 2 that
+   append the leaf's text instead of re-spelling it) beside it. It takes
+   its two spellers as function pointers, NOT a `Contract`, and that is
+   the point: the five frames sit on TWO contracts, and merging those is
+   A2. Which contract each is on, read off what it spells today:
+
+   | frame | head | args | contract |
+   |---|---|---|---|
+   | `lookup.cpp:307` (alias-target instance probe) | engine | engine | registry key |
+   | `lookup.cpp:363` (defaults-completed retry) | engine | lookup's `_with_defaults` | registry key + Fill |
+   | `resolver.cpp:465` (qualified-TID path entry) | verbatim | engine | registry key |
+   | `overload.cpp:531` (`callee_path`, qualified head) | verbatim | scope-walk `ns=false` | scope walk |
+   | `overload.cpp:4895` (CB-135/CB-140 outer key) | scope-walk | scope-walk strip-filled | scope walk + Strip |
+
+   The `:521` asymmetry is PRESERVED, not closed — closing it is A2's
+   call, and a moved key is a bug. It is no longer *inherited from a
+   default argument*, though: the site now passes an explicit
+   `allow_ns_prefix=false` lambda with the #1040 shape named in a comment
+   beside it. Correction to the inventory row above: the LEG is
+   reachable — `ns::C<app::Tok>::f(t)` parses as
+   `QualifiedName[TemplateId[QualifiedName[ns,C], <app::Tok>], f]`,
+   which `spellers-probes/qualhead.in` missed only because
+   `std::allocator_traits<X>::f` parses FLAT (bare-NameRef head, the
+   sibling leg). `tests/unit/tree_interp/spell_template_id_qualified_head`
+   pins it (not the first to reach it — `partial_spec_qualified_arg_not_
+   wildcard` and `if_constexpr_concept_id_qualified` already did, per the
+   review's instrumented count of 3/1338); the asymmetry still does not change a
+   lookup on any shape found so far. `lookup.cpp:363` keeps its fill POLICY at the call site
+   (it builds the completed arg vector, then calls the frame) — the
+   policy itself moves to `Defaults::Fill` in A4.
+
+   Fixed on the way (the A7 report's finding): `overload.cpp:5288`,
+   `:5312`, `:5539`, `:5578` discarded `spell_tid_canonical`'s bool and
+   probed the registry with the partial text a failed spell leaves
+   behind (`asked=tuple<`, `function<R(`). They now check it. A truncated
+   key can only ever MISS — a filed key always closes its `>` — so this
+   removes a wasted map probe and a bogus `[key-miss] asked=` report,
+   never a hit.
+
+   Evidence: 1206 programs over `tests/unit/{symbols,instantiations,
+   instance_symbols,tree_ir,tree_interp}` under `CPPLET_DBG_CHAIN=1
+   CPPLET_DBG_KEYS=1`, combined stdout+stderr **and** exit code, diff
+   clean prefix vs fixed (see the report for the residue); `keys.in`
+   455 instances / 449 distinct keys on both binaries;
+   `1024-key3.cpp` still ONE `vector<…>` key; unit suite unchanged.
 6. **IR side**: one head for the five in `lower_type.cpp`; delete the unreachable
    `preserve_ns` branch; route the three mangled-name builders through the hooked
    contract. Goldens `tree_ir`; **#1037** becomes a one-line policy change.

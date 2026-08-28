@@ -813,4 +813,50 @@ bool spell_impl(const Node& n, std::string& out, const Contract& c,
 }
 }  // namespace
 
+// ---------------------------------------------------------------
+// #1049 A5 — the one "bare head + `<` + args + `>`" frame.
+// See the header for why it takes its spellers as callables rather
+// than a `Contract`: three of the five sites it replaces are on the
+// registry-key contract and two are on the scope-walk one, and
+// merging those is A2.
+
+bool spell_head_verbatim(const Node& n, std::string& out) {
+    out.append(n.text.data(), n.text.size());
+    return true;
+}
+
+const Node& template_id_head_leaf(const Node& head) {
+    if (head.kind == NodeKind::QualifiedName
+        && !head.children.empty()
+        && head.children.back()) {
+        return *head.children.back();
+    }
+    return head;
+}
+
+bool spell_template_id(const Node& head_leaf,
+                       const std::vector<const Node*>& args,
+                       SpellRef spell_head, SpellRef spell_arg,
+                       std::string& out) {
+    if (!spell_head(head_leaf, out)) return false;
+    out += '<';
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (i) out += ", ";
+        if (!args[i] || !spell_arg(*args[i], out)) return false;
+    }
+    out += '>';
+    return true;
+}
+
+bool spell_template_id(const Node& head_leaf, const Node* arg_list,
+                       SpellRef spell_head, SpellRef spell_arg,
+                       std::string& out) {
+    std::vector<const Node*> args;
+    if (arg_list) {
+        args.reserve(arg_list->children.size());
+        for (const auto& c : arg_list->children) args.push_back(c.get());
+    }
+    return spell_template_id(head_leaf, args, spell_head, spell_arg, out);
+}
+
 }  // namespace canonical

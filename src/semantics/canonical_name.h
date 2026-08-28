@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 struct Declaration;
 
@@ -218,5 +219,64 @@ const Node* peel_alias_target(const Node& head);
 // exclusion (a scope limit, with the measured cost of lifting it).
 bool spell_owner_class_prefix(const ::Declaration& d, std::string& out,
                               bool with_namespace = false);
+
+// ---------------------------------------------------------------
+// #1049 A5 — the ONE "bare head + `<` + args + `>`" frame.
+//
+// Five call sites hand-rolled this frame before A5 (lookup.cpp's
+// alias-target instance probe and its defaults-completed retry,
+// resolver.cpp's qualified-TemplateId path entry, overload.cpp's
+// `callee_path` qualified-head leg and its CB-135/CB-140
+// strip-filled outer key). They agreed on the SHAPE — spell the
+// bare head leaf, `<`, args joined by `", "`, `>`, bail on the
+// first arg that will not spell — and disagreed only on WHICH
+// speller runs on the head and on each arg. One of those
+// disagreements was an accident: `overload.cpp`'s qualified-head
+// leg reached `spell_tid_canonical` through its DEFAULTED
+// `allow_ns_prefix=false` while its own NameRef-head sibling two
+// lines up spells args with the flag on — the latent #1040 shape.
+//
+// So the frame is deliberately CONTRACT-AGNOSTIC: it owns the
+// punctuation, the separator, the iteration and the bail-out
+// discipline, and takes the head and arg spellers as callables.
+// Merging the registry-key and scope-walk contracts themselves is
+// step A2, not this one; until then a site's contract is visible
+// in the callable it passes instead of hidden in a default
+// argument.
+//
+// A speller is a plain function pointer — every call site's speller
+// is a free function or a CAPTURELESS lambda, so nothing is erased
+// and nothing is allocated (the frame sits on the hot `walk_chain`
+// lookup path). Should a future contract need captured state, this
+// is where a `function_ref` would go.
+using SpellRef = bool (*)(const Node& n, std::string& out);
+
+// A head speller that appends the node's own text verbatim — what
+// `resolver.cpp` and `overload.cpp`'s qualified-head legs do (they
+// have already required the leaf to be a NameRef and deliberately
+// do NOT re-spell it, so no alias peel or #657 prefix applies).
+bool spell_head_verbatim(const Node& n, std::string& out);
+
+// The bare head leaf of a TemplateId head: the last component when
+// the head is a QualifiedName, the head itself otherwise. The
+// registry buckets instances under the leaf name.
+const Node& template_id_head_leaf(const Node& head);
+
+// The frame itself. `args` may contain nulls; a null (or an arg the
+// speller rejects) fails the frame AFTER the separator for that
+// position has been appended, which is what every hand-rolled copy
+// did. On failure `out` keeps the partial text — every call site
+// either discards it or compares it, never probes with it (see the
+// A7 note on overload.cpp's discarded bools).
+bool spell_template_id(const Node& head_leaf,
+                       const std::vector<const Node*>& args,
+                       SpellRef spell_head, SpellRef spell_arg,
+                       std::string& out);
+
+// Convenience overload taking the TemplateId's TemplateArgList node
+// (null = no args).
+bool spell_template_id(const Node& head_leaf, const Node* arg_list,
+                       SpellRef spell_head, SpellRef spell_arg,
+                       std::string& out);
 
 }  // namespace canonical
