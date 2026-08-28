@@ -323,6 +323,21 @@
                 (NamedCast static_cast
                   (NameRef IntType)
                   (NameRef b)))))))))
+  (UsingAliasDecl
+    (NameRef size_t)
+    (QualifiedName
+      (NameRef std)
+      (NameRef size_t)))
+  (UsingAliasDecl
+    (NameRef ptrdiff_t)
+    (QualifiedName
+      (NameRef std)
+      (NameRef ptrdiff_t)))
+  (UsingAliasDecl
+    (NameRef max_align_t)
+    (QualifiedName
+      (NameRef std)
+      (NameRef max_align_t)))
   (NamespaceDecl
     (NameRef std)
     (NamespaceBody

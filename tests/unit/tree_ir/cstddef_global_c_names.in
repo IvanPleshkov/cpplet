@@ -1,0 +1,18 @@
+// #1032 — <cstddef> declares the C names at global scope and injects
+// them into `std` ([headers]/4), so a local declared with the BARE
+// spelling gets a real IR type. Before the fix `size_t` resolved to
+// nothing outside `namespace std` and every such local lowered as
+// `(Local n ?)` — an untyped operand that poisons infer_type for any
+// expression built from it (the `s.substr(pos + 1)` argument of the
+// issue) and pushes callers onto bitwise fallbacks.
+#include "cstddef"
+
+unsigned long take(size_t n) { return n; }
+
+int main() {
+    size_t n = sizeof(int);
+    size_t m = n + 1;
+    ptrdiff_t d = 2;
+    std::size_t q = m;
+    return static_cast<int>(take(q) + static_cast<size_t>(d));
+}

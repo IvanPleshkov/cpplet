@@ -75,6 +75,27 @@ constexpr IntType to_integer(byte b) noexcept {
 
 }  // namespace std
 
+// [support.types.layout]/1: the contents of <cstddef> are the same as
+// the C standard library header <stddef.h>, and [headers]/4 leaves it
+// unspecified whether those C names also appear in the global
+// namespace. Like every hosted implementation we make them visible
+// there, so `size_t` names the same type as `std::size_t` in any
+// translation unit that reaches this header — directly or through
+// <string>, <vector>, … Without this a bare `size_t x = …;` resolved to
+// nothing and the local lowered with NO IR type, which then poisoned
+// `infer_type` for every expression built from it (#1032).
+//
+// The spelling is an alias-declaration rather than the `using ::size_t;`
+// of a real <stddef.h> because cpplet's parser currently folds
+// `using ::name;` into a UsingDirective (#1064 — switch to `using
+// ::size_t;` when it closes); a
+// typedef-name introduced by an alias-declaration denotes the very same
+// type, so the two forms are indistinguishable to every consumer here.
+// `nullptr_t` and `byte` stay `std`-only, exactly as in C.
+using size_t = std::size_t;
+using ptrdiff_t = std::ptrdiff_t;
+using max_align_t = std::max_align_t;
+
 // https://en.cppreference.com/w/cpp/types/NULL
 #define NULL nullptr
 // https://en.cppreference.com/w/cpp/types/offsetof

@@ -1,0 +1,41 @@
+// #1032 — with only <string> included, the C name `size_t` must resolve
+// (the same entity as `std::size_t`), so a local declared with it gets a
+// real IR type instead of `(Local pos ?)`, and a call whose argument is
+// an expression built from it (`s.substr(pos + 1)`) is typed too.
+#include "string"
+
+int main() {
+    std::string s = "dir/base";
+
+    // 50 — bare `size_t` names the same entity as `std::size_t`
+    size_t pos = s.rfind('/');
+    if (pos != 3) return 50;
+
+    // 51 — an untyped operand used to make this call fall back to a
+    // bitwise path; the result must be a proper string
+    std::string t = s.substr(pos + 1);
+    if (t != "base") return 51;
+
+    // 52 — arithmetic on a `sizeof` result assigned to a bare `size_t`
+    size_t n = sizeof(int) + s.size();
+    if (n != 12) return 52;
+
+    // 53 — the qualified spelling still works and mixes with the bare one
+    std::size_t qn = n;
+    if (qn != n) return 53;
+
+    // 54 — std::string::size_type must be the same type
+    std::string::size_type st = s.size();
+    if (st != pos + 5) return 54;
+
+    // 55 — the other C names of <cstddef> are global too
+    ptrdiff_t d = static_cast<ptrdiff_t>(st) - static_cast<ptrdiff_t>(pos);
+    if (d != 5) return 55;
+
+    // 56 — a bare `size_t` as a template argument keys the same instance
+    // as the qualified spelling
+    std::basic_string<char> u = s.substr(static_cast<size_t>(0), pos);
+    if (u != "dir") return 56;
+
+    return 42;
+}
