@@ -1,0 +1,107 @@
+// #1031 — a lambda written inside a member function captures a
+// variable whose declared type is a NESTED type of the enclosing
+// class, spelled unqualified. The closure class is hoisted to
+// namespace scope, where that unqualified name resolves to nothing,
+// so before the fix the capture field stayed untyped and every
+// `ctx.member` in the body lowered to a Placeholder
+// ("subscript: base has no type: ctx.scan_pos").
+#include <vector>
+#include <cstddef>
+
+struct W {
+    struct Ctx;                                   // forward-declared nested type
+    std::size_t scan(Ctx& ctx, std::size_t ri);
+    std::size_t sizes(const Ctx& ctx);
+    std::size_t nested(Ctx& ctx, std::size_t ri);
+    std::size_t deferred(Ctx& ctx, std::size_t ri);
+};
+
+struct W::Ctx {                                   // defined out-of-line
+    std::vector<std::size_t>& scan_pos;           // REFERENCE member
+};
+
+// (a) the reported shape: subscript on a reference member through a
+// `[&]` capture of a reference parameter.
+std::size_t W::scan(Ctx& ctx, std::size_t ri) {
+    std::size_t out = 0;
+    auto propagate = [&]() { out = ctx.scan_pos[ri]; };
+    propagate();
+    return out;
+}
+
+// (b) member CALL (not subscript) on the reference member, through a
+// `const Ctx&` parameter.
+std::size_t W::sizes(const Ctx& ctx) {
+    std::size_t out = 0;
+    auto f = [&]() { out = ctx.scan_pos.size(); };
+    f();
+    return out;
+}
+
+// (c) nested lambda: the inner closure captures the outer closure's
+// capture field, which is itself of the nested class type.
+std::size_t W::nested(Ctx& ctx, std::size_t ri) {
+    std::size_t out = 0;
+    auto outer = [&]() {
+        auto inner = [&]() { out = ctx.scan_pos[ri]; };
+        inner();
+    };
+    outer();
+    return out;
+}
+
+// (d) the closure is stored and called after the capture splice.
+std::size_t W::deferred(Ctx& ctx, std::size_t ri) {
+    std::size_t out = 0;
+    auto g = [&]() { out = ctx.scan_pos[ri] + ctx.scan_pos[0]; };
+    g();
+    return out;
+}
+
+// (e) a nested type used by VALUE in the capture: `[=]` copies a
+// struct that itself holds a reference member.
+struct V {
+    struct Box { std::vector<std::size_t>& v; };
+    std::size_t pick(Box b, std::size_t i) {
+        std::size_t out = 0;
+        auto f = [=, &out]() { out = b.v[i]; };
+        f();
+        return out;
+    }
+};
+
+// (f) the nested member is a reference to a STRUCT, reached with a
+// second member hop inside the closure.
+struct N { int kind; };
+struct H {
+    struct C { N& n; };
+    int kindOf(C& c) {
+        int out = 0;
+        auto f = [&]() { out = c.n.kind; };
+        f();
+        return out;
+    }
+};
+
+int main() {
+    std::vector<std::size_t> v;
+    v.push_back(3);
+    v.push_back(9);
+    W w;
+    W::Ctx c{v};
+    if (w.scan(c, 1) != 9) return 50;      // (a)
+    if (w.sizes(c) != 2) return 51;        // (b)
+    if (w.nested(c, 1) != 9) return 52;    // (c)
+    if (w.deferred(c, 1) != 12) return 53; // (d)
+
+    V vv;
+    V::Box b{v};
+    if (vv.pick(b, 0) != 3) return 54;     // (e)
+
+    N n; n.kind = 7;
+    H h;
+    H::C hc{n};
+    if (h.kindOf(hc) != 7) return 55;      // (f)
+
+    return 42;
+}

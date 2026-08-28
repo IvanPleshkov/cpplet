@@ -128,13 +128,34 @@ bool decl_is_function_local(const Declaration& d) {
 // key. Symptom: `(Field ptr_ (Pointer ?))` and a Placeholder for
 // every `p->member`.
 //
-// Only function-local declarations are pinned. Namespace- and
-// class-scope names stay reachable from the closure's parked
+// Namespace-scope names stay reachable from the closure's parked
 // position (`lower_lambdas` keeps it in the same namespace body), so
 // re-pinning those here would only duplicate — and risk pre-empting
-// — the ordinary resolution passes.
+// — the ordinary resolution passes. Two kinds of name are NOT
+// reachable from there and so are pinned:
+//
+//   * function-local ones (#917, the original case), and
+//   * CLASS-SCOPE ones (#1031): a lambda written inside a member
+//     function may capture a variable whose declared type is a
+//     NESTED type of the enclosing class, spelled unqualified
+//     (`Ctx&` for `W::Ctx`). The parked closure sits at namespace
+//     scope, where the unqualified nested name resolves to nothing,
+//     so the capture field's type stays untyped — and with it every
+//     `ctx.member` inside the body (`SubscriptExpr` then lowers to
+//     Placeholder "subscript: base has no type").
+//
+// A class-scope name that ALSO exists at namespace scope is shadowed
+// by the member inside the member function, so pinning the member is
+// the correct reading there too. Dependent names are left to the
+// ordinary passes: inside a template the spelling may only acquire
+// its meaning after substitution.
+bool decl_is_class_member(const Declaration& d) {
+    return d.owning_scope && d.owning_scope->kind == ScopeKind::Class;
+}
+
 void pin_local_type_names(Node& n, Scope* from, SymbolTable& st) {
-    if (n.kind == NodeKind::NameRef && !n.resolved_decl && !n.text.empty()) {
+    if (n.kind == NodeKind::NameRef && !n.resolved_decl && !n.text.empty()
+        && !n.is_dependent) {
         LookupRequest req;
         req.path = {n.text};
         req.from_scope = from;
@@ -143,7 +164,7 @@ void pin_local_type_names(Node& n, Scope* from, SymbolTable& st) {
         LookupResult res = lookup(st, req);
         for (const Declaration* d : res.candidates) {
             if (d->kind != DeclKind::Type) continue;
-            if (!decl_is_function_local(*d)) break;
+            if (!decl_is_function_local(*d) && !decl_is_class_member(*d)) break;
             n.resolved_decl = d;
             break;
         }
