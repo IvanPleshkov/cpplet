@@ -1,0 +1,58 @@
+// #1048 — a by-value structured binding inside a range-for
+// (`for (auto [x, y] : arr)`) declares a fresh hidden object per
+// iteration and must COPY-construct it from the element, not image it.
+// Before the fix the loop variable aliased the array element's storage,
+// so mutating a binding wrote through to the array and the per-iteration
+// destructor freed the element's heap cell.
+//
+// Exit codes: 42 = all checks passed; 50+ = the numbered check below.
+
+struct T {
+    int* p;
+    T(int v) { p = new int(v); ++live; }
+    T(const T& o) { p = new int(*o.p); ++live; ++copies; }
+    T(T&& o) { p = o.p; o.p = nullptr; ++live; ++moves; }
+    ~T() { if (p) { delete p; } --live; }
+    static int live;
+    static int copies;
+    static int moves;
+};
+int T::live = 0;
+int T::copies = 0;
+int T::moves = 0;
+
+struct S { T a; int b; };
+
+int main() {
+    {
+        S arr[2] = { S{T(1), 2}, S{T(3), 4} };
+        T::copies = 0;
+        T::moves = 0;
+        int sum = 0;
+        for (auto [x, y] : arr) {
+            sum += *x.p + y;
+            *x.p = 99;                       // must not reach the array
+        }
+        if (sum != 10) return 50;            // 50: wrong element values
+        if (T::copies != 2) return 51;       // 51: no per-iteration copy ctor
+        if (*arr[0].a.p != 1) return 52;     // 52: the binding aliased arr[0]
+        if (*arr[1].a.p != 3) return 53;     // 53: the binding aliased arr[1]
+    }
+    if (T::live != 0) return 54;             // 54: ctor/dtor counts unbalanced
+
+    // The reference form of the same loop must keep writing through.
+    {
+        S arr[2] = { S{T(5), 6}, S{T(7), 8} };
+        T::copies = 0;
+        for (auto& [x, y] : arr) {
+            *x.p = *x.p + 1;
+            y = y + 1;
+        }
+        if (T::copies != 0) return 55;       // 55: reference form copied
+        if (*arr[0].a.p != 6) return 56;     // 56: write did not reach arr[0]
+        if (arr[1].b != 9) return 57;        // 57: write did not reach arr[1]
+    }
+    if (T::live != 0) return 58;             // 58: ctor/dtor counts unbalanced
+
+    return 42;
+}

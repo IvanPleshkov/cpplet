@@ -4626,9 +4626,37 @@ IrNodePtr Lowerer::lower_structured_binding_decl(const Node& n) {
     // `VarDecl(__sb) = bind/copy of init`.
     auto sb_decl = make_node(IrKind::VarDecl, n);
     sb_decl->var_ref = sb_ptr;
-    sb_decl->children.push_back(wants_ref
-        ? bind_ref(std::move(init_ir), sb_ptr->type, n)
-        : to_rvalue(std::move(init_ir)));
+    if (wants_ref) {
+        sb_decl->children.push_back(
+            bind_ref(std::move(init_ir), sb_ptr->type, n));
+    } else {
+        // #1048 — the by-value form `auto [a, b] = s;` declares a real
+        // OBJECT ([dcl.struct.bind]/1: "a variable with a unique name
+        // `e` is introduced" and copy-initialised from the
+        // initializer), and the bindings then name its subobjects. The
+        // old `to_rvalue(init)` made `__sb` a bitwise IMAGE of a live
+        // source: no copy constructor ran, `s` kept owning what `__sb`
+        // held, and both destructors freed it (double free / use-after-
+        // free under `CPPLET_HEAP_POISON=1`). Route the hidden object's
+        // initialiser through the SAME D2 funnel a plain `auto h = s;`
+        // takes — `own_aggregate_element` is the copy/move-into-a-slot
+        // core, and `elide_prvalue_into` is [dcl.init]/16.6.1 for the
+        // `auto [a, b] = f();` prvalue form (one constructor, no
+        // temporary). A non-class source, or a class copied bitwise,
+        // passes through as the plain rvalue it was.
+        init_ir = own_aggregate_element(std::move(init_ir), src_type,
+                                        init_ast);
+        if (init_ir && init_ir->kind != IrKind::Placeholder
+            && src_type->kind == TypeKind::Struct
+            && src_type->class_def) {
+            std::vector<Variable*> elided;
+            elide_prvalue_into(*init_ir, sb_ptr, elided);
+            // One registration per temp (#1012): the shared revoker,
+            // not a third copy of lower_var_decl's erase loop.
+            for (Variable* e : elided) unregister_temp(e);
+        }
+        sb_decl->children.push_back(std::move(init_ir));
+    }
     wrap_block->children.push_back(std::move(sb_decl));
 
     // For class sources, locate the own-field slots in the

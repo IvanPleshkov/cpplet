@@ -1,0 +1,111 @@
+// #1048 — the by-value structured binding `auto [a, b] = s;` declares a
+// real hidden OBJECT ([dcl.struct.bind]/1) that must be copy/move-
+// CONSTRUCTED from the initializer, never stored as a bitwise image of a
+// live object. Before the fix `lower_structured_binding_decl` did
+// `wants_ref ? bind_ref : to_rvalue`, so no copy constructor ran, the
+// source kept owning what the hidden object held, and both destructors
+// freed the same heap cell.
+//
+// Exit codes: 42 = all checks passed; 50+ = the numbered check below.
+
+struct T {
+    int* p;
+    T(int v) { p = new int(v); ++live; }
+    T(const T& o) { p = new int(*o.p); ++live; ++copies; }
+    T(T&& o) { p = o.p; o.p = nullptr; ++live; ++moves; }
+    ~T() { if (p) { delete p; } --live; }
+    static int live;
+    static int copies;
+    static int moves;
+};
+int T::live = 0;
+int T::copies = 0;
+int T::moves = 0;
+
+struct S { T a; int b; };
+
+S make(int v) { return S{T(v), v + 1}; }
+
+int main() {
+    // (a) by-value copy from an lvalue: one copy ctor, the source survives.
+    {
+        S s{T(1), 2};
+        T::copies = 0;
+        T::moves = 0;
+        auto [x, y] = s;
+        if (T::copies != 1) return 50;      // 50: no copy ctor ran
+        if (T::moves != 0) return 51;       // 51: unexpected move
+        if (*x.p != 1) return 52;           // 52: copy holds the wrong value
+        if (y != 2) return 53;              // 53: non-class binding wrong
+        *x.p = 9;
+        if (*s.a.p != 1) return 54;         // 54: the copy aliases the source
+    }
+    if (T::live != 0) return 55;            // 55: ctor/dtor counts unbalanced
+
+    // (b) by-value from an xvalue: move ctor, the source is emptied.
+    {
+        S s{T(3), 4};
+        T::copies = 0;
+        T::moves = 0;
+        auto [x, y] = static_cast<S&&>(s);
+        if (T::copies != 0) return 56;      // 56: copied instead of moved
+        if (T::moves != 1) return 57;       // 57: no move ctor ran
+        if (*x.p != 3) return 58;           // 58: moved-to holds wrong value
+        if (s.a.p != nullptr) return 59;    // 59: the source was not emptied
+    }
+    if (T::live != 0) return 60;            // 60: ctor/dtor counts unbalanced
+
+    // (c) by-value from a PRVALUE: guaranteed elision, no copy, no move.
+    {
+        T::copies = 0;
+        T::moves = 0;
+        auto [x, y] = make(5);
+        if (T::copies != 0) return 61;      // 61: prvalue was copied
+        if (T::moves != 0) return 62;       // 62: prvalue was moved
+        if (*x.p != 5) return 63;           // 63: elided object wrong
+        if (y != 6) return 64;              // 64: non-class binding wrong
+        if (T::live != 1) return 65;        // 65: more than one T alive
+    }
+    if (T::live != 0) return 66;            // 66: ctor/dtor counts unbalanced
+
+    // (d) `auto& [a, b] = s;` — the bindings alias `s`, no copy at all.
+    {
+        S s{T(7), 8};
+        T::copies = 0;
+        T::moves = 0;
+        auto& [x, y] = s;
+        if (T::copies != 0) return 67;      // 67: reference form copied
+        if (T::moves != 0) return 68;       // 68: reference form moved
+        *x.p = 70;
+        if (*s.a.p != 70) return 69;        // 69: binding did not alias
+        y = 80;
+        if (s.b != 80) return 70;           // 70: scalar binding did not alias
+        if (T::live != 1) return 71;        // 71: an extra object exists
+    }
+    if (T::live != 0) return 72;            // 72: ctor/dtor counts unbalanced
+
+    // (e) `const auto& [a, b] = make();` — lifetime extension, no copy.
+    {
+        T::copies = 0;
+        T::moves = 0;
+        const auto& [x, y] = make(11);
+        if (T::copies != 0) return 73;      // 73: copied a prvalue
+        if (T::moves != 0) return 74;       // 74: moved a prvalue
+        if (*x.p != 11) return 75;          // 75: extended object wrong
+        if (y != 12) return 76;             // 76: non-class binding wrong
+    }
+    if (T::live != 0) return 77;            // 77: ctor/dtor counts unbalanced
+
+    // (f) a by-value binding of a class with a plain scalar pair — the
+    // ordinary case must keep working.
+    {
+        struct P { int a; int b; };
+        P p{1, 2};
+        auto [x, y] = p;
+        x = 9;
+        if (p.a != 1) return 78;            // 78: scalar copy aliased
+        if (y != 2) return 79;              // 79: scalar binding wrong
+    }
+
+    return 42;
+}
