@@ -814,8 +814,97 @@ IrNodePtr Lowerer::build_ctor_mem_init_prologue(const Node& mem_init_list,
     // `std::string` member at zero payload while `P() : s() {}`
     // constructed it. Fields whose class has no callable default
     // ctor keep the zero-fill payload (status quo).
+    // #1012 — the array-member twin of `emit_implicit_field_default`:
+    // an omitted `T arr[N]` member default-initialises EVERY element
+    // ([dcl.init]/7.1 through [class.base.init]/9), so the prologue
+    // emits one `T::T(&this->arr[k])` per element. Without it a
+    // user-written ctor left the elements unconstructed while the
+    // interpreter's `build_struct_fields_m` suppressed their default
+    // member initialisers (its `CtorOwned` mode now trusts this
+    // prologue to apply them), i.e. a zeroed array member.
+    auto emit_implicit_array_field_default = [&](std::size_t fi,
+                                                 TypePtr ft) -> bool {
+        std::vector<std::uint32_t> dims;
+        TypePtr elem = ft;
+        while (elem && elem->kind == TypeKind::Array) {
+            dims.push_back(elem->array.size);
+            elem = elem->array.elem;
+        }
+        if (!elem || elem->kind != TypeKind::Struct || !elem->class_def) {
+            return false;
+        }
+        // #1012 round 2 — ask the STAMP, which is exactly what the
+        // interpreter's #787 carve-out reads. It is already computed
+        // here (`mark_array_fields_ctor_owned` runs before body
+        // lowering) and it folds in both the shared predicate and any
+        // sticky veto an earlier emitter raised, so the two sides
+        // cannot disagree. A private copy of the unroll bound here is
+        // exactly how round 1 left a 5000-element member initialised
+        // by nobody.
+        if (!cls || !cls->array_fields_ctor_owned) return false;
+        Function* fd = pick_constructor(elem->class_def, /*args=*/{});
+        if (!fd || !ctor_callable(fd)) return false;
+        std::size_t total = 1;
+        for (std::uint32_t d : dims) {
+            total *= static_cast<std::size_t>(d);
+        }
+        TypePtr idx_t = module_->types.int_t(32, true);
+        TypePtr elem_ptr = module_->types.pointer_to(elem);
+        for (std::size_t f = 0; f < total; ++f) {
+            auto this_ref = make_node(IrKind::VarRef, mem_init_list);
+            this_ref->var_ref = this_param;
+            this_ref->type = this_param->type;
+            auto deref = make_node(IrKind::UnaryOp, mem_init_list);
+            deref->un_op = UnOp::Deref;
+            deref->type = module_->types.struct_of(cls);
+            deref->children.push_back(std::move(this_ref));
+            IrNodePtr cur = make_node(IrKind::FieldAccess, mem_init_list);
+            cur->class_ref = cls;
+            cur->field_index = static_cast<std::uint32_t>(fi);
+            cur->type = ft;
+            cur->children.push_back(std::move(deref));
+            std::size_t rest = f;
+            std::vector<std::size_t> ix(dims.size());
+            for (std::size_t d = dims.size(); d > 0; --d) {
+                ix[d - 1] = rest % dims[d - 1];
+                rest /= dims[d - 1];
+            }
+            for (std::size_t d = 0; d < dims.size(); ++d) {
+                TypePtr cur_t = cur->type;
+                TypePtr next_t = (cur_t && cur_t->kind == TypeKind::Array)
+                                     ? cur_t->array.elem : nullptr;
+                auto subs = make_node(IrKind::Subscript, mem_init_list);
+                subs->type = next_t;
+                subs->children.push_back(std::move(cur));
+                auto k = make_node(IrKind::IntConst, mem_init_list);
+                k->int_value = static_cast<std::int64_t>(ix[d]);
+                k->type = idx_t;
+                subs->children.push_back(std::move(k));
+                cur = std::move(subs);
+            }
+            auto addr = make_node(IrKind::UnaryOp, mem_init_list);
+            addr->un_op = UnOp::AddrOf;
+            addr->type = elem_ptr;
+            addr->children.push_back(std::move(cur));
+            auto call = make_node(IrKind::Call, mem_init_list);
+            call->callee = fd;
+            call->type = module_->types.void_t();
+            call->children.push_back(std::move(addr));
+            auto stmt = make_node(IrKind::ExprStmt, mem_init_list);
+            stmt->children.push_back(std::move(call));
+            block->children.push_back(std::move(stmt));
+        }
+        return true;
+    };
+
     auto emit_implicit_field_default = [&](std::size_t fi) {
         TypePtr ft = cls->fields[fi].type;
+        if (ft && ft->kind == TypeKind::Array) {
+            if (fi < cls->field_init_ast.size()
+                && cls->field_init_ast[fi]) return;
+            emit_implicit_array_field_default(fi, ft);
+            return;
+        }
         if (!ft || ft->kind != TypeKind::Struct || !ft->class_def) {
             return;
         }

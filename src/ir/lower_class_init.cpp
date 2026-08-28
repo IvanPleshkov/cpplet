@@ -2261,6 +2261,15 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // rank the candidate ctors and reuse the IR nodes for the
     // call. Bail on null lowerings to mirror the previous
     // arg-eval guard.
+    // #1012 — this is a PROBE: it lowers the whole argument list and
+    // only then discovers whether any constructor matches. For an
+    // aggregate (`One o{T(1), 2}`) no ctor does, the IR built here is
+    // thrown away, and the caller's aggregate route lowers the same
+    // elements again — but a class prvalue among them has already
+    // registered its result slot for scope-exit destruction, leaving a
+    // `~T` on storage no surviving statement ever constructs. Commit
+    // the frame on the two paths that KEEP the lowered arguments.
+    SpeculativeTemps spec_args(*this);
     std::vector<IrNodePtr> arg_irs;
     std::vector<TypePtr>   arg_types;
     std::vector<const Node*> arg_asts;
@@ -2387,6 +2396,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
             for (auto& bc : base_calls) {
                 block->children.push_back(std::move(bc));
             }
+            spec_args.commit();
             return block;
         }
     }
@@ -2518,6 +2528,7 @@ IrNodePtr Lowerer::build_class_ctor_call_block(const Node& var_decl_ast,
     // guarded on it.
     mark_ctor_progress(*stmt, v_ptr, 0);
     block->children.push_back(std::move(stmt));
+    spec_args.commit();
     return block;
 }
 

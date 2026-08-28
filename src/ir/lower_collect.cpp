@@ -2863,9 +2863,16 @@ void Lowerer::synthesize_implicit_constructors() {
         if (!c || done.count(c) || visiting.count(c)) return;
         visiting.insert(c);
         for (const auto& f : c->fields) {
-            if (f.type && f.type->kind == TypeKind::Struct
-                && f.type->class_def) {
-                ensure(f.type->class_def);
+            // #1012 — peel array extents: `N a[2]` depends on `N`'s
+            // implicit ctors exactly as a plain `N a` does, and
+            // `array_fields_lowerable` asks about them from inside
+            // this pass. Without the peel the element class was still
+            // unsynthesized when the enclosing class was built, so the
+            // predicate answered differently here and in the stamp.
+            TypePtr ft = f.type;
+            while (ft && ft->kind == TypeKind::Array) ft = ft->array.elem;
+            if (ft && ft->kind == TypeKind::Struct && ft->class_def) {
+                ensure(ft->class_def);
             }
         }
         for (Class* b : c->bases) ensure(b);
@@ -3001,6 +3008,86 @@ void Lowerer::synthesize_implicit_constructors() {
                     ? st
                     : module_->types.reference_to(st, RefKind::RValue);
             };
+            // #1012 — the array-member arm of the memberwise body:
+            // append one ctor call per element of a class-typed array
+            // field, index order, `&this->f[k]` (and `&other.f[k]` for
+            // copy/move). Answers false — leaving today's behaviour —
+            // when the element type has no callable ctor or the array
+            // is unreasonably large.
+            auto array_member_calls = [&](std::size_t fidx,
+                                          TypePtr ft) -> bool {
+                std::vector<std::uint32_t> dims;
+                TypePtr elem = ft;
+                while (elem && elem->kind == TypeKind::Array) {
+                    dims.push_back(elem->array.size);
+                    elem = elem->array.elem;
+                }
+                if (!elem || elem->kind != TypeKind::Struct
+                    || !elem->class_def) return false;
+                // #1012 round 2 — the size bound and the "is there an
+                // element ctor at all" question belong to the one
+                // predicate the interpreter is stamped from; asking it
+                // here is what keeps the two sides from disagreeing.
+                Function* ec =
+                    array_fields_lowerable(c)
+                        ? pick_effective(elem->class_def,
+                                         probe_for(elem->class_def))
+                        : nullptr;
+                if (!ec) {
+                    // A kind-0 (default) decline is the one that would
+                    // leave the elements unconstructed, so it raises
+                    // the sticky veto the stamp reads — this pass runs
+                    // before the stamp and is the only emitter whose
+                    // answer the stamp cannot re-derive. A copy/move
+                    // decline just falls back to the blanket bitwise
+                    // Assign, which is correct either way.
+                    if (kind == 0) c->array_fields_ctor_declined = true;
+                    return false;
+                }
+                std::size_t total = 1;
+                for (std::uint32_t d : dims) {
+                    total *= static_cast<std::size_t>(d);
+                }
+                TypePtr idx_t = module_->types.int_t(32, true);
+                TypePtr elem_ptr = module_->types.pointer_to(elem);
+                auto elem_addr = [&](Variable* obj,
+                                     std::size_t flat) -> IrNodePtr {
+                    IrNodePtr cur = slot_lvalue(obj, c, fidx, ft, *anchor);
+                    std::size_t rest = flat;
+                    std::vector<std::size_t> ix(dims.size());
+                    for (std::size_t d = dims.size(); d > 0; --d) {
+                        ix[d - 1] = rest % dims[d - 1];
+                        rest /= dims[d - 1];
+                    }
+                    for (std::size_t d = 0; d < dims.size(); ++d) {
+                        TypePtr cur_t = cur->type;
+                        TypePtr next_t =
+                            (cur_t && cur_t->kind == TypeKind::Array)
+                                ? cur_t->array.elem : nullptr;
+                        auto subs = make_node(IrKind::Subscript, *anchor);
+                        subs->type = next_t;
+                        subs->children.push_back(std::move(cur));
+                        auto k = make_node(IrKind::IntConst, *anchor);
+                        k->int_value = static_cast<std::int64_t>(ix[d]);
+                        k->type = idx_t;
+                        subs->children.push_back(std::move(k));
+                        cur = std::move(subs);
+                    }
+                    auto addr = make_node(IrKind::UnaryOp, *anchor);
+                    addr->un_op = UnOp::AddrOf;
+                    addr->type = elem_ptr;
+                    addr->children.push_back(std::move(cur));
+                    return addr;
+                };
+                for (std::size_t f = 0; f < total; ++f) {
+                    IrNodePtr src_addr =
+                        (kind == 0) ? nullptr : elem_addr(other_v, f);
+                    body->children.push_back(call_stmt(
+                        ec, elem_addr(this_v, f), std::move(src_addr),
+                        /*subobject=*/false, *anchor));
+                }
+                return true;
+            };
             // Virtual bases — default ctor only, most-derived-object
             // guard mirrors `build_ctor_mem_init_prologue` Phase 1.
             // For copy/move the blanket Assign already replicated
@@ -3098,6 +3185,23 @@ void Lowerer::synthesize_implicit_constructors() {
                     continue;
                 }
                 TypePtr ft = c->fields[i].type;
+                // #1012 — an ARRAY member of class type is `N`
+                // subobjects: the memberwise body must construct each
+                // one ([class.base.init]/9 through [dcl.init]/7). Only
+                // a `Struct` field was recognised, so `struct Pair { T
+                // a[2]; }; Pair p;` ran NO constructor for either
+                // element while `~Pair` (once it destroys them, this
+                // commit's other half) would run TWO destructors —
+                // a dtor without a ctor. Elements are built in index
+                // order and the whole field shares ONE #764 unwind
+                // boundary (a partially built array is the #966
+                // throw-path gap, unchanged here).
+                if (ft && ft->kind == TypeKind::Array) {
+                    if (!array_member_calls(i, ft)) continue;
+                    stamp_inits_slot(*body, i);
+                    any_call = true;
+                    continue;
+                }
                 if (!ft || ft->kind != TypeKind::Struct
                     || !ft->class_def) continue;
                 Function* fc = pick_effective(ft->class_def,
@@ -3622,6 +3726,78 @@ void Lowerer::synthesize_implicit_constructors() {
 //
 // Runs after ctor synthesis and before body lowering, so the
 // prologues in Phase C already see the final answer.
+// #1012 — THE predicate. "Does the LOWERER initialise the elements of
+// `c`'s own class-typed array members, or does the interpreter's #787
+// eager storage build?" Three emitters unroll those per-element calls
+// (`emit_implicit_array_field_default` in the ctor prologue,
+// `array_member_calls` in the memberwise bodies, and
+// `emit_member_array_dtor_calls` in the destructor) and the
+// interpreter's `build_struct_fields_m` decides whether to fill the
+// elements itself. Round 1 of this fix let the emitters decline on
+// their own (a size bound, a missing element ctor) while the
+// interpreter only asked whether the ELEMENT class owned its
+// initialisers — so above the bound NOBODY initialised the elements
+// and a `N a[5000]` member came out zeroed where the pre-#1012
+// compiler had it right. So the question is asked ONCE, here, and the
+// answer is stamped on the class for the interpreter to read.
+//
+// Answering false is always safe: it is the pre-#1012 eager path.
+// Answering true obliges every one of the three emitters to fire, so
+// this is the AND of all their preconditions, and the unroll bound
+// (`kArrayMemberUnrollLimit`) exists only in this function.
+bool Lowerer::array_fields_lowerable(Class* c) {
+    if (!c) return false;
+    bool any = false;
+    for (std::size_t i = 0; i < c->fields.size(); ++i) {
+        if (i < c->field_origin.size() && c->field_origin[i] != c) continue;
+        TypePtr ft = c->fields[i].type;
+        if (!ft || ft->kind != TypeKind::Array) continue;
+        std::size_t total = 1;
+        TypePtr elem = ft;
+        while (elem && elem->kind == TypeKind::Array) {
+            if (elem->array.size == 0) return false;
+            total *= static_cast<std::size_t>(elem->array.size);
+            elem = elem->array.elem;
+        }
+        // A non-class element (`int b[3]`) is nobody's construction
+        // problem — the interpreter's carve-out leaves those eager
+        // whatever this says, so they neither enable nor veto.
+        if (!elem || elem->kind != TypeKind::Struct || !elem->class_def) {
+            continue;
+        }
+        if (total == 0 || total > kArrayMemberUnrollLimit) return false;
+        // The default ctor the prologue emitters would call, under
+        // BOTH callability notions the two of them use.
+        Function* fd = pick_constructor(elem->class_def,
+                                        std::vector<TypePtr>{});
+        if (!fd) return false;
+        const bool spelled_callable =
+            fd->body
+            || (fd->has_pending_definition
+                && (!fd->ast_back || !fd->ast_back->is_deleted))
+            || (fd->ast_back && fd->ast_back->kind == NodeKind::CtorDef
+                && !fd->ast_back->is_deleted);
+        if (!spelled_callable) return false;
+        if (!callable_select::ctor_has_runtime_body(fd)) return false;
+        any = true;
+    }
+    return any;
+}
+
+void Lowerer::mark_array_fields_ctor_owned() {
+    for (const auto& cp : module_->classes) {
+        Class* c = cp.get();
+        if (!c) continue;
+        // Unions keep the bitwise/eager model wholesale, exactly as
+        // `mark_nsdmi_ctor_owned` does.
+        if (c->ast_back && c->ast_back->keyword_id == KeywordId::Union) {
+            continue;
+        }
+        c->array_fields_ctor_owned =
+            !c->array_fields_ctor_declined && array_fields_lowerable(c);
+    }
+}
+
 void Lowerer::mark_nsdmi_ctor_owned() {
     for (const auto& cp : module_->classes) {
         Class* c = cp.get();
@@ -3878,8 +4054,23 @@ void Lowerer::append_member_destruction_to_dtors() {
             const std::size_t idx = i - 1;
             if (cls->field_origin[idx] != cls) continue;  // inherited
             TypePtr ft = cls->fields[idx].type;
-            if (!ft || ft->kind != TypeKind::Struct
-                || !ft->class_def) continue;
+            if (!ft) continue;
+            // #1012 — an ARRAY member of class type is `N` subobjects,
+            // each of which must be destroyed ([class.dtor]/8, reverse
+            // index order). The walk below only recognised a `Struct`
+            // field, so `struct Pair { T a[2]; };` ran NO destructor at
+            // all for its two elements — an RAII counter never came
+            // back down and an owning element leaked. The elements
+            // ARE constructed (`emit_class_aggregate_assigns`' array
+            // arm builds them), so this was a one-sided loss.
+            if (ft->kind == TypeKind::Array) {
+                if (auto arr = emit_member_array_dtor_calls(this_var, cls,
+                                                            idx)) {
+                    fn->body->children.push_back(std::move(arr));
+                }
+                continue;
+            }
+            if (ft->kind != TypeKind::Struct || !ft->class_def) continue;
             Function* member_dtor = find_dtor(ft->class_def);
             if (!member_dtor) continue;
             fn->body->children.push_back(
@@ -4250,6 +4441,98 @@ IrNodePtr Lowerer::emit_member_dtor_call(Variable* this_var, Class* cls,
     };
     return build_complete_destruction(
         mem_cls, mem_type, dtor, fresh_member_lvalue, *src);
+}
+
+// #1012 — destroy every element of an ARRAY member (`T a[2]`, and the
+// multi-dimensional `T a[2][3]`) in reverse index order. Returns null
+// when the element type has no destructor to run, so a plain `int
+// buf[8]` costs nothing. Each element gets its OWN lvalue subtree: the
+// IR does not share nodes.
+IrNodePtr Lowerer::emit_member_array_dtor_calls(Variable* this_var,
+                                                Class* cls,
+                                                std::size_t field_idx) {
+    const Node* src = cls->ast_back;
+    if (!src) src = this_var->ast_back;
+    if (!src) return nullptr;
+    TypePtr field_type = cls->fields[field_idx].type;
+    if (!field_type || field_type->kind != TypeKind::Array) return nullptr;
+    // Peel the dimensions; `dims` holds the extents outermost first.
+    std::vector<std::uint32_t> dims;
+    TypePtr elem = field_type;
+    while (elem && elem->kind == TypeKind::Array) {
+        dims.push_back(elem->array.size);
+        elem = elem->array.elem;
+    }
+    if (!elem || elem->kind != TypeKind::Struct || !elem->class_def) {
+        return nullptr;
+    }
+    Function* elem_dtor = find_dtor(elem->class_def);
+    if (!elem_dtor) return nullptr;
+    std::size_t total = 1;
+    for (std::uint32_t d : dims) {
+        if (d == 0) return nullptr;
+        total *= static_cast<std::size_t>(d);
+    }
+    // #1012 round 2 — DESTRUCTION ownership is not construction
+    // ownership: `struct Pair { T a[2]; }` where `T` has no default
+    // ctor is brace-initialised (or filled eagerly by the storage
+    // build) and still has to be destroyed, so this side must not ask
+    // `array_fields_lowerable`. What it does share is the one named
+    // unroll bound — and, through that shared constant plus the
+    // predicate's own `find_dtor` term, the guarantee that the stamp
+    // never promises construction this side cannot undo.
+    if (total == 0 || total > kArrayMemberUnrollLimit) return nullptr;
+
+    auto seq = make_node(IrKind::Block, *src);
+    TypePtr idx_t = module_->types.int_t(32, true);
+    // Flat index `f` -> the nested `Subscript` chain for that element.
+    auto elem_lvalue = [&](std::size_t flat) {
+        return [this, src, cls, field_idx, this_var, &dims, idx_t,
+                flat]() -> IrNodePtr {
+            auto this_ref = make_node(IrKind::VarRef, *src);
+            this_ref->var_ref = this_var;
+            this_ref->type = this_var->type;
+            auto deref = make_node(IrKind::UnaryOp, *src);
+            deref->un_op = UnOp::Deref;
+            deref->type = module_->types.struct_of(cls);
+            deref->children.push_back(std::move(this_ref));
+            auto cur = make_node(IrKind::FieldAccess, *src);
+            cur->class_ref = cls;
+            cur->field_index = static_cast<std::uint32_t>(field_idx);
+            cur->type = cls->fields[field_idx].type;
+            cur->children.push_back(std::move(deref));
+            // Decompose `flat` into per-dimension indices, innermost
+            // dimension varying fastest.
+            std::size_t rest = flat;
+            std::vector<std::size_t> ix(dims.size());
+            for (std::size_t d = dims.size(); d > 0; --d) {
+                ix[d - 1] = rest % dims[d - 1];
+                rest /= dims[d - 1];
+            }
+            for (std::size_t d = 0; d < dims.size(); ++d) {
+                TypePtr cur_t = cur->type;
+                TypePtr next_t = (cur_t && cur_t->kind == TypeKind::Array)
+                                     ? cur_t->array.elem : nullptr;
+                auto subs = make_node(IrKind::Subscript, *src);
+                subs->type = next_t;
+                subs->children.push_back(std::move(cur));
+                auto k = make_node(IrKind::IntConst, *src);
+                k->int_value = static_cast<std::int64_t>(ix[d]);
+                k->type = idx_t;
+                subs->children.push_back(std::move(k));
+                cur = std::move(subs);
+            }
+            return cur;
+        };
+    };
+    for (std::size_t f = total; f > 0; --f) {
+        auto one = build_complete_destruction(elem->class_def, elem,
+                                              elem_dtor, elem_lvalue(f - 1),
+                                              *src);
+        if (one) seq->children.push_back(std::move(one));
+    }
+    if (seq->children.empty()) return nullptr;
+    return seq;
 }
 
 

@@ -805,6 +805,18 @@ struct Class {
     // without running one of those ctors (no ctor at all, an
     // aggregate, a ctor whose body the lowerer never filled).
     bool nsdmi_ctor_owned = false;
+    // #1012 — the LOWERER owns the elements of this class's own
+    // class-typed ARRAY members: every ctor prologue emits one element
+    // constructor call per slot and the destructor emits the matching
+    // per-element destructions. The interpreter's #787 eager storage
+    // build reads THIS to decide whether it must initialise those
+    // elements itself; the two sides must never disagree, so both the
+    // emitters and this stamp go through the single predicate
+    // `Lowerer::array_fields_lowerable` (which owns the unroll bound)
+    // and any emitter that still could not emit raises the sticky veto
+    // below. False keeps the pre-#1012 eager behaviour.
+    bool array_fields_ctor_owned = false;
+    bool array_fields_ctor_declined = false;
     // By-value parameter convention for this class
     // (docs/design/by-value-param-ownership.md, D2). -1 = never asked;
     // 0 = a by-value parameter of this class is a plain `Value` copy

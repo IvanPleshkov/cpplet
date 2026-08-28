@@ -1036,24 +1036,53 @@ private:
                 if (c->fields[i].type) fv.type = c->fields[i].type;
                 fields.push_back(std::move(fv));
             } else if (own) {
-                // #787 — an ARRAY member is the one subobject the
-                // prologue chain does NOT reach: both emitters that
+                // #787 — an ARRAY member used to be the one subobject
+                // the prologue chain did NOT reach: both emitters that
                 // would call an element's ctor (`emit_implicit_field
                 // _default` and the kind-0 loop in
-                // `synthesize_implicit_constructors`) bail on a field
-                // whose type is not a Struct, so `S arr[2];` inside a
-                // class gets no per-element ctor call at all. Handing
-                // `CtorOwned` down would suppress the elements' own
-                // initialisers with nothing left to apply them —
-                // 0 ctors, 0 dtors, a zeroed member. The elements
-                // stay eager. (`None` still means "this whole slot is
-                // about to be overwritten", which is true whatever
-                // the field's type is.)
+                // `synthesize_implicit_constructors`) bailed on a
+                // field whose type is not a Struct, so `S arr[2];`
+                // inside a class got no per-element ctor call at all.
+                // Handing `CtorOwned` down would then suppress the
+                // elements' own initialisers with nothing left to
+                // apply them — 0 ctors, 0 dtors, a zeroed member.
+                //
+                // #1012 — the kind-0 loop DOES reach a class-typed
+                // array member now, and the element ctor it calls
+                // applies the element's own initialisers itself. The
+                // element class's `nsdmi_ctor_owned` is that promise
+                // (it is set exactly when every reachable ctor of that
+                // class emits an `NsdmiInit` for each own member), so
+                // the eager fallback narrows to the element types that
+                // still have no ctor to own them — otherwise every
+                // initialiser fired TWICE. (`None` still means "this
+                // whole slot is about to be overwritten", which is
+                // true whatever the field's type is.)
                 TypePtr ft = c->fields[i].type;
                 NsdmiMode sub = mode;
                 if (sub == NsdmiMode::CtorOwned && ft
                     && ft->kind == TypeKind::Array) {
-                    sub = NsdmiMode::Eager;
+                    TypePtr el = ft;
+                    while (el && el->kind == TypeKind::Array) {
+                        el = el->array.elem;
+                    }
+                    // #1012 round 2 — TWO conditions, and the first
+                    // one is the lowerer's own verdict. `c->array_
+                    // fields_ctor_owned` is stamped by `Lowerer::mark_
+                    // array_fields_ctor_owned` from the single
+                    // predicate every unrolling emitter also asks, so
+                    // "the prologue constructs these elements" is one
+                    // answer rather than two that can drift: when an
+                    // emitter declined (too many elements to unroll,
+                    // no callable element ctor or dtor) the stamp is
+                    // false and the elements stay eager, which is the
+                    // pre-#1012 behaviour and never a gap.
+                    const bool elem_ctor_owns =
+                        c->array_fields_ctor_owned
+                        && el && el->kind == TypeKind::Struct
+                        && el->class_def
+                        && el->class_def->nsdmi_ctor_owned;
+                    if (!elem_ctor_owns) sub = NsdmiMode::Eager;
                 }
                 fields.push_back(default_value_m(ft, sub));
             } else {

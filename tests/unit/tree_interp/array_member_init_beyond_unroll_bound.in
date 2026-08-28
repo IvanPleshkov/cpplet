@@ -1,0 +1,62 @@
+// #1012 (round 2) — ONE predicate decides who initialises the elements
+// of a class-typed ARRAY member, the ctor prologue or the interpreter's
+// #787 eager storage build.
+//
+// The first fix emitted per-element ctor calls in the lowerer but let
+// each emitter decline on its own (an unroll bound, a missing element
+// ctor) while the interpreter only asked whether the ELEMENT class
+// owned its default member initialisers. Past the bound both sides
+// answered "not me" and the elements came out zeroed — a silent wrong
+// answer on valid code that the pre-#1012 compiler got right.
+//
+// So: `Small` pins the lowerer-owned path (one ctor call per element,
+// each initialiser evaluated exactly once), and `Huge` pins the
+// declined path still being initialised by somebody. Only the checks
+// that must hold under BOTH regimes are asserted for `Huge`.
+
+static int g_seq = 0;
+static int g_ctor = 0;
+static int g_dtor = 0;
+
+static int next_id() { return ++g_seq; }
+
+struct N {
+    int v = next_id();          // side-effecting NSDMI: a double
+    N()  { ++g_ctor; }          // application would show up in g_seq
+    ~N() { ++g_dtor; }
+};
+
+struct Small { N a[2];    int k; Small() : k(1) {} };
+struct Huge  { N a[5000]; int k; Huge()  : k(3) {} };
+
+int main() {
+    // (a) below the unroll bound: the prologue constructs each element
+    //     and the destructor destroys it; the initialiser runs ONCE per
+    //     element (g_seq == 2, and the two values are distinct).
+    g_seq = 0; g_ctor = 0; g_dtor = 0;
+    {
+        Small s;
+        if (s.a[0].v != 1) return 50;               // 1
+        if (s.a[1].v != 2) return 51;               // 2
+        if (g_seq != 2) return 52;                  // 3 (no double init)
+        if (g_ctor != 2) return 53;                 // 4
+        if (s.k != 1) return 54;                    // 5
+        if (g_dtor != 0) return 55;                 // 6
+    }
+    if (g_dtor != 2) return 56;                     // 7
+
+    // (b) past the unroll bound the emitters decline — and then the
+    //     eager storage build must still initialise every element.
+    //     (Who does it is the fix; that SOMEBODY does is the check.)
+    g_seq = 0; g_ctor = 0; g_dtor = 0;
+    {
+        Huge h;
+        if (h.a[0].v == 0) return 57;               // 8
+        if (h.a[4999].v == 0) return 58;            // 9
+        if (h.a[0].v == h.a[4999].v) return 59;     // 10
+        if (g_seq != 5000) return 60;               // 11 (once each)
+        if (h.k != 3) return 61;                    // 12
+    }
+
+    return 42;
+}

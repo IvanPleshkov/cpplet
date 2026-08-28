@@ -1,0 +1,90 @@
+// #1012 — destructor accounting for the BLOCK route of aggregate
+// initialisation (`T t{...}` as a declaration).
+//
+// (a) A class prvalue element (`One o{T(1), 2}`) reaches
+//     `lower_call_expr`'s ctor-call prvalue route, which registers its
+//     result slot with the enclosing full-expression frame the moment
+//     it mints it. The declaration was lowered TWICE — once by the
+//     ctor-route probe (`build_class_ctor_call_block`, which finds no
+//     constructor for an aggregate and throws its IR away) and once by
+//     the aggregate route — so the block ended up with TWO registered
+//     temps: one never constructed by any surviving statement, one
+//     whose object the field had already taken a copy of. Both got a
+//     `~T`, so the live count read 0 while `o` was alive and then went
+//     NEGATIVE.
+//
+// (b) The elements of an ARRAY member (`T a[2]`) were constructed but
+//     never destroyed: the implicit-destructor walk only recognised a
+//     `Struct` field.
+
+static int g_live = 0;
+static int g_ctor = 0;
+static int g_dtor = 0;
+
+struct T {
+    int v;
+    explicit T(int x) : v(x) { ++g_live; ++g_ctor; }
+    ~T() { --g_live; ++g_dtor; }
+};
+
+struct D { int v; D() : v(0) { ++g_live; ++g_ctor; } ~D() { --g_live; ++g_dtor; } };
+
+struct One  { T t; int k; };
+struct Pair { T a[2]; };
+struct Grid { D g[2][2]; };
+
+struct Nest { One o; int z; };
+
+int main() {
+    // (a) one prvalue element: exactly one ctor, one dtor, and the
+    //     member is alive for as long as the aggregate is.
+    {
+        One o{T(1), 2};
+        if (g_live != 1) return 50 + g_live;      // 1
+        if (o.t.v != 1) return 52;                // 2
+        if (o.k != 2) return 53;                  // 3
+    }
+    if (g_live != 0) return 54;                   // 4
+    if (g_ctor != 1) return 55;                   // 5
+    if (g_dtor != 1) return 56;                   // 6
+
+    // (b) an array member: both elements live, both destroyed.
+    g_ctor = 0; g_dtor = 0;
+    {
+        Pair q{{T(3), T(4)}};
+        if (g_live != 2) return 57;               // 7
+        if (q.a[0].v != 3) return 58;             // 8
+        if (q.a[1].v != 4) return 59;             // 9
+    }
+    if (g_live != 0) return 60;                   // 10
+    if (g_ctor != 2) return 61;                   // 11
+    if (g_dtor != 2) return 62;                   // 12
+
+    // (c) a MULTI-DIMENSIONAL array member, default-constructed:
+    //     every element is built and every element is destroyed.
+    //     (The braced spelling `Grid m{{{T(5), T(6)}, …}}` is a
+    //     separate, pre-existing gap — "multi-element brace-init not
+    //     yet supported" — so it is not pinned here.)
+    g_ctor = 0; g_dtor = 0;
+    {
+        Grid m;
+        if (g_live != 4) return 63;               // 13
+    }
+    if (g_live != 0) return 64;                   // 14
+    if (g_ctor != 4) return 65;                   // 15
+    if (g_dtor != 4) return 66;                   // 16
+
+    // (d) the prvalue element one level down, through a nested
+    //     aggregate member.
+    g_ctor = 0; g_dtor = 0;
+    {
+        Nest n{One{T(9), 1}, 2};
+        if (g_live != 1) return 67 + g_live;      // 17
+        if (n.o.t.v != 9) return 69;              // 18
+    }
+    if (g_live != 0) return 70;                   // 19
+    if (g_ctor != 1) return 71;                   // 20
+    if (g_dtor != 1) return 72;                   // 21
+
+    return 42;
+}

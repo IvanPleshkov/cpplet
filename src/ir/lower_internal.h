@@ -274,6 +274,13 @@ public:
                                             // method/vtable flattening
                                             // so derived classes inherit
                                             // the synthetic dtor too.
+        mark_array_fields_ctor_owned();  // #1012 — who initialises the
+                                   // elements of a class-typed ARRAY
+                                   // member, the ctor prologues or the
+                                   // backend's eager storage build;
+                                   // must see the synthesized ctors
+                                   // AND dtors above and be seen by
+                                   // body lowering below.
         flatten_class_methods();   // inherits methods from bases — must
                                    // run AFTER collect_functions
         build_vtables();           // depends on every class's methods
@@ -600,6 +607,30 @@ private:
     // prologues read the flag).
     void mark_nsdmi_ctor_owned();
 
+    // #1012 — THE predicate for "the lowerer, not the interpreter's
+    // eager storage build, initialises the elements of `c`'s own
+    // class-typed array members". Every emitter that would unroll
+    // per-element ctor / dtor calls asks it, and
+    // `mark_array_fields_ctor_owned` stamps its answer on the class so
+    // the interpreter's #787 carve-out asks the SAME question. The
+    // unroll bound lives here and nowhere else — a class whose array
+    // members are too large, or whose element type has no callable
+    // default ctor, answers false and stays on the eager path.
+    // DESTRUCTION is a separate question (`T a[2]` with a
+    // brace-initialised, non-default-constructible `T` still has to be
+    // destroyed), so `emit_member_array_dtor_calls` shares only the
+    // bound, not this predicate.
+    static constexpr std::size_t kArrayMemberUnrollLimit = 4096;
+    bool array_fields_lowerable(Class* c);
+
+    // Stamp `Class::array_fields_ctor_owned` from the predicate above
+    // and the sticky vetoes emitters raised. Must run AFTER
+    // `synthesize_implicit_constructors` (whose memberwise bodies are
+    // one of the emitters) and AFTER `synthesize_implicit_destructors`
+    // (the dtor side must exist before we promise destruction), and
+    // BEFORE body lowering.
+    void mark_array_fields_ctor_owned();
+
     // Lower the AST nodes captured at flatten time for each Field's
     // default member initializer (`int x = 5;` / `int z{42};`) into
     // standalone IR. Runs after function bodies so the existing
@@ -693,6 +724,12 @@ private:
     // by the member, not by the enclosing class), follows up with one
     // call per virtual base in reverse construction order.
     IrNodePtr emit_member_dtor_call(Variable* this_var, Class* cls, std::size_t field_idx, Function* member_dtor);
+
+    // #1012 — the array-member twin: destroy every element of a
+    // class-typed array member in reverse index order. Null when the
+    // element type has no destructor.
+    IrNodePtr emit_member_array_dtor_calls(Variable* this_var, Class* cls,
+                                           std::size_t field_idx);
 
     // Common helper: emit `Call(~T)` followed by `Call(~V)` for each
     // virtual base subobject of T, in reverse `virtual_subobjects`
@@ -1978,6 +2015,54 @@ private:
     // `reg` is set, registered with the innermost full-expression
     // frame so its destructor runs at the end of that full-expression.
     Variable* mint_temp(TypePtr t, const Node& src, bool reg);
+    // #1012 — undo a `block_locals_` registration. A slot registered
+    // when it was minted (the class-prvalue builders in lower_call.cpp
+    // register eagerly, before they know who consumes the value) must
+    // lose its scope-exit destructor when the consumer takes the
+    // object over instead of copying it. Searches innermost frame
+    // first and removes at most one entry.
+    void unregister_temp(Variable* v);
+    // #1012 — the slot a prvalue expression computes its result object
+    // in, or null when it has none. Peels the block/`Materialize`
+    // wrappers the builders produce.
+    Variable* prvalue_result_slot(const IrNode& n);
+
+    // #1012 — a builder that lowers its operands BEFORE it knows
+    // whether it will use them (the ctor-route probes: they lower the
+    // whole argument list, then discover no constructor matches and
+    // hand the shape back to the aggregate route, which lowers it
+    // again) runs those lowerings under a private `block_locals_`
+    // frame. `commit()` splices the frame into the enclosing one — the
+    // IR survives, so its temporaries must still be destroyed at the
+    // end of the full-expression. Without a commit the frame is
+    // DROPPED: a discarded lowering's slot is never constructed by any
+    // surviving statement, and a `~T` on it runs on indeterminate
+    // storage (a free of garbage for an owning type) and drives an
+    // RAII counter negative. Same "register only once the builder
+    // commits" rule as the #853 sites, one level up.
+    class SpeculativeTemps {
+    public:
+        explicit SpeculativeTemps(Lowerer& lw) : lw_(lw) {
+            lw_.block_locals_.emplace_back();
+        }
+        SpeculativeTemps(const SpeculativeTemps&) = delete;
+        SpeculativeTemps& operator=(const SpeculativeTemps&) = delete;
+        void commit() { committed_ = true; }
+        ~SpeculativeTemps() {
+            if (lw_.block_locals_.empty()) return;
+            std::vector<Variable*> frame =
+                std::move(lw_.block_locals_.back());
+            lw_.block_locals_.pop_back();
+            if (!committed_ || lw_.block_locals_.empty()) return;
+            for (Variable* v : frame) {
+                lw_.block_locals_.back().push_back(v);
+            }
+        }
+
+    private:
+        Lowerer& lw_;
+        bool committed_ = false;
+    };
     // CPPLET_DBG_OWNERSHIP=1 — walk every lowered body and report each
     // argument at a by-address class parameter that is NOT an address
     // (an unmigrated site): the structural completeness check for D3.

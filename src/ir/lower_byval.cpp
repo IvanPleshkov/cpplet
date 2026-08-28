@@ -91,6 +91,43 @@ Variable* Lowerer::mint_temp(TypePtr t, const Node& src, bool reg) {
     return v;
 }
 
+// #1012 — see lower_internal.h.
+void Lowerer::unregister_temp(Variable* v) {
+    if (!v) return;
+    for (auto it = block_locals_.rbegin(); it != block_locals_.rend(); ++it) {
+        for (auto e = it->begin(); e != it->end(); ++e) {
+            if (*e == v) { it->erase(e); return; }
+        }
+    }
+}
+
+// #1012 — the slot a prvalue computes its result object in. The
+// class-prvalue builders in lower_call.cpp hand back either a bare
+// `Construct` carrying `var_ref`, a `Materialize` over one, or an
+// `ExprBlock` whose statements fill a slot its tail then names.
+Variable* Lowerer::prvalue_result_slot(const IrNode& n) {
+    switch (n.kind) {
+        case IrKind::Construct:
+        case IrKind::Materialize:
+            return n.var_ref;
+        case IrKind::ExprBlock:
+        case IrKind::Block:
+            if (!n.children.empty() && n.children.back()) {
+                return prvalue_result_slot(*n.children.back());
+            }
+            return nullptr;
+        case IrKind::LValueToRValue:
+            if (!n.children.empty() && n.children[0]) {
+                return prvalue_result_slot(*n.children[0]);
+            }
+            return nullptr;
+        case IrKind::VarRef:
+            return (n.var_ref && n.var_ref->is_temp) ? n.var_ref : nullptr;
+        default:
+            return nullptr;
+    }
+}
+
 IrNodePtr Lowerer::pass_arg(IrNodePtr arg, TypePtr param_t, const Node& src) {
     if (!arg) return arg;
     if (param_t && param_t->kind == TypeKind::Reference) {
@@ -357,7 +394,24 @@ IrNodePtr Lowerer::own_aggregate_element(IrNodePtr val, TypePtr target,
     if (shape == ArgShape::Prvalue) {
         // [class.copy.elision]/1 — the prvalue's result object IS the
         // element; whatever slot it lives in is not destroyed behind
-        // the aggregate (the aggregate builders never register one).
+        // the aggregate.
+        //
+        // #1012 — that used to be asserted ("the aggregate builders
+        // never register one") rather than enforced, and it was false:
+        // `T(1)` at an element reaches `lower_call_expr`'s ctor-call
+        // prvalue route (lower_call.cpp), which registers its result
+        // slot with the enclosing full-expression frame the moment it
+        // mints it — before it can know who consumes the value. The
+        // aggregate then STORED that object's image into the field and
+        // the frame ran `~T` on the slot at the end of the declaration
+        // statement, so `One o{T(1), 2}` left `o.t` a destroyed image
+        // (an RAII counter read 0 while `o` was alive; for an owning
+        // member, a freed pointer). Revoke the registration: the field
+        // is now the object's one owner and the enclosing class's
+        // destructor is what ends its life.
+        if (Variable* slot = prvalue_result_slot(*val)) {
+            unregister_temp(slot);
+        }
         return to_rvalue(std::move(val));
     }
     IrNodePtr built = copy_or_move_into_slot(std::move(val), target, src,
