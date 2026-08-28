@@ -136,7 +136,7 @@ is — see §3.6. `CPPLET_TRACE_CALLS=1` is inherited; keep the log (§3.5).
 | instrument | value | measured |
 |---|---|---|
 | per-TU sweep | **196/196 clean** at ff5e134d (end of the 08-28 night; also 196/196 at 61ad168f before it) | 2026-08-28 04:40, `tools/self-interp-sweep.sh -j8` on the server after the ladder |
-| whole-program ladder | **rc=0, 1048 Placeholders**; 65 921 IR functions / 708 with Placeholders — at ff5e134d (end of the 08-28 night). Against the pre-night 976 / 65 759 / 614: **−35** `member is not a data field` (#989), **−14** TokenKw (#1015), **+5** loud `by-value parameter … argument has no type` (#1023 — formerly silent images), **+~90** `allocator_traits<…>::construct/destroy` inside `vector<const ir::Variable*>` / `vector<pair<const ir::Variable*, int>>` / `vector<const ir::Value*>` — a whole-program-only REGRESSION of #989 (pointer-to-namespaced-class and pair-nested arguments; single-TU repro passes), filed **#1040**, fix in flight at dawn. Everything else ±2. | 2026-08-28 04:30, ff5e134d, `tools/self-interp-ladder.sh` on the server: 50 min, 196 TUs; dump kept at /root/night-ladder |
+| whole-program ladder | **rc=0, 911 Placeholders**; 65 988 IR functions / **608** with Placeholders — at 9200749b (dawn, #1040 landed; #1043 landed after the run and removes ≥16 more `allocator_traits` sites in lower_byval.cpp alone). Pre-night baseline 976 / 65 759 / 614; the mid-night 1048 / 708 at ff5e134d was the #1040 whole-program regression of #989 (+~90 `allocator_traits<…>::construct/destroy` for pointer / pair-nested / alias-target arguments spelled BARE inside `namespace ir`), now fixed. Net over the night: −35 `member is not a data field` (#989), −14 TokenKw (#1015), −~70 `allocator_traits` vs the 17 the baseline had, +5 LOUD `argument has no type` (#1023). | 2026-08-28 05:30, `tools/self-interp-ladder.sh` on the server: 47 min, 196 TUs; dump at /root/dawn-ladder |
 | — previous good run | rc=0, 1387 Placeholders; 63 625 functions / 611 with Placeholders | 6d65bb9c (2026-08-24) |
 | execution ladder p1–p7 | **42** — unchanged | 2026-08-27 evening, Linux gate box, #1004 tree |
 | execution ladder `parser` | **42** — first pass, 2026-08-27 evening (348 s, 116 TUs): the probe's `int long ;` parses to `kids=2 errs=0 kind0=8` under cpplet-in-cpplet. The #964 trap had THREE stacked mechanisms, each masking the next: #977/#965 (by-value class params aliased), #983 (`new T(args)` with a converting argument lowered to a bare allocation — `make_unique<RuleFixpointPhase>(rules, "main-fixpoint")`), and #1004 (an aggregate element from an xvalue stored bitwise — every rule's `return {consumed, std::move(rep)}` left `rep` owning the node the result held; the skeleton pass then read a freed `Node` cell recycled into a composer `Rule`). | 2026-08-27, #1004 tree |
@@ -186,8 +186,8 @@ per-file column is unreliable for header-origin nodes until #993 lands:
   min_higher_prio_for_kind_[…])` unresolved, driver.cpp:753/761; single-TU
   oracle in the issue). **#1040** — the whole-program REGRESSION of #989
   (pointer / pair-nested namespaced arguments drift the member-template
-  key; ~90 ladder sites, run-time traps on `push_back` in src/ir) — must
-  land before any rung reaches src/ir.
+  key; ~90 ladder sites) — FIXED at dawn (9200749b) with its alias-peel
+  residue #1043 (e1de0c1b); the re-ladder went 1048 → 911.
 * ~~#1031~~ — closed 2026-08-28 (58351a8e): a `[&]` capture of a nested-class
   reference parameter lost its type inside the closure (`pin_local_type_
   names` re-pinned function-local names only). Found by a Sonnet ddmin of
@@ -382,7 +382,7 @@ narrative for any row is in `git show cd53d3da:docs/self-interp-recon.md`.
 | 08-27 day | (by-value landing) | 195/195 | rc=0, 962 → 976 (+10 loud dead-code row, +4 drift) | p1–p7 = 42; parser rung unchanged, `RuleFixpointPhase` ctor now runs → #983 is the whole mechanism | #977 #965 (design doc D1–D6 + D2') | #1003–#1006 |
 | 08-27 evening | 14d97a20 + #1004 | — | — | **parser rung = 42** (first pass), p1–p7 = 42; unit 1832/0/2, std 862/0/1 on the gate box | #983 (two review rounds) #1004 (one round, ACCEPT, 49 probes) | #1008–#1012 |
 | 08-27 night-prep | 61ad168f → 3099c245 | 196/196 | rc=0, 976 (65 759 / 614) — pre-night baseline | **`scopes` rung built** (#1014, 9ae4f215): host 42; under cpplet mechanism 1 = #1015 (parser, fixed 3099c245; unit 1834/0/2, std 862/0/1), mechanism 2 = #1018 (open) | #1014 #1015 (Opus fix + Opus review, ACCEPT-WITH-NOTES) | #1016 #1017 #1018 |
-| 08-28 night | 3099c245 → 58351a8e (12 commits) | 196/196 | rc=0, **1048** (65 921 / 708) — −35 −14 +5 loud, **+~90 = #1040 regression of #989** | **`scopes` rung: mechanisms 2 (#1024 + #1027) and 3 (#1031) closed, now at mechanism 4 (#1041)**; unit 1864/0/2, full std 862/0/1 after every landing | #1007 #1011 #989 (2 rounds) #1024 #1012 (2 rounds) #1027 #1023 #1000 (2 rounds) #1006 #1031 #1013 — Opus fix + Opus review + server gate each | #1016–#1041 |
+| 08-28 night | 3099c245 → e1de0c1b (15 commits) | 196/196 | rc=0, **911** (65 988 / 608) at 9200749b — below the 976 / 614 start; the mid-night 1048 was #1040 (whole-program regression of #989), caught by the end-of-night ladder and fixed the same night | **`scopes` rung: mechanisms 2 (#1024 + #1027) and 3 (#1031) closed, now at mechanism 4 (#1041)**; unit 1867/0/2, full std 862/0/1 after every landing | #1007 #1011 #989 (2 rounds) #1024 #1012 (2 rounds) #1027 #1023 #1000 (2 rounds) #1006 #1031 #1013 #1040 #1043 — Opus fix + Opus review + server gate each (13 fixes, 29 Opus agents ≈ 0.5M output tokens, 2 Sonnet ddmins) | #1016–#1043 |
 
 **Root-cause families.** Four recur across the whole history, and none of them
 is "a missing feature".
