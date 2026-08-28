@@ -2261,13 +2261,115 @@ NodePtr try_reduce_decltype_arg(const Node& a, SymbolTable& st) {
     return ty;
 }
 
+// #1027 — a PLAIN (non-template) type alias whose target is a
+// class-template TemplateId (`using NP = std::unique_ptr<N>;`).
+//
+// `spell_impl`'s NameRef peel walks the alias chain and then spells the
+// target VERBATIM. That target's own TemplateArgList is only completed
+// with the primary's DEFAULT arguments as a side effect of
+// `build_mapping` mutating the node in place, the first time the
+// instantiator materialises it — so what a use site spells depends on
+// DOCUMENT ORDER. A lambda's closure class is hoisted to the front of
+// the Root, ahead of the alias's own declaration, so
+// `[]() -> std::vector<NP>` is spelled before anything filled
+// `unique_ptr<N>`'s `default_delete<N>`, minting a DECOY key
+// `vector<std::unique_ptr<N>, allocator<std::unique_ptr<N>>>` beside
+// the engine-spelled one. Under `--program` that decoy is a second
+// ir::Class for one specialization and other TUs resolve against it
+// (#1018 mechanism 2).
+//
+// Re-canonicalise here instead of peeling one hop: run the same
+// default-arg fill a direct use of the TemplateId gets, on a PRIVATE
+// copy (a spelling path must never mutate the alias declaration's
+// AST), and hand the completed tree back only when it actually GREW —
+// so every already-complete spelling keeps its existing key byte for
+// byte.
+NodePtr try_reduce_plain_alias_tid(const Node& a, SymbolTable& st) {
+    const Node* leaf = nullptr;
+    if (a.kind == NodeKind::NameRef) {
+        leaf = &a;
+    } else if (a.kind == NodeKind::QualifiedName
+               && !a.children.empty()
+               && a.children.back()
+               && a.children.back()->kind == NodeKind::NameRef) {
+        leaf = a.children.back().get();
+    }
+    if (!leaf) return nullptr;
+    // `peel_alias_target` already bounds the chain (4 hops) and
+    // refuses a target carrying an unbound template parameter.
+    const Node* tgt = canonical::peel_alias_target(*leaf);
+    if (!tgt || tgt->kind != NodeKind::TemplateId
+        || tgt->children.size() < 2 || !tgt->children[0]
+        || !tgt->children[1]) {
+        return nullptr;
+    }
+    const Node& head = *tgt->children[0];
+    const Declaration* d = nullptr;
+    if (head.kind == NodeKind::NameRef) {
+        d = head.resolved_decl;
+    } else if (head.kind == NodeKind::QualifiedName
+               && !head.children.empty()
+               && head.children.back()) {
+        d = head.resolved_decl;
+        if (!d) d = head.children.back()->resolved_decl;
+    }
+    if (!d || !d->template_decl_node) return nullptr;
+    // Alias TEMPLATES belong to the other leg
+    // (`try_reduce_alias_template_id`); this one only completes a
+    // CLASS template's default arguments.
+    if (d->ast_node && d->ast_node->kind == NodeKind::UsingAliasDecl) {
+        return nullptr;
+    }
+    const Node& tdecl = *d->template_decl_node;
+    if (tdecl.kind != NodeKind::TemplateDecl || tdecl.children.empty()) {
+        return nullptr;
+    }
+    const std::size_t before = tgt->children[1]->children.size();
+    NodePtr tid_owned = deep_copy(*tgt);
+    if (!tid_owned || tid_owned->children.size() < 2
+        || !tid_owned->children[1]) {
+        return nullptr;
+    }
+    const Node* tid_owned_raw = tid_owned.get();
+    // `build_mapping` registers nodes of the copy into the file-scope
+    // `default_filled_tids()` set, which keys on Node ADDRESS; the copy
+    // dies with this call (or with the caller's spelling of it), so
+    // every entry pointing into it must go before it is freed — the
+    // same contract as CB-212 in `try_reduce_alias_template_id_impl`.
+    struct ScopeCleaner {
+        const Node* root;
+        ~ScopeCleaner() {
+            std::function<void(const Node&)> walk = [&](const Node& n) {
+                default_filled_tids().erase(NodeKey{&n});
+                for (const auto& c : n.children) {
+                    if (c) walk(*c);
+                }
+            };
+            walk(*root);
+        }
+    } cleaner{tid_owned_raw};
+    SubstitutionMap mapping;
+    SubstitutionPackMap pack_map;
+    if (!build_mapping(tdecl, *tid_owned, mapping, pack_map, st)) {
+        return nullptr;
+    }
+    if (tid_owned->children[1]->children.size() <= before) {
+        return nullptr;  // nothing was missing — keep the existing key
+    }
+    if (!tree_is_fully_reduced(*tid_owned)) return nullptr;
+    std::string probe;
+    if (!canonical::spell(*tid_owned, probe) || probe.empty()) return nullptr;
+    return tid_owned;
+}
+
 }  // namespace
 
 canonical::PreSpellHook alias_reduce_hook(SymbolTable& st) {
     return [&st](const Node& a) -> NodePtr {
         if (NodePtr r = try_reduce_alias_template_id(a, st)) return r;
         if (NodePtr r = try_reduce_decltype_arg(a, st)) return r;
-        return try_reduce_alias_nameref(a, st);
+        if (NodePtr r = try_reduce_alias_nameref(a, st)) return r;
+        return try_reduce_plain_alias_tid(a, st);
     };
 }
 

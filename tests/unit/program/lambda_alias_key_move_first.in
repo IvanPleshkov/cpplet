@@ -1,0 +1,29 @@
+// #1027 — the lambda TU comes SECOND (see the .args file). The elements
+// built by the lambda's `std::vector<NP>` must survive the move in the
+// other TU and be destroyed exactly once.
+#include "aux_lambda_alias_key_shared.h"
+
+int main() {
+    {
+        std::vector<NP> a = make_n(3);
+        // 1 — the lambda's result crossed the TU boundary intact.
+        if (a.size() != 3) return 50;
+        if (g_made != 3 || g_live != 3) return 51;
+        {
+            std::vector<NP> b = move_all(a);
+            // 2 — the move handed over the same three objects.
+            if (b.size() != 3) return 52;
+            if (b[0]->x != 1 || b[1]->x != 2 || b[2]->x != 3) return 53;
+            // 3 — moving must not construct or destroy anything.
+            if (g_made != 3 || g_live != 3) return 54;
+        }
+        // 4 — `b` died: three destructions, and the moved-from `a`
+        //     must NOT free the same blocks again.
+        if (g_live != 0) return 55;
+    }
+    // 5 — `a` died too and stayed at zero (a double free showed up
+    //     here as a negative count or a trap).
+    if (g_live != 0) return 56;
+    if (g_made != 3) return 57;
+    return 42;
+}

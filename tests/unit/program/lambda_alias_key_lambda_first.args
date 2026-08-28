@@ -1,0 +1,8 @@
+# TU order: the LAMBDA tu first, then the move tu, then this .in (#1027).
+--program
+-I
+std
+-I
+tests/unit/program
+tests/unit/program/aux_lambda_alias_key_lambda_tu.cpp
+tests/unit/program/aux_lambda_alias_key_move_tu.cpp

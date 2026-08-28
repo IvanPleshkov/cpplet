@@ -1,0 +1,24 @@
+// #1027 — a LAMBDA whose declared return type names a class template
+// through a plain alias must mint exactly ONE instance for that
+// specialization.
+//
+// `Vec`'s and `Box`'s second parameters have defaults. The closure
+// class is hoisted to the front of the Root, ahead of `using NP = ...`,
+// so `Vec<NP>` used to be spelled while `Box<N>` had not yet been
+// default-filled in place: the alias was peeled one hop and the peeled
+// tree spelled verbatim, minting a DECOY key `Vec<Box<N>, Del<Box<N>>>`
+// beside the engine-spelled `Vec<Box<N, Del<N>>, Del<Box<N, Del<N>>>>`.
+// Under `--program` that second ir::Class hijacks other TUs (#1018).
+//
+// The golden must show `Vec` with exactly ONE `Vec<...>` specialization.
+template <class T> struct Del { void operator()(T* p) { delete p; } };
+template <class T, class D = Del<T>> struct Box { T* p; D d; };
+template <class T, class A = Del<T>> struct Vec { T v; };
+struct N;
+using NP = Box<N>;
+struct N { int x; };
+int main() {
+    auto f = []() -> Vec<NP> { Vec<NP> out; return out; };
+    auto v = f();
+    return 42;
+}

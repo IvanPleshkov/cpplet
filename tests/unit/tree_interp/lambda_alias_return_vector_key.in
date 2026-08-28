@@ -1,0 +1,52 @@
+// #1027 — a lambda whose declared return type spells a class template
+// through a plain (non-template) alias used to mint a DECOY instance
+// key: the alias was peeled one hop and the peeled tree spelled
+// verbatim, so `unique_ptr`'s `default_delete<N>` default argument was
+// missing and `vector<std::unique_ptr<N>, allocator<std::unique_ptr<N>>>`
+// was registered beside the engine-spelled key. Two ir::Classes for one
+// specialization; under `--program` other TUs resolve against the decoy
+// and free the same heap block twice (#1018 mechanism 2).
+//
+// This test also pins the ownership half: every element built inside the
+// lambda must be destroyed EXACTLY ONCE when the returned vector dies.
+#include <memory>
+#include <vector>
+
+static int g_live = 0;
+static int g_made = 0;
+
+struct N;
+using NP = std::unique_ptr<N>;
+
+struct N {
+    int x;
+    N(int v) : x(v) { ++g_live; ++g_made; }
+    ~N() { --g_live; }
+};
+
+int main() {
+    {
+        auto f = [](std::size_t c) -> std::vector<NP> {
+            std::vector<NP> out;
+            for (std::size_t i = 0; i < c; ++i) {
+                out.push_back(std::make_unique<N>(static_cast<int>(i) + 1));
+            }
+            return out;
+        };
+        auto v = f(3);
+        // 1 — the lambda's result survived the return.
+        if (v.size() != 3) return 50;
+        // 2 — the elements are the ones the lambda built, in order.
+        if (v[0]->x != 1 || v[1]->x != 2 || v[2]->x != 3) return 51;
+        // 3 — three objects made, three still alive.
+        if (g_made != 3) return 52;
+        if (g_live != 3) return 53;
+    }
+    // 4 — the vector went out of scope: every element destroyed exactly
+    //     once (a decoy instance freed the same block twice, which
+    //     showed up here as a negative live count or a trap).
+    if (g_live != 0) return 54;
+    // 5 — no element was reconstructed behind our back.
+    if (g_made != 3) return 55;
+    return 42;
+}

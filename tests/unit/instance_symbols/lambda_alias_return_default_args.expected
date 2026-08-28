@@ -1,0 +1,56 @@
+(Scope Global
+  (Decl Type Del template
+    (Scope TemplateParams
+      (Decl TemplateParam T dependent)
+      (Scope Class
+        (Decl Function operator()
+          (Scope Function
+            (Decl Variable p)
+            (Scope Block))))))
+  (Decl Type Del specialization)
+  (Decl Type Del<N> specialization
+    (Scope Class
+      (Decl Function operator()
+        (Scope Function
+          (Decl Variable p)
+          (Scope Block)))))
+  (Decl Type Box template
+    (Scope TemplateParams
+      (Decl TemplateParam T dependent)
+      (Decl TemplateParam D dependent)
+      (Scope Class
+        (Decl Variable p)
+        (Decl Variable d))))
+  (Decl Type Box specialization)
+  (Decl Type Box<N, Del<N>> specialization
+    (Scope Class
+      (Decl Variable p)
+      (Decl Variable d)))
+  (Decl Type Vec template
+    (Scope TemplateParams
+      (Decl TemplateParam T dependent)
+      (Decl TemplateParam A dependent)
+      (Scope Class
+        (Decl Variable v))))
+  (Decl Type Vec specialization)
+  (Decl Type Vec<Box<N, Del<N>>, Del<Box<N, Del<N>>>> specialization
+    (Scope Class
+      (Decl Variable v)))
+  (Decl Type N
+    (Scope Class
+      (Decl Variable x)))
+  (Decl Type NP)
+  (Decl Function main
+    (Scope Function
+      (Scope Block
+        (Decl Variable f)
+        (Decl Variable v)
+        (Scope Function
+          (Scope Block
+            (Decl Variable out))))))
+  (Decl Type __lambda_0
+    (Scope Class
+      (Decl Function operator()
+        (Scope Function
+          (Scope Block
+            (Decl Variable out)))))))
