@@ -1,0 +1,22 @@
+// #1062 review finding — an explicit ctor beside a viable NON-explicit
+// constructor TEMPLATE: copy-initialisation picks the template (clang), the
+// blocked explicit one is reported only when nothing else is viable.
+// Covers the argument route (`take(7)`) and the aggregate-element route.
+struct V {
+    int v;
+    explicit V(int x) : v(x) {}                          // explicit non-template
+    template <class T> V(const T& t) : v((int)t + 1) {}  // non-explicit template
+    V() : v(-1) {}
+};
+int take(V x) { return x.v; }
+struct Agg { V a; int n; };
+int main() {
+    Agg g{9, 1};          // element route: template -> 10
+    if (g.a.v != 10) return 53;
+    // `V v = 5;` (the variable-declaration route, not the funnel) still
+    // picks the explicit ctor — #1071; pinned there, not here.
+    if (take(7) != 8) return 51;
+    V d(9);               // direct-init: explicit V(int) -> 9
+    if (d.v != 9) return 52;
+    return 42;
+}

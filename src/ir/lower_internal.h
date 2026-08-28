@@ -267,6 +267,20 @@ private:
     ConsumerKind kind_ = ConsumerKind::ByValueParam;
 };
 
+// #1062 — which initialisation context a converting-constructor
+// conversion sits in. [over.match.copy]/1 gives COPY-initialisation
+// (a function argument bound to its parameter, an aggregate element
+// or base slot, a `T x = e;` initialiser, a `return e;` operand) a
+// candidate set that excludes `explicit` constructors;
+// DIRECT-initialisation (`B b(2)`, `B{2}`, `static_cast<B>(2)`, a
+// functional cast) keeps them. The distinction is a property of the
+// CALL SITE, never of the AST shape the funnel is handed, so it is
+// threaded as a parameter rather than re-derived inside — the same
+// `IrNode` reaches `convert_arg_via_ctor` from both kinds of site.
+// `Copy` is the default because all but one of the ~20 funnel entries
+// are argument / element / initialiser positions.
+enum class ConvInit { Copy, Direct };
+
 class Lowerer {
     // The funnel's token reads `to_rvalue` / `bind_ref` / `make_node`
     // and the type arena off the Lowerer that minted it.
@@ -2296,7 +2310,8 @@ private:
     // by-value parameter. Returns true when it rewrote `arg`; false
     // leaves it untouched.
     bool convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
-                              TypePtr ref_type, const Node& src);
+                              TypePtr ref_type, const Node& src,
+                              ConvInit init_ctx = ConvInit::Copy);
 
     // Append the ctor's trailing default arguments to a hand-built
     // ctor `Call` / `New` that supplied only `supplied` of them
@@ -2331,7 +2346,8 @@ private:
     // narrower non-class-only behaviour they were written against.
     bool maybe_convert_arg_via_ctor(IrNodePtr& arg, TypePtr param_t,
                                     const Node& src, bool bind_reference,
-                                    bool allow_class_arg = false) {
+                                    bool allow_class_arg = false,
+                                    ConvInit init_ctx = ConvInit::Copy) {
         if (!param_t || !arg || !arg->type) return false;
         if (arg->type->kind == TypeKind::Struct && !allow_class_arg) {
             return false;
@@ -2344,7 +2360,7 @@ private:
             class_t = param_t->pointee;
         }
         if (class_t->kind != TypeKind::Struct) return false;
-        return convert_arg_via_ctor(arg, class_t, ref_type, src);
+        return convert_arg_via_ctor(arg, class_t, ref_type, src, init_ctx);
     }
 
     // =========================================================================

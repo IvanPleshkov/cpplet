@@ -291,7 +291,14 @@ static bool has_converting_ctor(Class* cls, const TypePtr& at) {
             return false;
     }
     ++g_udc_probe_depth;
-    Function* c = pick_constructor_by_types(cls, {probe});
+    // #1062 — this probe answers "is there an IMPLICIT conversion from
+    // `at` to `cls`" for the argument scorer, i.e. a copy-init
+    // context; an `explicit` ctor is not a candidate there, and
+    // crowning an outer ctor on the strength of one only to have
+    // `convert_arg_via_ctor` refuse it later would leave the argument
+    // raw. Keep the mirror exact.
+    Function* c = pick_constructor_by_types(cls, {probe}, /*allow_udc=*/false,
+                                            /*allow_explicit=*/false);
     --g_udc_probe_depth;
     if (!c || !ctor_has_runtime_body(c)) return false;
     TypePtr cp = c->params.size() > 1 && c->params[1]
@@ -563,13 +570,16 @@ int ctor_param_score(const Function& ctor,
 // against the supplied arg types; picks the strict best.
 Function* pick_constructor_by_types(Class* cls,
                             const std::vector<TypePtr>& arg_types,
-                            bool allow_udc) {
+                            bool allow_udc, bool allow_explicit) {
     Function* best = nullptr;
     int best_score = -1;
     bool ambiguous = false;
     for (Function* m : cls->methods) {
         if (!m->is_constructor) continue;
         if (m->owning_class != cls) continue;
+        // #1062 — [over.match.copy]/1: in a copy-initialisation
+        // context an `explicit` constructor is not a candidate at all.
+        if (!allow_explicit && m->is_explicit) continue;
         // #544 — the UDC rank (0) collides with CB-155's "exact
         // match" sentinel below, which no direct scoring band ever
         // produces (so that rule reads today as "never crown a

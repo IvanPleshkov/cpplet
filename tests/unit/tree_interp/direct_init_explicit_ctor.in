@@ -1,0 +1,75 @@
+// #1062 companion — the OTHER half of [over.match.copy]/1: an
+// `explicit` converting constructor stays a candidate for
+// DIRECT-initialisation. The fix threads a `ConvInit` flag through the
+// one converting-ctor selector, so this test pins that the flag is
+// `Direct` (or irrelevant) at every direct-init route: paren-init,
+// brace-init, `static_cast`, a functional cast, `new`, and an explicit
+// class->class conversion. It also pins that a NON-explicit converting
+// ctor still fires at the copy-init routes the sibling
+// `copy_init_explicit_ctor_diagnosed` test rejects.
+
+struct A {
+    int v;
+};
+
+struct B {
+    int v;
+    explicit B(int x) : v(x) {}
+    explicit B(A a) : v(a.v + 100) {}
+};
+
+// Non-explicit: the copy-init routes must keep converting through it.
+struct C {
+    int v;
+    C(int x) : v(x) {}
+    C() : v(0) {}
+};
+
+struct CBase : C {
+    int w;
+};
+
+int take_c(C c) { return c.v; }
+
+int main() {
+    // 1. paren direct-init
+    B b1(7);
+    if (b1.v != 7) return 50;
+
+    // 2. brace direct-init
+    B b2{8};
+    if (b2.v != 8) return 51;
+
+    // 3. direct-init from an unrelated class through an explicit ctor
+    A a{9};
+    B b3(a);
+    if (b3.v != 109) return 52;
+
+    // 4. static_cast — direct-init ([expr.static.cast]/4)
+    B b4 = static_cast<B>(a);
+    if (b4.v != 109) return 53;
+
+    // 5. functional cast — direct-init ([expr.type.conv]/2)
+    B b5 = B(a);
+    if (b5.v != 109) return 54;
+
+    // 6. new-expression with a paren initialiser
+    B* p = new B(12);
+    if (p->v != 12) return 55;
+    delete p;
+
+    // 7. an explicit ctor's own by-value argument still binds
+    if (B(A{4}).v != 104) return 56;
+
+    // 8. copy-init through a NON-explicit converting ctor: base slot,
+    //    aggregate member, by-value argument, array element.
+    CBase cb{20, 21};
+    if (cb.v != 20) return 57;
+    if (cb.w != 21) return 58;
+    if (take_c(22) != 22) return 59;
+    C arr[2] = {23, 24};
+    if (arr[0].v != 23) return 60;
+    if (arr[1].v != 24) return 61;
+
+    return 42;
+}

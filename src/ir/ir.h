@@ -998,10 +998,14 @@ struct Function {
     // #619 built-in-operand picker, which must not reach an explicit
     // conversion function ([over.match.conv]/1: explicit conversion
     // functions are candidates only for direct-initialisation and
-    // contextual conversions). The other implicit-conversion sites
-    // (`apply_user_conversion`'s copy-init / by-value-argument
-    // callers, `pick_constructor`) still ignore it — silence there is
-    // not validity, it is an unclosed accepts-invalid hole.
+    // contextual conversions). #1062 added the constructor side:
+    // `pick_constructor_by_types(…, allow_explicit=false)` drops
+    // explicit ctors from the candidate set of a COPY-initialisation
+    // ([over.match.copy]/1), which is what `convert_arg_via_ctor` asks
+    // for at every argument / element / base-slot site. What still
+    // ignores it is `apply_user_conversion`'s CONVERSION-OPERATOR arm
+    // at those same sites — silence there is not validity, it is an
+    // unclosed accepts-invalid hole.
     bool is_explicit = false;
     // CB-155 — set on Functions that were synthesised via
     // member-template ctor instantiation

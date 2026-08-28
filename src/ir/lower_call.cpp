@@ -3821,15 +3821,28 @@ IrNodePtr Lowerer::lower_call_expr(const Node& n) {
 // happen to agree.
 // Ctors with no runtime body are skipped: calling one would trip
 // "function has no body" in the interp, which is worse than the raw
-// pass-through it would replace. `explicit` is NOT consulted (the IR
-// has no such flag today), so this also fires for a conversion C++
-// would reject — cpplet diagnoses no ill-formed program anyway, and
-// the shape it replaces is broken either way.
+// pass-through it would replace.
+//
+// #1062 — `init_ctx` closes the two accepts-invalid holes this used to
+// carry. In a COPY-initialisation context (every funnel entry but the
+// cast site: arguments, aggregate elements, base slots, `T x = e;`,
+// `return e;`) [over.match.copy]/1 keeps `explicit` constructors OUT
+// of the candidate set, so the pick runs filtered; when the filtered
+// pick finds nothing and the unfiltered one crowns an explicit ctor
+// that clears every gate below, the program is ill-formed and is
+// REJECTED here instead of silently reaching the callee raw. A
+// selected ctor that is `= delete`d is rejected the same way (it also
+// has no runtime body, so before this it fell through into the same
+// silent pass-through). Both diagnostics go through
+// `report_lowering_error`, i.e. they are deferred and re-checked for
+// an eagerly materialised template-instance body — the same
+// one-sidedness #656's explicit-conversion rejection has.
 //
 // The temp joins the enclosing block's locals, so it lives until block
 // exit — long enough for a `const S&` parameter to keep pointing at it.
 bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
-                                   TypePtr ref_type, const Node& src) {
+                                   TypePtr ref_type, const Node& src,
+                                   ConvInit init_ctx) {
     if (!arg || !arg->type || !class_t || !current_fn_) return false;
     if (class_t->kind != TypeKind::Struct || !class_t->class_def) return false;
     TypePtr probe_t = arg->type;
@@ -3885,7 +3898,35 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
         default:
             return false;
     }
-    Function* ctor = pick_constructor(class_t->class_def, {probe_t});
+    // #801 — the null pointer constant reaches here as `NullPtrConst`
+    // typed `Pointer(Void)`, not as cpplet's zero-bit `nullptr_t`
+    // sentinel, so `ctor_param_score`'s `nullptr_t` arm scores it -1
+    // and the NON-explicit `unique_ptr(nullptr_t)` is not even a
+    // candidate; what actually matches is the explicit
+    // `unique_ptr(pointer)`. Filtering explicit ctors out for this one
+    // argument shape would therefore reject `Res{…, nullptr}` — a
+    // program [conv.ptr] makes well-formed and that the standard
+    // library resolves through a non-explicit ctor. So the null
+    // constant keeps the unfiltered candidate set: the exception is a
+    // stand-in for the missing `nullptr_t` selection, and it can only
+    // ever ACCEPT (the ctor it lands on stores a null pointer either
+    // way). Remove it when `nullptr` carries a real `nullptr_t`.
+    const bool arg_is_null_constant = arg->kind == IrKind::NullPtrConst;
+    const bool allow_explicit =
+        init_ctx == ConvInit::Direct || arg_is_null_constant;
+    Function* ctor = callable_select::pick_constructor_by_types(
+        class_t->class_def, {probe_t}, /*allow_udc=*/false, allow_explicit);
+    // #1062 — the ctor the UNFILTERED pick would have crowned, when the
+    // filtered one found nothing because it is `explicit`. Kept so the
+    // gates below can vet it exactly like a real pick and the program
+    // is diagnosed instead of silently passing the operand raw.
+    Function* blocked_explicit = nullptr;
+    if (!ctor && !allow_explicit) {
+        blocked_explicit = pick_constructor(class_t->class_def, {probe_t});
+        if (blocked_explicit && !blocked_explicit->is_explicit) {
+            blocked_explicit = nullptr;
+        }
+    }
     // #776 — a CONSTRUCTOR TEMPLATE (`template<class T> V(const T&)`,
     // the shape std/variant's converting ctor uses) owns no concrete
     // `Function` on the class until something instantiates it, so
@@ -3908,6 +3949,9 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // template at all; `ctor_tmpl_conv_misses_` remembers the
     // (class, argument-type) pairs that already failed, since the same
     // pair recurs at every call site in the program.
+    // A filtered-out explicit ctor does NOT skip the rescue: a viable
+    // non-explicit ctor TEMPLATE is the candidate clang picks for
+    // `V v = 5;` beside `explicit V(int)` (#1062 review finding).
     if (!ctor && class_t->class_def->ast_back
         && callable_select::class_declares_ctor_template(
                class_t->class_def)) {
@@ -3923,9 +3967,21 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             if (!ctor) ctor_tmpl_conv_misses_.insert(key);
         }
     }
-    if (!ctor || !callable_select::ctor_has_runtime_body(ctor)) return false;
-    TypePtr ctor_param_t = ctor->params.size() > 1 && ctor->params[1]
-                               ? ctor->params[1]->type
+    // #1062 — the candidate every gate below vets. It is the real pick
+    // unless the only viable ctor was excluded by [over.match.copy]/1,
+    // in which case it is that excluded one and the gates decide
+    // whether the program is provably ill-formed (diagnose) or the
+    // conversion was never going to fire anyway (stay silent).
+    Function* cand = ctor ? ctor : blocked_explicit;
+    if (!cand) return false;
+    const bool cand_deleted = cand->ast_back && cand->ast_back->is_deleted;
+    // A deleted ctor has no runtime body either, so it has to be let
+    // past this gate to reach the diagnosis below.
+    if (!cand_deleted && !callable_select::ctor_has_runtime_body(cand)) {
+        return false;
+    }
+    TypePtr ctor_param_t = cand->params.size() > 1 && cand->params[1]
+                               ? cand->params[1]->type
                                : TypePtr{};
     // A pointer argument only feeds a ctor taking that EXACT pointer
     // type (`const char*` → `basic_string(const CharT*)`). Pointer
@@ -3949,7 +4005,6 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
     // `ctor_param_score` still rejects arithmetic and foreign-class
     // parameters for it, so a class with no nullptr-compatible ctor
     // finds none here and keeps the old pass-through.
-    const bool arg_is_null_constant = arg->kind == IrKind::NullPtrConst;
     if (probe_t->kind == TypeKind::Pointer && !arg_is_null_constant) {
         // The EXACT-type rule compares through one reference layer:
         // std/variant's converting ctor is `template<class T>
@@ -3974,6 +4029,39 @@ bool Lowerer::convert_arg_via_ctor(IrNodePtr& arg, TypePtr class_t,
             || cp->class_def != probe_t->class_def) {
             return false;
         }
+    }
+
+    // #1062 — every gate above passed, so `cand` IS the converting
+    // constructor this initialisation selects. If it is deleted, or if
+    // it is only reachable because we ignored [over.match.copy]/1, the
+    // program is ill-formed: say so instead of leaving the operand raw
+    // in a class slot (a silent wrong value or a later
+    // "FieldAccess parent is not a struct value" trap).
+    // Report the blocked explicit ctor only when the rescue found no
+    // other candidate either.
+    if (cand_deleted || (blocked_explicit && !ctor)) {
+        if (!deleted_call_reported_.count(NodeKey{&src})) {
+            deleted_call_reported_.insert(NodeKey{&src});
+            std::string msg;
+            if (cand_deleted) {
+                msg = "copy-initialisation selects deleted constructor '";
+                msg.append(cand->name.data(), cand->name.size());
+                msg += "'";
+                if (cand->ast_back && !cand->ast_back->deleted_reason.empty()) {
+                    msg += ": ";
+                    msg.append(cand->ast_back->deleted_reason.data(),
+                               cand->ast_back->deleted_reason.size());
+                }
+            } else {
+                msg = "no viable conversion in copy-initialisation: the only"
+                      " constructor of '";
+                msg.append(class_t->class_def->name.data(),
+                           class_t->class_def->name.size());
+                msg += "' that matches is explicit";
+            }
+            report_lowering_error(diag_loc(src), std::move(msg));
+        }
+        return false;
     }
 
     auto var = std::make_unique<Variable>();

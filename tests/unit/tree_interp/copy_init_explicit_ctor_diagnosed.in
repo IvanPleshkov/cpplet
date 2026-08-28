@@ -1,0 +1,37 @@
+// #1062 — [over.match.copy]/1: an `explicit` constructor is NOT a
+// candidate for copy-initialisation. `convert_arg_via_ctor` (the one
+// converting-ctor selector every element / argument / base-slot site
+// funnels through) consulted neither `explicit` nor `is_deleted`, so
+// every line below silently ran `B(int)` and the program "worked".
+// clang rejects all four; cpplet now does too, at the same sites.
+//
+// A `*_diagnosed` test: the golden IS the diagnostic and the program
+// must never run.
+
+struct B {
+    int x;
+    explicit B(int v) : x(v) {}
+    B() : x(0) {}
+};
+
+// (a) base slot of an aggregate — the shape the #1039 review found.
+struct D : B {
+    int y;
+};
+
+// (b) by-value argument.
+int take(B b) { return b.x; }
+
+// (c) member of an aggregate.
+struct H {
+    B b;
+    int n;
+};
+
+int main() {
+    D d{2, 5};
+    int r = take(7);
+    H h{3, 4};
+    B arr[2] = {1, 2};
+    return d.y + r + h.n + arr[0].x;
+}

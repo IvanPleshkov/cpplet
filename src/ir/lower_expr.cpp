@@ -588,10 +588,16 @@ IrNodePtr Lowerer::lower_expr(const Node& n) {
                     && conv->type->class_def == target_type->class_def) {
                     return conv;
                 }
+                // #1062 — a named / functional cast is
+                // DIRECT-initialisation ([expr.static.cast]/4,
+                // [expr.type.conv]/2), so an `explicit` converting ctor
+                // IS a candidate here. This is the one funnel entry
+                // that is not copy-init.
                 if (conv
                     && maybe_convert_arg_via_ctor(conv, target_type, n,
                                                   /*bind_reference=*/false,
-                                                  /*allow_class_arg=*/true)) {
+                                                  /*allow_class_arg=*/true,
+                                                  ConvInit::Direct)) {
                     return conv;
                 }
             }

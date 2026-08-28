@@ -1,0 +1,27 @@
+// #1062 — a `= delete`d converting constructor selected by a
+// copy-initialisation is ill-formed ([dcl.fct.def.delete]/2). It has no
+// runtime body either, so `convert_arg_via_ctor` used to drop it
+// through the same `ctor_has_runtime_body` gate that declared-only
+// ctors take, leaving the raw `int` in the class slot and running the
+// program. clang rejects both sites below.
+//
+// A `*_diagnosed` test: the golden IS the diagnostic and the program
+// must never run.
+
+struct B {
+    int x;
+    B(int v) = delete;
+    B() : x(0) {}
+};
+
+struct D : B {
+    int y;
+};
+
+int take(B b) { return b.x; }
+
+int main() {
+    D d{2, 5};
+    int r = take(7);
+    return d.y + r;
+}

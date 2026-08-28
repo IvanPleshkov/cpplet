@@ -347,9 +347,18 @@ int ctor_param_score(const Function& ctor, std::size_t param_idx,
 // template-instance exact-match rule, exact-arity +1 bonus;
 // strict best or nullptr on tie. See `ctor_param_score` for
 // `allow_udc`.
+//
+// #1062 — `allow_explicit == false` restricts the candidate set to the
+// one [over.match.copy]/1 gives COPY-initialisation: an `explicit`
+// constructor is not a candidate there. Direct-initialisation
+// (`B b(2)`, `B{2}`, `static_cast<B>(2)`) keeps the default `true`.
+// The flag is a candidate FILTER, not a tiebreak: a class whose only
+// viable ctor is explicit yields nullptr, and the caller decides
+// whether that silence is a fallback or a diagnosis.
 Function* pick_constructor_by_types(Class* cls,
                                     const std::vector<TypePtr>& arg_types,
-                                    bool allow_udc = false);
+                                    bool allow_udc = false,
+                                    bool allow_explicit = true);
 
 // Site 5 — [P6] RequireRuntimeBody predicate: not deleted, and
 // (already has a body) or (is a CtorDef whose body lowers later

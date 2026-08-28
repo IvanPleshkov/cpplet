@@ -1,0 +1,2 @@
+<unknown>:24:9: error: copy-initialisation selects deleted constructor 'B'
+<unknown>:25:18: error: copy-initialisation selects deleted constructor 'B'
