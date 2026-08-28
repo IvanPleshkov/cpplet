@@ -6,6 +6,7 @@
 #include "semantics/deduce.h"
 #include "semantics/lookup.h"
 #include "semantics/scope.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
 #include <memory>
@@ -94,12 +95,8 @@ bool splice_capture_type(Node& field_type, const Node& outer_type) {
 // lexically inside that function.
 bool decl_is_function_local(const Declaration& d) {
     for (const Scope* s = d.owning_scope; s; s = s->parent) {
-        if (s->kind == ScopeKind::Function || s->kind == ScopeKind::Block) {
-            return true;
-        }
-        if (s->kind == ScopeKind::Namespace || s->kind == ScopeKind::Global) {
-            return false;
-        }
+        if (scope_pred::is_function_local(s)) return true;
+        if (scope_pred::is_namespace_like(s)) return false;
     }
     return false;
 }
@@ -148,7 +145,7 @@ bool decl_is_function_local(const Declaration& d) {
 // ordinary passes: inside a template the spelling may only acquire
 // its meaning after substitution.
 bool decl_is_class_member(const Declaration& d) {
-    return d.owning_scope && d.owning_scope->kind == ScopeKind::Class;
+    return scope_pred::is_class(d.owning_scope);
 }
 
 void pin_local_type_names(Node& n, Scope* from, SymbolTable& st) {
@@ -749,7 +746,7 @@ bool is_closure_class_decl(const Node& cls) {
 }
 
 bool is_closure_class_scope(const Scope* s) {
-    return s && s->kind == ScopeKind::Class && s->ast_node
+    return scope_pred::is_class(s) && s->ast_node
         && is_closure_class_decl(*s->ast_node);
 }
 
@@ -820,8 +817,7 @@ const Declaration* find_outer_local(std::string_view name,
         if (decls) {
             for (const Declaration* d : *decls) {
                 if (d->kind == DeclKind::Variable
-                    && (s->kind == ScopeKind::Function
-                         || s->kind == ScopeKind::Block
+                    && (scope_pred::is_function_local(s)
                          // An enclosing closure class's capture field
                          // is the enclosing frame's copy of an outer
                          // local — a lambda nested in `operator()`

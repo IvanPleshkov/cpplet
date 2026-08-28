@@ -5,6 +5,7 @@
 #include "parser/ast.h"
 #include "semantics/canonical_name.h"
 #include "semantics/scope.h"
+#include "semantics/scope_predicates.h"
 #include "semantics/symbol_table.h"
 
 namespace {
@@ -329,16 +330,9 @@ Scope* alias_target_scope(const Declaration* d) {
             if (ok) {
                 canonical += '>';
                 auto enter_instance = [](Scope* s) -> Scope* {
-                    if (!s) return nullptr;
-                    if (s->kind == ScopeKind::TemplateParams) {
-                        for (Scope* c : s->children) {
-                            if (c && c->kind == ScopeKind::Class) {
-                                s = c;
-                                break;
-                            }
-                        }
-                    }
-                    return s;
+                    Scope* body =
+                        scope_pred::class_body_of_template_params(s);
+                    return body ? body : s;
                 };
                 if (const auto* bucket =
                         tgt_decl->owning_scope->find_direct(canonical)) {
@@ -496,7 +490,7 @@ Scope* instantiated_base_scope(const Declaration* derived,
         for (Declaration* inst : *bucket) {
             if (!inst || inst->kind != DeclKind::Type) continue;
             Scope* s = inst->introduced_scope;
-            if (s && s->kind == ScopeKind::Class) {
+            if (scope_pred::is_class(s)) {
                 found = s;
                 return;
             }
@@ -572,17 +566,14 @@ void collect_from_bases(const Declaration* cls,
             // resolves to the instance's own initialiser rather than
             // the dependent one (#572).
             bool primary_scope = false;
-            if (base_scope->kind == ScopeKind::TemplateParams) {
+            if (scope_pred::is_template_params(base_scope)) {
                 if (Scope* inst = instantiated_base_scope(cls, base)) {
                     base_scope = inst;
-                } else {
-                    for (Scope* c : base_scope->children) {
-                        if (c && c->kind == ScopeKind::Class) {
-                            base_scope = c;
-                            primary_scope = true;
-                            break;
-                        }
-                    }
+                } else if (Scope* body =
+                               scope_pred::class_body_of_template_params(
+                                   base_scope)) {
+                    base_scope = body;
+                    primary_scope = true;
                 }
             }
             if (const auto* hit = base_scope->find_direct(name)) {
@@ -723,7 +714,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
             }
         }
         const bool has_using = !s->using_directives.empty();
-        const bool has_bases = (s->kind == ScopeKind::Class
+        const bool has_bases = (scope_pred::is_class(s)
                                  && s->owning_decl
                                  && !s->owning_decl->bases.empty());
         // [class.pre]/3 — the injected-class-name: inside a class
@@ -758,7 +749,7 @@ const std::vector<Declaration*>* walk_chain(const Scope* from,
         const bool inject_candidate =
             !direct_has_type
             && s != from
-            && s->kind == ScopeKind::Class
+            && scope_pred::is_class(s)
             && s->owning_decl
             && s->owning_decl->name == name;
         if (!has_using && !has_bases && !inject_candidate) {
@@ -976,13 +967,11 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
         // same shape `collect_from_bases` uses for a class-template
         // base (#543). On a miss only: the wrapper's own names (the
         // template parameters) still hide the body's.
-        if (!hit && current->kind == ScopeKind::TemplateParams) {
-            for (const Scope* c : current->children) {
-                if (c && c->kind == ScopeKind::Class) {
-                    current = c;
-                    hit = current->find_direct(req.path[i]);
-                    break;
-                }
+        if (!hit) {
+            if (const Scope* body =
+                    scope_pred::class_body_of_template_params(current)) {
+                current = body;
+                hit = current->find_direct(req.path[i]);
             }
         }
         // #798: a qualified step must not reach another TU's TU-local
@@ -1006,7 +995,7 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
         // present in the derived's own scope hides the base's, so we
         // only descend into bases when the own-scope lookup misses.
         std::vector<Declaration*> base_hits;
-        if (!hit && current->kind == ScopeKind::Class
+        if (!hit && scope_pred::is_class(current)
             && current->owning_decl) {
             std::unordered_set<const Declaration*> seen;
             bool base_ambiguous = false;
@@ -1023,8 +1012,7 @@ LookupResult lookup(const SymbolTable& /*st*/, const LookupRequest& req) {
         // `using namespace N;` and N declares g. The own-scope hit hides
         // the nominated ones, so this only runs when `find_direct` missed.
         std::vector<Declaration*> ud_hits;
-        if (!hit && (current->kind == ScopeKind::Namespace
-                     || current->kind == ScopeKind::Global)
+        if (!hit && scope_pred::is_namespace_like(current)
             && !current->using_directives.empty()) {
             std::unordered_set<const Scope*> seen_ns;
             collect_from_using_directives(current, req.path[i], ud_hits,

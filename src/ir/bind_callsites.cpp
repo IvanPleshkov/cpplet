@@ -177,6 +177,18 @@ std::string declarator_shape(const Node* t) {
 // so anything not confidently classified stays unknown.
 // `inferred_type` is `infer_type` of the same expression (may be
 // null).
+//
+// #1052 D8 — the LVALUE half of this judgement is NOT re-derived here:
+// it is `value_category::is_lvalue_expr_shape`, the shared syntactic
+// [basic.lval] classifier (value_category.h) that deduction, overload
+// ranking, the ctor picker and the method re-pick scorer all read. What
+// stays local is the split the shared boolean cannot express — "rvalue"
+// (2) versus "can't tell" (0) — plus the shapes where the two
+// classifiers were measured to DISAGREE, which keep their local answer
+// on purpose (reconciling one changes which `operator=` overload wins,
+// so it is a behaviour change and its own issue). The full truth table,
+// agreements and divergences alike, is in
+// docs/design/consolidation/dups.md, row D8.
 int rhs_value_category(const Node& e, const Node* inferred_type) {
     const Node* x = &e;
     while (x && x->kind == NodeKind::ParenExpr && !x->children.empty()) {
@@ -185,21 +197,44 @@ int rhs_value_category(const Node& e, const Node* inferred_type) {
     if (!x) return 0;
     switch (x->kind) {
         // An id-expression / member / subscript names an object: an
-        // lvalue, even when the named entity's declared type is
-        // `T&&`.
+        // lvalue, even when the named entity's declared type is `T&&`.
+        // A conditional is an lvalue only when BOTH result arms are
+        // ([expr.cond]/4) — without that arm (#1000) the category
+        // stayed 0, the `const T&` / `T&&` tie-break was skipped, no
+        // target was picked and the assignment degraded to a memberwise
+        // `Assign`: a bitwise copy of a temporary that is destroyed at
+        // the end of the full expression. Both judgements belong to the
+        // shared predicate, so the two halves cannot drift.
         case NodeKind::NameRef:
         case NodeKind::QualifiedName:
         case NodeKind::MemberAccess:
         case NodeKind::SubscriptExpr:
-            return 1;
+        case NodeKind::TernaryExpr:
+            return value_category::is_lvalue_expr_shape(*x) ? 1 : 2;
         case NodeKind::UnaryOp:
-            // `*p` is an lvalue; the other unary shapes are left
-            // unknown rather than guessed.
-            return x->punct_id == PunctuatorId::Star ? 1 : 0;
+            // `*p` is an lvalue (the shared predicate's answer); the
+            // other unary shapes are left unknown rather than guessed.
+            // DIVERGENCE kept: the shared predicate also calls prefix
+            // `++`/`--` an lvalue, while this classifier answers 0
+            // there — promoting them to 1 would flip `s = ++t;` from
+            // "no target picked" to the copy-assignment overload.
+            if (x->punct_id == PunctuatorId::PlusPlus
+                || x->punct_id == PunctuatorId::MinusMinus) {
+                return 0;
+            }
+            return value_category::is_lvalue_expr_shape(*x) ? 1 : 0;
         case NodeKind::NamedCast: {
             // `static_cast<T&&>(x)` is the canonical `std::move`
             // spelling — an xvalue. A cast to a non-reference type
             // yields a prvalue; a cast to `T&` an lvalue.
+            //
+            // DIVERGENCE kept: the shared predicate reads the target
+            // type through `is_lvalue_ref_type`, which neither peels a
+            // leading QualifiedType nor treats an UNSTAMPED `punct_id`
+            // as `&` (CLAUDE.md: an unstamped ReferenceType is
+            // undefined, and this site's historical reading is "`&`
+            // unless explicitly `&&`"). Both shapes can reach here after
+            // substitution, so the local walk stays.
             const Node* t = x->children.empty() ? nullptr
                                                 : x->children[0].get();
             while (t && t->kind == NodeKind::QualifiedType
@@ -217,26 +252,24 @@ int rhs_value_category(const Node& e, const Node* inferred_type) {
         case NodeKind::BoolLit:
         case NodeKind::NullPtrLit:
         case NodeKind::NewExpr:
+            // The shared predicate agrees these are not lvalues; the
+            // confident "rvalue" (2) rather than "unknown" (0) is this
+            // classifier's own knowledge.
             return 2;
-        case NodeKind::TernaryExpr:
-            // #1000 — [expr.cond]/4: a conditional is an lvalue only
-            // when BOTH result arms are; one prvalue arm makes the
-            // whole thing a prvalue that must bind `T&&` over
-            // `const T&`. Without this arm the category stayed 0
-            // ("can't tell"), the `const T&` / `T&&` tie-break above
-            // was skipped, no target was picked and the assignment
-            // degraded to a memberwise `Assign` — a bitwise copy of a
-            // temporary that is destroyed at the end of the full
-            // expression. The shared [expr.cond] predicate is the one
-            // in value_category.h, so the two halves cannot drift.
-            return value_category::is_lvalue_expr_shape(*x) ? 1 : 2;
         case NodeKind::CallExpr:
-            // A call is a prvalue unless it returns a reference.
+            // A call is a prvalue unless it returns a reference. The
+            // shared predicate answers the same question off the
+            // callee's RESOLVED DECL; this site is handed `infer_type`
+            // of the expression instead, which is available at binding
+            // time when the decl pin is not, so it keeps its own read.
             if (!inferred_type) return 0;
             if (inferred_type->kind != NodeKind::ReferenceType) return 2;
             return inferred_type->punct_id == PunctuatorId::LogicalAnd
                        ? 2 : 1;
         default:
+            // DIVERGENCE kept: `ThisExpr`, `CommaExpr` and a C-style
+            // `CastExpr` are shapes the shared predicate classifies and
+            // this one deliberately answers "can't tell" for.
             return 0;
     }
 }

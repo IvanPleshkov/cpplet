@@ -145,7 +145,7 @@ sessions, delegable steps in the night runs):
    they do not survive into Tree IR, and the `va_list` (#877) and
    all-literal exemptions are not encoded yet.
 2. **Hoists that cannot change output** — ~~D1~~, ~~D2~~, ~~D5~~
-   (`ctor_has_runtime_body`),
+   (`ctor_has_runtime_body`), ~~D8~~,
    ~~A1~~ **(done)**, ~~C1~~ **(done)** (lift `arg_type_unusable` / `class_of_operand`). Delegable; a moved
    golden is a bug. **D1, D2 and D5 are DONE** (#1052, 2026-08-28):
    `src/semantics/ast_helpers.h` now holds the ONE `child_at`, `peel_cv`,
@@ -183,6 +183,31 @@ sessions, delegable steps in the night runs):
    449 distinct keys, `1024-key3.cpp` still ONE `vector<…>` key, the
    Tree IR of four self-interp TUs is byte-identical, and the unit
    suite is unchanged (1873/0/2 on the tree it landed on).
+   **D8 is DONE** (#1052, 2026-08-28): `src/semantics/scope_predicates.h`
+   names the scope-kind vocabulary (`is_class`, `is_template_params`,
+   `is_namespace_like`, `is_function_local`,
+   `class_body_of_template_params`); lookup.cpp's eight inline
+   `s->kind == ScopeKind::…` tests and bind_capture_types'
+   `decl_is_function_local` / `decl_is_class_member` now read it. Three of
+   those eight were not one-liners but the same five-line "descend from a
+   TemplateParams wrapper into its Class child" walk (#543) copied
+   verbatim with three different fallbacks; that walk is the only member
+   of the cluster with behaviour to get wrong, and it is now written once.
+   `rhs_value_category` is the OTHER half and is only PARTIALLY hoisted on
+   purpose: diffing it against `value_category::is_lvalue_expr_shape`
+   shape-by-shape (truth table in `consolidation/dups.md`) found FIVE real
+   disagreements — prefix `++`/`--`, `ThisExpr`, `CommaExpr`, a C-style
+   `CastExpr`, and a `NamedCast` whose target is `QualifiedType`-wrapped
+   or carries an UNSTAMPED `punct_id`. The agreeing shapes now delegate;
+   each divergent one keeps its local answer under a `DIVERGENCE kept`
+   comment naming what would flip, because reconciling any of them changes
+   which `operator=` overload a real assignment picks. The cast row is the
+   `punct_id` landmine in miniature: the two readers default an unstamped
+   `ReferenceType` opposite ways, so the fix is to stamp the four
+   semantics-side builders, not to edit either reader. Zero behaviour
+   change: unit 1892/0/2, `--dump-tree-ir` byte-identical over all 1892
+   unit programs, no golden moved; `tests/unit/tree_interp/
+   {rhs_value_category_pin,scope_predicates_lookup_pin}.in` pin the rows.
    **C1 is DONE** (#1051, 2026-08-28):
    `src/ir/require_typed.{h,cpp}` now owns `type_unusable` /
    `untyped_reason` / `require_typed` and the three-valued

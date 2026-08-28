@@ -1,0 +1,92 @@
+// #1052 D8 — pin the scope-kind questions lookup.cpp used to ask with
+// eight inline `s->kind == ScopeKind::…` tests and now asks through the
+// named predicates of src/semantics/scope_predicates.h. Each numbered
+// block below is the shape that reaches one of those sites, so a change
+// to a predicate's meaning fails here instead of silently losing a name.
+
+namespace N {
+int g() { return 3; }
+struct Base { int b() { return 5; } };
+}
+
+namespace M {
+using namespace N;
+}
+
+// `class_body_of_template_params` — a class template's
+// `introduced_scope` is the TemplateParams wrapper; every member below
+// lives one level down, in its Class child.
+template <typename T>
+struct Box {
+    using value = T;
+    T v;
+    static int tag() { return 7; }
+    int get() { return v; }
+};
+
+// `is_class` + `owning_decl` — a qualified step into a class body that
+// misses falls through to the BASE classes.
+struct Derived : N::Base {
+    int d() { return 11; }
+};
+
+// A class template used as a base: reaching `Base2::b2` from `Sub` walks
+// the wrapper first, then the instantiated body.
+template <typename T>
+struct Base2 {
+    int b2() { return 13; }
+};
+
+struct Sub : Base2<int> {
+    // [class.pre]/3 injected-class-name: `Sub` inside its own body names
+    // the class type. The `is_class(s) && s != from` guard on that site
+    // is what keeps it from firing on the class's own declarator name.
+    Sub* self() { return this; }
+};
+
+int main() {
+    // 1. Qualified lookup into a NAMESPACE that misses and follows a
+    //    using-directive (`is_namespace_like`).
+    if (M::g() != 3) return 50;
+
+    // 2. Qualified lookup through a class TEMPLATE's parameter wrapper
+    //    into its class body (`class_body_of_template_params`).
+    if (Box<int>::tag() != 7) return 51;
+
+    // 3. The same wrapper step for a nested TYPE name.
+    Box<int>::value n = 17;
+    if (n != 17) return 52;
+
+    // 4. Qualified lookup into a class body that misses and descends
+    //    into the base (`is_class` + `owning_decl`).
+    Derived dv;
+    if (dv.b() != 5) return 53;
+    if (dv.d() != 11) return 54;
+
+    // 5. Unqualified member lookup that reaches a class-TEMPLATE base
+    //    through the wrapper.
+    Sub sb;
+    if (sb.b2() != 13) return 55;
+
+    // 6. The injected-class-name.
+    if (sb.self()->b2() != 13) return 56;
+
+    // 7. A function-local type captured by a lambda: the closure class is
+    //    hoisted out of `main`, so `decl_is_function_local` (now built on
+    //    `is_function_local` / `is_namespace_like`) has to pin `Local`
+    //    while we still stand here (#917).
+    struct Local { int x; };
+    Local loc;
+    loc.x = 19;
+    Local* lp = &loc;
+    auto f = [&lp]() { return lp->x; };
+    if (f() != 19) return 57;
+
+    // 8. A member of an instantiated class template, reached through the
+    //    same wrapper step at the value side.
+    Box<int> bx;
+    bx.v = 23;
+    if (bx.get() != 23) return 58;
+
+    return 42;
+}

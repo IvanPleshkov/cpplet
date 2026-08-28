@@ -1,0 +1,100 @@
+// #1052 D8 — pin the RHS value-category classifier that picks between a
+// class's `operator=(const S&)` and `operator=(S&&)` overloads
+// (`rhs_value_category`, src/ir/bind_callsites.cpp). Its lvalue leg is
+// now the SHARED `value_category::is_lvalue_expr_shape`; every shape
+// below is one row of the D8 truth table, so a future reconciliation
+// that changes one of them fails here instead of silently swapping a
+// copy for a move.
+//
+// `last` records which overload ran: 1 = copy (const S&), 2 = move (S&&).
+
+int last = 0;
+
+struct Sink {
+    int v;
+    Sink() : v(0) {}
+    Sink(const Sink& o) : v(o.v) {}
+    Sink(Sink&& o) : v(o.v) {}
+    Sink& operator=(const Sink& o) { last = 1; v = o.v; return *this; }
+    Sink& operator=(Sink&& o) { last = 2; v = o.v; return *this; }
+};
+
+struct Holder {
+    Sink m;
+};
+
+Sink make() { Sink t; t.v = 7; return t; }
+
+Sink g_arr[2];
+Sink& ref_to(Sink& s) { return s; }
+
+int main() {
+    Sink d;
+
+    // 1. NameRef RHS — an lvalue, so the COPY overload.
+    Sink a;
+    a.v = 1;
+    last = 0;
+    d = a;
+    if (last != 1) return 50;
+
+    // 2. MemberAccess RHS — an lvalue.
+    Holder h;
+    h.m.v = 2;
+    last = 0;
+    d = h.m;
+    if (last != 1) return 51;
+
+    // 3. SubscriptExpr RHS — an lvalue.
+    g_arr[0].v = 3;
+    last = 0;
+    d = g_arr[0];
+    if (last != 1) return 52;
+
+    // 4. Unary `*p` RHS — an lvalue.
+    Sink* p = &a;
+    last = 0;
+    d = *p;
+    if (last != 1) return 54;
+
+    // 5. Parenthesised lvalue — the parens are peeled first.
+    last = 0;
+    d = (a);
+    if (last != 1) return 55;
+
+    // 6. TernaryExpr with BOTH arms lvalues — [expr.cond]/4 makes the
+    //    whole conditional an lvalue, so the COPY overload (#1000).
+    Sink b;
+    b.v = 4;
+    last = 0;
+    d = (1 < 2) ? a : b;
+    if (last != 1) return 56;
+
+    // 7. `static_cast<Sink&&>` RHS — an xvalue, so the MOVE overload.
+    last = 0;
+    d = static_cast<Sink&&>(a);
+    if (last != 2) return 57;
+
+    // 8. `static_cast<Sink&>` RHS — an lvalue, so the COPY overload.
+    last = 0;
+    d = static_cast<Sink&>(b);
+    if (last != 1) return 58;
+
+    // 9. A call returning by VALUE — a prvalue, so the MOVE overload.
+    last = 0;
+    d = make();
+    if (last != 2) return 59;
+
+    // 10. A call returning an lvalue REFERENCE — the COPY overload.
+    last = 0;
+    d = ref_to(a);
+    if (last != 1) return 60;
+
+    // 11. `*&a` — a deref of an address-of, still the `*p` lvalue row.
+    last = 0;
+    d = *&a;
+    if (last != 1) return 61;
+
+    if (d.v != 1) return 62;
+    return 42;
+}
