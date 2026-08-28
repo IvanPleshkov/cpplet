@@ -605,7 +605,12 @@ constexpr std::size_t kConsumerCount =
 
 struct ByValVerifier {
     std::function<bool(Class*)> by_address;   // the D2 predicate
-    std::function<Variable*(const IrNode&)> owned_slot;  // prvalue_result_slot
+    // A bool predicate on purpose: `std::function<Variable*(const IrNode&)>`
+    // — a function type with a POINTER return inside the template argument
+    // — is mis-handled by cpplet itself (#1056), and this file is part of
+    // the self-interpretation corpus; the `bool(...)` shape is the one
+    // `by_address` already proved lowerable.
+    std::function<bool(const IrNode&)> owned_slot;   // prvalue_result_slot != null
     const Function* fn = nullptr;
     std::size_t bad = 0;
     std::size_t checked = 0;
@@ -803,7 +808,7 @@ void Lowerer::verify_by_value_args() {
     if (!on || !module_) return;
     ByValVerifier v;
     v.by_address = [this](Class* c) { return class_passed_by_address(c); };
-    v.owned_slot = [this](const IrNode& n) { return prvalue_result_slot(n); };
+    v.owned_slot = [this](const IrNode& n) { return prvalue_result_slot(n) != nullptr; };
     for (const auto& fn : module_->functions) {
         if (!fn || !fn->body) continue;
         v.fn = fn.get();
