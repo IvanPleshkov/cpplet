@@ -1,0 +1,28 @@
+// TU 2 of the #1024 two-TU test: holds its own std::vector<CP> and
+// drives TU 1's move loop. See aux_1024_alias_shared.h for the shape.
+#include "aux_1024_alias_shared.h"
+
+int main() {
+    std::vector<CP> local;           // TU 2's own vector<CP>
+    local.push_back(CP(new Cell(1)));
+    if (g_live_1024 != 1) return 50; // 50: TU 2's vector<CP> works
+
+    Frame top;
+    top.ch.push_back(CP(new Cell(7)));
+    top.ch.push_back(CP(new Cell(9)));
+    if (g_live_1024 != 3) return 51; // 51: three cells alive
+
+    std::vector<CP> out;
+    int emptied = drain(top, out);
+    if (emptied != 2) return 52;     // 52: both slots were moved FROM
+    if (out.size() != 2) return 53;  // 53: both landed in `out`
+    if (out[0]->x != 7) return 54;   // 54: first child survived the move
+    if (out[1]->x != 9) return 55;   // 55: second child survived
+    if (g_live_1024 != 3) return 56; // 56: a move destroys nothing
+
+    out.clear();
+    if (g_live_1024 != 1) return 57; // 57: clearing `out` frees both
+    local.clear();
+    if (g_live_1024 != 0) return 58; // 58: no leak, no double free
+    return 42;
+}

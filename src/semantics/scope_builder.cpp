@@ -1214,6 +1214,28 @@ void register_structured_binding(SymbolTable& st, const Node& sbd,
 // general visitor for the wrapped declaration.
 void visit(SymbolTable& st, const Node& node, Scope* current);
 
+// Non-zero while `register_template_decl` is visiting the declaration
+// wrapped by a TemplateDecl. The alias-redeclaration merge (#1024)
+// stands down inside a template: an alias TEMPLATE's Declaration is
+// the one `register_template_decl` step 3 pins `template_decl_node` /
+// the TemplateParams scope onto, and coalescing two of them would
+// leave the second TemplateDecl's parameter scope spliced under the
+// first alias's Declaration.
+int g_template_wrapped_depth = 0;
+
+// The type an alias declaration names: children[0] for `typedef T N;`
+// (name is children[1]), children[1] for `using N = T;` (name is
+// children[0]). Returns nullptr for a malformed node.
+const Node* alias_target_of(const Node& n) {
+    if (n.kind == NodeKind::TypedefDecl) {
+        return n.children.empty() ? nullptr : n.children[0].get();
+    }
+    if (n.kind == NodeKind::UsingAliasDecl) {
+        return n.children.size() >= 2 ? n.children[1].get() : nullptr;
+    }
+    return nullptr;
+}
+
 // `concept Name = <constraint-Expr> ;` → register a Declaration of
 // DeclKind::Concept under `Name` in `current`. The constraint
 // expression itself is left as a borrowed pointer for the picker's
@@ -1696,7 +1718,9 @@ void register_template_decl(SymbolTable& st, const Node& td, Scope* parent) {
 
     // 2. Visit the wrapped declaration with `parent` so the inner
     //    declaration name lives in the outer scope.
+    ++g_template_wrapped_depth;
     visit(st, wrapped, parent);
+    --g_template_wrapped_depth;
 
     // 3. Find the inner Declaration and splice the TemplateParams
     //    scope between it and the outer scope.
@@ -2523,6 +2547,51 @@ void visit(SymbolTable& st, const Node& node, Scope* current) {
             if (!name_node) return;
             const std::string_view nm = name_of(*name_node, st);
             if (nm.empty()) return;
+            // #1024: redeclaring an alias with a structurally identical
+            // target is legal C++ ([dcl.typedef]/2 — "in a given
+            // non-class scope, a typedef-name can be used to redefine
+            // the name of any type declared in that scope to refer to
+            // the type to which it already refers") and happens for
+            // real whenever two headers both define the same alias
+            // (`NodePtr` in substitute.h:9 and parser/ast.h:271). A
+            // second Declaration makes every unqualified lookup of the
+            // name AMBIGUOUS, so the resolver refuses to pin
+            // `resolved_decl`, `try_reduce_alias_nameref`
+            // (instantiate.cpp) can no longer reduce the alias, and the
+            // instance key of e.g. `std::vector<NP>` is spelled through
+            // the raw alias — a DECOY instance next to the
+            // engine-spelled one, which under `--program` hijacks other
+            // TUs' uses of the same specialization (#1018 mechanism 2).
+            // So: reuse the existing declaration instead of adding one.
+            if (g_template_wrapped_depth == 0 && current) {
+                const Node* target = alias_target_of(node);
+                const auto* hit = target ? current->find_direct(nm) : nullptr;
+                if (hit) {
+                    for (auto it = hit->rbegin(); it != hit->rend(); ++it) {
+                        Declaration* prev = *it;
+                        if (!prev || prev->kind != DeclKind::Type) continue;
+                        if (prev->is_template) continue;
+                        // #798: a same-named declaration in this bucket
+                        // may belong to ANOTHER TU's unnamed namespace;
+                        // coalescing across that boundary fuses two
+                        // distinct entities.
+                        if (!decl_visible_in_tu(prev, node.tu_index)) continue;
+                        const Node* prev_target =
+                            prev->ast_node ? alias_target_of(*prev->ast_node)
+                                           : nullptr;
+                        // Only an alias can be redeclared this way; a
+                        // class/enum of the same name is a different
+                        // (ill-formed) shape — leave today's behaviour
+                        // so a later validate pass can diagnose it.
+                        if (!prev_target) break;
+                        if (types_equal(*prev_target, *target)) return;
+                        // Same name, different target: ill-formed, but
+                        // keep the second Declaration so the existing
+                        // redefinition diagnostics still see it.
+                        break;
+                    }
+                }
+            }
             Declaration* decl = st.make_declaration(nm, DeclKind::Type,
                                                     current, &node);
             decl->location = node.start_loc;

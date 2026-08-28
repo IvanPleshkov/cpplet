@@ -1,0 +1,27 @@
+// #1024: a type alias redeclared with a structurally identical target
+// ([dcl.typedef]/2) must merge into the FIRST declaration, not add a
+// second one. Two Declarations make every unqualified lookup of the
+// name ambiguous, so the resolver refuses to pin `resolved_decl` and
+// the alias can never be reduced.
+struct N;
+using NP = N*;
+struct N;
+using NP = N*;          // the same alias again — legal, merges
+typedef N* NP;          // the typedef spelling of the same type — merges
+struct N { int x; };
+
+// Alias TEMPLATES are deliberately left alone: their Declaration is the
+// one the template-params scope is spliced onto, so two of them must
+// stay two.
+template <class T> using Ptr = T*;
+
+// A different target under a different name is untouched.
+using NQ = int;
+
+int main() {
+    N n;
+    NP p = &n;
+    Ptr<int> q = &n.x;
+    NQ z = 0;
+    return p && q ? 42 + z : 50;
+}

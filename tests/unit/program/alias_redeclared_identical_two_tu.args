@@ -1,0 +1,6 @@
+--program
+tests/unit/program/aux_1024_alias_frame.cpp
+-I
+tests/unit/program
+-I
+std

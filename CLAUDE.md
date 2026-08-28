@@ -215,7 +215,11 @@ compiler.cpp), `CPPLET_DBG_CHAIN=1` (resolve-chain debug: CB-200 per-round
 `resolve_overloads pins=N inst_created=M` progress signal (overload.cpp) —
 a `pins=0 inst_created>0` line is the #330 under-iteration shape — plus one
 `materialize_one reject dependent-key <key>` line per instance refused by
-the #854 partially-concrete-key gate (instantiate.cpp); silent
+the #854 partially-concrete-key gate (instantiate.cpp), plus one
+`[inst-add] depth=N key=<key>` line per registry add (InstanceRegistry::add)
+— the go-to trace for a DECOY instance keyed through an unresolved alias
+(`vector<NodePtr, allocator<NodePtr>>` next to the engine-spelled key,
+#1024); silent
 by default because the golden protocol asserts on combined stdout+stderr),
 `CPPLET_PARSER_STATS=1` (rule firing stats), `CPPLET_SKEL_TRACE=1` (skeleton
 pass), `CPPLET_DISABLE_SUBIDX=1` (disable parser sub-indexing) ·

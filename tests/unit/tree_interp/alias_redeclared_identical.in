@@ -1,0 +1,36 @@
+// #1024: redeclaring a type alias with a structurally identical target
+// is legal C++ ([dcl.typedef]/2) and happens for real whenever two
+// headers both define the same alias. cpplet used to register a SECOND
+// Type declaration, which made every unqualified lookup of the name
+// ambiguous: the resolver refused to pin `resolved_decl`, the alias
+// could no longer be reduced, and `std::vector<NP>`'s instance key was
+// spelled through the raw alias — a decoy specialization.
+#include <memory>
+#include <vector>
+
+struct N;
+using NP = std::unique_ptr<N>;  // "header A"
+struct N;
+using NP = std::unique_ptr<N>;  // "header B": the same alias again
+struct N { int x; };
+
+// A typedef redeclaring the same type is the other legal spelling.
+typedef std::unique_ptr<N> NP;
+
+int main() {
+    std::vector<NP> v;
+    v.push_back(std::make_unique<N>());
+    if (v.size() != 1) return 50;   // 50: push_back into the vector
+    v[0]->x = 5;
+    if (v[0]->x != 5) return 51;    // 51: write through the alias type
+    int sum = 0;
+    for (auto& c : v) sum += c->x;
+    if (sum != 5) return 52;        // 52: range-for over the vector
+    NP p = std::make_unique<N>();
+    p->x = 7;
+    v.push_back(std::move(p));
+    if (v.size() != 2) return 53;   // 53: move a unique_ptr in
+    if (v[1]->x != 7) return 54;    // 54: the moved-in element survives
+    if (p) return 55;               // 55: the source was really moved
+    return 42;
+}

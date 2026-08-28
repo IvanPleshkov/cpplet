@@ -1,0 +1,16 @@
+(Scope Global
+  (Decl Type N
+    (Scope Class
+      (Decl Variable x)))
+  (Decl Type NP)
+  (Decl Type Ptr template
+    (Scope TemplateParams
+      (Decl TemplateParam T dependent)))
+  (Decl Type NQ)
+  (Decl Function main
+    (Scope Function
+      (Scope Block
+        (Decl Variable n)
+        (Decl Variable p)
+        (Decl Variable q)
+        (Decl Variable z)))))
