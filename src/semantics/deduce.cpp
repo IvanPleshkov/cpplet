@@ -1180,6 +1180,41 @@ NodePtr decay_bare_auto(NodePtr t) {
     return t;
 }
 
+// The reference-wrapper spelling of a still-unresolved `auto` slot:
+// `auto&`, `auto&&`, `const auto&` — a Reference/Qualified wrapper
+// chain that bottoms out in bare `auto` and contains at least one
+// reference. Pointer wrappers (`auto*`) are excluded: their deduction
+// peels a layer off the initializer instead of the wrapper supplying
+// it, and nothing here needs that case.
+bool is_ref_wrapped_auto_slot(const Node& n) {
+    const Node* p = &n;
+    bool saw_ref = false;
+    while (p && (p->kind == NodeKind::ReferenceType
+                 || p->kind == NodeKind::QualifiedType)) {
+        saw_ref = saw_ref || p->kind == NodeKind::ReferenceType;
+        if (p->children.empty() || !p->children[0]) return false;
+        p = p->children[0].get();
+    }
+    return saw_ref && p && is_bare_auto_slot(*p);
+}
+
+// Replace the bare-`auto` anchor inside a COPY of a wrapper chain
+// with `inferred`, keeping the user-written reference / cv shape.
+// Mirrors resolve_auto.cpp's `splice_auto_anchor`, minus the pointer
+// leg (see above).
+bool splice_auto_anchor_copy(Node& t, NodePtr inferred) {
+    if (t.children.empty() || !t.children[0]) return false;
+    if (is_bare_auto_slot(*t.children[0])) {
+        t.children[0] = std::move(inferred);
+        return true;
+    }
+    if (t.children[0]->kind == NodeKind::ReferenceType
+        || t.children[0]->kind == NodeKind::QualifiedType) {
+        return splice_auto_anchor_copy(*t.children[0], std::move(inferred));
+    }
+    return false;
+}
+
 // `auto v = init;` referenced BEFORE `resolve_auto_types` has run:
 // the declaration's type slot is still the placeholder, so naive
 // inference answers `auto`. `apply_ctad` sits earlier in
@@ -1194,11 +1229,24 @@ NodePtr decay_bare_auto(NodePtr t) {
 // when the initializer's type still mentions a dependent name —
 // writing a pre-substitution guess into a deduction is exactly the
 // #268 failure mode.
+//
+// The `auto&` / `const auto&` / `auto&&` spellings go the same way,
+// with resolve_auto's reference rule instead of the decay one (see
+// the second half of the body) — that variant is the one that hides
+// an ARRAY, because the wrapper suppresses the array-to-pointer
+// decay and the referent type stays `T[N]` (#1063).
 NodePtr infer_through_auto_init(const Declaration& d,
                                  SymbolTable& st,
                                  const Scope* scope) {
     const Node* slot = type_slot_of(d);
-    if (!slot || !is_bare_auto_slot(*slot)) return nullptr;
+    if (!slot) return nullptr;
+    const bool bare = is_bare_auto_slot(*slot);
+    // #1063 — `rewrite_array_range_fors` runs in the PRE segment and
+    // asks `infer_type` "is the range an array?". With the slot still
+    // spelled `auto&` the answer was "no", so the loop kept the
+    // `__range.begin()` member-call form and lowered to a Placeholder.
+    const bool ref_auto = !bare && is_ref_wrapped_auto_slot(*slot);
+    if (!bare && !ref_auto) return nullptr;
     const Node* vd = d.ast_node;
     if (!vd || vd->kind != NodeKind::VarDecl) return nullptr;
     if (vd->children.size() < 3 || !vd->children[2]) return nullptr;
@@ -1213,9 +1261,27 @@ NodePtr infer_through_auto_init(const Declaration& d,
     --depth;
     if (!inferred) return nullptr;
     if (type_mentions_dependent(*inferred)) return nullptr;
-    inferred = decay_bare_auto(std::move(inferred));
-    if (!inferred || is_bare_auto_slot(*inferred)) return nullptr;
-    return inferred;
+    if (bare) {
+        inferred = decay_bare_auto(std::move(inferred));
+        if (!inferred || is_bare_auto_slot(*inferred)) return nullptr;
+        return inferred;
+    }
+    // Reference wrapper: per [dcl.spec.auto.deduct] the wrapper
+    // supplies the binding, so the deduced `T` is the referent with
+    // its cv intact — strip exactly one top-level reference and
+    // splice, the same two steps resolve_auto.cpp's
+    // `wrapper_chain_has_reference` leg takes.
+    if (type_contains_auto_anchor(*inferred)) return nullptr;
+    if (inferred->kind == NodeKind::ReferenceType
+        && inferred->children.size() == 1) {
+        inferred = std::move(inferred->children[0]);
+    }
+    if (!inferred) return nullptr;
+    NodePtr out = deep_copy(*slot);
+    if (!out || !splice_auto_anchor_copy(*out, std::move(inferred))) {
+        return nullptr;
+    }
+    return out;
 }
 
 // Synthesise the EnumDecl name as a NameRef for enumerators, so

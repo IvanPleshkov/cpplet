@@ -1,0 +1,67 @@
+// #1063 — a range-for whose range expression is a REFERENCE bound to an
+// array must take the array path of [stmt.ranged]/1 (the standard tests
+// the range-init expression's type after reference stripping), not the
+// `.begin()` / `.end()` member-call path. Before the fix every `auto&`
+// spelling below lowered to
+//   Placeholder "member-call on non-class type: (Reference (Array …)).begin"
+// and trapped at run time.
+//
+// 42 = every shape summed correctly; 50.. = the failing shape.
+
+struct E2 { int x; };
+struct E { E2 d[2]; };
+
+// A reference PARAMETER to an array — the shape that already worked, kept
+// here so a regression in it is attributed to this fix too.
+int sum_param(int (&a)[3]) {
+    int s = 0;
+    for (int x : a) s += x;
+    return s;
+}
+
+int main() {
+    // 50 — `auto&` bound to an array MEMBER (the issue's repro).
+    E e;
+    e.d[0].x = 4;
+    e.d[1].x = 7;
+    auto& r = e.d;
+    int s = 0;
+    for (E2& q : r) s += q.x;
+    if (s != 11) return 50;
+
+    int a[3] = {1, 2, 3};
+
+    // 51 — plain `auto&` to a local array.
+    auto& r2 = a;
+    s = 0;
+    for (int x : r2) s += x;
+    if (s != 6) return 51;
+
+    // 52 — `const auto&`.
+    const auto& r3 = a;
+    s = 0;
+    for (int x : r3) s += x;
+    if (s != 6) return 52;
+
+    // 53 — `auto&&` (forwarding-reference spelling, lvalue array).
+    auto&& r4 = a;
+    s = 0;
+    for (int x : r4) s += x;
+    if (s != 6) return 53;
+
+    // 54 — reference parameter.
+    if (sum_param(a) != 6) return 54;
+
+    // 55 — pointer-to-array deref as the range expression.
+    int (*pa)[3] = &a;
+    s = 0;
+    for (int& x : *pa) s += x;
+    if (s != 6) return 55;
+
+    // 56 — writing THROUGH the reference reaches the original array,
+    // i.e. the rewrite binds rather than copies.
+    for (int& x : r2) x += 10;
+    if (a[0] != 11 || a[1] != 12 || a[2] != 13) return 56;
+
+    return 42;
+}

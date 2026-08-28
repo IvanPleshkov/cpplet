@@ -1,0 +1,30 @@
+// #1063 — the nested case: `auto& r = a;` over a 2-D array, whose inner
+// range (`row`) is itself an `auto&` bound to `*__it`. Both levels must
+// take the array path; before the fix the OUTER one already trapped.
+//
+// 42 = both levels summed; 50.. = the failing level.
+
+int main() {
+    int a[2][3] = {{1, 2, 3}, {4, 5, 6}};
+
+    // 50 — outer `auto&` to a 2-D array, inner `auto&` to a row.
+    auto& r = a;
+    int s = 0;
+    for (auto& row : r)
+        for (int x : row) s += x;
+    if (s != 21) return 50;
+
+    // 51 — the same over the array itself (no outer reference), so the
+    // inner level is exercised on its own.
+    s = 0;
+    for (auto& row : a)
+        for (int x : row) s += x;
+    if (s != 21) return 51;
+
+    // 52 — element writes through the nested references land in `a`.
+    for (auto& row : r)
+        for (int& x : row) x *= 2;
+    if (a[0][0] != 2 || a[1][2] != 12) return 52;
+
+    return 42;
+}
