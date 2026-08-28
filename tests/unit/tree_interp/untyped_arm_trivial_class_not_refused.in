@@ -1,0 +1,43 @@
+// #1052 D4 — the sibling of `conditional_arm_untyped_diagnosed`, and the
+// PRECONDITION half of `reject_if_untyped_by_address` (require_typed.h):
+// the untyped-operand guard is asked only about a class the lowerer passes
+// BY ADDRESS. `Plain` has no destructor and no user-provided copy/move, so
+// `class_passed_by_address` is false: its bitwise `Value` copy IS the
+// semantics, the arm has an honest value image whatever its type says, and
+// the funnel must DECLINE (pass the value through) rather than refuse it
+// with a Placeholder.
+//
+// Same untyped shape as the #1044 test: `Bad<C>` is never defined, so
+// `typename Bad<C>::type&` does not resolve and `r` gets `(Reference ?)`,
+// while its initializer is fine, so the declaration lowers and the
+// conditional is reached at run time. If a future step hoists the guard
+// ahead of the by-address gate inside `own_into`, this program starts
+// failing with a `conditional operand of Plain: argument has no type (r)`
+// Placeholder trap (exit 1) instead of running.
+
+struct Plain {
+    int v;
+};
+
+template <class T> struct Bad;
+
+template <class C>
+Plain pick(C& c, bool t) {
+    typename Bad<C>::type& r = c;
+    return t ? r : Plain{7};
+}
+
+int main() {
+    Plain h;
+    h.v = 5;
+    Plain a = pick(h, true);
+    // (1) the true arm is the untyped `r`, whose image is `h`
+    if (a.v != 5) return 50;
+    Plain b = pick(h, false);
+    // (2) the false arm is a prvalue and never reaches the guard
+    if (b.v != 7) return 51;
+    // (3) the image is a COPY: writing through it must not touch `h`
+    a.v = 9;
+    if (h.v != 5) return 52;
+    return 42;
+}

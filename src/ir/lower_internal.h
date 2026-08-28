@@ -292,6 +292,12 @@ class Lowerer {
     friend IrNodePtr require_typed(Lowerer& lo, const IrNode& operand,
                                    TypePos pos, std::string_view what,
                                    const Class* cls, const Node& src);
+    // D4 of #1052 — the funnel's entry guard as one question. It reads
+    // the (private, memoised) `class_passed_by_address` to answer "is
+    // this slot's class one that has no honest value image at all?".
+    friend IrNodePtr reject_if_untyped_by_address(
+        Lowerer& lo, const IrNode& val, TypePtr target, TypePos pos,
+        std::string_view what, const Node& src);
 
 public:
     Lowerer(SymbolTable& st, Diagnostics& diag, InstanceRegistry& reg)

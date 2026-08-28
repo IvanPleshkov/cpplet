@@ -73,6 +73,28 @@ IrNodePtr require_typed(Lowerer& lo, const IrNode& operand, TypePos pos,
     return lo.placeholder(src, untyped_reason(what, cls, src));
 }
 
+// The two preconditions are the funnel's own, restated so the question
+// is answerable on its own: a slot that is not a class object, or a
+// class the lowerer copies BITWISE, has an honest value image whatever
+// the operand's type says, and `own_into` declines those before it
+// ever gets here. Restating them costs one memoised bit
+// (`class_passed_by_address` caches on the `Class`) and buys a helper
+// a future consumer can call once `own_into`'s prologue has run (the
+// already-a-Placeholder arm, `peel_forwarded_addrof`, `slice_to_base`):
+// it restates the two type preconditions, not the whole entry sequence,
+// and does not peel a Reference off `target` (D4 review).
+IrNodePtr reject_if_untyped_by_address(Lowerer& lo, const IrNode& val,
+                                       TypePtr target, TypePos pos,
+                                       std::string_view what,
+                                       const Node& src) {
+    if (!target || target->kind != TypeKind::Struct || !target->class_def) {
+        return nullptr;
+    }
+    Class* cls = target->class_def;
+    if (!lo.class_passed_by_address(cls)) return nullptr;
+    return require_typed(lo, val, pos, what, cls, src);
+}
+
 const std::size_t* require_typed_counts() { return g_require_typed_ct; }
 
 ClassOf class_of_operand(const IrNode& expr) {

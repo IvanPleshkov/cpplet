@@ -82,6 +82,24 @@ IrNodePtr require_typed(Lowerer& lo, const IrNode& operand, TypePos pos,
                         std::string_view what, const Class* cls,
                         const Node& src);
 
+// The ownership funnel's whole entry guard, asked as ONE question:
+// "is `val` an untyped operand standing at a slot of a class that is
+// passed BY ADDRESS?" — and, when it is, the Placeholder to hand back
+// in the value's place. Null means "carry on": every other shape,
+// including a non-class slot and a class copied bitwise, has an honest
+// value image and is not this guard's business.
+//
+// D4 of #1052. Before B2 each of `init_by_value_param`,
+// `own_aggregate_element` and `own_conditional_arm` asked this in its
+// own words — and `own_conditional_arm` did not ask it at all (#1044).
+// `own_into` now asks it once, here, so a consumer that joins the
+// funnel later inherits the guard by CALLING one function rather than
+// by copying three lines and forgetting one.
+IrNodePtr reject_if_untyped_by_address(Lowerer& lo, const IrNode& val,
+                                       TypePtr target, TypePos pos,
+                                       std::string_view what,
+                                       const Node& src);
+
 // Per-position tally of `require_typed` firings (the census reads it).
 const std::size_t* require_typed_counts();
 

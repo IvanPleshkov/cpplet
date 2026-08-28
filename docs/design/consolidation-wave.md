@@ -144,7 +144,7 @@ sessions, delegable steps in the night runs):
    `decltype`, `noexcept`, `requires`) are not a separate bucket because
    they do not survive into Tree IR, and the `va_list` (#877) and
    all-literal exemptions are not encoded yet.
-2. **Hoists that cannot change output** — ~~D1~~, ~~D2~~, ~~D5~~
+2. **Hoists that cannot change output** — ~~D1~~, ~~D2~~, ~~D4~~, ~~D5~~
    (`ctor_has_runtime_body`), ~~D8~~,
    ~~A1~~ **(done)**, ~~C1~~ **(done)** (lift `arg_type_unusable` / `class_of_operand`). Delegable; a moved
    golden is a bug. **D1, D2 and D5 are DONE** (#1052, 2026-08-28):
@@ -220,6 +220,28 @@ sessions, delegable steps in the night runs):
    row. Zero behaviour change: unit 1868/0/2, tests/std/{memory,vector}
    green, no golden moved, `CPPLET_DBG_UNTYPED`/`_OWNERSHIP` totals over
    the 9 probes byte-identical before/after (`run/local/1051-P-{pre,post}.txt`).
+   **D4 is DONE** (#1052, 2026-08-29, base 5e578a23): the funnels' entry
+   guard is now a NAMED question — `reject_if_untyped_by_address(lo, val,
+   target, TypePos, what, src)` in `src/ir/require_typed.h`, one
+   precondition wider than `require_typed` (the slot is a class object,
+   AND that class is passed by address), which is why it takes the slot
+   TYPE and not a `Class*`. B2 had already merged the three copies into
+   `own_into`, so D4's routing work was one call site; what it adds is
+   that a consumer joining the funnel later inherits the guard by CALLING
+   one function rather than by copying three lines — the failure mode
+   `own_conditional_arm` demonstrated (#1044). The dead `!vt` disjunct is
+   gone with a proof at the site: past the class-object early-out and past
+   `class_passed_by_address`, a null answer from the guard can only mean
+   the peeled type is non-null, which is the derivation the deleted half
+   repeated; B2 had already taken the other two copies (282/473) with it.
+   Zero behaviour change, proven two ways: `--dump-tree-ir` byte-identical
+   over ALL 1894 unit programs, and `CPPLET_DBG_OWNERSHIP` +
+   `CPPLET_DBG_UNTYPED` totals byte-identical over the 81 ownership tests
+   and the 9 probes. Unit 1892/0/2, unchanged; no golden moved.
+   `tests/unit/tree_interp/untyped_arm_trivial_class_not_refused.in` pins
+   the precondition the guard now owns (a trivially-copied class must be
+   DECLINED, not refused) and is the tripwire if a later step hoists the
+   guard ahead of the by-address gate.
 3. **The known bypass/gap fixes as ordinary issues** — ~~#1044~~, #1045,
    ~~#1046~~, #1047, #1048, ~~#1017 (D6)~~, ~~#1042~~. Delegable with review; they are also the tests
    the later steps must keep green. **D6 is DONE** (#1052, 2026-08-28):

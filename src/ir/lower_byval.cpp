@@ -311,16 +311,25 @@ OwnedValue Lowerer::own_into(IrNodePtr raw, TypePtr target, const Node& src,
     }
     if (!tr.peel_early) peel_forwarded_addrof(raw);
     // #1023 / #1044 — no type at all is never an honest image of a
-    // by-address class. One predicate and one reason spelling for all
-    // three positions (require_typed.h, C1 of #1051).
-    if (IrNodePtr ph = require_typed(*this, *raw, tr.type_pos, tr.what,
-                                     cls, src)) {
+    // by-address class. One predicate, one reason spelling and one
+    // entry guard for all three positions (require_typed.h: C1 of
+    // #1051 minted the predicate, D4 of #1052 named the guard).
+    if (IrNodePtr ph = reject_if_untyped_by_address(*this, *raw, target,
+                                                    tr.type_pos, tr.what,
+                                                    src)) {
         return OwnedValue(std::move(ph), target, nullptr,
                           OwnDecision::Refused, policy, kind);
     }
     TypePtr vt = raw->type;
-    if (vt && vt->kind == TypeKind::Reference) vt = vt->pointee;
-    if (!vt || vt->kind != TypeKind::Struct || vt->class_def != cls) {
+    if (vt->kind == TypeKind::Reference) vt = vt->pointee;  // non-null: see below
+    // D4 of #1052 — no `!vt` disjunct here. PROOF: the guard above
+    // answered null, and at THIS call site (past the Struct/class_def
+    // early-out and past `class_passed_by_address`) null can only mean
+    // `type_unusable(*raw)` was false, i.e. `raw->type` peeled of one
+    // Reference is non-null — which is the very derivation these two
+    // lines repeat, on an unmodified `raw`. A KNOWN type that is not
+    // `cls` is a different answer and keeps its own row below.
+    if (vt->kind != TypeKind::Struct || vt->class_def != cls) {
         // A value of some other type reaching a `cls` slot. The
         // conversions that could have made it a `cls` object
         // (`maybe_convert_arg_via_ctor`, `apply_user_conversion`) run
